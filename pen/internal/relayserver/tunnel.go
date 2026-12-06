@@ -79,6 +79,9 @@ func (rm *room) acceptTunnel(t *sock) bool {
 		t.out.close(wire.CodeOffline)
 		return false
 	}
+	if !rm.checkClientAccount(t) {
+		return false
+	}
 	t.streams = map[uint32]*sock{}
 	if rm.tunnels == nil {
 		rm.tunnels = map[*sock]struct{}{}
@@ -86,6 +89,9 @@ func (rm *room) acceptTunnel(t *sock) bool {
 	rm.tunnels[t] = struct{}{}
 	rm.armIdle(t)
 	rm.armJWTExpiry(t)
+	if !rm.armEntitlementExpiry(t) {
+		return false
+	}
 	return true
 }
 
@@ -305,6 +311,9 @@ func (rm *room) closeTunnelWithUplinkCode(t *sock, closeCode, uplinkCode uint16,
 	t.closed = true
 	if t.idle != nil {
 		t.idle.Stop()
+	}
+	if t.entExpiry != nil {
+		t.entExpiry.Stop()
 	}
 	if t.jwtExpiry != nil {
 		t.jwtExpiry.Stop()

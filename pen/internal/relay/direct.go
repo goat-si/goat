@@ -25,12 +25,12 @@ const DirectLabel = "direct"
 // member machine may hold every session (terminals, GOAT, ssh), so one address may hold all of them plus the pending
 // ones; the rest stays for other addresses.
 const (
-	DirectMaxPending = 8
+	DirectMaxPending = 64
 	// DirectMaxPendingPerAddr keeps one address from holding every pending slot.
 	DirectMaxPendingPerAddr = DirectMaxPending / 2
-	DirectMaxSessions       = 32
-	DirectMaxConns          = 64
-	DirectMaxPerAddr        = DirectMaxSessions + DirectMaxPending
+	DirectMaxSessions       = 512
+	DirectMaxConns          = 1024
+	DirectMaxPerAddr        = DirectMaxSessions + DirectMaxPendingPerAddr
 	DirectPendingTimeout    = 10 * time.Second
 	// DirectFirstMessageTimeout bounds how long an upgraded socket may stay silent before the client's first message
 	// (its Noise message 1, which a dialer sends at once): a silent socket gives its pending slot back after it.
@@ -47,10 +47,10 @@ const (
 // may open, does not). So a peer that keeps handshaking without such a key gets HTTP 429 once its bucket is empty,
 // while a paired client opening many sessions is never held back.
 const (
-	DirectHandshakeBurst       = 16
-	DirectHandshakeRate        = 4 // tokens per second, per address
-	DirectGlobalHandshakeBurst = 64
-	DirectGlobalHandshakeRate  = 32 // tokens per second, in all
+	DirectHandshakeBurst       = 64
+	DirectHandshakeRate        = 16 // tokens per second, per address
+	DirectGlobalHandshakeBurst = 256
+	DirectGlobalHandshakeRate  = 64 // tokens per second, in all
 	// directMaxBuckets bounds the per-address buckets; past it a full (idle) bucket is forgotten for a new address,
 	// and with none full the new address is refused.
 	directMaxBuckets = 1024
@@ -73,8 +73,9 @@ func (b *tokenBucket) refill(now time.Time, burst, rate float64) {
 // each WebSocket one session, so a client dials it exactly as it dials a relay where the node is online. Sessions go to
 // Accept like an uplink's. The Noise layer authenticates: the listener admits sockets, never members.
 type DirectServer struct {
-	NodeID string
-	Accept chan<- Conn
+	NodeID   string
+	NoisePub string
+	Accept   chan<- Conn
 	// Ctx ends every socket and handoff when it is done (the daemon's run).
 	Ctx context.Context
 	// Logf, when set, logs refused sockets.
@@ -262,9 +263,18 @@ func (s *DirectServer) Server() *http.Server {
 
 type rawConnKey struct{}
 
-// ServeHTTP answers /healthz and upgrades /v1/client/<NodeID>; anything else is 404.
+// ServeHTTP answers node discovery and health requests and upgrades this node's client path.
 func (s *DirectServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
+	case "/v1/node":
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"node": s.NodeID, "noisePub": s.NoisePub})
+		return
 	case "/healthz":
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "direct": true})
@@ -622,6 +632,9 @@ func (c *directConn) SetQueueLimit(n int) { c.in.setLimit(n) }
 
 // Relay is DirectLabel: this session came in on the direct listener.
 func (c *directConn) Relay() string { return DirectLabel }
+
+// PeerKey is the client's address key (IPv4 address or IPv6 /64) for per-source admission bounds.
+func (c *directConn) PeerKey() string { return c.key }
 
 func (c *directConn) stopTimers() {
 	if t := c.idle.Load(); t != nil {

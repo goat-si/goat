@@ -120,7 +120,7 @@ function MarkdownStandardThreadLink(props: {
       onClick={handleOpen}
       className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[0.88em] font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring align-baseline"
     >
-      <span className="truncate">{title}</span>
+      <span className="min-w-0 truncate">{title}</span>
     </button>
   );
 }
@@ -239,7 +239,7 @@ function MarkdownConversationLink(props: {
           strokeLinejoin="round"
         />
       </svg>
-      <span className="truncate">{displayLabel}</span>
+      <span className="min-w-0 truncate">{displayLabel}</span>
     </button>
   );
 }

@@ -31,6 +31,7 @@ import {
   type AtomCommandResult,
 } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId, HubNode } from "@goat/contracts";
+import { useFormattingLocale, useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
@@ -47,13 +48,14 @@ import { HubAccessNotice } from "./HubAccessNotice";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 
 export function SettingsHubNodesRouteScreen() {
+  const gt = useSafeGT();
   const { selectedTargets, selectedIds } = useSettingsEnvironmentFilter();
   const { environments } = useEnvironments();
   const targets = environments.filter(
     (target) => selectedIds === null || selectedIds.has(target.environmentId),
   );
   return (
-    <SettingsScreen title="Hub devices">
+    <SettingsScreen title={gt("Hub devices")}>
       <HubNodesSelection
         key={JSON.stringify(selectedIds === null ? null : [...selectedIds].sort())}
         targets={targets}
@@ -70,6 +72,7 @@ function HubNodesSelection({
   readonly targets: readonly Pick<EnvironmentPresentation, "environmentId" | "label">[];
   readonly connectedTargets: readonly Pick<EnvironmentPresentation, "environmentId" | "label">[];
 }) {
+  const gt = useSafeGT();
   // Retain the choice across disconnects; only an explicit Settings filter change resets it.
   const [choice, setChoice] = useState(() => (targets.length === 1 ? targets[0]! : null));
   const hub = connectedTargets.find((target) => target.environmentId === choice?.environmentId);
@@ -87,18 +90,21 @@ function HubNodesSelection({
       {targets.length > 1 ||
       (targets.length === 1 && targets[0]?.environmentId !== choice?.environmentId) ? (
         <View className="gap-2">
-          <Text className="text-sm text-foreground-muted">Choose a hub</Text>
+          <Text className="text-sm text-foreground-muted">{gt("Choose a hub")}</Text>
           {targets.map((target) => {
-            const state = connectedTargets.some(
+            const isConnected = connectedTargets.some(
               (connected) => connected.environmentId === target.environmentId,
-            )
-              ? "Connected"
-              : "Not connected";
+            );
+            const state = isConnected ? gt("Connected") : gt("Not connected");
             return (
               <Pressable
                 key={target.environmentId}
                 accessibilityRole="radio"
-                accessibilityLabel={`Use hub ${target.label}, ${state.toLowerCase()}`}
+                accessibilityLabel={
+                  isConnected
+                    ? gt("Use hub {label}, connected", { label: target.label })
+                    : gt("Use hub {label}, not connected", { label: target.label })
+                }
                 accessibilityState={{ checked: target.environmentId === choice?.environmentId }}
                 onPress={() => setChoice(target)}
                 className="min-h-12 justify-center rounded-xl bg-grouped-card px-4 py-2"
@@ -110,7 +116,11 @@ function HubNodesSelection({
           })}
         </View>
       ) : null}
-      {choice ? <Text className="font-goat-medium text-foreground">Hub: {label}</Text> : null}
+      {choice ? (
+        <Text className="font-goat-medium text-foreground">
+          {gt("Hub: {label}", { label: label ?? "" })}
+        </Text>
+      ) : null}
       {hub ? (
         <HubDevicesList
           key={hub.environmentId}
@@ -120,10 +130,12 @@ function HubNodesSelection({
       ) : (
         <Text className="text-foreground-muted">
           {choice
-            ? `${label} is disconnected. Reconnect to manage its devices.`
+            ? gt("{label} is disconnected. Reconnect to manage its devices.", {
+                label: label ?? "",
+              })
             : targets.length > 0
-              ? "Choose a hub to see its devices."
-              : "Select a connected hub in Settings to see its devices."}
+              ? gt("Choose a hub to see its devices.")
+              : gt("Select a connected hub in Settings to see its devices.")}
         </Text>
       )}
     </ScrollView>
@@ -138,13 +150,15 @@ const STATUS_REFRESH_MS = 60_000;
 function consentText(
   value: { readonly enabled: boolean; readonly expiresAt: string | null },
   nowMs: number,
+  gt: SafeGTFn,
+  locale: string,
 ): string {
   if (!value.enabled) return "";
   if (disposableConsentEnded(value, nowMs))
-    return " Consent has ended: turn the switch off and on to renew it for 30 days.";
+    return ` ${gt("Consent has ended: turn the switch off and on to renew it for 30 days.")}`;
   return value.expiresAt === null
     ? ""
-    : ` Consent ends ${new Date(value.expiresAt).toLocaleString()}.`;
+    : ` ${gt("Consent ends {date}.", { date: new Date(value.expiresAt).toLocaleString(locale) })}`;
 }
 
 /** A disposable machine's class, Pen membership and who attached it, as web shows them as badges. */
@@ -172,6 +186,8 @@ function HubDevicesList({
   readonly environmentId: EnvironmentId;
   readonly label: string;
 }) {
+  const gt = useSafeGT();
+  const formattingLocale = useFormattingLocale();
   const listed = useEnvironmentQuery(serverEnvironment.hubNodesLive({ environmentId, input: {} }));
   const status = useEnvironmentQuery(serverEnvironment.hostStatus({ environmentId, input: {} }));
   const machines = useEnvironmentQuery(
@@ -237,7 +253,7 @@ function HubDevicesList({
     setNow(Date.now());
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const failure = squashAtomCommandFailure(result);
-      setError(failure instanceof Error ? failure.message : "The hub request failed.");
+      setError(failure instanceof Error ? failure.message : gt("The hub request failed."));
     }
   };
   const linkKnown = status.isSuccess;
@@ -258,20 +274,20 @@ function HubDevicesList({
     <View className="gap-4">
       <HubAccessNotice environmentId={environmentId} label={label} />
       <Text className="text-sm text-foreground-muted">
-        Add devices from the hub's Settings on desktop or web.
+        {gt("Add devices from the hub's Settings on desktop or web.")}
       </Text>
       {hubSettings === null ? null : (
         <View className="flex-row items-center gap-3 rounded-xl bg-grouped-card p-4">
           <View className="flex-1 gap-1">
-            <Text className="text-foreground">Join new cloud machines</Text>
+            <Text className="text-foreground">{gt("Join new cloud machines")}</Text>
             <Text className="text-sm text-foreground-muted">
-              A cloud machine this hub creates joins as a Child the first time it is used: GOAT
-              installs OpenCodex and Codex, links it, and verifies one request through Home. Off:
-              new machines stay standalone, and linked ones stay linked.
+              {gt(
+                "A cloud machine this hub creates joins as a Child the first time it is used: GOAT installs OpenCodex and Codex, links it, and verifies one request through Home. Off: new machines stay standalone, and linked ones stay linked.",
+              )}
             </Text>
           </View>
           <ThemedSwitch
-            accessibilityLabel="Join new cloud machines"
+            accessibilityLabel={gt("Join new cloud machines")}
             value={hubSettings.autoJoinCloudMachines}
             disabled={!canConfigure || !hubSettings.enabled || busy !== null}
             onValueChange={saveCloudAutoJoin}
@@ -280,9 +296,9 @@ function HubDevicesList({
       )}
       {hubSettings !== null && machinesUnsupported && (
         <View className="gap-1 rounded-xl bg-grouped-card p-4">
-          <Text className="text-foreground">Attach disposable machines</Text>
+          <Text className="text-foreground">{gt("Attach disposable machines")}</Text>
           <Text className="text-sm text-foreground-muted">
-            Update GOAT on this hub to attach disposable machines.
+            {gt("Update GOAT on this hub to attach disposable machines.")}
           </Text>
         </View>
       )}
@@ -290,11 +306,16 @@ function HubDevicesList({
         <View className="gap-3 rounded-xl bg-grouped-card p-4">
           <View className="flex-row items-center gap-3">
             <View className="flex-1 gap-1">
-              <Text className="text-foreground">Attach disposable machines</Text>
-              <Text className="text-sm text-foreground-muted">{`Threads you name in Settings on desktop or web, and you there, may admit up to ${hubSettings.attachDisposableMachines.cap} machines to your Pen mesh. Each one is a full Pen member and can reach every service on your machines' loopback until you remove it from Pen.${consentText(hubSettings.attachDisposableMachines, now)}`}</Text>
+              <Text className="text-foreground">{gt("Attach disposable machines")}</Text>
+              <Text className="text-sm text-foreground-muted">
+                {`${gt(
+                  "Threads you name in Settings on desktop or web, and you there, may admit up to {cap} machines to your Pen mesh. Each one is a full Pen member and can reach every service on your machines' loopback until you remove it from Pen.",
+                  { cap: hubSettings.attachDisposableMachines.cap },
+                )}${consentText(hubSettings.attachDisposableMachines, now, gt, formattingLocale)}`}
+              </Text>
             </View>
             <ThemedSwitch
-              accessibilityLabel="Attach disposable machines"
+              accessibilityLabel={gt("Attach disposable machines")}
               value={hubSettings.attachDisposableMachines.enabled}
               disabled={!canConfigure || !hubSettings.enabled || busy !== null}
               onValueChange={(enabled) =>
@@ -323,28 +344,29 @@ function HubDevicesList({
               </Text>
               <Text>
                 {machine.provisioner.kind === "person"
-                  ? "Person"
-                  : `Thread ${machine.provisioner.threadId}`}
-                {machine.penMember ? " · Still in Pen" : ""}
+                  ? gt("Person")
+                  : gt("Thread {threadId}", { threadId: machine.provisioner.threadId })}
+                {machine.penMember ? ` · ${gt("Still in Pen")}` : ""}
               </Text>
             </View>
           ))}
-          <Button label="Refresh machines" onPress={machines.refresh} />
+          <Button label={gt("Refresh machines")} onPress={machines.refresh} />
         </View>
       )}
       {isGoatConnectEnabled() && hubSettings !== null && (
         <View className="flex-row items-center gap-3 rounded-xl bg-grouped-card p-4">
           <View className="flex-1 gap-1">
-            <Text className="text-foreground">Allow GOAT Connect devices to reach hub devices</Text>
+            <Text className="text-foreground">
+              {gt("Allow GOAT Connect devices to reach hub devices")}
+            </Text>
             <Text className="text-sm text-foreground-muted">
-              Standing consent for every trusted device on the linked account. After enabling, sign
-              out of GOAT Connect and sign back in. Turning this off ends privileged Connect
-              sessions, including direct hub access. The preference stays saved while the hub is
-              off.
+              {gt(
+                "Standing consent for every trusted device on the linked account. After enabling, sign out of GOAT Connect and sign back in. Turning this off ends privileged Connect sessions, including direct hub access. The preference stays saved while the hub is off.",
+              )}
             </Text>
           </View>
           <ThemedSwitch
-            accessibilityLabel="Allow GOAT Connect devices to reach hub devices"
+            accessibilityLabel={gt("Allow GOAT Connect devices to reach hub devices")}
             value={hubSettings.connectDevicesHubProxy}
             disabled={!canConfigure || !hubSettings.enabled || busy !== null}
             onValueChange={(connectDevicesHubProxy) =>
@@ -368,12 +390,13 @@ function HubDevicesList({
       )}
       {unsupported ? (
         <Text className="text-sm text-foreground-muted">
-          This hub runs an older GOAT without a device list. Update GOAT on the hub to manage its
-          devices here.
+          {gt(
+            "This hub runs an older GOAT without a device list. Update GOAT on the hub to manage its devices here.",
+          )}
         </Text>
       ) : (
         <Button
-          label={busy === "check-all" ? "Checking…" : "Check all"}
+          label={busy === "check-all" ? gt("Checking…") : gt("Check all")}
           disabled={!canCheck || busy !== null || listed.data === null}
           onPress={() => {
             // Checking reaches each machine, so read its OpenCodex link again too.
@@ -395,16 +418,16 @@ function HubDevicesList({
       {status.error ? (
         <View className="gap-2">
           <Text className="text-sm text-foreground-muted">
-            Could not read OpenCodex link state. {status.error}
+            {gt("Could not read OpenCodex link state. {error}", { error: status.error })}
           </Text>
-          <Button label="Try again" disabled={status.isPending} onPress={status.refresh} />
+          <Button label={gt("Try again")} disabled={status.isPending} onPress={status.refresh} />
         </View>
       ) : null}
       {listed.data?.notices.map((notice) => (
         <View key={notice.id} className="gap-3 rounded-xl bg-grouped-card p-4">
           <Text className="text-sm text-foreground">{HUB_NODE_IMPORT_NOTICE}</Text>
           <Button
-            label="Dismiss"
+            label={gt("Dismiss")}
             disabled={!canDismiss || busy !== null}
             onPress={() =>
               void run("dismiss", () => dismiss({ environmentId, input: { id: notice.id } }))
@@ -414,7 +437,9 @@ function HubDevicesList({
       ))}
       {rows.length === 0 ? (
         <Text className="text-foreground-muted">
-          {listed.data === null && !listed.error ? "Loading devices…" : "No devices added yet."}
+          {listed.data === null && !listed.error
+            ? gt("Loading devices…")
+            : gt("No devices added yet.")}
         </Text>
       ) : null}
       {rows.map(({ key, label: rowLabel, node, device, childSetup, childOptIn, missingClis }) => {
@@ -422,9 +447,9 @@ function HubDevicesList({
           device !== null
             ? HUB_TRANSPORT_LABEL[device.transport]
             : childSetup?.state === "child"
-              ? "Linked to OpenCodex"
+              ? gt("Linked to OpenCodex")
               : linkKnown
-                ? "Not linked to OpenCodex"
+                ? gt("Not linked to OpenCodex")
                 : null;
         return (
           <View key={key} className="gap-2 rounded-xl bg-grouped-card p-4">
@@ -461,8 +486,9 @@ function HubDevicesList({
             )}
             {missingClis === null ? null : (
               <Text className="text-sm text-warning-foreground">
-                {missingCliLabel(missingClis)}. Install from the hub's Settings → Connections →
-                Providers on your machines.
+                {gt("{clis}. Install from the hub's Settings → Connections → Providers on your machines.", {
+                  clis: missingCliLabel(missingClis),
+                })}
               </Text>
             )}
             {childSetup === null ? null : (
@@ -476,15 +502,18 @@ function HubDevicesList({
               <View className="flex-row items-center gap-3">
                 <View className="flex-1 gap-1">
                   <Text className="text-sm text-foreground">
-                    Join as OpenCodex Child after each SSH setup
+                    {gt("Join as OpenCodex Child after each SSH setup")}
                   </Text>
                   <Text className="text-sm text-foreground-muted">
-                    GOAT installs OpenCodex and Codex there and verifies one request through Home.
-                    Turning this off keeps an existing link.
+                    {gt(
+                      "GOAT installs OpenCodex and Codex there and verifies one request through Home. Turning this off keeps an existing link.",
+                    )}
                   </Text>
                 </View>
                 <ThemedSwitch
-                  accessibilityLabel={`Join ${rowLabel} as OpenCodex Child after each SSH setup`}
+                  accessibilityLabel={gt("Join {label} as OpenCodex Child after each SSH setup", {
+                    label: rowLabel,
+                  })}
                   value={childOptIn.enabled}
                   disabled={!canOptIn || busy !== null}
                   onValueChange={(enabled) =>
@@ -503,8 +532,8 @@ function HubDevicesList({
             {node === null ? null : (
               <View className="flex-row flex-wrap gap-2">
                 <Button
-                  label={busy === node.nodeId ? "Checking…" : "Check"}
-                  accessibilityLabel={`Check ${node.label}`}
+                  label={busy === node.nodeId ? gt("Checking…") : gt("Check")}
+                  accessibilityLabel={gt("Check {label}", { label: node.label })}
                   disabled={!canCheck || busy !== null}
                   onPress={() =>
                     void run(node.nodeId, () =>
@@ -514,8 +543,8 @@ function HubDevicesList({
                 />
                 {canRemove && canRemoveHubNode(node) ? (
                   <Button
-                    label="Remove"
-                    accessibilityLabel={`Remove ${node.label}`}
+                    label={gt("Remove")}
+                    accessibilityLabel={gt("Remove {label}", { label: node.label })}
                     tone="danger"
                     disabled={busy !== null}
                     onPress={() =>
@@ -529,7 +558,7 @@ function HubDevicesList({
             )}
             {node !== null && !canRemoveHubNode(node) ? (
               <Text className="text-sm text-foreground-muted">
-                Manage cloud machines from the hub's Settings on desktop or web.
+                {gt("Manage cloud machines from the hub's Settings on desktop or web.")}
               </Text>
             ) : null}
           </View>

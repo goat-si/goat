@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,8 +33,8 @@ const (
 	// FirstMessageMax is the largest first message a client sends on a session (contract "Sessions").
 	FirstMessageMax = 4096
 	RelayHeadroom   = 64 << 10
-	PendingMax      = 8
-	ActiveMax       = 256
+	PendingMax      = 128
+	ActiveMax       = 512
 	challengeLen    = 32
 	answerLen       = 96
 	// queueSlack is what a socket's outbound queue may hold past the contract windows (pongs).
@@ -112,6 +113,8 @@ type Server struct {
 	MaxUnauthPerNode int
 	// MaxActivePerNode overrides ActiveMax per node when > 0.
 	MaxActivePerNode int
+	// MaxPendingPerNode overrides PendingMax per node when > 0.
+	MaxPendingPerNode int
 	// EnableV2Tunnel enables the multiplexed /v2/tunnel/<nodeId> endpoint. Default false (returns 404).
 	EnableV2Tunnel bool
 	// MaxTunnelStreams caps concurrent logical streams per /v2/tunnel/<nodeId> socket (0 defaults
@@ -183,6 +186,16 @@ type Server struct {
 	RevocationTTL  time.Duration
 	// MaxOwnerSlots bounds the in-memory 1-slot owner lineage registry (0 means DefaultMaxOwnerSlots).
 	MaxOwnerSlots int
+	// TrustProxyCIDRs lists proxy IP prefixes whose X-Forwarded-For header (and CF-Connecting-IP
+	// when TrustCFConnectingIP is also enabled) is trusted when deriving per-source caps.
+	// Empty = fail-closed, ignore all proxy headers.
+	TrustProxyCIDRs []netip.Prefix
+	// TrustCFConnectingIP gates honoring CF-Connecting-IP from peers matching TrustProxyCIDRs.
+	// Default false so non-Cloudflare reverse proxies cannot have CF-Connecting-IP spoofed.
+	TrustCFConnectingIP bool
+	// DisablePublicAdmin disables /revocations/* and /owner-slot* on ServeHTTP when admin endpoints
+	// are served on a dedicated listener via AdminHandler().
+	DisablePublicAdmin bool
 
 	queued, reading atomic.Int64
 	traffic         traffic
@@ -237,7 +250,7 @@ type Server struct {
 // Default caps.
 const (
 	DefaultMaxSockets         = 4096
-	DefaultMaxPerIP           = 512
+	DefaultMaxPerIP           = 1024
 	DefaultMaxUnauthPerNode   = 4
 	DefaultMaxQueued          = 192 << 20
 	DefaultMaxQueuedPerSource = 16 << 20
@@ -290,6 +303,114 @@ func sourceKey(remoteAddr string) string {
 	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
+func parseRemoteAddrIP(remoteAddr string) (netip.Addr, bool) {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		host = host[:i]
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+func addrSourceKey(addr netip.Addr) string {
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	p, err := addr.Prefix(64)
+	if err != nil {
+		return addr.String()
+	}
+	return p.Masked().Addr().String() + "/64"
+}
+
+func (s *Server) isTrustedProxy(addr netip.Addr) bool {
+	if !addr.IsValid() || len(s.TrustProxyCIDRs) == 0 {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range s.TrustProxyCIDRs {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientSourceKey returns the per-source rate/queue key for r. Proxy headers are honored ONLY
+// when the TCP peer IP in r.RemoteAddr falls inside s.TrustProxyCIDRs; CF-Connecting-IP additionally
+// requires s.TrustCFConnectingIP. Multiple X-Forwarded-For header lines are joined before walking
+// right-to-left so proxy-appended headers cannot be bypassed by client-injected first headers.
+func (s *Server) clientSourceKey(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	peer, ok := parseRemoteAddrIP(r.RemoteAddr)
+	if !ok {
+		return sourceKey(r.RemoteAddr)
+	}
+	if !s.isTrustedProxy(peer) {
+		return addrSourceKey(peer)
+	}
+	if s.TrustCFConnectingIP {
+		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
+			if addr, err := netip.ParseAddr(cf); err == nil {
+				return addrSourceKey(addr)
+			}
+		}
+	}
+	if xffVals := r.Header.Values("X-Forwarded-For"); len(xffVals) > 0 {
+		parts := strings.Split(strings.Join(xffVals, ","), ",")
+		var leftmostValid netip.Addr
+		for i := len(parts) - 1; i >= 0; i-- {
+			addr, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
+			if err != nil {
+				continue
+			}
+			addr = addr.Unmap()
+			leftmostValid = addr
+			if !s.isTrustedProxy(addr) {
+				return addrSourceKey(addr)
+			}
+		}
+		if leftmostValid.IsValid() {
+			return addrSourceKey(leftmostValid)
+		}
+	}
+	return addrSourceKey(peer)
+}
+
+// AdminHandler serves the relay's administrative endpoints (/healthz, /revocations/*, /owner-slot*)
+// on a dedicated (typically loopback) listener, independent of PublicOrigin Host matching.
+func (s *Server) AdminHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			w.Header().Set("content-type", "application/json")
+			w.Header().Set("cache-control", "no-store")
+			w.Write([]byte(`{"ok":true,"version":"` + Version + `"}`))
+		case "/revocations/push":
+			s.handleRevocationPush(w, r)
+		case "/revocations/stream":
+			s.handleRevocationStream(w, r)
+		case "/owner-slot/claim":
+			s.handleOwnerSlotClaim(w, r)
+		case "/owner-slot/transfer":
+			s.handleOwnerSlotTransfer(w, r)
+		case "/owner-slot":
+			s.handleOwnerSlotGet(w, r)
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	})
+}
+
 func parseRoute(path string) (role, nodeID string, ok bool) {
 	if id, found := strings.CutPrefix(path, "/v1/node/"); found && !strings.Contains(id, "/") {
 		return "node", id, true
@@ -303,7 +424,8 @@ func parseRoute(path string) (role, nodeID string, ok bool) {
 	return "", "", false
 }
 
-func (s *Server) maxActivePerNode() int { return orDefault(s.MaxActivePerNode, ActiveMax) }
+func (s *Server) maxActivePerNode() int  { return orDefault(s.MaxActivePerNode, ActiveMax) }
+func (s *Server) maxPendingPerNode() int { return orDefault(s.MaxPendingPerNode, PendingMax) }
 
 // Queued is the memory every socket's queued and partly read messages hold now.
 func (s *Server) Queued() int64 { return s.queued.Load() }
@@ -344,18 +466,38 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"ok":true,"version":"` + Version + `"}`))
 		return
 	case "/revocations/push":
+		if s.DisablePublicAdmin {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		s.handleRevocationPush(w, r)
 		return
 	case "/revocations/stream":
+		if s.DisablePublicAdmin {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		s.handleRevocationStream(w, r)
 		return
 	case "/owner-slot/claim":
+		if s.DisablePublicAdmin {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		s.handleOwnerSlotClaim(w, r)
 		return
 	case "/owner-slot/transfer":
+		if s.DisablePublicAdmin {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		s.handleOwnerSlotTransfer(w, r)
 		return
 	case "/owner-slot":
+		if s.DisablePublicAdmin {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		s.handleOwnerSlotGet(w, r)
 		return
 	}
@@ -372,18 +514,43 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad node id", http.StatusBadRequest)
 		return
 	}
-	var ent *Entitlement
+	var (
+		ent            *Entitlement
+		wsRejectCode   uint16
+		wsRejectReason string
+	)
 	if role == "node" {
 		var status int
 		var msg string
-		ent, status, msg = s.verifyUplinkEntitlement(r, nodeID)
+		ent, status, wsRejectCode, msg = s.verifyUplinkEntitlement(r, nodeID)
 		if status != 0 {
 			http.Error(w, msg, status)
 			return
 		}
+		wsRejectReason = msg
+	} else {
+		ent, wsRejectCode, wsRejectReason = s.verifyClientEntitlement(r)
 	}
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		http.Error(w, "websocket upgrade required", http.StatusUpgradeRequired)
+		return
+	}
+	if wsRejectCode != 0 {
+		k := &sock{srv: s, nodeID: nodeID, ip: s.clientSourceKey(r)}
+		ok, _ := s.reserve(k, false)
+		if !ok {
+			http.Error(w, "too many sockets", http.StatusTooManyRequests)
+			return
+		}
+		defer s.handlers.Done()
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			CompressionMode:    websocket.CompressionDisabled,
+			InsecureSkipVerify: true,
+		})
+		if err == nil {
+			_ = ws.Close(websocket.StatusCode(wsRejectCode), wsRejectReason)
+		}
+		s.unreserve(k)
 		return
 	}
 	var claims *JWTClaims
@@ -417,7 +584,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ownerAcct = firstNonEmpty(claims.AccountID, claims.Subject)
 		ownerLineage = claims.OwnerLineageID
 	}
-	if s.IsJWTRevokedAt(jwtJTI, jwtSub, nodeID, jwtIAT) {
+	if (claims != nil || ent == nil) && s.IsJWTRevokedAt(jwtJTI, jwtSub, nodeID, jwtIAT) {
 		http.Error(w, "token revoked", http.StatusUnauthorized)
 		return
 	}
@@ -430,7 +597,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	k := &sock{
 		srv:            s,
 		nodeID:         nodeID,
-		ip:             sourceKey(r.RemoteAddr),
+		ip:             s.clientSourceKey(r),
 		ent:            ent,
 		jwtJTI:         jwtJTI,
 		jwtSub:         jwtSub,
@@ -439,7 +606,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ownerAccountID: ownerAcct,
 		ownerLineageID: ownerLineage,
 	}
-	k.control = (role == "client" || role == "tunnel") && r.URL.Query().Get(wire.ChannelParam) == wire.ChannelControl
+	if (role == "client" || role == "tunnel") && r.URL.Query().Get(wire.ChannelParam) == wire.ChannelControl {
+		if s.entitlementRequired() || ent != nil {
+			k.control = ent != nil && ent.HasControlScope()
+		} else {
+			k.control = true
+		}
+	}
 	ok, victim := s.reserve(k, role == "node")
 	if !ok {
 		http.Error(w, "too many sockets", http.StatusTooManyRequests)
@@ -545,7 +718,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.release(k)
 	// Re-check revocation, JWT expiry, and canonical owner lineage after joining s.socks so no concurrent
 	// RevokeJWT or TransferOwnerSlot can slip through the handshake window.
-	if s.IsJWTRevokedAt(k.jwtJTI, k.jwtSub, k.nodeID, k.jwtIAT) || (!k.jwtExpiresAt.IsZero() && !k.jwtExpiresAt.After(s.clockNow())) {
+	if k.ent != nil && s.Entitlements != nil && s.Entitlements.isRevokedAt(k.ent, s.entitlementNow()) {
+		rm.mu.Lock()
+		rm.closeSock(k, wire.CodeRelayAuth)
+		rm.mu.Unlock()
+		k.out.wait()
+		return
+	}
+	if ((k.jwtJTI != "" || k.jwtSub != "" || k.ent == nil) && s.IsJWTRevokedAt(k.jwtJTI, k.jwtSub, k.nodeID, k.jwtIAT)) || (!k.jwtExpiresAt.IsZero() && !k.jwtExpiresAt.After(s.clockNow())) {
 		rm.mu.Lock()
 		rm.closeSock(k, CodeRevoked)
 		rm.mu.Unlock()
@@ -712,6 +892,12 @@ func (s *Server) entitlementRequired() bool {
 	return s.RequireEntitlement
 }
 
+// multiTenantEntitlement reports strict multi-tenant mode (--require-entitlement without a
+// single-mesh --entitlement-room), where explicit host/phone scopes are strictly enforced.
+func (s *Server) multiTenantEntitlement() bool {
+	return s.entitlementRequired() && s.Entitlements != nil && s.Entitlements.ExpectedRoom == ""
+}
+
 func (s *Server) entitlementNow() time.Time {
 	if s.Entitlements != nil && s.Entitlements.Now != nil {
 		return s.Entitlements.Now()
@@ -722,9 +908,6 @@ func (s *Server) entitlementNow() time.Time {
 func (s *Server) verifyEntitlementToken(r *http.Request, token string) (*Entitlement, error) {
 	if s.Entitlements == nil {
 		return nil, ErrEntitlementUntrusted
-	}
-	if s.entitlementRequired() && s.Entitlements.ExpectedRoom == "" {
-		return nil, ErrEntitlementDenied
 	}
 	var (
 		ent *Entitlement
@@ -748,34 +931,69 @@ func (s *Server) verifyEntitlementToken(r *http.Request, token string) (*Entitle
 	return ent, nil
 }
 
-func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entitlement, int, string) {
+func (s *Server) verifyClientEntitlement(r *http.Request) (*Entitlement, uint16, string) {
 	token := extractEntitlementToken(r)
 	if token == "" {
 		if s.entitlementRequired() {
-			return nil, http.StatusForbidden, "relay entitlement required"
+			return nil, wire.CodeNotAdmitted, "relay entitlement required"
 		}
 		return nil, 0, ""
 	}
 	if s.Entitlements == nil {
-		return nil, http.StatusForbidden, "relay entitlement verifier not configured"
+		return nil, wire.CodeNotAdmitted, "relay entitlement verifier not configured"
 	}
 	ent, err := s.verifyEntitlementToken(r, token)
 	if err != nil {
 		if errors.Is(err, ErrEntitlementRevoked) {
-			return nil, http.StatusForbidden, "relay entitlement revoked"
+			return nil, wire.CodeRelayAuth, "relay entitlement revoked"
 		}
-		return nil, http.StatusForbidden, "invalid relay entitlement"
+		return nil, wire.CodeNotAdmitted, "invalid relay entitlement"
 	}
 	if !ent.CanRelay() {
-		return nil, http.StatusForbidden, "relay disabled for entitlement"
+		return nil, wire.CodeNotAdmitted, "relay disabled for entitlement"
 	}
-	if !ent.AllowsScope("relay", "uplink", "relay:uplink") {
-		return nil, http.StatusForbidden, "entitlement scope denied"
-	}
-	if ent.NodeID == "" || ent.NodeID != nodeID {
-		return nil, http.StatusForbidden, "entitlement node mismatch"
+	if s.multiTenantEntitlement() {
+		if !ent.HasClientScope() {
+			return nil, wire.CodeRelayAuth, "entitlement scope denied"
+		}
+	} else if !ent.AllowsScope("relay", "client", "relay:client", "tunnel", "relay:tunnel", "uplink", "relay:uplink", "control", "relay:control") {
+		return nil, wire.CodeRelayAuth, "entitlement scope denied"
 	}
 	return ent, 0, ""
+}
+
+func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entitlement, int, uint16, string) {
+	token := extractEntitlementToken(r)
+	if token == "" {
+		if s.entitlementRequired() {
+			return nil, http.StatusForbidden, 0, "relay entitlement required"
+		}
+		return nil, 0, 0, ""
+	}
+	if s.Entitlements == nil {
+		return nil, http.StatusForbidden, 0, "relay entitlement verifier not configured"
+	}
+	ent, err := s.verifyEntitlementToken(r, token)
+	if err != nil {
+		if errors.Is(err, ErrEntitlementRevoked) {
+			return nil, http.StatusForbidden, 0, "relay entitlement revoked"
+		}
+		return nil, http.StatusForbidden, 0, "invalid relay entitlement"
+	}
+	if !ent.CanRelay() {
+		return nil, http.StatusForbidden, 0, "relay disabled for entitlement"
+	}
+	if s.multiTenantEntitlement() {
+		if !ent.HasUplinkScope() {
+			return nil, 0, wire.CodeRelayAuth, "entitlement uplink scope required"
+		}
+	} else if !ent.AllowsScope("relay", "uplink", "relay:uplink") {
+		return nil, http.StatusForbidden, 0, "entitlement scope denied"
+	}
+	if ent.NodeID == "" || ent.NodeID != nodeID {
+		return nil, http.StatusForbidden, 0, "entitlement node mismatch"
+	}
+	return ent, 0, 0, ""
 }
 
 // RevokeEntitlement records jti in the server's EntitlementVerifier (when configured) and
@@ -794,30 +1012,58 @@ func (s *Server) RevokeEntitlement(jti string, until time.Time) int {
 }
 
 // RevokeAccountEntitlements revokes accountID in the server's EntitlementVerifier and kicks all
-// active uplinks and account-room connections authenticated for accountID.
+// active uplinks, clients, tunnels and account-room connections authenticated for accountID.
 func (s *Server) RevokeAccountEntitlements(accountID string, until time.Time) int {
+	return s.RevokeAccountEntitlementsBefore(accountID, s.entitlementNow(), until)
+}
+
+// RevokeAccountEntitlementsBefore revokes entitlements for accountID issued at or before revokedAt
+// and kicks matching active sockets.
+func (s *Server) RevokeAccountEntitlementsBefore(accountID string, revokedAt, until time.Time) int {
 	if accountID == "" {
 		return 0
 	}
+	now := s.entitlementNow()
+	if revokedAt.IsZero() {
+		revokedAt = now
+	}
+	revokedAt = revokedAt.UTC()
 	if s.Entitlements != nil {
-		s.Entitlements.RevokeAccountAt(accountID, until, s.entitlementNow())
+		s.Entitlements.RevokeAccountBefore(accountID, revokedAt, until, now)
 	}
 	return s.kickEntitlements(func(ent *Entitlement) bool {
-		return ent != nil && ent.AccountID == accountID
+		if ent == nil || ent.AccountID != accountID {
+			return false
+		}
+		return ent.IssuedAt <= 0 || !time.Unix(ent.IssuedAt, 0).UTC().After(revokedAt)
 	})
 }
 
 // RevokeNodeEntitlements revokes nodeID in the server's EntitlementVerifier and kicks all active
-// uplinks and account-room connections authenticated for nodeID.
+// uplinks, clients, tunnels and account-room connections authenticated for nodeID.
 func (s *Server) RevokeNodeEntitlements(nodeID string, until time.Time) int {
+	return s.RevokeNodeEntitlementsBefore(nodeID, s.entitlementNow(), until)
+}
+
+// RevokeNodeEntitlementsBefore revokes entitlements for nodeID issued at or before revokedAt
+// and kicks matching active sockets.
+func (s *Server) RevokeNodeEntitlementsBefore(nodeID string, revokedAt, until time.Time) int {
 	if nodeID == "" {
 		return 0
 	}
+	now := s.entitlementNow()
+	if revokedAt.IsZero() {
+		revokedAt = now
+	}
+	revokedAt = revokedAt.UTC()
 	if s.Entitlements != nil {
-		s.Entitlements.RevokeNodeAt(nodeID, until, s.entitlementNow())
+		s.Entitlements.RevokeNodeBefore(nodeID, revokedAt, until, now)
 	}
 	return s.kickEntitlements(func(ent *Entitlement) bool {
-		return ent != nil && ent.NodeID == nodeID
+		if ent == nil || ent.NodeID != nodeID {
+			return false
+		}
+		return ent.IssuedAt <= 0 || !time.Unix(ent.IssuedAt, 0).UTC().After(revokedAt)
 	})
 }
 
@@ -827,24 +1073,31 @@ func (s *Server) kickEntitlements(match func(*Entitlement) bool) int {
 		rm *room
 	}
 	s.mu.Lock()
-	var targets []target
+	var clients, uplinks []target
 	for k := range s.socks {
-		if k.role == roleNode && k.ent != nil && match(k.ent) {
-			targets = append(targets, target{k: k, rm: k.room})
+		if k.ent == nil || !match(k.ent) {
+			continue
+		}
+		if k.role == roleNode {
+			uplinks = append(uplinks, target{k: k, rm: k.room})
+		} else {
+			clients = append(clients, target{k: k, rm: k.room})
 		}
 	}
 	s.mu.Unlock()
 	kicked := 0
-	for _, t := range targets {
-		if t.rm == nil {
-			continue
+	for _, list := range [][]target{clients, uplinks} {
+		for _, t := range list {
+			if t.rm == nil {
+				continue
+			}
+			t.rm.mu.Lock()
+			if !t.k.closed {
+				t.rm.fail(t.k, wire.CodeRelayAuth)
+				kicked++
+			}
+			t.rm.mu.Unlock()
 		}
-		t.rm.mu.Lock()
-		if !t.k.closed {
-			t.rm.fail(t.k, wire.CodeRelayAuth)
-			kicked++
-		}
-		t.rm.mu.Unlock()
 	}
 	kicked += s.kickAccountRoomEntitlements(match)
 	return kicked
@@ -1194,6 +1447,47 @@ func (rm *room) acceptUplink(k *sock, origin string) {
 	rm.armJWTExpiry(k)
 }
 
+// checkClientAccount enforces tenant isolation between an authenticated client/tunnel and the
+// target room's uplink account. Returns 4404 (CodeOffline) on cross-tenant mismatch so foreign
+// online nodes are indistinguishable from offline nodes (zero presence oracle). rm.mu held.
+func (rm *room) checkClientAccount(k *sock) bool {
+	if !rm.srv.entitlementRequired() && (k.ent == nil || rm.uplink == nil || rm.uplink.ent == nil) {
+		return true
+	}
+	if rm.uplink == nil || rm.uplink.ent == nil || k.ent == nil || k.ent.AccountID != rm.uplink.ent.AccountID {
+		k.closed = true
+		rm.srv.ended(k, wire.CodeOffline)
+		k.out.close(wire.CodeOffline)
+		return false
+	}
+	return true
+}
+
+// armEntitlementExpiry schedules a live 4403 close when k.ent expires (or closes immediately if
+// already expired). rm.mu held.
+func (rm *room) armEntitlementExpiry(k *sock) bool {
+	if k.ent == nil || k.ent.ExpiresAt <= 0 {
+		return true
+	}
+	skew := DefaultEntitlementSkew
+	if rm.srv.Entitlements != nil {
+		skew = rm.srv.Entitlements.skew()
+	}
+	rem := time.Unix(k.ent.ExpiresAt, 0).Add(skew).Sub(rm.srv.entitlementNow())
+	if rem <= 0 {
+		rm.fail(k, wire.CodeRelayAuth)
+		return false
+	}
+	k.entExpiry = time.AfterFunc(rem, func() {
+		rm.mu.Lock()
+		defer rm.mu.Unlock()
+		if !k.closed {
+			rm.fail(k, wire.CodeRelayAuth)
+		}
+	})
+	return true
+}
+
 // acceptClient opens a session, or closes the socket 4404 at once when the node is offline.
 func (rm *room) acceptClient(k *sock) bool {
 	rm.mu.Lock()
@@ -1206,6 +1500,21 @@ func (rm *room) acceptClient(k *sock) bool {
 		rm.srv.ended(k, wire.CodeOffline)
 		k.out.close(wire.CodeOffline)
 		return false
+	}
+	if !rm.checkClientAccount(k) {
+		return false
+	}
+	if k.ent != nil && k.ent.ExpiresAt > 0 {
+		skew := DefaultEntitlementSkew
+		if rm.srv.Entitlements != nil {
+			skew = rm.srv.Entitlements.skew()
+		}
+		if time.Unix(k.ent.ExpiresAt, 0).Add(skew).Sub(rm.srv.entitlementNow()) <= 0 {
+			k.closed = true
+			rm.srv.ended(k, wire.CodeRelayAuth)
+			k.out.close(wire.CodeRelayAuth)
+			return false
+		}
 	}
 	// An account past its cap admits no metered session; control sessions still open.
 	if ok, code := rm.admit(k.control); !ok {
@@ -1240,6 +1549,9 @@ func (rm *room) acceptClient(k *sock) bool {
 	open := wire.Frame{Type: wire.FrameOpen, SID: k.sid}.Encode()
 	up.out.pushReserved(open, sessionFrameCost)
 	up.sent += uint64(len(open))
+	if !rm.armEntitlementExpiry(k) {
+		return false
+	}
 	return true
 }
 
@@ -1258,11 +1570,12 @@ func (rm *room) makePendingRoom(ip string) {
 	rm.makePendingRoomFor(ip, nil)
 }
 
-// makePendingRoomFor enforces PendingMax and returns how many evicted pending streams belonged to
+// makePendingRoomFor enforces maxPendingPerNode and returns how many evicted pending streams belonged to
 // callerTunnel (0 when callerTunnel is nil).
 func (rm *room) makePendingRoomFor(ip string, callerTunnel *sock) int {
 	evictedOwn := 0
-	for len(rm.pendingClients) >= PendingMax {
+	pendingCap := rm.srv.maxPendingPerNode()
+	for len(rm.pendingClients) >= pendingCap {
 		bySource := make(map[string][]*sock, len(rm.pendingClients))
 		for _, c := range rm.pendingClients {
 			bySource[c.ip] = append(bySource[c.ip], c)
@@ -1388,23 +1701,8 @@ func (rm *room) authenticate(k *sock, answer []byte) {
 		rm.fail(k, wire.CodeRelayAuth)
 		return
 	}
-	if k.ent != nil && k.ent.ExpiresAt > 0 {
-		skew := DefaultEntitlementSkew
-		if rm.srv.Entitlements != nil {
-			skew = rm.srv.Entitlements.skew()
-		}
-		rem := time.Unix(k.ent.ExpiresAt, 0).Add(skew).Sub(rm.srv.entitlementNow())
-		if rem <= 0 {
-			rm.fail(k, wire.CodeRelayAuth)
-			return
-		}
-		k.entExpiry = time.AfterFunc(rem, func() {
-			rm.mu.Lock()
-			defer rm.mu.Unlock()
-			if !k.closed {
-				rm.fail(k, wire.CodeRelayAuth)
-			}
-		})
+	if !rm.armEntitlementExpiry(k) {
+		return
 	}
 	if old := rm.uplink; old != nil {
 		rm.dropUplink(old, wire.CodeReplaced)
@@ -1414,7 +1712,7 @@ func (rm *room) authenticate(k *sock, answer []byte) {
 	rm.srv.mu.Lock()
 	rm.srv.authedLocked(k)
 	rm.srv.bindRoomAccountLocked(rm, k.ent)
-	rm.srv.bindRoomQuotaLocked(rm)
+	rm.srv.bindRoomQuotaLocked(rm, k.ent)
 	rm.srv.mu.Unlock()
 	rm.uplink = k
 	if f := rm.srv.Hooks.OnUplink; f != nil {
@@ -1499,12 +1797,17 @@ func (rm *room) toClient(c *sock, payload []byte) {
 		if !rm.mayForward(c, len(payload)) {
 			return
 		}
-		if !t.out.offerTunnelFrame(c.clientSID, c.sid, payload) {
+		var reached bool
+		if !t.out.offerTunnelFrameWith(c.clientSID, c.sid, payload, func() {
+			reached = rm.chargeForwarded(c, len(payload), false)
+		}) {
 			rm.endSession(c, wire.CodeTimeout)
 			return
 		}
 		t.sent += wireLen
-		rm.forwarded(c, len(payload), false)
+		if reached {
+			rm.finishOverCap()
+		}
 		return
 	}
 	if c.sent-c.acked+uint64(len(payload)) > SocketWindow {
@@ -1516,12 +1819,17 @@ func (rm *room) toClient(c *sock, payload []byte) {
 	}
 	// A full budget or source share ends the session whose client is not reading: its queue holds
 	// the memory.
-	if !c.out.offer(payload, 0) {
+	var reached bool
+	if !c.out.offerWith(payload, 0, func() {
+		reached = rm.chargeForwarded(c, len(payload), false)
+	}) {
 		rm.endSession(c, wire.CodeTimeout)
 		return
 	}
 	c.sent += uint64(len(payload))
-	rm.forwarded(c, len(payload), false)
+	if reached {
+		rm.finishOverCap()
+	}
 }
 
 // heavyFairShare returns the uplink window or queue fair-share limit for a session whose own
@@ -1579,15 +1887,22 @@ func (rm *room) onClientData(c *sock, payload []byte) {
 		}
 	}
 	// Data toward an uplink never ends another queue: when it does not fit, only its session ends.
-	if up.sent-up.acked+uint64(frameLen) > limit || qTotal+cost > qLimit || !up.out.offerFrame(c.sid, payload) {
+	var reached bool
+	var beforePush func()
+	if !c.pending {
+		beforePush = func() {
+			reached = rm.chargeForwarded(c, len(payload), true)
+		}
+	}
+	if up.sent-up.acked+uint64(frameLen) > limit || qTotal+cost > qLimit || !up.out.offerFrameWith(c.sid, payload, beforePush) {
 		rm.endSession(c, wire.CodeTimeout)
 		return
 	}
 	up.sent += uint64(frameLen)
 	c.upEnd = up.sent
 	c.upUnacked = mine
-	if !c.pending {
-		rm.forwarded(c, len(payload), true)
+	if reached {
+		rm.finishOverCap()
 	}
 }
 

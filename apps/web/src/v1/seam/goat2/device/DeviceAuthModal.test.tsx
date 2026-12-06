@@ -540,4 +540,120 @@ describe("DeviceRuntimeAuthCard", () => {
     container.remove();
     triggerButton.remove();
   });
+
+  it("supports Refresh button, multi-device USB selector, setup guide deep link, and real host errors without leaking pairing code (PD-209, PD-210)", async () => {
+    let listAttempt = 0;
+    const pairedUdids: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/device/physical-ios/devices")) {
+        listAttempt++;
+        if (listAttempt === 1) {
+          return Response.json({ devices: [] });
+        }
+        return Response.json({
+          devices: [
+            { udid: "USB-1", name: "Work iPhone", transport: "usb", paired_wifi: false, allow_control: false },
+            { udid: "USB-2", name: "QA iPad", transport: "usb", paired_wifi: false, allow_control: false },
+          ],
+        });
+      }
+      if (url.endsWith("/api/device/physical-ios/USB-2/pair-wifi")) {
+        pairedUdids.push("USB-2");
+        return new Response(JSON.stringify({ error: "Device must be unlocked before Wi-Fi pairing" }), { status: 409 });
+      }
+      if (url.endsWith("/api/device/adb/connect")) {
+        return new Response(JSON.stringify({ error: "Connection refused by 192.168.1.42:40123" }), { status: 400 });
+      }
+      return Response.json(sampleState());
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <AppAtomRegistryProvider>
+            <DeviceAuthModal
+              open
+              onOpenChange={vi.fn()}
+              environmentId={ENV_ID}
+              state={sampleState()}
+              canConfigure
+            />
+          </AppAtomRegistryProvider>
+        </V1Boundary>,
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+    });
+    expect(listAttempt).toBe(1);
+
+    // Setup guide link points to live trygoat.ai phone guide.
+    const guideLink = document.body.querySelector<HTMLAnchorElement>('a[href="https://trygoat.ai/phone/#ios-pairing"]');
+    expect(guideLink).not.toBeNull();
+
+    // Click Refresh to discover two USB devices.
+    const refreshBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Refresh",
+    )!;
+    expect(refreshBtn).toBeDefined();
+    await act(async () => {
+      refreshBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(document.body.querySelector("select")).not.toBeNull();
+    });
+    const select = document.body.querySelector<HTMLSelectElement>("select")!;
+    expect([...select.options].map((o) => o.value)).toEqual(["USB-1", "USB-2"]);
+
+    // Select the second USB device and trigger Save Wi-Fi pairing; real host error is surfaced.
+    await act(async () => {
+      select.value = "USB-2";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const saveBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Save Wi-Fi pairing",
+    )!;
+    await act(async () => {
+      saveBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(pairedUdids).toEqual(["USB-2"]);
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+        "Device must be unlocked before Wi-Fi pairing",
+      );
+    });
+
+    // Switch to Android tab: failed connect shows real error message.
+    const androidTab = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+      (b) => b.textContent?.trim() === "Android",
+    )!;
+    await act(async () => {
+      androidTab.click();
+    });
+    const connectInput = document.body.querySelector<HTMLInputElement>('input[placeholder="192.168.1.42:40123"]')!;
+    await act(async () => {
+      setInputValue(connectInput, "192.168.1.42:40123");
+    });
+    const connectBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Connect",
+    )!;
+    await act(async () => {
+      connectBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+        "Connection refused by 192.168.1.42:40123",
+      );
+    });
+
+    act(() => root.unmount());
+    container.remove();
+  });
 });

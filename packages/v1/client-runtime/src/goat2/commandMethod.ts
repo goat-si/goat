@@ -62,6 +62,7 @@ import {
   getGoat2ThreadFollowUpMode,
   getGoat2ThreadProviderInstanceId,
   getGoat2ThreadSeq,
+  recordGoat2AttachmentThread,
 } from "./threadRegistry.ts";
 import {
   Goat2CommandError,
@@ -1135,7 +1136,7 @@ const REMOTE_FORWARDED_COMMANDS: ReadonlyArray<string> = [
   "thread.settle", "thread.unsettle", "thread.auto-settle.set", "thread.snooze", "thread.unsnooze", "thread.pin", "thread.unpin",
   "thread.runtime-mode.set", "thread.interaction-mode.set", "thread.model-selection.set", "prepared-run.retry", "queue.resume",
   "subagent.stop", "queued-run.edit", "queued-run.cancel", "queued-run.reorder", "queued-message.promote-to-steer", "checkpoint.rollback",
-  // Rename and title regeneration only: a worktree or branch change of a remote thread is refused below.
+  // Rename and title regeneration; workspace-only metadata updates use their own capability below.
   "thread.metadata.update",
 ];
 
@@ -1145,7 +1146,21 @@ export function dispatchGoat2Command(
 ): Effect.Effect<OrchestrationV2DispatchCommandResult, unknown> {
   const threadId = "threadId" in input ? input.threadId : undefined;
   const remote = threadId === undefined ? null : decodeRemoteMachineThreadId(threadId);
-  // Fork, merge back and side chats name their threads in other fields; a remote thread there would
+  if (input.type === "thread.merge_back") {
+    const fork = decodeRemoteMachineThreadId(input.sourceThreadId);
+    const origin = decodeRemoteMachineThreadId(input.targetThreadId);
+    if (fork?.nodeId !== origin?.nodeId) {
+      return Effect.fail(dispatchError(input, "Merge-back requires the fork and its origin to be on the same machine.", "unsupported"));
+    }
+    if (fork) {
+      return buildCommandBody(wire, input).pipe(
+        Effect.flatMap(body => wire.command(body, { clientRequestId: input.commandId })),
+        Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
+        Effect.mapError(error => mapDispatchError(input, error)),
+      );
+    }
+  }
+  // Fork and side chats name their threads in other fields; a remote thread there would
   // reach the paired host as a foreign id, so refuse before anything is sent.
   const linkedThreadIds = [
     "sourceThreadId" in input ? input.sourceThreadId : undefined,
@@ -1200,10 +1215,12 @@ export function dispatchGoat2Command(
     // With host status remoteThreadCommands the paired host also forwards these (REMOTE_THREAD_OPS since
     // "remoteThreadCommands"); the body check below still refuses anything the table does not route.
     const forwarded = wire.remoteThreadCommands() === true ? REMOTE_FORWARDED_COMMANDS : [];
-    if (input.type === "thread.metadata.update" && (input.worktreePath !== undefined || input.branch !== undefined)) {
+    const workspaceChange = input.type === "thread.metadata.update" && (input.worktreePath !== undefined || input.branch !== undefined);
+    // A combined rename and move needs two writes; keep it refused rather than silently dropping either part.
+    if (workspaceChange && (input.title !== undefined || input.regenerateTitle === true)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
-    if (!deleteOrArchive && ![...REMOTE_CONTROL_COMMANDS, ...forwarded].includes(input.type)) {
+    if (!workspaceChange && !deleteOrArchive && ![...REMOTE_CONTROL_COMMANDS, ...forwarded].includes(input.type)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
     // Attachments are draft uploads on the paired host; it carries their bytes to the thread's machine before the send
@@ -1211,7 +1228,7 @@ export function dispatchGoat2Command(
     return buildCommandBody(wire, input).pipe(
       Effect.flatMap((body) => {
         // Only frames the host forwards to the thread's machine leave here (REMOTE_THREAD_OPS, shared with web).
-        const op = remoteThreadOp(body.type, { remoteThreadCommands: wire.remoteThreadCommands(), remoteSecretAnswers: wire.remoteSecretAnswers(), remoteAssets: wire.remoteAssets(), remoteSkills: wire.remoteSkills() });
+        const op = remoteThreadOp(body.type, { remoteThreadCommands: wire.remoteThreadCommands(), remoteThreadWorkspace: wire.remoteThreadWorkspace(), remoteSecretAnswers: wire.remoteSecretAnswers(), remoteAssets: wire.remoteAssets(), remoteSkills: wire.remoteSkills() });
         if (op?.remote !== "owner") {
           const target = wireThread(threadId, wire);
           const message = op?.remote === "unsupported"
@@ -1270,6 +1287,21 @@ export function dispatchGoat2Command(
       wire.command(body, { clientRequestId: input.commandId }).pipe(
         Effect.mapError((error) => mapDispatchError(input, error)),
         Effect.flatMap((value) => {
+          if (input.type === "message.dispatch" && input.attachments.length > 0) {
+            for (const att of input.attachments) {
+              recordGoat2AttachmentThread(wire, att.id, input.threadId);
+            }
+          }
+          if (
+            input.type === "thread.create" &&
+            typeof value?.threadId === "string" &&
+            value.threadId.length > 0 &&
+            input.initialMessage?.attachments !== undefined
+          ) {
+            for (const att of input.initialMessage.attachments) {
+              recordGoat2AttachmentThread(wire, att.id, value.threadId);
+            }
+          }
           if (input.type === "thread.create" && input.sideChatOf !== undefined && !value?.threadId) {
             return Effect.fail(dispatchError(input, "Host did not return a created threadId"));
           }
@@ -1709,6 +1741,9 @@ export function launchGoat2Thread(
             );
           }
           const threadId = ThreadId.make(value.threadId);
+          for (const att of rawAttachments) {
+            recordGoat2AttachmentThread(wire, att.id, threadId);
+          }
           return Effect.succeed<OrchestrationV2ThreadLaunchResult>({
             threadId,
             projection: buildLaunchThreadProjection(threadId, input),

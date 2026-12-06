@@ -109,6 +109,8 @@ impl AssetService {
         Ok(AssetUrl {
             relative_url: format!("{ROUTE_PREFIX}/{token}/{name}"),
             expires_at: expires_at_ms,
+            image_dimensions: owner.image_dimensions,
+            file_revision: owner.file_revision.clone(),
         })
     }
 

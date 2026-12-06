@@ -1,3 +1,4 @@
+import { useSafeGT } from "../../i18n/safeGT";
 import { MobileMemoryMoveControl } from "./MemoryMoveControl";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type {
@@ -46,19 +47,20 @@ export function MobileMemoryOriginPicker({
   fromLink?: ScopedThreadRef;
   onChange: (origin?: ScopedThreadRef) => void;
 }) {
+  const gt = useSafeGT();
   const conversations = useThreadShells().filter(
     (thread) => thread.environmentId === environmentId,
   );
   const linked = fromLink && !conversations.some((thread) => thread.id === fromLink.threadId);
   const items = [
-    { id: "all", title: "Any conversation" },
-    ...(linked ? [{ id: fromLink.threadId, title: "This conversation" }] : []),
+    { id: "all", title: gt("Any conversation") },
+    ...(linked ? [{ id: fromLink.threadId, title: gt("This conversation") }] : []),
     ...conversations.map((thread) => ({
       id: thread.id,
-      title: thread.id === fromLink?.threadId ? "This conversation" : thread.title,
+      title: thread.id === fromLink?.threadId ? gt("This conversation") : thread.title,
     })),
   ];
-  const title = items.find((item) => item.id === origin?.threadId)?.title ?? "Any conversation";
+  const title = items.find((item) => item.id === origin?.threadId)?.title ?? gt("Any conversation");
   return (
     <Menu
       actions={items}
@@ -75,9 +77,9 @@ export function MobileMemoryOriginPicker({
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Saved from conversation · ${title}`}
+        accessibilityLabel={gt("Saved from conversation · {title}", { title })}
       >
-        <Copy>{`Saved from conversation · ${title}`}</Copy>
+        <Copy>{gt("Saved from conversation · {title}", { title })}</Copy>
       </Pressable>
     </Menu>
   );
@@ -111,6 +113,7 @@ export function useMobileMemoryBatch(
   items: readonly MemoryItem[],
   readItems: () => readonly MemoryItem[],
 ) {
+  const gt = useSafeGT();
   const permitted = useAtomValue(memory.forget.permissionAtom(environmentId));
   const allowed = enabled && permitted;
   const live = useMemoryLifetime(environmentId);
@@ -174,7 +177,9 @@ export function useMobileMemoryBatch(
     return (
       <SettingsSwitchRow
         key={memoryId}
-        label={preview === undefined ? hidden : `Select memory ${memoryId.slice(-8)}`}
+        label={
+          preview === undefined ? hidden : gt("Select memory {id}", { id: memoryId.slice(-8) })
+        }
         {...(preview === undefined ? {} : { subtitle: preview })}
         disabled={state.busy}
         value={checked}
@@ -192,7 +197,7 @@ export function useMobileMemoryBatch(
     controls: !allowed ? null : (
       <>
         <Action
-          label={state.selecting ? "Done selecting" : "Select memories"}
+          label={state.selecting ? gt("Done selecting") : gt("Select memories")}
           disabled={state.busy}
           onPress={() => (state.selecting ? set(emptyBatch(key)) : patch({ selecting: true }))}
         />
@@ -211,17 +216,17 @@ export function useMobileMemoryBatch(
         ) : null}
         {state.selecting ? (
           <Action
-            label={`Forget ${state.selected.size}`}
+            label={gt("Forget {count}", { count: state.selected.size })}
             tone="danger"
             disabled={!state.selected.size || state.busy}
             onPress={() => patch({ confirmation: true })}
           />
         ) : null}
         {state.results.length ? (
-          <SettingsSection title="Forget results">
+          <SettingsSection title={gt("Forget results")}>
             {state.results.map(({ request, status, reason }) => (
               <Copy key={request.memoryId}>
-                Memory {request.memoryId.slice(-8)} · {status}
+                {gt("Memory {id} · {status}", { id: request.memoryId.slice(-8), status })}
                 {reason ? ` · ${reason}` : ""}
               </Copy>
             ))}
@@ -229,9 +234,11 @@ export function useMobileMemoryBatch(
         ) : null}
         {state.confirmation ? (
           <MemoryConfirmation
-            title={`Forget ${state.selected.size} memories?`}
-            message="Forgotten memories will also be removed from other devices when they sync."
-            label="Confirm forget"
+            title={gt("Forget {count} memories?", { count: state.selected.size })}
+            message={gt(
+              "Forgotten memories will also be removed from other devices when they sync.",
+            )}
+            label={gt("Confirm forget")}
             onConfirm={() => void submit()}
             onClose={() => patch({ confirmation: false })}
           />
@@ -250,6 +257,7 @@ export function MobileMemorySuggestions({
   memorySpaceId: MemorySpaceId;
   onSaved: () => void;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const atom = memory.suggestions({ environmentId, input: { memorySpaceId } });
   const list = useAtomValue(atom);
@@ -269,29 +277,29 @@ export function MobileMemorySuggestions({
     if (action === "accept") {
       const result = await accept(target);
       if (!live()) return;
-      if (result._tag !== "Success") setNotice("Could not accept this suggestion.");
+      if (result._tag !== "Success") setNotice(gt("Could not accept this suggestion."));
       else if (result.value.status === "refused")
         setNotice(result.value.reason.replaceAll("_", " "));
       else {
-        if (result.value.status === "accepted") setNotice("Memory saved");
+        if (result.value.status === "accepted") setNotice(gt("Memory saved"));
         onSaved();
       }
     } else {
       const result = await dismiss(target);
       if (!live()) return;
-      if (result._tag !== "Success") setNotice("Could not dismiss this suggestion.");
+      if (result._tag !== "Success") setNotice(gt("Could not dismiss this suggestion."));
     }
     setBusy(null);
     registry.refresh(atom);
   }
   return (
-    <SettingsSection title="Suggestions">
+    <SettingsSection title={gt("Suggestions")}>
       {notice ? <Copy>{notice}</Copy> : null}
-      {list._tag === "Failure" ? <Copy>Could not load suggestions</Copy> : null}
+      {list._tag === "Failure" ? <Copy>{gt("Could not load suggestions")}</Copy> : null}
       {!suggestions?.length ? (
         <>
-          {suggestions ? <Copy>No pending suggestions</Copy> : null}
-          <Action label="Show suggestions" onPress={() => registry.refresh(atom)} />
+          {suggestions ? <Copy>{gt("No pending suggestions")}</Copy> : null}
+          <Action label={gt("Show suggestions")} onPress={() => registry.refresh(atom)} />
         </>
       ) : null}
       {suggestions?.map((suggestion) => (
@@ -299,16 +307,16 @@ export function MobileMemorySuggestions({
           <Copy>{suggestion.text}</Copy>
           <Copy>
             {suggestion.state === "accepting"
-              ? "Waiting for the memory hub"
+              ? gt("Waiting for the memory hub")
               : suggestion.reason.replaceAll("_", " ")}
           </Copy>
           <Action
-            label="Accept"
+            label={gt("Accept")}
             disabled={!allowed || busy !== null || suggestion.state === "accepting"}
             onPress={() => void act(suggestion.suggestionId, "accept")}
           />
           <Action
-            label="Dismiss"
+            label={gt("Dismiss")}
             disabled={!canDismiss || busy !== null || suggestion.state === "accepting"}
             onPress={() => void act(suggestion.suggestionId, "dismiss")}
           />

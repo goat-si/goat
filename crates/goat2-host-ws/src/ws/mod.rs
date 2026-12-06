@@ -9,6 +9,7 @@ mod push_fold;
 pub mod remote_panel;
 pub mod remote_settings;
 mod remote_thread;
+mod storage_measure;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_ping;
 mod warm_thread;
@@ -168,12 +169,48 @@ impl WriterPause {
 /// an unsubscribe, the connection's end) retires its frames ([Outgoing::live]) and then aborts
 /// its task: a frame it had queued and one its task queues before it stops are never written,
 /// so the next subscription under that subId starts clean.
+type PreviewSubCounts =
+    Arc<std::sync::Mutex<HashMap<(ThreadId, goat2_contracts::PreviewFrameSurface), usize>>>;
+
+struct PreviewSubGuard {
+    counts: PreviewSubCounts,
+    queue: Arc<LiveViewControlQueue>,
+    thread_id: ThreadId,
+    surface: goat2_contracts::PreviewFrameSurface,
+}
+
+impl Drop for PreviewSubGuard {
+    fn drop(&mut self) {
+        let remaining = {
+            let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+            match counts.get_mut(&(self.thread_id.clone(), self.surface)) {
+                Some(n) if *n > 1 => {
+                    *n -= 1;
+                    *n
+                }
+                Some(_) => {
+                    counts.remove(&(self.thread_id.clone(), self.surface));
+                    0
+                }
+                None => 0,
+            }
+        };
+        if remaining == 0 {
+            self.queue
+                .release_thread_now(&self.thread_id, self.surface, None);
+        }
+    }
+}
+
 struct Sub {
     handle: JoinHandle<()>,
     resync: Option<mpsc::UnboundedSender<ItemId>>,
     live: Option<Arc<AtomicBool>>,
     /// A thread subscription's hold on its thread as the connection's focus ([push::PushPolicy]).
     _focus: Option<push::FocusGuard>,
+    /// A preview subscription's hold on `(thread_id, surface)` so `Unsubscribe`, `sub_id`
+    /// replacement, or disconnect synchronously releases any active live-view takeover lease.
+    _preview_guard: Option<PreviewSubGuard>,
     /// A push/1 cards subscription's `set_cards_open` input.
     cards_open: Option<mpsc::UnboundedSender<Vec<goat2_contracts::CardKey>>>,
 }
@@ -188,11 +225,16 @@ impl Sub {
             resync,
             live,
             _focus: None,
+            _preview_guard: None,
             cards_open: None,
         }
     }
     fn with_focus(mut self, focus: push::FocusGuard) -> Self {
         self._focus = Some(focus);
+        self
+    }
+    fn with_preview_guard(mut self, guard: PreviewSubGuard) -> Self {
+        self._preview_guard = Some(guard);
         self
     }
 }
@@ -456,6 +498,8 @@ fn subscribe_preview_frames(
     tx: &Tx,
     sub_id: String,
     thread_id: ThreadId,
+    surface: Option<goat2_contracts::PreviewFrameSurface>,
+    tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
     bundle_id: Option<String>,
     target: Option<String>,
     max_width: Option<u32>,
@@ -471,48 +515,566 @@ fn subscribe_preview_frames(
         );
         return None;
     }
-    let Some(hub) = host.preview_frames() else {
-        send(
+    match surface.unwrap_or_default() {
+        goat2_contracts::PreviewFrameSurface::Browser => {
+            let Some(hub) = host.browser_preview_frames() else {
+                send(
+                    tx,
+                    HostFrame::PreviewFrame {
+                        sub_id,
+                        thread_id,
+                        event: goat2_contracts::PreviewFrameEvent::Unavailable {
+                            reason: goat2_contracts::PreviewFrameNoPicture::Unsupported,
+                        },
+                    },
+                );
+                return None;
+            };
+            let watch = crate::screen::live_frames::BrowserPreviewWatch {
+                thread_id: thread_id.clone(),
+                tab_id: tab_id.map(|id| id.as_str().to_owned()),
+                ask: crate::screen::live_frames::BrowserViewerAsk::clamped(
+                    max_width,
+                    frame_interval_ms,
+                ),
+            };
+            let mut rx = hub.subscribe(watch);
+            let slot = PreviewFrameSlot::new(rx.state_signal(), sub_id.clone(), thread_id.clone());
+            let tx = tx.tagged();
+            let live = tx.live.clone();
+            let handle = tokio::spawn(async move {
+                while let Some((event, gate_gen, carry_private)) = rx.next_stamped().await {
+                    let frame = HostFrame::PreviewFrame {
+                        sub_id: sub_id.clone(),
+                        thread_id: thread_id.clone(),
+                        event,
+                    };
+                    if slot.put(frame, gate_gen, carry_private) {
+                        enqueue(
+                            &tx,
+                            Outgoing {
+                                body: Body::PreviewFrame { slot: slot.clone() },
+                                live: None,
+                            },
+                        );
+                    }
+                }
+            });
+            Some(Sub::new(handle, None, live))
+        }
+        goat2_contracts::PreviewFrameSurface::Desktop => {
+            let Some(hub) = host.preview_frames() else {
+                send(
+                    tx,
+                    HostFrame::PreviewFrame {
+                        sub_id,
+                        thread_id,
+                        event: goat2_contracts::PreviewFrameEvent::Unavailable {
+                            reason: goat2_contracts::PreviewFrameNoPicture::Unsupported,
+                        },
+                    },
+                );
+                return None;
+            };
+            let watch = crate::cua::live_frames::PreviewFrameWatch {
+                thread_id: thread_id.clone(),
+                bundle_id,
+                target,
+                ask: crate::cua::live_frames::ViewerAsk::clamped(max_width, frame_interval_ms),
+            };
+            let mut rx = hub.subscribe(watch);
+            let slot = PreviewFrameSlot::new(rx.state_signal(), sub_id.clone(), thread_id.clone());
+            let tx = tx.tagged();
+            let live = tx.live.clone();
+            let handle = tokio::spawn(async move {
+                while let Some((event, gate_gen, carry_private)) = rx.next_stamped().await {
+                    let frame = HostFrame::PreviewFrame {
+                        sub_id: sub_id.clone(),
+                        thread_id: thread_id.clone(),
+                        event,
+                    };
+                    if slot.put(frame, gate_gen, carry_private) {
+                        enqueue(
+                            &tx,
+                            Outgoing {
+                                body: Body::PreviewFrame { slot: slot.clone() },
+                                live: None,
+                            },
+                        );
+                    }
+                }
+            });
+            Some(Sub::new(handle, None, live))
+        }
+    }
+}
+
+fn live_view_control_err(code: &str, message: impl Into<String>) -> goat2_contracts::CommandError {
+    let surface_code = match code {
+        "invalid_request" => goat2_contracts::AgentSurfaceErrorCode::InvalidRequest,
+        "not_allowed" => goat2_contracts::AgentSurfaceErrorCode::PermissionDenied,
+        "not_in_control" => goat2_contracts::AgentSurfaceErrorCode::Conflict,
+        _ => goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+    };
+    goat2_contracts::CommandError {
+        code: surface_code,
+        reason: code.to_owned(),
+        message: message.into(),
+        retryable: false,
+        details: None,
+    }
+}
+
+const LIVE_VIEW_CONTROL_QUEUE_CAP: usize = 64;
+
+enum LiveViewControlOp {
+    Take {
+        req_id: String,
+        alive: goat2_host_screen::screen::live_control::ControlAlive,
+        thread_id: ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+    },
+    Release {
+        req_id: String,
+        thread_id: ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+    },
+    Input {
+        req_id: String,
+        thread_id: ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+        event: goat2_contracts::LiveViewInputEvent,
+    },
+}
+
+type LiveViewThreadAliveMap =
+    HashMap<(ThreadId, goat2_contracts::PreviewFrameSurface), Arc<AtomicBool>>;
+
+/// Bounded per-connection FIFO worker for live-view takeover/release/input frames.
+/// Preserves exact wire order (Mouse Down -> Up, Key Down -> Up, Take -> Input -> Release),
+/// prevents unbounded task spawning on high-frequency pointer bursts, and guarantees that
+/// `Unsubscribe`, `sub_id` replacement, and explicit "Give back" releases NEVER fail or drop
+/// when the 64-slot input queue is full (Rules 4 & 5).
+struct LiveViewControlQueue {
+    host: Arc<dyn WsHost>,
+    tx: Tx,
+    conn_id: u64,
+    op_tx: mpsc::Sender<LiveViewControlOp>,
+    thread_alive: std::sync::Mutex<LiveViewThreadAliveMap>,
+}
+
+impl Drop for LiveViewControlQueue {
+    fn drop(&mut self) {
+        self.revoke_all_thread_tokens();
+    }
+}
+
+impl LiveViewControlQueue {
+    fn spawn(host: Arc<dyn WsHost>, tx: Tx, conn_id: u64) -> Self {
+        let (op_tx, mut op_rx) = mpsc::channel::<LiveViewControlOp>(LIVE_VIEW_CONTROL_QUEUE_CAP);
+        let worker_host = host.clone();
+        let worker_tx = tx.clone();
+        tokio::spawn(async move {
+            while let Some(op) = op_rx.recv().await {
+                match op {
+                    LiveViewControlOp::Take {
+                        req_id,
+                        alive,
+                        thread_id,
+                        surface,
+                        tab_id,
+                    } => {
+                        let reply = match surface {
+                            goat2_contracts::PreviewFrameSurface::Browser => {
+                                match worker_host.browser_preview_frames() {
+                                    Some(hub) => {
+                                        let revoke_tx = worker_tx.clone();
+                                        let on_revoked = Arc::new(move |control| {
+                                            send(
+                                                &revoke_tx,
+                                                HostFrame::LiveViewControlChanged { control },
+                                            );
+                                        });
+                                        match hub
+                                            .take_control(
+                                                conn_id,
+                                                alive,
+                                                &thread_id,
+                                                tab_id.as_ref().map(|t| t.as_str()),
+                                                Some(on_revoked),
+                                            )
+                                            .await
+                                        {
+                                            Ok(control) => HostFrame::command_ok(
+                                                req_id,
+                                                goat2_contracts::CommandValue {
+                                                    live_view_control: Some(Box::new(control)),
+                                                    ..goat2_contracts::CommandValue::default()
+                                                },
+                                            ),
+                                            Err(err) => HostFrame::command_err(
+                                                req_id,
+                                                live_view_control_err(err.code, err.message),
+                                            ),
+                                        }
+                                    }
+                                    None => HostFrame::command_err(
+                                        req_id,
+                                        live_view_control_err(
+                                            "not_available",
+                                            "Browser live view is not available on this host.",
+                                        ),
+                                    ),
+                                }
+                            }
+                            goat2_contracts::PreviewFrameSurface::Desktop => {
+                                match worker_host.preview_frames() {
+                                    Some(hub) => {
+                                        let revoke_tx = worker_tx.clone();
+                                        let on_revoked = Arc::new(move |control| {
+                                            send(
+                                                &revoke_tx,
+                                                HostFrame::LiveViewControlChanged { control },
+                                            );
+                                        });
+                                        match hub
+                                            .take_control(conn_id, alive, &thread_id, on_revoked)
+                                            .await
+                                        {
+                                            Ok(control) => HostFrame::command_ok(
+                                                req_id,
+                                                goat2_contracts::CommandValue {
+                                                    live_view_control: Some(Box::new(control)),
+                                                    ..goat2_contracts::CommandValue::default()
+                                                },
+                                            ),
+                                            Err(err) => HostFrame::command_err(
+                                                req_id,
+                                                live_view_control_err(err.code, err.message),
+                                            ),
+                                        }
+                                    }
+                                    None => HostFrame::command_err(
+                                        req_id,
+                                        live_view_control_err(
+                                            "not_available",
+                                            "Desktop computer-use live view is not available on this host.",
+                                        ),
+                                    ),
+                                }
+                            }
+                        };
+                        send(&worker_tx, reply);
+                    }
+                    LiveViewControlOp::Release {
+                        req_id,
+                        thread_id,
+                        surface,
+                        tab_id,
+                    } => {
+                        let control_result = match surface {
+                            goat2_contracts::PreviewFrameSurface::Browser => {
+                                match worker_host.browser_preview_frames() {
+                                    Some(hub) => {
+                                        hub.release_control(
+                                            conn_id,
+                                            &thread_id,
+                                            tab_id.as_ref().map(|t| t.as_str()),
+                                        )
+                                        .await
+                                    }
+                                    None => Ok(goat2_contracts::LiveViewControlState {
+                                        thread_id,
+                                        surface,
+                                        tab_id,
+                                        controller: goat2_contracts::LiveViewController::None,
+                                        can_operate: false,
+                                        generation: 0,
+                                        viewport_width: None,
+                                        viewport_height: None,
+                                    }),
+                                }
+                            }
+                            goat2_contracts::PreviewFrameSurface::Desktop => {
+                                match worker_host.preview_frames() {
+                                    Some(hub) => hub.release_control(conn_id, &thread_id).await,
+                                    None => Ok(goat2_contracts::LiveViewControlState {
+                                        thread_id,
+                                        surface,
+                                        tab_id,
+                                        controller: goat2_contracts::LiveViewController::None,
+                                        can_operate: false,
+                                        generation: 0,
+                                        viewport_width: None,
+                                        viewport_height: None,
+                                    }),
+                                }
+                            }
+                        };
+                        let reply = match control_result {
+                            Ok(control) => HostFrame::command_ok(
+                                req_id,
+                                goat2_contracts::CommandValue {
+                                    live_view_control: Some(Box::new(control)),
+                                    ..goat2_contracts::CommandValue::default()
+                                },
+                            ),
+                            Err(err) => HostFrame::command_err(
+                                req_id,
+                                live_view_control_err(err.code, err.message),
+                            ),
+                        };
+                        send(&worker_tx, reply);
+                    }
+                    LiveViewControlOp::Input {
+                        req_id,
+                        thread_id,
+                        surface,
+                        tab_id,
+                        event,
+                    } => {
+                        let reply = match surface {
+                            goat2_contracts::PreviewFrameSurface::Browser => {
+                                match worker_host.browser_preview_frames() {
+                                    Some(hub) => match hub
+                                        .send_input(
+                                            conn_id,
+                                            &thread_id,
+                                            tab_id.as_ref().map(|t| t.as_str()),
+                                            event,
+                                        )
+                                        .await
+                                    {
+                                        Ok(ack) => HostFrame::command_ok(
+                                            req_id,
+                                            goat2_contracts::CommandValue {
+                                                live_view_input: Some(Box::new(ack)),
+                                                ..goat2_contracts::CommandValue::default()
+                                            },
+                                        ),
+                                        Err(err) => HostFrame::command_err(
+                                            req_id,
+                                            live_view_control_err(err.code, err.message),
+                                        ),
+                                    },
+                                    None => HostFrame::command_err(
+                                        req_id,
+                                        live_view_control_err(
+                                            "not_available",
+                                            "Browser live view is not available on this host.",
+                                        ),
+                                    ),
+                                }
+                            }
+                            goat2_contracts::PreviewFrameSurface::Desktop => {
+                                match worker_host.preview_frames() {
+                                    Some(hub) => {
+                                        match hub.send_input(conn_id, &thread_id, event).await {
+                                            Ok(ack) => HostFrame::command_ok(
+                                                req_id,
+                                                goat2_contracts::CommandValue {
+                                                    live_view_input: Some(Box::new(ack)),
+                                                    ..goat2_contracts::CommandValue::default()
+                                                },
+                                            ),
+                                            Err(err) => HostFrame::command_err(
+                                                req_id,
+                                                live_view_control_err(err.code, err.message),
+                                            ),
+                                        }
+                                    }
+                                    None => HostFrame::command_err(
+                                        req_id,
+                                        live_view_control_err(
+                                            "not_available",
+                                            "Desktop computer-use live view is not available on this host.",
+                                        ),
+                                    ),
+                                }
+                            }
+                        };
+                        send(&worker_tx, reply);
+                    }
+                }
+            }
+        });
+        Self {
+            host,
             tx,
-            HostFrame::PreviewFrame {
-                sub_id,
-                thread_id,
-                event: goat2_contracts::PreviewFrameEvent::Unavailable {
-                    reason: goat2_contracts::PreviewFrameNoPicture::Unsupported,
+            conn_id,
+            op_tx,
+            thread_alive: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn thread_token(
+        &self,
+        thread_id: &ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+    ) -> Arc<AtomicBool> {
+        let mut map = self.thread_alive.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry((thread_id.clone(), surface))
+            .or_insert_with(|| Arc::new(AtomicBool::new(true)))
+            .clone()
+    }
+
+    pub(super) fn revoke_all_thread_tokens(&self) {
+        let mut map = self.thread_alive.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, flag) in map.drain() {
+            flag.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// Synchronously cancels any queued or in-flight takeover and releases every active lease held
+    /// by this connection on `(thread_id, surface)` (never subject to the 64-slot queue cap).
+    pub(super) fn release_thread_now(
+        &self,
+        thread_id: &ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+    ) -> goat2_contracts::LiveViewControlState {
+        if let Some(flag) = self
+            .thread_alive
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(thread_id.clone(), surface))
+        {
+            flag.store(false, Ordering::SeqCst);
+        }
+        match surface {
+            goat2_contracts::PreviewFrameSurface::Browser => {
+                match self.host.browser_preview_frames() {
+                    Some(hub) => hub.release_thread_for_connection(
+                        self.conn_id,
+                        thread_id,
+                        tab_id.as_ref().map(|t| t.as_str()),
+                    ),
+                    None => goat2_contracts::LiveViewControlState {
+                        thread_id: thread_id.clone(),
+                        surface,
+                        tab_id,
+                        controller: goat2_contracts::LiveViewController::None,
+                        can_operate: false,
+                        generation: 0,
+                        viewport_width: None,
+                        viewport_height: None,
+                    },
+                }
+            }
+            goat2_contracts::PreviewFrameSurface::Desktop => match self.host.preview_frames() {
+                Some(hub) => hub.release_thread_for_connection(self.conn_id, thread_id),
+                None => goat2_contracts::LiveViewControlState {
+                    thread_id: thread_id.clone(),
+                    surface,
+                    tab_id,
+                    controller: goat2_contracts::LiveViewController::None,
+                    can_operate: false,
+                    generation: 0,
+                    viewport_width: None,
+                    viewport_height: None,
                 },
             },
+        }
+    }
+
+    pub(super) fn enqueue_take(
+        &self,
+        req_id: String,
+        conn_alive: Arc<AtomicBool>,
+        thread_id: ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+    ) {
+        let alive = goat2_host_screen::screen::live_control::ControlAlive::with_thread(
+            conn_alive,
+            self.thread_token(&thread_id, surface),
         );
-        return None;
-    };
-    let watch = crate::cua::live_frames::PreviewFrameWatch {
-        thread_id: thread_id.clone(),
-        bundle_id,
-        target,
-        ask: crate::cua::live_frames::ViewerAsk::clamped(max_width, frame_interval_ms),
-    };
-    let mut rx = hub.subscribe(watch);
-    let slot = PreviewFrameSlot::new(rx.state_signal(), sub_id.clone(), thread_id.clone());
-    let tx = tx.tagged();
-    let live = tx.live.clone();
-    let handle = tokio::spawn(async move {
-        while let Some((event, gate_gen, carry_private)) = rx.next_stamped().await {
-            let frame = HostFrame::PreviewFrame {
-                sub_id: sub_id.clone(),
-                thread_id: thread_id.clone(),
-                event,
+        if let Err(err) = self.op_tx.try_send(LiveViewControlOp::Take {
+            req_id: req_id.clone(),
+            alive,
+            thread_id,
+            surface,
+            tab_id,
+        }) {
+            let msg = match err {
+                mpsc::error::TrySendError::Full(_) => "Live-view input queue is full; slow down.",
+                mpsc::error::TrySendError::Closed(_) => "Live-view control session closed.",
             };
-            if slot.put(frame, gate_gen, carry_private) {
-                enqueue(
-                    &tx,
-                    Outgoing {
-                        body: Body::PreviewFrame { slot: slot.clone() },
-                        live: None,
-                    },
+            send(
+                &self.tx,
+                HostFrame::command_err(req_id, live_view_control_err("overloaded", msg)),
+            );
+        }
+    }
+
+    pub(super) fn enqueue_release(
+        &self,
+        req_id: String,
+        thread_id: ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+    ) {
+        if let Err(err) = self.op_tx.try_send(LiveViewControlOp::Release {
+            req_id,
+            thread_id,
+            surface,
+            tab_id,
+        }) {
+            // Queue is full or closed: NEVER drop or reject an explicit "Give back" release
+            // (Rule 4). Synchronously drop the lease, cancel queued takes, and reply ok.
+            let op = match err {
+                mpsc::error::TrySendError::Full(op) | mpsc::error::TrySendError::Closed(op) => op,
+            };
+            if let LiveViewControlOp::Release {
+                req_id,
+                thread_id,
+                surface,
+                tab_id,
+            } = op
+            {
+                let control = self.release_thread_now(&thread_id, surface, tab_id);
+                send(
+                    &self.tx,
+                    HostFrame::command_ok(
+                        req_id,
+                        goat2_contracts::CommandValue {
+                            live_view_control: Some(Box::new(control)),
+                            ..goat2_contracts::CommandValue::default()
+                        },
+                    ),
                 );
             }
         }
-    });
-    Some(Sub::new(handle, None, live))
+    }
+
+    pub(super) fn enqueue_input(
+        &self,
+        req_id: String,
+        thread_id: ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+        event: goat2_contracts::LiveViewInputEvent,
+    ) {
+        if let Err(err) = self.op_tx.try_send(LiveViewControlOp::Input {
+            req_id: req_id.clone(),
+            thread_id,
+            surface,
+            tab_id,
+            event,
+        }) {
+            let msg = match err {
+                mpsc::error::TrySendError::Full(_) => "Live-view input queue is full; slow down.",
+                mpsc::error::TrySendError::Closed(_) => "Live-view control session closed.",
+            };
+            send(
+                &self.tx,
+                HostFrame::command_err(req_id, live_view_control_err("overloaded", msg)),
+            );
+        }
+    }
 }
 
 /// The person's side of a remote thread's live preview (H6): the owner gates and captures; this
@@ -1114,6 +1676,16 @@ fn over_cap_refusal(
         },
     }
 }
+fn extract_client_frame_id(value: &Value, key: &str) -> Option<String> {
+    let id = value.get(key)?.as_str()?;
+    if id.is_empty()
+        || id.encode_utf16().count() > goat2_contracts::limits::CLIENT_FRAME_ID_MAX_UTF16
+    {
+        return None;
+    }
+    Some(id.to_owned())
+}
+
 fn error(
     tx: &Tx,
     sub_id: Option<String>,
@@ -1206,6 +1778,10 @@ fn bad_frame_message(value: Option<&Value>, parse: Option<&serde_json::Error>) -
 }
 static NEXT_UI_CONN_ID: AtomicU64 = AtomicU64::new(1);
 
+pub(super) fn next_live_view_conn_id() -> u64 {
+    NEXT_UI_CONN_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 struct UiConnGuard {
     host: Arc<dyn WsHost>,
     conn_id: u64,
@@ -1217,6 +1793,12 @@ impl Drop for UiConnGuard {
         // Mark dead BEFORE calling disconnect_ui so any detached command task racing into
         // InterestState either sees alive==false or runs before disconnect_ui removes conn_id.
         self.alive.store(false, Ordering::SeqCst);
+        if let Some(hub) = self.host.browser_preview_frames() {
+            hub.release_all_for_connection(self.conn_id);
+        }
+        if let Some(hub) = self.host.preview_frames() {
+            hub.release_all_for_connection(self.conn_id);
+        }
         self.host.disconnect_ui(self.conn_id);
         warm_thread::release_conn(self.conn_id);
     }
@@ -1233,6 +1815,12 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     let (mut sink, mut stream) = socket.split();
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
+    let live_view_queue = Arc::new(LiveViewControlQueue::spawn(
+        app.host.clone(),
+        tx.clone(),
+        conn_id,
+    ));
+    let preview_sub_counts: PreviewSubCounts = Arc::new(std::sync::Mutex::new(HashMap::new()));
     // This connection's desktop tab relay attachment, once it attached with the relay credential.
     let mut relay_seq: Option<u64> = None;
     let mut subs: HashMap<String, Sub> = HashMap::new();
@@ -1360,7 +1948,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             } else if let Some(req_id) = unknown_send_mode(&value) {
                                 send(&tx, HostFrame::command_err(req_id, crate::api::command_error(crate::api::Reason::InvalidParams, UNKNOWN_SEND_MODE)));
                             } else {
-                                error(&tx,None,None,"bad_frame",bad_frame_message(Some(&value),None));
+                                let bad_sub_id = extract_client_frame_id(&value, "subId");
+                                let bad_req_id = extract_client_frame_id(&value, "reqId");
+                                error(&tx, bad_sub_id, bad_req_id, "bad_frame", bad_frame_message(Some(&value), None));
                             }
                             continue;
                         } };
@@ -1409,7 +1999,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::TerminalInput { .. }
                                 | ClientFrame::TerminalResize { .. }
                                 | ClientFrame::SubscribeWorkspace { .. }
-                                | ClientFrame::VcsDiff { .. }
+                                | ClientFrame::VcsCommits { .. }
+        | ClientFrame::VcsDiff { .. }
                                 | ClientFrame::VcsPatch { .. }
                                 | ClientFrame::VcsDiffFileContents { .. }
                                 | ClientFrame::GitStatus { .. }
@@ -1482,7 +2073,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             if matches!(
                                 frame,
-                                ClientFrame::VcsDiff { .. }
+                                ClientFrame::VcsCommits { .. }
+                                    | ClientFrame::VcsDiff { .. }
                                     | ClientFrame::VcsPatch { .. }
                                     | ClientFrame::VcsDiffFileContents { .. }
                             ) {
@@ -1635,9 +2227,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
-                            ClientFrame::ScreenTabEvent { thread_key, tab_ref, kind, reset, controller, .. } => {
+                            ClientFrame::ScreenTabEvent { thread_key, tab_ref, kind, reset, controller, title, url, .. } => {
                                 match (app.host.screen_relay(), relay_seq) {
-                                    (Some(relay), Some(seq)) => { relay.event_with_controller(seq, &thread_key, &tab_ref, &kind, reset.as_ref(), controller.as_ref()); }
+                                    (Some(relay), Some(seq)) => { relay.event_with_metadata(seq, &thread_key, &tab_ref, &kind, reset.as_ref(), controller.as_ref(), title.as_deref().zip(url.as_deref())); }
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
@@ -1675,7 +2267,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 include_inherited,
                             } => {
                                 subs.remove(&sub_id);
-                                let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes}; let local_ui = phone.is_none();
+                                let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
                                 let budget = TailBudget::from_subscribe(compact_window, max_turns, max_bytes);
                                 let accept_batches = accept_batches == Some(true);
                                 // The open thread is the connection's focus: its card is never held (push/1).
@@ -1684,7 +2276,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     if remote_thread::is_remote(&*host, machine.as_ref()) {
                                         let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited };
                                         remote_thread::forward(host,tx,machine.expect("remote machine"),frame,Some(resync_rx)).await;
-                                    } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,local_ui).await }
+                                    } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,true).await }
                                 }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live).with_focus(focus));
                             }
                             ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); subs.remove(&sub_id); }
@@ -1711,13 +2303,28 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             ClientFrame::Pong { .. } => {}
                             // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
-                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace, base_ref, .. } => {
+                            ClientFrame::VcsCommits { req_id, thread_id, run_id, .. } => {
                                 let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
                                 let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
-                                    let answer = crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true),base_ref.as_ref().map(|b| b.as_str())).await;
+                                    let answer=crate::checkpoint::serve_commits(store.as_ref(),&svc,&thread_id,run_id.as_ref()).await;
                                     tx.wait_drained().await;
-                                    match answer { Some(diff) => send(&tx,HostFrame::VcsDiff { machine: None,req_id,thread_id,diff}), None => error(&tx,None,Some(req_id),"thread_not_found","no such thread") }
+                                    match answer { Ok(list) => send(&tx,HostFrame::VcsCommits { machine: None,req_id,thread_id,list }), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
+                                    drop(slot);
+                                });
+                            }
+                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace, base_ref, commit_sha, .. } => {
+                                if let Err((code,message)) = crate::checkpoint::validate_commit_selector(&scope, commit_sha.as_deref()) { error(&tx,None,Some(req_id),code,message); continue; }
+                                let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
+                                let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
+                                let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
+                                    let answer = if let Some(sha) = commit_sha.as_deref() {
+                                        crate::checkpoint::serve_commit_diff(store.as_ref(),&svc,&thread_id,run_id.as_ref(),sha,ignore_whitespace.unwrap_or(true)).await
+                                    } else {
+                                        crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true),base_ref.as_ref().map(|b| b.as_str())).await.ok_or(("thread_not_found", "no such thread".to_owned()))
+                                    };
+                                    tx.wait_drained().await;
+                                    match answer { Ok(diff) => send(&tx,HostFrame::VcsDiff { machine: None,req_id,thread_id,diff}), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
                                     drop(slot);
                                 });
                             }
@@ -1814,24 +2421,131 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 sub_id,
                                 thread_id,
                                 machine: _,
+                                surface,
+                                tab_id,
                                 bundle_id,
                                 target,
                                 max_width,
                                 frame_interval_ms,
                             } => {
                                 subs.remove(&sub_id);
+                                let effective_surface =
+                                    surface.unwrap_or(goat2_contracts::PreviewFrameSurface::Desktop);
+                                let guard_tid = thread_id.clone();
                                 if let Some(sub) = subscribe_preview_frames(
                                     &app.host,
                                     &tx,
                                     sub_id.clone(),
                                     thread_id,
+                                    surface,
+                                    tab_id,
                                     bundle_id,
                                     target,
                                     max_width,
                                     frame_interval_ms,
                                 ) {
+                                    *preview_sub_counts
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .entry((guard_tid.clone(), effective_surface))
+                                        .or_insert(0) += 1;
+                                    let sub = sub.with_preview_guard(PreviewSubGuard {
+                                        counts: preview_sub_counts.clone(),
+                                        queue: live_view_queue.clone(),
+                                        thread_id: guard_tid,
+                                        surface: effective_surface,
+                                    });
                                     subs.insert(sub_id, sub);
                                 }
+                            }
+                            ClientFrame::LiveViewTakeControl {
+                                req_id,
+                                client_request_id: _,
+                                thread_id,
+                                machine: _,
+                                surface,
+                                tab_id,
+                            } => {
+                                if surface == goat2_contracts::PreviewFrameSurface::Desktop
+                                    && preview_sub_counts
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .get(&(thread_id.clone(), surface))
+                                        .copied()
+                                        .unwrap_or(0)
+                                        == 0
+                                {
+                                    send(
+                                        &tx,
+                                        HostFrame::command_err(
+                                            req_id,
+                                            live_view_control_err(
+                                                "not_available",
+                                                "Open desktop live view before taking control.",
+                                            ),
+                                        ),
+                                    );
+                                    continue;
+                                }
+                                live_view_queue.enqueue_take(
+                                    req_id,
+                                    conn_alive.clone(),
+                                    thread_id,
+                                    surface,
+                                    tab_id,
+                                );
+                            }
+                            ClientFrame::LiveViewReleaseControl {
+                                req_id,
+                                client_request_id: _,
+                                thread_id,
+                                machine: _,
+                                surface,
+                                tab_id,
+                            } => {
+                                live_view_queue.enqueue_release(
+                                    req_id,
+                                    thread_id,
+                                    surface,
+                                    tab_id,
+                                );
+                            }
+                            ClientFrame::LiveViewInput {
+                                req_id,
+                                thread_id,
+                                machine: _,
+                                surface,
+                                tab_id,
+                                event,
+                            } => {
+                                if surface == goat2_contracts::PreviewFrameSurface::Desktop
+                                    && preview_sub_counts
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .get(&(thread_id.clone(), surface))
+                                        .copied()
+                                        .unwrap_or(0)
+                                        == 0
+                                {
+                                    send(
+                                        &tx,
+                                        HostFrame::command_err(
+                                            req_id,
+                                            live_view_control_err(
+                                                "not_available",
+                                                "Open desktop live view before sending input.",
+                                            ),
+                                        ),
+                                    );
+                                    continue;
+                                }
+                                live_view_queue.enqueue_input(
+                                    req_id,
+                                    thread_id,
+                                    surface,
+                                    tab_id,
+                                    event,
+                                );
                             }
                             ClientFrame::QueryUsage { req_id, refresh } => {
                                 let host = app.host.clone();
@@ -1864,6 +2578,33 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                             );
                                         }
                                     }
+                                });
+                            }
+                            ClientFrame::ClientSettingsGet { req_id, .. } => {
+                                let reply = match app.host.read_client_preferences() {
+                                    Ok(value) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue {
+                                        onboarding_started_at: value.onboarding_started_at,
+                                        onboarding_completed_at: value.onboarding_completed_at,
+                                        default_model_selection: value.default_model_selection,
+                                        main_bot_model_chosen_by_person: app.host.main_bot_model_chosen_by_person(),
+                                        ..Default::default()
+                                    }),
+                                    Err(error) => HostFrame::command_err(req_id, *error),
+                                };
+                                send(&tx, reply);
+                            }
+                            ClientFrame::MeasureStorage { req_id, .. } => {
+                                let host = app.host.clone();
+                                let tx = tx.clone();
+                                tokio::spawn(async move {
+                                    let reply = match storage_measure::measure(host.storage_measure_dir()).await {
+                                        Ok(measurement) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue {
+                                            storage_measurement: Some(Box::new(measurement)),
+                                            ..Default::default()
+                                        }),
+                                        Err(error) => HostFrame::command_err(req_id, error),
+                                    };
+                                    send(&tx, reply);
                                 });
                             }
                             ClientFrame::KeybindingsGet { req_id, .. } => {
@@ -1906,8 +2647,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 subs.remove(&sub_id);
                                 match app.host.watch_host_status() {
                                     Some(rx) => {
-                                        let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                                        let policy=push_policy.clone(); let handle=tokio::spawn(async move { fleet(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                        let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
+                                        let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
@@ -1916,8 +2657,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 subs.remove(&sub_id);
                                 match app.host.watch_host_status() {
                                     Some(rx) => {
-                                        let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                                        let policy=push_policy.clone(); let handle=tokio::spawn(async move { fleet_summary(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                        let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
+                                        let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet_summary(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
@@ -1926,9 +2667,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 subs.remove(&sub_id);
                                 match app.host.watch_host_status().filter(|_| app.host.serves_fleet_usage()) {
                                     Some(rx) => {
-                                        let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
+                                        let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
                                         let providers=app.host.watch_providers();
-                                        let policy=push_policy.clone(); let handle=tokio::spawn(async move { fleet_usage(host,rx,providers,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                        let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet_usage(host,rx,providers,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available on this host"),
                                 }
@@ -1938,7 +2679,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 match app.host.watch_host_status() {
                                     Some(rx) => {
                                         let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                                        let policy=push_policy.clone(); let push=app.options.push; let handle=tokio::spawn(async move { host_status(host,rx,tx,id,push,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                        let policy=push_policy.clone(); let push=app.options.push; let local = phone.is_none(); let handle=tokio::spawn(async move { host_status(host,rx,tx,id,push,local,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
@@ -2926,6 +3667,7 @@ async fn host_status(
     tx: Tx,
     sub_id: String,
     push: bool,
+    local: bool,
     policy: Arc<push::PushPolicy>,
 ) {
     let mut providers = host.watch_providers();
@@ -2965,10 +3707,16 @@ async fn host_status(
                         remote_delete_archive: true,
                         remote_side_chat_fork: true,
                         remote_more_thread_commands: true,
+                        remote_thread_workspace: true,
+                        remote_remove_worktree: true,
+                        remote_merge_and_receipts: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
                         keybindings: host.watch_keybindings().is_some(),
+                        storage_measure: local
+                            && cfg!(any(target_os = "linux", target_os = "macos"))
+                            && host.storage_measure_dir().is_some(),
                         remote_secret_answers: true,
                         // lane goat2_decision_free_text: a typed answer to a durable decision.
                         // The actor takes resolve_request answered + text on a decision, and
@@ -3002,6 +3750,7 @@ async fn host_status(
                         // P3-S: the desktop attaches only when this host serves the relay (the switch).
                         screen_relay: host.screen_relay().is_some_and(|relay| relay.serves()),
                         screen_relay_ready: value.screen_relay_ready,
+                        screen_relay_owner_metadata: false,
                         // P3-G: forge/PR capability switch (true when this host has a forge service).
                         forge: host.serves_forge(),
                         // Live VCS status/branch subscriptions + isolated upstream refresh.
@@ -3017,8 +3766,20 @@ async fn host_status(
                         remote_thread_context: host.serves_remote_thread_context(),
                         // lane goat2_p7_host_events S2: stall notices and work_stall_wait.
                         bot_stall_alerts: host.serves_bot_stall_alerts(),
+                        bot_stall_stop: host.serves_bot_stall_stop(),
+                        // lane goat2_p7_host_events S5: bot work rows.
+                        bot_work_ledger: host.serves_bot_work_ledger(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
                         ssh_connect: host.serves_ssh_connect(),
+                        bot_proposals: host.serves_bot_proposals(),
+                        // This tailnet's machines not in this fleet (Part 10 #2a): tailnet_peers_list.
+                        tailnet_peers: host.serves_tailnet_peers(),
+                        // Joining with a six-digit code (Part 10 #2b, Pen v1.10): the start/finish/answer commands, and
+                        // the machines waiting to join through this one (the Home's dock).
+                        code_join: host.serves_code_join(),
+                        code_joins: host.code_joins(),
+                        // lane goat2_p7_host_events S1: update_bot.tools is kept.
+                        bot_tools: host.serves_bot_tools(),
                         // Part 10 first run and account menu: identity_read / identity_set.
                         machine_identity: host.serves_machine_identity(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
@@ -3056,6 +3817,7 @@ async fn host_status(
                         } else {
                             Vec::new()
                         },
+                        bot_model_policy: host.bot_model_policy(),
                     },
                 );
                 last = Some(current);
@@ -3488,7 +4250,7 @@ async fn cards(
         answer_sent: Vec::new(),
         whole_next: true,
     };
-    let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
+    let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
     client.refold(&host, remote.as_ref(), &tx, &sub_id);
     // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill). A peer stream's writer
     // (ws/peer.rs) skips this marker: a peer's cards never start the UI backfill.
@@ -3591,6 +4353,27 @@ async fn cards(
                         },
                     );
                 }
+                Some(Ok(CardUpdate::BotProposalChanged(proposal))) => {
+                    client.flush_held(&tx, &sub_id);
+                    send(
+                        &tx,
+                        HostFrame::BotProposalChanged {
+                            sub_id: sub_id.clone(),
+                            proposal: Box::new((*proposal).clone()),
+                        },
+                    );
+                }
+                Some(Ok(CardUpdate::BotWorkChanged { bot_id, rows })) => {
+                    client.flush_held(&tx, &sub_id);
+                    send(
+                        &tx,
+                        HostFrame::BotWorkChanged {
+                            sub_id: sub_id.clone(),
+                            bot_id: bot_id.clone(),
+                            rows: (*rows).clone(),
+                        },
+                    );
+                }
                 Some(Ok(CardUpdate::BotRemoved { bot_id })) => {
                     client.flush_held(&tx, &sub_id);
                     send(
@@ -3626,7 +4409,7 @@ async fn cards(
             if let Some(r) = remote.as_mut() {
                 r.rx = r.hub.subscribe();
             }
-            seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
+            seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
             client.refold(&host, remote.as_ref(), &tx, &sub_id);
             tx.burst_done();
         } else if remote_lag && let Some(r) = remote.as_mut() {
@@ -4363,12 +5146,19 @@ impl CardsClient {
         let Some(fold) = self.fold.as_mut() else {
             return;
         };
+        let mut deferred = Vec::new();
         let mut all: Vec<goat2_contracts::ThreadCard> = host
             .store()
             .cards_after(None)
             .cards
             .into_iter()
-            .map(|card| host.serve_card(card))
+            .map(|card| {
+                let (card, unknown) = host.serve_snapshot_card(card);
+                if unknown {
+                    deferred.push(card.id.clone());
+                }
+                card
+            })
             .collect();
         if let Some(r) = remote {
             for m in r.hub.answer(None).machines {
@@ -4385,6 +5175,7 @@ impl CardsClient {
         fold.reset(all.iter(), &sent);
         self.release_unfolded(tx, sub_id);
         self.send_folds(tx, sub_id);
+        host.refresh_snapshot_cards(deferred);
     }
 
     /// `set_cards_open`: threads that stop being folded get their newest version now.
@@ -4497,13 +5288,14 @@ fn flush_push(tx: &Tx, sub_id: &str, client: &mut CardsClient, remote: Option<&m
 /// `cards_reset`. Then `bot_removed` for bots the client may still show that are gone (bots have no
 /// cursor), every bot, and `cards_caught_up` with the store's cursor, which becomes the client's.
 /// `tx` is the whole-burst sender: like the first snapshot, the answer may exceed the cap once.
-fn cards_answer(
+async fn cards_answer(
     host: &Arc<dyn WsHost>,
     tx: &Tx,
     sub_id: &str,
     client: &mut CardsClient,
     mut remote: Option<&mut RemoteSide>,
 ) -> CardsSeen {
+    let resuming = client.cursor.is_some();
     let read = host.store().cards_after(client.cursor.as_ref());
     client.whole_next = true;
     let mut seen = CardsSeen::from_cursor(match (&read.reset, &client.cursor) {
@@ -4539,17 +5331,35 @@ fn cards_answer(
                 .collect()
         })
         .unwrap_or_default();
+    // Known cards carry only cardSeq. A same-sequence unread or runtime refresh
+    // may have completed after the client disconnected.
+    let refreshed: HashSet<_> = if known_local.is_empty() {
+        HashSet::new()
+    } else {
+        host.read_refreshed_since(0)
+            .into_iter()
+            .chain(host.overlaid_threads())
+            .collect()
+    };
     let mut present: HashSet<ThreadId> = HashSet::new();
+    // A combined remote answer takes its remote snapshot in this same burst. Keep it
+    // synchronous so a remote catch-up cannot overtake a local overflow recovery.
+    let stream_local = remote.is_none() && read.cards.len() >= 32;
+    let mut sent = 0usize;
+    let mut deferred = Vec::new();
     for card in read.cards {
         if !known_local.is_empty() {
             present.insert(card.id.clone());
         }
         if seen.fresh(&card.id, card.card_seq) {
-            let card = host.serve_card(card);
+            let (card, unknown) = host.serve_snapshot_card(card);
+            if unknown {
+                deferred.push(card.id.clone());
+            }
             if client.fold.is_some() {
                 client.answer_sent.push(card.clone());
             }
-            if known_local.get(&card.id) == Some(&card.card_seq) {
+            if known_local.get(&card.id) == Some(&card.card_seq) && !refreshed.contains(&card.id) {
                 continue;
             }
             send(
@@ -4559,6 +5369,11 @@ fn cards_answer(
                     card: Box::new(card),
                 },
             );
+            // Let the socket writer deliver the first usable card while we encode the rest.
+            if stream_local && sent.is_multiple_of(32) {
+                tokio::task::yield_now().await;
+            }
+            sent += 1;
         }
     }
     let mut gone_known: Vec<&ThreadId> = known_local
@@ -4594,11 +5409,15 @@ fn cards_answer(
             && let Some(card) = store.card(&id)
             && seen.has(&card.id, card.card_seq)
         {
+            let (card, unknown) = host.serve_snapshot_card(card);
+            if unknown {
+                deferred.push(card.id.clone());
+            }
             send(
                 tx,
                 HostFrame::CardChanged {
                     sub_id: sub_id.to_owned(),
-                    card: Box::new(host.serve_card(card)),
+                    card: Box::new(card),
                 },
             );
         }
@@ -4609,6 +5428,7 @@ fn cards_answer(
     }
     let bots = host.bots();
     let current: HashSet<BotId> = bots.iter().map(|bot| bot.bot_id.clone()).collect();
+    let serves_work = host.serves_bot_work_ledger();
     let mut gone: Vec<BotId> = client.bots.difference(&current).cloned().collect();
     gone.sort();
     for bot_id in gone {
@@ -4621,6 +5441,11 @@ fn cards_answer(
         );
     }
     for bot in bots {
+        // S5 review R1 P1: rows a lagged or reset subscription missed come back with the answer
+        // (live changes are sent once, only when a bot's rows change). An empty list is sent too,
+        // so rows that left the ledger during the lag are cleared.
+        let rows = serves_work.then(|| host.bot_work_rows(&bot.bot_id));
+        let bot_id = bot.bot_id.clone();
         send(
             tx,
             HostFrame::BotChanged {
@@ -4628,6 +5453,16 @@ fn cards_answer(
                 bot: Box::new(bot),
             },
         );
+        if let Some(rows) = rows {
+            send(
+                tx,
+                HostFrame::BotWorkChanged {
+                    sub_id: sub_id.to_owned(),
+                    bot_id,
+                    rows,
+                },
+            );
+        }
     }
     // The store's cursor, read under its lock: the answer covers every change up to it, a
     // deletion included. The newest card's seq would sit below a later deletion, and every
@@ -4656,6 +5491,17 @@ fn cards_answer(
             }
         }
     }
+    // A resumed client can already hold cards that are absent from this delta. After a host
+    // restart their historical unread cache is cold too, so arrange a refresh for those cards.
+    if resuming {
+        for card in host.store().cards_after(None).cards {
+            let (card, unknown) = host.serve_snapshot_card(card);
+            if unknown {
+                deferred.push(card.id);
+            }
+        }
+    }
+    host.refresh_snapshot_cards(deferred);
     seen
 }
 
@@ -5731,6 +6577,8 @@ fn send_owner(tx: &Tx, sub: &str, thread: &ThreadId, record: crate::screen::rela
             generation: record.tab_ref.generation,
             owner: record.owner,
             sequence: record.sequence,
+            title: None,
+            url: None,
             closed: record.closed,
         },
     );
@@ -6410,6 +7258,14 @@ mod tests {
     struct Fake {
         store: Arc<LaneAStore>,
         cards: broadcast::Sender<CardUpdate>,
+        /// What [WsHost::bots] answers (none unless a test sets them).
+        bot_list: std::sync::Mutex<Vec<BotProfile>>,
+        /// What [WsHost::bot_work_rows] answers per bot.
+        work_rows: std::sync::Mutex<HashMap<BotId, Vec<goat2_contracts::BotWorkRow>>>,
+        /// What [WsHost::serves_bot_work_ledger] answers.
+        serves_work: std::sync::atomic::AtomicBool,
+        serves_stall_stop: std::sync::atomic::AtomicBool,
+        test_host_status: std::sync::Mutex<Option<crate::api::HostStatusValue>>,
         lines: broadcast::Sender<ThreadLive>,
         inject_line: std::sync::atomic::AtomicBool,
         stalled_ms: std::sync::atomic::AtomicU64,
@@ -6452,6 +7308,9 @@ mod tests {
         store_override: std::sync::Mutex<Option<Arc<dyn ThreadStore>>>,
         /// The desktop tab relay (P3-S).
         screen_relay: Arc<crate::screen::relay::TabRelay>,
+        /// Optional browser live-view frames hub for queue/control unit tests.
+        browser_preview_frames:
+            std::sync::Mutex<Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>>>,
         /// What [WsHost::search_index] answers (P5-S `search_threads`).
         search: std::sync::Mutex<Option<Arc<crate::search::SearchIndex>>>,
         /// Optional fleet snapshot for `subscribe_fleet` / `subscribe_fleet_summary` tests.
@@ -6467,6 +7326,13 @@ mod tests {
     const ANSWER_MARK: &str = "ANSWER-CONTENT-";
     #[async_trait]
     impl WsHost for Fake {
+        fn host_status(&self) -> Option<crate::api::HostStatusValue> {
+            self.test_host_status.lock().unwrap().clone()
+        }
+        fn serves_bot_stall_stop(&self) -> bool {
+            self.serves_stall_stop
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
         fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
             self.read_refreshed
                 .lock()
@@ -6487,6 +7353,11 @@ mod tests {
         }
         fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
             Some(self.screen_relay.clone())
+        }
+        fn browser_preview_frames(
+            &self,
+        ) -> Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>> {
+            self.browser_preview_frames.lock().unwrap().clone()
         }
         fn this_machine(&self) -> Option<MachineRef> {
             serde_json::from_value(json!({"nodeId": "this-host", "name": "This host"})).ok()
@@ -6518,7 +7389,18 @@ mod tests {
             }
         }
         fn bots(&self) -> Vec<BotProfile> {
-            vec![]
+            self.bot_list.lock().unwrap().clone()
+        }
+        fn serves_bot_work_ledger(&self) -> bool {
+            self.serves_work.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn bot_work_rows(&self, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow> {
+            self.work_rows
+                .lock()
+                .unwrap()
+                .get(bot_id)
+                .cloned()
+                .unwrap_or_default()
         }
         fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
             self.cards.subscribe()
@@ -6716,6 +7598,47 @@ mod tests {
             bot_work_kind: None,
         }
     }
+    #[tokio::test]
+    async fn host_status_announces_stall_stop_only_when_the_handler_serves_it() {
+        let (_dir, host, url) = setup().await;
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/host_frame/host_status.json"
+        ))
+        .unwrap();
+        *host.test_host_status.lock().unwrap() = Some(crate::api::HostStatusValue {
+            pressure: serde_json::from_value(fixture["pressure"].clone()).unwrap(),
+            disk: serde_json::from_value(fixture["disk"].clone()).unwrap(),
+            admission: serde_json::from_value(fixture["admission"].clone()).unwrap(),
+            screen_relay_ready: false,
+            provider_routes: Vec::new(),
+            git_text_generation: false,
+            folders_not_responding: Vec::new(),
+        });
+        *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+            machines: Vec::new(),
+            alerts: Vec::new(),
+            relay: None,
+        }));
+        for enabled in [false, true] {
+            host.serves_stall_stop
+                .store(enabled, std::sync::atomic::Ordering::SeqCst);
+            let mut ws = connect(&url).await;
+            write(
+                &mut ws,
+                json!({"type": "subscribe_host_status", "subId": "s"}),
+            )
+            .await;
+            let status = read_until(&mut ws, |f| f["type"] == "host_status").await;
+            assert_eq!(
+                status
+                    .get("botStallStop")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                enabled
+            );
+        }
+    }
+
     async fn setup() -> (tempfile::TempDir, Arc<Fake>, String) {
         setup_with(None).await
     }
@@ -6736,6 +7659,11 @@ mod tests {
         let host = Arc::new(Fake {
             store,
             cards,
+            bot_list: Default::default(),
+            work_rows: Default::default(),
+            serves_work: std::sync::atomic::AtomicBool::new(false),
+            serves_stall_stop: std::sync::atomic::AtomicBool::new(false),
+            test_host_status: Default::default(),
             lines,
             inject_line: std::sync::atomic::AtomicBool::new(false),
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
@@ -6768,6 +7696,7 @@ mod tests {
             screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
                 crate::screen::relay::new_credential(),
             )),
+            browser_preview_frames: std::sync::Mutex::new(None),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -6937,6 +7866,55 @@ mod tests {
         assert_eq!(reply["code"], "bad_frame");
         assert!(reply.get("reqId").is_none());
         assert!(reply.to_string().len() < 256);
+    }
+    #[tokio::test]
+    async fn bad_frame_preserves_valid_req_id_and_sub_id() {
+        let (_dir, _host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        // Unknown future frame type with reqId echoes reqId so callers fail fast instead of hanging.
+        write(
+            &mut ws,
+            json!({"type":"future_client_frame","reqId":"req-future-1","clientRequestId":"c"}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["code"], "bad_frame", "{reply}");
+        assert_eq!(reply["reqId"], "req-future-1", "{reply}");
+        assert!(reply.get("subId").is_none(), "{reply}");
+
+        // Unknown future subscription frame echoes subId.
+        write(
+            &mut ws,
+            json!({"type":"subscribe_future_feed","subId":"sub-future-1"}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["code"], "bad_frame", "{reply}");
+        assert_eq!(reply["subId"], "sub-future-1", "{reply}");
+        assert!(reply.get("reqId").is_none(), "{reply}");
+
+        // Known closed frame with an additive unknown field echoes reqId (and subId if present).
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"req-additive-1","subId":"sub-both-1","cwd":"/tmp","futureField":true}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["code"], "bad_frame", "{reply}");
+        assert_eq!(reply["reqId"], "req-additive-1", "{reply}");
+        assert_eq!(reply["subId"], "sub-both-1", "{reply}");
+
+        // Oversized subId is never echoed back.
+        let big_sub = "s".repeat(300);
+        write(
+            &mut ws,
+            json!({"type":"subscribe_future_feed","subId":big_sub}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["code"], "bad_frame", "{reply}");
+        assert!(reply.get("subId").is_none(), "{reply}");
+        assert!(reply.to_string().len() < 256, "{reply}");
     }
     #[tokio::test]
     async fn search_threads_answers_from_the_index_outside_the_command_path() {
@@ -7120,6 +8098,69 @@ mod tests {
             "{bad}"
         );
     }
+    /// S5 review R1 P1: a cards answer (a new subscription, or one answered again after a lag or
+    /// an overflow) carries each bot's work rows, so a missed bot_work_changed comes back.
+    #[tokio::test]
+    async fn a_cards_answer_carries_the_bots_work_rows() {
+        let (_dir, host, url) = setup().await;
+        let bot = BotProfile {
+            bot_id: "b".into(),
+            name: "Ops".into(),
+            purpose: "test".into(),
+            face: goat2_contracts::BotFace {
+                shape: "round".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            role: goat2_contracts::BotRole::Member,
+            session_thread_id: "t".into(),
+            default_model_selection: test_selection(),
+            approved_fallbacks: Vec::new(),
+            instructions: None,
+            archived_at: None,
+            exclude_shared_memory: false,
+            tools: None,
+        };
+        let idle = BotProfile {
+            bot_id: "c".into(),
+            session_thread_id: "t2".into(),
+            ..bot.clone()
+        };
+        host.bot_list.lock().unwrap().extend([bot, idle]);
+        host.serves_work
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let row: goat2_contracts::BotWorkRow = serde_json::from_value(json!({
+            "workKey": "deploy", "threadId": "w1", "title": "Deploy",
+            "state": "waiting_for_you", "since": "2027-01-15T08:00:00.000Z"
+        }))
+        .unwrap();
+        host.work_rows
+            .lock()
+            .unwrap()
+            .insert(BotId::new("b"), vec![row]);
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        let mut frames = Vec::new();
+        loop {
+            let frame = read(&mut ws).await;
+            let done = frame["type"] == "cards_caught_up";
+            frames.push(frame);
+            if done {
+                break;
+            }
+        }
+        let work = frames
+            .iter()
+            .find(|f| f["type"] == "bot_work_changed" && f["botId"] == "b")
+            .unwrap_or_else(|| panic!("no bot_work_changed in {frames:?}"));
+        assert_eq!(work["rows"][0]["state"], "waiting_for_you");
+        // A bot with no rows gets its empty list, clearing rows a lagged client still shows.
+        let idle = frames
+            .iter()
+            .find(|f| f["type"] == "bot_work_changed" && f["botId"] == "c")
+            .unwrap_or_else(|| panic!("no empty bot_work_changed in {frames:?}"));
+        assert_eq!(idle["rows"], json!([]));
+    }
     #[tokio::test]
     async fn cards_initial_live_and_epoch_reset() {
         let (_dir, host, url) = setup().await;
@@ -7147,6 +8188,7 @@ mod tests {
             .unwrap();
         assert_eq!(read(&mut ws).await["card"]["title"], "next");
         let bot = BotProfile {
+            tools: None,
             bot_id: "b".into(),
             name: "bot".into(),
             purpose: "test".into(),
@@ -7161,6 +8203,7 @@ mod tests {
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
         };
         host.cards
             .send(CardUpdate::BotChanged(Arc::new(bot)))
@@ -9052,6 +10095,7 @@ mod tests {
                     attachments: Vec::new(),
                     client_request_id: "large".into(),
                     starts_run: false,
+                    model_override: None,
                 })],
             )
             .unwrap();
@@ -9213,6 +10257,7 @@ mod tests {
                     outcome: goat2_contracts::RunOutcome::Completed,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 })],
             )
             .unwrap();
@@ -9237,6 +10282,7 @@ mod tests {
                             outcome: goat2_contracts::RunOutcome::Completed,
                             reason: None,
                             token_usage: None,
+                            model_unavailable: None,
                         }),
                     ],
                 )
@@ -9341,6 +10387,7 @@ mod tests {
             outcome: goat2_contracts::RunOutcome::Interrupted,
             reason: None,
             token_usage: None,
+            model_unavailable: None,
         }));
         store.append(&id, events).unwrap().lines
     }
@@ -10550,6 +11597,11 @@ mod tests {
         let host = Arc::new(Fake {
             store,
             cards,
+            bot_list: Default::default(),
+            work_rows: Default::default(),
+            serves_work: std::sync::atomic::AtomicBool::new(false),
+            serves_stall_stop: std::sync::atomic::AtomicBool::new(false),
+            test_host_status: Default::default(),
             lines,
             inject_line: std::sync::atomic::AtomicBool::new(false),
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
@@ -10582,6 +11634,7 @@ mod tests {
             screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
                 crate::screen::relay::new_credential(),
             )),
+            browser_preview_frames: std::sync::Mutex::new(None),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -11130,6 +12183,7 @@ mod tests {
 
     fn test_bot(bot_id: &str, instructions: Option<String>) -> BotProfile {
         BotProfile {
+            tools: None,
             bot_id: bot_id.into(),
             name: "bot".into(),
             purpose: "test".into(),
@@ -11144,6 +12198,7 @@ mod tests {
             instructions,
             archived_at: None,
             exclude_shared_memory: false,
+            approved_fallbacks: Vec::new(),
         }
     }
 
@@ -13979,6 +15034,53 @@ mod tests {
         assert!(frames[0].get("gap").is_none(), "{}", frames[0]);
     }
 
+    #[tokio::test]
+    async fn browser_owner_metadata_is_never_forwarded() {
+        let (_dir, host, url) = setup().await;
+        host.screen_relay.set_environment("env".into());
+        let credential = host.screen_relay.credential_for_host_json().to_owned();
+        let mut desktop = connect(&url).await;
+        write(&mut desktop, json!({"type":"desktop_screen_attach","reqId":"a","version":2,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":credential})).await;
+        assert_eq!(
+            read_until(&mut desktop, |f| f["type"] == "command_result").await["ok"],
+            true
+        );
+        let mut subscriber = connect(&url).await;
+        write(
+            &mut subscriber,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        read_until(&mut subscriber, |f| {
+            f["type"] == "browser_tab_owners_caught_up"
+        })
+        .await;
+        for (controller, owner) in [("agent", "agent"), ("human", "person"), ("none", "unknown")] {
+            write(&mut desktop, json!({"type":"screen_tab_event", "threadKey":"env:t", "tabRef":{"threadId":"env:t", "tabId":"tab", "generation":1}, "kind":"state", "controller":controller, "title":"Example", "url":"https://example.test/"})).await;
+            let received = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let message = subscriber.next().await.unwrap().unwrap();
+                    let frame: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                    if frame["type"] == "browser_tab_owner" {
+                        break frame;
+                    }
+                }
+            })
+            .await;
+            assert!(
+                received.is_ok(),
+                "desktop owner event must reach the subscriber"
+            );
+            let received = received.unwrap();
+            assert_eq!(received["owner"], owner);
+            assert!(
+                received.get("title").is_none(),
+                "live owner must omit title"
+            );
+            assert!(received.get("url").is_none(), "live owner must omit URL");
+        }
+    }
+
     /// P3-S relay: desktop_screen_attach is answered from the raw frame, credential first and
     /// then version (a missing credential is not_authorized, never a parse error), and nothing of
     /// the frame is echoed. Replies count only from the attached connection, and a newer attach
@@ -14150,8 +15252,10 @@ mod tests {
                     name: name.into(),
                 },
                 state: goat2_contracts::MachineState::Online,
+                enabled: None,
                 path: Some(goat2_contracts::MachinePath::Direct),
                 direct_route: None,
+                link: None,
                 last_seen_at: Some("2026-12-01T12:00:00Z".into()),
                 version: Some("0.9.0".into()),
             },
@@ -14170,6 +15274,7 @@ mod tests {
                 heavy_slots: 2,
                 pressure: goat2_contracts::HostPressure {
                     level: goat2_contracts::HostPressureLevel::Ok,
+                    hard_hold: None,
                     since: "2026-12-01T12:00:00Z".into(),
                     reasons: Vec::new(),
                     load_per_core: Some(0.5),
@@ -14211,6 +15316,7 @@ mod tests {
         let snap = goat2_contracts::FleetSnapshot {
             machines: vec![m_c, m_b, m_a],
             alerts: Vec::new(),
+            relay: None,
         };
         let (summaries, alerts) = super::project_fleet_summary(&snap);
         assert_eq!(alerts, 0);
@@ -14264,6 +15370,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: Vec::new(),
             alerts: Vec::new(),
+            relay: None,
         }));
         let mut ws = connect(&url).await;
         write(
@@ -14293,6 +15400,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: Vec::new(),
             alerts: Vec::new(),
+            relay: None,
         }));
         *host.fleet_usage.lock().unwrap() = Some(Ok(fleet(None, None)));
         let mut ws = connect(&url).await;
@@ -14377,6 +15485,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: machines.clone(),
             alerts: Vec::new(),
+            relay: None,
         }));
         host.host_status_tick.send_modify(|n| *n += 1);
 
@@ -14413,6 +15522,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: machines.clone(),
             alerts: Vec::new(),
+            relay: None,
         }));
         host.host_status_tick.send_modify(|n| *n += 1);
 
@@ -14430,6 +15540,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: machines.clone(),
             alerts: Vec::new(),
+            relay: None,
         }));
         host.host_status_tick.send_modify(|n| *n += 1);
 
@@ -14473,6 +15584,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: machines.clone(),
             alerts: vec![alert],
+            relay: None,
         }));
         host.host_status_tick.send_modify(|n| *n += 1);
 
@@ -14506,10 +15618,15 @@ mod tests {
                 seq,
                 width: 100,
                 height: 80,
+                viewport_width: None,
+                viewport_height: None,
                 mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
                 data: "/9j/4AAQ".into(),
                 captured_at: Some(1_000),
                 age_ms: Some(2),
+                cursor: None,
+                cursor_state: None,
+                window_id: None,
             },
         };
         let private = HostFrame::PreviewFrame {
@@ -14562,10 +15679,15 @@ mod tests {
                 seq: 1,
                 width: 100,
                 height: 80,
+                viewport_width: None,
+                viewport_height: None,
                 mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
                 data: "/9j/4AAQ".into(),
                 captured_at: Some(1_000),
                 age_ms: Some(2),
+                cursor: None,
+                cursor_state: None,
+                window_id: None,
             },
         };
         let frame2 = HostFrame::PreviewFrame {
@@ -14575,10 +15697,15 @@ mod tests {
                 seq: 2,
                 width: 100,
                 height: 80,
+                viewport_width: None,
+                viewport_height: None,
                 mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
                 data: "/9j/4AAQ".into(),
                 captured_at: Some(2_000),
                 age_ms: Some(3),
+                cursor: None,
+                cursor_state: None,
+                window_id: None,
             },
         };
         // First put schedules a wakeup; second put overwrites in place without another wakeup.
@@ -14606,10 +15733,15 @@ mod tests {
                 seq: 3,
                 width: 100,
                 height: 80,
+                viewport_width: None,
+                viewport_height: None,
                 mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
                 data: "/9j/4AAQ".into(),
                 captured_at: Some(3_000),
                 age_ms: Some(1),
+                cursor: None,
+                cursor_state: None,
+                window_id: None,
             },
         };
         let stopped_refusal = HostFrame::PreviewFrame {
@@ -14933,6 +16065,255 @@ mod tests {
         assert!(
             output_frames > 0 && output_frames < 50,
             "got {output_frames}"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscribe() {
+        use crate::screen::live_frames::{BrowserLiveFramePort, BrowserLiveFramesHub};
+        use crate::screen::relay::TabSend;
+        use goat2_contracts::screen_relay::{
+            ScreenRelayTabId, ScreenRelayValue, ScreenTabOutcome, ScreenTabRef, ScreenTabRequest,
+        };
+        use goat2_contracts::{LiveViewInputEvent, PreviewFrameSurface};
+
+        struct BlockingInputPort {
+            input_started: Arc<tokio::sync::Notify>,
+            input_release: Arc<tokio::sync::Notify>,
+            block_first_input: std::sync::atomic::AtomicBool,
+            ops: std::sync::Mutex<Vec<String>>,
+        }
+
+        #[async_trait]
+        impl BrowserLiveFramePort for BlockingInputPort {
+            fn enabled(&self) -> bool {
+                true
+            }
+            fn thread_key(&self, thread_id: &ThreadId) -> Option<String> {
+                Some(format!("env:{}", thread_id.as_str()))
+            }
+            fn resolve_live_tab(
+                &self,
+                thread_id: &ThreadId,
+                tab_id: Option<&str>,
+            ) -> Option<ScreenTabRef> {
+                Some(ScreenTabRef {
+                    thread_id: ThreadId::new(format!("env:{}", thread_id.as_str())),
+                    tab_id: ScreenRelayTabId::new(tab_id.unwrap_or("tab-1"))?,
+                    generation: 1,
+                })
+            }
+            fn forget_live_tab(&self, _thread_id: &ThreadId, _tab_id: &str) {}
+            async fn send_live_frame(
+                &self,
+                thread_id: &ThreadId,
+                request: ScreenTabRequest,
+                _deadline: tokio::time::Instant,
+            ) -> TabSend {
+                match request {
+                    ScreenTabRequest::HumanTakeControl { .. } => {
+                        self.ops
+                            .lock()
+                            .unwrap()
+                            .push(format!("take:{}", thread_id.as_str()));
+                        TabSend::Answered(ScreenTabOutcome::Ok {
+                            tab_ref: None,
+                            value: ScreenRelayValue::new(json!({
+                                "viewportWidth": 800,
+                                "viewportHeight": 600
+                            })),
+                            receipt: None,
+                            truncated: false,
+                        })
+                    }
+                    ScreenTabRequest::HumanReleaseControl { .. } => {
+                        self.ops
+                            .lock()
+                            .unwrap()
+                            .push(format!("release:{}", thread_id.as_str()));
+                        TabSend::Answered(ScreenTabOutcome::Ok {
+                            tab_ref: None,
+                            value: ScreenRelayValue::new(json!({})),
+                            receipt: None,
+                            truncated: false,
+                        })
+                    }
+                    ScreenTabRequest::HumanInput { .. } => {
+                        self.ops
+                            .lock()
+                            .unwrap()
+                            .push(format!("input:{}", thread_id.as_str()));
+                        if self
+                            .block_first_input
+                            .swap(false, std::sync::atomic::Ordering::SeqCst)
+                        {
+                            self.input_started.notify_waiters();
+                            self.input_release.notified().await;
+                        }
+                        TabSend::Answered(ScreenTabOutcome::Ok {
+                            tab_ref: None,
+                            value: ScreenRelayValue::new(json!({})),
+                            receipt: None,
+                            truncated: false,
+                        })
+                    }
+                    _ => TabSend::Answered(ScreenTabOutcome::Refused {
+                        reason:
+                            goat2_contracts::screen_relay::ScreenTabRefusalReason::CaptureTimeout,
+                        receipt: None,
+                    }),
+                }
+            }
+        }
+
+        let input_started = Arc::new(tokio::sync::Notify::new());
+        let input_release = Arc::new(tokio::sync::Notify::new());
+        let port = Arc::new(BlockingInputPort {
+            input_started: input_started.clone(),
+            input_release: input_release.clone(),
+            block_first_input: std::sync::atomic::AtomicBool::new(true),
+            ops: std::sync::Mutex::new(Vec::new()),
+        });
+        let hub = BrowserLiveFramesHub::new(port.clone());
+
+        let (_dir, host, _url) = setup().await;
+        *host.browser_preview_frames.lock().unwrap() = Some(hub.clone());
+
+        let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
+        let tx = Tx::new(raw_tx, 1024 * 1024);
+        let conn_id = hub.alloc_control_conn_id();
+        let conn_alive = Arc::new(AtomicBool::new(true));
+        let queue = LiveViewControlQueue::spawn(host.clone(), tx, conn_id);
+
+        let t1 = ThreadId::new("t-flood-1");
+        let t2 = ThreadId::new("t-flood-2");
+        let tab = ScreenRelayTabId::new("tab-1");
+
+        // 1. Take control on t1 and wait for command_result ok.
+        queue.enqueue_take(
+            "take-1".into(),
+            conn_alive.clone(),
+            t1.clone(),
+            PreviewFrameSurface::Browser,
+            tab.clone(),
+        );
+        let take_reply = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("take reply timeout")
+            .expect("take reply");
+        let take_v: Value = serde_json::from_str(&take_reply.into_text()).unwrap();
+        assert_eq!(take_v["reqId"], "take-1");
+        assert_eq!(take_v["ok"], true);
+        assert!(hub.is_human_takeover(&t1, "tab-1"));
+
+        // 2. Start 1 slow input that blocks the worker task.
+        let started_wait = input_started.notified();
+        tokio::pin!(started_wait);
+        queue.enqueue_input(
+            "in-block".into(),
+            t1.clone(),
+            PreviewFrameSurface::Browser,
+            tab.clone(),
+            LiveViewInputEvent::Probe { x: 1, y: 1 },
+        );
+        tokio::time::timeout(Duration::from_secs(2), started_wait)
+            .await
+            .expect("worker did not enter blocking input");
+
+        // 3. Saturate all 64 queue slots: 63 inputs on t1 + 1 queued Take on t2.
+        for i in 0..(LIVE_VIEW_CONTROL_QUEUE_CAP - 1) {
+            queue.enqueue_input(
+                format!("in-flood-{i}"),
+                t1.clone(),
+                PreviewFrameSurface::Browser,
+                tab.clone(),
+                LiveViewInputEvent::Probe { x: 2, y: 2 },
+            );
+        }
+        queue.enqueue_take(
+            "take-t2-queued".into(),
+            conn_alive.clone(),
+            t2.clone(),
+            PreviewFrameSurface::Browser,
+            tab.clone(),
+        );
+        // Confirm queue is indeed full: an extra input returns "overloaded".
+        queue.enqueue_input(
+            "in-overflow".into(),
+            t1.clone(),
+            PreviewFrameSurface::Browser,
+            tab.clone(),
+            LiveViewInputEvent::Probe { x: 3, y: 3 },
+        );
+        let overflow_msg = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("overflow reply")
+            .expect("overflow reply");
+        let overflow_v: Value = serde_json::from_str(&overflow_msg.into_text()).unwrap();
+        assert_eq!(overflow_v["reqId"], "in-overflow");
+        assert_eq!(overflow_v["error"]["reason"], "overloaded");
+
+        // 4. Explicit "Give back" on full queue MUST synchronously release t1 and reply ok (NEVER overloaded!).
+        queue.enqueue_release(
+            "rel-explicit".into(),
+            t1.clone(),
+            PreviewFrameSurface::Browser,
+            tab.clone(),
+        );
+        assert!(
+            !hub.is_human_takeover(&t1, "tab-1"),
+            "explicit release on full queue must synchronously clear human_takeover"
+        );
+        let rel_msg = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("release reply")
+            .expect("release reply");
+        let rel_v: Value = serde_json::from_str(&rel_msg.into_text()).unwrap();
+        assert_eq!(rel_v["reqId"], "rel-explicit");
+        assert_eq!(
+            rel_v["ok"], true,
+            "release must never fail overloaded: {rel_v}"
+        );
+        assert_eq!(rel_v["value"]["liveViewControl"]["controller"], "agent");
+
+        // 5. Peer Unsubscribe on t2 while Take for t2 is still sitting at the back of the full queue
+        // MUST synchronously cancel that queued Take so it never acquires control when drained.
+        let _ = queue.release_thread_now(&t2, PreviewFrameSurface::Browser, None);
+
+        // Unblock the worker and drain all queued replies.
+        input_release.notify_waiters();
+        let mut saw_t2_cancelled = false;
+        let mut t1_flood_errors = 0usize;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !saw_t2_cancelled {
+                let frame = rx.recv().await.expect("drained reply");
+                let v: Value = serde_json::from_str(&frame.into_text()).unwrap();
+                let req = v["reqId"].as_str().unwrap_or("");
+                if req.starts_with("in-flood-") {
+                    assert_eq!(v["ok"], false, "post-release queued input must fail: {v}");
+                    assert_eq!(v["error"]["reason"], "not_in_control");
+                    t1_flood_errors += 1;
+                } else if req == "take-t2-queued" {
+                    assert_eq!(v["ok"], false, "unsubscribed queued take must fail: {v}");
+                    assert_eq!(v["error"]["reason"], "not_in_control");
+                    saw_t2_cancelled = true;
+                }
+            }
+        })
+        .await
+        .expect("queue drain timeout");
+
+        assert_eq!(t1_flood_errors, LIVE_VIEW_CONTROL_QUEUE_CAP - 1);
+        assert!(!hub.is_human_takeover(&t1, "tab-1"));
+        assert!(!hub.is_human_takeover(&t2, "tab-1"));
+        let ops = port.ops.lock().unwrap().clone();
+        assert!(
+            !ops.iter().any(|op| op == "take:t-flood-2"),
+            "cancelled queued take on t2 must never touch the browser: {ops:?}"
+        );
+        assert!(
+            ops.iter().any(|op| op == "release:t-flood-1"),
+            "synchronous full-queue release must drain HumanReleaseControl: {ops:?}"
         );
     }
 }

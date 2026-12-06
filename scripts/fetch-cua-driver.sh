@@ -7,13 +7,17 @@
 #
 # Prints the path of the verified cua-driver executable; the Dev app and the live test take it
 # as GOAT2_CUA_DRIVER. Default dest: ~/.cache/goat2/cua-driver/<version>/<platform>. An existing
-# copy is reused only after its archive hash and attestation check again. Needs gh.
+# copy is reused only after its archive hash and attestation check again. Uses gh from PATH; without
+# one (the lidge runner) scripts/release/ensure-gh.sh fetches the pinned, sha256-checked gh release.
 set -euo pipefail
 
+# shellcheck source=scripts/release/ensure-gh.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release/ensure-gh.sh"
+
 REPO="goat-si/goat-cu"
-TAG="cua-driver-rs-v0.73.1-goat.1"
-VERSION="0.73.1-goat.1"
-COMMIT="cc2ff677cb6521c06c38d71af933cdc7bed7ab32"
+TAG="cua-driver-rs-v0.73.1-goat.3"
+VERSION="0.73.1-goat.3"
+COMMIT="6030bf0bd39cdd86be3c4721315ca570beaa037f"
 
 PLATFORM_OVERRIDE="${GOAT2_DRIVER_PLATFORM:-}"
 DEST_ARG=""
@@ -52,23 +56,23 @@ PLATFORM="${PLATFORM_OVERRIDE:-$(detect_platform)}"
 case "$PLATFORM" in
   darwin-universal)
     EXT=tar.gz
-    SHA256=c7b2a0ed911b922bf64a363521fd64dac95b022a64ca42fe76100c955b52e601
+    SHA256=14ab852001ec603acc86371238ee072ac9792a1fc2684242922d088f3f9744bb
     ;;
   linux-arm64)
     EXT=tar.gz
-    SHA256=aeae2d2f73e9d5fac46c334908e70169a26088877d0654ab87b6c33775a38f38
+    SHA256=692ef576eaf504b37e5a45b5af513ceb61f3e0c47c9456395786aa1665381cc3
     ;;
   linux-x86_64)
     EXT=tar.gz
-    SHA256=227e2faf73b26be4d0af8081b5b63c53db280b34d61abd9ba8030291c9207e57
+    SHA256=1b4f309d9336b0996e93ce32bebd844bce00270fa27d94039921c549bbd51c00
     ;;
   windows-x86_64)
     EXT=zip
-    SHA256=891c81574a6567fe3e4ebfdda365adafedb48e8bb7b8a3cac401549ec7bfb204
+    SHA256=f6139f3a9cb05b66c14c29b7ffed753ae20091c80859e97c94464e3ee22a7aa3
     ;;
   windows-arm64)
     EXT=zip
-    SHA256=8f6fe3f3dbe31b9ad7cbea2a7369f39df831856aa784ce03218171c51c4b838b
+    SHA256=5e3b5e373824825d21d1aada7099ade578c0ad3c1ab82dddfb0f189b0d0dc49f
     ;;
   *)
     echo "fetch-cua-driver: unsupported platform '$PLATFORM'" >&2
@@ -90,10 +94,11 @@ sha256_of() {
 }
 
 mkdir -p "$DEST"
+ensure_gh
 cd "$DEST"
 if [[ ! -f "$ARCHIVE" || "$(sha256_of "$ARCHIVE")" != "$SHA256" ]]; then
   rm -f "$ARCHIVE" SHA256SUMS
-  gh release download "$TAG" -R "$REPO" -p "$ARCHIVE" -p SHA256SUMS >&2
+  "$GH" release download "$TAG" -R "$REPO" -p "$ARCHIVE" -p SHA256SUMS >&2
   # The release's own list must name the hash this script pins.
   grep -qx "$SHA256  $ARCHIVE" SHA256SUMS || {
     echo "fetch-cua-driver: SHA256SUMS of $TAG does not list $SHA256 for $ARCHIVE" >&2; exit 1; }
@@ -102,7 +107,7 @@ actual="$(sha256_of "$ARCHIVE")"
 [[ "$actual" == "$SHA256" ]] || {
   echo "fetch-cua-driver: $ARCHIVE is $actual, pinned $SHA256" >&2; exit 1; }
 # Built by goat-cu's own workflow from the pinned commit (SLSA provenance, Sigstore).
-gh attestation verify "$ARCHIVE" -R "$REPO" --source-digest "$COMMIT" \
+"$GH" attestation verify "$ARCHIVE" -R "$REPO" --source-digest "$COMMIT" \
   --signer-workflow "$REPO/.github/workflows/goat-ci.yml" >/dev/null
 if [[ "$EXT" == zip ]]; then
   unzip -oq "$ARCHIVE"

@@ -57,6 +57,8 @@ export interface TimelineViewport {
   /** Follow announces letting go, so the list can remember it is reading history. */
   readonly followReleased: () => void;
   readonly onFollowReleased: (listener: () => void) => () => void;
+  /** Re-seeds upward-scroll detection after LegendList adjusts scrollTop itself. */
+  readonly resetScrollBaseline?: () => void;
 }
 
 const UP_KEYS = new Set(["PageUp", "Home", "ArrowUp"]);
@@ -120,15 +122,16 @@ export function attachTimelineViewport(scrollNode: HTMLElement): TimelineViewpor
   };
   // Input inside an embedded frame reaches none of the listeners above, but
   // its scroll still chains out to the timeline.
-  const scrolledUp = createUpwardScrollDetector({
+  const measuredPosition = () => ({
     top: scrollNode.scrollTop,
     height: scrollNode.scrollHeight,
+    viewportHeight: scrollNode.clientHeight,
   });
+  let scrolledUp = createUpwardScrollDetector(measuredPosition());
   const handleScroll = () => {
     if (
       scrolledUp({
-        top: scrollNode.scrollTop,
-        height: scrollNode.scrollHeight,
+        ...measuredPosition(),
         programmatic: programmaticHolds > 0,
       }) &&
       // LegendList updates its scroll state on the next animation frame.
@@ -168,6 +171,9 @@ export function attachTimelineViewport(scrollNode: HTMLElement): TimelineViewpor
     onFollowReleased: (listener) => {
       followReleasedListeners.add(listener);
       return () => followReleasedListeners.delete(listener);
+    },
+    resetScrollBaseline: () => {
+      scrolledUp = createUpwardScrollDetector(measuredPosition());
     },
     dispose: () => {
       listeners.clear();

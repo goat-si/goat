@@ -323,11 +323,43 @@ struct OverlayClickRingGate {
   }
 }
 
+enum OverlayApplyOutcome: Equatable {
+  case hidden
+  case shown
+  case unchanged
+}
+
 enum OverlayApplyPlan: Equatable {
   case ignore
   case status(message: String)
   case hide(reason: String?)
   case show(OverlayShowPlan)
+
+  var outcome: OverlayApplyOutcome {
+    switch self {
+    case .ignore, .status:
+      return .unchanged
+    case .hide:
+      return .hidden
+    case .show:
+      return .shown
+    }
+  }
+}
+
+/// Monotonic show generation used by `OverlayChannel` to detect whether an in-flight `confirmHidden`
+/// was superseded by a newer `.shown` transition. Increments ONLY on `.shown` (never on `.hidden`
+/// or `.unchanged` no-ops/status updates).
+struct OverlayShowGeneration: Equatable {
+  private(set) var value: UInt64 = 0
+
+  @discardableResult
+  mutating func record(_ outcome: OverlayApplyOutcome) -> UInt64 {
+    if outcome == .shown {
+      value &+= 1
+    }
+    return value
+  }
 }
 
 /// Pure command reducer for fd 3 overlay JSON messages: enforces per-owner and per-turn

@@ -267,32 +267,48 @@ func newOutq(ws wsWriter, timeout time.Duration, b *budget) *outq {
 // offerFrame queues a DATA frame for sid carrying payload, like offer: the frame is built in its
 // own buffer only once its cost is charged, so no copy exists outside the budget.
 func (q *outq) offerFrame(sid uint32, payload []byte) bool {
+	return q.offerFrameWith(sid, payload, nil)
+}
+
+// offerFrameWith is offerFrame with an optional hook run once budget and buffer allocation succeed
+// and strictly before the frame is pushed and signaled to the writer goroutine.
+func (q *outq) offerFrameWith(sid uint32, payload []byte, beforePush func()) bool {
 	n := wire.HeaderLen + len(payload)
 	return q.offerBuilt(n, sid, itemCharged, func(buf []byte) {
 		buf[0] = wire.FrameData
 		binary.LittleEndian.PutUint32(buf[1:wire.HeaderLen], sid)
 		copy(buf[wire.HeaderLen:], payload)
-	})
+	}, beforePush)
 }
 
 // offerTunnelFrame queues a DATA frame carrying clientSID on the wire toward a /v2/tunnel client,
 // while keying queue accounting and traffic tallies by the room-unique roomSID.
 func (q *outq) offerTunnelFrame(clientSID, roomSID uint32, payload []byte) bool {
+	return q.offerTunnelFrameWith(clientSID, roomSID, payload, nil)
+}
+
+// offerTunnelFrameWith is offerTunnelFrame with a beforePush hook (see offerFrameWith).
+func (q *outq) offerTunnelFrameWith(clientSID, roomSID uint32, payload []byte, beforePush func()) bool {
 	n := wire.HeaderLen + len(payload)
 	return q.offerBuilt(n, roomSID, itemCharged|itemTunnel, func(buf []byte) {
 		buf[0] = wire.FrameData
 		binary.LittleEndian.PutUint32(buf[1:wire.HeaderLen], clientSID)
 		copy(buf[wire.HeaderLen:], payload)
-	})
+	}, beforePush)
 }
 
 // offer queues a copy of a session's data unless its cost would pass the source's share or the
 // server-wide total; it reports whether it did. The cost is charged before the copy is made.
 func (q *outq) offer(data []byte, sid uint32) bool {
-	return q.offerBuilt(len(data), sid, itemCharged, func(buf []byte) { copy(buf, data) })
+	return q.offerWith(data, sid, nil)
 }
 
-func (q *outq) offerBuilt(n int, sid uint32, flags uint8, fill func([]byte)) bool {
+// offerWith is offer with a beforePush hook (see offerFrameWith).
+func (q *outq) offerWith(data []byte, sid uint32, beforePush func()) bool {
+	return q.offerBuilt(len(data), sid, itemCharged, func(buf []byte) { copy(buf, data) }, beforePush)
+}
+
+func (q *outq) offerBuilt(n int, sid uint32, flags uint8, fill func([]byte), beforePush func()) bool {
 	reserved := itemOverhead
 	if n > 0 {
 		reserved += allocSize(n)
@@ -312,6 +328,9 @@ func (q *outq) offerBuilt(n int, sid uint32, flags uint8, fill func([]byte)) boo
 		return false
 	} else if d < 0 {
 		q.budget.release(-d)
+	}
+	if beforePush != nil {
+		beforePush()
 	}
 	q.push(it)
 	return true

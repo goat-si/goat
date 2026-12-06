@@ -290,12 +290,13 @@ async fn host_commands_execute_ssh_prepare_and_fleet_updater_end_to_end() {
     assert_eq!(check_res.app_and_servers.len(), 2);
     assert_eq!(check_res.runtimes.len(), 4);
 
-    // 3. fleet_update_apply enforces OpenCodex Home BEFORE Child even if Child is passed first.
+    // 3. fleet_update_apply enforces Hub-before-Children for servers and OpenCodex Home BEFORE Child
+    //    even if Child is passed first.
     let apply = host
         .command(ClientFrame::FleetUpdateApply {
             req_id: "r3".into(),
             client_request_id: "c3".into(),
-            server_ids: vec!["peer-1:server".into()],
+            server_ids: vec!["peer-1:server".into(), "local:server".into()],
             runtime_ids: vec!["peer-1:opencodex".into(), "local:opencodex".into()],
         })
         .await
@@ -304,10 +305,16 @@ async fn host_commands_execute_ssh_prepare_and_fleet_updater_end_to_end() {
         .fleet_update_apply
         .expect("fleet_update_apply payload");
     assert!(apply_res.open_codex_order_enforced);
-    assert_eq!(apply_res.succeeded, 3);
+    assert_eq!(apply_res.succeeded, 4);
     assert_eq!(apply_res.failed, 0);
     {
         let log = trace.lock().unwrap();
+        let hub_srv_idx = log.iter().position(|e| e == "server:local").unwrap();
+        let child_srv_idx = log.iter().position(|e| e == "server:peer-1").unwrap();
+        assert!(
+            hub_srv_idx < child_srv_idx,
+            "Hub server must execute before Child server: {log:?}"
+        );
         let home_idx = log
             .iter()
             .position(|e| e == "runtime:local:opencodex")

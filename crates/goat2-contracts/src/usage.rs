@@ -576,6 +576,8 @@ crate::open_enum! {
         OpenCode => "opencode",
         Cursor => "cursor",
         Grok => "grok",
+        Pi => "pi",
+        Omo => "omo",
         Other => "other",
     }
 }

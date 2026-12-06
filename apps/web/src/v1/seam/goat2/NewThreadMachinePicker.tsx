@@ -8,7 +8,7 @@ import { localizeHostError } from "../../../i18n/hostErrors";
 // adds the phone Fleet Switcher Sheet's search, status line and Recent picks (newThreadMachines.ts). Picking a machine
 // loads that machine's projects, providers and Git projects over the host (get_machine_new_thread_options), as before.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { ComposerControl, ComposerControlChevron } from "../../components/chat/ComposerControl";
 import { ComposerContextLabel } from "../../components/ComposerContextLabel";
@@ -24,7 +24,7 @@ import { findLocalFleetMachine } from "../../../fleet/localMachine.ts";
 import { useClient } from "../../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../../i18n/index.ts";
 import { useResolvedKeybindings } from "./keybindingsStore";
-import { clearRemoteNewThreadOptions, GOAT2_SCRATCH_PROJECT_ID, setRemoteNewThreadOptions, targetNewThreadMachine, useListedProjects, useNewThreadDraft } from "./newThreadDraft";
+import { clearRemoteNewThreadOptions, GOAT2_SCRATCH_PROJECT_ID, newThreadProject, projectMatchesActiveDraft, readLocalHostProjects, readNewThreadDraft, setRemoteNewThreadOptions, targetNewThreadMachine, useListedProjects, useNewThreadDraft } from "./newThreadDraft";
 import {
   loadMachineProjects,
   newThreadMachineGroups,
@@ -97,6 +97,7 @@ function MachineProjectsLine({ text }: { readonly text: string | null }) {
 
 export function NewThreadMachinePicker() {
   const client = useClient();
+  const pickerRef = useRef<HTMLDivElement>(null);
   const draft = useNewThreadDraft();
   const { snapshot, live } = useFleetFeed();
   const [retry, setRetry] = useState(0);
@@ -121,7 +122,7 @@ export function NewThreadMachinePicker() {
       const options = result.value?.machineNewThreadOptions;
       if (!result.ok || !options) { setError((result.error?.message ? localizeHostError(result.error.message) : null) ?? t("newThread.machineOptionsError")); return; }
       setRemoteNewThreadOptions(machine, options.projects, options.providers, options.worktreeProjectIds);
-      setMachineProjects(machine.nodeId, { status: "ready", at: Date.now(), titles: projectTitles(options.projects) });
+      setMachineProjects(machine.nodeId, { status: "ready", at: Date.now(), titles: projectTitles(options.projects), projects: options.projects.filter((p) => !p.archivedAt && !p.deletedAt) });
     }).catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : t("newThread.machineOptionsError")); });
     return () => { active = false; };
   }, [client, machine?.nodeId, retry]);
@@ -131,13 +132,39 @@ export function NewThreadMachinePicker() {
     ? (rows.find((row) => row.key === machine.nodeId) ?? { ...rows[0], key: machine.nodeId, machine, name: machine.name || machine.nodeId, state: "offline", available: false, running: 0, attention: 0, held: 0, health: "ok" })
     : rows[0];
   const listed = machine && !rows.some((row) => row.key === machine.nodeId) ? [...rows, chosen] : rows;
+  // The dispatcher targets this picker only for a user-assigned composer.cycleHost binding.
+  // Read the draft at dispatch time so quick consecutive presses do not use a stale render.
+  // ratchet-allow react-effect-hooks -- subscribe the mounted picker to the shortcut dispatcher's DOM event
+  useEffect(() => {
+    const cycle = (event: Event) => {
+      if (!(event.target instanceof Node) || !pickerRef.current?.contains(event.target)) return;
+      const available = listed.filter((row) => row.available);
+      if (available.length < 2) return;
+      const current = readNewThreadDraft().machine?.nodeId ?? THIS_MACHINE_KEY;
+      const next = available[(available.findIndex((row) => row.key === current) + 1) % available.length];
+      if (!next) return;
+      setRecent(recordRecentNewThreadMachine(next.key));
+      targetNewThreadMachine(next.machine);
+    };
+    document.addEventListener("goat2:cycle-composer-host", cycle);
+    return () => document.removeEventListener("goat2:cycle-composer-host", cycle);
+  });
   // GOAT 1 shows no machine control while this is the only machine (shouldShowEnvironmentIndicator).
   if (listed.length <= 1) return null;
+  const activeProject = newThreadProject(draft);
+  const activeRealProject = activeProject.id === GOAT2_SCRATCH_PROJECT_ID ? null : activeProject;
   const entryOf = (row: NewThreadMachineRow): MachineProjectsEntry | null => (row.machine ? (projectsByMachine.get(row.machine.nodeId) ?? null) : null);
   const titlesOf = (row: NewThreadMachineRow): ReadonlyArray<string> | null => {
     if (row.key === THIS_MACHINE_KEY) return localTitles;
     const entry = entryOf(row);
     return entry?.status === "ready" ? entry.titles : null;
+  };
+  const missesActiveProject = (row: NewThreadMachineRow): boolean => {
+    if (!activeRealProject || !row.available || row.key === chosen.key) return false;
+    if (row.key === THIS_MACHINE_KEY) return !projectMatchesActiveDraft(activeRealProject, readLocalHostProjects().projects);
+    const entry = entryOf(row);
+    if (entry?.status !== "ready" || entry.projects === undefined) return false;
+    return !projectMatchesActiveDraft(activeRealProject, entry.projects);
   };
   const groups = newThreadMachineGroups(listed, query, recent, (row) => titlesOf(row) ?? []);
   const allItems = newThreadMachineGroups(listed, "", recent);
@@ -158,7 +185,7 @@ export function NewThreadMachinePicker() {
     targetNewThreadMachine(row.machine as MachineRef | null);
   };
   const tooltip = shortcut ? chosen.name + " · " + shortcut : chosen.name;
-  return <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground" data-new-thread-machine-picker="">
+  return <div ref={pickerRef} className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground" data-new-thread-machine-picker="">
     <Combobox
       items={allItems}
       filteredItems={groups}
@@ -213,6 +240,7 @@ export function NewThreadMachinePicker() {
                       <span className="truncate">{item.row.name}</span>
                       <span className="truncate text-muted-foreground text-xs">{machineStatusText(item.row, t)}</span>
                       {item.row.available ? <MachineProjectsLine text={machineProjectsText(titlesOf(item.row), entryOf(item.row)?.status === "loading", t)} /> : null}
+                      {activeRealProject && missesActiveProject(item.row) ? <span className="truncate text-muted-foreground/80 text-[11px]" data-machine-project-absence="">{t("newThread.machine.startsWithoutProject", { project: activeRealProject.title })}</span> : null}
                     </span>
                     {item.row.key === chosen.key ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
                   </ComboboxItem>

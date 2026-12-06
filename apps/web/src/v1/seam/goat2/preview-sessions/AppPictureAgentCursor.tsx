@@ -11,11 +11,37 @@ import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { observeResize } from "../../../lib/observeResize";
 import { useAgentCursorSettings } from "../browser/agentCursorSettings";
 import { subscribeHostAgentCursors, useDesktopAgentCursor } from "../browser/agentCursorStore";
+import {
+  pairLiveFrameCursor,
+  useObservedCursorTimestamp,
+  type LiveDesktopFrame,
+} from "./livePictureSource.ts";
 
-export function AppPictureAgentCursor({ threadId, runId }: { readonly threadId: string; readonly runId: string }) {
+export function AppPictureAgentCursor({
+  threadId,
+  runId,
+  frame = null,
+  allowUnscopedFallback = true,
+}: {
+  readonly threadId: string;
+  readonly runId: string;
+  readonly frame?: LiveDesktopFrame | null;
+  readonly allowUnscopedFallback?: boolean;
+}) {
   const client = useOptionalHostClient();
   const settings = useAgentCursorSettings(client);
-  const { snapshot, activeAgentCount } = useDesktopAgentCursor(threadId, runId);
+  const { snapshot: liveSnapshot, activeAgentCount } = useDesktopAgentCursor(threadId, runId);
+  const cursorObservedAt = useObservedCursorTimestamp(liveSnapshot);
+  const snapshot = frame
+    ? pairLiveFrameCursor({
+        frame,
+        fallbackCursor: liveSnapshot,
+        fallbackCursorAt: cursorObservedAt,
+        threadId,
+        runId,
+        allowUnscopedFallback,
+      })
+    : liveSnapshot;
   const box = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState<TargetSize>({ width: 0, height: 0 });
 

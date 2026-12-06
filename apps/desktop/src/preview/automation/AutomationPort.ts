@@ -273,6 +273,34 @@ export interface AutomationPort {
     ref: AgentTabRef,
     options?: { readonly deadlineAt?: number; readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly format?: "png" | "jpeg"; readonly quality?: number },
   ): Promise<CapturePngResult | AutomationRefusal>;
+  /**
+   * In-memory redacted JPEG live-view frame through CaptureRedaction (`live_frame` op).
+   * Fail-closed on any redaction error, DevTools attachment, or secret-fill fence; refuses
+   * `user_in_control` while the local desktop user holds the tab unless `allowHumanOwner` is true.
+   */
+  captureLiveFrame?(
+    ref: AgentTabRef,
+    options?: {
+      readonly deadlineAt?: number;
+      readonly maxWidth?: number;
+      readonly quality?: number;
+      readonly maxBytes?: number;
+      readonly allowHumanOwner?: boolean;
+    },
+  ): Promise<CapturePngResult | AutomationRefusal>;
+  /** Host-only paired-person live-view takeover (`human_take_control` op). */
+  humanTakeControl?(
+    ref: AgentTabRef,
+  ): Promise<{ readonly viewportWidth?: number; readonly viewportHeight?: number } | AutomationRefusal>;
+  /** Host-only paired-person live-view release (`human_release_control` op). */
+  humanReleaseControl?(
+    ref: AgentTabRef,
+  ): Promise<{ readonly viewportWidth?: number; readonly viewportHeight?: number } | AutomationRefusal>;
+  /** Host-only paired-person interactive input (`human_input` op). */
+  humanInput?(
+    ref: AgentTabRef,
+    event: import("./AutomationLiveControl.ts").LiveViewInputEventPayload,
+  ): Promise<{ readonly editable?: boolean } | AutomationRefusal>;
   /** Lists this thread's open agent tabs with masked URLs and titles. */
   listTabs(): Promise<{ readonly tabs: ReadonlyArray<AgentTabSummary> } | AutomationRefusal>;
   /** Finds an open agent tab for this thread by tabId, url, mentionId, or identity (masked URL/title). */

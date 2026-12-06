@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./goat2/browser-owners": "./src/goat2/browserOwners.ts",
     "./goat2/git-pull-capability": "./src/goat2/gitPullCapability.ts",
     "./goat2/plan-mode-switch": "./src/goat2/planModeSwitch.ts",
     "./goat2/git-text-generation": "./src/goat2/gitTextGeneration.ts",
@@ -821,6 +822,10 @@
     "./goat2/phone-hello": {
       "types": "./src/goat2/phoneHello.ts",
       "default": "./src/goat2/phoneHello.ts"
+    },
+    "./goat2/slack-channel": {
+      "types": "./src/goat2/slackChannelMethods.ts",
+      "default": "./src/goat2/slackChannelMethods.ts"
     },
     "./goat2/thread-confirmation": {
       "types": "./src/goat2/threadConfirmation.ts",

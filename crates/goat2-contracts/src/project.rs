@@ -631,6 +631,15 @@ pub struct Project {
     #[ts(optional)]
     #[schemars(with = "bool")]
     pub auto_pull: Option<bool>,
+    /// Absent on older projects means repository actions are enabled.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub repository_actions_enabled: Option<bool>,
     pub scripts: Vec<ProjectScript>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]

@@ -39,7 +39,7 @@ vi.mock("@legendapp/list/react", () => ({
 import { BotChat } from "../App.tsx";
 import { closeThreadFindForSurface, openThreadFindQueryForId } from "@v1/surfaces";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
-import { item as makeItem } from "../host/fakeHost.ts";
+import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import { BotLiveStatusFooter } from "./BotLiveStatusFooter.tsx";
 import { botRow, connectedClient, emitAssistant, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId } from "./botChatTestHarness.tsx";
 
@@ -207,6 +207,19 @@ describe("BotChat Grok UX integration (multi-bubble grouping, long-bubble fold, 
     return { transport, host: mounted.host, onOpenWork, subId: threadSubId(transport) };
   }
 
+  it("shows the watchdog's stall notice as a quiet line, not a bot reply (goat2_p7_host_events S2)", async () => {
+    const { transport, host, subId } = await openChat();
+    const notice = '"Fix CI" has made no progress for 20 minutes. It may be stuck: stop it, or keep waiting.';
+    act(() => {
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 1, at: "2026-12-05T00:00:01Z", type: "user.notified", runId: null, kind: "notice", text: notice, source: "watchdog", stall: { threadId: "t-w", runId: "r-w", lastActivityAt: "2026-12-04T23:40:00Z" } } });
+      transport.emit({ type: "thread_caught_up", subId, threadId: THREAD, cursor: { epoch: "e1", seq: 1 } });
+    });
+    await flush();
+    expect(host.textContent).toContain(notice);
+    const replies = [...host.querySelectorAll<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="assistant"]')];
+    expect(replies.some((el) => el.textContent?.includes("made no progress"))).toBe(false);
+  });
+
   it("stamps data-bot-group on multi-bubble user.notified replies and single replies", async () => {
     const { transport, host, subId } = await openChat();
     act(() => {
@@ -277,6 +290,95 @@ describe("BotChat Grok UX integration (multi-bubble grouping, long-bubble fold, 
     await flush();
     expect(md.dataset.botFolded).toBe("true");
     act(() => openThreadFindQueryForId(THREAD, "needle-15"));
+    await flush();
+    expect(md.dataset.botFolded).toBe("false");
+  });
+
+  it("never folds a long reply holding a live visual and gives it the chat's width", async () => {
+    const { transport, host } = await openChat();
+    const notes = Array.from({ length: 16 }, (_, i) => `Line ${i + 1}: progress note.`).join("\n");
+    const visual = ["Here is the trend:", "", "```live-html", '<div class="viz-card">chart</div>', "```", "", notes].join("\n");
+    act(() => emitAssistant(transport, THREAD, 1, "msg-viz", visual));
+    await flush();
+    const row = host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-id="msg-viz"]')!;
+    const md = row.querySelector<HTMLElement>("[data-thread-find-text]")!;
+    expect(md.dataset.botVisual).toBe("true");
+    expect(md.dataset.botFolded).toBeUndefined();
+    expect(row.querySelector("[data-bot-fold-toggle]")).toBeNull();
+    // The same length without a visual still folds and is not widened.
+    act(() => emitAssistant(transport, THREAD, 2, "msg-code", visual.replace("```live-html", "```html")));
+    await flush();
+    const plain = host.querySelector<HTMLElement>('[data-message-id="msg-code"] [data-thread-find-text]')!;
+    expect(plain.dataset.botFolded).toBe("true");
+    expect(plain.dataset.botVisual).toBeUndefined();
+  });
+
+  it("keeps a page the bot made with html.render in the chat, unfolded", async () => {
+    const { transport, host, subId } = await openChat();
+    act(() => {
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 1, at: "2026-12-05T00:00:01Z", type: "run.started", runId: "r-1", inputIds: [], generation: 1, engineRef: null } });
+      transport.emit({
+        type: "thread_event",
+        subId,
+        threadId: THREAD,
+        line: makeLine(2, "2026-12-05T00:00:02Z", {
+          type: "item.completed",
+          runId: "r-1",
+          engineLocator: null,
+          item: makeItem(THREAD, "r-1", "page-1", "2026-12-05T00:00:02Z", {
+            type: "dynamic_tool",
+            toolName: "goat.goat_call",
+            input: { path: "html.render" },
+            outputOmitted: true,
+            outputMeta: { htmlRender: { attachmentId: "att-1", title: "Weekly report", height: 320 } },
+          } as never),
+        }),
+      });
+      transport.emit({ type: "thread_caught_up", subId, threadId: THREAD, cursor: { epoch: "e1", seq: 2 } });
+    });
+    await flush();
+    const page = host.querySelector<HTMLElement>('[data-timeline-row-kind="html-render"]');
+    expect(page).not.toBeNull();
+    expect(page?.querySelector("[data-bot-folded], [data-bot-fold-toggle]")).toBeNull();
+  });
+
+  it("after a goat_send_to_user result, hides the model's closing words and stops saying Thinking", async () => {
+    const { transport, host, subId } = await openChat();
+    act(() => {
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 1, at: "2026-12-05T00:00:01Z", type: "input.accepted", inputId: "in-1", clientRequestId: "cr-1", from: { kind: "user" }, mode: "followup", text: "하이" } });
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 2, at: "2026-12-05T00:00:02Z", type: "run.started", runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null } });
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 3, at: "2026-12-05T00:00:03Z", type: "user.notified", runId: "r-1", kind: "result", text: "안녕하세요! GOAT입니다.", source: "session" } });
+      transport.emit({ type: "text_append", subId, threadId: THREAD, itemId: "closing", streamKind: "assistant_text", offset: 0, text: "전송했" });
+      transport.emit({ type: "thread_caught_up", subId, threadId: THREAD, cursor: { epoch: "e1", seq: 3 } });
+    });
+    await flush();
+    const texts = () => [...host.querySelectorAll('[data-timeline-row-kind="message"][data-message-role="assistant"]')].map((el) => el.textContent ?? "");
+    expect(texts().some((text) => text.includes("안녕하세요! GOAT입니다."))).toBe(true);
+    expect(texts().some((text) => text.includes("전송했"))).toBe(false);
+    expect(host.querySelector("[data-bot-live-status]")).toBeNull();
+    act(() => emitAssistant(transport, THREAD, 4, "closing", "전송했습니다.", "r-1"));
+    await flush();
+    expect(texts().some((text) => text.includes("전송했"))).toBe(false);
+    expect(host.querySelector("[data-bot-live-status]")).toBeNull();
+  });
+
+  it("folds a long reply with headings in place, with no document card repeating it under the bubble", async () => {
+    const { transport, host } = await openChat();
+    const filler = "The build is green and the release notes are drafted for review. ".repeat(5);
+    const status = "## 잘 진행 중인 부분\n\n" + filler + "\n\n## 남은 일\n\n" + filler;
+    expect(status.length).toBeGreaterThanOrEqual(650);
+    act(() => emitAssistant(transport, THREAD, 1, "msg-status", status));
+    await flush();
+
+    const row = host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-id="msg-status"]')!;
+    expect(row.querySelector("[data-bot-doc-card]")).toBeNull();
+    expect(row.querySelector("[data-bot-slot=\"doc\"]")).toBeNull();
+    expect(row.textContent).not.toContain("2 sections");
+    const md = row.querySelector<HTMLElement>("[data-thread-find-text]")!;
+    expect(md.dataset.botFolded).toBe("true");
+    const toggle = row.querySelector<HTMLButtonElement>("button[data-bot-fold-toggle]");
+    expect(toggle?.textContent).toContain("Show more");
+    act(() => toggle?.click());
     await flush();
     expect(md.dataset.botFolded).toBe("false");
   });

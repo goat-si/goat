@@ -1,9 +1,9 @@
 import type { GoatBotRow } from "@goat/client-runtime/goatBot";
 import type { GoatBotAwayInterval } from "./useGoatBotVisitSnapshot";
 
-/** When a row last said something the person may not have read: a bot message or a kept card. */
+/** When a row last said something the person may not have read: a bot message, a page it made or a kept card. */
 function botSpokeAt(row: GoatBotRow): number | null {
-  if (row.kind === "bot") return Date.parse(row.createdAt);
+  if (row.kind === "bot" || row.kind === "html-render") return Date.parse(row.createdAt);
   if (row.kind === "task") return Date.parse(row.card.updatedAt);
   return null;
 }

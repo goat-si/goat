@@ -130,6 +130,13 @@ function collectAnsweredRequestDrafts(
   );
 }
 
+import {
+  resolvePagedRequestSelection,
+  stepPagedRequestId,
+} from "./pending-request-pager";
+
+export { resolvePagedRequestSelection, stepPagedRequestId };
+
 export function useSelectedThreadRequests() {
   const respondToApproval = useAtomCommand(
     threadEnvironment.respondToApproval,
@@ -150,11 +157,59 @@ export function useSelectedThreadRequests() {
   const userInputResponsesInFlight = useRef(new Set<string>());
   const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
+  const threadSelectionKey = selectedThreadShell
+    ? `${selectedThreadShell.environmentId}:${selectedThreadShell.id}`
+    : null;
+  const [pagedApprovalSelection, setPagedApprovalSelection] = useState<{
+    readonly threadKey: string | null;
+    readonly requestId: RuntimeRequestId | null;
+  }>({ threadKey: null, requestId: null });
+  const [pagedUserInputSelection, setPagedUserInputSelection] = useState<{
+    readonly threadKey: string | null;
+    readonly requestId: RuntimeRequestId | null;
+  }>({ threadKey: null, requestId: null });
 
   const activePendingApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
-  const activePendingApproval = activePendingApprovals[0] ?? null;
+  const selectedApprovalRequestId =
+    pagedApprovalSelection.threadKey === threadSelectionKey
+      ? pagedApprovalSelection.requestId
+      : null;
+  const approvalSelection = resolvePagedRequestSelection(
+    activePendingApprovals,
+    selectedApprovalRequestId,
+  );
+  const activePendingApproval = approvalSelection.activeItem;
+
   const activePendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
-  const activePendingUserInput = activePendingUserInputs[0] ?? null;
+  const selectedUserInputRequestId =
+    pagedUserInputSelection.threadKey === threadSelectionKey
+      ? pagedUserInputSelection.requestId
+      : null;
+  const userInputSelection = resolvePagedRequestSelection(
+    activePendingUserInputs,
+    selectedUserInputRequestId,
+  );
+  const activePendingUserInput = userInputSelection.activeItem;
+
+  const onSelectPrevApproval = useCallback(() => {
+    const nextId = stepPagedRequestId(activePendingApprovals, selectedApprovalRequestId, -1);
+    setPagedApprovalSelection({ threadKey: threadSelectionKey, requestId: nextId });
+  }, [activePendingApprovals, selectedApprovalRequestId, threadSelectionKey]);
+
+  const onSelectNextApproval = useCallback(() => {
+    const nextId = stepPagedRequestId(activePendingApprovals, selectedApprovalRequestId, 1);
+    setPagedApprovalSelection({ threadKey: threadSelectionKey, requestId: nextId });
+  }, [activePendingApprovals, selectedApprovalRequestId, threadSelectionKey]);
+
+  const onSelectPrevUserInput = useCallback(() => {
+    const nextId = stepPagedRequestId(activePendingUserInputs, selectedUserInputRequestId, -1);
+    setPagedUserInputSelection({ threadKey: threadSelectionKey, requestId: nextId });
+  }, [activePendingUserInputs, selectedUserInputRequestId, threadSelectionKey]);
+
+  const onSelectNextUserInput = useCallback(() => {
+    const nextId = stepPagedRequestId(activePendingUserInputs, selectedUserInputRequestId, 1);
+    setPagedUserInputSelection({ threadKey: threadSelectionKey, requestId: nextId });
+  }, [activePendingUserInputs, selectedUserInputRequestId, threadSelectionKey]);
   useEffect(() => {
     // Answers held until the projection resolved their question are released here. A leftover
     // responding id is harmless: it is only compared with a question still pending.
@@ -472,7 +527,16 @@ export function useSelectedThreadRequests() {
   return {
     activePendingApproval,
     activePendingApprovals,
+    approvalIndex: approvalSelection.index,
+    approvalCount: approvalSelection.count,
+    onSelectPrevApproval,
+    onSelectNextApproval,
     activePendingUserInput,
+    activePendingUserInputs,
+    userInputIndex: userInputSelection.index,
+    userInputCount: userInputSelection.count,
+    onSelectPrevUserInput,
+    onSelectNextUserInput,
     activePendingUserInputDrafts,
     activePendingUserInputAnswers,
     respondingApprovalId,

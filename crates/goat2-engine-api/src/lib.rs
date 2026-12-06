@@ -7,6 +7,7 @@
 //! Driver results follow `docs/structure/30_wire.md`: a steer or turn start answers
 //! `Accepted | Declined | RefusedUnowned | Unknown`, which the host records as `input.delivered`.
 
+pub mod brain_deadline;
 pub mod fs_gate;
 pub mod node_inspector;
 pub mod process;
@@ -794,14 +795,13 @@ pub enum EngineEvent {
     /// accepted steer is v1 `pending` until the engine reads it. Not stored as such; the host
     /// decides what a cancelled steer means for its inputs.
     ///
-    /// Contract: a driver whose engine can hold an accepted steer unread (Claude, Pi, OpenCode)
-    /// reports `SteerUpdated` for each such steer, `Cancelled` for any left unread, before that
-    /// turn's `TurnFinished`. The host reads events in order, so a cancel lands while its run is
-    /// still active; one after `TurnFinished` is ignored. An accepted steer with no
-    /// `SteerUpdated` is treated as `Completed`. That is the host's v1-compatible policy, not
-    /// proof the engine read it: v1 never emits `steer.updated` for Codex, and the Codex driver
-    /// sends none, although Codex queues an accepted steer and can discard queued input. Known
-    /// limitation: such an input is not requeued.
+    /// Contract: every driver that can accept a steer (`SteerResult::Accepted`: Claude, Pi,
+    /// OpenCode, Codex, ACP `steers_with_prompt`) reports `SteerUpdated` `Completed` when the
+    /// engine actually consumes the steer, or `Cancelled` for any steer left unread before that
+    /// turn's `TurnFinished`. The host reads events in order, so a completion or cancel lands
+    /// while its run is still active; one after `TurnFinished` is ignored. An accepted steer with
+    /// no `SteerUpdated` by `TurnFinished` is never silently marked read — the host holds it
+    /// behind a grouped resend request so it is not lost across restarts.
     SteerUpdated {
         turn_id: String,
         input_ids: Vec<InputId>,

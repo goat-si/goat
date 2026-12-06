@@ -223,6 +223,7 @@ async fn create_project(
             options: None,
         })),
         auto_pull: None,
+        repository_actions_enabled: None,
         project_icon: None,
         favicon_path: None,
         default_thread_env_mode: None,
@@ -1635,4 +1636,780 @@ async fn describe_shows_nested_argument_shapes_and_errors_name_the_misfit() {
     );
 
     running.shutdown().await;
+}
+
+/// Lane goat2_mcp_reply_delivery S1: an outside MCP client sends with `waitForReply` and gets the
+/// reply to its own message in the same call, then waits for replies with `thread.wait` in reply
+/// mode under the read scope `thread.read` uses; a plain `thread.wait` (a child's waiter) stays
+/// thread-only, and a wait above 60 s is refused at the edge.
+#[tokio::test]
+async fn outside_client_gets_the_reply_to_its_own_send_without_polling() {
+    let dir = tempfile::tempdir().unwrap();
+    let work_dir = dir.path().join("workspace");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running =
+        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
+            .await
+            .unwrap();
+    let mcp_url = running.ready.mcp_url.clone();
+    let client = reqwest::Client::new();
+    let target = create_thread(
+        &running.host,
+        "reply-target",
+        "Reply Target",
+        None,
+        &work_dir,
+        Some(RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    let (_, full_token, _) = create_client_token_cli(
+        dir.path(),
+        &[
+            "auth",
+            "client",
+            "create",
+            "--label",
+            "Reply Client",
+            "--mode",
+            "full-access",
+            "--json",
+        ],
+    );
+    let (_, ro_token, _) = create_client_token_cli(
+        dir.path(),
+        &[
+            "auth",
+            "client",
+            "create",
+            "--label",
+            "Reply Reader",
+            "--mode",
+            "read-only",
+            "--json",
+        ],
+    );
+
+    let too_long = mcp_call(
+        &client,
+        &mcp_url,
+        &full_token,
+        "thread.send",
+        json!({"threadId": target, "text": "never", "waitForReply": true, "waitTimeoutMs": 60001}),
+    )
+    .await;
+    assert_eq!(too_long["status"], "error", "{too_long}");
+    assert_eq!(too_long["error"]["reason"], "invalid_params", "{too_long}");
+
+    let sending = {
+        let (client, url, token, target) = (
+            client.clone(),
+            mcp_url.clone(),
+            full_token.clone(),
+            target.clone(),
+        );
+        tokio::spawn(async move {
+            mcp_call(
+                &client,
+                &url,
+                &token,
+                "thread.send",
+                json!({"threadId": target, "text": "outside question", "waitForReply": true,
+                    "waitTimeoutMs": 30000}),
+            )
+            .await
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while fake.active_turn(&target).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the sent message never started a run"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(fake.finish_turn(&target, "outside answer"));
+    let sent = sending.await.unwrap();
+    assert_eq!(sent["status"], "ok", "{sent}");
+    let value = &sent["value"];
+    assert_eq!(value["reply"]["outcome"], "replied", "{sent}");
+    assert_eq!(value["reply"]["replyText"], "outside answer", "{sent}");
+    assert_eq!(value["reply"]["inputId"], value["inputId"], "{sent}");
+    let baseline = value["baselineSeq"].as_u64().expect("baselineSeq");
+
+    // A read-only client waits for that reply the way thread.read lets it read it.
+    let waited = mcp_call(
+        &client,
+        &mcp_url,
+        &ro_token,
+        "thread.wait",
+        json!({"threadId": target, "afterSeq": baseline, "inputId": value["inputId"],
+            "returnReply": true, "timeoutMs": 1000}),
+    )
+    .await;
+    assert_eq!(waited["status"], "ok", "{waited}");
+    assert_eq!(waited["value"]["outcome"], "replied", "{waited}");
+    assert_eq!(waited["value"]["replyText"], "outside answer", "{waited}");
+
+    let plain = mcp_call(
+        &client,
+        &mcp_url,
+        &ro_token,
+        "thread.wait",
+        json!({"threadId": target, "timeoutMs": 10}),
+    )
+    .await;
+    assert_eq!(plain["status"], "error", "{plain}");
+    assert_eq!(
+        plain["error"]["reason"], "thread_credential_required",
+        "{plain}"
+    );
+    assert!(
+        plain["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("afterSeq"),
+        "{plain}"
+    );
+}
+
+/// Reads JSON-RPC messages from an SSE response as they arrive.
+struct SseMessages {
+    response: reqwest::Response,
+    buffer: String,
+}
+
+impl SseMessages {
+    async fn next(&mut self) -> Value {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Some(end) = self.buffer.find("\n\n") {
+                    let event: String = self.buffer.drain(..end + 2).collect();
+                    let data: Vec<&str> = event
+                        .lines()
+                        .filter_map(|l| l.strip_prefix("data:").map(str::trim_start))
+                        .collect();
+                    if !data.is_empty() && !data.join("").trim().is_empty() {
+                        return serde_json::from_str(&data.join("\n")).expect("SSE data is JSON");
+                    }
+                    continue;
+                }
+                let chunk = self
+                    .response
+                    .chunk()
+                    .await
+                    .expect("SSE chunk")
+                    .expect("SSE stream ended before the next message");
+                self.buffer
+                    .push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
+            }
+        })
+        .await
+        .expect("an SSE message in time")
+    }
+}
+
+async fn listen_replies(
+    client: &reqwest::Client,
+    mcp_url: &str,
+    token: &str,
+    uris: &[String],
+) -> SseMessages {
+    let response = client
+        .post(mcp_url)
+        .bearer_auth(token)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "subscriptions/listen")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "subscriptions/listen",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                },
+                "notifications": {"resourceSubscriptions": uris}
+            }
+        }))
+        .send()
+        .await
+        .expect("POST subscriptions/listen");
+    if response.status().as_u16() != 200 {
+        let status = response.status().as_u16();
+        panic!(
+            "listen refused with {status}: {}",
+            response.text().await.unwrap_or_default()
+        );
+    }
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    SseMessages {
+        response,
+        buffer: String::new(),
+    }
+}
+
+/// Lane goat2_mcp_reply_delivery S2: a thread's replies are an MCP resource,
+/// `goat://threads/<threadId>/replies`, on the stateless `/mcp`: `resources/read` gives where they
+/// stand, and an MCP 2026-07-28 `subscriptions/listen` streams `notifications/resources/updated`
+/// when a run ends, under `thread.read`'s authorization (a read-only client token may listen).
+#[tokio::test]
+async fn outside_client_listens_to_a_threads_replies_resource() {
+    let dir = tempfile::tempdir().unwrap();
+    let work_dir = dir.path().join("workspace");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running =
+        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
+            .await
+            .unwrap();
+    let mcp_url = running.ready.mcp_url.clone();
+    let client = reqwest::Client::new();
+    let target = create_thread(
+        &running.host,
+        "replies-target",
+        "Replies Target",
+        None,
+        &work_dir,
+        Some(RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    let uri = format!("goat://threads/{target}/replies");
+    let (_, full_token, _) = create_client_token_cli(
+        dir.path(),
+        &[
+            "auth",
+            "client",
+            "create",
+            "--label",
+            "Replies Writer",
+            "--mode",
+            "full-access",
+            "--json",
+        ],
+    );
+    let (_, ro_token, _) = create_client_token_cli(
+        dir.path(),
+        &[
+            "auth",
+            "client",
+            "create",
+            "--label",
+            "Replies Reader",
+            "--mode",
+            "read-only",
+            "--json",
+        ],
+    );
+
+    let init = mcp_rpc(
+        &client,
+        &mcp_url,
+        &ro_token,
+        "initialize",
+        initialize_params(),
+    )
+    .await;
+    assert_eq!(
+        init["result"]["capabilities"]["resources"]["subscribe"], true,
+        "{init}"
+    );
+    let templates = mcp_rpc(
+        &client,
+        &mcp_url,
+        &ro_token,
+        "resources/templates/list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        templates["result"]["resourceTemplates"][0]["uriTemplate"],
+        "goat://threads/{threadId}/replies",
+        "{templates}"
+    );
+    let read = |token: String| {
+        let (client, url, uri) = (client.clone(), mcp_url.clone(), uri.clone());
+        async move {
+            let res = mcp_rpc(&client, &url, &token, "resources/read", json!({"uri": uri})).await;
+            let text = res["result"]["contents"][0]["text"]
+                .as_str()
+                .expect("text contents")
+                .to_owned();
+            serde_json::from_str::<Value>(&text).expect("snapshot JSON")
+        }
+    };
+    let before = read(ro_token.clone()).await;
+    assert_eq!(before["threadId"], target.as_str(), "{before}");
+    assert_eq!(before["running"], false);
+    assert!(before.get("lastReply").is_none(), "{before}");
+
+    let mut stream = listen_replies(
+        &client,
+        &mcp_url,
+        &ro_token,
+        &[uri.clone(), "file:///etc/passwd".into()],
+    )
+    .await;
+    let ack = stream.next().await;
+    assert_eq!(
+        ack["method"], "notifications/subscriptions/acknowledged",
+        "{ack}"
+    );
+    let ack_text = ack.to_string();
+    assert!(
+        ack_text.contains(&uri) && !ack_text.contains("passwd"),
+        "{ack}"
+    );
+    // Once its watches are in place the listen invalidates each uri once, so a run that ended
+    // between the acknowledgment and the watch is never lost (review round 1 P1): the client
+    // rereads.
+    let initial = stream.next().await;
+    assert_eq!(
+        initial["method"], "notifications/resources/updated",
+        "{initial}"
+    );
+    assert_eq!(initial["params"]["uri"], uri.as_str(), "{initial}");
+
+    let sent = mcp_call(
+        &client,
+        &mcp_url,
+        &full_token,
+        "thread.send",
+        json!({"threadId": target, "text": "hello"}),
+    )
+    .await;
+    assert_eq!(sent["status"], "ok", "{sent}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while fake.active_turn(&target).is_none() {
+        assert!(Instant::now() < deadline, "the message never started a run");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The run's start changed "running": that is an update too (review round 1 P2).
+    let started = stream.next().await;
+    assert_eq!(
+        started["method"], "notifications/resources/updated",
+        "{started}"
+    );
+    assert_eq!(read(ro_token.clone()).await["running"], true);
+    assert!(fake.finish_turn(&target, "listened answer"));
+    let updated = stream.next().await;
+    assert_eq!(
+        updated["method"], "notifications/resources/updated",
+        "{updated}"
+    );
+    assert_eq!(updated["params"]["uri"], uri.as_str(), "{updated}");
+    let after = read(ro_token.clone()).await;
+    assert_eq!(after["lastReply"]["outcome"], "replied", "{after}");
+    assert_eq!(
+        after["lastReply"]["replyText"], "listened answer",
+        "{after}"
+    );
+    drop(stream);
+
+    // A thread this machine does not have ends the listen with an error.
+    let mut missing = listen_replies(
+        &client,
+        &mcp_url,
+        &ro_token,
+        &["goat://threads/thr_missing/replies".into()],
+    )
+    .await;
+    let first = missing.next().await;
+    let end = if first.get("error").is_some() {
+        first
+    } else {
+        missing.next().await
+    };
+    assert!(end.get("error").is_some(), "{end}");
+    assert_eq!(end["id"], 7, "{end}");
+}
+
+/// Lane goat2_mcp_reply_delivery S3: an outside MCP client that sends and goes away fetches the
+/// reply it missed from its own inbox (`thread.replies_inbox`), keyed by its token: another client
+/// never sees it, reading by cursor changes nothing, and a thread (which gets wakes) is refused.
+#[tokio::test]
+async fn outside_client_fetches_missed_replies_from_its_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let work_dir = dir.path().join("workspace");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running =
+        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
+            .await
+            .unwrap();
+    let mcp_url = running.ready.mcp_url.clone();
+    let client = reqwest::Client::new();
+    let target = create_thread(
+        &running.host,
+        "inbox-target",
+        "Inbox Target",
+        None,
+        &work_dir,
+        Some(RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    let token = |label: &str, mode: &str| {
+        create_client_token_cli(
+            dir.path(),
+            &[
+                "auth", "client", "create", "--label", label, "--mode", mode, "--json",
+            ],
+        )
+        .1
+    };
+    let (a, b, ro) = (
+        token("Inbox A", "full-access"),
+        token("Inbox B", "full-access"),
+        token("Inbox Reader", "read-only"),
+    );
+
+    let sent = mcp_call(
+        &client,
+        &mcp_url,
+        &a,
+        "thread.send",
+        json!({"threadId": target, "text": "while you were away"}),
+    )
+    .await;
+    assert_eq!(sent["status"], "ok", "{sent}");
+    assert_eq!(sent["value"]["inbox"], "watching", "{sent}");
+    let input = sent["value"]["inputId"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while fake.active_turn(&target).is_none() {
+        assert!(Instant::now() < deadline, "the message never started a run");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(fake.finish_turn(&target, "the answer you missed"));
+
+    // A comes back later and reads its inbox from the start.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let inbox = loop {
+        let inbox = mcp_call(&client, &mcp_url, &a, "thread.replies_inbox", json!({})).await;
+        assert_eq!(inbox["status"], "ok", "{inbox}");
+        if inbox["value"]["deliveries"]
+            .as_array()
+            .is_some_and(|d| !d.is_empty())
+        {
+            break inbox["value"].clone();
+        }
+        assert!(Instant::now() < deadline, "no delivery filed: {inbox}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let delivery = &inbox["deliveries"][0];
+    assert_eq!(delivery["inReplyToInputId"], input.as_str(), "{inbox}");
+    assert_eq!(delivery["threadId"], target.as_str(), "{inbox}");
+    assert_eq!(delivery["outcome"], "replied", "{inbox}");
+    assert_eq!(delivery["summary"], "the answer you missed", "{inbox}");
+    assert!(delivery["replySeq"].is_u64(), "{inbox}");
+    assert_eq!(
+        inbox["nextAfterDeliveryId"], delivery["deliveryId"],
+        "{inbox}"
+    );
+    assert_eq!(inbox["pending"], 0, "{inbox}");
+
+    // After the cursor nothing is new, and the read removed nothing.
+    let after = mcp_call(
+        &client,
+        &mcp_url,
+        &a,
+        "thread.replies_inbox",
+        json!({"afterDeliveryId": inbox["nextAfterDeliveryId"]}),
+    )
+    .await;
+    assert_eq!(after["value"]["deliveries"], json!([]), "{after}");
+    let again = mcp_call(&client, &mcp_url, &a, "thread.replies_inbox", json!({})).await;
+    assert_eq!(
+        again["value"]["deliveries"].as_array().map(Vec::len),
+        Some(1),
+        "{again}"
+    );
+
+    // Other clients' inboxes do not hold A's reply.
+    for other in [&b, &ro] {
+        let theirs = mcp_call(&client, &mcp_url, other, "thread.replies_inbox", json!({})).await;
+        assert_eq!(theirs["status"], "ok", "{theirs}");
+        assert_eq!(theirs["value"]["deliveries"], json!([]), "{theirs}");
+    }
+
+    // A thread gets its children's results as wakes: the inbox is for outside clients.
+    let (_, thread_token) =
+        start_thread_and_get_mcp_token(&running.host, &fake, "inbox-agent", &work_dir).await;
+    let refused = mcp_call(
+        &client,
+        &mcp_url,
+        &thread_token,
+        "thread.replies_inbox",
+        json!({}),
+    )
+    .await;
+    assert_eq!(refused["status"], "error", "{refused}");
+    assert_eq!(refused["error"]["reason"], "not_allowed", "{refused}");
+}
+
+/// Polls `thread.replies_inbox` (from `after`) until it holds a delivery.
+async fn inbox_until_delivered(
+    client: &reqwest::Client,
+    mcp_url: &str,
+    token: &str,
+    after: Option<&Value>,
+) -> Value {
+    let args = after.map_or(json!({}), |a| json!({"afterDeliveryId": a}));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let inbox = mcp_call(client, mcp_url, token, "thread.replies_inbox", args.clone()).await;
+        assert_eq!(inbox["status"], "ok", "{inbox}");
+        if inbox["value"]["deliveries"]
+            .as_array()
+            .is_some_and(|d| !d.is_empty())
+        {
+            return inbox["value"].clone();
+        }
+        assert!(Instant::now() < deadline, "no delivery filed: {inbox}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// S3 round 1: a host restart drops the inbox. A cursor from before it is not compared with the new
+/// run's ids (the read says missed), a keyed retry of the send watches the message again and files
+/// its reply once (a later retry says delivered), a malformed cursor is refused, and a thread
+/// deleted before it answered files a failed delivery instead of leaving the watch to expire.
+#[tokio::test]
+async fn outside_client_inbox_recovers_after_a_host_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let work_dir = dir.path().join("workspace");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let client = reqwest::Client::new();
+    let fake1 = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running1 =
+        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake1.clone())))
+            .await
+            .unwrap();
+    let target = create_thread(
+        &running1.host,
+        "inbox-restart",
+        "Inbox Restart",
+        None,
+        &work_dir,
+        Some(RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    let (_, a, _) = create_client_token_cli(
+        dir.path(),
+        &[
+            "auth",
+            "client",
+            "create",
+            "--label",
+            "Inbox Restart",
+            "--mode",
+            "full-access",
+            "--json",
+        ],
+    );
+    let keyed =
+        json!({"threadId": target, "text": "answer me", "clientRequestId": "inbox-restart"});
+    let sent = mcp_call(
+        &client,
+        &running1.ready.mcp_url,
+        &a,
+        "thread.send",
+        keyed.clone(),
+    )
+    .await;
+    assert_eq!(sent["value"]["inbox"], "watching", "{sent}");
+    let input = sent["value"]["inputId"].clone();
+    // A retry while the reply is pending (the edge replays the keyed answer) watches nothing twice.
+    let retry = mcp_call(
+        &client,
+        &running1.ready.mcp_url,
+        &a,
+        "thread.send",
+        keyed.clone(),
+    )
+    .await;
+    assert_eq!(
+        (&retry["value"]["inputId"], &retry["value"]["inbox"]),
+        (&input, &json!("watching")),
+        "{retry}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while fake1.active_turn(&target).is_none() {
+        assert!(Instant::now() < deadline, "the message never started a run");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(fake1.finish_turn(&target, "answered before the restart"));
+    let before = inbox_until_delivered(&client, &running1.ready.mcp_url, &a, None).await;
+    assert_eq!(
+        before["deliveries"].as_array().map(Vec::len),
+        Some(1),
+        "{before}"
+    );
+    let old_cursor = before["nextAfterDeliveryId"].clone();
+    running1.shutdown().await;
+
+    let fake2 = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running2 =
+        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake2.clone())))
+            .await
+            .unwrap();
+    let mcp_url = running2.ready.mcp_url.clone();
+    let after_restart = mcp_call(
+        &client,
+        &mcp_url,
+        &a,
+        "thread.replies_inbox",
+        json!({"afterDeliveryId": old_cursor}),
+    )
+    .await;
+    assert_eq!(after_restart["status"], "ok", "{after_restart}");
+    assert_eq!(
+        after_restart["value"]["deliveries"],
+        json!([]),
+        "{after_restart}"
+    );
+    assert_eq!(after_restart["value"]["missed"], true, "{after_restart}");
+    assert_ne!(
+        after_restart["value"]["nextAfterDeliveryId"], old_cursor,
+        "a cursor of the new run: {after_restart}"
+    );
+
+    // The keyed retry (replayed from the durable key store) watches its message again and files
+    // the reply it already got.
+    let retry = mcp_call(&client, &mcp_url, &a, "thread.send", keyed.clone()).await;
+    assert_eq!(retry["value"]["inputId"], input, "{retry}");
+    assert_eq!(retry["value"]["inbox"], "watching", "{retry}");
+    let refiled = inbox_until_delivered(&client, &mcp_url, &a, None).await;
+    let delivery = &refiled["deliveries"][0];
+    assert_eq!(delivery["inReplyToInputId"], input, "{refiled}");
+    assert_eq!(delivery["outcome"], "replied", "{refiled}");
+    assert_eq!(
+        delivery["summary"], "answered before the restart",
+        "{refiled}"
+    );
+    let cursor = refiled["nextAfterDeliveryId"].clone();
+    let again = mcp_call(&client, &mcp_url, &a, "thread.send", keyed).await;
+    assert_eq!(again["value"]["inbox"], "delivered", "{again}");
+    let all = mcp_call(&client, &mcp_url, &a, "thread.replies_inbox", json!({})).await;
+    assert_eq!(
+        all["value"]["deliveries"].as_array().map(Vec::len),
+        Some(1),
+        "{all}"
+    );
+
+    let bad = mcp_call(
+        &client,
+        &mcp_url,
+        &a,
+        "thread.replies_inbox",
+        json!({"afterDeliveryId": "12"}),
+    )
+    .await;
+    assert_eq!(bad["status"], "error", "{bad}");
+    assert_eq!(bad["error"]["reason"], "invalid_params", "{bad}");
+
+    // A thread deleted before it answered: each watch ends with a failed delivery saying so, the
+    // running message's with the run deletion ended, and the message queued behind it (no run
+    // ever takes it; its watch only sees the thread's feed close) without one.
+    let doomed = create_thread(
+        &running2.host,
+        "inbox-deleted",
+        "Inbox Deleted",
+        None,
+        &work_dir,
+        Some(RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    let sent = mcp_call(
+        &client,
+        &mcp_url,
+        &a,
+        "thread.send",
+        json!({"threadId": doomed, "text": "you will be deleted"}),
+    )
+    .await;
+    assert_eq!(sent["value"]["inbox"], "watching", "{sent}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while fake2.active_turn(&doomed).is_none() {
+        assert!(Instant::now() < deadline, "the message never started a run");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let queued = mcp_call(
+        &client,
+        &mcp_url,
+        &a,
+        "thread.send",
+        json!({"threadId": doomed, "text": "after that", "mode": "followup"}),
+    )
+    .await;
+    assert_eq!(queued["value"]["inbox"], "watching", "{queued}");
+    running2.host.delete_thread(&doomed).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let failed = loop {
+        let inbox = mcp_call(
+            &client,
+            &mcp_url,
+            &a,
+            "thread.replies_inbox",
+            json!({"afterDeliveryId": cursor}),
+        )
+        .await;
+        if inbox["value"]["deliveries"]
+            .as_array()
+            .is_some_and(|d| d.len() == 2)
+        {
+            break inbox["value"].clone();
+        }
+        assert!(Instant::now() < deadline, "not both failed: {inbox}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let of = |input: &Value| {
+        failed["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| &d["inReplyToInputId"] == input)
+            .cloned()
+            .unwrap_or_else(|| panic!("no delivery for {input}: {failed}"))
+    };
+    let (ran, waited) = (
+        of(&sent["value"]["inputId"]),
+        of(&queued["value"]["inputId"]),
+    );
+    for d in [&ran, &waited] {
+        assert_eq!(d["threadId"], doomed.as_str(), "{failed}");
+        assert_eq!(d["outcome"], "failed", "{failed}");
+        assert!(
+            d["summary"].as_str().is_some_and(|s| s.contains("deleted")),
+            "{failed}"
+        );
+    }
+    assert!(ran["runId"].is_string(), "{failed}");
+    assert!(waited.get("runId").is_none(), "{failed}");
+    assert_eq!(failed["pending"], 0, "{failed}");
+    running2.shutdown().await;
 }

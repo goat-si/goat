@@ -259,6 +259,194 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
   return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("image_too_large");
 }
 
+const LIVE_FRAME_MAX_WIDTH = 960;
+const LIVE_FRAME_MIN_WIDTH = 16;
+const LIVE_FRAME_DEFAULT_QUALITY = 70;
+const LIVE_FRAME_MAX_BYTES = 256 * 1024;
+
+export async function serveLiveFrameOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
+  const { port, tabRef, request, deadline, maxReplyBytes } = input;
+  const maxWidth = request["maxWidth"];
+  const quality = request["quality"];
+  const allowHumanOwner = request["allowHumanOwner"];
+  if (
+    (maxWidth !== undefined && (!Number.isSafeInteger(maxWidth) || (maxWidth as number) < LIVE_FRAME_MIN_WIDTH || (maxWidth as number) > LIVE_FRAME_MAX_WIDTH)) ||
+    (quality !== undefined && (!Number.isSafeInteger(quality) || (quality as number) < 1 || (quality as number) > 100)) ||
+    (allowHumanOwner !== undefined && typeof allowHumanOwner !== "boolean")
+  ) {
+    return refused("params_not_allowed");
+  }
+  if (typeof port.captureLiveFrame !== "function") {
+    return refused("unsupported_op");
+  }
+  // Wall-clock Unix epoch ms recorded before pixels are read (matches preview_frames.rs:63).
+  const capturedAt = Date.now();
+  const captured = await port.captureLiveFrame(tabRef, {
+    deadlineAt: deadline,
+    maxWidth: typeof maxWidth === "number" ? maxWidth : LIVE_FRAME_MAX_WIDTH,
+    quality: typeof quality === "number" ? quality : LIVE_FRAME_DEFAULT_QUALITY,
+    maxBytes: LIVE_FRAME_MAX_BYTES,
+    allowHumanOwner: allowHumanOwner === true,
+  });
+  if (isRefusal(captured)) return refused(captured.reason);
+  if (
+    captured.mimeType !== "image/jpeg" ||
+    captured.png.byteLength < 2 ||
+    captured.png[0] !== 0xff ||
+    captured.png[1] !== 0xd8
+  ) {
+    return refused("unavailable");
+  }
+  if (captured.png.byteLength > LIVE_FRAME_MAX_BYTES) {
+    return refused("image_too_large");
+  }
+  const value = {
+    mimeType: "image/jpeg",
+    base64: Buffer.from(captured.png).toString("base64"),
+    width: captured.width,
+    height: captured.height,
+    ...(captured.cssWidth !== undefined ? { viewportWidth: Math.round(captured.cssWidth) } : {}),
+    ...(captured.cssHeight !== undefined ? { viewportHeight: Math.round(captured.cssHeight) } : {}),
+    capturedAt,
+  };
+  return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("image_too_large");
+}
+
+const DISALLOWED_LIVE_CONTROL_CHAR = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/u;
+
+function isValidLiveInputText(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (DISALLOWED_LIVE_CONTROL_CHAR.test(value)) return false;
+  let scalars = 0;
+  for (const _ of value) {
+    scalars += 1;
+    if (scalars > 10_000) return false;
+  }
+  return true;
+}
+
+function parseLiveViewInputEvent(
+  raw: unknown,
+): import("../preview/automation/AutomationLiveControl.ts").LiveViewInputEventPayload | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const inRange = (v: unknown, min: number, max: number): v is number =>
+    typeof v === "number" && Number.isSafeInteger(v) && v >= min && v <= max;
+  switch (obj["type"]) {
+    case "mouse": {
+      const action = obj["action"];
+      const button = obj["button"];
+      if (
+        (action !== "move" && action !== "down" && action !== "up") ||
+        (button !== "none" && button !== "left" && button !== "middle" && button !== "right") ||
+        !inRange(obj["x"], 0, 16_384) ||
+        !inRange(obj["y"], 0, 16_384) ||
+        !inRange(obj["buttons"], 0, 7) ||
+        !inRange(obj["clickCount"], 0, 10) ||
+        !inRange(obj["modifiers"], 0, 15)
+      ) {
+        return null;
+      }
+      return {
+        type: "mouse",
+        action,
+        x: obj["x"],
+        y: obj["y"],
+        button,
+        buttons: obj["buttons"],
+        clickCount: obj["clickCount"],
+        modifiers: obj["modifiers"],
+      };
+    }
+    case "wheel":
+      if (
+        !inRange(obj["x"], 0, 16_384) ||
+        !inRange(obj["y"], 0, 16_384) ||
+        !inRange(obj["deltaX"], -32_768, 32_768) ||
+        !inRange(obj["deltaY"], -32_768, 32_768) ||
+        !inRange(obj["modifiers"], 0, 15)
+      ) {
+        return null;
+      }
+      return {
+        type: "wheel",
+        x: obj["x"],
+        y: obj["y"],
+        deltaX: obj["deltaX"],
+        deltaY: obj["deltaY"],
+        modifiers: obj["modifiers"],
+      };
+    case "key": {
+      const action = obj["action"];
+      const key = obj["key"];
+      const code = obj["code"];
+      const keyCode = obj["keyCode"];
+      const text = obj["text"];
+      if (
+        (action !== "down" && action !== "up") ||
+        typeof key !== "string" ||
+        key.length === 0 ||
+        key.length > 64 ||
+        typeof code !== "string" ||
+        code.length > 64 ||
+        (keyCode !== undefined && !inRange(keyCode, 0, 65_535)) ||
+        (text !== undefined && !isValidLiveInputText(text)) ||
+        !inRange(obj["modifiers"], 0, 15)
+      ) {
+        return null;
+      }
+      return {
+        type: "key",
+        action,
+        key,
+        code,
+        ...(keyCode !== undefined ? { keyCode } : {}),
+        ...(text !== undefined ? { text } : {}),
+        modifiers: obj["modifiers"],
+      };
+    }
+    case "text":
+      if (!isValidLiveInputText(obj["text"])) {
+        return null;
+      }
+      return { type: "text", text: obj["text"] };
+    case "probe":
+      if (!inRange(obj["x"], 0, 16_384) || !inRange(obj["y"], 0, 16_384)) return null;
+      return { type: "probe", x: obj["x"], y: obj["y"] };
+    case "history":
+      if (obj["direction"] !== "back" && obj["direction"] !== "forward") return null;
+      return { type: "history", direction: obj["direction"] };
+    case "reload":
+      if (obj["ignoreCache"] !== undefined && typeof obj["ignoreCache"] !== "boolean") return null;
+      return { type: "reload", ...(obj["ignoreCache"] !== undefined ? { ignoreCache: obj["ignoreCache"] } : {}) };
+    default:
+      return null;
+  }
+}
+
+export async function serveHumanTakeControlOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
+  if (typeof input.port.humanTakeControl !== "function") return refused("unsupported_op");
+  const res = await input.port.humanTakeControl(input.tabRef);
+  if (isRefusal(res)) return refused(res.reason);
+  return { kind: "ok", value: res };
+}
+
+export async function serveHumanReleaseControlOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
+  if (typeof input.port.humanReleaseControl !== "function") return refused("unsupported_op");
+  const res = await input.port.humanReleaseControl(input.tabRef);
+  if (isRefusal(res)) return refused(res.reason);
+  return { kind: "ok", value: res };
+}
+
+export async function serveHumanInputOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
+  if (typeof input.port.humanInput !== "function") return refused("unsupported_op");
+  const event = parseLiveViewInputEvent(input.request["event"]);
+  if (!event) return refused("params_not_allowed");
+  const res = await input.port.humanInput(input.tabRef, event);
+  if (isRefusal(res)) return refused(res.reason);
+  return { kind: "ok", value: res };
+}
+
 export async function serveFetchOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
   const { port, tabRef, request, deadline, maxReplyBytes } = input;
   const url = request["url"];

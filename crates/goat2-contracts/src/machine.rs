@@ -247,6 +247,8 @@ fn cache_machines_write<S: Serializer>(
     values.serialize(serializer)
 }
 
+crate::open_enum! { pub enum MachineLinkPhase { Idle => "idle", Connecting => "connecting", Connected => "connected", Reconnecting => "reconnecting", } }
+crate::open_enum! { pub enum MachineLinkReason { Unreachable => "unreachable", Timeout => "timeout", Refused => "refused", Disconnected => "disconnected", } }
 crate::open_enum! { pub enum MachineState { Online => "online", GoatOff => "goat_off", Offline => "offline", Blocked => "blocked", UpdateNeeded => "update_needed", } }
 crate::open_enum! { pub enum DirectRoute { Lan => "lan", Tailscale => "tailscale", } }
 crate::open_enum! { pub enum MachinePath { Direct => "direct", Relay => "relay", } }
@@ -352,11 +354,45 @@ impl<'de> Deserialize<'de> for MachineRef {
     }
 }
 
+/// Link state is present when retry is supported for this bound remote machine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineLinkStatus {
+    pub phase: MachineLinkPhase,
+    /// Next retry as a JSON-safe UNIX timestamp in milliseconds.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_nonnull"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "u64")]
+    pub retry_at: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "MachineLinkReason")]
+    pub reason: Option<MachineLinkReason>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineStatus {
     pub machine: MachineRef,
     pub state: MachineState,
+    /// Presence advertises retry support for this bound remote; omitted for local and older hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "MachineLinkStatus")]
+    pub link: Option<MachineLinkStatus>,
+    /// Present when the host supports switching this machine on or off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub path: Option<MachinePath>,
@@ -382,6 +418,10 @@ impl<'de> Deserialize<'de> for MachineStatus {
         struct Raw {
             machine: MachineRef,
             state: MachineState,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            link: Option<MachineLinkStatus>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            enabled: Option<bool>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             path: Option<MachinePath>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -400,6 +440,8 @@ impl<'de> Deserialize<'de> for MachineStatus {
         Ok(Self {
             machine: r.machine,
             state: r.state,
+            link: r.link,
+            enabled: r.enabled,
             path: r.path,
             direct_route: r.direct_route,
             last_seen_at: r.last_seen_at,
@@ -608,6 +650,11 @@ impl<'de> Deserialize<'de> for FleetMachine {
 #[serde(rename_all = "camelCase")]
 pub struct FleetSnapshot {
     pub machines: Vec<FleetMachine>,
+    /// Relay usage, when readings are available. Thresholds are informational; no traffic is stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "FleetRelayUsage")]
+    pub relay: Option<FleetRelayUsage>,
     /// Alerts only the host knows (R-D; lane C 2026-11-30): today FleetAlertKind identity, a machine whose mesh hello
     /// was refused. Alerts a client can derive from `machines` (connection, telemetry and the rest, v1
     /// fleetTelemetry.ts fleetAlerts) stay client-derived and are never sent here, so nothing shows twice; the client
@@ -640,6 +687,8 @@ impl<'de> Deserialize<'de> for FleetSnapshot {
         struct Raw {
             machines: Vec<FleetMachine>,
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            relay: Option<FleetRelayUsage>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             alerts: Option<Vec<FleetAlert>>,
         }
         let r =
@@ -650,8 +699,61 @@ impl<'de> Deserialize<'de> for FleetSnapshot {
         }
         Ok(Self {
             machines: r.machines,
+            relay: r.relay,
             alerts,
         })
+    }
+}
+
+/// Daily relay readings for bound devices. Thresholds warn only and never stop traffic.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetRelayUsage {
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(type = "number")]
+    #[schemars(with = "u64")]
+    pub bytes_today: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(type = "number")]
+    #[schemars(with = "u64")]
+    pub cap_bytes: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(type = "number")]
+    #[schemars(with = "u64")]
+    pub device_warning_bytes: u64,
+    #[serde(with = "relay_map")]
+    #[ts(type = "Record<string, number>")]
+    #[schemars(schema_with = "relay_map_schema")]
+    pub per_machine_bytes: std::collections::BTreeMap<String, u64>,
+}
+
+fn relay_map_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type":"object", "maxProperties":1000,
+        "propertyNames":{"minLength":1,"maxLength":256,"pattern":r"^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+        "additionalProperties":{"type":"integer","minimum":0,"maximum":9007199254740991_u64}})
+}
+
+mod relay_map {
+    use super::*;
+    use std::collections::BTreeMap;
+    fn valid(map: &BTreeMap<String, u64>) -> bool {
+        map.len() <= 1000
+            && map
+                .iter()
+                .all(|(k, v)| valid_id(k) && *v <= crate::limits::MAX_SAFE_WIRE_INTEGER)
+    }
+    pub fn serialize<S: Serializer>(map: &BTreeMap<String, u64>, s: S) -> Result<S::Ok, S::Error> {
+        if !valid(map) {
+            return Err(serde::ser::Error::custom("invalid relay readings"));
+        }
+        map.serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, u64>, D::Error> {
+        let map = BTreeMap::deserialize(d)?;
+        if !valid(&map) {
+            return Err(serde::de::Error::custom("invalid relay readings"));
+        }
+        Ok(map)
     }
 }
 /// At most 256 alerts, sorted by key, keys unique.
@@ -896,6 +998,9 @@ impl<'de> Deserialize<'de> for FleetMachineUsage {
     }
 }
 
+/// Maximum capabilities advertised in a single `MeshHello` frame.
+pub const MESH_HELLO_MAX_CAPABILITIES: usize = 256;
+
 #[derive(Debug, Clone, PartialEq, Eq, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshHello {
@@ -903,7 +1008,7 @@ pub struct MeshHello {
     pub protocol_version: u32,
     #[schemars(range(min = 1))]
     pub min_protocol_version: u32,
-    #[schemars(with = "Vec<MeshText>", length(max = 64))]
+    #[schemars(with = "Vec<MeshText>", length(max = 256))]
     pub capabilities: Vec<String>,
     #[schemars(with = "MeshText")]
     pub host_version: String,
@@ -942,7 +1047,7 @@ impl<'de> Deserialize<'de> for MeshHello {
         if r.protocol_version == 0
             || r.min_protocol_version == 0
             || r.min_protocol_version > r.protocol_version
-            || r.capabilities.len() > 64
+            || r.capabilities.len() > MESH_HELLO_MAX_CAPABILITIES
             || r.capabilities.iter().any(|x| clean_mesh_text(x).is_none())
             || clean_mesh_text(&r.host_version).is_none()
         {
@@ -1147,7 +1252,7 @@ impl Serialize for MeshHello {
         if self.protocol_version == 0
             || self.min_protocol_version == 0
             || self.min_protocol_version > self.protocol_version
-            || self.capabilities.len() > 64
+            || self.capabilities.len() > MESH_HELLO_MAX_CAPABILITIES
             || self
                 .capabilities
                 .iter()

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
   classifyHelperGrantRead,
+  classifyPlatformReadiness,
   formatGrantReadLog,
   parseHelperHello,
   planMacHelperBuildArgs,
@@ -152,4 +153,95 @@ it("plans single-arch and universal macOS helper build arguments and enforces de
   assert.throws(() =>
     planMacHelperBuildArgs({ channel: "dev", arch: "arm64", adHoc: true, identity: "Team" }),
   );
+});
+
+it("WL-109: classifies Windows and Linux (X11, Wayland, headless) readiness without macOS TCC false positives", () => {
+  // Linux hello with displayServer
+  const linuxHello = parseHelperHello(
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      pid: 9191,
+      platform: "linux",
+      displayServer: "wayland",
+      features: ["watch", "portal"],
+      version: "0.73.1",
+    }),
+  );
+  assert.deepEqual(linuxHello, {
+    protocol: 1,
+    pid: 9191,
+    platform: "linux",
+    displayServer: "wayland",
+    version: "0.73.1",
+    features: ["watch", "portal"],
+  });
+
+  // Windows ready without macOS TCC booleans true
+  const winReady = classifyPlatformReadiness({
+    platform: "win32",
+    driverAvailable: true,
+    sessionLocked: false,
+    sessionActive: true,
+    globalEscapeSupported: false,
+  });
+  assert.equal(winReady.kind, "ready");
+  assert.equal(winReady.platform, "win32");
+  assert.equal(winReady.globalEscapeSupported, false);
+  assert.deepEqual(winReady.missingPermissions, []);
+
+  // Windows inactive session / disconnected RDP
+  const winInactive = classifyPlatformReadiness({
+    platform: "win32",
+    driverAvailable: true,
+    sessionActive: false,
+  });
+  assert.equal(winInactive.kind, "session_inactive");
+
+  // Linux headless -> display_unavailable
+  const linuxHeadless = classifyPlatformReadiness({
+    platform: "linux",
+    env: {},
+    driverAvailable: true,
+  });
+  assert.equal(linuxHeadless.kind, "display_unavailable");
+  assert.equal(linuxHeadless.displayServer, "headless");
+
+  // Linux Wayland with portal denied -> missing_permission with Wayland copy
+  const waylandDenied = classifyPlatformReadiness({
+    platform: "linux",
+    env: { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" },
+    driverAvailable: true,
+    portalGranted: false,
+  });
+  assert.equal(waylandDenied.kind, "missing_permission");
+  assert.equal(waylandDenied.displayServer, "wayland");
+  assert.match(waylandDenied.summary, /Wayland/i);
+
+  // Linux X11 ready
+  const x11Ready = classifyPlatformReadiness({
+    platform: "linux",
+    env: { XDG_SESSION_TYPE: "x11", DISPLAY: ":0" },
+    driverAvailable: true,
+    sessionLocked: false,
+  });
+  assert.equal(x11Ready.kind, "ready");
+  assert.equal(x11Ready.displayServer, "x11");
+
+  // Direct classifyHelperGrantRead on Windows / Linux does not falsely report macOS Accessibility missing
+  const winSnap = classifyHelperGrantRead({
+    platform: "win32",
+    accessibility: false,
+    screenRecording: false,
+  });
+  assert.equal(winSnap.kind, "ready");
+  const linuxPortalSnap = classifyHelperGrantRead({
+    platform: "linux",
+    displayServer: "wayland",
+    accessibility: false,
+    screenRecording: false,
+    portalGranted: false,
+  });
+  assert.equal(linuxPortalSnap.kind, "missing_permission");
+  assert.match(linuxPortalSnap.summary, /Wayland/i);
 });

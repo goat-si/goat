@@ -249,8 +249,8 @@ export function DeviceSetup(props: {
           </section>
         ) : null}
         {props.state.hostStatus === "failed" && props.state.hostStatusDetail ? (
-          <p role="alert" className="mt-3 text-xs text-destructive">
-            {t("settings.deviceSettings.attention")}
+          <p role="alert" className="mt-3 whitespace-pre-line break-words text-xs text-destructive">
+            {t("settings.deviceSettings.attention")}: {props.state.hostStatusDetail}
           </p>
         ) : null}
       </WizardPanel>
@@ -377,6 +377,11 @@ export function PlatformStatus(props: {
         <p className="text-xs text-muted-foreground">
           {props.status.ready ? t("settings.deviceSettings.ready") : t("settings.deviceSettings.notDetected")}
         </p>
+        {props.status.message ? (
+          <p className="text-xs text-muted-foreground whitespace-pre-line break-words">
+            {props.status.message}
+          </p>
+        ) : null}
       </div>
     </div>
   );

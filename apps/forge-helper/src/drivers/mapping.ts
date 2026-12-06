@@ -5,6 +5,7 @@ import type {
   ProviderChangeRequestDetail, ProviderChangeRequestSummary,
 } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
 import { ForgeError, type PullRequestCheck, type PullRequestDetail, type PullRequestKey } from "../protocol.ts";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 
 // Maps the v1 provider shapes (PullRequestProvider.ts:95-121,202-220 at 25cd07b7) into the
 // helper's closed DTOs. Fields are copied by name so a provider's extra runtime keys never cross
@@ -24,7 +25,7 @@ function check(value: V1Check): PullRequestCheck {
     name: value.name,
     status: value.status,
     description: value.description,
-    url: value.url,
+    url: safeHttpUrl(value.url),
     ...(value.required === undefined ? {} : { required: value.required }),
     ...(value.placeholder === undefined ? {} : { placeholder: value.placeholder }),
   };
@@ -46,12 +47,14 @@ export function toSummary(
   syncedAt: string,
 ): PullRequestSummary {
   if (value.number !== key.number) throw new ForgeError("transport");
+  const safeUrl = safeHttpUrl(value.url);
+  if (safeUrl === null) throw new ForgeError("transport");
   const changedFiles = "changedFiles" in value ? value.changedFiles : undefined;
   return {
     host: key.host,
     repository: key.repository,
     number: key.number,
-    url: value.url,
+    url: safeUrl,
     state: value.state,
     title: value.title,
     headBranch: value.headBranch,

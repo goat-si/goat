@@ -42,6 +42,8 @@ struct Rules {
 #[serde(rename_all = "camelCase")]
 struct FieldRules {
     types: Vec<String>,
+    #[serde(default)]
+    excluded_types: Vec<String>,
     autocomplete: Vec<String>,
     name_or_id_matches_secret_name: bool,
 }
@@ -171,6 +173,7 @@ fn compile_rules(rules: Vec<TextRule>) -> Vec<CompiledRule> {
 struct Compiled {
     replacement: String,
     field_types: Vec<String>,
+    excluded_field_types: Vec<String>,
     field_autocomplete: Vec<String>,
     name_or_id: bool,
     secret_name: Regex,
@@ -188,20 +191,12 @@ static RULES: LazyLock<Compiled> = LazyLock::new(|| {
         profiles.keys().collect::<Vec<_>>()
     );
     let text = compile_rules(rules.text);
+    let lower = |list: &[String]| list.iter().map(|t| t.to_ascii_lowercase()).collect();
     Compiled {
         replacement: rules.replacement,
-        field_types: rules
-            .fields
-            .types
-            .iter()
-            .map(|t| t.to_ascii_lowercase())
-            .collect(),
-        field_autocomplete: rules
-            .fields
-            .autocomplete
-            .iter()
-            .map(|t| t.to_ascii_lowercase())
-            .collect(),
+        field_types: lower(&rules.fields.types),
+        excluded_field_types: lower(&rules.fields.excluded_types),
+        field_autocomplete: lower(&rules.fields.autocomplete),
         name_or_id: rules.fields.name_or_id_matches_secret_name,
         secret_name: compile(&rules.secret_name.pattern, &rules.secret_name.flags),
         text,
@@ -225,12 +220,14 @@ pub struct FieldAttributes {
 /// Whether a field holds a secret: its value must never be captured, logged or mirrored.
 pub fn is_sensitive_field(field: &FieldAttributes) -> bool {
     let rules = &*RULES;
-    if field
-        .r#type
-        .as_deref()
-        .is_some_and(|t| rules.field_types.contains(&t.to_ascii_lowercase()))
-    {
-        return true;
+    if let Some(t) = field.r#type.as_deref() {
+        let lower = t.to_ascii_lowercase();
+        if rules.excluded_field_types.contains(&lower) {
+            return false;
+        }
+        if rules.field_types.contains(&lower) {
+            return true;
+        }
     }
     let autocomplete = field
         .autocomplete
@@ -841,9 +838,41 @@ mod tests {
         sensitive: bool,
     }
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct TextCase {
-        input: String,
-        output: String,
+        #[serde(default)]
+        input: Option<String>,
+        #[serde(default, rename = "inputParts")]
+        input_parts: Option<Vec<String>>,
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default, rename = "outputParts")]
+        output_parts: Option<Vec<String>>,
+    }
+
+    impl TextCase {
+        fn resolve(direct: Option<&str>, parts: Option<&[String]>, field: &str) -> String {
+            match (direct, parts) {
+                (Some(value), None) => value.to_owned(),
+                (None, Some(chunks)) => {
+                    assert!(!chunks.is_empty(), "fixture {field}Parts must not be empty");
+                    chunks.concat()
+                }
+                _ => panic!("fixture must specify exactly one of {field} or {field}Parts"),
+            }
+        }
+
+        fn input(&self) -> String {
+            Self::resolve(self.input.as_deref(), self.input_parts.as_deref(), "input")
+        }
+
+        fn output(&self) -> String {
+            Self::resolve(
+                self.output.as_deref(),
+                self.output_parts.as_deref(),
+                "output",
+            )
+        }
     }
 
     fn fixtures() -> Fixtures {
@@ -864,27 +893,16 @@ mod tests {
             );
         }
         for case in &fixtures.diagnostic_texts {
-            assert_eq!(
-                redact_diagnostic(&case.input),
-                case.output,
-                "{:?}",
-                case.input
-            );
-            assert_eq!(
-                redact_diagnostic(&case.output),
-                case.output,
-                "idempotent {:?}",
-                case.output
-            );
+            let input = case.input();
+            let output = case.output();
+            assert_eq!(redact_diagnostic(&input), output, "{input:?}");
+            assert_eq!(redact_diagnostic(&output), output, "idempotent {output:?}");
         }
         for case in &fixtures.texts {
-            assert_eq!(redact_text(&case.input), case.output, "{:?}", case.input);
-            assert_eq!(
-                redact_text(&case.output),
-                case.output,
-                "idempotent {:?}",
-                case.output
-            );
+            let input = case.input();
+            let output = case.output();
+            assert_eq!(redact_text(&input), output, "{input:?}");
+            assert_eq!(redact_text(&output), output, "idempotent {output:?}");
         }
     }
 
@@ -990,5 +1008,62 @@ mod tests {
         assert_eq!(value["apiKey"], replacement());
         assert!(value["token"].is_null());
         assert_eq!(value["note"], "Authorization: [REDACTED]");
+    }
+
+    #[test]
+    fn rules_v2_json_credentials_and_adversarial_json_escapes_work() {
+        let mut value = serde_json::json!({
+            "repo": concat!(
+                "https://oauth2:",
+                "gl",
+                "pat-",
+                "1234567890abcdefghij@gitlab.com/org/repo.git"
+            ),
+            "xai": concat!("xa", "i-", "AbCdEfGhIjKlMnOpQrSt123456"),
+            "google": concat!("AI", "za", "SyDaGmWKa4JsXZ-HjUFqISLan0912345678"),
+            "slack": concat!("xa", "pp-", "1-A0123456789-1234567890123-abcdef0123456789"),
+            "mcp": concat!("goat", "_mcp_", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcde"),
+            "share": concat!("g2", "s1.", "ey", "J2IjoxfQ.dGVzdHNpZ25hdHVyZQ"),
+            "jwe": concat!(
+                "ey",
+                "JhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..48V1_ALb6US04U3b.5eym8TW_c8SuK0lt.XFBoMYUZodetZdvTiFvSkQ"
+            ),
+            "pem": concat!(
+                "-----BE",
+                "GIN PRI",
+                "VATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----EN",
+                "D PRI",
+                "VATE KEY-----"
+            ),
+            "bearer": "bearer abcdefgh12345678",
+            "basic": "basic dXNlcjpwYXNz",
+            "prose": "In Basic Information and basic implementation",
+            "sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        });
+        redact_json_credentials(&mut value);
+        assert_eq!(
+            value["repo"],
+            "https://oauth2:[REDACTED]@gitlab.com/org/repo.git"
+        );
+        assert_eq!(value["xai"], "[REDACTED]");
+        assert_eq!(value["google"], "[REDACTED]");
+        assert_eq!(value["slack"], "[REDACTED]");
+        assert_eq!(value["mcp"], "[REDACTED]");
+        assert_eq!(value["share"], "[REDACTED]");
+        assert_eq!(value["jwe"], "[REDACTED]");
+        assert_eq!(value["pem"], "[REDACTED]");
+        assert_eq!(value["bearer"], "bearer [REDACTED]");
+        assert_eq!(value["basic"], "basic [REDACTED]");
+        assert_eq!(
+            value["prose"],
+            "In Basic Information and basic implementation"
+        );
+        assert_eq!(
+            value["sha"],
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+
+        let pathological = format!("\"token\":\"{}", "\\\"".repeat(20_000));
+        assert_eq!(redact_text(&pathological), pathological);
     }
 }

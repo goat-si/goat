@@ -3,6 +3,13 @@ import { asciiEncode, concatBytes, fromBase64Url, toBase64Url } from "./bytes.ts
 import { hkdfSha256, sha256 } from "./crypto.ts";
 import { PenError } from "./errors.ts";
 
+/** Default Pen relay origins (dedicated Oracle Seoul relay first, then managed Worker fallbacks). */
+export const DEFAULT_PEN_RELAYS = Object.freeze([
+  "wss://158-180-76-7.sslip.io",
+  "wss://goat2-pen-relay.pos090001.workers.dev",
+  "wss://pen-relay.pos090001.workers.dev",
+] as const);
+
 /** The schemes a GOAT 2 app build registers (packages/v1/shared/src/mobileAppIdentity.ts APP_SCHEMES). */
 export const PAIR_LINK_SCHEMES = Object.freeze(["goat2", "goat2-dev", "goat2-preview"] as const);
 /** Legacy GOAT 1 schemes still accepted on scanned QR links while desktop/host binaries migrate. */

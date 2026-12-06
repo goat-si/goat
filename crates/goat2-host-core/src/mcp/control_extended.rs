@@ -417,6 +417,7 @@ async fn handle_bot_create(host: &Host, caller: &Caller, args: Value) -> Surface
         purpose: args.purpose.unwrap_or_default(),
         face,
         model_selection,
+        approved_fallbacks: None,
     };
 
     let created = match WsHost::command(host, frame).await {
@@ -595,6 +596,7 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
     };
 
     let frame = ClientFrame::UpdateBot {
+        tools: None,
         req_id: "mcp".to_owned(),
         client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
         bot_id: bot_id.clone(),
@@ -604,6 +606,7 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
         default_model_selection: args.default_model_selection,
         instructions: args.instructions,
         exclude_shared_memory: None,
+        approved_fallbacks: None,
     };
 
     let updated = match WsHost::command(host, frame).await {
@@ -611,7 +614,7 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
         Err(error) => return crate::control::command_error_to_surface(host, error),
     };
 
-    let Some(profile) = updated.bot.or_else(|| host.bot(&bot_id)) else {
+    let Some(profile) = updated.bot.map(|b| *b).or_else(|| host.bot(&bot_id)) else {
         return SurfaceResult::err(
             ErrorCode::NotFound,
             "bot_not_found",

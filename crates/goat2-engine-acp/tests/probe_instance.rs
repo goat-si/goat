@@ -247,19 +247,22 @@ async fn the_probe_and_a_session_find_agy_the_same_way() {
     let cwd = dir.path().join("work");
     let with_agy = dir.path().join("bin");
     let without_agy = dir.path().join("empty-bin");
-    for folder in [&cwd, &with_agy, &without_agy] {
+    let empty_home = dir.path().join("home");
+    for folder in [&cwd, &with_agy, &without_agy, &empty_home] {
         std::fs::create_dir_all(folder).unwrap();
     }
     std::os::unix::fs::symlink(MOCK, with_agy.join("agy")).unwrap();
     let factory = AcpEngineFactory::new(Arc::new(antigravity("agy", &dir.path().join("profile"))));
+    let home_str = empty_home.to_str().unwrap();
 
     for (path, found) in [(&with_agy, true), (&without_agy, false)] {
         let path = path.to_str().unwrap();
+        let env = [("PATH", path), ("HOME", home_str)];
         let probe = factory
-            .probe_instance(&target(Some(launch(None, &[("PATH", path)])), None))
+            .probe_instance(&target(Some(launch(None, &env)), None))
             .await
             .unwrap();
-        let mut spec = antigravity_session(&cwd, None, &[("PATH", path)]);
+        let mut spec = antigravity_session(&cwd, None, &env);
         spec.instance
             .as_mut()
             .and_then(|instance| instance.launch.as_mut())
@@ -608,9 +611,19 @@ async fn antigravity_signs_in_from_settings_with_the_cli_code() {
     use goat2_contracts::{ProviderAuthInteraction, ProviderAuthPhase, ProviderAuthResponse};
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("signed-in");
-    // The agy CLI (by its name) signs in with `--login`.
-    let agy = dir.path().join("agy");
-    std::os::unix::fs::symlink(MOCK, &agy).unwrap();
+    // The agy CLI (by its name, `agy.exe` on Windows) signs in with `--login`.
+    #[cfg(unix)]
+    let agy = {
+        let agy = dir.path().join("agy");
+        std::os::unix::fs::symlink(MOCK, &agy).unwrap();
+        agy
+    };
+    #[cfg(windows)]
+    let agy = {
+        let agy = dir.path().join("agy.exe");
+        std::fs::copy(MOCK, &agy).unwrap();
+        agy
+    };
     let (factory, _, heard) = catalog_factory_with(
         agy.to_str().unwrap(),
         dir.path(),

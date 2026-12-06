@@ -12,6 +12,7 @@ import {
 import { KeyboardStickyView, useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
@@ -20,12 +21,25 @@ import { WorkspaceSearchField } from "./WorkspaceSearchField";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { WORKSPACE_TOOLBAR, type WorkspaceTab } from "./workspace-tabs-state";
 
-const TABS: ReadonlyArray<{ id: WorkspaceTab; label: string; icon: AppSymbolName }> = [
-  { id: "bots", label: "Bots", icon: "bubble.left.and.bubble.right" },
-  { id: "threads", label: "Threads", icon: "text.alignleft" },
-  { id: "inbox", label: "Inbox", icon: "tray" },
-  { id: "library", label: "Library", icon: "square.grid.2x2" },
-];
+const TAB_ICONS: Record<WorkspaceTab, AppSymbolName> = {
+  bots: "bubble.left.and.bubble.right",
+  threads: "text.alignleft",
+  inbox: "tray",
+  library: "square.grid.2x2",
+};
+
+function tabLabel(id: WorkspaceTab, gt: SafeGTFn): string {
+  switch (id) {
+    case "bots":
+      return gt("Bots");
+    case "threads":
+      return gt("Threads");
+    case "inbox":
+      return gt("Inbox");
+    case "library":
+      return gt("Library");
+  }
+}
 
 function ToolbarButton(props: {
   label: string;
@@ -52,6 +66,7 @@ export function WorkspaceToolbar(props: {
   readonly sidebar?: boolean;
   readonly onNewTask: () => void;
 }) {
+  const gt = useSafeGT();
   const workspace = useWorkspaceTabs();
   const input = useRef<TextInputInstance>(null);
   const [focusRequest, setFocusRequest] = useState(0);
@@ -98,7 +113,8 @@ export function WorkspaceToolbar(props: {
   if (!workspace) return null;
   const { state, dispatch } = workspace;
   const tab = state.tabs[state.selectedTab];
-  const activeTab = TABS.find((item) => item.id === state.selectedTab)!;
+  const activeTabIcon = TAB_ICONS[state.selectedTab];
+  const activeTabLabel = tabLabel(state.selectedTab, gt);
   const searching = tab.searchMode !== "resting";
   const expanded = tab.searchMode === "expanded" && !keyboardVisible;
   const showNavigation = !searching || expanded;
@@ -118,8 +134,8 @@ export function WorkspaceToolbar(props: {
           <View className="flex-row items-center" style={{ gap }}>
             {!keyboardVisible && !expanded ? (
               <ToolbarButton
-                label={`Show tabs, ${activeTab.label} selected`}
-                icon={activeTab.icon}
+                label={gt("Show tabs, {tab} selected", { tab: activeTabLabel })}
+                icon={activeTabIcon}
                 size={48}
                 onPress={() => dispatch({ type: "expand" })}
               />
@@ -135,7 +151,12 @@ export function WorkspaceToolbar(props: {
                 focusSearch();
               }}
             />
-            <ToolbarButton label="Cancel search" icon="xmark" size={48} onPress={cancelSearch} />
+            <ToolbarButton
+              label={gt("Cancel search")}
+              icon="xmark"
+              size={48}
+              onPress={cancelSearch}
+            />
           </View>
         ) : null}
         {showNavigation ? <WorkspaceDock onNewTask={props.onNewTask} /> : null}

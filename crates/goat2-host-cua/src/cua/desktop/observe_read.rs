@@ -556,6 +556,19 @@ pub fn tree_of(state: &Entry, elements: &[Entry], filtered: bool) -> String {
     }
 }
 
+/// Parses an `observe({ query })` argument, supporting both structured `{role, name, text, id}`
+/// objects and a string shorthand (`observe({ query: "Save" })`) cleanly (`DF-603`).
+pub fn desktop_query_arg(value: Option<&Value>) -> Option<DesktopQuery> {
+    if let Some(Value::String(s)) = value {
+        let trimmed = js_trim(s);
+        return (!trimmed.is_empty()).then(|| DesktopQuery {
+            text: Some(utf16_prefix(trimmed, 400).to_owned()),
+            ..DesktopQuery::default()
+        });
+    }
+    desktop_query(value)
+}
+
 /// The tree text as shown: numbers kept only where a line verifiably shows its element (all of a
 /// read rebuilt from the element list, when no elements are given), labels paired, actions named.
 pub fn shown_tree(markdown: &str, elements: Option<&[Entry]>) -> String {

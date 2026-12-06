@@ -313,3 +313,10 @@ async fn dropping_the_listener_stops_accepting() {
         ),
     }
 }
+
+#[test]
+fn default_delivery_limits_support_100_machine_scale() {
+    assert_eq!(LIMITS.handshakes, 64);
+    assert_eq!(LIMITS.per_node, 32);
+    assert_eq!(LIMITS.total, 512);
+}

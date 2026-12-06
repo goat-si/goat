@@ -46,11 +46,16 @@ export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions
   };
   const activeComputerUseCount =
     menu.computerUse && menu.computerUse.threadCount > 0 ? menu.computerUse.threadCount : 0;
+  const computerUseStatusText =
+    activeComputerUseCount > 0 && typeof menu.computerUse?.statusText === 'string'
+      ? menu.computerUse.statusText.trim()
+      : '';
   const bots = menu.bots && menu.bots.length > 0 ? orderTrayBots(menu.bots).slice(0, 5) : [];
   const threads = menu.recentThreads;
   return [
     ...(activeComputerUseCount > 0 ? [
       { label: t(desktopPluralId("trayStopComputerUse", activeComputerUseCount), { count: activeComputerUseCount }), click: actions.stopAllComputerUse },
+      ...(computerUseStatusText.length > 0 ? [{ label: trayLabel(computerUseStatusText, 64), enabled: false }] : []),
       { type: 'separator' as const },
     ] : []),
     { label: t(desktopPluralId("trayNeedsYou", menu.needsYou), { count: menu.needsYou }), click: actions.inbox },

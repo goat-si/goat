@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 244] = [
+pub const ROOTS: [&str; 253] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -46,6 +46,9 @@ pub const ROOTS: [&str; 244] = [
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
+    "EarlyAccessState",
+    "EarlyAccessRedeemRequest",
+    "EarlyAccessRedeemResult",
     "ConnectStatus",
     "ConnectInvite",
     "WorktreeInventory",
@@ -78,6 +81,10 @@ pub const ROOTS: [&str; 244] = [
     "ThreadStartMcpResult",
     "ThreadLaunchMcpInput",
     "ThreadLaunchMcpResult",
+    "ThreadReplyWait",
+    "ThreadReplyOutcome",
+    "ThreadRepliesSnapshot",
+    "ThreadRepliesInbox",
     "ReviewFindingsRecordMcpInput",
     "ReviewFindingsRecordMcpResult",
     "MachineRef",
@@ -87,6 +94,7 @@ pub const ROOTS: [&str; 244] = [
     "FleetAgentWork",
     "FleetMachine",
     "FleetSnapshot",
+    "FleetRelayUsage",
     "FleetAlert",
     "FleetSummary",
     "FleetMachineSummary",
@@ -98,6 +106,7 @@ pub const ROOTS: [&str; 244] = [
     "DirectRoute",
     "AgentCursorSnapshot",
     "BotProfile",
+    "BotProposal",
     "CardFile",
     "ChannelAttentionEvent",
     "ClientFrame",
@@ -370,6 +379,10 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadStartMcpResult>(&cfg)?;
         export::<ThreadLaunchMcpInput>(&cfg)?;
         export::<ThreadLaunchMcpResult>(&cfg)?;
+        export::<ThreadReplyWait>(&cfg)?;
+        export::<ThreadReplyOutcome>(&cfg)?;
+        export::<ThreadRepliesSnapshot>(&cfg)?;
+        export::<ThreadRepliesInbox>(&cfg)?;
         export::<ReviewFindingsRecordMcpInput>(&cfg)?;
         export::<ReviewFindingsRecordMcpResult>(&cfg)?;
         export::<MachineRef>(&cfg)?;
@@ -379,6 +392,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<FleetAgentWork>(&cfg)?;
         export::<FleetMachine>(&cfg)?;
         export::<FleetSnapshot>(&cfg)?;
+        export::<FleetRelayUsage>(&cfg)?;
         export::<FleetAlert>(&cfg)?;
         export::<FleetSummary>(&cfg)?;
         export::<FleetMachineSummary>(&cfg)?;
@@ -389,6 +403,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<HostEngineGroup>(&cfg)?;
         export::<DirectRoute>(&cfg)?;
         export::<BotProfile>(&cfg)?;
+        export::<BotProposal>(&cfg)?;
         export::<CardFile>(&cfg)?;
         export::<ChannelAttentionEvent>(&cfg)?;
         export::<DecisionAnswerInput>(&cfg)?;
@@ -582,6 +597,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<OwnerProfile>(&cfg)?;
         export::<AccountState>(&cfg)?;
         export::<EntitlementSnapshot>(&cfg)?;
+        export::<EarlyAccessState>(&cfg)?;
+        export::<EarlyAccessRedeemRequest>(&cfg)?;
+        export::<EarlyAccessRedeemResult>(&cfg)?;
         export::<ConnectStatus>(&cfg)?;
         export::<ConnectInvite>(&cfg)?;
         export::<ConnectJoinResult>(&cfg)?;
@@ -610,6 +628,15 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadDeleteReceipt>(&cfg)?;
         export::<PreviewFrameEvent>(&cfg)?;
         export::<PreviewFrameNoPicture>(&cfg)?;
+        export::<PreviewFrameSurface>(&cfg)?;
+        export::<LiveViewController>(&cfg)?;
+        export::<LiveViewMouseAction>(&cfg)?;
+        export::<LiveViewMouseButton>(&cfg)?;
+        export::<LiveViewKeyAction>(&cfg)?;
+        export::<LiveViewHistoryDirection>(&cfg)?;
+        export::<LiveViewInputEvent>(&cfg)?;
+        export::<LiveViewControlState>(&cfg)?;
+        export::<LiveViewInputAck>(&cfg)?;
         export::<DevImportStatus>(&cfg)?;
         export::<DevImportSectionStatus>(&cfg)?;
         export::<DevImportReport>(&cfg)?;
@@ -653,6 +680,7 @@ pub fn render_limits() -> String {
     constant!(
         BOT_INSTRUCTIONS_MAX_CHARS,
         BOT_INSTRUCTIONS_MAX_BYTES,
+        BOT_APPROVED_FALLBACKS_MAX,
         REQUEST_CONTEXT_MAX_CHARS,
         LOG_FORMAT_VERSION,
         CARD_FILE_FORMAT_VERSION,
@@ -667,6 +695,7 @@ pub fn render_limits() -> String {
         CARD_TITLE_MAX_CHARS,
         NEEDS_YOU_SUMMARY_MAX_CHARS,
         CARD_EXCERPT_MAX_CHARS,
+        LATEST_RUN_REASON_MAX_CHARS,
         CARD_PULL_REQUESTS_MAX,
         CHILD_SUMMARY_MAX_BYTES,
         BLOB_THRESHOLD_BYTES,
@@ -751,7 +780,9 @@ pub fn render_limits() -> String {
         MEMORY_HISTORY_GLOBAL_MAX_BYTES,
         PREVIEW_FRAME_MIN_WIDTH,
         PREVIEW_FRAME_MAX_WIDTH,
+        PREVIEW_FRAME_BROWSER_MAX_WIDTH,
         PREVIEW_FRAME_MIN_INTERVAL_MS,
+        PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS,
         PREVIEW_FRAME_MAX_BYTES,
         PREVIEW_FRAME_STALE_MS,
         WIDGET_STREAM_MAX_BYTES,
@@ -835,6 +866,7 @@ fn schema_file<T: JsonSchema>(files: &mut Files, name: &str) {
 pub fn render_json_schemas() -> Files {
     let mut files = Files::new();
     schema_file::<BotProfile>(&mut files, "BotProfile");
+    schema_file::<BotProposal>(&mut files, "BotProposal");
     schema_file::<CardFile>(&mut files, "CardFile");
     schema_file::<ChannelAttentionEvent>(&mut files, "ChannelAttentionEvent");
     schema_file::<DecisionAnswerInput>(&mut files, "DecisionAnswerInput");
@@ -899,6 +931,10 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ThreadStartMcpResult>(&mut files, "ThreadStartMcpResult");
     schema_file::<ThreadLaunchMcpInput>(&mut files, "ThreadLaunchMcpInput");
     schema_file::<ThreadLaunchMcpResult>(&mut files, "ThreadLaunchMcpResult");
+    schema_file::<ThreadReplyWait>(&mut files, "ThreadReplyWait");
+    schema_file::<ThreadReplyOutcome>(&mut files, "ThreadReplyOutcome");
+    schema_file::<ThreadRepliesSnapshot>(&mut files, "ThreadRepliesSnapshot");
+    schema_file::<ThreadRepliesInbox>(&mut files, "ThreadRepliesInbox");
     schema_file::<ReviewFindingsRecordMcpInput>(&mut files, "ReviewFindingsRecordMcpInput");
     schema_file::<ReviewFindingsRecordMcpResult>(&mut files, "ReviewFindingsRecordMcpResult");
     schema_file::<MachineRef>(&mut files, "MachineRef");
@@ -908,6 +944,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<FleetAgentWork>(&mut files, "FleetAgentWork");
     schema_file::<FleetMachine>(&mut files, "FleetMachine");
     schema_file::<FleetSnapshot>(&mut files, "FleetSnapshot");
+    schema_file::<FleetRelayUsage>(&mut files, "FleetRelayUsage");
     schema_file::<FleetAlert>(&mut files, "FleetAlert");
     schema_file::<FleetSummary>(&mut files, "FleetSummary");
     schema_file::<FleetMachineSummary>(&mut files, "FleetMachineSummary");
@@ -1061,6 +1098,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<OwnerProfile>(&mut files, "OwnerProfile");
     schema_file::<AccountState>(&mut files, "AccountState");
     schema_file::<EntitlementSnapshot>(&mut files, "EntitlementSnapshot");
+    schema_file::<EarlyAccessState>(&mut files, "EarlyAccessState");
+    schema_file::<EarlyAccessRedeemRequest>(&mut files, "EarlyAccessRedeemRequest");
+    schema_file::<EarlyAccessRedeemResult>(&mut files, "EarlyAccessRedeemResult");
     schema_file::<ConnectStatus>(&mut files, "ConnectStatus");
     schema_file::<ConnectInvite>(&mut files, "ConnectInvite");
     schema_file::<GuestShareRecord>(&mut files, "GuestShareRecord");
@@ -1144,6 +1184,10 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "thread_start_mcp_result",
         "thread_launch_mcp_input",
         "thread_launch_mcp_result",
+        "thread_reply_wait",
+        "thread_reply_outcome",
+        "thread_replies_snapshot",
+        "thread_replies_inbox",
         "review_findings_record_mcp_input",
         "review_findings_record_mcp_result",
         "machine_ref",
@@ -1156,6 +1200,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "fleet_agent_work",
         "fleet_machine",
         "fleet_snapshot",
+        "fleet_relay_usage",
         "fleet_alert",
         "fleet_summary",
         "fleet_machine_summary",
@@ -1199,6 +1244,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "thread_card",
         "card_file",
         "bot_profile",
+        "bot_proposal",
         "channel_attention_event",
         "decision_answer_input",
         "decision_escalate_input",
@@ -1351,6 +1397,9 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "owner_profile",
         "account_state",
         "entitlement_snapshot",
+        "early_access_state",
+        "early_access_redeem_request",
+        "early_access_redeem_result",
         "connect_status",
         "connect_invite",
         "guest_share_record",

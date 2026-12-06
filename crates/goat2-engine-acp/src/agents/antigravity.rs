@@ -112,6 +112,23 @@ fn appends_system_prompt(init: &InitializeInfo) -> bool {
             == Some(true)
 }
 
+/// v1 `antigravityClientFileRoots` (AntigravityAdapterV2.ts:164-168, #48738):
+/// the thread's folder, added workspace folders (`extra_roots`), optional attachments directory,
+/// and per-session readable attachment files / read-only skill roots.
+pub fn client_file_roots(
+    cwd: Option<&str>,
+    extra_roots: &[PathBuf],
+    attachments_dir: Option<&std::path::Path>,
+    attachments: &[PathBuf],
+) -> Vec<PathBuf> {
+    cwd.map(PathBuf::from)
+        .into_iter()
+        .chain(extra_roots.iter().cloned())
+        .chain(attachments_dir.map(PathBuf::from))
+        .chain(attachments.iter().cloned())
+        .collect()
+}
+
 /// v1 `antigravityPermissionMode` (:189-200).
 pub fn permission_mode(mode: RuntimeMode) -> &'static str {
     match mode {
@@ -243,6 +260,9 @@ pub struct Antigravity {
     pub accounts: AntigravityAccounts,
     /// Optional per-instance auth config resolver provided by the host.
     pub auth_resolver: Option<AntigravityAuthResolver>,
+    /// Explicitly configured binary path (`GOAT2_ANTIGRAVITY_BIN`): never silently fall back to
+    /// `PATH` or `~/.local/bin/agy` if this explicit path is missing.
+    pub custom_binary: bool,
 }
 
 impl std::fmt::Debug for Antigravity {
@@ -402,8 +422,26 @@ impl AcpFlavor for Antigravity {
             &self.auth,
             launch.runtime_temp_directory.as_deref(),
         );
+        let mut executable = launch.installation.executable_path.clone();
+        if !self.custom_binary
+            && launch.installation.harness_path.is_none()
+            && (executable == std::path::Path::new("agy") || !executable.is_file())
+        {
+            let env_map: std::collections::BTreeMap<String, String> = base_env
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if let Ok(resolved) = crate::probe::antigravity::resolve_antigravity_runtime(
+                None,
+                &executable,
+                &env_map,
+                None,
+            ) {
+                executable = resolved.executable;
+            }
+        }
         let mut command = LaunchCommand::new(
-            launch.installation.executable_path.clone(),
+            executable,
             antigravity_auth::spawn_args(
                 launch.installation.harness_path.as_deref(),
                 &launch.profile,
@@ -468,6 +506,7 @@ impl AcpFlavor for Antigravity {
             sessions: AntigravitySessions::default(),
             accounts: self.accounts.clone(),
             auth_resolver: self.auth_resolver.clone(),
+            custom_binary: self.custom_binary,
         })))
     }
     fn with_target(
@@ -491,6 +530,7 @@ impl AcpFlavor for Antigravity {
                 sessions: AntigravitySessions::default(),
                 accounts: self.accounts.clone(),
                 auth_resolver: self.auth_resolver.clone(),
+                custom_binary: self.custom_binary,
             })));
         };
         let (profile, runtime_temp_directory) = match target.home.as_deref() {
@@ -537,6 +577,7 @@ impl AcpFlavor for Antigravity {
             sessions: AntigravitySessions::default(),
             accounts: self.accounts.clone(),
             auth_resolver: self.auth_resolver.clone(),
+            custom_binary: self.custom_binary,
         })))
     }
     fn session_started(&self, setup: &SessionSetup, resumed: bool, agent_version: Option<&str>) {
@@ -558,9 +599,30 @@ impl AcpFlavor for Antigravity {
             can_logout,
         );
     }
+    fn session_started_for_instance(
+        &self,
+        instance_id: &str,
+        setup: &SessionSetup,
+        resumed: bool,
+        agent_version: Option<&str>,
+        can_logout: bool,
+    ) {
+        let before = self.observed_account();
+        self.session_started_with_logout(setup, resumed, agent_version, can_logout);
+        if !instance_id.is_empty() && self.observed_account() != before {
+            self.accounts.notify(instance_id);
+        }
+    }
     fn config_options_updated(&self, options: &[Value]) {
         self.accounts
             .config_options_updated(&self.profile_key(), options);
+    }
+    fn config_options_updated_for_instance(&self, instance_id: &str, options: &[Value]) {
+        let before = self.observed_account();
+        self.config_options_updated(options);
+        if !instance_id.is_empty() && self.observed_account() != before {
+            self.accounts.notify(instance_id);
+        }
     }
     fn available_commands_updated(&self, instance_id: &str, commands: &[Value]) {
         self.accounts
@@ -568,6 +630,13 @@ impl AcpFlavor for Antigravity {
     }
     fn sign_in_required(&self) {
         self.accounts.sign_in_required(&self.profile_key());
+    }
+    fn sign_in_required_for_instance(&self, instance_id: &str) {
+        let before = self.observed_account();
+        self.sign_in_required();
+        if !instance_id.is_empty() && self.observed_account() != before {
+            self.accounts.notify(instance_id);
+        }
     }
     fn observed_account(&self) -> Option<ObservedAccount> {
         self.accounts.observed(&self.profile_key())
@@ -884,21 +953,23 @@ impl AcpFlavor for Antigravity {
     fn supports_image_prompts(&self, _init: &InitializeInfo) -> bool {
         true
     }
-    /// v1 `clientFileSystem.readTextFile` (AntigravityAdapterV2.ts:154-155, 176-196, 294-302): the
-    /// thread's folder and the attachments (each attached file, not its folder: GOAT 2's `blobs/`
-    /// also holds message bodies and tool output); a served read completes its tool call.
+    /// v1 `clientFileSystem.readTextFile` (AntigravityAdapterV2.ts:154-155, 176-196, 294-302,
+    /// #48738): the thread's folder, added workspace folders (`extra_roots`), and the attachments
+    /// (each attached file, not its folder: GOAT 2's `blobs/` also holds message bodies and tool
+    /// output); a served read completes its tool call.
     fn read_text_file(
         &self,
         request: &Value,
         cwd: Option<&str>,
+        extra_roots: &[PathBuf],
         attachments: &[PathBuf],
     ) -> Option<ClientRead> {
-        let roots: Vec<PathBuf> = cwd
-            .map(PathBuf::from)
-            .into_iter()
-            .chain(self.attachments_dir.clone())
-            .chain(attachments.iter().cloned())
-            .collect();
+        let roots = client_file_roots(
+            cwd,
+            extra_roots,
+            self.attachments_dir.as_deref(),
+            attachments,
+        );
         let response = antigravity_files::read_client_text_file(&roots, request);
         let session = request
             .get("sessionId")

@@ -201,7 +201,7 @@ export function ConnectionsNewRouteScreen({
     } catch (error) {
       if (!mountedRef.current || penMachinesLoadRef.current !== loadId) return;
       setPenMachinesError(
-        error instanceof Error ? error.message : "Could not load paired machines.",
+        error instanceof Error ? error.message : gt("Could not load paired machines."),
       );
     } finally {
       if (mountedRef.current && penMachinesLoadRef.current === loadId) {
@@ -324,11 +324,11 @@ export function ConnectionsNewRouteScreen({
       setPenPairingView(null);
       if (error instanceof PenPairingBusyError) {
         setPenPairingError(
-          "Another pairing attempt is already in progress. Try again in a moment.",
+          gt("Another pairing attempt is already in progress. Try again in a moment."),
         );
       } else {
         setPenPairingError(
-          error instanceof Error ? error.message : "Failed to pair with this machine.",
+          error instanceof Error ? error.message : gt("Failed to pair with this machine."),
         );
       }
     }
@@ -364,7 +364,7 @@ export function ConnectionsNewRouteScreen({
     } catch (error) {
       if (!mountedRef.current) return;
       setPenMachinesError(
-        error instanceof Error ? error.message : "Could not finish machine setup.",
+        error instanceof Error ? error.message : gt("Could not finish machine setup."),
       );
     } finally {
       if (mountedRef.current) {
@@ -411,7 +411,7 @@ export function ConnectionsNewRouteScreen({
       void startPenPairing(trimmed);
     } else {
       setPenPairingView(null);
-      setPenPairingError("Paste a valid GOAT Pen pairing link (goat2://pair?pen=…).");
+      setPenPairingError(gt("Paste a valid GOAT Pen pairing link (goat2://pair?pen=…)."));
     }
   };
 
@@ -425,11 +425,11 @@ export function ConnectionsNewRouteScreen({
     }
     if (permission.canAskAgain) return;
     Dialog.alert(
-      "Camera access needed",
-      "Camera access was denied for this app. Open Settings to enable it.",
+      gt("Camera access needed"),
+      gt("Camera access was denied for this app. Open Settings to enable it."),
       [
-        { text: "Cancel", style: "cancel" },
-        { text: "Open Settings", onPress: () => void Linking.openSettings() },
+        { text: gt("Cancel"), style: "cancel" },
+        { text: gt("Open Settings"), onPress: () => void Linking.openSettings() },
       ],
     );
   };
@@ -458,8 +458,8 @@ export function ConnectionsNewRouteScreen({
     } catch (error) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       Dialog.alert(
-        "Invalid QR code",
-        error instanceof Error ? error.message : "Scanned QR code was not recognized.",
+        gt("Invalid QR code"),
+        error instanceof Error ? error.message : gt("Scanned QR code was not recognized."),
       );
       setTimeout(() => {
         setScannerLocked(false);
@@ -485,14 +485,14 @@ export function ConnectionsNewRouteScreen({
       if (AsyncResult.isFailure(result)) {
         const error = Cause.squash(result.cause);
         const message =
-          error instanceof Error ? error.message : "Failed to pair with the environment.";
+          error instanceof Error ? error.message : gt("Failed to pair with the environment.");
         if (
           error !== null &&
           typeof error === "object" &&
           "reason" in error &&
           error.reason === "unsupported"
         ) {
-          Dialog.alert("Client not supported", message);
+          Dialog.alert(gt("Client not supported"), message);
           return;
         }
         setPairingConnectionError(message);
@@ -524,7 +524,9 @@ export function ConnectionsNewRouteScreen({
       if (!isCurrentAttempt()) return;
       if (completion.removalFailed) {
         setCompletionError(
-          `Connected to the new hub, but couldn't remove ${replacedHubLabel}. Remove it from Environments.`,
+          gt("Connected to the new hub, but couldn't remove {hub}. Remove it from Environments.", {
+            hub: replacedHubLabel ?? "",
+          }),
         );
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         return;
@@ -540,7 +542,7 @@ export function ConnectionsNewRouteScreen({
       }
     } catch (error) {
       if (!isCurrentAttempt()) return;
-      setCompletionError(error instanceof Error ? error.message : "Couldn't save the new hub.");
+      setCompletionError(error instanceof Error ? error.message : gt("Couldn't save the new hub."));
       if (manual) setAdvancedExpanded(true);
     } finally {
       if (isCurrentAttempt()) {
@@ -580,7 +582,7 @@ export function ConnectionsNewRouteScreen({
       void startPenPairing(routePenDeepLink.payload);
     } else {
       setPenPairingView(null);
-      setPenPairingError("Invalid pairing link. Scan the QR code again.");
+      setPenPairingError(gt("Invalid pairing link. Scan the QR code again."));
     }
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Dial once per routeIdentity for goat2://pair?pen= deep links.
   }, [pairingReady, routeIdentity, routePenDeepLink]);
@@ -593,7 +595,7 @@ export function ConnectionsNewRouteScreen({
         advancedExpanded
           ? [
               {
-                accessibilityLabel: isSubmitting ? "Connecting" : copy.title,
+                accessibilityLabel: isSubmitting ? gt("Connecting") : copy.title,
                 loading: isSubmitting,
                 icon: "checkmark",
                 tintColor: headerIconColor,
@@ -671,7 +673,7 @@ export function ConnectionsNewRouteScreen({
           {diagnosis ? (
             <PairingDiagnostics
               diagnosis={diagnosis}
-              errorMessage={errorMessage ?? "Failed to pair with the environment."}
+              errorMessage={errorMessage ?? gt("Failed to pair with the environment.")}
             />
           ) : null}
           {errorMessage ? (
@@ -690,7 +692,7 @@ export function ConnectionsNewRouteScreen({
               onPress={() => setAdvancedExpanded((expanded) => !expanded)}
               className="min-h-13 flex-row items-center justify-between rounded-[26px] border-continuous bg-grouped-card px-4 active:opacity-70"
             >
-              <Text className="text-base text-foreground">Advanced</Text>
+              <Text className="text-base text-foreground">{gt("Advanced")}</Text>
               <SymbolView
                 name={advancedExpanded ? "chevron.up" : "chevron.down"}
                 size={14}
@@ -701,7 +703,7 @@ export function ConnectionsNewRouteScreen({
             {advancedExpanded ? (
               <>
                 <Text className="px-4 text-sm font-goat-medium text-foreground-muted">
-                  Enter address manually
+                  {gt("Enter address manually")}
                 </Text>
                 <View
                   collapsable={false}
@@ -711,7 +713,7 @@ export function ConnectionsNewRouteScreen({
                   )}
                 >
                   <PairingInputRow
-                    label="Address"
+                    label={gt("Address")}
                     keyboardType="url"
                     placeholder="192.168.1.100:3773"
                     value={hostInput}
@@ -719,8 +721,8 @@ export function ConnectionsNewRouteScreen({
                   />
                   <View className="ml-4 border-t border-border-subtle" />
                   <PairingInputRow
-                    label="Code"
-                    placeholder="Pairing code"
+                    label={gt("Code")}
+                    placeholder={gt("Pairing code")}
                     returnKeyType="go"
                     value={codeInput}
                     onChangeText={handleCodeChange}
@@ -730,18 +732,19 @@ export function ConnectionsNewRouteScreen({
                   />
                 </View>
                 <Text className="px-4 text-sm leading-normal text-foreground-muted">
-                  For machines on your local network or tailnet. The machine keeps its own provider
-                  credentials.
+                  {gt(
+                    "For machines on your local network or tailnet. The machine keeps its own provider credentials.",
+                  )}
                 </Text>
                 <Text className="px-4 pt-2 text-sm font-goat-medium text-foreground-muted">
-                  Or paste a Pen pairing link
+                  {gt("Or paste a Pen pairing link")}
                 </Text>
                 <View
                   collapsable={false}
                   className="overflow-hidden rounded-[26px] border-continuous bg-grouped-card"
                 >
                   <PairingInputRow
-                    label="Pen link"
+                    label={gt("Pen link")}
                     keyboardType="url"
                     placeholder="goat2://pair?pen=…"
                     returnKeyType="go"
@@ -751,8 +754,9 @@ export function ConnectionsNewRouteScreen({
                   />
                 </View>
                 <Text className="px-4 text-sm leading-normal text-foreground-muted">
-                  Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without
-                  using the camera.
+                  {gt(
+                    "Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera.",
+                  )}
                 </Text>
               </>
             ) : null}
@@ -805,11 +809,12 @@ function PairingScanCard(props: {
   readonly onScan: (result: { readonly data: string }) => void;
   readonly onScanPress: () => void;
 }) {
+  const gt = useSafeGT();
   const light = useAppearancePreferences().themeAppearance === "light";
   return (
     <Pressable
       accessibilityRole={props.cameraActive ? undefined : "button"}
-      accessibilityLabel={props.cameraActive ? undefined : "Scan QR code"}
+      accessibilityLabel={props.cameraActive ? undefined : gt("Scan QR code")}
       disabled={props.cameraActive || props.disabled}
       onPress={props.onScanPress}
       className="overflow-hidden rounded-[26px] border border-border bg-grouped-card border-continuous"
@@ -856,13 +861,13 @@ function PairingScanCard(props: {
                 weight="light"
               />
               <Text className="font-goat-medium text-sm text-foreground-secondary">
-                Tap to scan
+                {gt("Tap to scan")}
               </Text>
             </>
           )}
         </View>
         <Text className="text-center text-sm text-foreground-muted">
-          Scan QR code
+          {gt("Scan QR code")}
         </Text>
       </View>
     </Pressable>
@@ -870,6 +875,7 @@ function PairingScanCard(props: {
 }
 
 function GoatConnectSection() {
+  const gt = useSafeGT();
   const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: true });
   const navigation = useNavigation();
   const { connectedEnvironments, onSetEnvironmentEnabled, onRemoveEnvironmentPress } =
@@ -882,7 +888,7 @@ function GoatConnectSection() {
   return (
     <View collapsable={false} className="gap-2">
       <Text className="px-4 text-sm font-goat-medium text-foreground-muted">
-        Or use the managed relay
+        {gt("Or use the managed relay")}
       </Text>
       {isSignedIn ? (
         <CloudEnvironmentRows
@@ -893,8 +899,8 @@ function GoatConnectSection() {
         />
       ) : (
         <ListRow
-          label="Sign in to GOAT Connect"
-          description="Reach your machines from anywhere, no network setup."
+          label={gt("Sign in to GOAT Connect")}
+          description={gt("Reach your machines from anywhere, no network setup.")}
           disabled={!isLoaded}
           onPress={() => navigation.navigate("SettingsAuth")}
         />

@@ -19,6 +19,7 @@ import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
 import { MobileBotRowMenu } from "./MobileBotRowMenu";
 import type { MobileTaskChips } from "./mobileBotTaskStatus";
 import { MobileBotWorkRow } from "./MobileBotWorkRow";
+import { fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
 
 type ThreadSelection = { readonly environmentId: EnvironmentId; readonly id: ThreadId };
 type TaskRow = Extract<BotThreadRow, { kind: "task" }>;
@@ -71,7 +72,9 @@ export function mobileBotTaskListItems(props: {
   readonly failed?: boolean;
   /** Older work read behind Show more; absent where Home does not walk history. */
   readonly history?: MobileBotHomeHistory | undefined;
+  readonly gt?: SafeGTFn;
 }): ReadonlyArray<MobileBotHomeItem> {
+  const gt = props.gt ?? fallbackTranslate;
   const history = props.history;
   const listed = new Set(
     [...props.work.running, ...props.work.waiting, ...props.work.finished].map((entry) =>
@@ -101,34 +104,41 @@ export function mobileBotTaskListItems(props: {
             render: () => (
               <>
                 <Text accessibilityLiveRegion="polite" className="text-foreground-muted">
-                  Couldn't check snoozed work.
+                  {gt("Couldn't check snoozed work.")}
                 </Text>
                 <Pressable
                   accessibilityRole="button"
                   onPress={retrySnoozeCheck}
                   className="min-h-[44px] justify-center"
                 >
-                  <Text className="text-foreground">Try again</Text>
+                  <Text className="text-foreground">{gt("Try again")}</Text>
                 </Pressable>
               </>
             ),
           },
         ];
   if (listed.size + others.length + earlier.length + snoozed.length === 0) {
-    if (snoozeFailure.length > 0) return [...snoozeFailure, ...historyTail(props, 0)];
+    if (snoozeFailure.length > 0) return [...snoozeFailure, ...historyTail(props, 0, gt)];
     if (props.failed) return [];
     return [
       {
         key: "tasks-empty",
         render: () => (
           <MobileBotPanelEmpty
-            title="No recent tasks"
-            next={`Ask ${props.botName} in chat to start work.${history?.supported ? "" : " Unpinned tasks that finished more than three days ago aren't listed here."}`}
+            title={gt("No recent tasks")}
+            next={
+              history?.supported
+                ? gt("Ask {botName} in chat to start work.", { botName: props.botName })
+                : gt(
+                    "Ask {botName} in chat to start work. Unpinned tasks that finished more than three days ago aren't listed here.",
+                    { botName: props.botName },
+                  )
+            }
           />
         ),
       },
       // Older work can still be read behind Show more when nothing recent is listed.
-      ...historyTail(props, 0),
+      ...historyTail(props, 0, gt),
     ];
   }
   const act = (row: TaskRow, action: string) => {
@@ -143,19 +153,19 @@ export function mobileBotTaskListItems(props: {
     history?.supported === true && !history.currentTaskIds.has(row.task.taskId);
   // The row menu and the open control's assistive actions offer the same choices.
   const actions = (row: TaskRow) => [
-    { id: "work", title: props.expanded.has(row.task.taskId) ? "Hide work" : "Show work" },
+    { id: "work", title: props.expanded.has(row.task.taskId) ? gt("Hide work") : gt("Show work") },
     ...(older(row)
       ? openable
         ? [
-            { id: "open", title: "Open" },
-            { id: "pin", title: "Pin", attributes: { disabled: !props.canUpdate } },
+            { id: "open", title: gt("Open") },
+            { id: "pin", title: gt("Pin"), attributes: { disabled: !props.canUpdate } },
           ]
         : []
       : props.canUpdate
         ? [
-            { id: "pin", title: row.view.pinnedAt ? "Unpin" : "Pin" },
-            { id: "done", title: row.view.doneAt ? "Reopen" : "Mark done" },
-            ...(row.unread ? [{ id: "read", title: "Mark read" }] : []),
+            { id: "pin", title: row.view.pinnedAt ? gt("Unpin") : gt("Pin") },
+            { id: "done", title: row.view.doneAt ? gt("Reopen") : gt("Mark done") },
+            ...(row.unread ? [{ id: "read", title: gt("Mark read") }] : []),
           ]
         : []),
   ];
@@ -196,7 +206,7 @@ export function mobileBotTaskListItems(props: {
         key: JSON.stringify(["task", row.task.taskId]),
         render: () => (
           <MobileBotRowMenu
-            label={`Actions for ${row.task.title}`}
+            label={gt("Actions for {title}", { title: row.task.title })}
             title={row.task.title}
             actions={actions(row)}
             onSelect={(id) => choose(row, id)}
@@ -231,7 +241,7 @@ export function mobileBotTaskListItems(props: {
           key: JSON.stringify(["task-truncated", row.task.taskId]),
           render: () => (
             <Text className="pb-2 pl-6 text-xs text-foreground-muted">
-              Some threads are listed in Threads.
+              {gt("Some threads are listed in Threads.")}
             </Text>
           ),
         });
@@ -248,7 +258,7 @@ export function mobileBotTaskListItems(props: {
           onPress={props.onToggleSnoozed}
           className="min-h-[44px] justify-center"
         >
-          <Text className="font-semibold text-foreground">Snoozed</Text>
+          <Text className="font-semibold text-foreground">{gt("Snoozed")}</Text>
         </Pressable>
       ),
     });
@@ -270,49 +280,51 @@ export function mobileBotTaskListItems(props: {
         });
     const continuation = props.snoozedContinuation;
     if (props.showSnoozed && props.snoozedLimitReached)
-      items.push(label("snoozed-limit", "Snoozed work limit reached."));
+      items.push(label("snoozed-limit", gt("Snoozed work limit reached.")));
     if (props.showSnoozed && continuation) {
-      if (continuation.failed) items.push(label("snoozed-failed", "Couldn't load snoozed work."));
+      if (continuation.failed)
+        items.push(label("snoozed-failed", gt("Couldn't load snoozed work.")));
       items.push({
         key: "snoozed-more",
         render: () => (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Show more snoozed tasks"
+            accessibilityLabel={gt("Show more snoozed tasks")}
             accessibilityState={{ busy: continuation.loading }}
             disabled={continuation.loading}
             onPress={continuation.loadMore}
             className="min-h-[44px] items-center justify-center"
           >
-            <Text className="text-foreground">Show more</Text>
+            <Text className="text-foreground">{gt("Show more")}</Text>
           </Pressable>
         ),
       });
     }
   }
-  items.push(...historyTail(props, props.work.finished.length));
-  if (others.length > 0) items.push(label("section:other", "Other threads"));
+  items.push(...historyTail(props, props.work.finished.length, gt));
+  if (others.length > 0) items.push(label("section:other", gt("Other threads")));
   for (const row of others) {
+    const threadTitle = row.title || gt("GOAT thread");
     items.push({
       key: JSON.stringify(["thread", row.environmentId, row.threadId]),
       render: () => (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={"GOAT thread: " + (row.title || "GOAT thread")}
+          accessibilityLabel={gt("GOAT thread: {title}", { title: threadTitle })}
           accessibilityState={{ disabled: !openable }}
           disabled={!openable}
           className="min-h-[44px] justify-center"
           onPress={() => props.onOpenThread({ environmentId: row.environmentId, id: row.threadId })}
         >
           <Text numberOfLines={1} className="text-foreground">
-            {row.title || "GOAT thread"}
+            {threadTitle}
           </Text>
         </Pressable>
       ),
     });
   }
   items.push(...snoozeFailure);
-  if (earlier.length > 0) items.push(label("section:earlier", "Earlier in chat"));
+  if (earlier.length > 0) items.push(label("section:earlier", gt("Earlier in chat")));
   for (const card of earlier) {
     items.push({
       key: JSON.stringify(["earlier", card.key]),
@@ -371,6 +383,7 @@ function historyTail(
     readonly onToggleFinished: () => void;
   },
   finished: number,
+  gt: SafeGTFn,
 ): MobileBotHomeItem[] {
   const history = props.history;
   const items: MobileBotHomeItem[] = [];
@@ -378,14 +391,14 @@ function historyTail(
     items.push({
       key: "history-incomplete",
       render: () => (
-        <Text className="py-2 text-xs text-foreground-muted">Older work may be missing</Text>
+        <Text className="py-2 text-xs text-foreground-muted">{gt("Older work may be missing")}</Text>
       ),
     });
   if (history?.failed)
     items.push({
       key: "history-failed",
       render: () => (
-        <Text className="py-2 text-xs text-foreground-muted">Couldn't load older work.</Text>
+        <Text className="py-2 text-xs text-foreground-muted">{gt("Couldn't load older work.")}</Text>
       ),
     });
   const continues = history?.hasMore === true;
@@ -405,7 +418,7 @@ function historyTail(
           className="min-h-[44px] items-center justify-center"
         >
           <Text className="text-foreground">
-            {continues || !props.showAllFinished ? "Show more" : "Show less"}
+            {continues || !props.showAllFinished ? gt("Show more") : gt("Show less")}
           </Text>
         </Pressable>
       ),

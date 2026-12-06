@@ -70,9 +70,11 @@ import { prepareGoat2PullRequestThread } from "./prCheckout.ts";
 import { registerGoat2PrWriteMethods } from "./prMethods.writes.ts";
 import { registerGoat2ProjectMethods } from "./projectMethods.ts";
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
+import { registerGoat2SlackChannelMethods } from "./slackChannelMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { registerGoat2SearchMethods } from "./searchMethods.ts";
+import { subscribeBrowserOwners } from "./browserOwners.ts";
 import { registerGoat2TerminalMethods } from "./terminalMethods.ts";
 import { registerGoat2UsageMethods } from "./usageMethods.ts";
 import { registerGoat2WorkspaceMethods } from "./workspaceMethods.ts";
@@ -667,6 +669,8 @@ function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSetting
 }
 
 export const registerGoat2ComputerUseMethods = () => ({
+  "goat2.subscribeBrowserOwners": (wire: Wire, input: unknown) =>
+    subscribeBrowserOwners(wire, input as { readonly threadId: string }),
   [GOAT2_COMPUTER_USE_STATES_METHOD]: (wire: Wire) => wire.computerUseStates,
   [GOAT2_SUBSCRIBE_COMPUTER_USE_STATE_METHOD]: (wire: Wire) =>
     subscribeGoat2ComputerUseState(wire),
@@ -742,6 +746,7 @@ export const goat2Methods: Record<
   registerGoat2PrWriteMethods(),
   registerGoat2ProjectMethods(),
   registerGoat2ScheduledTaskMethods(),
+  registerGoat2SlackChannelMethods(),
 );
 
 export const makeGoat2RpcSession = (

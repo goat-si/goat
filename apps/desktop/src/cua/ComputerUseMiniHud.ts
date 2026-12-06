@@ -113,10 +113,50 @@ export interface MiniHudActionHandlers {
   onStop(): void | Promise<void>;
 }
 
+export interface MiniHudPlatformCapabilities {
+  readonly platform: NodeJS.Platform;
+  readonly isWayland: boolean;
+  readonly captureExcluded: boolean;
+  readonly programmaticPlacementSupported: boolean;
+  readonly safeToDisplayFloating: boolean;
+  readonly diagnostic: string | null;
+}
+
+export function resolveMiniHudPlatformCapabilities(
+  platform: NodeJS.Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): MiniHudPlatformCapabilities {
+  const sessionType = env["XDG_SESSION_TYPE"]?.trim().toLowerCase() ?? "";
+  const isWayland =
+    platform === "linux" &&
+    (sessionType === "wayland" || (sessionType !== "x11" && Boolean(env["WAYLAND_DISPLAY"]?.trim())));
+  const captureExcluded = platform === "darwin" || platform === "win32";
+  const programmaticPlacementSupported = !isWayland;
+  const safeToDisplayFloating = captureExcluded && programmaticPlacementSupported;
+  let diagnostic: string | null = null;
+  if (isWayland) {
+    diagnostic =
+      "Linux Wayland does not support capture exclusion or programmatic HUD placement; use the tray or GOAT Stop button.";
+  } else if (!captureExcluded) {
+    diagnostic =
+      "Linux cannot exclude the floating Mini-HUD from screen captures; use the tray or GOAT Stop button.";
+  }
+  return {
+    platform,
+    isWayland,
+    captureExcluded,
+    programmaticPlacementSupported,
+    safeToDisplayFloating,
+    diagnostic,
+  };
+}
+
 export interface ComputerUseMiniHudOptions {
   readonly electron: MiniHudElectron;
   readonly preload: string;
   readonly platform?: NodeJS.Platform;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly requireCaptureExclusion?: boolean;
   readonly enabled?: boolean;
   readonly handlers: MiniHudActionHandlers;
   readonly log?: (message: string) => void;
@@ -507,11 +547,14 @@ export class ComputerUseMiniHud {
   private readonly electron: MiniHudElectron;
   private readonly preload: string;
   private readonly platform: NodeJS.Platform;
+  private readonly capabilities: MiniHudPlatformCapabilities;
+  private readonly requireCaptureExclusion: boolean;
   private readonly handlers: MiniHudActionHandlers;
   private readonly log: (message: string) => void;
   private readonly unsubscribeStrings: () => void;
 
   private enabled: boolean;
+  private loggedCaptureGuard = false;
   private state: MiniHudState = HIDDEN_MINI_HUD_STATE;
   private window: MiniHudWindow | undefined;
   private loaded = false;
@@ -546,10 +589,16 @@ export class ComputerUseMiniHud {
     this.electron = options.electron;
     this.preload = options.preload;
     this.platform = options.platform ?? process.platform;
+    this.capabilities = resolveMiniHudPlatformCapabilities(this.platform, options.env ?? process.env);
+    this.requireCaptureExclusion = options.requireCaptureExclusion === true;
     this.enabled = options.enabled ?? true;
     this.handlers = options.handlers;
     this.log = options.log ?? (() => {});
     this.unsubscribeStrings = subscribeDesktopUiStrings(() => { if (this.state.visible && this.enabled) void this.ensureVisibleAndSync(); });
+  }
+
+  getCapabilities(): MiniHudPlatformCapabilities {
+    return this.capabilities;
   }
 
   isEnabled(): boolean {
@@ -660,6 +709,14 @@ export class ComputerUseMiniHud {
 
   private async ensureVisibleAndSync(): Promise<void> {
     if (this.destroyed || !this.enabled || !this.state.visible) return;
+    if (this.requireCaptureExclusion && !this.capabilities.captureExcluded) {
+      if (!this.loggedCaptureGuard && this.capabilities.diagnostic) {
+        this.loggedCaptureGuard = true;
+        this.log(`cua mini-hud suppressed: ${this.capabilities.diagnostic}`);
+      }
+      this.hideWindow();
+      return;
+    }
     if (this.hideTimer !== undefined) clearTimeout(this.hideTimer);
     this.hideTimer = undefined;
     this.ensureListenersInstalled();
@@ -673,8 +730,7 @@ export class ComputerUseMiniHud {
       const created = new this.electron.BrowserWindow({
         width: bounds.width,
         height: bounds.height,
-        x: bounds.x,
-        y: bounds.y,
+        ...(this.capabilities.programmaticPlacementSupported ? { x: bounds.x, y: bounds.y } : {}),
         show: false,
         frame: false,
         transparent: true,
@@ -699,15 +755,17 @@ export class ComputerUseMiniHud {
       win = created;
       this.window = created;
       created.setAlwaysOnTop(true, "floating");
-      if (this.platform !== "win32") {
+      if (this.platform === "darwin") {
         // skipTransformProcessType keeps GOAT visible in the macOS Dock (v1 PreviewSessionPopout.ts:167).
         created.setVisibleOnAllWorkspaces?.(true, {
           visibleOnFullScreen: true,
           skipTransformProcessType: true,
         });
+      } else if (this.platform === "linux" && !this.capabilities.isWayland) {
+        created.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
       }
-      if (this.platform === "darwin" || this.platform === "win32") {
-        // Excludes the floating Mini-HUD from screen captures (NSWindow.sharingType = .none on macOS).
+      if (this.capabilities.captureExcluded) {
+        // Excludes the floating Mini-HUD from screen captures (NSWindow.sharingType on macOS, WDA_EXCLUDEFROMCAPTURE on Windows).
         created.setContentProtection?.(true);
       }
       created.webContents.setZoomFactor?.(1);
@@ -781,6 +839,7 @@ export class ComputerUseMiniHud {
   }
 
   private reclampWindowPosition(): void {
+    if (!this.capabilities.programmaticPlacementSupported) return;
     const win = this.window;
     if (!win || win.isDestroyed()) return;
     const desired = this.targetBounds();
@@ -796,6 +855,7 @@ export class ComputerUseMiniHud {
   }
 
   private handleDragDelta(dx: number, dy: number): void {
+    if (!this.capabilities.programmaticPlacementSupported) return;
     const win = this.window;
     if (!win || win.isDestroyed()) return;
     const current = win.getBounds();

@@ -52,13 +52,14 @@ impl FromStr for AccountProvider {
     }
 }
 
-/// Service plan tier reflected by an [`EntitlementSnapshot`].
+/// Service plan tier reflected by an [`EntitlementSnapshot`] or [`EarlyAccessRedeemResult`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum EntitlementTier {
     Anonymous,
     Free,
     Pro,
+    Ultra,
     Team,
     Enterprise,
 }
@@ -69,6 +70,7 @@ impl EntitlementTier {
             Self::Anonymous => "anonymous",
             Self::Free => "free",
             Self::Pro => "pro",
+            Self::Ultra => "ultra",
             Self::Team => "team",
             Self::Enterprise => "enterprise",
         }
@@ -106,6 +108,56 @@ impl fmt::Display for AccountAuthStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// Early-access eligibility state of a signed-in account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum EarlyAccessState {
+    Waitlist,
+    #[serde(alias = "early_access")]
+    EarlyAccess,
+    Active,
+}
+
+impl EarlyAccessState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Waitlist => "waitlist",
+            Self::EarlyAccess => "earlyAccess",
+            Self::Active => "active",
+        }
+    }
+}
+
+impl fmt::Display for EarlyAccessState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Normalizes and validates an early-access invite code (`GOAT-XXXX-XXXX`, 4+4 ASCII alphanumerics).
+pub fn normalize_early_access_code(s: &str) -> Option<String> {
+    let trimmed = s.trim();
+    if trimmed.len() != 14 {
+        return None;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    let b = upper.as_bytes();
+    if &b[0..5] != b"GOAT-" || b[9] != b'-' {
+        return None;
+    }
+    if !b[5..9].iter().all(u8::is_ascii_alphanumeric)
+        || !b[10..14].iter().all(u8::is_ascii_alphanumeric)
+    {
+        return None;
+    }
+    Some(upper)
+}
+
+/// Reports whether `s` is already in canonical `GOAT-XXXX-XXXX` early-access code form.
+pub fn valid_early_access_code(s: &str) -> bool {
+    normalize_early_access_code(s).is_some_and(|norm| norm == s)
 }
 
 /// Identifier validation: 1..=128 ASCII chars starting with alphanumeric, followed by
@@ -237,6 +289,12 @@ checked_opt_string!(email_opt, valid_email, "email address");
 checked_opt_string!(http_url_opt, valid_http_url, "url");
 checked_string!(month_utc_str, valid_month_utc, "monthUtc");
 checked_opt_string!(rfc3339_opt, crate::serde_util::is_rfc3339, "timestamp");
+checked_string!(
+    early_access_code_str,
+    valid_early_access_code,
+    "early-access invite code"
+);
+checked_string!(message_str, |s: &str| valid_trimmed_text(s, 512), "message");
 
 mod identities_vec {
     use super::*;
@@ -442,9 +500,121 @@ impl Default for AccountState {
     }
 }
 
+/// Request payload to redeem a `GOAT-XXXX-XXXX` early-access invite code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EarlyAccessRedeemRequest {
+    #[serde(with = "early_access_code_str")]
+    #[ts(as = "String")]
+    #[schemars(
+        with = "String",
+        length(min = 14, max = 14),
+        regex(pattern = r"^GOAT-[A-Z0-9]{4}-[A-Z0-9]{4}$")
+    )]
+    pub code: String,
+}
+
+/// Outcome of redeeming an early-access invite code via CLI, daemon, or UI.
+///
+/// Split device slots follow the owner tier matrix:
+/// - `free`: 3 hosts, 2 phones, 200 GiB/mo, `allow_proxy = false`
+/// - `pro`: 15 hosts, 5 phones, 1000 GiB/mo, `allow_proxy = false`
+/// - `ultra`: 100 hosts, unlimited phones (`None`), unlimited monthly cap (`None`), `allow_proxy = false`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EarlyAccessRedeemResult {
+    pub status: EarlyAccessState,
+    pub relay_allowed: bool,
+    pub tier: EntitlementTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub max_hosts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub max_phones: Option<u32>,
+    #[serde(default)]
+    pub allow_proxy: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional = nullable, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub monthly_cap_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "rfc3339_opt")]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>", regex(pattern = crate::serde_util::RFC3339_PATTERN))]
+    pub redeemed_at: Option<String>,
+    #[serde(with = "message_str")]
+    #[ts(as = "String")]
+    #[schemars(with = "String", length(min = 1, max = 512))]
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::valid_account_id;
+    use super::{
+        EarlyAccessRedeemRequest, EarlyAccessRedeemResult, EarlyAccessState, EntitlementTier,
+        normalize_early_access_code, valid_account_id, valid_early_access_code,
+    };
+
+    #[test]
+    fn early_access_code_validation_and_serde_roundtrip() {
+        assert_eq!(
+            normalize_early_access_code("  goat-ab12-cd34 "),
+            Some("GOAT-AB12-CD34".to_owned())
+        );
+        assert!(valid_early_access_code("GOAT-AB12-CD34"));
+        assert!(!valid_early_access_code("goat-ab12-cd34"));
+        assert_eq!(normalize_early_access_code("BAD-1234-5678"), None);
+        assert_eq!(normalize_early_access_code("GOAT-123-4567"), None);
+        assert_eq!(normalize_early_access_code("GOAT-1234-567!"), None);
+
+        let req = EarlyAccessRedeemRequest {
+            code: "GOAT-AB12-CD34".into(),
+        };
+        let encoded = serde_json::to_string(&req).unwrap();
+        assert_eq!(
+            serde_json::from_str::<EarlyAccessRedeemRequest>(&encoded).unwrap(),
+            req
+        );
+        assert!(serde_json::from_str::<EarlyAccessRedeemRequest>(r#"{"code":"invalid"}"#).is_err());
+
+        // Accept snake_case alias "early_access" from Go/Worker replies for Free tier.
+        let free: EarlyAccessRedeemResult = serde_json::from_str(
+            r#"{"status":"early_access","relayAllowed":true,"tier":"free","maxHosts":3,"maxPhones":2,"allowProxy":false,"monthlyCapBytes":214748364800,"message":"Early access unlocked"}"#,
+        )
+        .unwrap();
+        assert_eq!(free.status, EarlyAccessState::EarlyAccess);
+        assert_eq!(free.tier, EntitlementTier::Free);
+        assert_eq!(free.max_hosts, Some(3));
+        assert_eq!(free.max_phones, Some(2));
+        assert!(!free.allow_proxy);
+        assert_eq!(free.monthly_cap_bytes, Some(200 << 30));
+
+        // Pro tier (15 hosts, 5 phones, 1000 GiB/mo).
+        let pro: EarlyAccessRedeemResult = serde_json::from_str(
+            r#"{"status":"active","relayAllowed":true,"tier":"pro","maxHosts":15,"maxPhones":5,"allowProxy":false,"monthlyCapBytes":1073741824000,"message":"Pro active"}"#,
+        )
+        .unwrap();
+        assert_eq!(pro.tier, EntitlementTier::Pro);
+        assert_eq!(pro.max_hosts, Some(15));
+        assert_eq!(pro.max_phones, Some(5));
+        assert!(!pro.allow_proxy);
+        assert_eq!(pro.monthly_cap_bytes, Some(1000 << 30));
+
+        // Ultra tier (100 hosts, unlimited phones, unlimited relay cap, allowProxy=false).
+        let ultra: EarlyAccessRedeemResult = serde_json::from_str(
+            r#"{"status":"early_access","relayAllowed":true,"tier":"ultra","maxHosts":100,"allowProxy":false,"message":"Ultra unlocked"}"#,
+        )
+        .unwrap();
+        assert_eq!(ultra.tier, EntitlementTier::Ultra);
+        assert_eq!(ultra.max_hosts, Some(100));
+        assert_eq!(ultra.max_phones, None);
+        assert!(!ultra.allow_proxy);
+        assert_eq!(ultra.monthly_cap_bytes, None);
+    }
 
     #[test]
     fn valid_account_id_matches_canonical_pattern() {

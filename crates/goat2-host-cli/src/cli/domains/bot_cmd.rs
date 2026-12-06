@@ -231,6 +231,7 @@ async fn execute_create(
         purpose: purpose.clone(),
         face,
         model_selection: model_selection.clone(),
+        approved_fallbacks: None,
     };
 
     let created_val = match client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await {
@@ -241,7 +242,7 @@ async fn execute_create(
         }
     };
 
-    let mut bot_profile = created_val.as_ref().and_then(|v| v.bot.clone());
+    let mut bot_profile = created_val.as_ref().and_then(|v| v.bot.as_deref().cloned());
     let created_bot_id = bot_profile
         .as_ref()
         .map(|b| b.bot_id.clone())
@@ -262,6 +263,7 @@ async fn execute_create(
         let bot_id_text = bot_id.as_str().to_owned();
         let update_req_id = client.next_id("bot-update");
         let update_frame = ClientFrame::UpdateBot {
+            tools: None,
             req_id: update_req_id.clone(),
             client_request_id: client.next_id("req"),
             bot_id,
@@ -271,6 +273,7 @@ async fn execute_create(
             default_model_selection: None,
             instructions: Some(text.to_owned()),
             exclude_shared_memory: None,
+            approved_fallbacks: None,
         };
         match client
             .send_command(&update_req_id, &update_frame, COMMAND_TIMEOUT)
@@ -278,7 +281,7 @@ async fn execute_create(
         {
             Ok(Some(val)) => {
                 if let Some(updated) = val.bot {
-                    bot_profile = Some(updated);
+                    bot_profile = Some(*updated);
                 }
             }
             Ok(None) => {}
@@ -457,6 +460,7 @@ async fn execute_update(
 
     let req_id = client.next_id("bot-update");
     let frame = ClientFrame::UpdateBot {
+        tools: None,
         req_id: req_id.clone(),
         client_request_id: client.next_id("req"),
         bot_id: BotId::from(bot_id),
@@ -466,6 +470,7 @@ async fn execute_update(
         default_model_selection,
         instructions: instructions.map(str::to_owned),
         exclude_shared_memory: None,
+        approved_fallbacks: None,
     };
 
     let res = client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await;

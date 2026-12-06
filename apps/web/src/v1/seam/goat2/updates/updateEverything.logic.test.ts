@@ -19,11 +19,13 @@ import {
   countSelectedActionable,
   formatMachineDisplayName,
   formatVersionDelta,
+  isHubUpdatePending,
   isSelectableAppServerItem,
   isSelectableRuntimeItem,
   mergeFleetUpdateCheckSelection,
   orderSelectedTargetsForApply,
   resolveDefaultActiveTab,
+  selectableAppServerIds,
   sortAppServerItemsForDisplay,
   sortRuntimeItemsForDisplay,
   type RowProgressMap,
@@ -719,5 +721,58 @@ describe("rows whose latest version is unknown", () => {
     expect([...mergeFleetUpdateCheckSelection(null, parsed, new Set(), {})]).toEqual(["dev-studio:codex"]);
     expect(countSelectedActionable(parsed, allIds, {})).toBe(1);
     expect(orderSelectedTargetsForApply(parsed, allIds).runtimeIds).toEqual(["dev-studio:codex"]);
+  });
+});
+
+describe("tab-scoped apply and Hub-first pure helpers", () => {
+  it("isolates serverIds and runtimeIds strictly by active tab", () => {
+    const check = makeCheck(
+      [
+        appServer({ id: "local:server", hostId: "local", hostName: "mbp-hub", isHome: true, status: "up_to_date" }),
+        appServer({ id: "server:cc-01", hostId: "cc-01", hostName: "cc-01" }),
+      ],
+      [runtimeItem({ id: "rt:cc-01:codex", hostId: "cc-01", hostName: "cc-01", runtime: "codex", runtimeLabel: "Codex" })],
+    );
+    const both = new Set(["server:cc-01", "rt:cc-01:codex"]);
+
+    expect(countSelectedActionable(check, both, {}, { tab: "app_and_servers" })).toBe(1);
+    expect(orderSelectedTargetsForApply(check, both, {}, { tab: "app_and_servers" })).toMatchObject({
+      serverIds: ["server:cc-01"],
+      runtimeIds: [],
+    });
+
+    expect(countSelectedActionable(check, both, {}, { tab: "runtimes" })).toBe(1);
+    expect(orderSelectedTargetsForApply(check, both, {}, { tab: "runtimes" })).toMatchObject({
+      serverIds: [],
+      runtimeIds: ["rt:cc-01:codex"],
+    });
+  });
+
+  it("blocks Child servers while Hub server or Desktop app update is pending or failed, and unlocks once succeeded", () => {
+    const hub = appServer({ id: "local:server", hostId: "local", hostName: "mbp-hub", isHome: true });
+    const child = appServer({ id: "server:cc-01", hostId: "cc-01", hostName: "cc-01", isHome: false });
+    const check = makeCheck([hub, child], []);
+    const both = new Set(["local:server", "server:cc-01"]);
+
+    expect(isHubUpdatePending(check, {}, false)).toBe(true);
+    expect(selectableAppServerIds(check.appAndServers, {}, { hubNeedsUpdate: true })).toEqual(["local:server"]);
+    expect(orderSelectedTargetsForApply(check, both, {}, { tab: "app_and_servers", hubNeedsUpdate: true })).toMatchObject({
+      serverIds: ["local:server"],
+      runtimeIds: [],
+    });
+
+    // Hub failed -> still pending, Child still blocked
+    const hubFailed: RowProgressMap = { "local:server": { status: "failed", error: "timeout" } };
+    expect(isHubUpdatePending(check, hubFailed, false)).toBe(true);
+    expect(orderSelectedTargetsForApply(check, new Set(["server:cc-01"]), hubFailed, { tab: "app_and_servers", hubNeedsUpdate: true }).serverIds).toEqual([]);
+
+    // Hub succeeded -> pending clears, Child unlocks
+    const hubDone: RowProgressMap = { "local:server": { status: "succeeded", version: "0.25.0" } };
+    expect(isHubUpdatePending(check, hubDone, false)).toBe(false);
+    expect(selectableAppServerIds(check.appAndServers, hubDone, { hubNeedsUpdate: false })).toEqual(["server:cc-01"]);
+
+    // Desktop app update pending -> blocks Child even when Hub server succeeded
+    expect(isHubUpdatePending(check, hubDone, true)).toBe(true);
+    expect(selectableAppServerIds(check.appAndServers, hubDone, { hubNeedsUpdate: true })).toEqual([]);
   });
 });

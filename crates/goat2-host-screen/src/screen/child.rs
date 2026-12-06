@@ -123,6 +123,10 @@ fn record_screen_call(
         return;
     };
     let error = response.get("error");
+    let hoisted_category = response
+        .get("result")
+        .and_then(|r| r.get("c"))
+        .and_then(Value::as_str);
     let outcome = if let Some(error) = error {
         if error.get("effectStarted").and_then(Value::as_bool) == Some(false) {
             "refused"
@@ -131,11 +135,11 @@ fn record_screen_call(
         }
     } else {
         let v = &response["result"]["v"];
-        match v
-            .get("category")
-            .or_else(|| v.get("verdict"))
-            .and_then(Value::as_str)
-        {
+        match hoisted_category.or_else(|| {
+            v.get("category")
+                .or_else(|| v.get("verdict"))
+                .and_then(Value::as_str)
+        }) {
             Some("confirmed") => "confirmed",
             Some("suspected_noop") => "suspected_noop",
             Some("refused") => "refused",
@@ -222,10 +226,258 @@ fn record_screen_call(
         error_code: error
             .and_then(|e| e.get("code"))
             .and_then(Value::as_str)
+            .or_else(|| {
+                (outcome == "refused")
+                    .then(|| {
+                        response
+                            .get("result")
+                            .and_then(|r| r.get("r"))
+                            .and_then(|r| r.get("refusalCode").or_else(|| r.get("code")))
+                            .and_then(Value::as_str)
+                    })
+                    .flatten()
+            })
             .map(str::to_owned),
         duration_ms: started.elapsed().as_millis().min(u32::MAX as u128) as u32,
     });
 }
+
+/// Classifies uncaught guest JS exceptions (e.g. `TypeError`, `ReferenceError`) as
+/// `"script_error"` instead of letting callers default them to `"downstream_failure"` (`DF-801`).
+fn classify_script_error_frame(frame: &mut Value) {
+    if frame.get("status").and_then(Value::as_str) != Some("failed") {
+        return;
+    }
+    let Some(error) = frame.get_mut("error").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if error.get("code").and_then(Value::as_str).is_some() {
+        return;
+    }
+    let msg = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if matches!(
+        msg,
+        "Host calls remain unawaited."
+            | "A promise remains suspended; reset is required."
+            | "Promise tracking limit reached; reset is required."
+    ) {
+        return;
+    }
+    error.insert("code".into(), json!("script_error"));
+}
+
+/// Serializes an [super::app_port::AppError] into a JSON-RPC error frame, preserving PII-safe
+/// structured metadata (`refused`, `detail`, `rawCode`, `recoveryAction`, `retryAfterMs`).
+fn serialize_app_error(error: &super::app_port::AppError) -> Value {
+    let landed = error.effect().may_have_landed();
+    let mut err = serde_json::Map::new();
+    err.insert("code".into(), json!(error.code()));
+    err.insert("message".into(), json!(error.message()));
+    if let Some(next_step) = error.next_step() {
+        err.insert("nextStep".into(), json!(next_step));
+    }
+    err.insert("effectStarted".into(), json!(landed));
+    err.insert("safety".into(), json!({"possibleCommit": landed}));
+    if let Some(refused) = error.refused() {
+        err.insert("refused".into(), json!(refused));
+    }
+    if let Some(detail) = error.detail() {
+        err.insert("detail".into(), json!(detail.as_str()));
+    }
+    if let Some(raw_code) = error.raw_code() {
+        err.insert("rawCode".into(), json!(raw_code.as_str()));
+    }
+    if let Some(action) = error.recovery_action() {
+        err.insert("recoveryAction".into(), json!(action));
+    }
+    if let Some(ms) = error.retry_after_ms() {
+        err.insert("retryAfterMs".into(), json!(ms));
+    }
+    json!({"error": Value::Object(err)})
+}
+
+/// Outcome of hoisting an [super::app_port::AppReply] into the cell wire envelope (`c`/`w`/`e`/`r`).
+struct FormattedAppReply {
+    response: Value,
+    /// True if this reply must halt remaining calls in the active batch.
+    halts_batch: bool,
+    /// True if this reply must halt subsequent effecting calls in the entire cell.
+    halts_cell: bool,
+}
+
+/// Hoists `AppReply` verdict metadata (`c`, `w`, `e`, `r`) to the top-level `result` object
+/// (matching `tabs.rs`), strips `waitFor` metadata leakage (`DF-607`), promotes `partial` /
+/// non-recoverable `refused` (`FAILED_CATEGORIES`, `DF-401`/`DF-406`), and passes Tier 2
+/// `recoverable: true` refusals through without halting (`DF-806`).
+fn format_app_reply_response(
+    method: super::app_port::AppMethod,
+    reply: &mut super::app_port::AppReply,
+) -> FormattedAppReply {
+    let is_input_envelope = reply.value.as_object().is_some_and(|m| {
+        m.get("category").and_then(Value::as_str).is_some() && m.contains_key("result")
+    });
+    if is_input_envelope {
+        let mut map = reply.value.take().as_object().cloned().unwrap_or_default();
+        let category = map
+            .remove("category")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "unverifiable".to_owned());
+        let mut inner_value = map.remove("result").unwrap_or(Value::Null);
+        if let Some(settle) = map.remove("settle")
+            && let Some(obj) = inner_value.as_object_mut()
+        {
+            obj.insert("settle".into(), settle);
+        }
+        let warnings: Vec<Value> = map
+            .remove("warnings")
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        let evidence: Vec<Value> = map
+            .remove("evidence")
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        let refusal = map.remove("refusal");
+
+        if category == "partial" {
+            let not_sent_focus = warnings.iter().any(|w| {
+                w.as_str()
+                    .is_some_and(|s| s.contains("no text or keys were sent"))
+            });
+            let message = if not_sent_focus {
+                "Target focus was not confirmed; a focus action may have been sent, but no text or keys were sent."
+            } else {
+                "The action only partially completed; its effect is uncertain."
+            };
+            return FormattedAppReply {
+                response: json!({
+                    "error": {
+                        "code": "unknown_outcome",
+                        "message": message,
+                        "nextStep": "Observe the window before acting again; do not blindly resend.",
+                        "effectStarted": true,
+                        "safety": {"possibleCommit": true},
+                        "recoveryAction": "use_different_tool",
+                        "evidence": evidence,
+                    }
+                }),
+                halts_batch: true,
+                halts_cell: true,
+            };
+        }
+
+        if category == "refused" {
+            let is_recoverable = refusal
+                .as_ref()
+                .and_then(|r| r.get("recoverable"))
+                .and_then(Value::as_bool)
+                == Some(true);
+            if is_recoverable {
+                let mut result = serde_json::Map::new();
+                result.insert("v".into(), inner_value);
+                result.insert("c".into(), json!("refused"));
+                result.insert("e".into(), Value::Array(evidence));
+                if !warnings.is_empty() {
+                    result.insert("w".into(), Value::Array(warnings));
+                }
+                if let Some(r) = refusal {
+                    result.insert("r".into(), r);
+                }
+                return FormattedAppReply {
+                    response: json!({"result": Value::Object(result)}),
+                    halts_batch: true,
+                    halts_cell: false,
+                };
+            }
+            return FormattedAppReply {
+                response: json!({
+                    "error": {
+                        "code": "downstream_failure",
+                        "message": "The driver refused the input before it reached the app.",
+                        "nextStep": "Observe the window and try an alternative approach.",
+                        "effectStarted": false,
+                        "safety": {"possibleCommit": false},
+                        "evidence": evidence,
+                    }
+                }),
+                halts_batch: true,
+                halts_cell: false,
+            };
+        }
+
+        let mut result = serde_json::Map::new();
+        result.insert("v".into(), inner_value);
+        result.insert("c".into(), json!(category));
+        result.insert("e".into(), Value::Array(evidence));
+        if !warnings.is_empty() {
+            result.insert("w".into(), Value::Array(warnings));
+        }
+        return FormattedAppReply {
+            response: json!({"result": Value::Object(result)}),
+            halts_batch: category == "suspected_noop",
+            halts_cell: false,
+        };
+    }
+
+    if matches!(
+        method,
+        super::app_port::AppMethod::WaitFor | super::app_port::AppMethod::VerifyState
+    ) && let Some(map) = reply.value.as_object_mut()
+        && map.contains_key("category")
+    {
+        let category = map.remove("category");
+        let evidence = map.remove("evidence");
+        let mut result = serde_json::Map::new();
+        result.insert("v".into(), reply.value.clone());
+        if let Some(c) = category {
+            result.insert("c".into(), c);
+        }
+        if let Some(e) = evidence {
+            result.insert("e".into(), e);
+        }
+        return FormattedAppReply {
+            response: json!({"result": Value::Object(result)}),
+            halts_batch: false,
+            halts_cell: false,
+        };
+    }
+
+    FormattedAppReply {
+        response: json!({"result": {"v": reply.value}}),
+        halts_batch: false,
+        halts_cell: false,
+    }
+}
+
+fn extract_batch_meta(frame: &Value) -> Option<(usize, usize)> {
+    let batch = frame
+        .get("args")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|a| a.get("batch"))
+        .and_then(Value::as_object)?;
+    let index = batch.get("index")?.as_u64()? as usize;
+    let size = batch.get("size")?.as_u64()? as usize;
+    ((2..=16).contains(&size) && index < size).then_some((index, size))
+}
+
+fn not_run_response(halted_by: u64) -> Value {
+    json!({
+        "error": {
+            "code": "not_run",
+            "message": format!("Call {halted_by} in this cell failed, so this call did not run."),
+            "nextStep": "Observe in a new cell before acting again.",
+            "effectStarted": false,
+            "safety": {"possibleCommit": false}
+        }
+    })
+}
+
+/// Maximum screen calls admitted per screen cell while keeping atomic batch caps (16) and cell
+/// wall-clock deadlines intact so multi-step browser E2E flows complete in one cell.
+const SCREEN_CALLS_PER_CELL_MAX: u32 = 64;
 
 struct CallBudget {
     used: u32,
@@ -234,7 +486,7 @@ struct CallBudget {
 
 impl Default for CallBudget {
     fn default() -> Self {
-        Self::new(goat2_contracts::SCREEN_CALLS_PER_CELL)
+        Self::new(SCREEN_CALLS_PER_CELL_MAX)
     }
 }
 
@@ -258,6 +510,8 @@ pub(super) struct Bindings {
     refs: std::collections::HashMap<String, StoredRef>,
     /// Tab targetRefs minted this turn ([super::tabs]).
     pub(super) tabs: std::collections::HashMap<String, super::tabs::StoredTab>,
+    /// Maps minted tab targetRef id -> desktop tabId for `ScreenTargetLabel.tab_id` attribution.
+    tab_ids: std::collections::HashMap<String, String>,
     /// Cursor targets touched in the active turn for cell settlement and run cancellation cleanup.
     pub(super) cursor_targets: Vec<crate::cursor::ScreenTargetRef>,
 }
@@ -370,12 +624,11 @@ impl Bindings {
     }
 }
 
+#[cfg(unix)]
 pub(super) async fn spawn_retry<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    #[cfg(unix)]
     let mut attempts = 0u64;
     loop {
         match spawn() {
-            #[cfg(unix)]
             Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && attempts < 10 => {
                 attempts += 1;
                 tokio::time::sleep(Duration::from_millis(20 * attempts)).await;
@@ -440,6 +693,11 @@ pub struct CellRequest<'a> {
     pub code_ctx: Option<super::goat_port::CodeCellRunContext>,
     pub binding_hints: &'a super::ScreenBindingHints,
     pub upload_roots: &'a [PathBuf],
+    /// The end of the Pool brain permit the cell runs under (GOAT2_POOL=1, the Pool's main bot), on
+    /// the monotonic clock and as wall-clock milliseconds: the cell's own deadline is no later,
+    /// counted from when it really starts (after any wait for a slot or a child), and every call
+    /// after it is refused unsent. None when not gated.
+    pub brain_deadline: Option<(std::time::Instant, u64)>,
 }
 
 /// The packaged helper sits next to the host executable.
@@ -1151,19 +1409,33 @@ impl ScreenChild {
             code_ctx,
             binding_hints,
             upload_roots,
+            brain_deadline,
         } = request;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| ChildError::Protocol)?
             .as_millis();
-        let deadline_ms = (now.min(u64::MAX as u128) as u64).saturating_add(wall_ms);
+        let mut deadline_ms = (now.min(u64::MAX as u128) as u64).saturating_add(wall_ms);
         let remaining = Duration::from_millis(wall_ms).saturating_add(BACKSTOP);
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(wall_ms);
+        let mut deadline = tokio::time::Instant::now() + Duration::from_millis(wall_ms);
+        if let Some((until, until_wall_ms)) = brain_deadline {
+            deadline = deadline.min(tokio::time::Instant::from_std(until));
+            deadline_ms = deadline_ms.min(until_wall_ms);
+        }
+        let brain_passed = || {
+            brain_deadline.is_some_and(|(until, until_wall_ms)| {
+                std::time::Instant::now() >= until
+                    || SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(u64::MAX, |d| d.as_millis().min(u64::MAX as u128) as u64)
+                        >= until_wall_ms
+            })
+        };
         let mut readiness: Option<super::app_port::AppReadiness> = None;
 
         let code_limits = super::goat_port::CodeCellLimits::from_limits_json(&limits);
 
-        // Host-authoritative call budget: up to 128 in Code mode, up to 16 in Screen mode.
+        // Host-authoritative call budget: up to 128 in Code mode, up to 64 in Screen mode.
         let effective_calls_max = match mode {
             super::goat_port::CellMode::Code => code_limits.calls_per_cell,
             super::goat_port::CellMode::Screen => limits
@@ -1171,8 +1443,8 @@ impl ScreenChild {
                 .and_then(Value::as_u64)
                 .and_then(|v| u32::try_from(v).ok())
                 .filter(|&v| v >= 1)
-                .map_or(goat2_contracts::SCREEN_CALLS_PER_CELL, |v| {
-                    v.min(goat2_contracts::SCREEN_CALLS_PER_CELL)
+                .map_or(SCREEN_CALLS_PER_CELL_MAX, |v| {
+                    v.min(SCREEN_CALLS_PER_CELL_MAX)
                 }),
         };
         let mut call_budget = CallBudget::new(effective_calls_max);
@@ -1217,6 +1489,7 @@ impl ScreenChild {
                     table.turn = turn_id.into();
                     table.refs.clear();
                     table.tabs.clear();
+                    table.tab_ids.clear();
                     std::mem::take(&mut table.cursor_targets)
                 } else {
                     Vec::new()
@@ -1279,6 +1552,14 @@ impl ScreenChild {
             let mut write_queue: VecDeque<PendingWrite> = VecDeque::new();
             let mut write_inflight: Option<InFlightWrite> = None;
             let mut windows_opened = OpenedWindowsTracker::default();
+            struct PendingBatchCall {
+                frame: Value,
+                method: super::app_port::AppMethod,
+                started: std::time::Instant,
+            }
+            let mut pending_batch: Vec<PendingBatchCall> = Vec::new();
+            let mut pending_batch_size: usize = 0;
+            let mut cell_halted_by: Option<u64> = None;
 
             loop {
                 enum Event {
@@ -1329,6 +1610,7 @@ impl ScreenChild {
                                 }
                                 let mut frame = frame;
                                 windows_opened.apply_to_frame(&mut frame);
+                                classify_script_error_frame(&mut frame);
                                 let poisoned = frame
                                     .get("poisoned")
                                     .and_then(Value::as_bool)
@@ -1390,6 +1672,12 @@ impl ScreenChild {
                                 last_call_id = id;
                                 if !call_budget.admit() {
                                     send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"call_limit","message":"The screen cell call limit was reached.","effectStarted":false}})).await?;
+                                    continue;
+                                }
+                                // Past the brain permit (this machine paused or slept, or the cell
+                                // started late): another machine may answer for the main bot now.
+                                if brain_passed() {
+                                    send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"brain_fenced","message":"Not sent: this machine's Pool brain permit ran out.","effectStarted":false}})).await?;
                                     continue;
                                 }
 
@@ -1926,7 +2214,10 @@ impl ScreenChild {
                                     let tab_url = body
                                         .get("result")
                                         .and_then(|r| r.get("v"))
-                                        .and_then(|v| v.get("url"))
+                                        .and_then(|v| {
+                                            v.get("url")
+                                                .or_else(|| v.get("tab").and_then(|t| t.get("url")))
+                                        })
                                         .and_then(Value::as_str)
                                         .or_else(|| body.get("url").and_then(Value::as_str))
                                         .or_else(|| {
@@ -1937,10 +2228,46 @@ impl ScreenChild {
                                                 .and_then(|a| a.get("url"))
                                                 .and_then(Value::as_str)
                                         });
+                                    let reply_tab_id = body
+                                        .get("result")
+                                        .and_then(|r| r.get("v"))
+                                        .and_then(|v| {
+                                            v.get("tab")
+                                                .and_then(|t| t.get("tabId"))
+                                                .or_else(|| v.get("tabId"))
+                                        })
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned);
+                                    if body.get("error").is_none()
+                                        && let (Some(minted_id), Some(tid)) = (
+                                            body.get("result")
+                                                .and_then(|r| r.get("v"))
+                                                .and_then(|v| v.get("targetRef"))
+                                                .and_then(|t| t.get("id"))
+                                                .and_then(Value::as_str),
+                                            reply_tab_id.as_deref(),
+                                        )
+                                    {
+                                        bindings
+                                            .lock()
+                                            .unwrap()
+                                            .tab_ids
+                                            .insert(minted_id.to_owned(), tid.to_owned());
+                                    }
+                                    let tab_id = reply_tab_id.or_else(|| {
+                                        let target_id = frame
+                                            .get("targetRef")
+                                            .and_then(|t| t.get("id"))
+                                            .and_then(Value::as_str)?;
+                                        bindings.lock().unwrap().tab_ids.get(target_id).cloned()
+                                    });
                                     if body.get("error").is_none()
                                         && let Some(url) = tab_url
                                     {
-                                        actions.lock().unwrap().note_tab_url(url);
+                                        actions
+                                            .lock()
+                                            .unwrap()
+                                            .note_tab_url(url, tab_id.as_deref());
                                     }
                                     let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
                                     reply
@@ -1966,7 +2293,304 @@ impl ScreenChild {
                                     .as_str()
                                     .and_then(super::app_port::AppMethod::from_wire);
                                 if let (Some(method), Some(engine)) = (app, engine.as_ref()) {
+                                    // Collect grouped `Promise.all` desktop batch calls until the
+                                    // whole group arrives so `engine.preflight_batch(...)` runs
+                                    // atomically BEFORE any member reaches the driver (`DF-604`).
+                                    let batch_meta = extract_batch_meta(&frame);
+                                    if let Some((index, size)) = batch_meta {
+                                        if index == 0 && !pending_batch.is_empty() {
+                                            pending_batch.clear();
+                                            pending_batch_size = 0;
+                                        }
+                                        if pending_batch.is_empty() {
+                                            pending_batch_size = size;
+                                        }
+                                        pending_batch.push(PendingBatchCall {
+                                            frame,
+                                            method,
+                                            started: call_started,
+                                        });
+                                        if pending_batch.len() < pending_batch_size {
+                                            continue;
+                                        }
+                                        let batch_calls = std::mem::take(&mut pending_batch);
+                                        pending_batch_size = 0;
+                                        use super::app_port::{AppCallCtx, AppReadiness};
+                                        let thread_id = goat2_contracts::ThreadId::new(thread);
+                                        let ready = match &readiness {
+                                            Some(value) => value.clone(),
+                                            None => {
+                                                let value = engine.readiness(&thread_id).await;
+                                                readiness = Some(value.clone());
+                                                value
+                                            }
+                                        };
+                                        if let AppReadiness::NotReady { code, next_step } = ready {
+                                            for item in batch_calls {
+                                                actions.lock().unwrap().note_app(item.method);
+                                                let resp = json!({"error":{"code":code,"message":next_step,"nextStep":next_step,"effectStarted":false}});
+                                                let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
+                                                reply
+                                                    .as_object_mut()
+                                                    .unwrap()
+                                                    .extend(resp.as_object().unwrap().clone());
+                                                send_frame(input, &reply).await?;
+                                                record_screen_call(
+                                                    &actions,
+                                                    &item.frame,
+                                                    &resp,
+                                                    item.started,
+                                                );
+                                            }
+                                            continue;
+                                        }
+                                        if let Some(halted_id) = cell_halted_by {
+                                            for item in batch_calls {
+                                                actions.lock().unwrap().note_app(item.method);
+                                                let resp = not_run_response(halted_id);
+                                                let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
+                                                reply
+                                                    .as_object_mut()
+                                                    .unwrap()
+                                                    .extend(resp.as_object().unwrap().clone());
+                                                send_frame(input, &reply).await?;
+                                                record_screen_call(
+                                                    &actions,
+                                                    &item.frame,
+                                                    &resp,
+                                                    item.started,
+                                                );
+                                            }
+                                            continue;
+                                        }
+                                        struct ResolvedBatchItem {
+                                            frame: Value,
+                                            method: super::app_port::AppMethod,
+                                            started: std::time::Instant,
+                                            ctx: AppCallCtx,
+                                            args: Value,
+                                            accepted: Option<Value>,
+                                        }
+                                        let mut resolved = Vec::with_capacity(batch_calls.len());
+                                        let mut stale_error_at: Option<(usize, u64)> = None;
+                                        for (idx, item) in batch_calls.iter().enumerate() {
+                                            actions.lock().unwrap().note_app(item.method);
+                                            let mut args = item.frame["args"]
+                                                .as_array()
+                                                .and_then(|a| a.first())
+                                                .cloned()
+                                                .unwrap_or_else(|| json!({}));
+                                            let target = item.frame.get("targetRef");
+                                            let argument_target = args.get("targetRef");
+                                            let binding = bindings.lock().unwrap().resolve(
+                                                turn_id,
+                                                target,
+                                                argument_target,
+                                            );
+                                            let call_id = item.frame["callId"]
+                                                .as_u64()
+                                                .ok_or(ChildError::Protocol)?;
+                                            if binding.is_none() {
+                                                if stale_error_at.is_none() {
+                                                    stale_error_at = Some((idx, call_id));
+                                                }
+                                                continue;
+                                            }
+                                            if let Some(map) = args.as_object_mut() {
+                                                map.remove("targetRef");
+                                                map.remove("debug");
+                                            }
+                                            let accepted = binding.and(target.cloned());
+                                            let ctx = AppCallCtx {
+                                                thread: thread_id.clone(),
+                                                run_id: goat2_contracts::RunId::new(run_id),
+                                                turn_id: turn_id.into(),
+                                                cell_id: cell_id.into(),
+                                                call_id,
+                                                binding,
+                                                deadline,
+                                                target_ref: accepted.clone(),
+                                                limits: app_limits,
+                                                binding_hints: binding_hints.clone(),
+                                            };
+                                            resolved.push(ResolvedBatchItem {
+                                                frame: item.frame.clone(),
+                                                method: item.method,
+                                                started: item.started,
+                                                ctx,
+                                                args,
+                                                accepted,
+                                            });
+                                        }
+                                        if let Some((bad_idx, bad_call_id)) = stale_error_at {
+                                            for (idx, item) in batch_calls.into_iter().enumerate() {
+                                                let resp = if idx == bad_idx {
+                                                    json!({"error":{"code":"stale_reference","message":"The app target is no longer valid.","effectStarted":false}})
+                                                } else {
+                                                    not_run_response(bad_call_id)
+                                                };
+                                                let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
+                                                reply
+                                                    .as_object_mut()
+                                                    .unwrap()
+                                                    .extend(resp.as_object().unwrap().clone());
+                                                send_frame(input, &reply).await?;
+                                                record_screen_call(
+                                                    &actions,
+                                                    &item.frame,
+                                                    &resp,
+                                                    item.started,
+                                                );
+                                            }
+                                            continue;
+                                        }
+                                        let preflight_inputs: Vec<(
+                                            AppCallCtx,
+                                            super::app_port::AppMethod,
+                                            Value,
+                                        )> = resolved
+                                            .iter()
+                                            .map(|item| {
+                                                (item.ctx.clone(), item.method, item.args.clone())
+                                            })
+                                            .collect();
+                                        if let Some(refusals) =
+                                            engine.preflight_batch(&preflight_inputs).await
+                                        {
+                                            for item in resolved {
+                                                let resp = refusals
+                                                    .iter()
+                                                    .find(|(id, _)| *id == item.ctx.call_id)
+                                                    .map(|(_, err)| serialize_app_error(err))
+                                                    .unwrap_or_else(|| {
+                                                        not_run_response(item.ctx.call_id)
+                                                    });
+                                                let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
+                                                reply
+                                                    .as_object_mut()
+                                                    .unwrap()
+                                                    .extend(resp.as_object().unwrap().clone());
+                                                send_frame(input, &reply).await?;
+                                                record_screen_call(
+                                                    &actions,
+                                                    &item.frame,
+                                                    &resp,
+                                                    item.started,
+                                                );
+                                            }
+                                            continue;
+                                        }
+                                        let mut batch_halted_by: Option<u64> = cell_halted_by;
+                                        for item in resolved {
+                                            if let Some(halted_id) = batch_halted_by {
+                                                let resp = not_run_response(halted_id);
+                                                let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
+                                                reply
+                                                    .as_object_mut()
+                                                    .unwrap()
+                                                    .extend(resp.as_object().unwrap().clone());
+                                                send_frame(input, &reply).await?;
+                                                record_screen_call(
+                                                    &actions,
+                                                    &item.frame,
+                                                    &resp,
+                                                    item.started,
+                                                );
+                                                continue;
+                                            }
+                                            let call_id = item.ctx.call_id;
+                                            if item.method.is_effecting() {
+                                                landed.lock().unwrap().insert(call_id);
+                                            }
+                                            let result =
+                                                engine.call(item.ctx, item.method, item.args).await;
+                                            let effect = match &result {
+                                                Ok(reply) => reply.effect,
+                                                Err(error) => error.effect(),
+                                            };
+                                            if effect.may_have_landed() {
+                                                landed.lock().unwrap().insert(call_id);
+                                            } else {
+                                                landed.lock().unwrap().remove(&call_id);
+                                            }
+                                            let response = match result {
+                                                Ok(mut reply) => {
+                                                    windows_opened.collect(&reply.value);
+                                                    bindings.lock().unwrap().learn(
+                                                        item.accepted.as_ref(),
+                                                        &reply.value,
+                                                    );
+                                                    let formatted = format_app_reply_response(
+                                                        item.method,
+                                                        &mut reply,
+                                                    );
+                                                    if formatted.halts_batch {
+                                                        batch_halted_by = Some(call_id);
+                                                    }
+                                                    if formatted.halts_cell {
+                                                        cell_halted_by = Some(call_id);
+                                                    }
+                                                    let size =
+                                                        serde_json::to_vec(&formatted.response)
+                                                            .map_or(usize::MAX, |bytes| {
+                                                                bytes.len()
+                                                            });
+                                                    if size > app_limits.return_bytes as usize {
+                                                        let landed = reply.effect.may_have_landed();
+                                                        json!({"error":{"code":"reply_too_large","message":"The app engine reply exceeded the cell's return limit.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
+                                                    } else {
+                                                        formatted.response
+                                                    }
+                                                }
+                                                Err(error) => {
+                                                    if error.code() == PERMISSION_PENDING {
+                                                        actions
+                                                            .lock()
+                                                            .unwrap()
+                                                            .permission_pending = true;
+                                                    }
+                                                    batch_halted_by = Some(call_id);
+                                                    if error.effect().may_have_landed() {
+                                                        cell_halted_by = Some(call_id);
+                                                    }
+                                                    serialize_app_error(&error)
+                                                }
+                                            };
+                                            let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
+                                            reply
+                                                .as_object_mut()
+                                                .unwrap()
+                                                .extend(response.as_object().unwrap().clone());
+                                            send_frame(input, &reply).await?;
+                                            record_screen_call(
+                                                &actions,
+                                                &item.frame,
+                                                &response,
+                                                item.started,
+                                            );
+                                        }
+                                        continue;
+                                    }
+
                                     actions.lock().unwrap().note_app(method);
+                                    if method.is_effecting()
+                                        && let Some(halted_id) = cell_halted_by
+                                    {
+                                        let response = not_run_response(halted_id);
+                                        let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
+                                        reply
+                                            .as_object_mut()
+                                            .unwrap()
+                                            .extend(response.as_object().unwrap().clone());
+                                        send_frame(input, &reply).await?;
+                                        record_screen_call(
+                                            &actions,
+                                            &frame,
+                                            &response,
+                                            call_started,
+                                        );
+                                        continue;
+                                    }
                                     use super::app_port::{AppCallCtx, AppReadiness};
                                     let thread_id = goat2_contracts::ThreadId::new(thread);
                                     let ready = match &readiness {
@@ -2088,13 +2712,20 @@ impl ScreenChild {
                                                 (None, None)
                                             };
                                             let call_id = ctx.call_id;
-                                            landed.lock().unwrap().insert(call_id);
+                                            // Only a call that can change the app can have landed;
+                                            // a read-only call (e.g. WaitFor) cancelled mid-await
+                                            // must never report possibleCommit.
+                                            if method.is_effecting() {
+                                                landed.lock().unwrap().insert(call_id);
+                                            }
                                             let result = engine.call(ctx, method, args).await;
                                             let effect = match &result {
                                                 Ok(reply) => reply.effect,
                                                 Err(error) => error.effect(),
                                             };
-                                            if !effect.may_have_landed() {
+                                            if effect.may_have_landed() {
+                                                landed.lock().unwrap().insert(call_id);
+                                            } else {
                                                 landed.lock().unwrap().remove(&call_id);
                                             }
                                             match result {
@@ -2206,11 +2837,20 @@ impl ScreenChild {
                                                             }
                                                         }
                                                     }
+                                                    let formatted = format_app_reply_response(
+                                                        method, &mut reply,
+                                                    );
+                                                    if formatted.halts_cell {
+                                                        cell_halted_by = Some(call_id);
+                                                    }
                                                     // Host backstop (owner ruling): a reply larger than
                                                     // the cell's return limit is refused with a typed
                                                     // error, never truncated; the effect still counts.
-                                                    let size = serde_json::to_vec(&reply.value)
-                                                        .map_or(usize::MAX, |bytes| bytes.len());
+                                                    let size =
+                                                        serde_json::to_vec(&formatted.response)
+                                                            .map_or(usize::MAX, |bytes| {
+                                                                bytes.len()
+                                                            });
                                                     if size > app_limits.return_bytes as usize {
                                                         let landed = reply.effect.may_have_landed();
                                                         json!({"error":{"code":"reply_too_large","message":"The app engine reply exceeded the cell's return limit.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
@@ -2246,10 +2886,10 @@ impl ScreenChild {
                                                             json!({"error":{"code":"image_too_large","message":"The screenshot exceeded the cell's image limit.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
                                                         } else {
                                                             held.push(image);
-                                                            json!({"result":{"v":reply.value}})
+                                                            formatted.response
                                                         }
                                                     } else {
-                                                        json!({"result":{"v":reply.value}})
+                                                        formatted.response
                                                     }
                                                 }
                                                 Err(error) => {
@@ -2259,7 +2899,12 @@ impl ScreenChild {
                                                             .unwrap()
                                                             .permission_pending = true;
                                                     }
-                                                    json!({"error":{"code":error.code(),"message":error.message(),"nextStep":error.next_step(),"effectStarted":error.effect().may_have_landed(),"safety":{"possibleCommit":error.effect().may_have_landed()}}})
+                                                    if method.is_effecting()
+                                                        && error.effect().may_have_landed()
+                                                    {
+                                                        cell_halted_by = Some(call_id);
+                                                    }
+                                                    serialize_app_error(&error)
                                                 }
                                             }
                                         }
@@ -2776,6 +3421,7 @@ mod tests {
     fn cell_request() -> CellRequest<'static> {
         static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
         CellRequest {
+            brain_deadline: None,
             run_id: "run",
             turn_id: "turn",
             cell_id: "cell",
@@ -2887,6 +3533,63 @@ mod tests {
         assert!(!serde_json::to_string(calls).unwrap().contains("private"));
     }
 
+    /// C4 review R2 P1: a cell of the Pool's main bot runs under the absolute end of its brain
+    /// permit. Started after it (it waited for a slot or the machine slept: here the wall clock is
+    /// past it) or reaching it on either clock, every call is refused unsent and nothing reaches
+    /// the engine; a permit still good lets the same call through.
+    #[tokio::test]
+    async fn a_cell_past_its_brain_permit_sends_nothing() {
+        let wall_now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let calls = call_line(1, "launch_app", "{\"name\":\"X\"}", None);
+        let run = |deadline: Option<(std::time::Instant, u64)>| {
+            let calls = calls.clone();
+            async move {
+                let dir = tempfile::tempdir().unwrap();
+                let app = std::sync::Arc::new(super::super::app_port::fake::FakeApp::new());
+                let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+                let mut child = ScreenChild::spawn(&protocol_child(dir.path(), &calls))
+                    .await
+                    .unwrap();
+                let result = child
+                    .run_with_engine(
+                        CellRequest {
+                            brain_deadline: deadline,
+                            ..cell_request()
+                        },
+                        "thread",
+                        Some(app.clone()),
+                        None,
+                        None,
+                        Default::default(),
+                        landed.clone(),
+                        Default::default(),
+                        Default::default(),
+                    )
+                    .await
+                    .map(|o| o.frame);
+                let landed = landed.lock().unwrap().clone();
+                (result, app.calls().len(), landed)
+            }
+        };
+        let later = std::time::Instant::now() + Duration::from_secs(60);
+        // The wall clock is past the permit (slept, or started late): refused, nothing landed.
+        let (result, sent, landed) = run(Some((later, wall_now.saturating_sub(1)))).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(sent, 0, "nothing reached the engine");
+        assert!(landed.is_empty());
+        // The monotonic clock is past it (the cell's own deadline is no later): nothing sent.
+        let (_, sent, landed) = run(Some((std::time::Instant::now(), wall_now + 60_000))).await;
+        assert_eq!(sent, 0, "nothing reached the engine");
+        assert!(landed.is_empty());
+        // A permit still good: the call runs.
+        let (result, sent, _) = run(Some((later, wall_now + 60_000))).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(sent, 1);
+    }
+
     #[tokio::test]
     async fn a_reused_call_id_ends_the_cell_and_keeps_the_possibly_landed_call() {
         let calls = call_line(1, "launch_app", "{\"name\":\"X\"}", None)
@@ -2905,13 +3608,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_host_refuses_a_seventeenth_call_from_a_child_without_its_own_limit() {
-        let calls: String = (1..=17)
+    async fn the_host_refuses_a_sixty_fifth_call_from_a_child_without_its_own_limit() {
+        let calls: String = (1..=65)
             .map(|id| call_line(id, "list_apps", "{}", None))
             .collect();
         let (result, app, _) = run_protocol_child(&calls).await;
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(app.calls().len(), 16);
+        assert_eq!(app.calls().len(), 64);
     }
 
     #[tokio::test]
@@ -2932,9 +3635,9 @@ mod tests {
     }
 
     #[test]
-    fn host_call_budget_refuses_seventeenth_call() {
+    fn host_call_budget_refuses_sixty_fifth_call() {
         let mut budget = CallBudget::default();
-        for _ in 0..16 {
+        for _ in 0..64 {
             assert!(budget.admit());
         }
         assert!(!budget.admit());
@@ -4761,6 +5464,7 @@ mod site_note_delivery_tests {
 
         static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
         let request = CellRequest {
+            brain_deadline: None,
             run_id: "run",
             turn_id: "turn",
             cell_id: "cell",
@@ -4843,6 +5547,7 @@ mod site_note_delivery_tests {
 
         static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
         let request = CellRequest {
+            brain_deadline: None,
             run_id: "run",
             turn_id: "turn",
             cell_id: "cell",
@@ -4924,5 +5629,446 @@ mod site_note_delivery_tests {
             store.read_note("https://github.com").unwrap().unwrap().text,
             "committed before pipe break"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_wait_for_read_never_reports_possible_commit() {
+        use std::collections::BTreeSet;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct BlockingWaitForEngine {
+            started: Arc<tokio::sync::Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl super::super::app_port::AppEngine for BlockingWaitForEngine {
+            async fn readiness(
+                &self,
+                _thread: &goat2_contracts::ThreadId,
+            ) -> super::super::app_port::AppReadiness {
+                super::super::app_port::AppReadiness::Ready
+            }
+
+            async fn call(
+                &self,
+                _ctx: super::super::app_port::AppCallCtx,
+                method: super::super::app_port::AppMethod,
+                _args: Value,
+            ) -> Result<super::super::app_port::AppReply, super::super::app_port::AppError>
+            {
+                assert_eq!(method, super::super::app_port::AppMethod::WaitFor);
+                self.started.notify_one();
+                std::future::pending().await
+            }
+        }
+
+        static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
+        let request = CellRequest {
+            brain_deadline: None,
+            run_id: "run",
+            turn_id: "turn",
+            cell_id: "cell",
+            code: "",
+            reset: false,
+            limits: json!({}),
+            wall_ms: 30_000,
+            mode: super::super::goat_port::CellMode::Screen,
+            code_ctx: None,
+            binding_hints: &HINTS,
+            upload_roots: &[],
+        };
+
+        let bindings = Arc::new(std::sync::Mutex::new(Bindings::default()));
+        let target_ref = json!({
+            "kind": "app",
+            "environmentId": "thread",
+            "runId": "run",
+            "turnId": "turn",
+            "id": "win:7",
+            "generation": 1,
+        });
+        {
+            let mut table = bindings.lock().unwrap();
+            table.turn = "turn".to_owned();
+            table.refs.insert(
+                "win:7".to_owned(),
+                StoredRef {
+                    minted: target_ref.clone(),
+                    highest_generation: 1,
+                    binding: super::super::app_port::AppBinding {
+                        pid: 42,
+                        window_id: 7,
+                    },
+                },
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("waitfor-cancel-child");
+        let source = dir.path().join("waitfor-cancel-child.src");
+        let call_frame = json!({
+            "t": "call",
+            "runId": "run",
+            "turnId": "turn",
+            "cellId": "cell",
+            "callId": 1,
+            "method": "wait_for",
+            "targetRef": target_ref,
+            "args": [{"targetRef": target_ref, "timeoutMs": 10000}]
+        });
+        let script = format!(
+            "#!/bin/sh\necho '{{\"t\":\"hello\",\"version\":1}}'\nread boot\necho '{{\"t\":\"ready\",\"version\":1}}'\nread cell\nprintf '%s\\n' '{}'\nsleep 30\n",
+            serde_json::to_string(&call_frame).unwrap()
+        );
+        std::fs::write(&source, script).unwrap();
+        assert!(
+            std::process::Command::new("cp")
+                .arg(&source)
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let engine: Arc<dyn super::super::app_port::AppEngine> = Arc::new(BlockingWaitForEngine {
+            started: started.clone(),
+        });
+        let landed = Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+
+        let landed_ref = landed.clone();
+        let started_wait = started.notified();
+        let mut run_fut = Box::pin(child.run_with_engine(
+            request,
+            "thread",
+            Some(engine),
+            None,
+            None,
+            bindings,
+            landed_ref,
+            Default::default(),
+            Default::default(),
+        ));
+        tokio::select! {
+            res = &mut run_fut => panic!("blocking wait_for finished unexpectedly: {res:?}"),
+            _ = started_wait => {}
+        }
+        // Cancel the cell mid-WaitFor read.
+        drop(run_fut);
+
+        assert!(
+            landed.lock().unwrap().is_empty(),
+            "cancelled read-only WaitFor must never be recorded in landed / possibleCommit"
+        );
+    }
+
+    #[test]
+    fn format_app_reply_hoists_verdicts_promotes_partial_and_passes_through_tier2_refusals() {
+        use super::super::app_port::{AppMethod, AppReply, Effect};
+
+        // 1. Confirmed input hoists c/w/e and unwraps pure v.
+        let mut confirmed = AppReply {
+            value: json!({
+                "category": "confirmed",
+                "result": {"typed": 19},
+                "warnings": ["focus restored to the prior app (pid 10)"],
+                "evidence": ["driver:effect=confirmed"],
+            }),
+            effect: Effect::Started,
+            image: None,
+        };
+        let out = super::format_app_reply_response(AppMethod::TypeText, &mut confirmed);
+        assert!(!out.halts_batch && !out.halts_cell);
+        assert_eq!(out.response["result"]["c"], "confirmed");
+        assert_eq!(out.response["result"]["v"], json!({"typed": 19}));
+        assert_eq!(
+            out.response["result"]["w"],
+            json!(["focus restored to the prior app (pid 10)"])
+        );
+        assert_eq!(
+            out.response["result"]["e"],
+            json!(["driver:effect=confirmed"])
+        );
+
+        // 2. Partial (not_editable SentAx) promotes to unknown_outcome + halts cell/batch.
+        let mut partial = AppReply {
+            value: json!({
+                "category": "partial",
+                "result": {"code": "not_editable", "keys_sent": false},
+                "warnings": ["target focus was not confirmed; no text or keys were sent"],
+                "evidence": ["driver:effect=partial", "driver:code=not_editable", "driver:keys_sent=false"],
+            }),
+            effect: Effect::Started,
+            image: None,
+        };
+        let out_partial = super::format_app_reply_response(AppMethod::TypeText, &mut partial);
+        assert!(out_partial.halts_batch && out_partial.halts_cell);
+        assert_eq!(out_partial.response["error"]["code"], "unknown_outcome");
+        assert_eq!(out_partial.response["error"]["effectStarted"], true);
+
+        // 3. Tier 2 Pass-Through refusal stays non-fatal `result` with c="refused", r.recoverable=true,
+        //    halts remaining calls in the same batch (`halts_batch=true`) while keeping the cell alive (`halts_cell=false`).
+        let mut refused = AppReply {
+            value: json!({
+                "category": "refused",
+                "result": null,
+                "warnings": [],
+                "evidence": ["driver:effect=refused", "driver:code=future_unknown_code_xyz"],
+                "refusal": {
+                    "recoverable": true,
+                    "effectStarted": false,
+                    "nothingSent": true,
+                    "code": "driver_refused",
+                    "refusalCode": "future_unknown_code_xyz",
+                    "recoveryAction": "use_different_tool",
+                    "reason": "The driver refused this step before input was sent.",
+                    "nextStep": "Re-observe and continue with an alternative route.",
+                }
+            }),
+            effect: Effect::NotSent,
+            image: None,
+        };
+        let out_refused = super::format_app_reply_response(AppMethod::Click, &mut refused);
+        assert!(out_refused.halts_batch && !out_refused.halts_cell);
+        assert!(out_refused.response.get("error").is_none());
+        assert_eq!(out_refused.response["result"]["c"], "refused");
+        assert_eq!(out_refused.response["result"]["r"]["recoverable"], true);
+        assert_eq!(
+            out_refused.response["result"]["r"]["refusalCode"],
+            "future_unknown_code_xyz"
+        );
+
+        // 4. WaitFor strips category/evidence from v and hoists them to c/e (`DF-607`).
+        let mut waited = AppReply {
+            value: json!({
+                "met": true,
+                "status": "satisfied",
+                "category": "confirmed",
+                "evidence": ["verify_state:satisfied"],
+            }),
+            effect: Effect::NotSent,
+            image: None,
+        };
+        let out_wait = super::format_app_reply_response(AppMethod::WaitFor, &mut waited);
+        assert_eq!(out_wait.response["result"]["c"], "confirmed");
+        assert_eq!(
+            out_wait.response["result"]["e"],
+            json!(["verify_state:satisfied"])
+        );
+        assert!(out_wait.response["result"]["v"].get("category").is_none());
+        assert!(out_wait.response["result"]["v"].get("evidence").is_none());
+        assert_eq!(out_wait.response["result"]["v"]["met"], true);
+    }
+
+    #[test]
+    fn classify_script_error_tags_js_exceptions_without_touching_host_or_unawaited_errors() {
+        let mut js_err = json!({
+            "t": "result",
+            "status": "failed",
+            "error": {"name": "Error", "message": "TypeError: disc.apps.map is not a function"},
+            "unawaitedCallIds": []
+        });
+        super::classify_script_error_frame(&mut js_err);
+        assert_eq!(js_err["error"]["code"], "script_error");
+
+        let mut host_err = json!({
+            "t": "result",
+            "status": "failed",
+            "error": {"code": "permission_denied", "message": "denied"},
+            "unawaitedCallIds": []
+        });
+        super::classify_script_error_frame(&mut host_err);
+        assert_eq!(host_err["error"]["code"], "permission_denied");
+
+        let mut unawaited = json!({
+            "t": "result",
+            "status": "failed",
+            "error": {"name": "Error", "message": "Host calls remain unawaited."},
+            "unawaitedCallIds": [1]
+        });
+        super::classify_script_error_frame(&mut unawaited);
+        assert!(unawaited["error"].get("code").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn batch_group_preflight_rejects_atomically_and_tier2_refusal_halts_batch_not_cell() {
+        use super::super::app_port::{AppError, AppMethod, AppReply, Effect, fake::FakeApp};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target_ref = json!({
+            "kind": "app",
+            "environmentId": "thread",
+            "runId": "run",
+            "turnId": "turn",
+            "id": "target-batch-1",
+            "generation": 1
+        });
+        let bindings = std::sync::Arc::new(std::sync::Mutex::new(super::Bindings::default()));
+        {
+            let mut b = bindings.lock().unwrap();
+            b.turn = "turn".into();
+            b.mint(
+                "target-batch-1".into(),
+                target_ref.clone(),
+                super::super::app_port::AppBinding {
+                    pid: 42,
+                    window_id: 7,
+                },
+            );
+        }
+
+        // Case 1: Batch of 2 calls rejected atomically by preflight_batch -> 0 calls dispatched!
+        let f1 = json!({
+            "t": "call", "runId": "run", "turnId": "turn", "cellId": "cell", "callId": 1,
+            "method": "click", "targetRef": target_ref,
+            "args": [{"targetRef": target_ref, "x": 10, "y": 10, "batch": {"index": 0, "size": 2}}]
+        });
+        let f2 = json!({
+            "t": "call", "runId": "run", "turnId": "turn", "cellId": "cell", "callId": 2,
+            "method": "press_key", "targetRef": target_ref,
+            "args": [{"targetRef": target_ref, "key": "ctrl+v", "batch": {"index": 1, "size": 2}}]
+        });
+        let script1 = format!(
+            "#!/bin/sh\necho '{{\"t\":\"hello\",\"version\":1}}'\nread boot\necho '{{\"t\":\"ready\",\"version\":1}}'\nread cell\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nread r1\nread r2\nprintf '{{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"completed\",\"value\":[%s,%s],\"console\":[]}}\\n' \"$r1\" \"$r2\"\n",
+            serde_json::to_string(&f1).unwrap(),
+            serde_json::to_string(&f2).unwrap(),
+        );
+        let p1 = dir.path().join("batch-preflight.sh");
+        std::fs::write(&p1, script1).unwrap();
+        std::fs::set_permissions(&p1, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
+        let make_req = || CellRequest {
+            brain_deadline: None,
+            run_id: "run",
+            turn_id: "turn",
+            cell_id: "cell",
+            code: "",
+            reset: false,
+            limits: json!({}),
+            wall_ms: 30_000,
+            mode: super::super::goat_port::CellMode::Screen,
+            code_ctx: None,
+            binding_hints: &HINTS,
+            upload_roots: &[],
+        };
+
+        let app1 = std::sync::Arc::new(FakeApp::new());
+        app1.push_preflight_batch(Some(vec![
+            (
+                1,
+                AppError::new("not_run", "sibling not run", Effect::NotSent),
+            ),
+            (
+                2,
+                AppError::new("permission_denied", "paste blocked", Effect::NotSent),
+            ),
+        ]));
+        let mut child1 = ScreenChild::spawn(&p1).await.unwrap();
+        let out1 = child1
+            .run_with_engine(
+                make_req(),
+                "thread",
+                Some(app1.clone()),
+                None,
+                None,
+                bindings.clone(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .expect("batch preflight cell completes");
+        assert!(
+            app1.calls().is_empty(),
+            "preflight_batch refusal must prevent ANY member from reaching engine.call"
+        );
+        assert_eq!(out1.frame["value"][0]["error"]["code"], "not_run");
+        assert_eq!(out1.frame["value"][1]["error"]["code"], "permission_denied");
+
+        // Case 2: Tier 2 Pass-Through refusal on batch member 1 halts remaining batch member 2
+        // (`not_run`) so follow-up typing doesn't land in the wrong focus, while keeping the cell
+        // alive so a subsequent standalone call 3 executes normally!
+        let f3 = json!({
+            "t": "call", "runId": "run", "turnId": "turn", "cellId": "cell", "callId": 3,
+            "method": "press_key", "targetRef": target_ref,
+            "args": [{"targetRef": target_ref, "key": "Return"}]
+        });
+        let script2 = format!(
+            "#!/bin/sh\necho '{{\"t\":\"hello\",\"version\":1}}'\nread boot\necho '{{\"t\":\"ready\",\"version\":1}}'\nread cell\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nread r1\nread r2\nprintf '%s\\n' '{}'\nread r3\nprintf '{{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"completed\",\"value\":[%s,%s,%s],\"console\":[]}}\\n' \"$r1\" \"$r2\" \"$r3\"\n",
+            serde_json::to_string(&f1).unwrap(),
+            serde_json::to_string(&f2).unwrap(),
+            serde_json::to_string(&f3).unwrap(),
+        );
+        let p2 = dir.path().join("batch-tier2-halt.sh");
+        std::fs::write(&p2, script2).unwrap();
+        std::fs::set_permissions(&p2, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let app2 = std::sync::Arc::new(FakeApp::new());
+        app2.push(
+            AppMethod::Click,
+            Ok(AppReply {
+                value: json!({
+                    "category": "refused",
+                    "result": null,
+                    "warnings": [],
+                    "evidence": ["driver:code=future_unknown_code_xyz"],
+                    "refusal": {
+                        "recoverable": true,
+                        "effectStarted": false,
+                        "nothingSent": true,
+                        "code": "driver_refused",
+                        "refusalCode": "future_unknown_code_xyz",
+                        "recoveryAction": "use_different_tool",
+                        "reason": "The driver refused this step before input was sent.",
+                        "nextStep": "Re-observe and continue."
+                    }
+                }),
+                effect: Effect::NotSent,
+                image: None,
+            }),
+        );
+        app2.push(
+            AppMethod::PressKey,
+            Ok(AppReply {
+                value: json!({
+                    "category": "confirmed",
+                    "result": {"sent": true},
+                    "warnings": [],
+                    "evidence": ["driver:effect=confirmed"],
+                }),
+                effect: Effect::Started,
+                image: None,
+            }),
+        );
+        let mut child2 = ScreenChild::spawn(&p2).await.unwrap();
+        let out2 = child2
+            .run_with_engine(
+                make_req(),
+                "thread",
+                Some(app2.clone()),
+                None,
+                None,
+                bindings,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .expect("tier2 pass-through batch halts sibling but keeps cell alive");
+        assert_eq!(
+            app2.calls().len(),
+            2,
+            "batch member 2 must be halted (not_run) while follow-up call 3 in the same cell executes"
+        );
+        assert_eq!(out2.frame["value"][0]["result"]["c"], "refused");
+        assert_eq!(out2.frame["value"][0]["result"]["r"]["recoverable"], true);
+        assert_eq!(out2.frame["value"][1]["error"]["code"], "not_run");
+        assert_eq!(out2.frame["value"][2]["result"]["c"], "confirmed");
     }
 }

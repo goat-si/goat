@@ -17,8 +17,10 @@ import (
 
 	"github.com/goat-si/goat/apps/pen/internal/daemon"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
 	"github.com/goat-si/goat/apps/pen/internal/state"
+	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
 // startNode runs a daemon for st against rs and returns once its uplink is registered.
@@ -248,5 +250,23 @@ func TestPipeReadsNoFlagAfterTheNodeSoAHostNameCannotNameAStateDirectory(t *test
 	}
 	if _, err := os.Stat(elsewhere); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("pipe opened %s as its state directory (stat: %v)", elsewhere, err)
+	}
+}
+
+func TestOpenServiceErrDistinguishesConfirmedVsUnconfirmed4429(t *testing.T) {
+	m := mesh.Member{Name: "cc-01"}
+	err4429 := &relay.CloseError{Code: wire.CodeCaps}
+
+	unconfirmed := openServiceErr(err4429, m, "goat2", false).Error()
+	if strings.Contains(unconfirmed, "busy delivering other streams") {
+		t.Fatalf("unconfirmed 4429 misreported as service delivery cap: %q", unconfirmed)
+	}
+	if !strings.Contains(unconfirmed, "4429") || !strings.Contains(unconfirmed, "cc-01") {
+		t.Fatalf("unconfirmed 4429 missing node/code: %q", unconfirmed)
+	}
+
+	confirmed := openServiceErr(err4429, m, "goat2", true).Error()
+	if !strings.Contains(confirmed, "busy delivering other streams to goat2 (4429)") {
+		t.Fatalf("confirmed 4429 = %q, want service delivery busy message", confirmed)
 	}
 }

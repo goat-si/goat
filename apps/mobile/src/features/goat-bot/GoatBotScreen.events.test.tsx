@@ -164,6 +164,8 @@ vi.mock("react-native", () => ({
     />
   ),
   Platform: { OS: "ios" },
+  // Opening the home sheet from an event line puts the keyboard away first.
+  Keyboard: { dismiss: () => {} },
   useWindowDimensions: () => ({ width: 393, height: 852 }),
 }));
 // The row menu is native; these tests do not open it.
@@ -329,6 +331,7 @@ vi.mock("./MobileBotCheckInForm", () => ({ MobileBotCheckInForm: () => null }));
 // A member's model menu reads server config and native menus this test does not load.
 vi.mock("./useMobileGoatBotMemberModel", () => ({ useMobileGoatBotMemberModelMenu: () => null }));
 vi.mock("./MobileBotStatusCard", () => ({ MobileBotStatusCard: () => null }));
+vi.mock("./MobileBotChannelsRow", () => ({ MobileBotChannelsRow: () => null }));
 // The home sheet's peek reads thread detail, which needs the native runtime.
 vi.mock("./MobileBotPeek", () => ({
   MobileBotPeek: (props: { entry: { row: { task: { taskId: string } } } }) => (

@@ -4,6 +4,7 @@
 
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     fmt,
     future::{Future, Ready, ready},
     io,
@@ -13,7 +14,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{mpsc, watch},
-    task::JoinSet,
+    task::{AbortHandle, JoinSet},
 };
 
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -44,6 +45,9 @@ const HANDOFF_WAIT_HEADROOM_MS: u64 = 30 * 1000;
 pub const MAX_CONCURRENT_REQUESTS: usize = 64;
 /// Replies to the server's requests in flight at once, on top of [MAX_CONCURRENT_REQUESTS].
 pub const MAX_CONCURRENT_REPLIES: usize = 64;
+/// Open `subscriptions/listen` streams at once (MCP 2026-07-28; a thread's replies resource, lane
+/// goat2_mcp_reply_delivery S2), counted apart from [MAX_CONCURRENT_REQUESTS]; one more is refused.
+pub const MAX_CONCURRENT_LISTENS: usize = 16;
 /// Messages waiting for stdout; a full queue makes the requests producing them wait.
 pub const OUTPUT_QUEUE_CAPACITY: usize = 256;
 
@@ -190,6 +194,19 @@ fn handoff_wait_timeout(line: &str) -> Option<Duration> {
     max_ms.map(Duration::from_millis)
 }
 
+/// Bound on an MCP 2026-07-28 `subscriptions/listen` request: its response stream carries
+/// notifications (a thread's replies resource, lane goat2_mcp_reply_delivery S2) for as long as the
+/// client listens, so it does not take the per-request timeout; the stream still ends when this
+/// bridge exits or after a day.
+pub const LISTEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether a stdin line is a `subscriptions/listen` request.
+fn is_subscriptions_listen(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .is_some_and(|v| v.get("method").and_then(Value::as_str) == Some("subscriptions/listen"))
+}
+
 #[derive(Default)]
 struct State {
     session: Option<String>,
@@ -240,6 +257,9 @@ impl HttpRelay {
     fn effective_request_timeout(&self, line: &str) -> Duration {
         if self.explicit_request_timeout {
             return self.request_timeout;
+        }
+        if is_subscriptions_listen(line) {
+            return LISTEN_REQUEST_TIMEOUT;
         }
         match handoff_wait_timeout(line) {
             Some(extended) => extended.max(self.request_timeout),
@@ -506,6 +526,11 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 struct InFlight {
     requests: JoinSet<()>,
     replies: JoinSet<()>,
+    /// Open MCP 2026-07-28 `subscriptions/listen` streams, apart from [Self::requests]: they last
+    /// as long as the client listens, so they must not hold the request slots.
+    listens: JoinSet<()>,
+    /// Each open listen by its JSON-RPC id, so the client's `notifications/cancelled` closes it.
+    listen_ids: HashMap<String, AbortHandle>,
 }
 impl InFlight {
     /// Drop finished work so its slot is free again (v1 AcpMcpStdioBridge.ts:500-510 removes a
@@ -513,10 +538,17 @@ impl InFlight {
     fn reap(&mut self) {
         while self.requests.try_join_next().is_some() {}
         while self.replies.try_join_next().is_some() {}
+        while self.listens.try_join_next().is_some() {}
+        self.listen_ids.retain(|_, handle| !handle.is_finished());
     }
+    /// End of input: finish forwarded requests and replies; open listens never end by themselves,
+    /// so they are closed (their HTTP streams drop) instead of waited for.
     async fn drain(&mut self) {
+        self.listens.abort_all();
+        self.listen_ids.clear();
         while self.requests.join_next().await.is_some() {}
         while self.replies.join_next().await.is_some() {}
+        while self.listens.join_next().await.is_some() {}
     }
 }
 
@@ -634,6 +666,20 @@ async fn dispatch(
     }
     let id = value.get("id").cloned();
     let response = id.is_some() && (value.get("result").is_some() || value.get("error").is_some());
+    let method = value.get("method").and_then(Value::as_str);
+    // The client cancels a listen: close its HTTP stream here (a forwarded notification would be
+    // a separate stateless request and leave the stream open), whatever the request bound.
+    if id.is_none()
+        && method == Some("notifications/cancelled")
+        && let Some(handle) = value
+            .pointer("/params/requestId")
+            .and_then(|request| tasks.listen_ids.remove(&request.to_string()))
+    {
+        handle.abort();
+        return;
+    }
+    let listen = !response && id.is_some() && method == Some("subscriptions/listen");
+    let listen_key = id.as_ref().map(Value::to_string);
     let handshake = matches!(
         value.get("method").and_then(Value::as_str),
         Some("initialize" | "notifications/initialized")
@@ -641,6 +687,8 @@ async fn dispatch(
     tasks.reap();
     let full = if response {
         tasks.replies.len() >= MAX_CONCURRENT_REPLIES
+    } else if listen {
+        tasks.listens.len() >= MAX_CONCURRENT_LISTENS
     } else {
         tasks.requests.len() >= MAX_CONCURRENT_REQUESTS
     };
@@ -706,6 +754,11 @@ async fn dispatch(
     };
     if response {
         tasks.replies.spawn(work);
+    } else if listen {
+        let handle = tasks.listens.spawn(work);
+        if let Some(key) = listen_key {
+            tasks.listen_ids.insert(key, handle);
+        }
     } else {
         tasks.requests.spawn(work);
     }
@@ -925,6 +978,13 @@ mod tests {
         assert_eq!(
             relay.effective_request_timeout(&handoff_nowait),
             DEFAULT_REQUEST_TIMEOUT
+        );
+
+        // An MCP 2026-07-28 subscriptions/listen stream lives as long as the client listens.
+        let listen = json!({"jsonrpc":"2.0","id":6,"method":"subscriptions/listen","params":{"notifications":{"resourceSubscriptions":["goat://threads/t1/replies"]}}}).to_string();
+        assert_eq!(
+            relay.effective_request_timeout(&listen),
+            LISTEN_REQUEST_TIMEOUT
         );
 
         // Explicit caller/env timeout override always wins (for deterministic tests / ops).

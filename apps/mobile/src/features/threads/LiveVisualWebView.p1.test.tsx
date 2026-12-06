@@ -9,6 +9,7 @@ interface MockWebViewProps {
   readonly originWhitelist?: ReadonlyArray<string>;
   readonly setSupportMultipleWindows?: boolean;
   readonly onLoadEnd?: () => void;
+  readonly onMessage?: (event: { readonly nativeEvent: { readonly data: string } }) => void;
   readonly onContentProcessDidTerminate?: () => void;
   readonly onRenderProcessGone?: () => void;
 }
@@ -315,6 +316,112 @@ describe("LiveVisualWebView P1 lazy offline chart runtime & CDN strip", () => {
       expect(win.document.querySelectorAll("script#goat-viz-chart-runtime").length).toBe(1);
     } finally {
       iframe.remove();
+    }
+  });
+
+  it("P1-4: remounts surface and resets height/error when props.id changes (LegendList cell recycle)", async () => {
+    const pool = createWidgetWebViewLruPool();
+    await act(async () =>
+      root.render(
+        <LiveVisualWebView
+          id="recycle-1"
+          html="<div>First visual</div><script>window.__a = 1;</script>"
+          isFinal={true}
+          title="First"
+          pool={pool}
+        />,
+      ),
+    );
+    expect(harness.webViews).toHaveLength(1);
+    const view1 = harness.webViews[0]!;
+    const secret1 = view1.props.source?.html?.match(/var secret="([0-9a-f]{32})"/)?.[1];
+    expect(secret1).toBeDefined();
+
+    await act(async () => view1.props.onLoadEnd?.());
+    // Report large final height + runtime error for recycle-1.
+    await act(async () => {
+      view1.props.onMessage?.({
+        nativeEvent: {
+          data: JSON.stringify({ secret: secret1, type: "goat/size", height: 1400, isFinal: true }),
+        },
+      });
+      view1.props.onMessage?.({
+        nativeEvent: {
+          data: JSON.stringify({ secret: secret1, type: "goat/error", kind: "runtime", message: "Old error" }),
+        },
+      });
+    });
+    expect(container.textContent).toContain("Old error");
+    const heightHostBefore = Array.from(container.querySelectorAll<HTMLElement>("div")).find(
+      (el) => el.style.height === "1400px",
+    );
+    expect(heightHostBefore).toBeDefined();
+
+    // Recycle same component instance with a brand new props.id!
+    await act(async () =>
+      root.render(
+        <LiveVisualWebView
+          id="recycle-2"
+          html="<div>Second visual</div><script>window.__b = 2;</script>"
+          isFinal={true}
+          title="Second"
+          pool={pool}
+        />,
+      ),
+    );
+
+    // Must mount a fresh LiveVisualWebViewSurface / WebView (clearing executedFinal=true), reset height & error.
+    expect(harness.webViews.length).toBeGreaterThanOrEqual(2);
+    const view2 = harness.webViews.at(-1)!;
+    expect(view2.id).not.toBe(view1.id);
+    expect(container.textContent).not.toContain("Old error");
+    const staleHeightHost = Array.from(container.querySelectorAll<HTMLElement>("div")).find(
+      (el) => el.style.height === "1400px",
+    );
+    expect(staleHeightHost).toBeUndefined();
+
+    await act(async () => view2.props.onLoadEnd?.());
+    const patch2 = view2.injectedScripts.find((s) => s.includes("__goatVizPatch"));
+    expect(patch2).toContain("Second visual");
+  });
+
+  it("P1-4: keeps WebView onMessage callback referentially stable across streaming height steps", async () => {
+    vi.useFakeTimers();
+    try {
+      const pool = createWidgetWebViewLruPool();
+      await act(async () =>
+        root.render(
+          <LiveVisualWebView
+            id="stable-msg-1"
+            html="<div>Streaming...</div>"
+            isFinal={false}
+            title="Streaming"
+            pool={pool}
+          />,
+        ),
+      );
+      const view = harness.webViews[0]!;
+      const secret = view.props.source?.html?.match(/var secret="([0-9a-f]{32})"/)?.[1];
+      expect(secret).toBeDefined();
+      const initialOnMessage = view.props.onMessage;
+      expect(typeof initialOnMessage).toBe("function");
+
+      await act(async () => view.props.onLoadEnd?.());
+      for (const nextHeight of [400, 640, 900]) {
+        await act(async () => {
+          view.props.onMessage?.({
+            nativeEvent: {
+              data: JSON.stringify({ secret, type: "goat/size", height: nextHeight, isFinal: false }),
+            },
+          });
+          vi.advanceTimersByTime(300);
+        });
+        expect(view.props.onMessage).toBe(initialOnMessage);
+      }
+      // Verify height actually stepped up while keeping onMessage stable.
+      expect(pool.getCachedHeight("stable-msg-1")).toBeGreaterThanOrEqual(900);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

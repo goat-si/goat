@@ -7,6 +7,7 @@ pub mod commands;
 pub mod envelope;
 mod mcp_args;
 mod mcp_model_target;
+mod reply_inbox;
 mod run_watch;
 
 use std::sync::Arc;
@@ -29,7 +30,13 @@ pub use mcp_model_target::{
     LAUNCH_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE, TaskCreateTarget, model_shape_hint,
     with_model_shape_hint,
 };
-pub use run_watch::{RunWatch, run_watch_reply};
+pub use reply_inbox::{
+    BadCursor, InboxFull, InboxWatch, REPLY_INBOX_MAX_CALLERS, REPLY_INBOX_MAX_DELIVERIES,
+    REPLY_INBOX_MAX_PENDING, REPLY_INBOX_MAX_READ, REPLY_INBOX_TTL_MS, ReplyInbox,
+};
+pub use run_watch::{
+    ReplyEnd, ReplyItem, ReplyWaitState, ReplyWatch, RunWatch, replies_snapshot, run_watch_reply,
+};
 
 /// `terminal.list` arguments (v1 `AgentTerminalEmptyInput`, agentTerminal.ts:5).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -307,6 +314,7 @@ pub enum CardUpdate {
     },
     Reset(ResetReason),
     BotChanged(Arc<BotProfile>),
+    BotProposalChanged(Arc<goat2_contracts::BotProposal>),
     /// The same card version served again with host-derived state changed (`unread` after
     /// `mark_read`, `fenced` when the thread's actor trips its write fence): cardSeq does not
     /// move, so it goes only to subscribers that already have this version (CardsSeen::has); one
@@ -314,6 +322,11 @@ pub enum CardUpdate {
     Refreshed(Arc<ThreadCard>),
     BotRemoved {
         bot_id: goat2_contracts::BotId,
+    },
+    /// A bot's work rows changed (the host's work ledger; `bot_work_changed`).
+    BotWorkChanged {
+        bot_id: goat2_contracts::BotId,
+        rows: Arc<Vec<goat2_contracts::BotWorkRow>>,
     },
 }
 

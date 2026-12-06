@@ -6,10 +6,11 @@
 //! `v1internal:retrieveUserQuotaSummary` / `fetchAvailableModels` with an Antigravity user agent.
 //! Antigravity's terms (section 6(a)) forbid direct calls with its tokens; section 6 allows running
 //! the unmodified CLI. GOAT 2 therefore runs, per provider instance,
-//! `agy -p /usage --output-format json --print-timeout 15s` with the instance's own environment
-//! (`GEMINI_HOME` is the instance profile, as for its ACP sessions; `agy -p` takes no
-//! `--gemini-dir` / `--app-data-dir`, which belong to `agy acp`). No token file is read and no Google
-//! endpoint is called by GOAT.
+//! `agy --gemini_dir <profile> --app_data_dir antigravity-acp usage --json` (falling back to
+//! `agy --gemini_dir <profile> --app_data_dir antigravity-acp -p /usage --output-format json
+//! --print-timeout 25s` on older CLIs) with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so each instance
+//! reads only its own isolated ACP profile token without touching `~/.gemini` or OS keyrings. No
+//! token file is read and no Google endpoint is called by GOAT.
 //!
 //! agy 1.5.20 (verified 2026-12-01): about 2-5 s, `num_turns` 0 and 0 tokens; `command.data.groups[]`
 //! holds `buckets[]` with `window` (`weekly` / `5h`), `remaining_fraction` and a UTC `reset_time`
@@ -37,7 +38,7 @@ use crate::probe::ProbeConfig;
 pub const MIN_USAGE_VERSION: (u64, u64, u64) = (1, 5, 20);
 /// The CLI's own time limit for the usage command (allows slow responses under host load).
 pub const PRINT_TIMEOUT: &str = "25s";
-/// The arguments of the usage command.
+/// The arguments of the legacy `-p /usage` command (kept for older `agy` CLIs).
 pub fn usage_args() -> Vec<String> {
     [
         "-p",
@@ -49,6 +50,55 @@ pub fn usage_args() -> Vec<String> {
     ]
     .map(str::to_owned)
     .to_vec()
+}
+
+/// Top-level `agy` CLI flags that pin `agy usage --json` to GOAT 2's isolated ACP profile
+/// (`<profile>/antigravity-acp`, matching `agy acp --gemini-dir <profile> --app-data-dir antigravity-acp`).
+/// Top-level `agy` ignores `GEMINI_HOME` and requires underscored `--gemini_dir` / `--app_data_dir`.
+pub fn usage_args_for_profile(profile: Option<&Path>) -> Vec<String> {
+    let mut args = profile_scope_args(profile);
+    args.push("usage".to_owned());
+    args.push("--json".to_owned());
+    args
+}
+
+fn legacy_usage_args_for_profile(profile: Option<&Path>) -> Vec<String> {
+    let mut args = profile_scope_args(profile);
+    args.extend(usage_args());
+    args
+}
+
+fn profile_scope_args(profile: Option<&Path>) -> Vec<String> {
+    let Some(profile) = profile.filter(|p| !p.as_os_str().is_empty()) else {
+        return Vec::new();
+    };
+    vec![
+        "--gemini_dir".to_owned(),
+        profile.display().to_string(),
+        "--app_data_dir".to_owned(),
+        "antigravity-acp".to_owned(),
+    ]
+}
+
+fn looks_like_unsupported_cli_flag_or_subcommand(stdout: &str, stderr: &str) -> bool {
+    let combined = format!("{stderr}\n{stdout}").to_ascii_lowercase();
+    combined.contains("unexpected argument")
+        || combined.contains("unknown command")
+        || combined.contains("unrecognized subcommand")
+        || combined.contains("unknown flag")
+        || combined.contains("flag provided but not defined")
+}
+
+fn sanitize_usage_failure_detail(stdout: &str, stderr: &str) -> Option<String> {
+    let combined = format!("{stderr}\n{stdout}").to_ascii_lowercase();
+    if combined.contains("please sign in")
+        || combined.contains("authentication required")
+        || combined.contains("not logged into antigravity")
+        || combined.contains("authentication failed")
+    {
+        return Some("Antigravity is not signed in for this profile".to_owned());
+    }
+    None
 }
 /// How long `agy --version` may take (kept <= 5 s so a cold version check leaves >= 25 s of
 /// `ANTIGRAVITY_MAX_USAGE_BUDGET = 30s` for `agy -p /usage --print-timeout 25s`).
@@ -244,30 +294,77 @@ async fn run_usage_with(
     budget: Duration,
     version_timeout: Duration,
 ) -> UsageRun {
+    let (run, _) =
+        run_usage_for_profile_with(program, env, cwd, None, budget, version_timeout, false).await;
+    run
+}
+
+async fn run_usage_for_profile_with(
+    program: &Path,
+    env: &BTreeMap<String, String>,
+    cwd: Option<&Path>,
+    profile: Option<&Path>,
+    budget: Duration,
+    version_timeout: Duration,
+    prefer_subcommand: bool,
+) -> (UsageRun, Option<String>) {
     let started = std::time::Instant::now();
     match cli_version(program, env, cwd, version_timeout.min(budget)).await {
         // A slow or failing --version is a failed probe (lane G 2026-12-01: a loaded Mac read it
         // as an old CLI).
-        Err(()) => return UsageRun::Failed,
+        Err(()) => return (UsageRun::Failed, None),
         Ok(version) if version.is_none_or(|v| v < MIN_USAGE_VERSION) => {
-            return UsageRun::UnsupportedVersion(version);
+            return (UsageRun::UnsupportedVersion(version), None);
         }
         Ok(_) => {}
     }
     let remaining = budget.saturating_sub(started.elapsed());
     if remaining.is_zero() {
-        return UsageRun::Failed;
+        return (UsageRun::Failed, None);
     }
-    match crate::probe::support::spawn_and_collect(program, &usage_args(), env, cwd, remaining)
-        .await
-    {
-        Ok(Some(result)) if result.code == 0 => serde_json::from_str::<Value>(&result.stdout)
-            .ok()
-            .as_ref()
-            .and_then(usage_windows)
-            .map_or(UsageRun::Failed, UsageRun::Windows),
-        _ => UsageRun::Failed,
+    let primary_args = if prefer_subcommand {
+        usage_args_for_profile(profile)
+    } else {
+        legacy_usage_args_for_profile(profile)
+    };
+    let mut attempts: Vec<Vec<String>> = vec![primary_args];
+    if prefer_subcommand {
+        attempts.push(legacy_usage_args_for_profile(profile));
     }
+    let mut last_detail = None;
+    for (idx, args) in attempts.iter().enumerate() {
+        let rem = budget.saturating_sub(started.elapsed());
+        if rem.is_zero() {
+            return (UsageRun::Failed, last_detail);
+        }
+        match crate::probe::support::spawn_and_collect(program, args, env, cwd, rem).await {
+            Ok(Some(result)) if result.code == 0 => {
+                if let Some(windows) = serde_json::from_str::<Value>(&result.stdout)
+                    .ok()
+                    .as_ref()
+                    .and_then(usage_windows)
+                {
+                    return (UsageRun::Windows(windows), None);
+                }
+                return (
+                    UsageRun::Failed,
+                    sanitize_usage_failure_detail(&result.stdout, &result.stderr),
+                );
+            }
+            Ok(Some(result)) => {
+                last_detail =
+                    sanitize_usage_failure_detail(&result.stdout, &result.stderr).or(last_detail);
+                if idx + 1 < attempts.len()
+                    && looks_like_unsupported_cli_flag_or_subcommand(&result.stdout, &result.stderr)
+                {
+                    continue;
+                }
+                return (UsageRun::Failed, last_detail);
+            }
+            _ => return (UsageRun::Failed, last_detail),
+        }
+    }
+    (UsageRun::Failed, last_detail)
 }
 
 /// Production entry point invoked by `probe::probe_instance_full` for the Antigravity flavor.
@@ -310,8 +407,19 @@ pub async fn probe_antigravity_usage(
     }
     let (_, env) = crate::probe::support::command_environments(&command);
     let profile = factory.flavor().account_profile();
-    let cwd = (!profile.as_os_str().is_empty() && profile.is_dir()).then_some(profile.as_path());
-    match run_usage(&runtime.executable, &env, cwd, budget).await {
+    let profile_opt = (!profile.as_os_str().is_empty()).then_some(profile.as_path());
+    let cwd = profile_opt.filter(|p| p.is_dir());
+    let (run, failure_detail) = run_usage_for_profile_with(
+        &runtime.executable,
+        &env,
+        cwd,
+        profile_opt,
+        budget,
+        VERSION_TIMEOUT,
+        true,
+    )
+    .await;
+    match run {
         UsageRun::Windows(windows) => ProbeUsageUpdate::Snapshot(ProviderUsageSnapshot {
             provider_instance_id: instance_id.clone(),
             account_id: None,
@@ -323,7 +431,10 @@ pub async fn probe_antigravity_usage(
         UsageRun::UnsupportedVersion(version) => {
             unavailable(instance_id, unsupported_version_detail(version))
         }
-        UsageRun::Failed => unavailable(instance_id, "agy usage check failed or timed out"),
+        UsageRun::Failed => unavailable(
+            instance_id,
+            failure_detail.unwrap_or_else(|| "agy usage check failed or timed out".to_owned()),
+        ),
     }
 }
 
@@ -727,5 +838,84 @@ mod tests {
         .await;
         assert_eq!(tight, UsageRun::Failed);
         assert!(started.elapsed() < Duration::from_secs(15), "not bounded");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn profile_usage_pins_gemini_dir_uses_subcommand_falls_back_and_surfaces_auth_detail() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let json_path = dir.path().join("usage.json");
+        std::fs::write(&json_path, recorded().to_string()).unwrap();
+
+        // 1. Modern CLI accepting `--gemini_dir <profile> --app_data_dir antigravity-acp usage --json`.
+        let modern = fake_agy(
+            dir.path(),
+            "1.5.25",
+            &format!("cat '{}'", json_path.display()),
+        );
+        let (run, detail) = run_usage_for_profile_with(
+            &modern,
+            &env_for(dir.path()),
+            Some(&profile),
+            Some(&profile),
+            Duration::from_secs(15),
+            Duration::from_secs(5),
+            true,
+        )
+        .await;
+        assert!(matches!(run, UsageRun::Windows(w) if w.len() == 4));
+        assert!(detail.is_none());
+        let logged = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
+        assert_eq!(
+            logged.trim(),
+            usage_args_for_profile(Some(&profile)).join(" ")
+        );
+
+        // 2. Older CLI rejecting `usage` subcommand falls back cleanly to `-p /usage`.
+        let legacy_dir = tempfile::tempdir().unwrap();
+        let legacy_agy = fake_agy(
+            legacy_dir.path(),
+            "1.5.20",
+            &format!(
+                "case \"$*\" in *\" usage --json\"*) echo 'error: unexpected argument \"usage\"' >&2; exit 2;; *) cat '{}';; esac",
+                json_path.display()
+            ),
+        );
+        let (legacy_run, _) = run_usage_for_profile_with(
+            &legacy_agy,
+            &env_for(legacy_dir.path()),
+            Some(&profile),
+            Some(&profile),
+            Duration::from_secs(15),
+            Duration::from_secs(5),
+            true,
+        )
+        .await;
+        assert!(matches!(legacy_run, UsageRun::Windows(w) if w.len() == 4));
+
+        // 3. Unauthenticated profile surfaces concise sign-in detail immediately.
+        let unauth_dir = tempfile::tempdir().unwrap();
+        let unauth_agy = fake_agy(
+            unauth_dir.path(),
+            "1.5.25",
+            "echo 'Error: Please sign in to view account usage.' >&2; exit 1",
+        );
+        let (unauth_run, unauth_detail) = run_usage_for_profile_with(
+            &unauth_agy,
+            &env_for(unauth_dir.path()),
+            Some(&profile),
+            Some(&profile),
+            Duration::from_secs(15),
+            Duration::from_secs(5),
+            true,
+        )
+        .await;
+        assert_eq!(unauth_run, UsageRun::Failed);
+        assert_eq!(
+            unauth_detail.as_deref(),
+            Some("Antigravity is not signed in for this profile")
+        );
     }
 }

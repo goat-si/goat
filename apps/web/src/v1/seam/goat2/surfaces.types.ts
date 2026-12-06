@@ -1,3 +1,4 @@
+export interface V1ComposerDraftChips { readonly pullRequestChips: ReadonlyArray<{ readonly tabId: string; readonly title: string; readonly url: string; readonly source: string; readonly isPullRequest?: boolean }>; readonly skillChips: ReadonlyArray<{ readonly name: string; readonly label: string; readonly source: string }> }
 // The typed boundary between GOAT 2 code and the lifted v1 tree (@v1/surfaces). GOAT 2's tsconfig resolves @v1/surfaces
 // to this file, so its typecheck never walks v1 internals (v1 needs its own compiler options); vite resolves it to
 // surfaces.ts, and tsconfig.v1.json checks that surfaces.ts implements exactly these declarations. Declarations only,
@@ -769,6 +770,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   footer?: import("react").ReactNode;
   /** S5c-C2: a caption under bot replies (what each ran on, confirmed facts only), by assistant message id. */
   replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
+  /** Bot threads: what the lines a thread_reset dropped showed about delivered results (host/botNotifyDedup.ts). */
+  botResultSeed?: import("../../../host/botNotifyDedup.ts").BotResultWatermarkSeed | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;
@@ -1228,6 +1231,9 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
     readonly className?: string;
     readonly onChange: (nextValue: string) => void;
+    readonly draftIdentity?: string | null | undefined;
+    readonly draftChips?: V1ComposerDraftChips | undefined;
+    readonly onDraftChipsChange?: ((chips: V1ComposerDraftChips) => void) | undefined;
     readonly onContextRecordsChange?: (records: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>) => void;
     readonly onSubmit: (options?: { readonly alternateModifier?: boolean }) => void;
     readonly onHistoryNavigate?: (direction: "backward" | "forward") => boolean;
@@ -1352,6 +1358,8 @@ export declare function useV1ThreadComposerState(input: {
   readonly largePastes: ReadonlyArray<V1LargePasteChip>;
   readonly setLargePastes: (next: ReadonlyArray<V1LargePasteChip>) => void;
   readonly contextRecords: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
+  readonly draftChips?: V1ComposerDraftChips | undefined;
+  readonly setDraftChips: (chips: V1ComposerDraftChips) => void;
   readonly setContextRecords: (next: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>) => void;
   readonly hasContent: boolean;
   readonly handleLargePaste: (pastedText: string) => void;
@@ -1382,7 +1390,13 @@ export declare function useV1ThreadComposerState(input: {
 
 /** The needs-you inbox from v1 (lane F, gap G6; structure/71): v1's DecisionInbox page, its sidebar row, the summary count. */
 /** A bot's answer drawn by v1's ChatMarkdown, as the thread timeline draws an assistant message (gap G8); brings its own [data-v1] boundary. */
-export declare const V1BotMarkdown: ComponentType<{ readonly text: string; readonly streaming?: boolean; readonly streamingId?: string }>;
+export declare const V1BotMarkdown: ComponentType<{
+  readonly text: string;
+  readonly streaming?: boolean;
+  readonly streamingId?: string;
+  readonly threadId?: string | null | undefined;
+  readonly cwd?: string | null | undefined;
+}>;
 /** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
 export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
 export declare function useV1InboxSummary(): { readonly count: number; readonly total: number };
@@ -1391,6 +1405,7 @@ export declare function setGoat2InboxSource(source: {
   readonly connected: boolean;
   readonly waiting: ReadonlyArray<string>;
   readonly unwatched?: ReadonlyArray<string>;
+  readonly outdated?: ReadonlyArray<string>;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly threads: Readonly<Record<string, {
     readonly open: ReadonlyArray<import("@goat2/contracts-rs").RequestOpened & { readonly at?: string }>;
@@ -1871,3 +1886,8 @@ export declare function getSidebarRowLayout(): SidebarRowLayout;
 export declare function setSidebarRowLayout(layout: SidebarRowLayout): void;
 export declare function useSidebarRowLayout(): SidebarRowLayout;
 export declare function resolveSidebarRowVariant(section: "priority" | "pinned" | "active" | "settled" | "snoozed", parentVariant: "card" | "slim" | undefined, layout: SidebarRowLayout): "card" | "slim";
+
+export declare function startWorkspaceFocus(): () => void;
+export declare function moveWorkspaceFocus(direction: 1 | -1, fromArea?: string): boolean;
+export declare function workspaceAreaProps(name: string, order: number, label?: string): { "data-workspace-area": string; "data-workspace-order": number; "aria-label"?: string; role?: "region"; tabIndex: -1 };
+export declare function toggleThreadRightPanelMaximized(threadId: string | null): boolean;

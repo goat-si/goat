@@ -200,9 +200,9 @@ public sealed record AuthenticodeVerificationResult(
 /// certificates) are rejected in every mode. When signed binaries pass <c>WinVerifyTrust</c>,
 /// validates Code Signing EKU (<c>1.3.6.1.5.5.7.3.3</c>), chain trust, timestamped leaf lifetime,
 /// and any configured publisher subject DNs without pinning a single expiring leaf thumbprint.
-/// Unsigned binaries (<c>TRUST_E_NOSIGNATURE</c>) are rejected when strict signed mode or
-/// publisher constraints are configured, verified by SHA-256 when a digest is configured, or
-/// allowed in the default shipping configuration.
+/// Unsigned binaries (<c>TRUST_E_NOSIGNATURE</c>) fail closed by default (<see cref="RequireSigned"/>
+/// defaults to <c>true</c>) and are accepted only when a valid pinned SHA-256 digest is explicitly
+/// configured without strict signed mode or publisher constraints.
 /// </summary>
 public sealed class AuthenticodePolicy
 {
@@ -242,7 +242,13 @@ public sealed class AuthenticodePolicy
                 .Where(t => t.Length > 0),
             StringComparer.OrdinalIgnoreCase);
 
-        _requireSigned = requireSigned ?? (_allowedSubjects.Count > 0 || _allowedRootThumbprints.Count > 0);
+        bool hasExpectedSha256 = !string.IsNullOrWhiteSpace(expectedSha256);
+#if DEBUG
+        _requireSigned = requireSigned ?? (!hasExpectedSha256 || _allowedSubjects.Count > 0 || _allowedRootThumbprints.Count > 0);
+#else
+        _ = hasExpectedSha256;
+        _requireSigned = requireSigned ?? true;
+#endif
 
         if (!string.IsNullOrWhiteSpace(expectedSha256))
         {
@@ -385,9 +391,8 @@ public sealed class AuthenticodePolicy
     /// <summary>
     /// Verifies an executable with <c>WinVerifyTrust</c> FIRST so tampered binaries, broken hashes,
     /// untrusted roots, revoked certs, and untimestamped expired certs are ALWAYS rejected.
-    /// Unsigned binaries (<c>TRUST_E_NOSIGNATURE</c>) are rejected when <see cref="RequireSigned"/>
-    /// is enabled, verified against <see cref="ExpectedSha256"/> when configured, or accepted in
-    /// the default shipping configuration.
+    /// Unsigned binaries (<c>TRUST_E_NOSIGNATURE</c>) fail closed unless a pinned SHA-256 digest
+    /// is configured with <see cref="RequireSigned"/> disabled.
     /// </summary>
     public AuthenticodeVerificationResult VerifySignedFile(string filePath)
     {
@@ -401,6 +406,7 @@ public sealed class AuthenticodePolicy
         {
             if (trust.StatusCode == WinTrustVerifier.TrustENoSignature)
             {
+#if DEBUG
                 if (_requireSigned)
                 {
                     return new AuthenticodeVerificationResult(false, "unsigned_driver");
@@ -415,8 +421,8 @@ public sealed class AuthenticodePolicy
                 {
                     return VerifyFileSha256(filePath);
                 }
-
-                return new AuthenticodeVerificationResult(true, "unsigned_allowed");
+#endif
+                return new AuthenticodeVerificationResult(false, "unsigned_driver");
             }
 
             return new AuthenticodeVerificationResult(false, trust.Reason);
@@ -622,6 +628,7 @@ public static class DriverVerificationConfig
 
     public static bool IsDevOptOutEnabled(string[] args, Func<string, string?>? getEnvironmentVariable = null)
     {
+#if DEBUG
         if (args.Contains(DevOptOutFlag, StringComparer.Ordinal))
         {
             return true;
@@ -629,6 +636,11 @@ public static class DriverVerificationConfig
 
         Func<string, string?> readEnv = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
         return IsTruthyEnv(readEnv(DevOptOutEnvVar));
+#else
+        _ = args;
+        _ = getEnvironmentVariable;
+        return false;
+#endif
     }
 
     public static bool IsRequireSignedEnabled(string[] args, Func<string, string?>? getEnvironmentVariable = null)
@@ -663,14 +675,21 @@ public static class DriverVerificationConfig
         Func<string, string>? computeFileSha256 = null)
     {
         Func<string, string?> readEnv = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
+#if DEBUG
         if (IsDevOptOutEnabled(args, readEnv))
         {
             return null;
         }
+#endif
 
         IReadOnlyList<string> allowedPublishers = ParseAllowedPublishers(readEnv(PublishersEnvVar));
         string? expectedSha256 = readEnv(DriverSha256EnvVar);
-        bool requireSigned = allowedPublishers.Count > 0 || IsRequireSignedEnabled(args, readEnv);
+#if DEBUG
+        bool hasExpectedSha256 = !string.IsNullOrWhiteSpace(expectedSha256);
+        bool requireSigned = !hasExpectedSha256 || allowedPublishers.Count > 0 || IsRequireSignedEnabled(args, readEnv);
+#else
+        bool requireSigned = true;
+#endif
 
         return AuthenticodePolicy.CreateDefaultPolicy(
             allowedSubjects: allowedPublishers,

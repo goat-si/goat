@@ -28,9 +28,11 @@ type Target = ElementHandle | number | string | { window: [x: number, y: number]
 // macOS app points stay usable after input until the window moves or resizes (observe first after input that changed content); tab [x, y] survive clicks and end on other input, the next observe() or screenshot(), or a new page.
 // Linux and Windows apps take points only in click: [x, y] pixels of a screenshot whose window position the driver proved (else unsupported, nothing sent), usable after input until the window moves, resizes or rescales (stale_reference: take a new screenshot); other app actions there use observe() numbers.
 type Done = { ok: true; verdict: "confirmed" | "unverifiable" | "suspected_noop"; note?: string; warnings?: string[]; result?: { debug: { value?: unknown; evidence: string[] } } };
+type RefusedResult = { ok: false; verdict: "refused"; code: string; refused?: string; detail?: unknown; nothingSent: boolean; effectStarted?: boolean; nextStep?: string; message?: string };
 // suspected_noop: sent, but its effect was not seen; later inputs still run; observe when the next step depends on it.
 // warnings: driver notes that may change what you believe (focus restoration, disabled actions).
 // screen.debug = true adds diagnostic details to every input in this cell; verify: true on a supported app input reads evidence and adds details for that call.
+// RefusedResult (2-tier refusal pass-through): Tier 2 operational and unknown/unmapped driver refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, or unfamiliar codes) return RefusedResult non-throwing by default so the cell can adapt or try fallbacks without aborting (pass { throwOnRefusal: true } to opt in to throwing ScreenError). Tier 1 hard-blocks (permission_denied, stopped_by_person, user_intervened, screen_locked, private, app_excluded, policy/confirmation guards) and malformed calls throw ScreenError.
 type ReadTime = { ms?: number; phases?: { driverMs: number; parseMs: number; renderMs: number; bridgeMs: number } };
 // Observation targetRef, targetGeneration, surfaceGeneration and phases are readable but non-enumerable (lost in spread, JSON and screen.values copies); screen.debug = true makes them enumerable and adds phases.hops to app reads when proxy timing is available.
 // ReadTime (observe, screenshot): host time of the read (driver call or a tab's browser snapshot; tree parsing; rendering; the rest); absent if it would not fit the reply.
@@ -38,8 +40,8 @@ type Shot = { imageRef: string; pixelWidth: number; pixelHeight: number; omitted
 // The picture returns as an image beside the cell's JSON under its imageRef; [x, y] count its pixels from the top-left. omitted: over the cell's image limit.
 // A key (option, query or tab condition) a method below does not take is refused unsent (invalid_argument), naming those it takes.
 // Diagnostic value: observed evidence and window reports when available.
-// confirmed: the effect is proven. unverifiable: sent, its effect unproven and maybe already done,
-// so observe before resending; still a success: go on and observe when you need the result. A refused or failed call, in any call form, throws
+// confirmed: the effect is proven. unverifiable: sent, its effect unproven and maybe already done — NEVER confirmation that text/action landed,
+// so verify with observe()/waitFor()/readback before claiming success, and never resend blindly. Tier 2 / unknown driver refusals return RefusedResult unless { throwOnRefusal: true } is passed; Tier 1 hard-blocks and malformed calls throw
 // ScreenError { code, message, nothingSent, effectStarted?, nextStep?, safety?, refused?, detail? };
 // after nothingSent the cell goes on as before. GOAT refuses on its own only with strict input guards on (Settings > Computer use):
 // a failed write that may have landed stops later input, and chat sends without { send: true },
@@ -47,7 +49,7 @@ type Shot = { imageRef: string; pixelWidth: number; pixelHeight: number; omitted
 // nothingSent covers only its own call: a cell ending on it after an earlier input went out keeps
 // that input's safety, and its nextStep names that input; read again before resending it.
 // Pass { send: true } only on the final action that submits or sends a message, after the person confirmed;
-// keep it off while typing a draft or pressing Enter to search. Never press cmd+v unless this cell copied the clipboard content itself.
+// keep it off while typing a draft or pressing Enter to search. Never paste from the system clipboard (cmd+v on macOS / ctrl+v on Windows & Linux) unless this cell copied the clipboard content itself.
 // Diff text uses + added, ~ changed and - removed rows; unchanged rows keep their numbers. Tab focus changes use focus [N] or focus none.
 // obs.ref(n) holds an element across awaits, passed as the target argument itself; refused unsent (stale_reference) after the target is read again (observe({after}) pages keep it). Bare numbers always mean the latest observation. Arguments are plain data.
 interface Observation extends ReadTime { ref(n: number): ElementHandle; effect?: string; // first post-input diff: window evidence, not proof of the intended effect
@@ -67,12 +69,12 @@ interface TargetBase { kind: "app" | "tab"; identity: string; environment: strin
   capabilities: string[]; note?: string; // note: GOAT's own notes for this app or site
   observe(o?: { diff?: boolean; screenshot?: boolean; interactiveOnly?: boolean }): Promise<Observation>; // a diff after the first; app numbers from the latest full read stay valid until rows are added, removed or renumbered, then apply diffs and use the latest observation, or diff: false for the whole tree
   screenshot(): Promise<ReadTime & Shot>; // tabs: the image of observe({ screenshot: true }), no options; element numbers then need a new observe()
-  click(t: Target, o?: { button?: "right"; count?: number; send?: boolean; timeoutMs?: number; checked?: boolean; action?: "press" | "show_menu" | "pick" | "confirm" | "cancel" | "open" | "show_alternate_ui" | "show_default_ui" | string; modifiers?: ("cmd" | "shift" | "alt" | "ctrl")[]; verify?: boolean }): Promise<Done>; // tabs: count 1, 2 or 3; tabs only: timeoutMs waits for the target (5 s), checked sets a checkbox, radio or switch, clicking only when it differs; apps only: action. Tab verify adds diagnostics without extra reads. App verify: true reads the window list before and after the input, beside a read of the acted element when a unique label with text or selection names it; with no new window it relists up to 3 more times, 100 ms apart (4 for one that opens or closes a window). Element changes are evidence only; a window proven opened or closed confirms. A suspected_noop right after a whole observe gets one more window read whose changed rows confirm it (never a close); that read replaces earlier numbers
-  type(text: string, t?: Target, o?: { send?: boolean; verify?: boolean }): Promise<Done>; // verify: as on click
-  press(key: string, t?: Target, o?: { send?: boolean; verify?: boolean; holdMs?: number; delivery_mode?: "foreground" }): Promise<Done>; // "Enter", "cmd+a"; apps focus the target, tabs click it first; apps only: holdMs 0..30000 (driver support), foreground after a non-menu backgroundUnavailable refusal, not with send
-  scroll(t: Target | null, direction: "up" | "down" | "left" | "right", amount?: number): Promise<Done>;
-  setValue(t: Target, value: string): Promise<Done>;
-  drag(from: Target, to: Target, o?: { send?: boolean; verify?: boolean }): Promise<Done>;
+  click(t: Target, o?: { button?: "right"; count?: number; send?: boolean; timeoutMs?: number; checked?: boolean; action?: "press" | "show_menu" | "pick" | "confirm" | "cancel" | "open" | "show_alternate_ui" | "show_default_ui" | string; modifiers?: ("cmd" | "shift" | "alt" | "ctrl")[]; verify?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // tabs: count 1, 2 or 3; tabs only: timeoutMs waits for the target (5 s), checked sets a checkbox, radio or switch, clicking only when it differs; apps only: action. Tab verify adds diagnostics without extra reads. App verify: true reads the window list before and after the input, beside a read of the acted element when a unique label with text or selection names it; with no new window it relists up to 3 more times, 100 ms apart (4 for one that opens or closes a window). Element changes are evidence only; a window proven opened or closed confirms. A suspected_noop right after a whole observe gets one more window read whose changed rows confirm it (never a close); that read replaces earlier numbers
+  type(text: string, t?: Target, o?: { send?: boolean; replace?: boolean; verify?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // verify: as on click; apps only: replace
+  press(key: string, t?: Target, o?: { send?: boolean; verify?: boolean; holdMs?: number; delivery_mode?: "foreground" | "background"; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // "Enter", "cmd+a" (macOS) / "ctrl+a" (Win/Linux); apps focus the target, tabs click it first; apps only: holdMs 0..30000 (driver support), foreground after a non-menu backgroundUnavailable refusal, not with send
+  scroll(t: Target | null, direction: "up" | "down" | "left" | "right", amount?: number): Promise<Done | RefusedResult>;
+  setValue(t: Target, value: string): Promise<Done | RefusedResult>;
+  drag(from: Target, to: Target, o?: { send?: boolean; verify?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>;
   waitFor(c: Condition, o?: number | { timeoutMs?: number }): Promise<{ met: boolean; download?: object }>; // tabs 15 s default, apps 10 s max; answers within the cell; download: the file a tab's { download: true } took
   verify(c: Condition): Promise<{ met: boolean }> }
 // Tab Condition: { text } | { url } | { load: "load" | "domContentLoaded" | "networkIdle" } | { download: true } | { target } | { role, name? },
@@ -83,9 +85,10 @@ interface TargetBase { kind: "app" | "tab"; identity: string; environment: strin
 // Read typed CJK or autocomplete text back before Enter.
 // A canvas, map or drawing has no elements inside: click [x, y] from tab.screenshot(); other input retires those points (stale_reference: take a new one). scroll may leave the page moving.
 // A selector still matching nothing 2 s after its page loaded throws target_missing, nothing sent; waitFor({ target }) waits for one that appears later.
-interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<object>; // tabs you opened need no claim
+interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<object>; keep(reason?: string): Promise<object>; // tabs you opened need no claim; keep("deliverable") retains an agent-opened tab
   hover(t: Target, o?: { timeoutMs?: number }): Promise<Done>; // moves the pointer over it, showing hover-only controls; a selector matching several hovers the first
   goto(url: string): Promise<Done>; back(): Promise<Done>; forward(): Promise<Done>; reload(): Promise<Done>; close(): Promise<Done>; // close: a tab this agent opened
+  select(t: Target, v: string | string[] | { value?: string; label?: string; values?: string[] }): Promise<Done>; // native <select> option selection
   read(): Promise<object>; fetch(url: string, o?: { format?: "markdown" | "text" }): Promise<object>; // fetch runs in the page, so its CORS and CSP apply; a failure's detail is cors, csp, dns or network
   fillLogin(secretRef: string, t?: Target): Promise<object>; fillCard(secretRef: string, t?: Target): Promise<object>;
   fillOneTimeCode(secretRef: string, t?: Target): Promise<object>;
@@ -106,8 +109,9 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
 // which app.observe({ after: n }) reads from the same read. app.observe({ query: { role?, name?, text?, id? } })
 // searches up to 4,096 elements for matches on every field, with their ancestors as context.
 // app.observe({ depth: 1..10 }) reads the window and shows it to that depth; "(+K)" counts children left out. app.observe({ within: n }) then shows [n]'s subtree from that same read, sending nothing, and keeps its numbers; a newer read or any input ends it.
-interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; verify?: boolean }): Promise<Done>; launch(): Promise<Done>;
-  selectText(t: Target, text: string, o?: { occurrence?: number; prefix?: string; suffix?: string; selection?: "text" | "cursor_before" | "cursor_after" }): Promise<Done>;
+interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; verify?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; launch(): Promise<Done>;
+  bringToFront(): Promise<Done | RefusedResult>; endForeground(): Promise<Done | RefusedResult>; // foreground handoff when background input does not land
+  selectText(t: Target, text: string, o?: { occurrence?: number; prefix?: string; suffix?: string; selection?: "text" | "cursor_before" | "cursor_after" }): Promise<Done | RefusedResult>;
   // selectText (macOS): selects text in a field named by number, id or role and name (never a point) without changing its value; the text must match once
   // unless a zero-based occurrence picks one (prefix and suffix narrow matches); cursor_before or cursor_after places the caret instead.
   windowId?: number; launched: boolean } // launched: screen.app started or reopened it
@@ -123,10 +127,13 @@ declare const screen: {
   // A string is the app's name, or its bundle id when no app has that name. bundleId and windowId are aliases.
   app(q: string | { bundle_id?: string; bundleId?: string; name?: string; path?: string; window_id?: number; windowId?: number }): Promise<App>;
   launch(q: { bundle_id?: string; bundleId?: string; name?: string; path?: string }): Promise<{ pid: number; windows: object[] }>; // starts it, binds nothing
+  menuBarExtras(o?: { pid?: number; owner_pid?: number }): Promise<object>; // lists menu bar extras (macOS)
   tab(q: string | { tabId?: string; url?: string; mentionId?: string }): Promise<Tab>; // a string is a tab id or URL; reuse a matching open tab
   openTab(q: { url: string }): Promise<Tab>; // http(s) only; serve local files over http://127.0.0.1; an address that does not connect throws and closes its tab, or names it if it could not
+  listTabs(): Promise<object[]>; // lists live browser tabs without listing desktop apps
   discover(): Promise<{ apps: unknown; windows: unknown; tabs: unknown; unavailable: object }>; // app and window rows another thread now uses carry inUse: true and holderThreadId (it may have just finished); holdersUnknown: true: some rows were not checked
   state: object; // state values survive later turns until reset; targets survive cells of one turn, but targets must be bound again each turn; rebinding the same unmoved window returns the same target within a turn. A refused stale target names why and the call to bind it again.
+  values: Record<string, unknown>; // bounded frozen JSON snapshots (<= 64 KiB/key) persisted across cells/turns until reset
   debug: boolean; // initially false
   cursor: { state(): Promise<object>; setEnabled(enabled: boolean): Promise<object> };
 };
@@ -135,19 +142,21 @@ declare const screen: {
 // code also returns value.partial: each call's return before the failure. Every cell outcome, result or error, carries windowsOpened (plus windowsOpenedTruncated, windowsOpenedUnverified): windows listed as newly opened for the apps the cell used."#;
 
 /// Compact core TypeScript contract for `screen.run` attached by default to `goat_describe`
-/// (`<= 1,700 B`), preventing Antigravity's 8 KiB outbound tool-result truncation while retaining
-/// every interface and method signature. Detailed prose is split by `topic` (`"tab"`, `"app"`,
-/// `"errors"`, `"all"`).
+/// (`<= 2,400 B`), preventing Antigravity's 8 KiB outbound tool-result truncation while retaining
+/// every interface, `RefusedResult`, and method signature. Detailed prose is split by `topic`
+/// (`"tab"`, `"app"`, `"errors"`, `"all"`).
 pub const SCREEN_TARGET_API_CORE: &str = r#"// screen-target/36 cell API. Await calls (max 4 pending); return JSON.
 type ElementHandle = { readonly elementHandle: string };
 type Target = ElementHandle|number|string|{window:[number,number]}|[number,number]|{role?:string;name:string}|{id:string};
 type Done = { ok: true; verdict: "confirmed" | "unverifiable" | "suspected_noop"; note?: string; warnings?: string[] };
+type RefusedResult = { ok:false; verdict:"refused"; code:string; refused?:string; detail?:unknown; nothingSent:boolean; nextStep?:string };
+type R = Done|RefusedResult;
 type Shot = { imageRef: string; pixelWidth: number; pixelHeight: number; omitted?: boolean };
-// Failures throw ScreenError { code, message, nothingSent, effectStarted?, nextStep?, refused?, detail? }.
-interface TargetBase { kind:"app"|"tab"; identity:string; capabilities:string[]; note?:string; observe(o?); screenshot():Promise<Shot>; click(t:Target,o?):Promise<Done>; type(s:string,t?:Target,o?):Promise<Done>; press(k:string,t?:Target,o?):Promise<Done>; scroll(t:Target|null,dir:"up"|"down"|"left"|"right",n?):Promise<Done>; setValue(t:Target,v:string):Promise<Done>; drag(a:Target,b:Target,o?):Promise<Done>; waitFor(c,o?); verify(c) }
-interface Tab extends TargetBase { status(); claim(); hover(t:Target,o?); goto(u:string); back(); forward(); reload(); close(); read(): Promise<object>; fetch(u:string,o?); fillLogin(r:string,t?); fillCard(r:string,t?); fillOneTimeCode(r:string,t?); fillSecret(t:Target|{selector:string},r:string); upload(t:Target,f:string[]); dialog(a:"accept"|"dismiss",p?); evaluate(e:string); logs(o?) }
-interface App extends TargetBase { menu(path: string[],o?); launch(); selectText(t:Target,s:string,o?); windowId?:number; launched:boolean }
-declare const screen: { app(q:any):Promise<App>; launch(q:any); tab(q:any):Promise<Tab>; openTab(q:{url:string}):Promise<Tab>; discover(): Promise<any>; state: object; debug: boolean; cursor:{state();setEnabled(on:boolean)} };
+// Tier 2/unknown refusals return RefusedResult (opt-in {throwOnRefusal:true}); Tier 1 throws ScreenError{code,message,nothingSent,effectStarted?,nextStep?,refused?,detail?}.
+interface TargetBase { kind:"app"|"tab"; identity:string; capabilities:string[]; note?:string; observe(o?); screenshot():Promise<Shot>; click(t:Target,o?):Promise<R>; type(s:string,t?:Target,o?):Promise<R>; press(k:string,t?:Target,o?):Promise<R>; scroll(t:Target|null,d:"up"|"down"|"left"|"right",n?):Promise<R>; setValue(t:Target,v:string):Promise<R>; drag(a:Target,b:Target,o?):Promise<R>; waitFor(c,o?); verify(c) }
+interface Tab extends TargetBase { status(); claim(); keep(r?:string); hover(t:Target,o?); goto(u:string); back(); forward(); reload(); close(); select(t:Target,v:any); read(): Promise<object>; fetch(u:string,o?); fillLogin(r:string,t?); fillCard(r:string,t?); fillOneTimeCode(r:string,t?); fillSecret(t:Target|{selector:string},r:string); upload(t:Target,f:string[]); dialog(a:"accept"|"dismiss",p?); evaluate(e:string); logs(o?) }
+interface App extends TargetBase { menu(path: string[],o?); launch(); bringToFront(); endForeground(); selectText(t:Target,s:string,o?); windowId?:number; launched:boolean }
+declare const screen: { app(q:any):Promise<App>; launch(q:any); menuBarExtras(o?:any); tab(q:any):Promise<Tab>; openTab(q:{url:string}):Promise<Tab>; listTabs():Promise<any[]>; discover(): Promise<any>; state: object; values: object; debug: boolean; cursor:{state();setEnabled(on:boolean)} };
 // Topics: goat_describe {path:"screen.run",detail:"full",topic:"tab"|"app"|"errors"|"all"}."#;
 
 /// Detailed browser / `Tab` topic notes for `goat_describe { path: "screen.run", topic: "tab" }`.
@@ -178,23 +187,27 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 // Large windows: app.observe({ depth: 1..10 }) maps to depth with "(+K)" omitted counts; app.observe({ within: n }) shows [n]'s subtree from the same read; app.observe({ after: n }) paginates; app.observe({ query: { role?, name?, text?, id? } }) searches up to 4,096 elements.
 // Batch decided steps in one app window with Promise.all([...]) to send one GOAT-side group in order; awaiting in a for-loop sends each alone. With strict input guards on, later group members skip after a failed step.
 // Bind newly opened windows from otherWindows: screen.app({ bundle_id, window_id }).
-// App.press supports holdMs 0..30000 and delivery_mode: "foreground" after a non-menu backgroundUnavailable refusal (not with send).
+// App.press supports holdMs 0..30000 and delivery_mode: "foreground" after a non-menu backgroundUnavailable refusal (not with send). Use app.bringToFront() / app.endForeground() when foreground handoff is needed; request foreground:true via computer_use.request if strict guards require approval.
+// Modifiers: cmd/option on macOS; ctrl/alt on Windows and Linux. Windows pixel clicks require proven window geometry (stale_basis/stale_reference after move/resize/DPI change -> re-screenshot); Linux Wayland may return background_unavailable (adapt with foreground when permitted).
+// screen.menuBarExtras({ pid?, owner_pid? }) lists menu bar extras (macOS).
 // App.selectText (macOS): selects text by number/id/role+name (never point) without modifying value; occurrence/prefix/suffix disambiguate; selection: "text" | "cursor_before" | "cursor_after".
 // App verify: true reads window list before/after (plus acted element when uniquely named), relisting up to 3x (100 ms apart); a suspected_noop right after a whole observe gets one extra window read."#;
 
 /// Detailed error, verdict, guard, and receipt notes for `goat_describe { path: "screen.run", topic: "errors" }`.
-pub const SCREEN_TARGET_API_ERRORS: &str = r#"// screen.run topic=errors (contract screen-target/36): verdicts, ScreenError, guards, and receipts.
-// Done.verdict: "confirmed" (effect proven), "unverifiable" (sent, effect unproven—still a success: continue and observe when needed, never resend), "suspected_noop" (sent, no effect seen; observe if next step depends on it).
-// ScreenError { code, message, nothingSent, effectStarted?, nextStep?, safety?, refused?, detail? }:
+pub const SCREEN_TARGET_API_ERRORS: &str = r#"// screen.run topic=errors (contract screen-target/36): verdicts, RefusedResult, ScreenError, guards, and receipts.
+// Done.verdict: "confirmed" (effect proven), "unverifiable" (sent, effect unproven — NEVER confirmation that text/action landed: verify with observe()/waitFor()/readback before claiming success, and never resend blindly), "suspected_noop" (sent, no effect seen; observe if next step depends on it).
+// 2-Tier Refusal Pass-Through:
+// - Tier 2 operational & unknown/unmapped driver refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, or any unfamiliar code) return RefusedResult { ok: false, verdict: "refused", code, refused?, detail?, nothingSent, nextStep? } non-throwing by default so the cell can adapt, re-observe, or try fallbacks (click-then-type, setValue, menu/shortcut, foreground:true if warranted). Pass { throwOnRefusal: true } to opt in to throwing ScreenError.
+// - Tier 1 hard-blocks (accessibility_denied, screen_recording_denied, automation_denied, stopped_by_person/user_in_control/Esc, app_excluded/private/secret, explicit confirmation/plan-mode guard, Windows UAC/UIPI/Session 0, Linux Wayland portal consent, OS lock screen) and malformed calls throw ScreenError { code, message, nothingSent, effectStarted?, nextStep?, safety?, refused?, detail? }.
 // after nothingSent the cell continues; an unknown key in options/query/condition is refused unsent (invalid_argument).
-// Strict input guards (Settings > Computer use): a failed write that may have landed stops later input; chat sends without { send: true }, chat point clicks, paste (cmd+v unless copied by this cell), and table name cells are refused unsent.
+// Strict input guards (Settings > Computer use): a failed write that may have landed stops later input; chat sends without { send: true }, chat point clicks, paste (unless copied by this cell), and table name cells are refused unsent.
 // Pass { send: true } only on the final action that submits/sends a message after the person confirmed; never on drafts or search Enter.
 // nothingSent covers only its own call: a cell ending on it after an earlier input keeps that input's safety and names it in nextStep; observe before resending.
 // obs.ref(n) holds an element across awaits and is refused unsent (stale_reference) after a replacing observe() (observe({ after }) pages keep it).
 // Diff text uses + added, ~ changed, - removed rows; unchanged rows keep numbers.
 // screen.debug = true adds diagnostics to every input and makes targetRef/targetGeneration/surfaceGeneration/phases enumerable (plus phases.hops on app reads).
 // A failed cell still returns its receipts (and value.partial when cell JS throws); every outcome carries windowsOpened (plus windowsOpenedTruncated, windowsOpenedUnverified).
-// screen.state survives turns until reset: true (lost on context_reset after cut cell or 10 idle minutes); targets survive cells within one turn and must be rebound each turn."#;
+// screen.state and screen.values survive turns until reset: true (lost on context_reset after cut cell or 10 idle minutes); targets survive cells within one turn and must be rebound each turn."#;
 
 /// Looks up a `screen.run` API documentation slice by topic (`"core"`, `"tab"`, `"app"`,
 /// `"errors"`, or `"all"`).
@@ -291,4 +304,111 @@ pub fn unknown_name_search(name: &str, detail: &str, args: &Value) -> Value {
         }
     }
     search
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computer_use_catalog_allows_foreground_and_never_recommends_excluded_apps() {
+        let req = entry("computer_use.request").expect("computer_use.request in catalog");
+        let guide = req["guide"].as_str().expect("guide string");
+        let guide_lower = guide.to_lowercase();
+        for stale_false_claim in [
+            "not available yet",
+            "returns unavailable",
+            "foreground:true) is not available",
+            "foreground: true) is not available",
+        ] {
+            assert!(
+                !guide_lower.contains(stale_false_claim),
+                "DF-601 regression: computer_use.json guide must not claim `{stale_false_claim}`:\n{guide}"
+            );
+        }
+        assert!(
+            guide.contains("foreground: true"),
+            "computer_use.json guide must document foreground: true approval:\n{guide}"
+        );
+        assert!(
+            guide.contains("needs_human"),
+            "computer_use.json guide must document needs_human approval flow:\n{guide}"
+        );
+
+        let examples = req["examples"].as_array().expect("examples array");
+        assert!(
+            examples
+                .iter()
+                .any(|ex| ex["args"]["foreground"] == json!(true)),
+            "computer_use.json should include a foreground: true example"
+        );
+        for ex in examples {
+            if let Some(apps) = ex["args"]["apps"].as_array() {
+                for app in apps {
+                    let app_str = app.as_str().unwrap_or("").to_lowercase();
+                    for excluded in [
+                        "system settings",
+                        "com.apple.systempreferences",
+                        "1password",
+                        "bitwarden",
+                        "keepass",
+                        "keychain",
+                        "si.goat.goat2",
+                    ] {
+                        assert!(
+                            !app_str.contains(excluded),
+                            "computer_use.json example must not target excluded app `{excluded}`: {ex}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn screen_target_api_catalog_documents_refused_result_and_desktop_methods() {
+        assert!(
+            SCREEN_TARGET_API_CORE.len() <= 2_400,
+            "SCREEN_TARGET_API_CORE must stay compact (<= 2,400 B), got {} B",
+            SCREEN_TARGET_API_CORE.len()
+        );
+        for (name, slice) in [
+            ("SCREEN_TARGET_API", SCREEN_TARGET_API),
+            ("SCREEN_TARGET_API_CORE", SCREEN_TARGET_API_CORE),
+            ("SCREEN_TARGET_API_ERRORS", SCREEN_TARGET_API_ERRORS),
+        ] {
+            assert!(
+                slice.contains("RefusedResult"),
+                "{name} must document RefusedResult"
+            );
+            assert!(
+                slice.contains("throwOnRefusal"),
+                "{name} must document throwOnRefusal opt-in"
+            );
+        }
+        for (name, slice) in [
+            ("SCREEN_TARGET_API", SCREEN_TARGET_API),
+            ("SCREEN_TARGET_API_CORE", SCREEN_TARGET_API_CORE),
+        ] {
+            for method in [
+                "bringToFront(",
+                "endForeground(",
+                "menuBarExtras(",
+                "listTabs(",
+                "keep(",
+                "select(",
+                "values:",
+            ] {
+                assert!(
+                    slice.contains(method),
+                    "{name} missing live method/property `{method}`"
+                );
+            }
+        }
+        assert!(SCREEN_TARGET_API_APP.contains("bringToFront()"));
+        assert!(SCREEN_TARGET_API_APP.contains("endForeground()"));
+        assert!(SCREEN_TARGET_API_APP.contains("menuBarExtras"));
+        assert!(SCREEN_TARGET_API_APP.contains("stale_basis"));
+        assert!(SCREEN_TARGET_API_APP.contains("background_unavailable"));
+    }
 }

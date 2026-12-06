@@ -143,11 +143,12 @@
       "type": "object"
     },
     "EntitlementTier": {
-      "description": "Service plan tier reflected by an [`EntitlementSnapshot`].",
+      "description": "Service plan tier reflected by an [`EntitlementSnapshot`] or [`EarlyAccessRedeemResult`].",
       "enum": [
         "anonymous",
         "free",
         "pro",
+        "ultra",
         "team",
         "enterprise"
       ],

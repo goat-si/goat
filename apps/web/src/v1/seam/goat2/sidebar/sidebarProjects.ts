@@ -12,7 +12,7 @@ import {
   type SidebarThreadSortOrder,
 } from "@goat/contracts/settings";
 import { OrchestrationProjectShell, repositoryGroupingKeyOf, type ProjectId, type RepositoryIdentity } from "@goat/contracts";
-import { getThreadSortTimestamp, toSortableTimestamp, type ThreadSortInput } from "@goat/client-runtime/state/thread-sort";
+import { toSortableTimestamp } from "@goat/client-runtime/state/thread-sort";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Project as WireProject } from "@goat2/contracts-rs";
@@ -22,6 +22,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import type { Goat2SidebarCard } from "./cardShell";
 import { normalizeWireProject } from "../wireProject";
 import { remoteCardMatch, type RemoteMatchMember } from "../remoteProject.ts";
+import { sortProjectSnapshots } from "./sidebarProjectActivity.ts";
 
 const decodeProject = Schema.decodeUnknownOption(Schema.toCodecJson(OrchestrationProjectShell));
 const projectCache = new WeakMap<ReadonlyArray<WireProject>, ReadonlyArray<EnvironmentProject>>();
@@ -44,11 +45,6 @@ export function environmentProjectsOf(projects: ReadonlyArray<WireProject>): Rea
   return out;
 }
 
-type CardWithTimestamps = Goat2SidebarCard & {
-  readonly createdAt?: string | null | undefined;
-  readonly latestUserMessageAt?: string | null | undefined;
-};
-
 export interface SidebarProjectGroupsOptions {
   readonly grouping?: ProjectGroupingSettings;
   readonly sortOrder?: SidebarProjectSortOrder;
@@ -58,8 +54,9 @@ export interface SidebarProjectGroupsOptions {
 interface GroupCacheEntry {
   readonly mode: ProjectGroupingSettings["sidebarProjectGroupingMode"];
   readonly overridesKey: string;
+  readonly canonical: SidebarProjectSnapshot[];
   readonly sortOrder: SidebarProjectSortOrder;
-  readonly cards: Readonly<Record<string, Goat2SidebarCard>> | undefined;
+  readonly cards: WeakRef<Readonly<Record<string, Goat2SidebarCard>>> | undefined;
   readonly groups: SidebarProjectSnapshot[];
 }
 
@@ -120,67 +117,6 @@ function serializeGroupingOverrides(
   return JSON.stringify(entries);
 }
 
-function sortProjectSnapshots(
-  projects: readonly SidebarProjectSnapshot[],
-  cards: Readonly<Record<string, Goat2SidebarCard>> | undefined,
-  sortOrder: SidebarProjectSortOrder,
-): SidebarProjectSnapshot[] {
-  if (sortOrder === "manual") return [...projects];
-  const groupKeyByProjectRef = new Map<string, string>(
-    projects.flatMap((project) =>
-      project.memberProjectRefs.map(
-        (ref) => [`${ref.environmentId}\0${ref.projectId}`, project.projectKey] as const,
-      ),
-    ),
-  );
-  const threadsByProjectKey = new Map<string, ThreadSortInput[]>();
-  if (cards) {
-    for (const rawCard of Object.values(cards)) {
-      const card = rawCard as CardWithTimestamps;
-      if (card.kind === "bot" || card.archivedAt !== null || card.sideChatOf) continue;
-      // A thread on another machine counts for the group it shows under (remoteCardGroupOf).
-      const key = card.machine
-        ? remoteCardGroupOf(card, projects)?.projectKey
-        : card.projectId === null
-          ? undefined
-          : groupKeyByProjectRef.get(`${GOAT2_ENVIRONMENT_ID}\0${card.projectId}`);
-      if (!key) continue;
-      const entry: ThreadSortInput = {
-        createdAt: card.createdAt ?? card.updatedAt,
-        updatedAt: card.updatedAt,
-        latestUserMessageAt: card.latestUserMessageAt ?? null,
-      };
-      const existing = threadsByProjectKey.get(key);
-      if (existing) existing.push(entry);
-      else threadsByProjectKey.set(key, [entry]);
-    }
-  }
-  const timestampOf = (project: SidebarProjectSnapshot): number => {
-    const projectThreads = threadsByProjectKey.get(project.projectKey) ?? [];
-    if (projectThreads.length > 0) {
-      return projectThreads.reduce(
-        (latest, thread) => Math.max(latest, getThreadSortTimestamp(thread, sortOrder)),
-        Number.NEGATIVE_INFINITY,
-      );
-    }
-    if (sortOrder === "created_at") {
-      return toSortableTimestamp(project.createdAt) ?? Number.NEGATIVE_INFINITY;
-    }
-    return toSortableTimestamp(project.updatedAt ?? project.createdAt) ?? Number.NEGATIVE_INFINITY;
-  };
-  return projects
-    .map((project) => ({ project, timestamp: timestampOf(project) }))
-    .sort((left, right) => {
-      const byTimestamp =
-        right.timestamp === left.timestamp ? 0 : right.timestamp > left.timestamp ? 1 : -1;
-      return (
-        byTimestamp ||
-        left.project.title.localeCompare(right.project.title) ||
-        left.project.projectKey.localeCompare(right.project.projectKey)
-      );
-    })
-    .map(({ project }) => project);
-}
 
 const CLIENT_SETTINGS_STORAGE_KEY = "goat2:v1-client-settings";
 
@@ -260,56 +196,71 @@ export function sidebarProjectGroupsOf(
     hit.mode === grouping.sidebarProjectGroupingMode &&
     hit.overridesKey === overridesKey &&
     hit.sortOrder === sortOrder &&
-    hit.cards === cards
+    (cards === undefined ? hit.cards === undefined : hit.cards?.deref() === cards)
   ) {
     return hit.groups;
   }
-  const unsorted = buildSidebarProjectSnapshots({
-    projects,
-    settings: grouping,
-    groupScratchProjects: true,
-    primaryEnvironmentId: GOAT2_ENVIRONMENT_ID,
-    resolveEnvironmentLabel: () => null,
-  });
-  const groups = sortProjectSnapshots(unsorted, cards, sortOrder);
+  const unsorted = hit && hit.mode === grouping.sidebarProjectGroupingMode && hit.overridesKey === overridesKey
+    ? hit.canonical
+    : buildSidebarProjectSnapshots({
+        projects,
+        settings: grouping,
+        groupScratchProjects: true,
+        primaryEnvironmentId: GOAT2_ENVIRONMENT_ID,
+        resolveEnvironmentLabel: () => null,
+      });
+  // All orderings of the same groups use the same per-card matcher, including manual order.
+  let matches = remoteGroupCache.get(unsorted);
+  if (!matches) {
+    matches = new WeakMap();
+    remoteGroupCache.set(unsorted, matches);
+  }
+  const groups = sortProjectSnapshots(unsorted, cards, sortOrder, remoteCardGroupOf);
+  remoteGroupCache.set(groups, matches);
   groupCache.set(projects, {
     mode: grouping.sidebarProjectGroupingMode,
     overridesKey,
+    canonical: unsorted,
     sortOrder,
-    cards,
+    cards: cards === undefined ? undefined : new WeakRef(cards),
     groups,
   });
   return groups;
 }
 
-/** Sorts settled sidebar threads honoring Settings > General `sidebarThreadSortOrder` ("updated_at" | "created_at"). */
-export function sortSettledSidebarThreads<T extends { readonly id: string; readonly createdAt: string; readonly updatedAt: string }>(
-  threads: T[],
-  cardByKey: ReadonlyMap<string, Goat2SidebarCard>,
-  keyOf: (thread: T) => string,
-  sortOrder: SidebarThreadSortOrder,
+type SettledSortThread = { readonly id: string; readonly createdAt: string; readonly updatedAt: string };
+
+/** The same fallbacks as the settled list; a missing timestamp remains negative infinity. */
+export function settledSidebarTimestamp<T extends SettledSortThread>(
+  thread: T, card: Goat2SidebarCard | undefined, sortOrder: SidebarThreadSortOrder,
+): number {
+  if (sortOrder === "created_at") {
+    return toSortableTimestamp(card?.createdAt ?? undefined) ?? toSortableTimestamp(thread.createdAt) ??
+      toSortableTimestamp(thread.updatedAt) ?? Number.NEGATIVE_INFINITY;
+  }
+  return toSortableTimestamp(card?.updatedAt ?? thread.updatedAt) ?? toSortableTimestamp(thread.updatedAt) ?? Number.NEGATIVE_INFINITY;
+}
+
+/** Deliberately return NaN for two missing timestamps, as the original comparator did. */
+export function compareSettledSidebarThreads<T extends SettledSortThread>(a: T, at: number, b: T, bt: number): number {
+  const diff = bt - at;
+  if (diff !== 0) return diff;
+  return b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+/** Sorts settled rows, evaluating each timestamp only once. Optionally records keys for an incremental pass. */
+export function sortSettledSidebarThreads<T extends SettledSortThread>(
+  threads: T[], cardByKey: ReadonlyMap<string, Goat2SidebarCard>, keyOf: (thread: T) => string,
+  sortOrder: SidebarThreadSortOrder, timestamps?: Map<string, number>,
 ): void {
-  const timestampOf = (thread: T): number => {
-    const card = cardByKey.get(keyOf(thread)) as CardWithTimestamps | undefined;
-    if (sortOrder === "created_at") {
-      return (
-        toSortableTimestamp(card?.createdAt ?? undefined) ??
-        toSortableTimestamp(thread.createdAt) ??
-        toSortableTimestamp(thread.updatedAt) ??
-        Number.NEGATIVE_INFINITY
-      );
-    }
-    return (
-      toSortableTimestamp(card?.updatedAt ?? thread.updatedAt) ??
-      toSortableTimestamp(thread.updatedAt) ??
-      Number.NEGATIVE_INFINITY
-    );
-  };
-  threads.sort((a, b) => {
-    const diff = timestampOf(b) - timestampOf(a);
-    if (diff !== 0) return diff;
-    return b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const decorated = threads.map((thread) => {
+    const key = keyOf(thread);
+    const timestamp = settledSidebarTimestamp(thread, cardByKey.get(key), sortOrder);
+    timestamps?.set(key, timestamp);
+    return { thread, timestamp };
   });
+  decorated.sort((a, b) => compareSettledSidebarThreads(a.thread, a.timestamp, b.thread, b.timestamp));
+  for (const [i, entry] of decorated.entries()) threads[i] = entry.thread;
 }
 
 /** The physical project keys (environment:project) a chosen scope covers; null = every project (v1 isInSidebarProjectScope). */

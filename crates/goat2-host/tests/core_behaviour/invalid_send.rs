@@ -23,6 +23,8 @@ fn mcp_send(target: &ThreadId, text: &str, mode: InputMode) -> ThreadSendArgs {
         text: text.into(),
         mode: Some(mode),
         client_request_id: None,
+        wait_for_reply: None,
+        wait_timeout_ms: None,
     }
 }
 
@@ -124,6 +126,16 @@ async fn a_too_large_resume_of_a_completed_child_changes_neither_log() {
             .is_some_and(|f| f.running_child_ids.contains(&child))
     };
     eventually("first child reported", || !child_running()).await;
+    // The child completion wake steers into the running parent; wait for that delivery to settle
+    // before snapshotting the parent log length.
+    eventually("first child wake steered", || {
+        steers_of(&t, &parent) == 1
+            && t.host
+                .store()
+                .fold(&parent)
+                .is_some_and(|f| f.queued_inputs.is_empty() && f.pending_steers.is_empty())
+    })
+    .await;
     let parent_lines = events(&t, &parent).len();
     let child_lines = events(&t, &child).len();
     let resume = |key: &str, text: String| ClientFrame::SendInput {
@@ -136,6 +148,7 @@ async fn a_too_large_resume_of_a_completed_child_changes_neither_log() {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     };
     let refused = t
         .host

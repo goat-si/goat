@@ -42,6 +42,8 @@ pub(crate) struct RebuiltInput {
     /// The thread's project (thread.created): a resent start_thread that names another project
     /// is not this start.
     pub project_id: Option<goat2_contracts::ProjectId>,
+    /// `input.accepted.modelOverride`: a resend with another override (or none) is not this send.
+    pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 }
 
 /// A remembered command result. `args: None` = rebuilt from the log at startup (checked via
@@ -69,10 +71,12 @@ impl DedupeEntry {
                     text,
                     attachments,
                     context_records,
+                    model_override,
                     ..
                 } => {
                     *thread_id == rebuilt.thread_id
                         && *text == rebuilt.text
+                        && *model_override == rebuilt.model_override
                         && same_sent_attachments(
                             attachments.as_deref().unwrap_or(&[]),
                             &rebuilt.attachments,
@@ -600,9 +604,11 @@ fn remember(
                 .and_then(Value::as_str),
             Some(
                 "get_turn_item"
+                    | "memory_turn_receipt"
                     | "create_asset_url"
                     | "browse_directory"
                     | "list_bot_notes"
+                    | "list_bot_proposals"
                     | "search_acp_registry"
                     | "computer_use_permissions"
             )
@@ -796,11 +802,20 @@ async fn change_thread_workspace(
     restrict_workspace: bool,
 ) -> Executed {
     use goat2_contracts::{ThreadEnvMode, ThreadWorkspace, WorkspaceStrategy, WorktreePreparation};
+    let _change = crate::worktree::wiring::WorkspaceChangeGuard::acquire(host, thread_id)
+        .ok_or_else(|| {
+            Refused::passing(
+                Reason::ThreadRunning,
+                "Another workspace change is in progress",
+            )
+        })?;
     let card = host
         .inner
         .store
         .card(thread_id)
         .ok_or_else(|| Refused::passing(Reason::ThreadNotFound, "no such thread"))?;
+    crate::mcp::remote_dispatch::check_peer_workspace_binding(&card)
+        .map_err(|error| Refused::from(*error))?;
     if card.archived_at.is_some() {
         return Err(Refused::passing(Reason::NotAllowed, "thread is archived"));
     }
@@ -1349,15 +1364,32 @@ pub(crate) async fn ask<T>(
     make: impl FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
 ) -> Result<T, Refusal> {
     let (tx, rx) = oneshot::channel();
-    if !host.send(id, make(tx)) {
+    // Inside an MCP call of the Pool's main bot (GOAT2_POOL=1) the message carries the call's
+    // brain deadline to the actor, which checks it when it takes the message and right before
+    // its effect.
+    let deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
+    let msg = match deadline {
+        Some(deadline) => Msg::Fenced(deadline, Box::new(make(tx))),
+        None => make(tx),
+    };
+    if !host.send(id, msg) {
         return Err(Refusal::new(
             Reason::ThreadNotFound,
             format!("thread {id} not found"),
         ));
     }
-    rx.await
-        .unwrap_or_else(|_| Err(Refusal::new(Reason::Internal, "the thread's actor stopped")))
+    rx.await.unwrap_or_else(|_| {
+        Err(match deadline {
+            // Dropped unanswered: the actor took it after the deadline.
+            Some(d) if d.passed() => Refusal::new(Reason::BrainFenced, BRAIN_PERMIT_RAN_OUT),
+            _ => Refusal::new(Reason::Internal, "the thread's actor stopped"),
+        })
+    })
 }
+
+/// A thread write of the Pool's main bot taken after its MCP call's brain deadline (GOAT2_POOL=1).
+pub(crate) const BRAIN_PERMIT_RAN_OUT: &str =
+    "not done: this machine's Pool brain permit ran out before the thread took it";
 
 /// The per-thread fence that serializes a thread's model changes (ChangeThread) and bot
 /// reconciliation without making other threads wait.
@@ -1624,6 +1656,26 @@ fn digest_of(args: &Value) -> Value {
     )
 }
 
+#[allow(clippy::result_large_err)]
+fn replay_client_settings(host: &Host, reply: CommandReply) -> CommandReply {
+    let mut value = reply?;
+    host.inner
+        .appearance
+        .verify_client_disk_exists()
+        .map_err(|e| command_error(Reason::NotAvailable, e))?;
+    let current = host
+        .inner
+        .appearance
+        .read_preferences()
+        .map_err(|e| command_error(Reason::NotAvailable, e))?;
+    value.onboarding_started_at = current.onboarding_started_at;
+    value.onboarding_completed_at = current.onboarding_completed_at;
+    value.default_model_selection = current.default_model_selection;
+    value.main_bot_model_chosen_by_person = WsHost::main_bot_model_chosen_by_person(host);
+    value.deduped = Some(true);
+    Ok(value)
+}
+
 /// Run one command with the dedupe rule.
 #[derive(Debug, Clone)]
 pub(crate) struct CallerRun {
@@ -1684,6 +1736,35 @@ fn box_handle_merge_back_inner<'a>(
     if let Some(err) = reject_unrouted_remote_settings(host, &frame) {
         return Box::pin(std::future::ready(Err(err)));
     }
+    if matches!(
+        frame,
+        Command::MergeBack { .. } | Command::MemoryTurnReceipt { .. }
+    ) && goat2_host_peer::thread_commands::thread_command_machine(&frame).is_some()
+    {
+        return Box::pin(route_merge_receipts(
+            host,
+            frame,
+            caller_run,
+            conn_id,
+            conn_alive,
+            restrict_workspace,
+        ));
+    }
+    // Workspace operations belong to the target host, including their read reservations,
+    // idempotency receipts and phone authorization. Never consult a colliding local thread.
+    if caller_run.is_none()
+        && matches!(
+            frame,
+            Command::GetThreadWorkspaceStatus { .. }
+                | Command::RestoreThreadWorkspace { .. }
+                | Command::ChangeThreadWorkspace { .. }
+                | Command::HandoffWorktree { .. }
+                | Command::RemoveWorktree { .. }
+        )
+        && is_remote_control(host, &frame)
+    {
+        return Box::pin(forward_thread_command(host, frame, restrict_workspace));
+    }
     Box::pin(handle_merge_back_inner(
         host,
         frame,
@@ -1692,6 +1773,44 @@ fn box_handle_merge_back_inner<'a>(
         conn_alive,
         restrict_workspace,
     ))
+}
+
+#[inline(never)]
+async fn route_merge_receipts(
+    host: &Host,
+    mut frame: Command,
+    caller_run: Option<CallerRun>,
+    conn_id: u64,
+    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+    restrict_workspace: bool,
+) -> CommandReply {
+    let machine = goat2_host_peer::thread_commands::thread_command_machine(&frame)
+        .expect("machine checked before routing")
+        .0
+        .clone();
+    if crate::mcp::remote_dispatch::local_device_id(host)
+        .await
+        .as_deref()
+        == Some(machine.node_id.as_str())
+    {
+        goat2_host_peer::thread_commands::clear_thread_command_machine(&mut frame);
+        return box_handle_merge_back_inner(
+            host,
+            frame,
+            caller_run,
+            conn_id,
+            conn_alive,
+            restrict_workspace,
+        )
+        .await;
+    }
+    if caller_run.is_some() {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "a run cannot control a thread on another machine",
+        ));
+    }
+    Box::pin(forward_thread_command(host, frame, false)).await
 }
 
 #[inline(never)]
@@ -1728,6 +1847,12 @@ fn is_reserved_read_command(frame: &Command) -> bool {
 
 pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     handle_for_connection(host, 0, None, frame, false).await
+}
+
+/// Apply phone workspace authorization on the owner before looking up command receipts.
+pub(crate) async fn handle_remote_phone_workspace(host: &Host, frame: Command) -> CommandReply {
+    authorize_phone_workspace_change(host, &frame).await?;
+    handle_for_connection(host, 0, None, frame, true).await
 }
 
 pub(crate) async fn handle_for_connection(
@@ -1898,16 +2023,29 @@ fn is_remote_control(host: &Host, frame: &Command) -> bool {
 }
 
 /// Forwards a person's command to the machine it names (see [is_remote_control]).
+async fn forward_thread_command(host: &Host, frame: Command, from_phone: bool) -> CommandReply {
+    if frame.client_request_id().is_none_or(str::is_empty) {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        ));
+    }
+    remote_control_command(host, frame, from_phone)
+        .await
+        .map_err(|refusal| refusal.error)
+}
+
 async fn remote_control_command(
     host: &Host,
     frame: Command,
+    from_phone: bool,
 ) -> Result<crate::api::CommandValue, Refused> {
     let Some(machine) = goat2_host_peer::thread_commands::thread_command_machine(&frame)
         .map(|(machine, _)| machine.clone())
     else {
         return Err(command_error(Reason::InvalidRequest, "not a remote command").into());
     };
-    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame)
+    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame, from_phone)
         .await
         .map_err(Refused::passing_error)
 }
@@ -1950,7 +2088,7 @@ async fn remote_side_chat_fork(
             "clientRequestId is empty",
         )));
     }
-    Ok(Box::pin(remote_control_command(host, frame))
+    Ok(Box::pin(remote_control_command(host, frame, false))
         .await
         .map_err(|refused| refused.error))
 }
@@ -1973,9 +2111,94 @@ async fn remote_secret_answer(host: &Host, frame: Command, from_run: bool) -> Co
             "clientRequestId is empty",
         ));
     }
-    Box::pin(remote_control_command(host, frame))
+    Box::pin(remote_control_command(host, frame, false))
         .await
         .map_err(|refused| refused.error)
+}
+
+// Keep the merge-back admission future out of the common command handler's stack frame.
+#[inline(never)]
+fn box_merge_back_admission<'a>(
+    host: &'a Host,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+    key: String,
+    command_label: &'static str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(async move {
+        let guard = host.inner.command_lock.lock(command_label).await;
+        let (mut receiver, deduped) = {
+            // Lock order: sessions (the shutdown fence) -> REFRESH_ADMISSION -> dedupe ->
+            // in_flight. These are synchronous locks and none is held across an await.
+            let _sessions = host.inner.sessions.lock().expect("sessions");
+            if host.is_shutting_down() {
+                return Err(command_error(Reason::NotAvailable, "host is shutting down"));
+            }
+            let args = dedupe_args(&frame);
+            let admission = fork_admission(host, &key, &args, true);
+            match admission {
+                RefreshAdmission::Reply(reply) => return *reply,
+                RefreshAdmission::Wait(receiver) => (receiver, true),
+                RefreshAdmission::Run(answered) => {
+                    let receiver = answered.subscribe();
+                    let owned_host = host.clone();
+                    let task = tokio::spawn(async move {
+                        let mut finish = FinishInFlight {
+                            host: &owned_host,
+                            key: &key,
+                            answered: Some(answered),
+                            persist_unknown_on_drop: false,
+                            unknown_on_drop: true,
+                        };
+                        #[cfg(test)]
+                        if !pause_test_merge(&owned_host, &key).await {
+                            return;
+                        }
+                        let executed = merge_back(&owned_host, frame, caller_run).await;
+                        let _guard = owned_host.inner.command_lock.lock(command_label).await;
+                        // The durable receipt, including its expiry and uncertain states, is the
+                        // authority for every completed retry. Keep only the key for conflicts.
+                        let preserve = owned_host
+                            .inner
+                            .dedupe
+                            .lock()
+                            .expect("dedupe")
+                            .contains_key(&key)
+                            && executed.as_ref().err().is_some_and(|e| {
+                                matches!(
+                                    e.error.reason.as_str(),
+                                    "idempotency_conflict" | "unknown_outcome"
+                                )
+                            });
+                        let reply = if preserve {
+                            executed.map_err(|e| e.error)
+                        } else {
+                            remember(&owned_host, key.clone(), args, executed, false, true)
+                        };
+                        finish.answer(reply);
+                    });
+                    let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
+                    tasks.retain(|task| !task.is_finished());
+                    tasks.push(task);
+                    (receiver, false)
+                }
+            }
+        };
+        drop(guard);
+        let reply = match receiver.wait_for(Option::is_some).await {
+            Ok(reply) => reply.clone().expect("checked"),
+            Err(_) => Err(command_error(
+                Reason::UnknownOutcome,
+                "merge-back command stopped",
+            )),
+        };
+        reply.map(|mut value| {
+            if deduped {
+                value.deduped = Some(true);
+            }
+            value
+        })
+    })
 }
 
 async fn handle_merge_back_inner(
@@ -2140,78 +2363,7 @@ async fn handle_merge_back_inner(
         Err(frame) => frame,
     };
     if matches!(frame, Command::MergeBack { .. }) {
-        let guard = host.inner.command_lock.lock(command_label).await;
-        let (mut receiver, deduped) = {
-            // Lock order: sessions (the shutdown fence) -> REFRESH_ADMISSION -> dedupe ->
-            // in_flight. These are synchronous locks and none is held across an await.
-            let _sessions = host.inner.sessions.lock().expect("sessions");
-            if host.is_shutting_down() {
-                return Err(command_error(Reason::NotAvailable, "host is shutting down"));
-            }
-            let args = dedupe_args(&frame);
-            let admission = fork_admission(host, &key, &args, true);
-            match admission {
-                RefreshAdmission::Reply(reply) => return *reply,
-                RefreshAdmission::Wait(receiver) => (receiver, true),
-                RefreshAdmission::Run(answered) => {
-                    let receiver = answered.subscribe();
-                    let owned_host = host.clone();
-                    let task = tokio::spawn(async move {
-                        let mut finish = FinishInFlight {
-                            host: &owned_host,
-                            key: &key,
-                            answered: Some(answered),
-                            persist_unknown_on_drop: false,
-                            unknown_on_drop: true,
-                        };
-                        #[cfg(test)]
-                        if !pause_test_merge(&owned_host, &key).await {
-                            return;
-                        }
-                        let executed = merge_back(&owned_host, frame, caller_run).await;
-                        let _guard = owned_host.inner.command_lock.lock(command_label).await;
-                        // The durable receipt, including its expiry and uncertain states, is the
-                        // authority for every completed retry. Keep only the key for conflicts.
-                        let preserve = owned_host
-                            .inner
-                            .dedupe
-                            .lock()
-                            .expect("dedupe")
-                            .contains_key(&key)
-                            && executed.as_ref().err().is_some_and(|e| {
-                                matches!(
-                                    e.error.reason.as_str(),
-                                    "idempotency_conflict" | "unknown_outcome"
-                                )
-                            });
-                        let reply = if preserve {
-                            executed.map_err(|e| e.error)
-                        } else {
-                            remember(&owned_host, key.clone(), args, executed, false, true)
-                        };
-                        finish.answer(reply);
-                    });
-                    let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
-                    tasks.retain(|task| !task.is_finished());
-                    tasks.push(task);
-                    (receiver, false)
-                }
-            }
-        };
-        drop(guard);
-        let reply = match receiver.wait_for(Option::is_some).await {
-            Ok(reply) => reply.clone().expect("checked"),
-            Err(_) => Err(command_error(
-                Reason::UnknownOutcome,
-                "merge-back command stopped",
-            )),
-        };
-        return reply.map(|mut value| {
-            if deduped {
-                value.deduped = Some(true);
-            }
-            value
-        });
+        return box_merge_back_admission(host, frame, caller_run, key, command_label).await;
     }
     // refresh_providers has its own path: never the command lock (see refresh_command).
     if matches!(frame, Command::RefreshProviders { .. }) {
@@ -2248,11 +2400,19 @@ async fn handle_merge_back_inner(
     };
     crate::send_trace::mark("command_lock_acquired");
     let args = dedupe_args(&frame);
+    // Cached acknowledgements are valid only while the settings file still matches the host.
+    if matches!(frame, Command::ClientSettingsUpdate { .. }) {
+        host.inner
+            .appearance
+            .verify_client_disk()
+            .map_err(|e| command_error(Reason::NotAvailable, e))?;
+    }
     // execute_part is an exhaustive match and assigns every memory command to part 11.
     // Keep admission and completion serialized with other request IDs, but never hold the
     // global command lock while memory work runs. Detached execution keeps the reservation
     // alive when a client disconnects or times out during a spawn_blocking operation.
     if execute_part(&frame) == 11 {
+        let fresh_read = matches!(frame, Command::MemoryTurnReceipt { .. });
         let admission = {
             let _sessions = host.inner.sessions.lock().expect("sessions");
             if host.is_shutting_down() {
@@ -2277,7 +2437,7 @@ async fn handle_merge_back_inner(
                         let executed = Box::pin(execute_11(&owned_host, frame)).await;
                         let _guard = owned_host.inner.command_lock.lock(command_label).await;
                         let reply =
-                            remember(&owned_host, key.clone(), args, executed, false, false);
+                            remember(&owned_host, key.clone(), args, executed, false, fresh_read);
                         finish.answer(reply);
                     });
                     let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
@@ -2306,6 +2466,7 @@ async fn handle_merge_back_inner(
     let pull_receipt = matches!(&frame, Command::GitPull { .. });
     let checkout_receipt = matches!(&frame, Command::GitPreparePullRequestThread { .. });
     let git_receipt = checkout_receipt || pull_receipt;
+    let client_settings_receipt = matches!(&frame, Command::ClientSettingsUpdate { .. });
     let pr_write = super::command_receipts::is_pr_write(&frame);
     let durable = super::command_receipts::is_durable_receipt_command(&frame);
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
@@ -2334,6 +2495,9 @@ async fn handle_merge_back_inner(
         && let Some(reply) =
             box_find_command_receipt(host, &key, &args, receipt_best_effort, fork_worktree).await
     {
+        if client_settings_receipt {
+            return replay_client_settings(host, *reply);
+        }
         return *reply;
     }
     // Remote starts remain caller-owned so cancelling the caller drops the dial and releases
@@ -2557,6 +2721,9 @@ async fn handle_merge_back_inner(
             ));
         }
         if !entry.rerun {
+            if client_settings_receipt {
+                return replay_client_settings(host, entry.reply);
+            }
             return with_saved_path(entry.reply, &frame).map(|mut v| {
                 v.deduped = Some(true);
                 v
@@ -2763,15 +2930,17 @@ async fn handle_merge_back_inner(
         return reply;
     }
     // Reserve uncertain outcomes durably before any Git or forge mutation.
-    if git_receipt || pr_write {
+    if git_receipt || pr_write || client_settings_receipt {
         let key_host = host.clone();
         let keys = tokio::task::spawn_blocking(move || key_host.keys())
             .await
             .map_err(|_| {
                 command_error(Reason::NotAvailable, "command receipt store unavailable")
             })?;
-        if git_receipt {
-            let reserved = if pull_receipt {
+        if git_receipt || client_settings_receipt {
+            let reserved = if client_settings_receipt {
+                super::command_receipts::reserve_client_settings(&keys, &key, &args).await
+            } else if pull_receipt {
                 super::command_receipts::reserve_git_pull(&keys, &key, &args).await
             } else {
                 super::command_receipts::reserve_checkout(&keys, &key, &args).await
@@ -2823,6 +2992,12 @@ async fn handle_merge_back_inner(
             Command::FleetUpdateCheck { .. }
             | Command::IdentityRead { .. }
             | Command::IdentitySet { .. }
+            // Reads Tailscale, Pen (up to 5 s) and probes devices (1.5 s each): never under the command lock.
+            | Command::TailnetPeersList { .. }
+            // A code join waits on another machine and its person (up to 10 minutes): never under the command lock.
+            | Command::CodeJoinStart { .. }
+            | Command::CodeJoinFinish { .. }
+            | Command::CodeJoinAnswer { .. }
             // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
             | Command::OpencodexSync { .. }
             | Command::SearchAcpRegistry { .. }
@@ -2837,6 +3012,7 @@ async fn handle_merge_back_inner(
             // git, a snapshot and a folder move (P5-W): never under the command lock.
             | Command::RemoveWorktree { .. }
             | Command::RestoreThreadWorkspace { .. }
+            | Command::HandoffWorktree { .. }
             | Command::ChangeThreadWorkspace { .. }
             | Command::RevertCheckpoint { .. }
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
@@ -2865,7 +3041,9 @@ async fn handle_merge_back_inner(
             | Command::RespondWorktreeCleanupPreview { .. }
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
+            | Command::RetryMachine { .. }
             | Command::SetMachineInterest { .. }
+            | Command::SetMachineEnabled { .. }
             | Command::StartThread { machine: Some(_), .. }
         );
     let (guard, answered) = if alongside {
@@ -2955,12 +3133,19 @@ async fn handle_merge_back_inner(
             | Command::StopAgents { .. }
             | Command::BrowseDirectory { .. }
             | Command::ListBotNotes { .. }
+            | Command::ListBotProposals { .. }
+            | Command::ListBotWork { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::ComputerUsePermissions { .. }
             // ssh_hosts_list reads ~/.ssh again on every call (lane goat2_ssh_fleet_connect review R1 P2).
             | Command::SshHostsList { .. }
             // identity_read reads Pen and Tailscale again on every call (first run polls it after a save).
             | Command::IdentityRead { .. }
+            // tailnet_peers_list reads Tailscale and asks the devices again on every call.
+            | Command::TailnetPeersList { .. }
+            // A code join is a live session with Pen: a repeat starts or ends that session again, never a replay.
+            | Command::CodeJoinStart { .. }
+            | Command::CodeJoinFinish { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -2969,7 +3154,7 @@ async fn handle_merge_back_inner(
         pause_test_memory(&key).await;
     }
     let executed = if remote_control && caller_run.is_none() {
-        Box::pin(remote_control_command(host, frame)).await
+        Box::pin(remote_control_command(host, frame, false)).await
     } else {
         match caller_run {
             Some(caller) if matches!(frame, Command::SendInput { .. }) => {
@@ -2992,7 +3177,7 @@ async fn handle_merge_back_inner(
         Some(guard) => guard,
         None => host.inner.command_lock.lock(command_label).await,
     };
-    let executed = if git_receipt {
+    let executed = if git_receipt || client_settings_receipt {
         let reply_ref = match &executed {
             Ok(v) => Ok(v),
             Err(r) => Err(&r.error),
@@ -3001,7 +3186,10 @@ async fn handle_merge_back_inner(
         let keys = tokio::task::spawn_blocking(move || key_host.keys()).await;
         let stored = match keys {
             Ok(keys) => {
-                if pull_receipt {
+                if client_settings_receipt {
+                    super::command_receipts::finish_client_settings(&keys, &key, &args, reply_ref)
+                        .await
+                } else if pull_receipt {
                     super::command_receipts::finish_git_pull(&keys, &key, &args, reply_ref).await
                 } else {
                     super::command_receipts::finish_checkout(&keys, &key, &args, reply_ref).await
@@ -3010,7 +3198,11 @@ async fn handle_merge_back_inner(
             Err(_) => Err(()),
         };
         if stored.is_err() {
-            Err(command_error(Reason::UnknownOutcome, "The Git operation may have changed the repository; its outcome could not be recorded. Check the repository before using a new request.").into())
+            Err(command_error(Reason::UnknownOutcome, if client_settings_receipt {
+                "Client settings may have changed; the outcome could not be recorded. Check settings before using a new request."
+            } else {
+                "The Git operation may have changed the repository; its outcome could not be recorded. Check the repository before using a new request."
+            }).into())
         } else {
             executed.map_err(Refused::cached)
         }
@@ -3777,6 +3969,7 @@ async fn send_with_attachments(
     context_records: Vec<goat2_contracts::ComposerContextRecord>,
     client_request_id: String,
     caller_run: Option<CallerRun>,
+    model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 ) -> Executed {
     // Validate structured composer context records before persisting, binding, or enqueueing.
     if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
@@ -3881,6 +4074,7 @@ async fn send_with_attachments(
             context_records,
             mode: Some(mode),
             client_request_id,
+            model_override,
         },
     )
     .await;
@@ -3914,11 +4108,19 @@ async fn execute_send_for(host: &Host, frame: Command, caller_run: CallerRun) ->
         attachments,
         workspace_strategy,
         context_records,
+        model_override,
         ..
     } = frame
     else {
         unreachable!("only send_input reaches here")
     };
+    if model_override.is_some() {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "an agent run cannot override the model of a reply",
+        )
+        .into());
+    }
     if workspace_strategy.is_some() || thread_id != caller_run.thread_id {
         return Err(command_error(
             Reason::NotAvailable,
@@ -3935,6 +4137,7 @@ async fn execute_send_for(host: &Host, frame: Command, caller_run: CallerRun) ->
         context_records.unwrap_or_default(),
         client_request_id,
         Some(caller_run),
+        None,
     )
     .await
 }
@@ -4158,6 +4361,7 @@ async fn merge_back(host: &Host, frame: Command, caller_run: Option<CallerRun>) 
         request_hash: Some(digest),
         target_boundary: Some(cursor),
         caller_run,
+        model_override: None,
     };
     let (tx, rx) = oneshot::channel();
     if !host.send(&target_thread_id, Msg::Input(input, tx)) {
@@ -4270,9 +4474,11 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TrustMachine { .. }
         | Command::WorkspaceWriteFile { .. } => 0,
         Command::OpenMachine { .. }
+        | Command::RetryMachine { .. }
         | Command::LocateThread { .. }
         | Command::GetMachineNewThreadOptions { .. }
         | Command::SetMachineInterest { .. }
+        | Command::SetMachineEnabled { .. }
         | Command::StartThread { .. } => 1,
         Command::AnswerPhonePairing { .. }
         | Command::BrowseDirectory { .. }
@@ -4325,11 +4531,15 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::DeleteBot { .. }
         | Command::DeleteProviderInstance { .. }
         | Command::ListBotNotes { .. }
+        | Command::ListBotProposals { .. }
+        | Command::ResolveBotProposal { .. }
         | Command::RefreshProviders { .. }
         | Command::RestoreBot { .. }
         | Command::SetProviderInstance { .. }
         | Command::UpdateBot { .. }
         | Command::WorkStallWait { .. }
+        | Command::WorkStallStop { .. }
+        | Command::ListBotWork { .. }
         | Command::WriteBotNotes { .. } => 6,
         Command::AcceptAcpRegistryUrlAuth { .. }
         | Command::PrepareAcpRegistryAgent { .. }
@@ -4353,7 +4563,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
         | Command::UpdateProject { .. } => 8,
-        Command::RemoveMcpServer { .. }
+        Command::ClientSettingsUpdate { .. }
+        | Command::RemoveMcpServer { .. }
         | Command::RescanGlobalSkills { .. }
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
@@ -4380,8 +4591,13 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeSettings { .. }
         | Command::SubscribeUsage { .. }
         | Command::SubscribePreviewFrames { .. }
+        | Command::LiveViewTakeControl { .. }
+        | Command::LiveViewReleaseControl { .. }
+        | Command::LiveViewInput { .. }
         | Command::QueryUsage { .. }
+        | Command::ClientSettingsGet { .. }
         | Command::KeybindingsGet { .. }
+        | Command::MeasureStorage { .. }
         | Command::KeybindingsSave { .. }
         | Command::SubscribeProjectClones { .. }
         | Command::SubscribeProjects { .. }
@@ -4401,6 +4617,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::Unsubscribe { .. }
         | Command::ReadPage { .. }
         | Command::ResyncItem { .. }
+        | Command::VcsCommits { .. }
         | Command::VcsDiff { .. }
         | Command::VcsPatch { .. }
         | Command::VcsDiffFileContents { .. }
@@ -4481,6 +4698,10 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SshHostsList { .. }
         | Command::SshConnect { .. }
         | Command::SshForget { .. }
+        | Command::CodeJoinStart { .. }
+        | Command::CodeJoinFinish { .. }
+        | Command::CodeJoinAnswer { .. }
+        | Command::TailnetPeersList { .. }
         | Command::IdentityRead { .. }
         | Command::IdentitySet { .. }
         | Command::FleetUpdateCheck { .. }
@@ -5000,6 +5221,60 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
+        Command::CodeJoinStart { address, name, .. } => {
+            let address = address
+                .parse::<std::net::IpAddr>()
+                .map_err(|_| command_error(Reason::InvalidRequest, "invalid address"))?;
+            let started = host
+                .code_join_state()
+                .start(&host.inner.opts.data_dir, address, name)
+                .await
+                .map_err(code_join_error)?;
+            Ok(CommandValue {
+                code_join_started: Some(Box::new(started)),
+                ..CommandValue::default()
+            })
+        }
+        Command::CodeJoinFinish {
+            join_id, confirm, ..
+        } => {
+            let result = host
+                .code_join_state()
+                .finish(&join_id, confirm)
+                .await
+                .map_err(code_join_error)?;
+            if result.outcome == goat2_contracts::CodeJoinOutcome::Joined {
+                // The fleet changed under this host: the status feed shows the new machine count.
+                host.inner.sched.touch();
+            }
+            Ok(CommandValue {
+                code_join_result: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::CodeJoinAnswer { id, accept, .. } => {
+            let answer = host
+                .code_join_state()
+                .answer(&host.inner.opts.data_dir, &id, accept)
+                .await
+                .map_err(code_join_error)?;
+            Ok(CommandValue {
+                code_join_answer: Some(Box::new(answer)),
+                ..CommandValue::default()
+            })
+        }
+        Command::TailnetPeersList { .. } => {
+            let peers = crate::tailnet::list(
+                &host.inner.opts.data_dir,
+                host.identity_probes(),
+                host.goat_probe(),
+            )
+            .await;
+            Ok(CommandValue {
+                tailnet_peers: Some(Box::new(peers)),
+                ..CommandValue::default()
+            })
+        }
         Command::IdentityRead { .. } => {
             let identity =
                 crate::identity::read(&host.inner.opts.data_dir, host.identity_probes()).await;
@@ -5369,6 +5644,80 @@ async fn execute_1(
 ) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::RetryMachine { machine, .. } => {
+            if crate::api::WsHost::this_machine(host)
+                .is_some_and(|local| local.node_id == machine.node_id)
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "the local machine cannot be retried",
+                )
+                .into());
+            }
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let Some(links) = links else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                ));
+            };
+            match links.retry_machine(&machine.node_id) {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::pen_links::MachineOpError::NotFound) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no authorized remote machine matches that device id",
+                )
+                .into()),
+                Err(crate::pen_links::MachineOpError::IdentityMismatch) => Err(command_error(
+                    Reason::IdentityChanged,
+                    "the remote machine failed Pen 2 identity verification",
+                )
+                .into()),
+                Err(crate::pen_links::MachineOpError::VersionMismatch) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the remote machine runs an incompatible mesh protocol version",
+                )),
+                Err(
+                    crate::pen_links::MachineOpError::Unreachable
+                    | crate::pen_links::MachineOpError::InvalidInterest,
+                ) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the remote machine cannot be retried",
+                )),
+            }
+        }
+        Command::SetMachineEnabled {
+            machine, enabled, ..
+        } => {
+            if crate::api::WsHost::this_machine(host)
+                .is_some_and(|local| local.node_id == machine.node_id)
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "the local machine cannot be switched off here",
+                )
+                .into());
+            }
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let Some(links) = links else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                ));
+            };
+            match links.set_machine_enabled(&machine.node_id, enabled) {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::pen_links::MachineEnableError::NotFound) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no authorized remote machine matches that device id",
+                )
+                .into()),
+                Err(crate::pen_links::MachineEnableError::Persist(_)) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the machine setting could not be saved",
+                )),
+            }
+        }
         Command::OpenMachine { machine, .. } => {
             if crate::api::WsHost::this_machine(host)
                 .is_some_and(|local| local.node_id == machine.node_id)
@@ -5733,6 +6082,7 @@ async fn execute_1(
                         context_records,
                         mode: None,
                         client_request_id,
+                        model_override: None,
                     },
                 )
                 .await
@@ -6087,88 +6437,8 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         }
         // C5-39 remove_worktree (P5-W, worktree/remove_host.rs): keyed. Refusals made before the
         // folder moved pass (a same-key retry runs again); an outcome after it is unknown and kept.
-        Command::RemoveWorktree {
-            client_request_id,
-            path,
-            thread_id,
-            force,
-            delete_branch,
-            delete_unsaved_branch,
-            ..
-        } => {
-            use crate::worktree::remove_host::{
-                RemoveRefusal, RemoveRequest, host_remove_worktree_keyed,
-            };
-            let args = serde_json::json!([
-                path.as_ref().map(|p| p.as_str()),
-                thread_id.as_ref().map(|t| t.as_str()),
-                force,
-                delete_branch,
-                delete_unsaved_branch
-            ])
-            .to_string();
-            use goat2_contracts::AgentSurfaceErrorCode as Code;
-            let request = RemoveRequest {
-                path: path.map(|p| std::path::PathBuf::from(p.as_str())),
-                thread_id: thread_id.map(|t| t.as_str().to_string()),
-                force: force.unwrap_or(false),
-                delete_branch: delete_branch.unwrap_or(false),
-                delete_unsaved_branch: delete_unsaved_branch.unwrap_or(false),
-                cleanup: false,
-                pending: None,
-            };
-            let refuse = |code: Code, reason: &str, message: String| Refused {
-                error: CommandError {
-                    code,
-                    reason: reason.to_string(),
-                    message,
-                    retryable: false,
-                    details: None,
-                },
-                passing: true,
-                reconcile_fork: false,
-            };
-            // Receipts (replay, pending before the move, outcome after) live in remove_host.rs.
-            match Box::pin(host_remove_worktree_keyed(
-                host,
-                &client_request_id,
-                &args,
-                &request,
-            ))
-            .await
-            {
-                Ok(removal) => Ok(CommandValue {
-                    worktree_removal: Some(Box::new(removal)),
-                    ..CommandValue::default()
-                }),
-                Err(RemoveRefusal::Conflict(m)) => {
-                    Err(command_error(Reason::IdempotencyConflict, m).into())
-                }
-                Err(RemoveRefusal::Busy(m)) => Err(refuse(Code::FailedPrecondition, "busy", m)),
-                Err(RemoveRefusal::MainCheckout(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "main_checkout", m))
-                }
-                Err(RemoveRefusal::ProjectFolder(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "project_folder", m))
-                }
-                Err(RemoveRefusal::UnsavedWork(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "unsaved_work", m))
-                }
-                Err(RemoveRefusal::InUse(m)) => Err(refuse(Code::Conflict, "in_use", m)),
-                Err(RemoveRefusal::NotAWorktree(m)) => {
-                    Err(refuse(Code::NotFound, "not_a_worktree", m))
-                }
-                Err(RemoveRefusal::Unavailable(m)) => {
-                    Err(Refused::passing(Reason::NotAvailable, m))
-                }
-                // A GOAT 2 reason (v1 branchBlocker's default-branch refusal), passing.
-                Err(RemoveRefusal::DefaultBranch(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "default_branch", m))
-                }
-                Err(RemoveRefusal::Unknown(m)) => {
-                    Err(command_error(Reason::UnknownOutcome, m).into())
-                }
-            }
+        frame @ Command::RemoveWorktree { .. } => {
+            Box::pin(remove_worktree_command(host, frame, None)).await
         }
         // C5-36: a URL to PUT one attachment's bytes to (assets/uploads.rs). The thread's upload
         // record keeps the answer, so the same key replays it after a restart or once the command
@@ -6181,7 +6451,8 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         } => create_attachment_upload_boxed(host, client_request_id, thread_id, attachment).await,
         // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
         // slice 4's host part serves cancel_phone_invite; until then it passes, so a resend runs again then
-        // C5-38: answered above where crate::cua::status serves it (macOS); elsewhere it passes
+        // C5-38 / WL-101 / WL-201: answered above where crate::cua::status serves it (macOS,
+        // Windows, and Linux); elsewhere it passes
         // C5-47: list_computer_use_apps is answered above as a reserved read; revoke_computer_use_app
         // is a keyed write for UI clients only (never exposed to MCP).
         Command::ListComputerUseApps { .. } => Err(Refused::passing(
@@ -6327,6 +6598,112 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
     }
 }
 
+pub(crate) async fn remove_peer_thread_worktree(
+    host: &Host,
+    frame: Command,
+    key: &str,
+) -> CommandReply {
+    Box::pin(remove_worktree_command(host, frame, Some(key)))
+        .await
+        .map_err(|refusal| refusal.error)
+}
+
+async fn remove_worktree_command(host: &Host, frame: Command, peer_key: Option<&str>) -> Executed {
+    let Command::RemoveWorktree {
+        client_request_id,
+        path,
+        thread_id,
+        force,
+        delete_branch,
+        delete_unsaved_branch,
+        ..
+    } = frame
+    else {
+        return Err(command_error(Reason::InvalidRequest, "Expected remove_worktree").into());
+    };
+    use crate::worktree::remove_host::{
+        RemoveRefusal, RemoveRequest, host_remove_worktree_keyed, host_remove_worktree_peer_keyed,
+    };
+    let args = serde_json::json!([
+        path.as_ref().map(|p| p.as_str()),
+        thread_id.as_ref().map(|t| t.as_str()),
+        force,
+        delete_branch,
+        delete_unsaved_branch
+    ])
+    .to_string();
+    use goat2_contracts::AgentSurfaceErrorCode as Code;
+    let request = RemoveRequest {
+        path: path.map(|p| std::path::PathBuf::from(p.as_str())),
+        thread_id: thread_id.map(|t| t.as_str().to_string()),
+        force: force.unwrap_or(false),
+        delete_branch: delete_branch.unwrap_or(false),
+        delete_unsaved_branch: delete_unsaved_branch.unwrap_or(false),
+        cleanup: false,
+        pending: None,
+    };
+    let refuse = |code: Code, reason: &str, message: String| Refused {
+        error: CommandError {
+            code,
+            reason: reason.to_string(),
+            message,
+            retryable: false,
+            details: None,
+        },
+        passing: true,
+        reconcile_fork: false,
+    };
+    // Receipts (replay, pending before the move, outcome after) live in remove_host.rs.
+    let removed = match peer_key {
+        Some(key) => Box::pin(host_remove_worktree_peer_keyed(host, key, &args, &request)).await,
+        None => {
+            Box::pin(host_remove_worktree_keyed(
+                host,
+                &client_request_id,
+                &args,
+                &request,
+            ))
+            .await
+        }
+    };
+    match removed {
+        Ok(removal) => Ok(CommandValue {
+            worktree_removal: Some(Box::new(removal)),
+            ..CommandValue::default()
+        }),
+        Err(e @ RemoveRefusal::RemoteBranchDeletionUnsupported) => Err(refuse(
+            Code::FailedPrecondition,
+            "remote_branch_delete_unsupported",
+            e.message().to_owned(),
+        )),
+        Err(RemoveRefusal::Conflict(m)) => {
+            Err(command_error(Reason::IdempotencyConflict, m).into())
+        }
+        Err(RemoveRefusal::Busy(m)) => Err(refuse(Code::FailedPrecondition, "busy", m)),
+        Err(RemoveRefusal::MainCheckout(m)) => {
+            Err(refuse(Code::FailedPrecondition, "main_checkout", m))
+        }
+        Err(RemoveRefusal::ProjectFolder(m)) => {
+            Err(refuse(Code::FailedPrecondition, "project_folder", m))
+        }
+        Err(RemoveRefusal::UnsavedWork(m)) => {
+            Err(refuse(Code::FailedPrecondition, "unsaved_work", m))
+        }
+        Err(RemoveRefusal::InUse(m)) => Err(refuse(Code::Conflict, "in_use", m)),
+        Err(RemoveRefusal::NotAWorktree(m)) => Err(refuse(Code::NotFound, "not_a_worktree", m)),
+        Err(RemoveRefusal::Unavailable(m)) => Err(Refused::passing(Reason::NotAvailable, m)),
+        // A GOAT 2 reason (v1 branchBlocker's default-branch refusal), passing.
+        Err(RemoveRefusal::DefaultBranch(m)) => {
+            Err(refuse(Code::FailedPrecondition, "default_branch", m))
+        }
+        Err(RemoveRefusal::Unknown(m)) => Err(command_error(Reason::UnknownOutcome, m).into()),
+        // Only an MCP call of the Pool's main bot carries a brain deadline.
+        Err(RemoveRefusal::BrainFenced(m)) => {
+            Err(refuse(Code::FailedPrecondition, "brain_fenced", m))
+        }
+    }
+}
+
 #[allow(unused_variables)]
 async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
     let store = host.inner.store.clone();
@@ -6339,11 +6716,58 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             attachments,
             workspace_strategy,
             context_records,
+            model_override,
             ..
         } => {
             let context_records = context_records.unwrap_or_default();
             if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
                 return Err(command_error(Reason::InvalidRequest, msg).into());
+            }
+            if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id)
+                && bot.role == goat2_contracts::BotRole::Main
+            {
+                // Unreadable preferences (newer or corrupt file, deleted saved file) never block the main bot:
+                // they cannot show a welcome in progress, and the web asks for a model before its first send.
+                let prefs = host
+                    .inner
+                    .appearance
+                    .read_preferences()
+                    .inspect_err(|error| tracing::warn!(%error, "client preferences unreadable; main-bot send guard skipped"))
+                    .ok();
+                if prefs.is_some_and(|prefs| {
+                    prefs.onboarding_started_at.is_some() || prefs.onboarding_completed_at.is_some()
+                }) && crate::bot::registry::default_model_chosen_by_host(host, &bot)
+                {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        "Choose a model for GOAT before sending your message.",
+                    )
+                    .into());
+                }
+            }
+            // Bot model policy: a one-reply override is checked before anything is written; a
+            // host with the policy off refuses it (never runs the thread's model in its place).
+            if let Some(model_override) = &model_override {
+                let card = store
+                    .card(&thread_id)
+                    .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+                use crate::bot::model_policy::{OverrideRefusal, admit_override, command_refusal};
+                match admit_override(host, &card.engine.model_selection, model_override) {
+                    Ok(()) => {}
+                    Err(OverrideRefusal::Off) => {
+                        return Err(command_error(
+                            Reason::NotAvailable,
+                            "this host does not run one-reply model overrides (bot model policy off)",
+                        )
+                        .into());
+                    }
+                    Err(OverrideRefusal::Invalid(why)) => {
+                        return Err(command_error(Reason::InvalidRequest, why).into());
+                    }
+                    Err(OverrideRefusal::Unavailable(unavailable)) => {
+                        return Err(Refused::passing_error(command_refusal(&unavailable)));
+                    }
+                }
             }
             if crate::bot::registry::bot_of_thread(host, &thread_id)
                 .is_some_and(|b| b.archived_at.is_some())
@@ -6411,6 +6835,7 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 context_records,
                 client_request_id,
                 None,
+                model_override,
             )
             .await
         }
@@ -6697,6 +7122,20 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     .into());
                 }
             }
+            // Bot model policy: options the picked model does not offer are refused before anything
+            // changes (with the policy off they are dropped, as before).
+            if let Some(selection) = &model_selection
+                && let Some(card) = store.card(&thread_id)
+                && let Err(unavailable) = crate::bot::model_policy::explicit_pick(
+                    host,
+                    selection,
+                    selection.instance_id != card.engine.provider_instance_id,
+                )
+            {
+                return Err(Refused::passing_error(
+                    crate::bot::model_policy::command_refusal(&unavailable),
+                ));
+            }
             // Bot threads share one unified cross-provider switching path with `update_bot`
             // (unstarted move, idle handoff, deferred switch while running, option sanitization).
             if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id) {
@@ -6706,6 +7145,19 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                         "this bot is archived; restore it before changing its settings",
                     )
                     .into());
+                }
+                // The bot's backup models must still fit its new model (consent is per provider),
+                // checked before anything is written.
+                if let Some(selection) = &model_selection
+                    && let Err(why) = goat2_contracts::validate_approved_fallbacks(
+                        selection,
+                        &bot.approved_fallbacks,
+                    )
+                {
+                    return Err(Refused::passing_error(command_error(
+                        Reason::InvalidRequest,
+                        crate::bot::commands::backups_refused(&why),
+                    )));
                 }
                 if interaction_mode.is_some() {
                     change(
@@ -6884,6 +7336,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             purpose,
             face,
             model_selection,
+            approved_fallbacks,
             ..
         } => {
             if name.trim().is_empty() {
@@ -6926,7 +7379,12 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 .into());
             }
             let model_selection =
-                crate::bot::models::sanitize_selection_options(host, &model_selection, false);
+                crate::bot::model_policy::explicit_pick(host, &model_selection, false).map_err(
+                    |u| Refused::passing_error(crate::bot::model_policy::command_refusal(&u)),
+                )?;
+            let approved_fallbacks = approved_fallbacks.unwrap_or_default();
+            goat2_contracts::validate_approved_fallbacks(&model_selection, &approved_fallbacks)
+                .map_err(|why| Refused::from(command_error(Reason::InvalidRequest, why)))?;
             let profile = crate::bot::registry::create_bot(
                 host,
                 name,
@@ -6936,6 +7394,17 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 BotRole::Member,
             )
             .map_err(store_error)?;
+            // Saved after the bot exists: a crash between leaves it without backups (it never
+            // switches model by itself), never with an unchecked list.
+            let profile = if approved_fallbacks.is_empty() {
+                profile
+            } else {
+                crate::bot::registry::update_bot(host, &profile.bot_id, |b| {
+                    b.approved_fallbacks = approved_fallbacks
+                })
+                .map_err(store_error)?
+                .unwrap_or(profile)
+            };
             // A bot created after the catalog was published gets its model resolved too.
             crate::bot::models::request(host);
             Ok(CommandValue {
@@ -7042,6 +7511,8 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             default_model_selection,
             instructions,
             exclude_shared_memory,
+            tools,
+            approved_fallbacks,
             ..
         } => crate::bot::commands::update_bot_with_memory_isolation(
             host,
@@ -7052,6 +7523,8 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 face,
                 default_model_selection,
                 instructions,
+                tools,
+                approved_fallbacks,
             },
             exclude_shared_memory,
         )
@@ -7066,9 +7539,70 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::DeleteBot { bot_id, .. } => crate::bot::commands::delete_bot(host, &bot_id)
             .await
             .map_err(Refused::from),
+        Command::ListBotProposals { .. } => crate::bot::proposals::list(host)
+            .await
+            .map_err(Refused::from),
+        Command::ResolveBotProposal {
+            proposal_id,
+            accept,
+            ..
+        } => crate::bot::proposals::resolve(host, &proposal_id, accept)
+            .await
+            .map_err(Refused::from),
         Command::ListBotNotes { bot_id, .. } => crate::bot::commands::list_bot_notes(host, &bot_id)
             .await
             .map_err(Refused::from),
+        Command::ListBotWork { bot_id, .. } => {
+            if host.bot(&bot_id).is_none() {
+                return Err(Refused::from(command_error(
+                    Reason::BotNotFound,
+                    "bot not found",
+                )));
+            }
+            let rows = if crate::bot::watchdog::serves_rows(host) {
+                crate::bot::watchdog::work_rows(host, &bot_id)
+            } else {
+                Vec::new()
+            };
+            Ok(CommandValue {
+                bot_id: Some(bot_id.clone()),
+                bot_work: Some(rows),
+                ..Default::default()
+            })
+        }
+        Command::WorkStallStop {
+            thread_id,
+            run_id,
+            last_activity_at,
+            ..
+        } => {
+            if !crate::bot::watchdog::serves_rows(host) {
+                return Err(Refused::from(command_error(
+                    Reason::NotAvailable,
+                    "the bot work watchdog is not enabled",
+                )));
+            }
+            if crate::bot::watchdog::stall_can_stop(host, &thread_id, &run_id, &last_activity_at) {
+                #[cfg(test)]
+                pause_stall_stop(&thread_id).await;
+                let stopped = ask(host, &thread_id, |reply| Msg::StopStalled {
+                    run_id,
+                    last_activity_at,
+                    reply,
+                })
+                .await?;
+                if stopped.is_some() {
+                    return Ok(CommandValue {
+                        thread_id: Some(thread_id),
+                        ..Default::default()
+                    });
+                }
+            }
+            Err(Refused::from(command_error(
+                Reason::ThreadNotFound,
+                "no tracked work of this thread is on that run",
+            )))
+        }
         Command::WorkStallWait {
             thread_id,
             run_id,
@@ -7096,6 +7630,33 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             .await
             .map_err(Refused::from),
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[cfg(test)]
+type StallStopHook = (
+    goat2_contracts::ThreadId,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+#[cfg(test)]
+pub(crate) static STALL_STOP_HOOK: std::sync::Mutex<Option<StallStopHook>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+async fn pause_stall_stop(thread: &goat2_contracts::ThreadId) {
+    let hook = {
+        let mut slot = STALL_STOP_HOOK.lock().unwrap();
+        if slot.as_ref().is_some_and(|(id, _, _)| id == thread) {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    if let Some((_, entered, resume)) = hook {
+        let _ = entered.send(());
+        let _ = resume.await;
     }
 }
 
@@ -7138,6 +7699,13 @@ async fn execute_7(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             })
         }
         Command::ProviderAuthLogout { instance_id, .. } => {
+            if host
+                .inner
+                .providers
+                .can_logout_instance(instance_id.as_str())
+            {
+                host.stop_sessions_for_instance(instance_id.as_str()).await;
+            }
             let state = host
                 .inner
                 .providers
@@ -7348,10 +7916,11 @@ async fn execute_8(
             )
             .await
         }
-        Command::HandoffWorktree { .. } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "this command is not available in this host build yet",
-        )),
+        frame @ Command::HandoffWorktree { .. } => {
+            crate::mcp::part5_ops::box_person_worktree_handoff(host, frame)
+                .await
+                .map_err(Refused::passing_error)
+        }
         // C5-15 project commands for the UI (lane P5-P), over the projects module on a blocking thread.
         Command::CreateProject { .. }
         | Command::UpdateProject { .. }
@@ -7365,6 +7934,16 @@ async fn execute_8(
 async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::ClientSettingsUpdate { patch, .. } => {
+            let value = WsHost::update_client_preferences(host, patch).map_err(Refused::from)?;
+            Ok(CommandValue {
+                onboarding_started_at: value.onboarding_started_at,
+                onboarding_completed_at: value.onboarding_completed_at,
+                default_model_selection: value.default_model_selection,
+                main_bot_model_chosen_by_person: WsHost::main_bot_model_chosen_by_person(host),
+                ..CommandValue::default()
+            })
+        }
         // docs/structure/71 I-2: absent fields stay; the change is saved before it is published to
         // subscribe_settings, which carries the new value (the answer has none).
         Command::UpdateSettings {
@@ -9584,7 +10163,7 @@ pub(crate) fn driver_display_name(driver: &str) -> &str {
     }
 }
 
-fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
+pub(crate) fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
     if thread_ids.is_empty() {
         return;
     }
@@ -9603,7 +10182,7 @@ fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
     host.track(&cleanup);
 }
 
-fn spawn_release_thread_devices(host: &Host, thread_ids: Vec<ThreadId>) {
+pub(crate) fn spawn_release_thread_devices(host: &Host, thread_ids: Vec<ThreadId>) {
     if thread_ids.is_empty() {
         return;
     }
@@ -9706,6 +10285,8 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
         .iter()
         .enumerate()
         .filter(|(i, c)| *i < 50 || c.status != ThreadStatus::Idle)
+        // Sequence one is thread.created. It holds no input.accepted to restore.
+        .filter(|(_, c)| c.applied_seq > 1)
         .map(|(_, c)| c.id.clone())
         .collect();
     let found = tokio::task::spawn_blocking(move || {
@@ -9731,6 +10312,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
                             context_records: input.context_records,
                             first_input,
                             project_id: project_id.clone(),
+                            model_override: input.model_override,
                         };
                         found.push((
                             line.at,
@@ -9767,8 +10349,25 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
     }
 }
 
+impl Host {
+    fn project_card_mode(&self, card: ThreadCard) -> ThreadCard {
+        let mut card = self.with_fence(card);
+        if card.machine.is_none() {
+            card.interaction_mode = Some(if self.supplied_card_in_plan_mode(&card) {
+                goat2_contracts::ProviderInteractionMode::Plan
+            } else {
+                goat2_contracts::ProviderInteractionMode::Default
+            });
+        }
+        card
+    }
+}
+
 #[async_trait]
 impl WsHost for Host {
+    fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
     fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
         self.inner
             .auto_update
@@ -9800,6 +10399,9 @@ impl WsHost for Host {
     fn soft_delete_receipts(&self) -> Option<bool> {
         Some(Host::soft_delete_receipts_enabled(self))
     }
+    fn bot_model_policy(&self) -> bool {
+        crate::bot::model_policy::enabled(self)
+    }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
         self.overlaid_threads()
     }
@@ -9827,11 +10429,40 @@ impl WsHost for Host {
     fn serves_bot_stall_alerts(&self) -> bool {
         self.options().bot_watchdog
     }
+    fn serves_bot_stall_stop(&self) -> bool {
+        self.options().bot_watchdog
+    }
+    fn serves_bot_work_ledger(&self) -> bool {
+        crate::bot::watchdog::serves_rows(self)
+    }
+    fn bot_work_rows(&self, bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
+        if !crate::bot::watchdog::serves_rows(self) {
+            return Vec::new();
+        }
+        crate::bot::watchdog::work_rows(self, bot_id)
+    }
     fn serves_ssh_connect(&self) -> bool {
         true
     }
+    fn serves_bot_proposals(&self) -> bool {
+        self.options().bot_proposals_enabled
+    }
+    fn serves_bot_tools(&self) -> bool {
+        self.inner.opts.bot_tools_enabled
+    }
     fn serves_machine_identity(&self) -> bool {
         true
+    }
+    fn serves_tailnet_peers(&self) -> bool {
+        true
+    }
+    fn serves_code_join(&self) -> bool {
+        true
+    }
+    fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
+        let sched = self.inner.sched.clone();
+        self.code_join_state()
+            .waiting(&self.inner.opts.data_dir, Arc::new(move || sched.touch()))
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.memory.clone())
@@ -9969,15 +10600,17 @@ impl WsHost for Host {
     }
 
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {
-        let mut card = self.with_fence(card);
-        if card.machine.is_none() {
-            card.interaction_mode = Some(if self.is_thread_in_plan_mode(&card.id) {
-                goat2_contracts::ProviderInteractionMode::Plan
-            } else {
-                goat2_contracts::ProviderInteractionMode::Default
-            });
-        }
+        let card = self.project_card_mode(card);
         crate::bot::attention::serve(self, card)
+    }
+
+    fn serve_snapshot_card(&self, card: ThreadCard) -> (ThreadCard, bool) {
+        let card = self.project_card_mode(card);
+        crate::bot::attention::serve_snapshot(self, card)
+    }
+
+    fn refresh_snapshot_cards(&self, threads: Vec<ThreadId>) {
+        crate::bot::attention::refresh_snapshots(self, threads);
     }
 
     fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
@@ -10078,7 +10711,12 @@ impl WsHost for Host {
         command: Command,
     ) -> CommandReply {
         let trace = crate::send_trace::current();
-        let result = match authorize_phone_workspace_change(self, &command).await {
+        let authorization = if is_remote_control(self, &command) {
+            Ok(())
+        } else {
+            authorize_phone_workspace_change(self, &command).await
+        };
+        let result = match authorization {
             Ok(()) => handle_for_connection(self, conn_id, Some(conn_alive), command, true).await,
             Err(error) => Err(error),
         };
@@ -10150,6 +10788,65 @@ impl WsHost for Host {
         Some(self.inner.computer_use_state.subscribe())
     }
 
+    fn read_client_preferences(
+        &self,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<crate::api::CommandError>> {
+        self.inner.appearance.read_preferences().map_err(|e| {
+            Box::new(crate::api::command_error(
+                crate::api::Reason::NotAvailable,
+                e,
+            ))
+        })
+    }
+    fn update_client_preferences(
+        &self,
+        patch: goat2_contracts::ClientPreferencesPatch,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<crate::api::CommandError>> {
+        if patch
+            .onboarding_started_at
+            .as_deref()
+            .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_err())
+            || patch
+                .onboarding_completed_at
+                .as_deref()
+                .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_err())
+            || patch
+                .default_model_selection
+                .as_ref()
+                .and_then(|value| value.as_ref())
+                .is_some_and(|value| {
+                    !goat2_contracts::project_ops::valid_client_model_selection(value)
+                })
+        {
+            return Err(Box::new(crate::api::command_error(
+                crate::api::Reason::InvalidParams,
+                "invalid client preferences",
+            )));
+        }
+        self.inner
+            .appearance
+            .update_preferences(patch)
+            .map_err(|e| {
+                Box::new(crate::api::command_error(
+                    crate::api::Reason::NotAvailable,
+                    e,
+                ))
+            })
+    }
+    fn main_bot_model_chosen_by_person(&self) -> Option<bool> {
+        let bot = self
+            .inner
+            .bots
+            .lock()
+            .ok()?
+            .iter()
+            .find(|bot| bot.role == goat2_contracts::BotRole::Main)?
+            .clone();
+        Some(!crate::bot::registry::default_model_chosen_by_host(
+            self, &bot,
+        ))
+    }
+
     fn watch_keybindings(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::KeybindingEntry>>> {
@@ -10189,6 +10886,12 @@ impl WsHost for Host {
 
     fn preview_frames(&self) -> Option<Arc<crate::cua::live_frames::LiveFramesHub>> {
         self.inner.opts.preview_frames.clone()
+    }
+
+    fn browser_preview_frames(
+        &self,
+    ) -> Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>> {
+        Some(self.inner.browser_preview_frames.clone())
     }
 
     fn watch_inbox(
@@ -10245,6 +10948,51 @@ impl WsHost for Host {
 
     fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         Some(self.watch_admission())
+    }
+
+    fn has_fleet_observers(&self) -> bool {
+        self.inner
+            .fleet_observers
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > 0
+    }
+
+    fn register_fleet_observer(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        struct FleetObserverGuard {
+            count: Arc<std::sync::atomic::AtomicUsize>,
+            pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+            _pen_guard: Option<crate::pen_links::PenObserverGuard>,
+        }
+        impl Drop for FleetObserverGuard {
+            fn drop(&mut self) {
+                self.count
+                    .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                self._pen_guard.take();
+                if let Some(links) = self
+                    .pen_links
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone()
+                {
+                    links.notify_observer_change();
+                }
+            }
+        }
+        self.inner
+            .fleet_observers
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pen_guard = self
+            .inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|links| links.acquire_observer());
+        Some(Box::new(FleetObserverGuard {
+            count: Arc::clone(&self.inner.fleet_observers),
+            pen_links: Arc::clone(&self.inner.pen_links),
+            _pen_guard: pen_guard,
+        }))
     }
 
     fn watch_storage_cleanup(
@@ -10324,6 +11072,7 @@ impl WsHost for Host {
         );
         // Remote mesh machines bound and tracked over Pen 2 (Bridge #1).
         if let Some(links) = self.inner.pen_links.lock().expect("pen links").clone() {
+            snapshot.relay = links.fleet_relay_usage();
             for remote in links.fleet_machines() {
                 if remote.status.machine.node_id != machine.node_id {
                     snapshot.machines.push(remote);
@@ -10780,11 +11529,17 @@ impl Host {
         if let Some(engine) = self.inner.opts.app_engine.as_ref() {
             if let Some(avail) = probed.input_monitoring {
                 engine.update_escape_tap_available(avail);
-            } else if has_helper {
+            } else if has_helper || !cfg!(target_os = "macos") {
                 engine.update_escape_tap_available(false);
             }
         }
         let mut perms = probed.permissions;
+        if probed.secure_desktop && perms.diagnostic_reason.is_none() {
+            perms.diagnostic_reason = Some(
+                "Windows secure desktop / lock screen active; computer use is paused until the Default desktop returns."
+                    .to_owned(),
+            );
+        }
         let app_diag = self.screen_app_diagnostic(&ThreadId::new("_host")).await;
         if perms.diagnostic_reason.is_none() && !app_diag.available && !app_diag.message.is_empty()
         {
@@ -10846,10 +11601,193 @@ impl Host {
     }
 }
 
+/// How a code join command failed, as a command error.
+fn code_join_error(e: crate::code_join::CodeJoinError) -> goat2_contracts::CommandError {
+    match e {
+        crate::code_join::CodeJoinError::Invalid(m) => command_error(Reason::InvalidRequest, m),
+        crate::code_join::CodeJoinError::Unavailable(m) => command_error(Reason::NotAvailable, m),
+        crate::code_join::CodeJoinError::UnknownJoin => command_error(
+            Reason::InvalidRequest,
+            "No code join with that id is waiting here (it ended or was abandoned).",
+        ),
+    }
+}
+
 #[cfg(test)]
 mod dedupe_tests {
 
     use super::*;
+
+    #[tokio::test]
+    async fn onboarding_skipped_main_send_is_refused_before_attachments() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let main = host
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == goat2_contracts::BotRole::Main)
+            .unwrap();
+        host.inner
+            .appearance
+            .update_preferences(
+                serde_json::from_value(
+                    serde_json::json!({"onboardingStartedAt":"2026-12-05T00:00:00Z"}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let frame = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"r","clientRequestId":"onboarding-send","threadId":main.session_thread_id,"text":"hello","mode":"followup","attachments":[{"type":"file","id":"missing","name":"missing.txt","mimeType":"text/plain","sizeBytes":1}]})).unwrap();
+        let error = host.command(frame).await.unwrap_err();
+        assert_eq!(error.reason, "not_allowed");
+        assert!(
+            host.inner
+                .store
+                .read_after(&main.session_thread_id, 0)
+                .unwrap()
+                .iter()
+                .all(|l| !matches!(l.event, LogEvent::InputAccepted(_)))
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn onboarding_main_send_compatibility_and_unreadable_preferences() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        for case in [
+            "legacy",
+            "same",
+            "alternate",
+            "unreadable",
+            "other",
+            "history",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            if case == "unreadable" {
+                std::fs::create_dir_all(dir.path().join("settings")).unwrap();
+                std::fs::write(dir.path().join("settings/client.json"), b"not json").unwrap();
+            }
+            let (store, _) = LaneAStore::open(dir.path()).unwrap();
+            let host = Host::open(
+                HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+                Arc::new(store),
+                Arc::new(FakeEngine::new(FakeScript::default())),
+                StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap();
+            host.start(&[]).await.unwrap();
+            let main = host
+                .bots_snapshot()
+                .into_iter()
+                .find(|b| b.role == goat2_contracts::BotRole::Main)
+                .unwrap();
+            if case == "history" {
+                let first = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"first","clientRequestId":"first","threadId":main.session_thread_id,"text":"hello","mode":"followup"})).unwrap();
+                host.command(first).await.unwrap();
+            }
+            if case != "legacy" && case != "unreadable" {
+                host.inner
+                    .appearance
+                    .update_preferences(
+                        serde_json::from_value(
+                            serde_json::json!({"onboardingStartedAt":"2026-12-05T00:00:00Z"}),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+            }
+            if case == "same" || case == "alternate" {
+                let mut selection = main.default_model_selection.clone();
+                if case == "alternate" {
+                    selection.model = "another-model".into();
+                }
+                let update = serde_json::from_value(serde_json::json!({
+                    "type":"update_bot", "reqId":"update", "clientRequestId":"update",
+                    "botId":main.bot_id, "defaultModelSelection":selection
+                }))
+                .unwrap();
+                host.command(update).await.unwrap();
+            }
+            let thread = if case == "other" {
+                let start = serde_json::from_value(serde_json::json!({"type":"start_thread","reqId":"start","clientRequestId":"start","kind":"user","cwd":"/tmp","modelSelection":{"instanceId":"codex","model":"test-model"}})).unwrap();
+                host.command(start).await.unwrap().thread_id.unwrap()
+            } else {
+                main.session_thread_id
+            };
+            let frame = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"r","clientRequestId":"send","threadId":thread,"text":"hello","mode":"followup"})).unwrap();
+            let result = host.command(frame).await;
+            // A corrupt client.json is never a welcome in progress: the main bot keeps working.
+            if case == "history" {
+                assert_eq!(result.unwrap_err().reason, "not_allowed");
+            } else {
+                assert!(result.is_ok(), "{case}: {result:?}");
+            }
+            host.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn onboarding_interrupted_first_settings_write_does_not_block_main_sends_after_restart() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            let (store, _) = LaneAStore::open(dir.path()).unwrap();
+            Host::open(
+                HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+                Arc::new(store),
+                Arc::new(FakeEngine::new(FakeScript::default())),
+                StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap()
+        };
+        let host = open();
+        host.start(&[]).await.unwrap();
+        crate::appearance::store::FAIL_NEXT_CLIENT_WRITE.with(|f| f.set(true));
+        let started: goat2_contracts::ClientPreferencesPatch = serde_json::from_value(
+            serde_json::json!({"onboardingStartedAt":"2026-12-05T00:00:00Z"}),
+        )
+        .unwrap();
+        assert!(host.inner.appearance.update_preferences(started).is_err());
+        host.shutdown().await;
+        // Release the thread store's lock before the restart opens it again.
+        drop(host);
+
+        let host = open();
+        host.start(&[]).await.unwrap();
+        assert!(host.inner.appearance.read_preferences().is_ok());
+        let main = host
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == goat2_contracts::BotRole::Main)
+            .unwrap();
+        let frame = serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"r","clientRequestId":"send","threadId":main.session_thread_id,"text":"hello","mode":"followup"})).unwrap();
+        let result = host.command(frame).await;
+        assert!(result.is_ok(), "{result:?}");
+        host.shutdown().await;
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn workspace_record_scan_has_one_overall_deadline() {
@@ -11933,6 +12871,12 @@ mod dedupe_tests {
         let card = host.store().card(&id).unwrap();
         assert!(super::super::is_plan_mode_card(&card));
         assert!(host.is_thread_in_plan_mode(&id));
+        let mut supplied = card.clone();
+        supplied.engine.interaction_mode = Some(goat2_contracts::ProviderInteractionMode::Default);
+        assert_eq!(
+            host.serve_card(supplied).interaction_mode.unwrap().as_str(),
+            "default"
+        );
         assert_eq!(
             host.serve_card(card).interaction_mode.unwrap().as_str(),
             "plan"
@@ -12389,6 +13333,7 @@ mod dedupe_tests {
                 context_records: Vec::new(),
                 first_input: true,
                 project_id: None,
+                model_override: None,
             }),
             reply: Ok(CommandValue::default()),
             rerun: false,
@@ -12485,6 +13430,14 @@ mod dedupe_tests {
         Box::pin(merge_test("fence-late-start")).await;
     }
 
+    /// Bounds a wait in [merge_test] so a regression (the merge failing before it reaches the
+    /// test pause, or a Stop reply that never comes) fails the test instead of hanging it.
+    async fn merge_wait<T>(what: &str, wait: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(60), wait)
+            .await
+            .unwrap_or_else(|_| panic!("merge_test: {what} did not happen within 60 s"))
+    }
+
     async fn merge_test(case: &str) {
         use crate::api::{McpHost, SurfaceResult, WsHost};
         use crate::core::HostOptions;
@@ -12563,6 +13516,7 @@ mod dedupe_tests {
                         stopped_by: None,
                         reason: None,
                         token_usage: None,
+                        model_unavailable: None,
                     }),
                 ],
             )
@@ -12735,7 +13689,9 @@ mod dedupe_tests {
             let first = tokio::spawn(async move {
                 handle_merge_back_for(&first_host, first_frame, Some(first_caller)).await
             });
-            entered_rx.await.unwrap();
+            merge_wait("the merge-back reaching the admit pause", entered_rx)
+                .await
+                .unwrap();
             let mut concurrent = if case == "fence-concurrent" {
                 Some(Box::pin(handle_merge_back_for(
                     &host,
@@ -12758,7 +13714,7 @@ mod dedupe_tests {
                         reply: Some(tx)
                     }
                 ));
-                rx.await.unwrap().unwrap();
+                merge_wait("the Stop reply", rx).await.unwrap().unwrap();
                 assert!(host.runtime_of(&caller_id).unwrap().stopping);
             } else {
                 assert!(fake.finish_turn(&caller_id, "done"));
@@ -12905,7 +13861,9 @@ mod dedupe_tests {
             let first_host = host.clone();
             let first_frame = frame(Some("finished"));
             let first = tokio::spawn(async move { first_host.command(first_frame).await });
-            entered_rx.await.unwrap();
+            merge_wait("the merge-back reaching the test pause", entered_rx)
+                .await
+                .unwrap();
             if case == "bounded" {
                 // An admitted start that never settles consumes the engine shutdown budget.
                 host.admit_start().unwrap();
@@ -13331,6 +14289,7 @@ mod dedupe_tests {
                 context_records: Vec::new(),
                 first_input: true,
                 project_id: None,
+                model_override: None,
             }),
             reply: Ok(CommandValue {
                 thread_id: Some(thread_id.clone()),
@@ -13349,6 +14308,7 @@ mod dedupe_tests {
             attachments: None,
             workspace_strategy: None,
             context_records: None,
+            model_override: None,
         };
         let diff_text = Command::SendInput {
             machine: None,
@@ -13360,6 +14320,7 @@ mod dedupe_tests {
             attachments: None,
             workspace_strategy: None,
             context_records: None,
+            model_override: None,
         };
         let diff_cmd = Command::StopThread {
             machine: None,

@@ -2,6 +2,39 @@ use goat2_contracts::ClientFrame;
 use serde_json::json;
 
 #[test]
+fn set_machine_enabled_is_closed_and_matches_schema() {
+    let schema = goat2_contracts::codegen::schema_value::<ClientFrame>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for enabled in [true, false] {
+        let good = json!({"type":"set_machine_enabled","reqId":"r","clientRequestId":"c","machine":{"nodeId":"n1","name":"Mac"},"enabled":enabled});
+        let frame: ClientFrame = serde_json::from_value(good.clone()).unwrap();
+        assert_eq!(frame.client_request_id(), Some("c"));
+        assert_eq!(serde_json::to_value(frame).unwrap(), good);
+        assert!(validator.is_valid(&good));
+        for key in ["reqId", "clientRequestId", "machine", "enabled"] {
+            let mut missing = good.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            let mut null = good.clone();
+            null[key] = json!(null);
+            for bad in [missing, null] {
+                assert!(!validator.is_valid(&bad));
+                assert!(serde_json::from_value::<ClientFrame>(bad).is_err());
+            }
+        }
+        for nested in [false, true] {
+            let mut bad = good.clone();
+            if nested {
+                bad["machine"]["extra"] = json!(true);
+            } else {
+                bad["extra"] = json!(true);
+            }
+            assert!(!validator.is_valid(&bad));
+            assert!(serde_json::from_value::<ClientFrame>(bad).is_err());
+        }
+    }
+}
+
+#[test]
 fn long_identifiers_and_future_interest_follow_shared_limits_without_error_echo() {
     let long = "secret-sentinel".repeat(1000);
     for kind in ["open_machine", "set_machine_interest"] {
@@ -92,4 +125,85 @@ fn start_thread_routes_and_keeps_legacy_extra_field_behavior() {
     let mut invalid = input;
     invalid["secret-sentinel"] = json!(true);
     assert!(serde_json::from_value::<ClientFrame>(invalid).is_ok());
+}
+
+#[test]
+fn retry_machine_is_closed_and_matches_schema() {
+    let schema = goat2_contracts::codegen::schema_value::<ClientFrame>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let good = json!({"type":"retry_machine","reqId":"r","clientRequestId":"c","machine":{"nodeId":"n1","name":"Mac"}});
+    let parsed: ClientFrame = serde_json::from_value(good.clone()).unwrap();
+    assert_eq!(parsed.client_request_id(), Some("c"));
+    assert_eq!(serde_json::to_value(parsed).unwrap(), good);
+    assert!(validator.is_valid(&good));
+    for key in ["reqId", "clientRequestId", "machine"] {
+        let mut missing = good.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        let mut null = good.clone();
+        null[key] = json!(null);
+        for bad in [missing, null] {
+            assert!(!validator.is_valid(&bad));
+            assert!(serde_json::from_value::<ClientFrame>(bad).is_err());
+        }
+    }
+    for nested in [false, true] {
+        let mut bad = good.clone();
+        if nested {
+            bad["machine"]["extra"] = json!(true);
+        } else {
+            bad["extra"] = json!(true);
+        }
+        assert!(!validator.is_valid(&bad));
+        assert!(serde_json::from_value::<ClientFrame>(bad).is_err());
+    }
+}
+
+#[test]
+fn machine_link_wire_and_schema() {
+    use goat2_contracts::MachineStatus;
+    let schema = goat2_contracts::codegen::schema_value::<MachineStatus>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let old = json!({"machine":{"nodeId":"n","name":"Mac"},"state":"online"});
+    let parsed: MachineStatus = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), old);
+    for phase in ["idle", "connecting", "connected", "reconnecting", "future"] {
+        for reason in [
+            "unreachable",
+            "timeout",
+            "refused",
+            "disconnected",
+            "future",
+        ] {
+            let mut good = old.clone();
+            good["link"] = json!({"phase":phase,"retryAt":9007199254740991u64,"reason":reason});
+            let parsed: MachineStatus = serde_json::from_value(good.clone()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), good);
+            assert!(validator.is_valid(&good));
+        }
+    }
+    let mut invalid_write: MachineStatus = serde_json::from_value(old.clone()).unwrap();
+    invalid_write.link = Some(goat2_contracts::MachineLinkStatus {
+        phase: goat2_contracts::MachineLinkPhase::Idle,
+        retry_at: Some(9007199254740992),
+        reason: None,
+    });
+    assert!(serde_json::to_value(invalid_write).is_err());
+    let mut good = old.clone();
+    good["link"] = json!({"phase":"idle", "futureField":true});
+    assert!(validator.is_valid(&good));
+    assert!(serde_json::from_value::<MachineStatus>(good).is_ok());
+    for link in [
+        json!(null),
+        json!({}),
+        json!({"phase":null}),
+        json!({"phase":"idle","retryAt":null}),
+        json!({"phase":"idle","reason":null}),
+        json!({"phase":"idle","retryAt":9007199254740992u64}),
+        json!({"phase":"idle","retryAt":-1}),
+    ] {
+        let mut bad = old.clone();
+        bad["link"] = link;
+        assert!(!validator.is_valid(&bad), "{bad}");
+        assert!(serde_json::from_value::<MachineStatus>(bad).is_err());
+    }
 }

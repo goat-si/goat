@@ -17,6 +17,7 @@ use super::super::driver::{HelperApp, ProcessGroup};
 use super::super::helper::{
     HELPER_PROTOCOL_VERSION, finish_stderr_drain, helper_command, spawn_stderr_drain,
 };
+use super::super::private_mode::PRIVATE_MODE_ENV;
 use super::{CaptureTarget, FrameCaptureSource, HelperFrameMessage, parse_no_picture_reason};
 
 /// Max helper stdout JSON line length (1 MiB, matches `helper.rs` & `main.swift`).
@@ -159,10 +160,7 @@ impl HelperFrameSource {
             return Ok(false);
         };
         let mut command = helper_command(&app.executable);
-        command.env(
-            "GOAT2_CUA_PRIVATE_MODE",
-            if private_mode { "1" } else { "0" },
-        );
+        command.env(PRIVATE_MODE_ENV, if private_mode { "1" } else { "0" });
         // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
         let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
             .map_err(|e| format!("helper spawn failed: {e}"))?;
@@ -509,5 +507,98 @@ impl FrameCaptureSource for HelperFrameSource {
         if let Some(running) = guard.take() {
             running.shutdown(0).await;
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn helper_source_forwards_explicit_private_mode_env_and_per_request_toggle() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ready_file = dir.path().join("ready");
+        let env_file = dir.path().join("private_mode_env");
+        let log_file = dir.path().join("requests.jsonl");
+        let script = dir.path().join("fake-helper.sh");
+        let body = format!(
+            r#"#!/bin/sh
+printf '%s' "$GOAT2_CUA_PRIVATE_MODE" > "{env_file}"
+printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","framesPrivacy","captureCheck","sessions","overlayAck"]}}'
+touch "{ready}"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{log}"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  fid=$(printf '%s' "$line" | sed -n 's/.*"framesId":\([0-9]*\).*/\1/p')
+  printf '{{"id":"%s","result":{{"framesId":%s}}}}\n' "$id" "$fid"
+done
+"#,
+            env_file = env_file.display(),
+            ready = ready_file.display(),
+            log = log_file.display(),
+        );
+        super::super::super::test_script::write_fake_executable(&script, body);
+
+        let app = HelperApp {
+            app: dir.path().to_path_buf(),
+            executable: script,
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            source: super::super::super::helper::HelperSource::Bundled,
+        };
+        let source = HelperFrameSource::new(move || {
+            let app = app.clone();
+            async move { Some(app) }
+        })
+        .with_frames_supported(true);
+
+        let (sink_tx, _sink_rx) = mpsc::unbounded_channel();
+        let target = CaptureTarget {
+            key: "t1\0com.apple.Notes\0Notes".into(),
+            pid: 500,
+            window_id: 77,
+            apps: Some(vec!["com.apple.Notes".into()]),
+            max_width: 480,
+            interval_ms: 500,
+        };
+
+        // Start with private_mode=false -> helper env must receive explicit "0" and RPC "privateMode":false.
+        source
+            .set_targets(1, vec![target.clone()], false, sink_tx.clone())
+            .await
+            .expect("set_targets false");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !ready_file.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for fake helper ready"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Toggle private_mode=true on the same live helper -> RPC sends "privateMode":true.
+        source
+            .set_targets(2, vec![target], true, sink_tx)
+            .await
+            .expect("set_targets true");
+        source.stop().await;
+
+        let env_val = std::fs::read_to_string(&env_file).expect("read env");
+        assert_eq!(
+            env_val, "0",
+            "helper must receive explicit GOAT2_CUA_PRIVATE_MODE=0 when disabled"
+        );
+        let logged = std::fs::read_to_string(&log_file).expect("read log");
+        let lines: Vec<&str> = logged.lines().collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("\"framesId\":1") && l.contains("\"privateMode\":false")),
+            "expected framesId 1 with privateMode:false in {logged}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("\"framesId\":2") && l.contains("\"privateMode\":true")),
+            "expected framesId 2 with privateMode:true in {logged}"
+        );
     }
 }

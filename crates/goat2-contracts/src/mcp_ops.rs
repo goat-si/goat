@@ -2304,6 +2304,8 @@ impl<'de> Deserialize<'de> for WorktreeMcpCleanupInput {
     }
 }
 
+/// MCP `thread.organize` (v1 apps/server/src/mcp/toolkits/thread/tools.ts:46-76 @916b5ccc1b2).
+/// GOAT 2 adds `host`: the machine that owns the thread, omitted for this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(
     tag = "action",
@@ -2321,6 +2323,10 @@ pub enum ThreadOrganizeInput {
         #[ts(optional)]
         #[schemars(with = "KeyedClientRequestId")]
         client_request_id: Option<KeyedClientRequestId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
     },
     Unpin {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2331,6 +2337,10 @@ pub enum ThreadOrganizeInput {
         #[ts(optional)]
         #[schemars(with = "KeyedClientRequestId")]
         client_request_id: Option<KeyedClientRequestId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
     },
     Snooze {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2342,6 +2352,10 @@ pub enum ThreadOrganizeInput {
         #[ts(optional)]
         #[schemars(with = "KeyedClientRequestId")]
         client_request_id: Option<KeyedClientRequestId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
     },
     Unsnooze {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2352,6 +2366,10 @@ pub enum ThreadOrganizeInput {
         #[ts(optional)]
         #[schemars(with = "KeyedClientRequestId")]
         client_request_id: Option<KeyedClientRequestId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
     },
     Settle {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2362,6 +2380,10 @@ pub enum ThreadOrganizeInput {
         #[ts(optional)]
         #[schemars(with = "KeyedClientRequestId")]
         client_request_id: Option<KeyedClientRequestId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
     },
     Unsettle {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2372,6 +2394,10 @@ pub enum ThreadOrganizeInput {
         #[ts(optional)]
         #[schemars(with = "KeyedClientRequestId")]
         client_request_id: Option<KeyedClientRequestId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
     },
     Archive {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2382,6 +2408,10 @@ pub enum ThreadOrganizeInput {
         #[ts(optional)]
         #[schemars(with = "KeyedClientRequestId")]
         client_request_id: Option<KeyedClientRequestId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
     },
     Unarchive {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2392,6 +2422,10 @@ pub enum ThreadOrganizeInput {
         #[ts(optional)]
         #[schemars(with = "KeyedClientRequestId")]
         client_request_id: Option<KeyedClientRequestId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
     },
     MarkUnread {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2402,6 +2436,10 @@ pub enum ThreadOrganizeInput {
         #[ts(optional)]
         #[schemars(with = "KeyedClientRequestId")]
         client_request_id: Option<KeyedClientRequestId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
     },
 }
 
@@ -2427,6 +2465,12 @@ struct ThreadOrganizeInputRaw {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     client_request_id: Option<KeyedClientRequestId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    host: Option<McpHost>,
 }
 impl<'de> Deserialize<'de> for ThreadOrganizeInput {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -2435,6 +2479,7 @@ impl<'de> Deserialize<'de> for ThreadOrganizeInput {
         let thread_id = raw.thread_id.map(|id| ThreadId::new(id.as_str()));
         let client_request_id = raw.client_request_id;
         let snoozed_until = raw.snoozed_until;
+        let host = raw.host;
         if raw.action != ThreadOrganizeAction::Snooze && snoozed_until.is_some() {
             return Err(de::Error::custom("invalid input"));
         }
@@ -2442,41 +2487,131 @@ impl<'de> Deserialize<'de> for ThreadOrganizeInput {
             ThreadOrganizeAction::Pin => Self::Pin {
                 thread_id,
                 client_request_id,
+                host,
             },
             ThreadOrganizeAction::Unpin => Self::Unpin {
                 thread_id,
                 client_request_id,
+                host,
             },
             ThreadOrganizeAction::Snooze => Self::Snooze {
                 thread_id,
                 snoozed_until: snoozed_until.ok_or_else(|| de::Error::custom("invalid input"))?,
                 client_request_id,
+                host,
             },
             ThreadOrganizeAction::Unsnooze => Self::Unsnooze {
                 thread_id,
                 client_request_id,
+                host,
             },
             ThreadOrganizeAction::Settle => Self::Settle {
                 thread_id,
                 client_request_id,
+                host,
             },
             ThreadOrganizeAction::Unsettle => Self::Unsettle {
                 thread_id,
                 client_request_id,
+                host,
             },
             ThreadOrganizeAction::Archive => Self::Archive {
                 thread_id,
                 client_request_id,
+                host,
             },
             ThreadOrganizeAction::Unarchive => Self::Unarchive {
                 thread_id,
                 client_request_id,
+                host,
             },
             ThreadOrganizeAction::MarkUnread => Self::MarkUnread {
                 thread_id,
                 client_request_id,
+                host,
             },
         })
+    }
+}
+
+impl ThreadOrganizeInput {
+    /// The thread the action names; absent means the calling thread.
+    pub fn thread_id(&self) -> Option<&ThreadId> {
+        match self {
+            Self::Pin { thread_id, .. }
+            | Self::Unpin { thread_id, .. }
+            | Self::Snooze { thread_id, .. }
+            | Self::Unsnooze { thread_id, .. }
+            | Self::Settle { thread_id, .. }
+            | Self::Unsettle { thread_id, .. }
+            | Self::Archive { thread_id, .. }
+            | Self::Unarchive { thread_id, .. }
+            | Self::MarkUnread { thread_id, .. } => thread_id.as_ref(),
+        }
+    }
+
+    /// The retry key of this call.
+    pub fn client_request_id(&self) -> Option<&KeyedClientRequestId> {
+        match self {
+            Self::Pin {
+                client_request_id, ..
+            }
+            | Self::Unpin {
+                client_request_id, ..
+            }
+            | Self::Snooze {
+                client_request_id, ..
+            }
+            | Self::Unsnooze {
+                client_request_id, ..
+            }
+            | Self::Settle {
+                client_request_id, ..
+            }
+            | Self::Unsettle {
+                client_request_id, ..
+            }
+            | Self::Archive {
+                client_request_id, ..
+            }
+            | Self::Unarchive {
+                client_request_id, ..
+            }
+            | Self::MarkUnread {
+                client_request_id, ..
+            } => client_request_id.as_ref(),
+        }
+    }
+
+    /// The machine that owns the thread; absent means this machine.
+    pub fn host(&self) -> Option<&McpHost> {
+        match self {
+            Self::Pin { host, .. }
+            | Self::Unpin { host, .. }
+            | Self::Snooze { host, .. }
+            | Self::Unsnooze { host, .. }
+            | Self::Settle { host, .. }
+            | Self::Unsettle { host, .. }
+            | Self::Archive { host, .. }
+            | Self::Unarchive { host, .. }
+            | Self::MarkUnread { host, .. } => host.as_ref(),
+        }
+    }
+
+    /// The same action without its host: what the owning machine runs as its own call.
+    pub fn without_host(mut self) -> Self {
+        match &mut self {
+            Self::Pin { host, .. }
+            | Self::Unpin { host, .. }
+            | Self::Snooze { host, .. }
+            | Self::Unsnooze { host, .. }
+            | Self::Settle { host, .. }
+            | Self::Unsettle { host, .. }
+            | Self::Archive { host, .. }
+            | Self::Unarchive { host, .. }
+            | Self::MarkUnread { host, .. } => *host = None,
+        }
+        self
     }
 }
 
@@ -2636,6 +2771,23 @@ pub enum WorktreeMcpSetupScriptStatus {
     rename_all_fields = "camelCase"
 )]
 pub enum WorktreeMcpSetupScriptStatusKnown {
+    /// A completed setup script; the output is redacted and bounded like a preparation log.
+    Completed {
+        script_name: ProjectText,
+        #[schemars(range(min = -2147483648, max = 2147483647))]
+        exit_code: i32,
+        #[serde(with = "worktree_setup_output_tail")]
+        #[ts(as = "String")]
+        #[schemars(
+            with = "String",
+            length(max = 6000),
+            description = "At most 6000 UTF-16 units, 40 lines and 300 UTF-16 units per line; JSON Schema counts Unicode code points."
+        )]
+        output_tail: String,
+    },
+    StartedInBackground {
+        script_name: ProjectText,
+    },
     Started {
         script_name: ProjectText,
         terminal_id: ProjectText,
@@ -2721,6 +2873,33 @@ pub enum WorktreeMcpSetupScriptStatusKnown {
     },
 }
 
+mod worktree_setup_output_tail {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    fn valid(value: &str) -> bool {
+        value.encode_utf16().count() <= 6000
+            && value.split('\n').count() <= 40
+            && value
+                .split('\n')
+                .all(|line| line.encode_utf16().count() <= 300)
+    }
+
+    pub fn serialize<S: Serializer>(value: &str, serializer: S) -> Result<S::Ok, S::Error> {
+        if !valid(value) {
+            return Err(serde::ser::Error::custom("invalid setup output tail"));
+        }
+        serializer.serialize_str(value)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        if !valid(&value) {
+            return Err(serde::de::Error::custom("invalid setup output tail"));
+        }
+        Ok(value)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[schemars(transform = setupscript_unknown_schema)]
 pub struct WorktreeMcpSetupScriptStatusUnknown {
@@ -2738,7 +2917,7 @@ impl<'de> Deserialize<'de> for WorktreeMcpSetupScriptStatusUnknown {
             .ok_or_else(|| de::Error::custom("invalid input"))?;
         if matches!(
             status.as_str(),
-            "started" | "no-script" | "skipped" | "failed"
+            "started" | "no-script" | "skipped" | "failed" | "completed" | "started-in-background"
         ) {
             return Err(de::Error::custom("invalid input"));
         }
@@ -2751,7 +2930,7 @@ impl<'de> Deserialize<'de> for WorktreeMcpSetupScriptStatusUnknown {
 
 fn setupscript_unknown_schema(schema: &mut schemars::Schema) {
     if let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
-        properties.insert("status".into(), serde_json::json!({"type":"string", "not":{"enum":["started", "no-script", "skipped", "failed"]}}));
+        properties.insert("status".into(), serde_json::json!({"type":"string", "not":{"enum":["started", "no-script", "skipped", "failed", "completed", "started-in-background"]}}));
     }
 }
 
@@ -2760,7 +2939,14 @@ impl<'de> Deserialize<'de> for WorktreeMcpSetupScriptStatus {
         let value =
             serde_json::Value::deserialize(d).map_err(|_| de::Error::custom("invalid input"))?;
         match value.get("status").and_then(|s| s.as_str()) {
-            Some("started" | "no-script" | "skipped" | "failed") => serde_json::from_value(value)
+            Some(
+                "started"
+                | "no-script"
+                | "skipped"
+                | "failed"
+                | "completed"
+                | "started-in-background",
+            ) => serde_json::from_value(value)
                 .map(Self::Known)
                 .map_err(|_| de::Error::custom("invalid input")),
             Some(_) => serde_json::from_value(value)

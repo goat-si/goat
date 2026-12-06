@@ -21,11 +21,11 @@ use goat2_contracts::text::clamp_bytes;
 use goat2_contracts::{
     AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, ContentStreamKind,
     CreationSource, DeliveredAs, DeliveryOutcome, EngineTurnRef, FollowUpMode, InputAccepted,
-    InputChanged, InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteering,
-    ItemCompleted, ItemId, LogEvent, MergeBackSource, MessageId, PlanId, QueuedInput, RequestId,
-    RequestKind, RequestOpened, RequestOutcome, RequestResolved, RunAccepted, RunFinished, RunId,
-    RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId, ThreadKind, TurnItem, TurnItemBody,
-    TurnItemStatus,
+    InputChanged, InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteerRead,
+    InputSteering, ItemCompleted, ItemId, LogEvent, MergeBackSource, MessageId, PlanId,
+    QueuedInput, RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved,
+    RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId,
+    ThreadKind, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -69,6 +69,55 @@ pub(super) fn is_native_skill_author(q: &QueuedInput) -> bool {
     }
 }
 
+/// Effective send mode for MCP and agent-to-agent `thread.send` calls: preserves explicit
+/// `Interrupt` and leaves unknown modes untouched so validation still rejects them, while
+/// coercing omitted/`Followup`/`Collect` modes to `Steer`.
+pub(crate) fn agent_send_mode(requested: Option<InputMode>) -> Option<InputMode> {
+    match requested {
+        Some(InputMode::Interrupt) => Some(InputMode::Interrupt),
+        Some(InputMode::Unknown(u)) => Some(InputMode::Unknown(u)),
+        _ => Some(InputMode::Steer),
+    }
+}
+
+/// True when an input comes from an agent, MCP tool call, or child wake rather than a human UI
+/// send or system merge-back.
+fn is_agent_or_mcp_input(input: &NewInput) -> bool {
+    input.created_by == Some(goat2_contracts::Actor::Agent)
+        || input.creation_source == Some(goat2_contracts::CreationSource::Mcp)
+        || matches!(input.from, InputSource::Child { .. })
+}
+
+#[cfg(test)]
+mod agent_send_mode_tests {
+    use super::*;
+
+    #[test]
+    fn agent_send_mode_steers_non_interrupt_and_preserves_unknown() {
+        assert_eq!(agent_send_mode(None), Some(InputMode::Steer));
+        assert_eq!(
+            agent_send_mode(Some(InputMode::Followup)),
+            Some(InputMode::Steer)
+        );
+        assert_eq!(
+            agent_send_mode(Some(InputMode::Collect)),
+            Some(InputMode::Steer)
+        );
+        assert_eq!(
+            agent_send_mode(Some(InputMode::Steer)),
+            Some(InputMode::Steer)
+        );
+        assert_eq!(
+            agent_send_mode(Some(InputMode::Interrupt)),
+            Some(InputMode::Interrupt)
+        );
+        assert_eq!(
+            agent_send_mode(Some(InputMode::Unknown("queue".into()))),
+            Some(InputMode::Unknown("queue".into()))
+        );
+    }
+}
+
 #[cfg(test)]
 mod native_skill_author_tests {
     use super::*;
@@ -88,6 +137,7 @@ mod native_skill_author_tests {
             created_by,
             sender_thread_id: sender.map(ThreadId::from),
             creation_source: None,
+            model_override: None,
         }
     }
 
@@ -705,6 +755,8 @@ pub struct NewInput {
     pub request_hash: Option<String>,
     /// The durable lower boundary of the target incarnation for checked admission.
     pub target_boundary: Option<ThreadCursor>,
+    /// `send_input.modelOverride`, admitted by the command (bot model policy).
+    pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 }
 
 /// Why an actor refused a request.
@@ -777,6 +829,10 @@ pub struct CancelTaskOutcome {
 }
 
 pub enum Msg {
+    /// A message sent inside an MCP call of the Pool's main bot (GOAT2_POOL=1, [crate::core::commands::ask]
+    /// wraps it): handled inside that call's brain deadline, and dropped unanswered (the asker then
+    /// refuses it as fenced) when it is dequeued after the deadline.
+    Fenced(goat2_host_ports::brain_deadline::BrainDeadline, Box<Msg>),
     AcquireForkHead {
         id: String,
         expected_engine_ref: goat2_contracts::EngineRef,
@@ -790,6 +846,10 @@ pub enum Msg {
     /// Like [`Msg::Input`], enforcing `runtime_mode_ceiling` atomically against the target card's
     /// live `runtime_mode` under the card's write lock at admission time.
     InputWithCeiling(NewInput, goat2_contracts::RuntimeMode, Reply<InputAck>),
+    /// Like [`Msg::Resolve`], refused when the thread's live `runtime_mode` is above the ceiling:
+    /// checked here, so a runtime-mode change ([`Msg::ChangeThread`]) cannot race it
+    /// (`thread.resend`).
+    ResolveWithCeiling(Resolution, goat2_contracts::RuntimeMode, Reply<()>),
     TracedInput(NewInput, Reply<InputAck>, crate::send_trace::SendTrace),
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
@@ -825,6 +885,9 @@ pub enum Msg {
     /// P5-W A4: stop a warm idle engine session before restoring or rebinding a worktree so the
     /// next turn never runs inside an old or deleted folder. Refused if the thread is not idle.
     StopIdleForWorkspace(Option<u64>, Reply<()>),
+    /// Interrupt any active run, hold queued follow-ups, and tear down the live engine process so
+    /// a provider sign-out cannot race with an in-flight token refresh.
+    StopForProviderLogout(oneshot::Sender<bool>),
     /// One run, fenced ([Host::interrupt_thread] or internal cascading `stop_agents`):
     /// interrupts the active run when it is `run_id` (or any active run when `run_id` is none);
     /// with `cascade` = false (MCP `thread.interrupt`), wait-mode children are released rather than
@@ -836,6 +899,11 @@ pub enum Msg {
         stopped_by: Option<goat2_contracts::StoppedBy>,
         cascade: bool,
         reply: Reply<crate::api::InterruptOutcome>,
+    },
+    StopStalled {
+        run_id: RunId,
+        last_activity_at: String,
+        reply: Reply<Option<RunId>>,
     },
     /// Like [`Msg::Interrupt`], enforcing `ceiling` against the target card's live `runtime_mode`
     /// inside the target actor before interrupting.
@@ -861,6 +929,9 @@ pub enum Msg {
     /// preserving wait-child cascade and recording `reason` on `run.finished`.
     CancelTask {
         reason: Option<String>,
+        /// Recorded as `run.finished` `stoppedBy` on a running run; a typed host cancel
+        /// (`tools_changed`) also holds the queue, like a Stop. None for MCP `task.cancel`.
+        stopped_by: Option<goat2_contracts::StoppedBy>,
         reply: Reply<CancelTaskOutcome>,
     },
     ResumeQueue(Reply<()>),
@@ -906,6 +977,23 @@ pub enum Msg {
         delivered_in_wait: bool,
     },
     Permit(RunPermit),
+    DiskPermit {
+        generation: u64,
+        permit: RunPermit,
+        inputs: Vec<InputId>,
+        cwd: String,
+        fresh: bool,
+    },
+    DiskStartSlot {
+        pgen: u64,
+        inputs: Vec<InputId>,
+        cwd: String,
+        fresh: bool,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    OverflowDuringStart {
+        pgen: u64,
+    },
     PlanPermit {
         generation: u64,
         permit: RunPermit,
@@ -943,6 +1031,9 @@ pub enum Msg {
         event: EngineEvent,
     },
     Tick,
+    /// The restore of a missing worktree the thread's start asked for ended: the notice for the
+    /// thread, or why it could not be restored ([Actor::restore_missing_worktree]).
+    WorkspaceRecreated(Result<String, String>),
     /// The workspace preparation task finished (P5-W). Carries the attempt's generation: a
     /// stopped attempt that ends after a Retry started another is ignored.
     Prepared(
@@ -988,18 +1079,20 @@ impl std::fmt::Debug for Msg {
             Msg::AcquireForkHead { .. } => "acquire_fork_head",
             Msg::ReleaseForkHead { .. } => "release_fork_head",
             Msg::Input(..) | Msg::InputWithCeiling(..) | Msg::TracedInput(..) => "input",
+            Msg::Fenced(_, inner) => return std::fmt::Debug::fmt(inner.as_ref(), f),
             Msg::Wake(..) => "wake",
             Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",
             Msg::ReconcileBotProvider { .. } => "reconcile_bot_provider",
-            Msg::Stop { .. } | Msg::StopCascade { .. } => "stop",
+            Msg::Stop { .. } | Msg::StopCascade { .. } | Msg::StopStalled { .. } => "stop",
             Msg::CancelTask { .. } => "cancel_task",
             Msg::Interrupt { .. } | Msg::InterruptWithCeiling { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
             Msg::StartQueued(..) => "start_queued",
             Msg::Resolve(..) => "resolve",
+            Msg::ResolveWithCeiling(..) => "resolve",
             Msg::Queue(..) => "queue",
             Msg::Organize(..) | Msg::OrganizeWithCeiling(..) => "organize",
             Msg::ChangeThread(..) => "change_thread",
@@ -1009,10 +1102,14 @@ impl std::fmt::Debug for Msg {
             Msg::Forget => "forget",
             Msg::ChildResult { .. } => "child_result",
             Msg::Permit(_) => "permit",
+            Msg::DiskPermit { .. } => "disk_permit",
+            Msg::DiskStartSlot { .. } => "disk_start_slot",
+            Msg::OverflowDuringStart { .. } => "overflow_during_start",
             Msg::PlanPermit { .. } => "plan_permit",
             Msg::Started { .. } => "started",
             Msg::Engine { .. } => "engine",
             Msg::Tick => "tick",
+            Msg::WorkspaceRecreated(_) => "workspace_recreated",
             Msg::Prepared(..) => "prepared",
             Msg::PreparationCreated(..) => "preparation_created",
             #[cfg(test)]
@@ -1022,6 +1119,7 @@ impl std::fmt::Debug for Msg {
             Msg::ProviderWaitCheck => "provider_wait_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
             Msg::StopIdleForWorkspace(_, _) => "stop_idle_for_workspace",
+            Msg::StopForProviderLogout(_) => "stop_for_provider_logout",
             Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
             Msg::WithdrawMemory => "withdraw_memory",
@@ -1232,6 +1330,7 @@ mod compact_input_classification_tests {
             created_by: None,
             sender_thread_id: None,
             creation_source: None,
+            model_override: None,
         }
     }
     fn engine(q: &QueuedInput) -> crate::engine::EngineInput {
@@ -1324,6 +1423,26 @@ enum Phase {
     WaitingPermit,
     Starting(RunPermit),
     Running(ActiveRun),
+}
+
+/// A missing fence permits the ordinary Stop; a fenced Stop requires the same active run.
+fn stop_fence_matches(expected: Option<&RunId>, active: Option<&RunId>) -> bool {
+    expected.is_none() || expected == active
+}
+
+#[cfg(test)]
+mod stall_stop_fence_tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_actor_run_state_must_still_match_after_screen_fence() {
+        let old = RunId::new("old");
+        let replacement = RunId::new("replacement");
+        assert!(stop_fence_matches(Some(&old), Some(&old)));
+        assert!(!stop_fence_matches(Some(&old), None));
+        assert!(!stop_fence_matches(Some(&old), Some(&replacement)));
+        assert!(stop_fence_matches(None, Some(&replacement)));
+    }
 }
 
 struct ActiveRun {
@@ -1660,6 +1779,15 @@ struct Actor {
     /// Queued work waits for the terminal UI: one waiter is armed (see [Msg::TuiReleased]).
     tui_wait_armed: bool,
     not_before: Option<Instant>,
+    disk_retry_until: Option<Instant>,
+    disk_retry_wait: Option<tokio::task::AbortHandle>,
+    /// The start found the worktree folder missing and its restore is running: nothing starts
+    /// until it ends ([Msg::WorkspaceRecreated]).
+    workspace_restoring: bool,
+    /// Why the last restore of the missing worktree failed: the next start fails without
+    /// starting the engine (the person gets Retry or drop with this reason), and a Resend tries
+    /// the restore again.
+    restore_failure: Option<String>,
     idle_gen: u64,
     /// When the armed provider-wait timer fires (one at a time; see [Self::arm_wait_check]).
     wait_timer_at: Option<Instant>,
@@ -1722,10 +1850,22 @@ struct Actor {
     /// A bot provider switch requested while the bot thread was busy: running work keeps its
     /// current model, and the switch is applied as soon as the thread becomes idle.
     deferred_bot_switch: Option<goat2_contracts::ModelSelection>,
+    /// The deferred switch's last logged refusal, so a retry that refuses the same way logs
+    /// nothing (as [crate::bot::models] reports a catalog pass's refusal once).
+    deferred_switch_refusal: Option<(
+        goat2_contracts::ModelSelection,
+        crate::bot::models::ModelRefusal,
+    )>,
 }
 
 impl Drop for Actor {
     fn drop(&mut self) {
+        if let Some(wait) = self.permit_wait.take() {
+            wait.abort();
+        }
+        if let Some(wait) = self.disk_retry_wait.take() {
+            wait.abort();
+        }
         if self.session.take().is_some() {
             self.host.inner.memory.on_session_ended();
         }
@@ -1782,6 +1922,10 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         tui_check_needed: true,
         tui_wait_armed: false,
         not_before: None,
+        disk_retry_until: None,
+        disk_retry_wait: None,
+        workspace_restoring: false,
+        restore_failure: None,
         idle_gen: 0,
         wait_timer_at: None,
         auth_reprobed_at: None,
@@ -1805,6 +1949,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch,
+        deferred_switch_refusal: None,
     };
     let task = tokio::spawn(async move {
         actor.settle_interrupted_preparation();
@@ -1815,21 +1960,41 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         }
         while let Some(msg) = rx.recv().await {
             let started = Instant::now();
+            // The Pool's main bot (GOAT2_POOL=1): a message taken after its brain deadline is
+            // dropped unanswered (the asker refuses it as fenced); else it runs inside the
+            // deadline, whose effects check it right before they commit. Unwrapped here so the
+            // large handle future is never nested.
+            let (deadline, msg) = match msg {
+                Msg::Fenced(deadline, inner) => (Some(deadline), *inner),
+                msg => (None, msg),
+            };
+            if deadline.is_some_and(|d| d.passed()) {
+                continue;
+            }
             let label = format!("{msg:?}");
             let trace = match &msg {
                 Msg::TracedInput(_, _, trace) => Some(trace.clone()),
                 _ => None,
             };
+            if let Some(trace) = &trace {
+                trace.mark("mailbox_dequeue");
+            }
             // Boxed: handle's state machine is large in debug builds; inline it would sit in this
             // task future, which tokio::spawn copies on the spawning stack (the deep command path
-            // that first spawns a thread's actor overflowed the 2 MiB test stack).
-            if let Some(trace) = trace {
-                trace.mark("mailbox_dequeue");
-                crate::send_trace::ACTIVE
-                    .scope(trace, Box::pin(actor.handle(msg)))
-                    .await;
-            } else {
-                Box::pin(actor.handle(msg)).await;
+            // that first spawns a thread's actor overflowed the 2 MiB test stack). One call site:
+            // in a debug build each `Box::pin(actor.handle(..))` keeps a stack slot as large as the
+            // whole handle future in this frame (macOS 2 MiB test threads overflowed with three).
+            let handled = Box::pin(actor.handle(msg));
+            let brain = &goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE;
+            match (trace, deadline) {
+                (Some(trace), Some(d)) => {
+                    brain
+                        .scope(d, crate::send_trace::ACTIVE.scope(trace, handled))
+                        .await
+                }
+                (Some(trace), None) => crate::send_trace::ACTIVE.scope(trace, handled).await,
+                (None, Some(d)) => brain.scope(d, handled).await,
+                (None, None) => handled.await,
             }
             // A start that did not become a run (an engine start error, an unstarted run) lets its
             // workspace hold go here, whatever path set the phase back (lane E P3).
@@ -1840,6 +2005,17 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 && let Some(wait) = actor.plan_probe_wait.take()
             {
                 wait.abort();
+            }
+            if !matches!(actor.phase, Phase::WaitingPermit)
+                && let Some(wait) = actor.permit_wait.take()
+            {
+                wait.abort();
+            }
+            if (actor.deleted || actor.is_fenced() || (actor.held && actor.start_only.is_none()))
+                && let Some(wait) = actor.disk_retry_wait.take()
+            {
+                wait.abort();
+                actor.disk_retry_until = None;
             }
             // A deleted thread's actor stays (refusing everything) until the host has deleted the
             // store thread and forgotten it, so no command can find a closed mailbox while the card
@@ -1860,6 +2036,9 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             }
             if actor.is_fenced() {
                 Box::pin(actor.settle_fenced()).await;
+                if let Some(wait) = actor.permit_wait.take() {
+                    wait.abort();
+                }
             }
             actor.answer_queued_start();
             actor.sync_runtime();
@@ -1879,15 +2058,28 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
 
 /// After [Msg::Delete]: every request is answered "thread not found"; engine and timer messages
 /// are dropped.
+/// Inside a fenced message (the Pool's main bot, GOAT2_POOL=1): refused once its brain deadline
+/// has passed; checked right before a thread effect, after the waits before it.
+fn brain_refusal() -> Option<Refusal> {
+    goat2_host_ports::brain_deadline::call_brain_deadline_passed().then(|| {
+        Refusal::new(
+            Reason::BrainFenced,
+            crate::core::commands::BRAIN_PERMIT_RAN_OUT,
+        )
+    })
+}
+
 fn refuse_deleted(msg: Msg) {
     let gone = || Refusal::new(Reason::ThreadNotFound, "thread not found");
     match msg {
+        Msg::Fenced(_, inner) => refuse_deleted(*inner),
         Msg::Input(_, reply)
         | Msg::InputWithCeiling(_, _, reply)
         | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
         Msg::Interrupt { reply, .. } | Msg::InterruptWithCeiling { reply, .. } => {
             drop(reply.send(Err(gone())))
         }
+        Msg::StopStalled { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::ReconcileBotProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Stop {
@@ -1896,6 +2088,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::CancelTask { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::ResumeQueue(reply) => drop(reply.send(Err(gone()))),
         Msg::Resolve(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::ResolveWithCeiling(_, _, reply) => drop(reply.send(Err(gone()))),
         Msg::Queue(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Organize(_, reply) | Msg::OrganizeWithCeiling(_, _, reply) => {
             drop(reply.send(Err(gone())))
@@ -1904,6 +2097,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::Promote(reply) => drop(reply.send(Err(gone()))),
         Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Delete(reply) => drop(reply.send(Err(gone()))),
+        Msg::StopForProviderLogout(reply) => drop(reply.send(false)),
         Msg::StartQueued(_, reply) => drop(reply.send(Err(gone()))),
         _ => {}
     }
@@ -2070,6 +2264,10 @@ impl Actor {
     /// Persist and update the Stop-held queue flag so queued messages stay held across restarts
     /// until explicitly resumed, superseded by a new send, or emptied.
     fn set_held(&mut self, held: bool) {
+        // A Stop ends the start a failed restore belonged to: the next start restores again.
+        if held {
+            self.restore_failure = None;
+        }
         if self.held == held {
             return;
         }
@@ -2144,6 +2342,7 @@ impl Actor {
             || !self.fork_holds.is_empty()
             || self.is_fenced()
             || self.not_before.is_some_and(|t| Instant::now() < t)
+            || self.disk_retry_until.is_some_and(|t| Instant::now() < t)
             || self.resend_blocked()
             || self.preparation_failed()
         {
@@ -2201,6 +2400,10 @@ impl Actor {
     /// The next run's inputs before the continuation rule: the input a queued start picked,
     /// alone, else [take_batch].
     fn batch_from(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
+        alone_with_override(self.policy_batch(pending))
+    }
+
+    fn policy_batch(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
         match &self.start_only {
             Some(only) => pending
                 .iter()
@@ -2500,6 +2703,10 @@ impl Actor {
             return;
         }
         match msg {
+            // The mailbox loop unwraps the one wrapper `ask` adds; a nested one is never sent. It
+            // is dropped unanswered (fail closed) rather than handled here: a recursive
+            // `self.handle(..)` would keep a whole handle future on the stack in debug builds.
+            Msg::Fenced(_, inner) => drop(inner),
             Msg::Delete(reply) => {
                 // v1 cancels queued, starting and active runs (ThreadDeletion.ts:70-88). A run
                 // going ends as interrupted, so a waiting parent hears the child ended
@@ -2515,7 +2722,7 @@ impl Actor {
                         .await;
                     }
                     Phase::WaitingPermit | Phase::Starting(_) => {
-                        self.stop(true).await;
+                        let _ = self.stop(true).await;
                     }
                     Phase::Idle => {}
                 }
@@ -2709,10 +2916,36 @@ impl Actor {
                 cascade,
                 reply,
             } => {
+                if let Some(refused) = brain_refusal() {
+                    let _ = reply.send(Err(refused));
+                    return;
+                }
+                // Refused (nothing interrupted) when the fence wait outlasted the brain permit.
                 let outcome = self
                     .interrupt(run_id, hold, reason, stopped_by, cascade)
                     .await;
-                let _ = reply.send(Ok(outcome));
+                let _ = reply.send(outcome);
+            }
+            Msg::StopStalled {
+                run_id,
+                last_activity_at,
+                reply,
+            } => {
+                let matches_run =
+                    matches!(&self.phase, Phase::Running(run) if run.run_id == run_id);
+                let result = if matches_run
+                    && crate::bot::watchdog::stall_can_stop(
+                        &self.host,
+                        &self.id,
+                        &run_id,
+                        &last_activity_at,
+                    ) {
+                    self.stop_inner_fenced(true, true, false, Some(&run_id))
+                        .await
+                } else {
+                    Ok(None)
+                };
+                let _ = reply.send(result);
             }
             Msg::InterruptWithCeiling {
                 run_id,
@@ -2722,6 +2955,10 @@ impl Actor {
                 ceiling,
                 reply,
             } => {
+                if let Some(refused) = brain_refusal() {
+                    let _ = reply.send(Err(refused));
+                    return;
+                }
                 let result = self
                     .interrupt_with_ceiling(run_id, hold, reason, stopped_by, ceiling)
                     .await;
@@ -2745,7 +2982,22 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Msg::Stop { hold, reply } => {
-                let stopped = self.stop(hold).await;
+                if let Some(refused) = brain_refusal() {
+                    if let Some(reply) = reply {
+                        let _ = reply.send(Err(refused));
+                    }
+                    return;
+                }
+                // Refused (nothing stopped) when the fence wait outlasted the brain permit.
+                let stopped = match self.stop(hold).await {
+                    Ok(stopped) => stopped,
+                    Err(refused) => {
+                        if let Some(reply) = reply {
+                            let _ = reply.send(Err(refused));
+                        }
+                        return;
+                    }
+                };
                 if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
                     tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
                 }
@@ -2765,9 +3017,14 @@ impl Actor {
                     tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
                 }
             }
-            Msg::CancelTask { reason, reply } => {
-                let outcome = self.cancel_task(reason).await;
-                let _ = reply.send(Ok(outcome));
+            Msg::CancelTask {
+                reason,
+                stopped_by,
+                reply,
+            } => {
+                // Refused (nothing cancelled) when the fence wait outlasted the brain permit.
+                let outcome = self.cancel_task(reason, stopped_by).await;
+                let _ = reply.send(outcome);
             }
             Msg::ResumeQueue(reply) => {
                 let result = self.check_tui_free().await;
@@ -2781,6 +3038,28 @@ impl Actor {
             Msg::StartQueued(input_id, reply) => self.start_queued(input_id, reply).await,
             Msg::Resolve(resolution, reply) => {
                 let result = self.resolve(resolution).await;
+                let _ = reply.send(result);
+                self.apply_deferred_bot_switch().await;
+                self.maybe_start();
+            }
+            Msg::ResolveWithCeiling(resolution, ceiling, reply) => {
+                let result = match self.host.inner.store.card(&self.id) {
+                    None => Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
+                    Some(card)
+                        if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) =>
+                    {
+                        Err(Refusal::new(
+                            Reason::RuntimeModeEscalationDenied,
+                            format!(
+                                "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
+                                card.id,
+                                card.engine.runtime_mode.as_str(),
+                                ceiling.as_str()
+                            ),
+                        ))
+                    }
+                    Some(_) => self.resolve(resolution).await,
+                };
                 let _ = reply.send(result);
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();
@@ -2917,6 +3196,86 @@ impl Actor {
                     self.on_permit(permit).await;
                 }
             }
+            Msg::DiskPermit {
+                generation,
+                permit,
+                inputs,
+                cwd,
+                fresh,
+            } => {
+                if generation == self.permit_generation
+                    && matches!(self.phase, Phase::WaitingPermit)
+                {
+                    self.permit_wait = None;
+                    let current = self.host.inner.store.card(&self.id);
+                    let same_cwd = current.as_ref().is_some_and(|card| {
+                        crate::worktree::wiring::engine_in_workspace(card).cwd == cwd
+                    });
+                    let current_inputs: Vec<_> = self
+                        .batch_from(&self.pending())
+                        .iter()
+                        .map(|input| input.input_id.clone())
+                        .collect();
+                    if self.host.new_run_pressure_held() {
+                        self.requeue_overflow(permit);
+                    } else if !fresh {
+                        self.delay_disk_retry();
+                        self.requeue_overflow(permit);
+                    } else if same_cwd && inputs == current_inputs && !self.host.is_shutting_down()
+                    {
+                        self.on_checked_permit(permit).await;
+                    } else {
+                        self.phase = Phase::Idle;
+                        drop(permit);
+                        self.maybe_start();
+                    }
+                }
+            }
+            Msg::DiskStartSlot {
+                pgen,
+                inputs,
+                cwd,
+                fresh,
+                reply,
+            } => {
+                let current_inputs: Vec<_> = self
+                    .batch_from(&self.pending())
+                    .iter()
+                    .map(|input| input.input_id.clone())
+                    .collect();
+                let same_cwd = self.host.inner.store.card(&self.id).is_some_and(|card| {
+                    crate::worktree::wiring::engine_in_workspace(&card).cwd == cwd
+                });
+                let current = pgen == self.pgen && matches!(self.phase, Phase::Starting(_));
+                let overflow = self.host.new_run_pressure_held();
+                let valid = current
+                    && inputs == current_inputs
+                    && same_cwd
+                    && fresh
+                    && !overflow
+                    && !self.is_fenced()
+                    && !(self.held && self.start_only.is_none())
+                    && !self.resend_blocked()
+                    && !self.host.is_shutting_down();
+                if current && !valid {
+                    if !fresh && !overflow {
+                        self.delay_disk_retry();
+                    }
+                    self.pgen = self.pgen.wrapping_add(1);
+                    self.phase = Phase::Idle;
+                    self.withdraw_starts();
+                    self.maybe_start();
+                }
+                let _ = reply.send(valid);
+            }
+            Msg::OverflowDuringStart { pgen } => {
+                if pgen == self.pgen && matches!(self.phase, Phase::Starting(_)) {
+                    self.pgen = self.pgen.wrapping_add(1);
+                    self.phase = Phase::Idle;
+                    self.withdraw_starts();
+                    self.maybe_start();
+                }
+            }
             Msg::PlanPermit {
                 generation,
                 permit,
@@ -2978,6 +3337,47 @@ impl Actor {
                 }
             }
             Msg::Tick => self.maybe_start(),
+            Msg::WorkspaceRecreated(result) => {
+                self.workspace_restoring = false;
+                // A session left from before the folder went runs in a deleted folder: it never
+                // takes the next turn, whether the restore worked or not (a failed one must end
+                // in Retry or drop, never in that process).
+                if matches!(self.phase, Phase::Idle) && self.session.is_some() {
+                    self.stop_session("the worktree folder was removed").await;
+                }
+                match result {
+                    // A restore that reports success while the folder is still missing (never
+                    // expected) counts as failed, so the start never loops on it.
+                    Ok(_)
+                        if self.host.inner.store.card(&self.id).is_some_and(|card| {
+                            let cwd = card.resolved_cwd();
+                            !cwd.is_empty() && !std::path::Path::new(cwd).exists()
+                        }) =>
+                    {
+                        self.restore_failure =
+                            Some("the restored worktree folder is still missing".to_owned());
+                    }
+                    Ok(notice) => {
+                        self.append(vec![LogEvent::UserNotified(
+                            goat2_contracts::UserNotified {
+                                run_id: None,
+                                kind: goat2_contracts::NotifyKind::Result,
+                                text: notice,
+                                source: Some(goat2_contracts::NotificationSource::Fixed),
+                                stall: None,
+                            },
+                        )]);
+                    }
+                    Err(why) => {
+                        tracing::info!(thread = %self.id, why = %why, "the missing worktree could not be restored");
+                        // Stopped meanwhile: that start is over, the next one restores again.
+                        if !self.held {
+                            self.restore_failure = Some(why);
+                        }
+                    }
+                }
+                self.maybe_start();
+            }
             Msg::Settled => {
                 let settled = self.host.inner.store.card(&self.id).is_some_and(|c| {
                     c.settled_override == Some(goat2_contracts::SettledOverride::Settled)
@@ -3043,6 +3443,11 @@ impl Actor {
                 }
             }
             Msg::StopIdleForWorkspace(expected_generation, reply) => {
+                // A cleanup of the Pool's main bot whose brain permit ran out: nothing is stopped.
+                if let Some(refused) = brain_refusal() {
+                    let _ = reply.send(Err(refused));
+                    return;
+                }
                 self.prune_ended_subagents();
                 let busy = expected_generation.is_some_and(|generation| {
                     self.session.as_ref().is_none_or(|s| s.pgen != generation)
@@ -3069,6 +3474,33 @@ impl Actor {
                     }
                     let _ = reply.send(Ok(()));
                 }
+            }
+            Msg::StopForProviderLogout(reply) => {
+                let had_active = !matches!(self.phase, Phase::Idle);
+                let had_session = self.session.is_some() || had_active;
+                let had_queued = !self.pending().is_empty();
+                // Hold the queue before ending the active run so `finish_run`'s `maybe_start()`
+                // cannot immediately admit a queued follow-up and respawn the provider session.
+                if had_active || had_queued {
+                    self.set_held(true);
+                }
+                match self.phase {
+                    Phase::Running(_) => {
+                        self.finish_run(
+                            RunOutcome::Interrupted,
+                            Some("provider signed out".to_owned()),
+                        )
+                        .await;
+                    }
+                    Phase::WaitingPermit | Phase::Starting(_) => {
+                        let _ = self.stop(true).await;
+                    }
+                    Phase::Idle => {}
+                }
+                if self.session.is_some() {
+                    self.stop_session("provider signed out").await;
+                }
+                let _ = reply.send(had_session);
             }
             Msg::RestartIfStale(reply) => {
                 // Busy threads are skipped: the check in on_permit catches them before their
@@ -3460,6 +3892,11 @@ impl Actor {
             .store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        // After the last wait before the input is written: inside a fenced message, the Pool
+        // brain deadline still holds.
+        if let Some(refused) = brain_refusal() {
+            return Err(refused);
+        }
         if let Some(ref ceiling) = runtime_mode_ceiling
             && let Some(above) = [Some(&card.engine.runtime_mode), self.turn_runtime_mode()]
                 .into_iter()
@@ -3512,8 +3949,16 @@ impl Actor {
         {
             return Err(Refusal::passing(Reason::NotAllowed, reason));
         }
-        let mut mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
-            .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
+        let mut mode = if is_agent_or_mcp_input(&input) {
+            match input.mode {
+                Some(InputMode::Interrupt) => InputMode::Interrupt,
+                _ if crate::bot::engine_steers(&self.host, &card) => InputMode::Steer,
+                _ => InputMode::Followup,
+            }
+        } else {
+            crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
+                .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()))
+        };
         // Native Codex compaction runs as its own turn (v1 Orchestrator.ts:4192-4202).
         // Record the follow-up mode before admission so it survives restarts and queue edits.
         if mode == InputMode::Steer
@@ -3532,6 +3977,11 @@ impl Actor {
             && matches!(input.from, InputSource::User)
             && mode == InputMode::Steer
         {
+            mode = InputMode::Followup;
+        }
+        // A one-reply model override starts its own run on that model: never steered into a
+        // running turn, which runs on the thread's model.
+        if input.model_override.is_some() && mode == InputMode::Steer {
             mode = InputMode::Followup;
         }
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
@@ -3566,6 +4016,7 @@ impl Actor {
             source: input.source,
             request_hash: input.request_hash,
             starts_run,
+            model_override: input.model_override.clone(),
         };
         if accepted.kind == Some(InputKind::MergeBack)
             && (input.target_boundary.is_none()
@@ -3791,6 +4242,7 @@ impl Actor {
             source: input.from.clone(),
             attachments: input.attachments,
             context_records: input.context_records,
+            model_override: input.model_override,
         };
         let mut run_id = None;
         match mode {
@@ -3914,12 +4366,32 @@ impl Actor {
         }
         match session.steer(&turn_id, inputs).await {
             SteerResult::Accepted => {
+                // If an early `SteerUpdated(Completed)` already recorded this input as read while
+                // the steer call was in flight, append `input.steer_read` in the same validated
+                // and published store batch as `input.delivered(accepted)`. On disk,
+                // `append_locked` writes newline-delimited records and tail recovery truncates an
+                // incomplete trailing line (`log.rs:263-325`), so a torn trailing
+                // `input.steer_read` conservatively leaves the steer accepted-but-unread to be
+                // held rather than lost.
+                let already_read = matches!(
+                    &self.phase,
+                    Phase::Running(run) if run.run_id == run_id && run.steers.read.contains(&q.input_id)
+                );
+                let mut accepted_events = vec![delivered(DeliveryOutcome::Accepted)];
+                if already_read {
+                    accepted_events.push(LogEvent::InputSteerRead(InputSteerRead {
+                        input_id: q.input_id.clone(),
+                        run_id: run_id.clone(),
+                    }));
+                }
                 // Persisted before the input is acknowledged as steered.
-                self.write_durable(vec![delivered(DeliveryOutcome::Accepted)])?;
+                self.write_durable(accepted_events)?;
                 if let Phase::Running(run) = &mut self.phase
                     && run.run_id == run_id
                 {
-                    run.steered.push(q.input_id.clone());
+                    if !already_read {
+                        run.steered.push(q.input_id.clone());
+                    }
                     run.steers.accepted += 1;
                     if q.source.is_human() {
                         self.host.runtime_update(&self.id, |rt| {
@@ -4364,6 +4836,7 @@ impl Actor {
                     source: None,
                     request_hash: None,
                     target_boundary: None,
+                    model_override: None,
                 },
                 Vec::new(),
                 true,
@@ -4565,6 +5038,7 @@ impl Actor {
                 }
                 match request {
                     Ok(request) => {
+                        let managed_root = request.project_root.clone();
                         if let Some(pid) = project_id.as_ref()
                             && matches!(
                                 request.strategy,
@@ -4588,6 +5062,14 @@ impl Actor {
                                 if let crate::worktree::prepare::PrepareProgress::Created(created) =
                                     progress
                                 {
+                                    if let Err(error) = crate::worktree::managed_record::insert(
+                                        &data_dir,
+                                        std::path::Path::new(&created.path),
+                                        &managed_root,
+                                        id.as_str(),
+                                    ) {
+                                        tracing::warn!(%error, "could not record managed worktree ownership");
+                                    }
                                     let _ = created_tx
                                         .send(Msg::PreparationCreated(generation, created));
                                 }
@@ -4731,6 +5213,8 @@ impl Actor {
                     source: None,
                     request_hash: None,
                     target_boundary: None,
+                    // Its one-reply model goes with it; the send checks it again.
+                    model_override: accepted.model_override,
                 },
                 Vec::new(),
                 false,
@@ -5087,7 +5571,7 @@ impl Actor {
                 self.withdraw_starts();
             }
             Phase::Running(_) => {
-                self.stop_screen().await;
+                self.stop_screen().await?;
                 let turn_id = {
                     let Phase::Running(run) = &mut self.phase else {
                         unreachable!("matched a running run");
@@ -5160,16 +5644,22 @@ impl Actor {
             Ok(Some(valid)) => valid,
             Ok(None) => return false,
             Err(refusal) => {
-                tracing::warn!(
-                    thread = %self.id,
-                    target = %selection.instance_id,
-                    model = %selection.model,
-                    refusal = ?refusal,
-                    "deferred bot provider switch waits: {refusal}"
-                );
+                if first_report(
+                    &mut self.deferred_switch_refusal,
+                    (selection.clone(), refusal.clone()),
+                ) {
+                    tracing::warn!(
+                        thread = %self.id,
+                        target = %selection.instance_id,
+                        model = %selection.model,
+                        refusal = ?refusal,
+                        "deferred bot provider switch waits: {refusal}"
+                    );
+                }
                 return false;
             }
         };
+        self.deferred_switch_refusal = None;
         if card.engine.provider_instance_id == selection.instance_id {
             self.deferred_bot_switch = None;
             if card.engine.model_selection != selection {
@@ -5308,6 +5798,27 @@ impl Actor {
         Ok(())
     }
 
+    fn delay_disk_retry(&mut self) {
+        if let Some(wait) = self.disk_retry_wait.take() {
+            wait.abort();
+        }
+        let at = Instant::now() + std::time::Duration::from_secs(1);
+        self.disk_retry_until = Some(at);
+        let tx = self.tx.clone();
+        let task = tokio::spawn(async move {
+            tokio::time::sleep_until(at.into()).await;
+            let _ = tx.send(Msg::Tick);
+        });
+        self.disk_retry_wait = Some(task.abort_handle());
+    }
+
+    fn requeue_overflow(&mut self, permit: RunPermit) {
+        self.phase = Phase::Idle;
+        self.withdraw_starts();
+        drop(permit);
+        self.maybe_start();
+    }
+
     fn maybe_start(&mut self) {
         // Idle with no run: a hold left by a start that did not become a run goes now.
         if matches!(self.phase, Phase::Idle) {
@@ -5321,6 +5832,13 @@ impl Actor {
         {
             return;
         }
+        if let Some(until) = self.disk_retry_until {
+            if Instant::now() < until {
+                return;
+            }
+            self.disk_retry_until = None;
+            self.disk_retry_wait = None;
+        }
         let pending = self.pending();
         let batch = self.batch_from(&pending);
         let Some(head) = batch.first() else {
@@ -5332,6 +5850,11 @@ impl Actor {
         // nothing is sent until it is ready, and a failed preparation holds the queue until
         // Retry (never retried by itself).
         if self.preparation_blocks() {
+            return;
+        }
+        // The worktree folder is gone (a cleanup removed it while work was queued): restore it
+        // first, as GOAT 1 does before every turn start; the start waits for it.
+        if self.workspace_restoring || self.restore_missing_worktree() {
             return;
         }
         // A queued start runs its input now; a collect window waits only for the queue.
@@ -5370,6 +5893,51 @@ impl Actor {
         self.permit_wait = Some(wait.abort_handle());
     }
 
+    /// Starts the restore of this thread's worktree when its folder is missing and the thread
+    /// records a worktree and branch; true while that restore runs (the start waits for
+    /// [Msg::WorkspaceRecreated]). GOAT 1 restores before every local turn start
+    /// (ProviderTurnStartService.ts:532-583, prepareTurnWorkspace.ts:27-86 @ 916b5ccc1b2). After a
+    /// failed restore the next start fails without starting the engine, and the person's Retry
+    /// or drop names the reason ([Actor::on_permit], [Actor::fail_before_send]).
+    fn restore_missing_worktree(&mut self) -> bool {
+        if self.restore_failure.is_some() {
+            return false;
+        }
+        let Some(card) = self.host.inner.store.card(&self.id) else {
+            return false;
+        };
+        let Some(workspace) = card.workspace.as_ref() else {
+            return false;
+        };
+        let cwd = card.resolved_cwd();
+        let recorded = workspace
+            .worktree_path
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|path| !path.is_empty() && path == cwd);
+        let branch = workspace
+            .branch
+            .as_deref()
+            .is_some_and(|b| !b.trim().is_empty());
+        // exists() follows a symlink: a dangling one counts as missing, and the restore refuses it.
+        if !recorded || !branch || std::path::Path::new(cwd).exists() {
+            return false;
+        }
+        self.workspace_restoring = true;
+        self.withdraw_starts();
+        tracing::info!(thread = %self.id, "the worktree folder is missing: restoring it before the start");
+        let (host, thread, tx) = (self.host.clone(), self.id.clone(), self.tx.clone());
+        let task = tokio::spawn(async move {
+            let result = crate::worktree::restore::restore_missing_for_start(&host, &thread)
+                .await
+                .map(|restored| crate::worktree::restore::restore_notice(&restored))
+                .map_err(|e| e.message);
+            let _ = tx.send(Msg::WorkspaceRecreated(result));
+        });
+        self.host.track(&task);
+        true
+    }
+
     async fn on_permit(&mut self, permit: RunPermit) {
         // A newer wait may be outstanding (stop, then a new input, while this permit was on its
         // way): this permit starts the run, so that request is withdrawn.
@@ -5380,6 +5948,37 @@ impl Actor {
         if !matches!(self.phase, Phase::WaitingPermit) {
             return;
         }
+        if self.host.disk_preflight_enabled() {
+            let Some(card) = self.host.inner.store.card(&self.id) else {
+                self.phase = Phase::Idle;
+                return;
+            };
+            let cwd = crate::worktree::wiring::engine_in_workspace(&card).cwd;
+            let inputs = self
+                .batch_from(&self.pending())
+                .iter()
+                .map(|input| input.input_id.clone())
+                .collect();
+            let generation = self.permit_generation;
+            let host = self.host.clone();
+            let tx = self.tx.clone();
+            let task = tokio::spawn(async move {
+                let fresh = host.check_start_disk(std::path::Path::new(&cwd)).await;
+                let _ = tx.send(Msg::DiskPermit {
+                    generation,
+                    permit,
+                    inputs,
+                    cwd,
+                    fresh,
+                });
+            });
+            self.permit_wait = Some(task.abort_handle());
+            return;
+        }
+        self.on_checked_permit(permit).await;
+    }
+
+    async fn on_checked_permit(&mut self, permit: RunPermit) {
         // A start in flight never crosses the fence.
         if (self.held && self.start_only.is_none())
             || self.is_fenced()
@@ -5413,6 +6012,28 @@ impl Actor {
         };
         if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
             self.fail_before_send(permit, &reason).await;
+            return;
+        }
+        // The worktree could not be restored: the start fails here, the engine never starts
+        // (GOAT 1 prepareTurnWorkspace.ts:78-83 returns Failed on a restore error). Whatever is
+        // at that path now (a folder with other files, a symlink) is never worked in, and the
+        // person's Retry or drop says why ([Actor::fail_before_send]).
+        if self.restore_failure.is_some() {
+            self.fail_before_send(permit, "the engine was not started")
+                .await;
+            return;
+        }
+        // v1 channelSessionProfileFence.ts:37-48: a bot whose tools are narrower than all does
+        // not run, on its own thread or a worker's (crate::bot::tools).
+        if let Some(reason) = crate::bot::tools::refusal(&self.host, &card) {
+            self.fail_before_send(permit, &reason).await;
+            return;
+        }
+        // Bot model policy: a reply whose model cannot run fails before an engine starts for it
+        // (begin_run checks again right before the send).
+        if let Err((reason, unavailable)) = self.turn_model(&card).await {
+            self.fail_before_send_with(permit, &reason, unavailable)
+                .await;
             return;
         }
         // The run holds its folder shared until it ends (lane E, claim ordering of the worktree
@@ -5457,6 +6078,8 @@ impl Actor {
             self.stop_session(&reason).await;
         }
         if let Some(session) = &self.session {
+            let pending_ref = (card.engine_ref.as_ref() != Some(&session.engine_ref))
+                .then(|| session.engine_ref.clone());
             if session.session.is_exited() {
                 tracing::info!(
                     thread = %self.id,
@@ -5469,7 +6092,7 @@ impl Actor {
                     return;
                 }
             } else if !self.stale_session_restartable() {
-                self.begin_run(permit, None).await;
+                self.begin_run(permit, pending_ref).await;
                 return;
             } else {
                 // PRD providers P9: the reused session runs a program that changed since it started
@@ -5519,6 +6142,12 @@ impl Actor {
         // The process start waits for a start slot when every one is in use: then the input
         // is waiting, not starting.
         let held_slot = self.host.inner.sched.try_start_slot();
+        let waited_for_slot = held_slot.is_none();
+        let slot_inputs: Vec<_> = self
+            .batch_from(&self.pending())
+            .iter()
+            .map(|input| input.input_id.clone())
+            .collect();
         if held_slot.is_none() {
             self.start_admitted = false;
             self.withdraw_starts();
@@ -5532,7 +6161,22 @@ impl Actor {
                 Some(slot) => slot,
                 None => host.inner.sched.start_slot().await,
             };
-            if host.is_shutting_down() {
+            let slot_valid = if waited_for_slot && host.disk_preflight_enabled() {
+                let fresh = host.check_start_disk(std::path::Path::new(&spec_cwd)).await;
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                tx.send(Msg::DiskStartSlot {
+                    pgen,
+                    inputs: slot_inputs,
+                    cwd: spec_cwd.clone(),
+                    fresh,
+                    reply,
+                })
+                .is_ok()
+                    && rx.await.unwrap_or(false)
+            } else {
+                true
+            };
+            if host.is_shutting_down() || !slot_valid {
                 // Waited for a slot past the fence: the engine is never launched.
                 host.settle_start(start);
                 let _ = tx.send(Msg::Started {
@@ -5817,6 +6461,10 @@ impl Actor {
                     } else if current.is_none() {
                         approval_guards.clear();
                         Err("thread disappeared before engine start".to_owned())
+                    } else if host.new_run_pressure_held() {
+                        approval_guards.clear();
+                        let _ = tx.send(Msg::OverflowDuringStart { pgen });
+                        Err("resource pressure held this start".to_owned())
                     } else {
                         #[cfg(test)]
                         if frozen_l1.is_some() {
@@ -5868,7 +6516,12 @@ impl Actor {
                         // Still allowed: a driver that supports it passes its write of these
                         // instructions through a gate that checks the policy again under the memory
                         // send fence; for the others the check above is the last one.
-                        let started = if frozen_l1.is_some() && factory.send_gate_support() {
+                        let started = if host.new_run_pressure_held() {
+                            let _ = tx.send(Msg::OverflowDuringStart { pgen });
+                            Err(crate::engine::EngineError::StartFailed(
+                                "resource pressure held this start".to_owned(),
+                            ))
+                        } else if frozen_l1.is_some() && factory.send_gate_support() {
                             let gate: Arc<dyn crate::engine::SendGate> = Arc::new(MemorySendGate {
                                 host: host.clone(),
                                 thread: spec.thread_id.clone(),
@@ -5894,7 +6547,14 @@ impl Actor {
                                         ),
                                         first_message_preamble: None,
                                     });
-                                    factory.start(spec).await
+                                    if host.new_run_pressure_held() {
+                                        let _ = tx.send(Msg::OverflowDuringStart { pgen });
+                                        Err(crate::engine::EngineError::StartFailed(
+                                            "resource pressure held this start".to_owned(),
+                                        ))
+                                    } else {
+                                        factory.start(spec).await
+                                    }
                                 }
                                 other => other,
                             }
@@ -6169,9 +6829,113 @@ impl Actor {
     /// The engine never got the inputs: record a failed run whose inputs wait behind a resend
     /// request (resend or drop), visible and kept across a restart, so they are not retried in a
     /// loop. Resend is safe: nothing reached the engine.
+    /// The bot model policy for the run starting now ([crate::bot::model_policy]): None runs the
+    /// thread's own model as it is; Some((selection, None)) runs the thread's own model as the
+    /// catalog verified it (its resolved slug); Some((selection, Some(why))) runs this one reply on
+    /// a one-reply override or an approved backup, after the Pool brain fence confirmed this
+    /// machine answers for the thread. Err is why nothing may be sent, with the model refusal
+    /// when it is one.
+    async fn turn_model(
+        &self,
+        card: &ThreadCard,
+    ) -> Result<
+        Option<(
+            goat2_contracts::ModelSelection,
+            Option<goat2_contracts::FallbackReason>,
+        )>,
+        (String, Option<Box<goat2_contracts::ModelUnavailable>>),
+    > {
+        use crate::bot::model_policy;
+        let batch = self.batch_from(&self.pending());
+        if batch.is_empty() || (self.held && self.start_only.is_none()) {
+            return Ok(None);
+        }
+        let model_override = batch[0].model_override.as_ref();
+        if !model_policy::enabled(&self.host) {
+            return match model_override {
+                Some(_) => Err((
+                    "The bot model policy is off on this host, so this reply's model override was not sent.".to_owned(),
+                    None,
+                )),
+                None => Ok(None),
+            };
+        }
+        let host = &self.host;
+        let own = &card.engine.model_selection;
+        let plan = match model_override {
+            Some(model_override) => {
+                model_policy::plan_override(own, model_override, |s| model_policy::check(host, s))
+                    .map(|(selection, why)| Some((selection, Some(why))))
+            }
+            None => match (card.kind == ThreadKind::Bot)
+                .then(|| crate::bot::registry::bot_of_thread(host, &self.id))
+                .flatten()
+            {
+                Some(bot) => model_policy::plan_bot_turn(
+                    own,
+                    &bot.default_model_selection,
+                    &bot.approved_fallbacks,
+                    |s| model_policy::check(host, s),
+                ),
+                None => Ok(None),
+            },
+        };
+        match plan {
+            Ok(Some((selection, None))) => Ok(Some((selection, None))),
+            Ok(Some(plan)) => {
+                // The Pool's quorum fence (pool_brain): a reply on another model is still this
+                // thread's reply, sent only while this machine answers for it.
+                crate::bot::output_allowed(host, &self.id)
+                    .await
+                    .map_err(|why| (why, None))?;
+                Ok(Some(plan))
+            }
+            Ok(None) => Ok(None),
+            Err(unavailable) => Err((model_policy::describe(&unavailable), Some(unavailable))),
+        }
+    }
+
+    /// `run.accepted.actualExecution` with the bot model policy on: what the live session
+    /// accepted ([crate::bot::model_policy::actual_execution]).
+    fn actual_execution(
+        &self,
+        settings: &TurnSettings,
+        fallback_reason: Option<goat2_contracts::FallbackReason>,
+    ) -> Option<Box<goat2_contracts::ActualExecution>> {
+        if !crate::bot::model_policy::enabled(&self.host) {
+            return None;
+        }
+        let provider = &self.session.as_ref()?.provider_instance_id;
+        let machine = self
+            .host
+            .inner
+            .machine
+            .get()
+            .and_then(|m| m.as_ref().ok())
+            .map(|m| m.node_id.clone());
+        Some(Box::new(crate::bot::model_policy::actual_execution(
+            &settings.model_selection,
+            provider,
+            machine,
+            fallback_reason,
+        )))
+    }
+
     async fn fail_before_send(&mut self, permit: RunPermit, reason: &str) {
+        self.fail_before_send_with(permit, reason, None).await;
+    }
+
+    /// [Self::fail_before_send] recording the model refusal it failed on (bot model policy).
+    async fn fail_before_send_with(
+        &mut self,
+        permit: RunPermit,
+        reason: &str,
+        unavailable: Option<Box<goat2_contracts::ModelUnavailable>>,
+    ) {
         let batch = self.batch_from(&self.pending());
         let selected = self.start_only.take().is_some();
+        // A missing worktree that could not be restored: the hold and the run say why.
+        let restore_failure = self.restore_failure.take();
         // Nothing left to run (the person cancelled the inputs while the engine was starting):
         // no run is written, as in begin_run. A resend request would have nothing to hold.
         if batch.is_empty() {
@@ -6191,6 +6955,10 @@ impl Actor {
         // `fold.pending_handoff` so Resend (or a follow-up switch) still delivers the conversation
         // context on a fresh session (GOAT 1 ProviderHandoffPending.ts:17-27).
         self.host.running_items_clear(&self.id);
+        let reason = match &restore_failure {
+            Some(why) => format!("{reason}; the missing worktree could not be restored: {why}"),
+            None => reason.to_owned(),
+        };
         let written = self.append(vec![
             LogEvent::RunStarted(RunStarted {
                 run_id: run_id.clone(),
@@ -6198,13 +6966,26 @@ impl Actor {
                 generation: self.host.inner.opts.host_generation,
                 engine_ref: None,
             }),
-            start_failed_hold(&run_id),
+            match &unavailable {
+                // The bot model policy refused the model: say so, not that the engine failed.
+                Some(_) => model_refused_hold(&run_id),
+                None => start_failed_hold(
+                    &run_id,
+                    restore_failure.map(|why| {
+                        goat2_contracts::text::clamp_chars(
+                            &format!("GOAT could not restore the missing worktree: {why}"),
+                            goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS,
+                        )
+                    }),
+                ),
+            },
             LogEvent::RunFinished(RunFinished {
                 stopped_by: None,
                 token_usage: None,
                 run_id: run_id.clone(),
                 outcome: RunOutcome::Failed,
-                reason: Some(reason.to_owned()),
+                reason: Some(reason.clone()),
+                model_unavailable: unavailable,
             }),
         ]);
         if selected
@@ -6222,7 +7003,7 @@ impl Actor {
         });
         self.settle_after_run_ended(&run_id, &RunOutcome::Failed, &RunSteers::default());
         self.last_run_end = Some((run_id.clone(), RunOutcome::Failed, RunSteers::default()));
-        self.after_run(Some(run_id), ChildResultStatus::Failed, Some(reason))
+        self.after_run(Some(run_id), ChildResultStatus::Failed, Some(&reason))
             .await;
     }
 
@@ -6406,6 +7187,12 @@ impl Actor {
         permit: RunPermit,
         engine_ref: Option<goat2_contracts::EngineRef>,
     ) {
+        if self.host.new_run_pressure_held() {
+            self.requeue_overflow(permit);
+            return;
+        }
+        // The engine started: an earlier restore failure no longer explains anything.
+        self.restore_failure = None;
         let Some(card) = self.host.inner.store.card(&self.id) else {
             self.phase = Phase::Idle;
             return;
@@ -6414,9 +7201,31 @@ impl Actor {
             self.fail_before_send(permit, &reason).await;
             return;
         }
+        // Again here: a start that passed the fence before the bot's tools narrowed must not run
+        // once its engine is ready (review R1 P1; GOAT 1 checks again before each send,
+        // channelSessionProfileFence.ts:115-137).
+        if let Some(reason) = crate::bot::tools::refusal(&self.host, &card) {
+            self.fail_before_send(permit, &reason).await;
+            return;
+        }
+        // Bot model policy: this reply's model (the thread's, a one-reply override or an approved
+        // backup), checked right before the send; nothing is sent when it cannot run.
+        let turn_model_result = self.turn_model(&card).await;
+        if self.host.new_run_pressure_held() {
+            self.requeue_overflow(permit);
+            return;
+        }
+        let turn_model = match turn_model_result {
+            Ok(plan) => plan,
+            Err((reason, unavailable)) => {
+                self.fail_before_send_with(permit, &reason, unavailable)
+                    .await;
+                return;
+            }
+        };
         let mut batch = self.batch_from(&self.pending());
         // A queued start's pick is consumed by this start, whatever happens to it.
-        let selected = self.start_only.take().is_some();
+        let selected = self.start_only.is_some();
         // A continuation never shares a batch: start_continuation takes it alone, and inside a
         // larger batch it would go out with start_turn as a prompt. First: it runs alone;
         // later: the batch stops before it.
@@ -6427,20 +7236,9 @@ impl Actor {
             batch.truncate(at.max(1));
         }
         if batch.is_empty() || (self.held && !selected) {
+            self.start_only.take();
             self.phase = Phase::Idle;
             return;
-        }
-        // A follow-up that is not an automatic wake leaves an end-of-turn settle undone (v1
-        // ThreadSettlementAfterRun.ts:37-56).
-        if self.settle_after.as_ref().is_some_and(|s| s.run_done) {
-            let continuations: Vec<InputId> =
-                self.continuations.iter().map(|(i, _)| i.clone()).collect();
-            if !batch
-                .iter()
-                .all(|q| crate::thread_actions::rules::is_automatic(q, &continuations))
-            {
-                self.settle_after = None;
-            }
         }
         // A continuation the engine offered runs alone, through start_continuation; it is
         // consumed by this start whatever the engine answers.
@@ -6452,10 +7250,6 @@ impl Actor {
                 .map(|(_, key)| key.clone()),
             _ => None,
         };
-        if continuation.is_some() {
-            self.continuations
-                .retain(|(id, _)| *id != batch[0].input_id);
-        }
         // Never write `run.started` or start an engine while a `revert_checkpoint` restore is
         // mutating this folder (R2 P1-1): wait with no timeout budget until the restore finishes.
         let checkpoint_cwd = crate::worktree::wiring::resolve_thread_cwd(&card).await;
@@ -6465,6 +7259,25 @@ impl Actor {
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
         let is_background_wake = self.classify_background_wake_batch(&batch).await;
+        if self.host.new_run_pressure_held() {
+            self.requeue_overflow(permit);
+            return;
+        }
+        self.start_only.take();
+        if self.settle_after.as_ref().is_some_and(|s| s.run_done) {
+            let continuations: Vec<InputId> =
+                self.continuations.iter().map(|(i, _)| i.clone()).collect();
+            if !batch
+                .iter()
+                .all(|q| crate::thread_actions::rules::is_automatic(q, &continuations))
+            {
+                self.settle_after = None;
+            }
+        }
+        if continuation.is_some() {
+            self.continuations
+                .retain(|(id, _)| *id != batch[0].input_id);
+        }
         self.host.runtime_update(&self.id, |rt| {
             rt.latest_run_background_wake = is_background_wake;
         });
@@ -6521,9 +7334,13 @@ impl Actor {
                 );
             }
         }
+        let (turn_selection, fallback_reason) = match turn_model {
+            Some((selection, reason)) => (selection, reason),
+            None => (card.engine.model_selection.clone(), None),
+        };
         let settings = TurnSettings {
             run_id: Some(run_id.clone()),
-            model_selection: card.engine.model_selection.clone(),
+            model_selection: turn_selection,
             runtime_mode: card.engine.runtime_mode.clone(),
             interaction_mode: if self.host.is_thread_in_plan_mode(&self.id) {
                 goat2_contracts::ProviderInteractionMode::Plan
@@ -7215,6 +8032,7 @@ impl Actor {
                         driver,
                         id: turn_id.clone(),
                     },
+                    actual_execution: self.actual_execution(&settings, fallback_reason.clone()),
                 })];
                 events.extend(delivered(DeliveryOutcome::Accepted));
                 if let Some(handoff_item) = handoff_completed {
@@ -7346,6 +8164,7 @@ impl Actor {
                     run_id,
                     outcome: RunOutcome::Interrupted,
                     reason: Some("stopped".to_owned()),
+                    model_unavailable: None,
                 }));
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 self.set_held(true);
@@ -7376,6 +8195,7 @@ impl Actor {
                     run_id,
                     outcome: RunOutcome::Failed,
                     reason: Some(reason.clone()),
+                    model_unavailable: None,
                 }));
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
@@ -7410,6 +8230,7 @@ impl Actor {
                     run_id,
                     outcome: RunOutcome::Failed,
                     reason: Some(MEMORY_WITHDRAWN_RESTART.to_owned()),
+                    model_unavailable: None,
                 }));
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
@@ -7431,6 +8252,7 @@ impl Actor {
                     run_id,
                     outcome: RunOutcome::Failed,
                     reason: Some(reason.clone()),
+                    model_unavailable: None,
                 }));
                 events.extend(input_ids.iter().map(|id| {
                     LogEvent::InputChanged(InputChanged {
@@ -7478,7 +8300,7 @@ impl Actor {
                     let mut events = if reached {
                         actor.unknown_deliveries(&run_id)
                     } else {
-                        vec![start_failed_hold(&run_id)]
+                        vec![start_failed_hold(&run_id, None)]
                     };
                     events.push(LogEvent::RunFinished(RunFinished {
                         stopped_by: None,
@@ -7486,6 +8308,7 @@ impl Actor {
                         run_id,
                         outcome: RunOutcome::Failed,
                         reason: Some(reason),
+                        model_unavailable: None,
                     }));
                     events
                 })
@@ -8348,17 +9171,42 @@ impl Actor {
                 status,
             } => match status {
                 crate::engine::SteerStatus::Completed => {
-                    // The engine read these steers: a later cancel for them is not honoured.
-                    if let Phase::Running(run) = &mut self.phase
+                    // The engine read these steers: persist that durably so a later crash/restart
+                    // does not treat already-consumed steers as unread, and ignore any later
+                    // cancel. Record early completions in `run.steers.read` so a concurrent
+                    // `SteerResult::Accepted` appends `input.steer_read` in the same batch.
+                    let durable_read = if let Phase::Running(run) = &mut self.phase
                         && run.turn_id == turn_id
                     {
-                        let read: Vec<InputId> = input_ids
-                            .iter()
-                            .filter(|i| run.steered.contains(i))
-                            .cloned()
+                        let mut seen = std::collections::HashSet::new();
+                        let mut read_now = Vec::new();
+                        for id in &input_ids {
+                            if !seen.insert(id.clone()) {
+                                continue;
+                            }
+                            if !run.steers.read.contains(id) {
+                                run.steers.read.push(id.clone());
+                            }
+                            if let Some(pos) = run.steered.iter().position(|s| s == id) {
+                                run.steered.remove(pos);
+                                read_now.push(id.clone());
+                            }
+                        }
+                        (!read_now.is_empty()).then(|| (run.run_id.clone(), read_now))
+                    } else {
+                        None
+                    };
+                    if let Some((run_id, read_now)) = durable_read {
+                        let events: Vec<LogEvent> = read_now
+                            .into_iter()
+                            .map(|input_id| {
+                                LogEvent::InputSteerRead(InputSteerRead {
+                                    input_id,
+                                    run_id: run_id.clone(),
+                                })
+                            })
                             .collect();
-                        run.steers.read.extend(read);
-                        run.steered.retain(|s| !input_ids.contains(s));
+                        let _ = self.write_durable(events);
                     }
                 }
                 crate::engine::SteerStatus::Cancelled { reason } => {
@@ -8924,6 +9772,65 @@ impl Actor {
                     }));
                 }
             }
+            // Never mark unconfirmed steers read on TurnFinished without consumption evidence.
+            // Any accepted steer that received neither `SteerUpdated(Completed)` nor
+            // `SteerUpdated(Cancelled)` before the run ended is held behind one grouped resend
+            // request for this run so it is preserved across restarts for the person to resend or
+            // drop.
+            if !run.steered.is_empty() {
+                let mut seen = std::collections::HashSet::new();
+                let unconfirmed: Vec<InputId> = run
+                    .steered
+                    .iter()
+                    .filter(|input_id| {
+                        seen.insert((*input_id).clone())
+                            && fold.steered_inputs.iter().any(|q| &q.input_id == *input_id)
+                    })
+                    .cloned()
+                    .collect();
+                if !unconfirmed.is_empty() {
+                    let resend_id = crate::store::resend_request_id(&run.run_id);
+                    if !fold.open_requests.iter().any(|r| r.request_id == resend_id) {
+                        let total = unconfirmed.len() + fold.pending_steers.len();
+                        let summary = if total > 1 {
+                            format!(
+                                "{total} earlier messages may not have been read. Resend unread or drop all?"
+                            )
+                        } else {
+                            "Not sure a message reached the agent. Resend or drop it?".to_owned()
+                        };
+                        events.push(LogEvent::RequestOpened(RequestOpened {
+                            response_mode: None,
+                            restart_questions: None,
+                            resumed_after_restart: None,
+                            computer_use_app: None,
+                            opened_at: None,
+                            request_id: resend_id,
+                            run_id: Some(run.run_id.clone()),
+                            item_id: None,
+                            kind: RequestKind::Resend,
+                            summary,
+                            context: None,
+                            options: None,
+                            recommended: None,
+                            item: None,
+                            origin: None,
+                            expires_at: None,
+                            secret: None,
+                            handoff: None,
+                            code_cell_approval: None,
+                        }));
+                    }
+                    for input_id in unconfirmed {
+                        events.push(LogEvent::InputDelivered(InputDelivered {
+                            input_id,
+                            run_id: run.run_id.clone(),
+                            delivered_as: DeliveredAs::Steer,
+                            outcome: DeliveryOutcome::KnownUnknown,
+                        }));
+                    }
+                }
+            }
         }
         // A retry still shown when the run ends keeps its row, settled as the run ended (v1
         // settles the retry item with the turn's terminal). One the host gave up on is failed with
@@ -8977,6 +9884,7 @@ impl Actor {
             outcome: outcome.clone(),
             reason,
             token_usage: run.usage.clone(),
+            model_unavailable: None,
         }));
         if outcome == RunOutcome::KnownUnknown {
             events.push(LogEvent::RequestOpened(RequestOpened {
@@ -9394,11 +10302,19 @@ impl Actor {
         children
     }
 
-    async fn stop_screen(&self) {
+    /// Marks the run stopping and cancels its screen cell under the thread fence. Refused (nothing
+    /// done) when the fence wait outlasted the brain deadline of the fenced message this runs in
+    /// (the Pool's main bot, GOAT2_POOL=1): the operation that called it does nothing more and
+    /// answers the refusal. Outside a fenced message it always stops.
+    async fn stop_screen(&self) -> Result<(), Refusal> {
         let fence = self.host.fence_lock(&self.id);
         let _guard = fence.lock_owned().await;
+        if let Some(refused) = brain_refusal() {
+            return Err(refused);
+        }
         self.host.runtime_update(&self.id, |rt| rt.stopping = true);
         self.host.inner.screen.cancel(self.id.as_str());
+        Ok(())
     }
 
     /// [Host::interrupt_thread] in the actor, one message, so the fence and the interrupt are
@@ -9410,7 +10326,7 @@ impl Actor {
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
         cascade: bool,
-    ) -> crate::api::InterruptOutcome {
+    ) -> Result<crate::api::InterruptOutcome, Refusal> {
         use crate::api::{InterruptOutcome, InterruptStatus};
         let active = match &self.phase {
             Phase::Running(run) => Some(run.run_id.clone()),
@@ -9422,7 +10338,7 @@ impl Actor {
             _ => false,
         };
         if !matches {
-            return InterruptOutcome {
+            return Ok(InterruptOutcome {
                 status: if run_id.is_some() {
                     InterruptStatus::AlreadyFinished
                 } else {
@@ -9432,11 +10348,12 @@ impl Actor {
                 run_id: active,
                 stop_cascade: false,
                 children_stopped: Vec::new(),
-            };
+            });
         }
-        self.stop_screen().await;
-        self.interrupt_after_screen(hold, reason, stopped_by, cascade)
-            .await
+        self.stop_screen().await?;
+        Ok(self
+            .interrupt_after_screen(hold, reason, stopped_by, cascade)
+            .await)
     }
 
     /// The runtime mode of the turn running now, if any.
@@ -9506,6 +10423,10 @@ impl Actor {
             let fence = self.host.fence_lock(&self.id);
             let _guard = fence.lock_owned().await;
             self.check_runtime_mode_ceiling(&ceiling)?;
+            // After the fence wait: the Pool brain permit of this interrupt still holds.
+            if let Some(refused) = brain_refusal() {
+                return Err(refused);
+            }
             self.host.runtime_update(&self.id, |rt| rt.stopping = true);
             self.host.inner.screen.cancel(self.id.as_str());
         }
@@ -9566,7 +10487,7 @@ impl Actor {
         }
     }
 
-    async fn stop(&mut self, hold: bool) -> Option<RunId> {
+    async fn stop(&mut self, hold: bool) -> Result<Option<RunId>, Refusal> {
         self.stop_inner(hold, hold, false).await
     }
 
@@ -9575,9 +10496,27 @@ impl Actor {
         hold: bool,
         mark_person: bool,
         cascade_hold: bool,
-    ) -> Option<RunId> {
+    ) -> Result<Option<RunId>, Refusal> {
+        self.stop_inner_fenced(hold, mark_person, cascade_hold, None)
+            .await
+    }
+
+    async fn stop_inner_fenced(
+        &mut self,
+        hold: bool,
+        mark_person: bool,
+        cascade_hold: bool,
+        expected_run: Option<&RunId>,
+    ) -> Result<Option<RunId>, Refusal> {
         if matches!(self.phase, Phase::Running(_)) {
-            self.stop_screen().await;
+            self.stop_screen().await?;
+        }
+        let active = match &self.phase {
+            Phase::Running(run) => Some(&run.run_id),
+            _ => None,
+        };
+        if !stop_fence_matches(expected_run, active) {
+            return Ok(None);
         }
         // A queued start not begun yet does not happen: its input stays queued.
         self.start_only = None;
@@ -9593,7 +10532,7 @@ impl Actor {
         if matches!(&self.phase, Phase::Running(_)) {
             self.host.runtime_update(&self.id, |rt| rt.stopping = true);
         }
-        match &mut self.phase {
+        Ok(match &mut self.phase {
             // Preparing a workspace is work that has not started yet either (v1 ChildNeedsStop
             // counts preparing): hold, so the input waits, and stop the preparation. A checkout
             // being made finishes and is recorded and unlocked first; a running setup script is
@@ -9640,6 +10579,11 @@ impl Actor {
                 }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
                 self.stop_wait_children_with_hold(&run_id, cascade_hold);
+                // A fenced watchdog Stop acknowledges the already-stopping run without sending
+                // a second interrupt, which could fail and tear down the engine session.
+                if already_stopping && expected_run.is_some() {
+                    return Ok(Some(run_id));
+                }
                 if turn_id.is_empty() {
                     self.finish_run(RunOutcome::Interrupted, Some("stopped".to_owned()))
                         .await;
@@ -9649,12 +10593,16 @@ impl Actor {
                 }
                 Some(run_id)
             }
-        }
+        })
     }
 
-    async fn cancel_task(&mut self, reason: Option<String>) -> CancelTaskOutcome {
+    async fn cancel_task(
+        &mut self,
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    ) -> Result<CancelTaskOutcome, Refusal> {
         if matches!(self.phase, Phase::Running(_)) {
-            self.stop_screen().await;
+            self.stop_screen().await?;
         }
         self.start_only = None;
         let already_stopping = match &mut self.phase {
@@ -9664,7 +10612,7 @@ impl Actor {
         if matches!(&self.phase, Phase::Running(_)) {
             self.host.runtime_update(&self.id, |rt| rt.stopping = true);
         }
-        match &mut self.phase {
+        Ok(match &mut self.phase {
             Phase::Idle if self.preparing => {
                 self.set_held(true);
                 self.cancel_preparation();
@@ -9720,10 +10668,13 @@ impl Actor {
                 if !already_stopping && run.interrupted_by.is_none() && reason.is_some() {
                     run.interrupted_by = Some(Box::new(InterruptedBy {
                         reason: reason.clone(),
-                        stopped_by: None,
+                        stopped_by: stopped_by.clone(),
                     }));
                 }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
+                if stopped_by.is_some() {
+                    self.set_held(true);
+                }
                 self.stop_wait_children(&run_id);
                 if !already_stopping {
                     if turn_id.is_empty() {
@@ -9743,7 +10694,7 @@ impl Actor {
                     stopped_run_id: Some(run_id),
                 }
             }
-        }
+        })
     }
 
     async fn resolve(&mut self, r: Resolution) -> Result<(), Refusal> {
@@ -10039,6 +10990,7 @@ impl Actor {
                 source: None,
                 request_hash: None,
                 target_boundary: None,
+                model_override: None,
             })
         } else if crate::bot::asks::is_agent_ask(&request)
             && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
@@ -10078,6 +11030,7 @@ impl Actor {
                 source: None,
                 request_hash: None,
                 target_boundary: None,
+                model_override: None,
             })
         } else {
             None
@@ -10474,6 +11427,12 @@ impl Actor {
                             factory.capabilities().turns.supports_active_steering
                         });
                 let q = pending.iter().find(|q| q.input_id == input_id);
+                if q.is_some_and(|q| q.model_override.is_some()) {
+                    return Err(Refusal::new(
+                        Reason::InvalidRequest,
+                        "This message runs on its own model for one reply, so it cannot be steered into the running turn.",
+                    ));
+                }
                 super::queue_policy::promote(
                     q,
                     super::queue_policy::PromoteState {
@@ -10502,7 +11461,8 @@ impl Actor {
     /// the run phase in memory. No `run.finished` is faked: the store settles the run at the
     /// next start like any run cut off by a crash.
     async fn settle_fenced(&mut self) {
-        self.stop_screen().await;
+        // Internal (a failed log write), never inside a fenced message: it always stops.
+        let _ = self.stop_screen().await;
         if self.session.is_some() {
             self.stop_session("the thread log could not be written")
                 .await;
@@ -10843,6 +11803,39 @@ const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5
 /// checks [memory_send_allowed] again, so no memory gathered before a change reaches the
 /// provider after it. A turn on a session that carries frozen memory checks that session's
 /// policy too: the engine may send the session's instructions with the turn.
+/// Whether `now` differs from the refusal reported last (and remember it): a retry that is
+/// refused the same way is reported once.
+fn first_report<T: PartialEq>(last: &mut Option<T>, now: T) -> bool {
+    if last.as_ref() == Some(&now) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+#[cfg(test)]
+mod first_report_tests {
+    #[test]
+    fn a_refusal_is_reported_once_until_it_changes() {
+        let mut last = None;
+        assert!(super::first_report(&mut last, ("cursor", "provider off")));
+        assert!(!super::first_report(&mut last, ("cursor", "provider off")));
+        assert!(super::first_report(&mut last, ("cursor", "model gone")));
+        assert!(!super::first_report(&mut last, ("cursor", "model gone")));
+        last = None;
+        assert!(super::first_report(&mut last, ("cursor", "model gone")));
+    }
+}
+
+/// A one-reply model override runs alone: the batch is that input alone when it comes first, or
+/// stops before it (as a continuation does).
+fn alone_with_override(mut batch: Vec<QueuedInput>) -> Vec<QueuedInput> {
+    if let Some(at) = batch.iter().position(|q| q.model_override.is_some()) {
+        batch.truncate(at.max(1));
+    }
+    batch
+}
+
 struct MemorySendGate {
     host: Host,
     thread: ThreadId,
@@ -10968,6 +11961,7 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
         source: None,
         request_hash: None,
         target_boundary: None,
+        model_override: None,
     }
 }
 
@@ -10980,11 +11974,26 @@ fn start_failure(error: &crate::engine::EngineError) -> String {
     }
 }
 
+/// The summary of the hold a run whose engine could not start opens: an agent may answer this
+/// one over MCP (`thread.resend`), since nothing reached the engine (the screens match it too,
+/// apps/web/src/host/cardSelectors.ts FAILED_START_SUMMARY).
+pub(crate) const START_FAILED_SUMMARY: &str = "The engine could not start. Retry or drop?";
+
 /// The resend request a run that never reached the engine opens (an engine start that failed
 /// or was declined). Written before that run's run.finished in the same append: the store then
 /// holds the run's still-queued inputs behind it (structure: Fold resend rule), and the person
 /// chooses resend (safe, nothing was sent) or drop.
-fn start_failed_hold(run_id: &RunId) -> LogEvent {
+fn model_refused_hold(run_id: &RunId) -> LogEvent {
+    let mut hold = start_failed_hold(run_id, None);
+    if let LogEvent::RequestOpened(request) = &mut hold {
+        request.summary =
+            "The model could not run here, so nothing was sent. Retry or drop?".to_owned();
+    }
+    hold
+}
+
+/// `context` says why when the start failed after its missing worktree could not be restored.
+fn start_failed_hold(run_id: &RunId, context: Option<String>) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
         response_mode: None,
         restart_questions: None,
@@ -10995,8 +12004,8 @@ fn start_failed_hold(run_id: &RunId) -> LogEvent {
         run_id: Some(run_id.clone()),
         item_id: None,
         kind: RequestKind::Resend,
-        summary: "The engine could not start. Retry or drop?".to_owned(),
-        context: None,
+        summary: START_FAILED_SUMMARY.to_owned(),
+        context,
         options: None,
         recommended: None,
         item: None,
@@ -11168,6 +12177,7 @@ mod authored_input_tests {
             created_by: None,
             sender_thread_id: None,
             creation_source: None,
+            model_override: None,
         }
     }
 
@@ -11399,6 +12409,7 @@ mod preparation_fence_tests {
             .send(Msg::Prepared(
                 1,
                 Ok(Prepared {
+                    started_from_origin: false,
                     workspace: old_workspace,
                 }),
             ))
@@ -11452,7 +12463,13 @@ mod preparation_fence_tests {
         begin_attempt(&actor, workspace).await;
         stop(&actor).await;
         actor
-            .send(Msg::Prepared(1, Ok(Prepared { workspace: ready })))
+            .send(Msg::Prepared(
+                1,
+                Ok(Prepared {
+                    workspace: ready,
+                    started_from_origin: false,
+                }),
+            ))
             .unwrap();
         let (done_tx, done_rx) = oneshot::channel();
         actor
@@ -11646,6 +12663,7 @@ mod fork_guard_tests {
                     source: None,
                     request_hash: None,
                     starts_run,
+                    model_override: None,
                 })],
             )
             .unwrap();
@@ -11865,6 +12883,7 @@ mod fork_guard_tests {
                     source: None,
                     request_hash: None,
                     starts_run: true,
+                    model_override: None,
                 })],
             )
             .unwrap();
@@ -11886,6 +12905,7 @@ mod fork_guard_tests {
                     source: None,
                     request_hash: None,
                     starts_run: true,
+                    model_override: None,
                 })],
             )
             .unwrap();
@@ -11979,6 +12999,7 @@ mod fork_guard_tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         };
         let refusal = host
             .command(send(ids[0].clone(), "cursor-plan-input"))
@@ -12126,6 +13147,7 @@ mod fork_guard_tests {
                     source: Some(source.clone()),
                     request_hash: Some(hash.clone()),
                     target_boundary: Some(boundary.clone()),
+                    model_override: None,
                 },
                 reply,
             ))
@@ -12161,6 +13183,7 @@ mod fork_guard_tests {
                     source: Some(source.clone()),
                     request_hash: Some(hash.clone()),
                     target_boundary: Some(boundary),
+                    model_override: None,
                 },
                 reply,
             ))
@@ -12203,6 +13226,7 @@ mod fork_guard_tests {
                     source: None,
                     request_hash: None,
                     target_boundary: None,
+                    model_override: None,
                 },
                 reply,
             ))
@@ -12340,6 +13364,7 @@ mod fork_guard_tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -12498,6 +13523,7 @@ mod external_mcp_session_tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -12596,6 +13622,7 @@ mod external_mcp_session_tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -12958,6 +13985,7 @@ mod switch_blocker_tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -12985,6 +14013,7 @@ mod switch_blocker_tests {
 
         // Defer a switch to cursor while codex is running.
         host.command(ClientFrame::UpdateBot {
+            tools: None,
             req_id: "r".into(),
             client_request_id: "drop-ub-1".into(),
             bot_id: main.bot_id.clone(),
@@ -12998,6 +14027,7 @@ mod switch_blocker_tests {
             }),
             instructions: None,
             exclude_shared_memory: None,
+            approved_fallbacks: None,
         })
         .await
         .unwrap();
@@ -13165,6 +14195,7 @@ mod switch_blocker_tests {
                     client_request_id: "engine-scratch-1".into(),
                     caller_run: None,
                     target_boundary: None,
+                    model_override: None,
                 },
                 tx,
             )
@@ -13257,6 +14288,7 @@ mod switch_blocker_tests {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -13378,6 +14410,7 @@ mod switch_blocker_tests {
                 mode: InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
             .unwrap();
@@ -13562,6 +14595,7 @@ kind: project
                 mode: InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                model_override: None,
             })
             .await
             .unwrap();
@@ -13706,6 +14740,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -13872,6 +14907,7 @@ kind: project
             mode,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         };
         host.command(send(
             "withdraw-in-1",
@@ -13909,13 +14945,20 @@ kind: project
         ))
         .await
         .unwrap();
-        let steer = tokio::time::timeout(Duration::from_secs(10), async {
+        let (steer_turn, steer_ids, steer) = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if let Some(texts) = fake.calls().into_iter().find_map(|c| match c {
-                    FakeCall::Steer { texts, .. } => Some(texts),
-                    _ => None,
-                }) {
-                    return texts.join("\n");
+                if let Some((turn_id, input_ids, texts)) =
+                    fake.calls().into_iter().find_map(|c| match c {
+                        FakeCall::Steer {
+                            turn_id,
+                            input_ids,
+                            texts,
+                            ..
+                        } => Some((turn_id, input_ids, texts)),
+                        _ => None,
+                    })
+                {
+                    return (turn_id, input_ids, texts.join("\n"));
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -13927,6 +14970,14 @@ kind: project
                 && !steer.contains("<recalled_memories")
                 && !steer.contains("Prefers Rust"),
             "the steer carried memory after memory was turned off: {steer}"
+        );
+        fake.emit(
+            &tid,
+            EngineEvent::SteerUpdated {
+                turn_id: steer_turn,
+                input_ids: steer_ids.into_iter().map(InputId::new).collect(),
+                status: crate::engine::SteerStatus::Completed,
+            },
         );
         assert!(fake.finish_turn(&tid, "It mounts on /mesh/memory."));
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -14070,6 +15121,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         };
         host.command(send("ceiling-in-1")).await.unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -14209,6 +15261,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -14528,6 +15581,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -14604,6 +15658,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -14647,6 +15702,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -14750,6 +15806,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -15115,6 +16172,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -15295,6 +16353,7 @@ kind: project
                             client_request_id: req,
                             caller_run: None,
                             target_boundary: None,
+                            model_override: None,
                         },
                         tx,
                     )

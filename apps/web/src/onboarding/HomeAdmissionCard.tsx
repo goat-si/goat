@@ -44,7 +44,9 @@ export function HomeAdmissionCard({
   const sourceLabel =
     request.source === "lan"
       ? webT("onboarding.j2.peerLanTag")
-      : webT("onboarding.j2.peerAccountTag");
+      : request.source === "tailnet"
+        ? webT("onboarding.j2.peerTailnetTag")
+        : webT("onboarding.j2.peerAccountTag");
   const formattedCode = formatSasCode(request.sasCode);
 
   return (
@@ -76,21 +78,25 @@ export function HomeAdmissionCard({
           alignItems: "baseline",
         }}
       >
-        <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
-          {webT("onboarding.j4.metaPlatform")}
-        </dt>
-        <dd
-          style={{
-            margin: 0,
-            fontSize: 13,
-            lineHeight: "18px",
-            fontWeight: 500,
-            color: "var(--goat2-ink)",
-            textAlign: "right",
-          }}
-        >
-          {request.platform}
-        </dd>
+        {request.platform ? (
+          <>
+            <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
+              {webT("onboarding.j4.metaPlatform")}
+            </dt>
+            <dd
+              style={{
+                margin: 0,
+                fontSize: 13,
+                lineHeight: "18px",
+                fontWeight: 500,
+                color: "var(--goat2-ink)",
+                textAlign: "right",
+              }}
+            >
+              {request.platform}
+            </dd>
+          </>
+        ) : null}
 
         <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
           {webT("onboarding.j4.metaSource")}

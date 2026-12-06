@@ -126,6 +126,114 @@ async fn read_answer<R: tokio::io::AsyncBufRead + Unpin>(
     Ok(Some(v))
 }
 
+/// Counted DATA bytes over relay paths in the local Pen node's rolling window, by current peer.
+/// Pen's counters are in-memory, bucketed and best effort; a missing capability or invalid reading is an error.
+pub async fn relay_bytes_24h(
+    node: &PenNode,
+) -> Result<std::collections::BTreeMap<String, u64>, ControlError> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let stream = connect(node).await?;
+        relay_bytes_on(stream).await
+    })
+    .await
+    .map_err(|_| ControlError::Timeout)?
+}
+
+async fn relay_bytes_on<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: S,
+) -> Result<std::collections::BTreeMap<String, u64>, ControlError> {
+    use tokio::io::AsyncReadExt as _;
+    const CAP: u64 = 4 * 1024 * 1024;
+    const MAX: u64 = (1 << 53) - 1;
+    let bad = || ControlError::Unexpected("invalid traffic reading");
+    let mut reader = BufReader::new(stream);
+    reader.get_mut().write_all(b"{\"op\":\"ls\"}\n").await?;
+    let mut line = Vec::new();
+    reader.take(CAP + 1).read_until(b'\n', &mut line).await?;
+    if line.len() as u64 > CAP || line.last() != Some(&b'\n') {
+        return Err(bad());
+    }
+    let value: serde_json::Value = serde_json::from_slice(&line).map_err(|_| bad())?;
+    if value.get("trafficReading").and_then(|v| v.as_u64()) != Some(1) {
+        return Err(ControlError::Unsupported);
+    }
+    let members = value
+        .get("members")
+        .and_then(|v| v.as_array())
+        .ok_or_else(bad)?;
+    let mut result = std::collections::BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for member in members {
+        let id = member
+            .get("nodeId")
+            .and_then(|v| v.as_str())
+            .filter(|id| is_client_id(id))
+            .ok_or_else(bad)?;
+        if !seen.insert(id) {
+            return Err(bad());
+        }
+        let is_self = member
+            .get("self")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(bad)?;
+        let mut total = 0u64;
+        if let Some(traffic) = member.get("traffic24h") {
+            let member_count = |name| {
+                traffic
+                    .get(name)
+                    .and_then(|v| v.as_u64())
+                    .filter(|n| *n <= MAX)
+                    .ok_or_else(bad)
+            };
+            let expected_in = member_count("in")?;
+            let expected_out = member_count("out")?;
+            let (mut sum_in, mut sum_out) = (0u64, 0u64);
+            let mut paths = std::collections::BTreeSet::new();
+            let relays = traffic
+                .get("relays")
+                .and_then(|v| v.as_array())
+                .ok_or_else(bad)?;
+            for relay in relays {
+                let path = relay.get("url").and_then(|v| v.as_str()).ok_or_else(bad)?;
+                if !paths.insert(path) {
+                    return Err(bad());
+                }
+                let count = |name| {
+                    relay
+                        .get(name)
+                        .and_then(|v| v.as_u64())
+                        .filter(|n| *n <= MAX)
+                        .ok_or_else(bad)
+                };
+                let incoming = count("in")?;
+                let outgoing = count("out")?;
+                sum_in = sum_in
+                    .checked_add(incoming)
+                    .filter(|n| *n <= MAX)
+                    .ok_or_else(bad)?;
+                sum_out = sum_out
+                    .checked_add(outgoing)
+                    .filter(|n| *n <= MAX)
+                    .ok_or_else(bad)?;
+                if path != "direct" {
+                    total = total
+                        .checked_add(incoming)
+                        .and_then(|v| v.checked_add(outgoing))
+                        .filter(|v| *v <= MAX)
+                        .ok_or_else(bad)?;
+                }
+            }
+            if sum_in != expected_in || sum_out != expected_out {
+                return Err(bad());
+            }
+        }
+        if !is_self {
+            result.insert(id.to_owned(), total);
+        }
+    }
+    Ok(result)
+}
+
 /// What happens to a held registration after it was answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegistrationEvent {

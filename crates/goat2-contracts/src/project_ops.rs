@@ -53,6 +53,35 @@ pub(crate) struct ClosedModelSelection {
     #[ts(optional)]
     pub options: Option<Vec<ClosedProviderOptionSelection>>,
 }
+pub(crate) fn present_client_selection<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<ModelSelection>>, D::Error> {
+    let selection = crate::serde_util::present_nullable::<D, ClosedModelSelection>(d)?
+        .map(|v| v.map(Into::into));
+    if selection
+        .as_ref()
+        .and_then(|v| v.as_ref())
+        .is_some_and(|v| !valid_client_model_selection(v))
+    {
+        return Err(de::Error::custom("invalid model selection"));
+    }
+    Ok(selection)
+}
+
+/// Validate a stored or input selection without discarding unknown fields.
+pub fn valid_client_model_selection_value(value: serde_json::Value) -> bool {
+    let Ok(selection) = serde_json::from_value::<ClosedModelSelection>(value) else {
+        return false;
+    };
+    let id = selection.instance_id.as_str();
+    !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+}
+
+pub fn valid_client_model_selection(selection: &ModelSelection) -> bool {
+    serde_json::to_value(selection)
+        .ok()
+        .is_some_and(valid_client_model_selection_value)
+}
 impl From<ClosedModelSelection> for ModelSelection {
     fn from(value: ClosedModelSelection) -> Self {
         Self {
@@ -374,6 +403,14 @@ pub struct ProjectUpdateInput {
     #[ts(optional)]
     #[schemars(with = "bool")]
     pub auto_pull: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub repository_actions_enabled: Option<bool>,
     /// v1 `ProjectIconOverride`: only the known kinds are accepted from a tool.
     #[serde(
         default,
@@ -717,6 +754,8 @@ impl<'de> Deserialize<'de> for ProjectUpdateInput {
                 deserialize_with = "crate::serde_util::present_nonnull"
             )]
             pub auto_pull: Option<bool>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            pub repository_actions_enabled: Option<bool>,
             /// v1 `ProjectIconOverride`: only the known kinds are accepted from a tool.
             #[serde(
                 default,
@@ -769,6 +808,7 @@ impl<'de> Deserialize<'de> for ProjectUpdateInput {
             workspace_root: raw.workspace_root,
             default_model_selection: raw.default_model_selection.map(|v| v.map(Into::into)),
             auto_pull: raw.auto_pull,
+            repository_actions_enabled: raw.repository_actions_enabled,
             project_icon: raw.project_icon,
             favicon_path: raw.favicon_path,
             default_thread_env_mode: raw.default_thread_env_mode,

@@ -245,6 +245,8 @@ export interface ScopedHostSettingsFeedState {
   readonly isRemoteScope: boolean;
   readonly isAllEnvironments: boolean;
   readonly targetLabel: string;
+  /** Label of the connected local machine (useful for local-only notices under "All environments"). */
+  readonly localLabel: string;
   readonly remoteMachine: MachineRef | null;
   readonly scopeKey: string;
   /** Monotonic generation incremented on every client or scope transition; never resets across A -> B -> A. */
@@ -302,6 +304,12 @@ export function useScopedHostSettingsFeed(
       ? activeScope.remoteMachine
       : allRemoteRepresentative;
   const targetLabel = activeScope?.label ?? "This machine";
+  const localLabel =
+    activeScope?.kind === "all"
+      ? activeScope.localMachine?.name ?? "This machine"
+      : activeScope?.kind === "environment" && activeScope.isLocal
+        ? activeScope.label
+        : "This machine";
 
   const scopeKey = isLoadingScope
     ? `loading:${activeScope.pendingMachineId}`
@@ -508,6 +516,7 @@ export function useScopedHostSettingsFeed(
     isRemoteScope,
     isAllEnvironments,
     targetLabel,
+    localLabel,
     remoteMachine,
     scopeKey,
     scopeGeneration,

@@ -1612,3 +1612,281 @@ async fn hub_slow_viewer_private_fresh_jpeg_stop_never_loses_private_wipe() {
         }
     );
 }
+
+#[test]
+fn admit_frame_emits_window_id_and_pair_frame_cursor_checks_window_and_freshness() {
+    use goat2_contracts::{
+        AgentCursorOwner, AgentCursorPhase, AgentCursorPoint, AgentCursorSnapshot,
+        PreviewFrameCursor, PreviewFrameCursorPhase, RunId,
+    };
+
+    let target = CaptureTarget {
+        key: "k-win".into(),
+        pid: 500,
+        window_id: 77,
+        apps: Some(vec!["com.apple.Notes".into()]),
+        max_width: 480,
+        interval_ms: 500,
+    };
+    let gate = FrameGate::Open {
+        pid: 500,
+        window_id: 77,
+        bundle_id: Some("com.apple.Notes".into()),
+        window_title: None,
+        apps: Some(vec!["com.apple.Notes".into()]),
+    };
+    let msg = HelperFrameMessage::Frame {
+        frames_id: 4,
+        key: "k-win".into(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(9_950),
+    };
+    let mut frame =
+        admit_frame(&msg, 4, std::slice::from_ref(&target), Some(&gate), 10_000).expect("admitted");
+    assert!(matches!(
+        frame,
+        PreviewFrameEvent::Frame {
+            window_id: Some(77),
+            cursor: None,
+            cursor_state: None,
+            ..
+        }
+    ));
+
+    let legacy = PreviewFrameCursor {
+        window_id: 77,
+        point: AgentCursorPoint { fx: 0.4, fy: 0.6 },
+        phase: PreviewFrameCursorPhase::Acting,
+    };
+    let snap = AgentCursorSnapshot {
+        identity: AgentCursorOwner {
+            environment_id: "local".into(),
+            run_id: RunId::new("run-1"),
+            turn_id: "turn-1".into(),
+            target_id: "window:77".into(),
+            generation: 1,
+            sequence: 3,
+        },
+        phase: AgentCursorPhase::Acting,
+        point: Some(AgentCursorPoint { fx: 0.4, fy: 0.6 }),
+        label: Some("Notes".into()),
+        needs_you: None,
+    };
+
+    // Wrong window is rejected.
+    pair_frame_cursor(
+        &mut frame,
+        Some(99),
+        Some(9_900),
+        Some(legacy),
+        Some(snap.clone()),
+    );
+    assert!(matches!(
+        frame,
+        PreviewFrameEvent::Frame {
+            cursor: None,
+            cursor_state: None,
+            ..
+        }
+    ));
+
+    // Post-capture cursor (cursor_at > captured_at) is rejected.
+    pair_frame_cursor(
+        &mut frame,
+        Some(77),
+        Some(9_951),
+        Some(legacy),
+        Some(snap.clone()),
+    );
+    assert!(matches!(
+        frame,
+        PreviewFrameEvent::Frame {
+            cursor: None,
+            cursor_state: None,
+            ..
+        }
+    ));
+
+    // Matching window with cursor_at <= captured_at pairs cleanly.
+    pair_frame_cursor(
+        &mut frame,
+        Some(77),
+        Some(9_950),
+        Some(legacy),
+        Some(snap.clone()),
+    );
+    assert!(matches!(
+        frame,
+        PreviewFrameEvent::Frame {
+            window_id: Some(77),
+            cursor: Some(c),
+            cursor_state: Some(ref cs),
+            ..
+        } if c == legacy && cs == &snap
+    ));
+}
+
+#[tokio::test]
+async fn hub_deliver_pairs_cursor_on_single_host_clock_and_rejects_post_capture_or_wrong_window() {
+    use goat2_contracts::{
+        AgentCursorOwner, AgentCursorPhase, AgentCursorPoint, AgentCursorSnapshot,
+        PreviewFrameCursor, PreviewFrameCursorPhase, RunId,
+    };
+
+    struct CursorMockProvider {
+        snap: Mutex<LiveControlSnapshot>,
+        cursor: Mutex<Option<LiveFrameCursorCandidate>>,
+        signal: Arc<LiveStateSignal>,
+    }
+
+    #[async_trait]
+    impl LiveControlProvider for CursorMockProvider {
+        async fn snapshot(&self, _watch: &PreviewFrameWatch) -> LiveControlSnapshot {
+            self.snap.lock().expect("snap").clone()
+        }
+        fn state_signal(&self) -> Arc<LiveStateSignal> {
+            self.signal.clone()
+        }
+        fn target_cursor(&self, _watch: &PreviewFrameWatch) -> Option<LiveFrameCursorCandidate> {
+            self.cursor.lock().expect("cursor").clone()
+        }
+    }
+
+    let snap = open_snapshot();
+    let frame_window_id = snap.target.as_ref().expect("target").window_id;
+    let signal = LiveStateSignal::new();
+    let provider = Arc::new(CursorMockProvider {
+        snap: Mutex::new(snap),
+        cursor: Mutex::new(None),
+        signal,
+    });
+    let source = MockSource::new();
+    let hub = LiveFramesHub::new(provider.clone(), source.clone());
+
+    let mut sub = hub.subscribe(sample_watch(Some(480), Some(500)));
+    let (frames_id, targets) = source.wait_calls(1).await;
+
+    let legacy = PreviewFrameCursor {
+        window_id: frame_window_id,
+        point: AgentCursorPoint { fx: 0.25, fy: 0.75 },
+        phase: PreviewFrameCursorPhase::Acting,
+    };
+    let cursor_snapshot = AgentCursorSnapshot {
+        identity: AgentCursorOwner {
+            environment_id: "local".into(),
+            run_id: RunId::new("run-live"),
+            turn_id: "turn-1".into(),
+            target_id: format!("window:{frame_window_id}"),
+            generation: 1,
+            sequence: 5,
+        },
+        phase: AgentCursorPhase::Acting,
+        point: Some(AgentCursorPoint { fx: 0.25, fy: 0.75 }),
+        label: Some("Notes".into()),
+        needs_you: None,
+    };
+
+    // 1. Host-clock cursor observed before/at frame capture pairs into delivered frame.
+    let now = wall_ms();
+    *provider.cursor.lock().expect("cursor") = Some(LiveFrameCursorCandidate {
+        window_id: Some(frame_window_id),
+        cursor_at_ms: Some(now.saturating_sub(20)),
+        legacy_cursor: Some(legacy),
+        snapshot: Some(cursor_snapshot.clone()),
+    });
+    source.emit(HelperFrameMessage::Frame {
+        frames_id,
+        key: targets[0].key.clone(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(now),
+    });
+    let first = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("paired frame timeout")
+        .expect("paired frame");
+    assert!(
+        matches!(
+            first,
+            PreviewFrameEvent::Frame {
+                window_id: Some(win),
+                cursor: Some(c),
+                cursor_state: Some(ref cs),
+                ..
+            } if win == frame_window_id && c == legacy && cs == &cursor_snapshot
+        ),
+        "expected paired cursor on frame, got {first:?}"
+    );
+
+    // Wait past min frame interval so the next frame passes pace().
+    tokio::time::sleep(Duration::from_millis(520)).await;
+
+    // 2. Post-capture cursor (cursor_at_ms > captured_at on the host clock) is omitted.
+    let frame_at = wall_ms().saturating_sub(100);
+    *provider.cursor.lock().expect("cursor") = Some(LiveFrameCursorCandidate {
+        window_id: Some(frame_window_id),
+        cursor_at_ms: Some(frame_at.saturating_add(50)),
+        legacy_cursor: Some(legacy),
+        snapshot: Some(cursor_snapshot.clone()),
+    });
+    source.emit(HelperFrameMessage::Frame {
+        frames_id,
+        key: targets[0].key.clone(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(frame_at),
+    });
+    let second = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("post-capture frame timeout")
+        .expect("post-capture frame");
+    assert!(
+        matches!(
+            second,
+            PreviewFrameEvent::Frame {
+                cursor: None,
+                cursor_state: None,
+                ..
+            }
+        ),
+        "post-capture cursor must not pair: {second:?}"
+    );
+
+    tokio::time::sleep(Duration::from_millis(520)).await;
+
+    // 3. Mismatched window_id cursor is omitted.
+    let third_at = wall_ms();
+    *provider.cursor.lock().expect("cursor") = Some(LiveFrameCursorCandidate {
+        window_id: Some(frame_window_id + 1),
+        cursor_at_ms: Some(third_at.saturating_sub(10)),
+        legacy_cursor: Some(legacy),
+        snapshot: Some(cursor_snapshot),
+    });
+    source.emit(HelperFrameMessage::Frame {
+        frames_id,
+        key: targets[0].key.clone(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(third_at),
+    });
+    let third = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("wrong-window frame timeout")
+        .expect("wrong-window frame");
+    assert!(
+        matches!(
+            third,
+            PreviewFrameEvent::Frame {
+                cursor: None,
+                cursor_state: None,
+                ..
+            }
+        ),
+        "mismatched window cursor must not pair: {third:?}"
+    );
+}

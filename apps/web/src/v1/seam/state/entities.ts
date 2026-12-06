@@ -7,7 +7,8 @@ import * as Schema from "effect/Schema";
 import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, useListedProjects, useNewThreadDraft } from "../goat2/newThreadDraft";
+import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, subscribeNewThreadDraft, useListedProjects, useNewThreadDraft } from "../goat2/newThreadDraft";
+import { InNewThreadHero } from "../goat2/inNewThreadHero";
 import { parseScopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { useContext, useMemo, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "../../../host/client.ts";
@@ -96,6 +97,12 @@ const SYNTHETIC_REMOTE_PROJECT_EPOCH = "1970-01-01T00:00:00.000Z";
  * shows `<folder> · <Machine>` without polluting pickable local new-thread project groups. */
 export function useProjects(): ReadonlyArray<EnvironmentProject> {
   const localProjects = useListedProjects();
+  const inNewThreadHero = useContext(InNewThreadHero);
+  const activeDraftProjects = useSyncExternalStore(
+    inNewThreadHero ? subscribeNewThreadDraft : NO_SUBSCRIBE,
+    inNewThreadHero ? draftProjects : listedProjects,
+    listedProjects,
+  );
   const inPalette = useContext(InCommandPalette);
   const client = useOptionalHostClient();
   const palettePort = usePalettePort();
@@ -104,6 +111,7 @@ export function useProjects(): ReadonlyArray<EnvironmentProject> {
     inPalette && client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
     READ_EMPTY_CARDS,
   );
+  if (inNewThreadHero) return activeDraftProjects;
   if (!inPalette) return localProjects;
   const cards = client ? hostCards : (palettePort?.cards() ?? EMPTY_CARDS);
   const seen = new Set(localProjects.map((project) => `${project.environmentId}:${project.id}`));

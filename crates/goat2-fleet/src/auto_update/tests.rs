@@ -64,7 +64,7 @@ fn a_machine_with_running_work_is_never_updated() {
 }
 
 #[test]
-fn a_child_moves_opencodex_only_to_what_its_home_runs_and_its_server_on_its_own() {
+fn a_child_moves_opencodex_and_server_only_after_home_reaches_target() {
     let rows = [
         candidate(
             "local:opencodex",
@@ -72,13 +72,18 @@ fn a_child_moves_opencodex_only_to_what_its_home_runs_and_its_server_on_its_own(
             "2.100.12",
             "2.100.14",
         ),
-        candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0"),
+        candidate(
+            "local:server",
+            ItemKind::Server,
+            "goat2-v0.1.0-nightly.20261205.3",
+            "goat2-v0.1.0-nightly.20261205.6",
+        ),
         candidate("local:agy", ItemKind::ProviderCli, "1.5.22", "1.5.24"),
     ];
     let memory = Memory::default();
     let home_behind = HomeView {
         opencodex_version: Some("2.100.12".into()),
-        server_version: Some("0.4.0".into()),
+        server_version: Some("goat2-v0.1.0-nightly.20261205.3".into()),
     };
     let plan = plan_round(
         ON,
@@ -89,22 +94,38 @@ fn a_child_moves_opencodex_only_to_what_its_home_runs_and_its_server_on_its_own(
         &memory,
         0,
     );
-    // The GOAT 2 server is not ordered by OpenCodex roles (GOAT 1 autoUpdate.ts:104-216).
-    assert_eq!(ids(&plan), ["local:server", "local:agy"]);
+    // Child NEVER updates its server ahead of Home/Hub (fail-closed).
+    assert_eq!(ids(&plan), ["local:agy"]);
     assert_eq!(
         plan.held
             .iter()
             .map(|(c, h)| (c.id.as_str(), h.clone()))
             .collect::<Vec<_>>(),
-        [("local:opencodex", Held::WaitingForHome)]
+        [
+            ("local:opencodex", Held::WaitingForHome),
+            ("local:server", Held::WaitingForHome),
+        ]
     );
 
+    // Unreachable Home: fail-closed for both OpenCodex and server.
     let unreadable_home = plan_round(ON, Some(0), Some(Role::Child), None, &rows, &memory, 0);
-    assert_eq!(ids(&unreadable_home), ["local:server", "local:agy"]);
+    assert_eq!(ids(&unreadable_home), ["local:agy"]);
+    assert_eq!(
+        unreadable_home
+            .held
+            .iter()
+            .map(|(c, h)| (c.id.as_str(), h.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("local:opencodex", Held::WaitingForHome),
+            ("local:server", Held::WaitingForHome),
+        ]
+    );
 
+    // Home Desktop App format (no `goat2-v` prefix) at target unlocks child server.
     let home_done = HomeView {
         opencodex_version: Some("v2.100.14".into()),
-        server_version: Some("0.5.0".into()),
+        server_version: Some("0.1.0-nightly.20261205.6".into()),
     };
     let plan = plan_round(
         ON,
@@ -117,9 +138,42 @@ fn a_child_moves_opencodex_only_to_what_its_home_runs_and_its_server_on_its_own(
     );
     assert_eq!(ids(&plan), ["local:opencodex", "local:server", "local:agy"]);
 
+    // Home ahead of target (.7 > .6) also allows child to catch up to .6.
+    let home_ahead = HomeView {
+        opencodex_version: Some("2.100.15".into()),
+        server_version: Some("goat2-v0.1.0-nightly.20261205.7".into()),
+    };
+    let plan = plan_round(
+        ON,
+        Some(0),
+        Some(Role::Child),
+        Some(&home_ahead),
+        &rows,
+        &memory,
+        0,
+    );
+    assert_eq!(ids(&plan), ["local:opencodex", "local:server", "local:agy"]);
+
     // A Home (or a machine without OpenCodex) never waits for anyone.
     let home = plan_round(ON, Some(0), Some(Role::Home), None, &rows, &memory, 0);
     assert_eq!(ids(&home).len(), 3);
+}
+
+#[test]
+fn version_comparison_handles_prefixes_and_numeric_nightly_segments() {
+    assert!(!version_at_least(
+        "goat2-v0.1.0-nightly.20261205.3",
+        "goat2-v0.1.0-nightly.20261205.6"
+    ));
+    assert!(version_at_least(
+        "0.1.0-nightly.20261205.6",
+        "goat2-v0.1.0-nightly.20261205.6"
+    ));
+    assert!(version_at_least(
+        "goat2-v0.1.0-nightly.20261205.10",
+        "goat2-v0.1.0-nightly.20261205.6"
+    ));
+    assert!(version_at_least("0.1.0", "goat2-v0.1.0-nightly.20261205.6"));
 }
 
 #[test]

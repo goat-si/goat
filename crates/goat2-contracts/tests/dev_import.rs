@@ -60,6 +60,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         provider_routes: Vec::new(),
         pressure: HostPressure {
             level: HostPressureLevel::Ok,
+            hard_hold: None,
             since: "2026-12-03T00:00:00Z".into(),
             reasons: vec![],
             load_per_core: None,
@@ -85,9 +86,13 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_delete_archive: false,
         remote_side_chat_fork: false,
         remote_more_thread_commands: false,
+        remote_thread_workspace: false,
+        remote_remove_worktree: false,
+        remote_merge_and_receipts: false,
         soft_delete_receipts: None,
         remote_settings: false,
         keybindings: false,
+        storage_measure: false,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,
@@ -95,6 +100,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         computer_use_permission_guide: false,
         screen_relay: false,
         screen_relay_ready: false,
+        screen_relay_owner_metadata: false,
         git_text_generation: false,
         forge: false,
         vcs_live_status: false,
@@ -104,18 +110,32 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         slack_channel: false,
         remote_thread_context: false,
         bot_stall_alerts: false,
+        bot_stall_stop: false,
+        bot_work_ledger: false,
         pull_request_methods: Vec::new(),
         ssh_connect: false,
+        bot_proposals: false,
+        code_join: false,
+        code_joins: Vec::new(),
+        tailnet_peers: false,
+        bot_tools: false,
         machine_identity: false,
         dev_import: Some(DevImportStatus {
             available: true,
             offer_prompt: true,
         }),
+        bot_model_policy: false,
     };
     let status_json = serde_json::to_value(&status_frame).unwrap();
+    assert!(status_json.get("botProposals").is_none());
     assert!(host_validator.is_valid(&status_json), "{status_json}");
     let decoded_status: HostFrame = serde_json::from_value(status_json.clone()).unwrap();
     assert_eq!(decoded_status, status_frame);
+    let mut enabled = status_json.clone();
+    enabled["botProposals"] = json!(true);
+    assert!(host_validator.is_valid(&enabled));
+    let enabled_frame: HostFrame = serde_json::from_value(enabled.clone()).unwrap();
+    assert_eq!(serde_json::to_value(enabled_frame).unwrap(), enabled);
 
     // Null devImport is rejected (absent-only).
     let mut null_status = status_json.clone();

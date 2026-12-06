@@ -112,24 +112,26 @@ func validEntitlementScope(s string) bool {
 // Entitlement is the verified payload of an Ed25519-signed compact JWS (alg="EdDSA") granting
 // relay access and per-account metering limits.
 type Entitlement struct {
-	AccountID    string   `json:"accountId,omitempty"`
-	Sub          string   `json:"sub,omitempty"`
-	JTI          string   `json:"jti,omitempty"`
-	Room         string   `json:"room,omitempty"`
-	Scopes       []string `json:"scopes,omitempty"`
-	VM           string   `json:"vm,omitempty"`
-	Tier         string   `json:"tier,omitempty"`
-	CapBytes     uint64   `json:"capBytes,omitempty"`
-	ControlRate  float64  `json:"controlRate,omitempty"`
-	ControlBurst float64  `json:"controlBurst,omitempty"`
-	RelayAllowed bool     `json:"relayAllowed"`
-	NodeID       string   `json:"nodeId,omitempty"`
-	Audience     string   `json:"aud,omitempty"`
-	IssuedAt     int64    `json:"iat,omitempty"`
-	NotBefore    int64    `json:"nbf,omitempty"`
-	ExpiresAt    int64    `json:"exp"`
-	Issuer       string   `json:"iss,omitempty"`
-	KeyID        string   `json:"-"`
+	AccountID          string   `json:"accountId,omitempty"`
+	Sub                string   `json:"sub,omitempty"`
+	JTI                string   `json:"jti,omitempty"`
+	Room               string   `json:"room,omitempty"`
+	Scopes             []string `json:"scopes,omitempty"`
+	VM                 string   `json:"vm,omitempty"`
+	Tier               string   `json:"tier,omitempty"`
+	CapBytes           uint64   `json:"capBytes,omitempty"`
+	ControlRate        float64  `json:"controlRate,omitempty"`
+	ControlBurst       float64  `json:"controlBurst,omitempty"`
+	MaxRateBytesPerSec float64  `json:"maxRateBytesPerSec,omitempty"`
+	MaxRateMiBS        float64  `json:"maxRateMiBs,omitempty"`
+	RelayAllowed       bool     `json:"relayAllowed"`
+	NodeID             string   `json:"nodeId,omitempty"`
+	Audience           string   `json:"aud,omitempty"`
+	IssuedAt           int64    `json:"iat,omitempty"`
+	NotBefore          int64    `json:"nbf,omitempty"`
+	ExpiresAt          int64    `json:"exp"`
+	Issuer             string   `json:"iss,omitempty"`
+	KeyID              string   `json:"-"`
 }
 
 // CanRelay reports whether this entitlement authorizes relay uplinks.
@@ -173,6 +175,71 @@ func (e *Entitlement) AllowsScope(scopes ...string) bool {
 	return false
 }
 
+// HasControlScope reports whether e explicitly grants the free control-channel allowance scope
+// ("control", "relay:control", or "*"). Empty scopes do not grant free control-channel bypass.
+func (e *Entitlement) HasControlScope() bool {
+	return e != nil && (e.HasScope("control") || e.HasScope("relay:control") || e.HasScope("*"))
+}
+
+// HasUplinkScope reports whether e explicitly grants host uplink registration
+// ("uplink", "relay:uplink", or "*"). Phone-scoped tokens (["client","control"]) return false.
+func (e *Entitlement) HasUplinkScope() bool {
+	return e != nil && (e.HasScope("uplink") || e.HasScope("relay:uplink") || e.HasScope("*"))
+}
+
+// HasClientScope reports whether e explicitly grants client/tunnel dialing
+// ("client", "relay:client", "tunnel", "relay:tunnel", "uplink", "relay:uplink", or "*").
+func (e *Entitlement) HasClientScope() bool {
+	return e != nil && (e.HasScope("client") || e.HasScope("relay:client") ||
+		e.HasScope("tunnel") || e.HasScope("relay:tunnel") ||
+		e.HasScope("uplink") || e.HasScope("relay:uplink") ||
+		e.HasScope("*"))
+}
+
+// HasProxyScope reports whether e grants proxy-relay capability ("proxy", "relay:proxy", or "*").
+func (e *Entitlement) HasProxyScope() bool {
+	return e != nil && (e.HasScope("proxy") || e.HasScope("relay:proxy") || e.HasScope("*"))
+}
+
+// IsUnmetered reports whether e bypasses the monthly 4430 byte cap (tier "ultra" or explicit
+// "unmetered" scope). A zero CapBytes on non-ultra tiers falls back to the server default cap.
+func (e *Entitlement) IsUnmetered() bool {
+	if e == nil {
+		return false
+	}
+	return strings.EqualFold(e.Tier, "ultra") || e.HasScope("unmetered")
+}
+
+// TierDefaultBytesPerSec returns the default anti-covert-proxy sustained byte rate for tier
+// (free: 2 MiB/s, pro: 8 MiB/s, ultra: 16 MiB/s), or 0 when tier has no built-in rate default.
+func TierDefaultBytesPerSec(tier string) float64 {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case "free":
+		return 2 << 20
+	case "pro":
+		return 8 << 20
+	case "ultra":
+		return 16 << 20
+	default:
+		return 0
+	}
+}
+
+// EffectiveRateBytesPerSec returns the per-account sustained byte rate limit from explicit JWT
+// claims (maxRateBytesPerSec or maxRateMiBs), falling back to TierDefaultBytesPerSec(e.Tier).
+func (e *Entitlement) EffectiveRateBytesPerSec() float64 {
+	if e == nil {
+		return 0
+	}
+	if e.MaxRateBytesPerSec > 0 {
+		return e.MaxRateBytesPerSec
+	}
+	if e.MaxRateMiBS > 0 {
+		return e.MaxRateMiBS * float64(1<<20)
+	}
+	return TierDefaultBytesPerSec(e.Tier)
+}
+
 type jwsHeader struct {
 	Alg string `json:"alg"`
 	Typ string `json:"typ,omitempty"`
@@ -201,8 +268,13 @@ type EntitlementVerifier struct {
 
 	revokeMu        sync.RWMutex
 	revokedJTIs     map[string]time.Time
-	revokedAccounts map[string]time.Time
-	revokedNodes    map[string]time.Time
+	revokedAccounts map[string]entRevocation
+	revokedNodes    map[string]entRevocation
+}
+
+type entRevocation struct {
+	revokedAt time.Time
+	until     time.Time
 }
 
 func pruneRevocationsLocked(m map[string]time.Time, now time.Time) {
@@ -211,6 +283,26 @@ func pruneRevocationsLocked(m map[string]time.Time, now time.Time) {
 			delete(m, k)
 		}
 	}
+}
+
+func pruneScopedRevocationsLocked(m map[string]entRevocation, now time.Time) {
+	for k, e := range m {
+		if !e.until.IsZero() && !now.Before(e.until) {
+			delete(m, k)
+		}
+	}
+}
+
+func upsertScopedRevocationLocked(m map[string]entRevocation, key string, revokedAt, until time.Time) {
+	if prev, ok := m[key]; ok {
+		if prev.revokedAt.After(revokedAt) {
+			revokedAt = prev.revokedAt
+		}
+		if prev.until.IsZero() || (!until.IsZero() && prev.until.After(until)) {
+			until = prev.until
+		}
+	}
+	m[key] = entRevocation{revokedAt: revokedAt, until: until}
 }
 
 // RevokeJTI marks jti as revoked until until (or indefinitely when until is zero).
@@ -249,18 +341,29 @@ func (v *EntitlementVerifier) RevokeAccount(accountID string, until time.Time) {
 
 // RevokeAccountAt marks accountID as revoked until until (or indefinitely when until is zero) evaluated at now.
 func (v *EntitlementVerifier) RevokeAccountAt(accountID string, until, now time.Time) {
+	v.RevokeAccountBefore(accountID, now, until, now)
+}
+
+// RevokeAccountBefore revokes entitlements for accountID issued at or before revokedAt (or with no iat),
+// active until until (or indefinitely when until is zero). Fresh entitlements with iat > revokedAt are allowed.
+func (v *EntitlementVerifier) RevokeAccountBefore(accountID string, revokedAt, until, now time.Time) {
 	if v == nil || accountID == "" {
 		return
 	}
 	nowUTC := now.UTC()
+	if revokedAt.IsZero() {
+		revokedAt = nowUTC
+	} else {
+		revokedAt = revokedAt.UTC()
+	}
 	v.revokeMu.Lock()
 	defer v.revokeMu.Unlock()
 	if v.revokedAccounts == nil {
-		v.revokedAccounts = map[string]time.Time{}
+		v.revokedAccounts = map[string]entRevocation{}
 	}
-	pruneRevocationsLocked(v.revokedAccounts, nowUTC)
+	pruneScopedRevocationsLocked(v.revokedAccounts, nowUTC)
 	if until.IsZero() || nowUTC.Before(until.UTC()) {
-		v.revokedAccounts[accountID] = until.UTC()
+		upsertScopedRevocationLocked(v.revokedAccounts, accountID, revokedAt, until.UTC())
 	}
 }
 
@@ -274,18 +377,30 @@ func (v *EntitlementVerifier) RevokeNode(nodeID string, until time.Time) {
 
 // RevokeNodeAt marks nodeID as revoked until until (or indefinitely when until is zero) evaluated at now.
 func (v *EntitlementVerifier) RevokeNodeAt(nodeID string, until, now time.Time) {
+	v.RevokeNodeBefore(nodeID, now, until, now)
+}
+
+// RevokeNodeBefore revokes entitlements for nodeID issued at or before revokedAt (or with no iat),
+// active until until (or indefinitely when until is zero). Fresh entitlements minted after re-registration
+// (iat > revokedAt) are allowed immediately without waiting for until.
+func (v *EntitlementVerifier) RevokeNodeBefore(nodeID string, revokedAt, until, now time.Time) {
 	if v == nil || nodeID == "" {
 		return
 	}
 	nowUTC := now.UTC()
+	if revokedAt.IsZero() {
+		revokedAt = nowUTC
+	} else {
+		revokedAt = revokedAt.UTC()
+	}
 	v.revokeMu.Lock()
 	defer v.revokeMu.Unlock()
 	if v.revokedNodes == nil {
-		v.revokedNodes = map[string]time.Time{}
+		v.revokedNodes = map[string]entRevocation{}
 	}
-	pruneRevocationsLocked(v.revokedNodes, nowUTC)
+	pruneScopedRevocationsLocked(v.revokedNodes, nowUTC)
 	if until.IsZero() || nowUTC.Before(until.UTC()) {
-		v.revokedNodes[nodeID] = until.UTC()
+		upsertScopedRevocationLocked(v.revokedNodes, nodeID, revokedAt, until.UTC())
 	}
 }
 
@@ -329,6 +444,34 @@ func (v *EntitlementVerifier) checkRevokedKey(mp *map[string]time.Time, key stri
 	return false
 }
 
+func (v *EntitlementVerifier) checkRevokedScoped(mp *map[string]entRevocation, key string, iat int64, now time.Time) bool {
+	if key == "" {
+		return false
+	}
+	v.revokeMu.RLock()
+	m := *mp
+	entry, ok := m[key]
+	v.revokeMu.RUnlock()
+	if !ok {
+		return false
+	}
+	if !entry.until.IsZero() && !now.Before(entry.until) {
+		v.revokeMu.Lock()
+		if m := *mp; m != nil {
+			if cur, exists := m[key]; exists && !cur.until.IsZero() && !now.Before(cur.until) {
+				delete(m, key)
+			}
+		}
+		v.revokeMu.Unlock()
+		return false
+	}
+	// Fail closed when iat is absent (<= 0); otherwise reject only tokens issued at or before revokedAt.
+	if iat <= 0 {
+		return true
+	}
+	return !time.Unix(iat, 0).UTC().After(entry.revokedAt)
+}
+
 func (v *EntitlementVerifier) isRevokedAt(e *Entitlement, now time.Time) bool {
 	if v == nil || e == nil {
 		return false
@@ -337,10 +480,10 @@ func (v *EntitlementVerifier) isRevokedAt(e *Entitlement, now time.Time) bool {
 	if e.JTI != "" && v.checkRevokedKey(&v.revokedJTIs, e.JTI, nowUTC) {
 		return true
 	}
-	if e.AccountID != "" && v.checkRevokedKey(&v.revokedAccounts, e.AccountID, nowUTC) {
+	if e.AccountID != "" && v.checkRevokedScoped(&v.revokedAccounts, e.AccountID, e.IssuedAt, nowUTC) {
 		return true
 	}
-	if e.NodeID != "" && v.checkRevokedKey(&v.revokedNodes, e.NodeID, nowUTC) {
+	if e.NodeID != "" && v.checkRevokedScoped(&v.revokedNodes, e.NodeID, e.IssuedAt, nowUTC) {
 		return true
 	}
 	if v.IsRevoked != nil && v.IsRevoked(e) {
@@ -516,6 +659,12 @@ func (v *EntitlementVerifier) VerifyAt(token string, now time.Time) (*Entitlemen
 	}
 	if math.IsNaN(e.ControlBurst) || math.IsInf(e.ControlBurst, 0) || e.ControlBurst < 0 {
 		return nil, fmt.Errorf("%w: invalid controlBurst", ErrEntitlementMalformed)
+	}
+	if math.IsNaN(e.MaxRateBytesPerSec) || math.IsInf(e.MaxRateBytesPerSec, 0) || e.MaxRateBytesPerSec < 0 {
+		return nil, fmt.Errorf("%w: invalid maxRateBytesPerSec", ErrEntitlementMalformed)
+	}
+	if math.IsNaN(e.MaxRateMiBS) || math.IsInf(e.MaxRateMiBS, 0) || e.MaxRateMiBS < 0 {
+		return nil, fmt.Errorf("%w: invalid maxRateMiBs", ErrEntitlementMalformed)
 	}
 
 	e.KeyID = hdr.Kid

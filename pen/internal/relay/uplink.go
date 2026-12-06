@@ -28,9 +28,10 @@ var errSilent = errors.New("relay sent nothing for two ping intervals")
 const AuthTimeout = 10 * time.Second
 
 // MaxSessions bounds the live sessions one uplink carries. A relay that keeps the contract admits
-// at most 8 pending and 32 active sessions per node, so only one that ignores it gets here; the
-// node then refuses the OPEN (4429) instead of holding a session's state for each one it is sent.
-const MaxSessions = 64
+// at most 128 pending and 256 active sessions per node (and operators may raise per-node caps),
+// so only an excessive or misbehaving relay gets here; the node then refuses the OPEN (4429)
+// instead of holding a session's state for each one it is sent.
+const MaxSessions = 512
 
 // Uplink is the node's authenticated socket at /v1/node/<nodeId>; it demuxes relay sessions.
 type Uplink struct {
@@ -71,7 +72,7 @@ func NewUplinkInto(relayURL string, id *ident.Identity, accept chan Conn) *Uplin
 
 // NewUplink builds an uplink for id at relayURL.
 func NewUplink(relayURL string, id *ident.Identity) *Uplink {
-	return &Uplink{RelayURL: relayURL, ID: id, accept: make(chan Conn, 64), kick: make(chan struct{}, 1),
+	return &Uplink{RelayURL: relayURL, ID: id, accept: make(chan Conn, MaxSessions), kick: make(chan struct{}, 1),
 		MinBackoff: 500 * time.Millisecond, MaxBackoff: 30 * time.Second}
 }
 

@@ -1,4 +1,5 @@
 import type { AssetResource, ProjectReadFileError, ScopedThreadRef } from "@goat/contracts";
+import { formatWorkspaceFileReadError } from "../../seam/goat2/files/fileReadError";
 import { mediaFileReference } from "@goat/client-runtime/media-reference";
 import { isAbsolutePath, isHostPath, workspaceRelativeFilePath } from "@goat/shared/path";
 
@@ -18,22 +19,7 @@ export const isMarkdownPreviewFile = (path: string): boolean =>
   /\.(?:md|mdx|markdown|mdown|mkd)$/i.test(path);
 
 export function filePreviewReadErrorMessage(error: ProjectReadFileError): string {
-  switch (error.failure) {
-    case "path_not_file":
-      return "The path is a directory or special file, not a regular file.";
-    case "binary_file":
-      return "The file is binary and cannot be displayed as text.";
-    case "workspace_path_outside_root":
-      return "The requested path is outside the workspace.";
-    case "resolved_path_outside_root":
-      return "The path resolves to a location outside the workspace.";
-    case "operation_failed":
-      return error.operation === "realpath-workspace-root"
-        ? "The workspace folder could not be accessed."
-        : "The file could not be accessed or read. It may be missing or inaccessible.";
-    default:
-      return error.message;
-  }
+  return formatWorkspaceFileReadError(error);
 }
 
 export function shouldShowFileExplorer(input: {

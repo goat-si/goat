@@ -240,6 +240,7 @@ async fn headless_host_screen_run_routes_tabs_through_fallback_helper() {
     let supervisor = Supervisor::with_app_engine(helper_bin, None)
         .with_tab_port(Some(port.clone() as Arc<dyn TabPort>));
     let req = CellRequest {
+        brain_deadline: None,
         run_id: "r1",
         turn_id: "turn1",
         cell_id: "cell1",

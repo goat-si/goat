@@ -125,6 +125,9 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentScopeDenied } from "../../state/session";
 import { PendingApprovalCard } from "./PendingApprovalCard";
+import { PendingRequestPagerBar } from "./PendingRequestPagerBar";
+import { MobileAutomationStrip } from "./MobileAutomationStrip";
+import { useSafeGT } from "../../i18n/safeGT";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { LiveThreadWorkspaceBanner } from "./LiveThreadWorkspaceBanner";
 import { ComposerFeedback } from "./ComposerFeedback";
@@ -244,6 +247,7 @@ function ThreadDetailBody(
     >;
   },
 ) {
+  const gt = useSafeGT();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const offlineSnapshotAge = useOfflineSnapshotAge(
     props.environmentId,
@@ -361,7 +365,13 @@ function ThreadDetailBody(
   const feedTouchStartRef = useRef<{ pageX: number; pageY: number } | null>(null);
   // Aborted when the screen hides or unmounts; a hidden Activity pane keeps its state but re-runs
   // effects when shown, so each show arms a fresh scope.
-  const threadScope = useRef(new AbortController());
+  const threadScopeRef = useRef<AbortController | null>(null);
+  const ensureThreadScope = () => {
+    if (threadScopeRef.current === null || threadScopeRef.current.signal.aborted) {
+      threadScopeRef.current = new AbortController();
+    }
+    return threadScopeRef.current;
+  };
   const {
     height: composerHeight,
     heightBesidePending: composerHeightBesidePending,
@@ -582,17 +592,24 @@ function ThreadDetailBody(
     useDeadlinePassed(statusRequest?.retryAt ?? null),
   );
   const [lifecycleNow, setLifecycleNow] = useState(() => new Date().toISOString());
+  const snoozedUntil = props.selectedThread.snoozedUntil;
+  const appActive = useAppActive();
   useFocusEffect(
     useCallback(() => {
+      if (snoozedUntil === null || !appActive) return;
       setLifecycleNow(new Date().toISOString());
-      const timer = setInterval(() => setLifecycleNow(new Date().toISOString()), 60_000);
+      const wakeAtMs = Date.parse(snoozedUntil);
+      if (Number.isNaN(wakeAtMs) || wakeAtMs <= Date.now()) return;
+      const timer = setInterval(() => {
+        setLifecycleNow(new Date().toISOString());
+        if (Date.now() >= wakeAtMs) clearInterval(timer);
+      }, 60_000);
       return () => clearInterval(timer);
-    }, []),
+    }, [snoozedUntil, appActive]),
   );
   const snoozed =
     props.serverConfig?.environment.capabilities.threadSnooze === true &&
     effectiveSnoozed(props.selectedThread, { now: lifecycleNow });
-  const snoozedUntil = props.selectedThread.snoozedUntil;
   useEffect(() => {
     if (!snoozed || snoozedUntil === null) return;
     const timer = setTimeout(
@@ -1143,8 +1160,7 @@ function ThreadDetailBody(
   };
   // A jump this thread never reached lets go when it closes.
   useEffect(() => {
-    if (threadScope.current.signal.aborted) threadScope.current = new AbortController();
-    const scope = threadScope.current;
+    const scope = ensureThreadScope();
     return () => {
       scope.abort();
       if (overlayRepinTimerRef.current !== null) clearTimeout(overlayRepinTimerRef.current);
@@ -1212,7 +1228,7 @@ function ThreadDetailBody(
     stillSendable?: () => boolean,
   ) => {
     if (props.cloudState.composerBlockReason !== null) return null;
-    const scope = threadScope.current.signal;
+    const scope = ensureThreadScope().signal;
     const targetThreadKey = selectedThreadKey;
     const hasUserMessage = selectedThreadFeed.some(
       (entry) => entry.type === "message" && entry.message.role === "user",
@@ -1274,34 +1290,36 @@ function ThreadDetailBody(
     }
     return messageId;
   };
-  const handleEditPendingMessage = async (message: QueuedThreadMessage) => {
+  const { composerDraftKey, onChangeDraftMessage } = props;
+  const handleEditPendingMessage = (message: QueuedThreadMessage) => {
     if (activeUserInputRequestId !== null) return;
-    const scope = threadScope.current.signal;
-    const edited = await settlePromise(() => editPendingThreadMessage(message));
-    if (AsyncResult.isFailure(edited)) {
-      const error = squashAtomCommandFailure(edited);
-      Dialog.alert(
-        "Could not edit message",
-        error instanceof Error ? error.message : "Please try again.",
-      );
-      return;
-    }
-    if (
-      edited.value &&
-      !scope.aborted &&
-      selectedThreadKey === scopedThreadKey(message.environmentId, message.threadId)
-    ) {
-      composerEditorRef.current?.focus();
-    }
+    const scope = ensureThreadScope().signal;
+    void settlePromise(() => editPendingThreadMessage(message)).then((edited) => {
+      if (AsyncResult.isFailure(edited)) {
+        const error = squashAtomCommandFailure(edited);
+        Dialog.alert(
+          "Could not edit message",
+          error instanceof Error ? error.message : "Please try again.",
+        );
+        return;
+      }
+      if (
+        edited.value &&
+        !scope.aborted &&
+        selectedThreadKey === scopedThreadKey(message.environmentId, message.threadId)
+      ) {
+        composerEditorRef.current?.focus();
+      }
+    });
   };
   const collapseComposer = () => {
     composerEditorRef.current?.blur();
   };
   const handleUseArtifactTemplate = (template: CodexArtifactTemplate) => {
     const draftMessage =
-      props.composerDraftKey === null ? "" : getComposerDraftSnapshot(props.composerDraftKey).text;
+      composerDraftKey === null ? "" : getComposerDraftSnapshot(composerDraftKey).text;
     const nextDraft = appendCodexArtifactTemplateUsePrompt(draftMessage, template);
-    if (nextDraft !== draftMessage) props.onChangeDraftMessage(nextDraft);
+    if (nextDraft !== draftMessage) onChangeDraftMessage(nextDraft);
     requestAnimationFrame(() => {
       composerEditorRef.current?.focus();
       composerEditorRef.current?.setSelection({ start: nextDraft.length, end: nextDraft.length });
@@ -1370,6 +1388,11 @@ function ThreadDetailBody(
                 ? "absolute inset-0 bg-thread-canvas"
                 : "absolute inset-0 bg-screen"
             }
+          />
+          <MobileAutomationStrip
+            environmentId={props.environmentId}
+            feed={props.selectedThreadFeed}
+            topInset={props.usesAutomaticContentInsets ? navigationHeaderHeight : 0}
           />
           <RenderErrorBoundary
             key={props.bodyMountKey}
@@ -1456,6 +1479,11 @@ function ThreadDetailBody(
           environmentId={props.environmentId}
           threadId={props.selectedThread.id}
           enabled={serverBrowserEnabled}
+          connected={props.connectionStateLabel === "connected"}
+          goat2Enabled={!props.draftMode}
+          hasBrowserWork={props.selectedThreadFeed.some((entry) =>
+            entry.type === "work-toggle" ? entry.toolSurface === "browser" || entry.summaryToolIcon === "browser"
+              : entry.type === "activity-group" && entry.activities.some((activity) => activity.workEntry.toolSurface === "browser"))}
           top={navigationHeaderHeight + 8}
           onOpen={openBrowserPreview}
         />
@@ -1674,42 +1702,64 @@ function ThreadDetailBody(
                       exiting={FadeOut.duration(140)}
                     >
                       {props.activePendingApproval ? (
-                        <PendingApprovalCard
-                          key={props.activePendingApproval.requestId}
-                          maxHeightStyle={approvalHeightStyle}
-                          canOperateThread={props.canOperateThread}
-                          approval={props.activePendingApproval}
-                          respondingApprovalId={props.respondingApprovalId}
-                          onRespond={props.onRespondToApproval}
-                        />
+                        <View className="gap-2">
+                          <PendingRequestPagerBar
+                            index={props.approvalIndex ?? 0}
+                            count={props.approvalCount ?? props.activePendingApprovals.length}
+                            label={gt("Pending approvals")}
+                            onPrev={props.onSelectPrevApproval}
+                            onNext={props.onSelectNextApproval}
+                            testIDPrefix="thread-approval-pager"
+                          />
+                          <PendingApprovalCard
+                            maxHeightStyle={approvalHeightStyle}
+                            canOperateThread={props.canOperateThread}
+                            approval={props.activePendingApproval}
+                            respondingApprovalId={props.respondingApprovalId}
+                            onRespond={props.onRespondToApproval}
+                          />
+                        </View>
                       ) : null}
                       {props.activePendingUserInput ? (
-                        <PendingUserInputCard
-                          environmentId={props.environmentId}
-                          threadId={props.selectedThread.id}
-                          workspaceRoot={props.threadCwd}
-                          canOperateThread={props.canOperateThread}
-                          pendingUserInput={props.activePendingUserInput}
-                          maxHeight={pendingUserInputMaxHeight}
-                          collapsed={userInputCollapsed}
-                          onToggleCollapsed={handleToggleUserInputCollapsed}
-                          onStopThread={handleStopThread}
-                          cardProgress={userInputCardProgress}
-                          cardCoverage={userInputCardCoverage}
-                          onLayout={
-                            Platform.OS === "ios"
-                              ? (event) => userInputCardTop.set(event.nativeEvent.layout.y)
-                              : undefined
-                          }
-                          onInputFocusChange={handleOwnedInputFocusChange}
-                          drafts={props.activePendingUserInputDrafts}
-                          answers={props.activePendingUserInputAnswers}
-                          respondingUserInputId={props.respondingUserInputId}
-                          onSelectOption={props.onSelectUserInputOption}
-                          onChangeCustomAnswer={props.onChangeUserInputCustomAnswer}
-                          onSubmit={props.onSubmitUserInput}
-                          onDismiss={props.onDismissUserInput}
-                        />
+                        <View className="gap-2">
+                          <PendingRequestPagerBar
+                            index={props.userInputIndex ?? 0}
+                            count={
+                              props.userInputCount ??
+                              (props.activePendingUserInputs?.length ?? 1)
+                            }
+                            label={gt("Pending questions")}
+                            onPrev={props.onSelectPrevUserInput}
+                            onNext={props.onSelectNextUserInput}
+                            testIDPrefix="thread-user-input-pager"
+                          />
+                          <PendingUserInputCard
+                            environmentId={props.environmentId}
+                            threadId={props.selectedThread.id}
+                            workspaceRoot={props.threadCwd}
+                            canOperateThread={props.canOperateThread}
+                            pendingUserInput={props.activePendingUserInput}
+                            maxHeight={pendingUserInputMaxHeight}
+                            collapsed={userInputCollapsed}
+                            onToggleCollapsed={handleToggleUserInputCollapsed}
+                            onStopThread={handleStopThread}
+                            cardProgress={userInputCardProgress}
+                            cardCoverage={userInputCardCoverage}
+                            onLayout={
+                              Platform.OS === "ios"
+                                ? (event) => userInputCardTop.set(event.nativeEvent.layout.y)
+                                : undefined
+                            }
+                            onInputFocusChange={handleOwnedInputFocusChange}
+                            drafts={props.activePendingUserInputDrafts}
+                            answers={props.activePendingUserInputAnswers}
+                            respondingUserInputId={props.respondingUserInputId}
+                            onSelectOption={props.onSelectUserInputOption}
+                            onChangeCustomAnswer={props.onChangeUserInputCustomAnswer}
+                            onSubmit={props.onSubmitUserInput}
+                            onDismiss={props.onDismissUserInput}
+                          />
+                        </View>
                       ) : null}
                     </Animated.View>
                   ) : null}

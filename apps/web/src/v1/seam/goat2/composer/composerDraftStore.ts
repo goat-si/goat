@@ -1,3 +1,4 @@
+import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
 // Per-thread and new-thread persistent composer draft store (localStorage-backed, bounded, quota-safe).
 // Adapted from GOAT v1 apps/web/src/composerDraftStore.ts & composerDraftPersistStorage.ts (@916b5ccc1b2, MIT).
 import { useCallback } from "react";
@@ -25,6 +26,7 @@ export interface ComposerDraftEntry {
   readonly text: string;
   readonly largePastes: ReadonlyArray<LargePasteChip>;
   readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+  readonly draftChips?: ComposerDraftChips;
   readonly updatedAt: number;
 }
 
@@ -92,6 +94,8 @@ function sanitizeDraftEntry(raw: unknown): ComposerDraftEntry | null {
     text,
     sanitizeContextRecords(candidate.contextRecords),
   );
+  const rawChips = candidate.draftChips;
+  const draftChips = rawChips && typeof rawChips === "object" ? rawChips as ComposerDraftChips : undefined;
   const updatedAt =
     typeof candidate.updatedAt === "number" && Number.isFinite(candidate.updatedAt)
       ? candidate.updatedAt
@@ -99,6 +103,7 @@ function sanitizeDraftEntry(raw: unknown): ComposerDraftEntry | null {
   return {
     text,
     largePastes,
+    ...(draftChips && Array.isArray(draftChips.pullRequestChips) && Array.isArray(draftChips.skillChips) ? { draftChips: pruneDraftChips(text, { pullRequestChips: draftChips.pullRequestChips.filter((c) => c && typeof c.source === "string" && typeof c.tabId === "string" && typeof c.title === "string" && typeof c.url === "string" && c.isPullRequest === true), skillChips: draftChips.skillChips.filter((c) => c && typeof c.source === "string" && typeof c.name === "string" && typeof c.label === "string") }) } : {}),
     ...(contextRecords.length > 0 ? { contextRecords } : {}),
     updatedAt,
   };
@@ -112,6 +117,7 @@ function entryCharWeight(entry: ComposerDraftEntry): number {
   if (entry.contextRecords && entry.contextRecords.length > 0) {
     total += JSON.stringify(entry.contextRecords).length;
   }
+  if (entry.draftChips) total += JSON.stringify(entry.draftChips).length;
   return total;
 }
 
@@ -209,6 +215,7 @@ function updateKey(
     readonly text: string;
     readonly largePastes: ReadonlyArray<LargePasteChip>;
     readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+    readonly draftChips?: ComposerDraftChips;
   },
 ): void {
   useComposerDraftStoreInternal.setState((state) => {
@@ -218,12 +225,14 @@ function updateKey(
       nextContent.text,
       nextContent.contextRecords ?? [],
     );
+    const draftChips = pruneDraftChips(nextContent.text, nextContent.draftChips ?? current.draftChips);
+    const sameChips = JSON.stringify(draftChips) === JSON.stringify(pruneDraftChips(current.text, current.draftChips));
     const sameText = nextContent.text === current.text;
     const samePastes =
       nextContent.largePastes.length === current.largePastes.length &&
       nextContent.largePastes.every((p, i) => p === current.largePastes[i]);
     const sameContextRecords = areContextRecordsEqual(nextContextRecords, current.contextRecords);
-    if (sameText && samePastes && sameContextRecords) return state;
+    if (sameText && samePastes && sameContextRecords && sameChips) return state;
 
     const nextByKey: Record<string, ComposerDraftEntry> = { ...state.byKey };
     if (nextContent.text.length === 0 && nextContent.largePastes.length === 0) {
@@ -232,6 +241,7 @@ function updateKey(
       nextByKey[key] = {
         text: nextContent.text,
         largePastes: nextContent.largePastes,
+        draftChips,
         ...(nextContextRecords.length > 0 ? { contextRecords: nextContextRecords } : {}),
         updatedAt: Date.now(),
       };
@@ -278,6 +288,10 @@ export function setComposerDraft(
         ? { contextRecords: current.contextRecords }
         : {}),
   }));
+}
+
+export function setComposerDraftChips(key: string, draftChips: ComposerDraftChips): void {
+  updateKey(key, (current) => ({ text: current.text, largePastes: current.largePastes, ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}), draftChips }));
 }
 
 export function setComposerDraftContextRecords(
@@ -373,6 +387,7 @@ export function useComposerDraft(key: string | null) {
     text: entry.text,
     largePastes: entry.largePastes,
     contextRecords: entry.contextRecords ?? EMPTY_CONTEXT_RECORDS,
+    draftChips: entry.draftChips,
     setText,
     setDraft,
     addLargePaste,

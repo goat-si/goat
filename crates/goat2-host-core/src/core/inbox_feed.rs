@@ -186,7 +186,8 @@ pub(crate) fn touches_inbox(event: &LogEvent) -> bool {
         | LogEvent::RequestResolved(_)
         | LogEvent::InputChanged(_)
         | LogEvent::InputDelivered(_)
-        | LogEvent::InputSteering(_) => true,
+        | LogEvent::InputSteering(_)
+        | LogEvent::InputSteerRead(_) => true,
         LogEvent::ItemCompleted(done) => matches!(
             done.item.body,
             TurnItemBody::UserInputRequest { .. } | TurnItemBody::ApprovalRequest { .. }
@@ -302,7 +303,10 @@ impl Seen {
                 self.by_thread.remove(thread_id);
                 true
             }
-            CardUpdate::BotChanged(_) | CardUpdate::BotRemoved { .. } => false,
+            CardUpdate::BotChanged(_)
+            | CardUpdate::BotProposalChanged(_)
+            | CardUpdate::BotRemoved { .. }
+            | CardUpdate::BotWorkChanged { .. } => false,
             // The host's card relay missed cards (core::card_forward): the feed loop reads every
             // card again, as after a lag.
             CardUpdate::Reset(_) => true,

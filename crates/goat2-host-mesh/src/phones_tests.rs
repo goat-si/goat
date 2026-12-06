@@ -316,10 +316,14 @@ fn relay_lists_parse_like_pen() {
         parse_relays("# head\n\n https://a.example  # trailing\r\nhttps://b.example\n"),
         ["https://a.example", "https://b.example"]
     );
-    // goat2's own relay, then the one the owner's mesh runs on (pen-relay, also v1's phone allowlist)
-    let both = [RELAY, "https://pen-relay.pos090001.workers.dev"];
-    assert_eq!(allowed_relays(PenChannel::Release), both);
-    assert_eq!(allowed_relays(PenChannel::Dev), both);
+    // goat2's own relay, then the legacy pen-relay, plus the Oracle Seoul Go relay allowlist entry
+    let expected = [
+        RELAY,
+        "https://pen-relay.pos090001.workers.dev",
+        "https://158-180-76-7.sslip.io",
+    ];
+    assert_eq!(allowed_relays(PenChannel::Release), expected);
+    assert_eq!(allowed_relays(PenChannel::Dev), expected);
 }
 
 /// cc-03 on 9942f1b53cc (P3): an entry the node would refuse makes the file unreadable (moved aside), and the two

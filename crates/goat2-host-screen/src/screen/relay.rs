@@ -302,7 +302,29 @@ pub struct TabOwner {
     pub owner: BrowserTabOwner,
     pub sequence: u64,
     pub closed: bool,
+    pub title: Option<String>,
+    pub url: Option<String>,
     controller: Option<ScreenTabController>,
+}
+
+#[cfg(test)]
+impl TabOwner {
+    pub(crate) fn for_test(
+        tab_ref: ScreenTabRef,
+        owner: BrowserTabOwner,
+        sequence: u64,
+        closed: bool,
+    ) -> Self {
+        Self {
+            tab_ref,
+            owner,
+            sequence,
+            closed,
+            title: None,
+            url: None,
+            controller: None,
+        }
+    }
 }
 
 impl State {
@@ -350,14 +372,19 @@ fn tab_refusal(
     }
 }
 
+/// True for desktop OS targets where GOAT ships screen relay and cross-OS CUA readiness
+/// (`macos`, `windows`, `linux`; `WL-101` / `WL-201` / `WL-301`).
+pub fn is_supported_relay_os(os: &str) -> bool {
+    matches!(os, "macos" | "windows" | "linux")
+}
+
 /// The relay switch: GOAT2_SCREEN_RELAY "0" off, "1" on, anything else (unset) the platform
-/// default, on for macOS (GOAT 2 Dev, owner 2026-12-01), off elsewhere until a desktop there is
-/// accepted.
-pub fn relay_switch(value: Option<&str>, macos: bool) -> bool {
+/// default, on for supported desktop platforms (`macos` | `windows` | `linux`), off elsewhere.
+pub fn relay_switch(value: Option<&str>, platform_default: bool) -> bool {
     match value {
         Some("0") => false,
         Some("1") => true,
-        _ => macos,
+        _ => platform_default,
     }
 }
 
@@ -369,13 +396,17 @@ pub struct TabRelay {
     /// The switch ([relay_switch]): on by default on macOS (GOAT 2 Dev, owner 2026-12-01),
     /// GOAT2_SCREEN_RELAY=0 turns it off, =1 turns it on elsewhere.
     enabled: std::sync::atomic::AtomicBool,
-    /// This host can serve the macOS permission guide (C5-44): macOS builds.
+    /// This host can serve the permission guide (C5-44 / WL-101 / WL-201): supported desktop OSes.
     guide_platform: std::sync::atomic::AtomicBool,
     /// Wakes the host_status feed when a desktop attaches or goes (screenRelayReady).
     on_change: OnceLock<Box<dyn Fn() + Send + Sync>>,
     environment: OnceLock<String>,
     state: Arc<Mutex<State>>,
     owners_tx: tokio::sync::broadcast::Sender<TabOwner>,
+    /// Synchronous gate-generation signal bumped immediately on local human takeover, tab close,
+    /// or indeterminate owner transitions so mid-flight/queued live browser JPEGs are fenced
+    /// without waiting for an async broadcast consumer.
+    live_frames_signal: OnceLock<Arc<super::live_frames::LiveStateSignal>>,
 }
 
 impl std::fmt::Debug for TabRelay {
@@ -417,6 +448,10 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::SelectText { tab_ref, .. }
         | ScreenTabRequest::VerifyState { tab_ref, .. }
         | ScreenTabRequest::Screenshot { tab_ref, .. }
+        | ScreenTabRequest::LiveFrame { tab_ref, .. }
+        | ScreenTabRequest::HumanTakeControl { tab_ref }
+        | ScreenTabRequest::HumanReleaseControl { tab_ref }
+        | ScreenTabRequest::HumanInput { tab_ref, .. }
         | ScreenTabRequest::Claim { tab_ref }
         | ScreenTabRequest::Keep { tab_ref, .. }
         | ScreenTabRequest::Reload { tab_ref, .. }
@@ -502,7 +537,7 @@ impl TabRelay {
         let mut relay = Self::with_credential(new_credential());
         relay.enabled = std::sync::atomic::AtomicBool::new(relay_switch(
             std::env::var("GOAT2_SCREEN_RELAY").ok().as_deref(),
-            cfg!(target_os = "macos"),
+            is_supported_relay_os(std::env::consts::OS),
         ));
         relay
     }
@@ -518,6 +553,11 @@ impl TabRelay {
         }
     }
 
+    /// Attaches the browser live-frames synchronous gate signal (called by [BrowserLiveFramesHub]).
+    pub fn set_live_frames_signal(&self, signal: Arc<super::live_frames::LiveStateSignal>) {
+        let _ = self.live_frames_signal.set(signal);
+    }
+
     /// A relay that takes attachments (tests, and the switch on).
     pub fn with_credential(credential: String) -> Self {
         Self {
@@ -527,11 +567,14 @@ impl TabRelay {
                 format!("{:016x}", rand::rng().next_u64())
             },
             enabled: std::sync::atomic::AtomicBool::new(true),
-            guide_platform: std::sync::atomic::AtomicBool::new(cfg!(target_os = "macos")),
+            guide_platform: std::sync::atomic::AtomicBool::new(is_supported_relay_os(
+                std::env::consts::OS,
+            )),
             on_change: OnceLock::new(),
             environment: OnceLock::new(),
             state: Arc::default(),
             owners_tx: tokio::sync::broadcast::channel(4096).0,
+            live_frames_signal: OnceLock::new(),
         }
     }
 
@@ -667,6 +710,7 @@ impl TabRelay {
         owner: BrowserTabOwner,
         closed: bool,
         controller: Option<&ScreenTabController>,
+        _metadata: Option<(&str, &str)>,
     ) {
         let key = tab_key(&tab_ref);
         if !closed && !state.owners.contains_key(&key) && state.owners.len() >= TABS_KEPT {
@@ -688,6 +732,8 @@ impl TabRelay {
         let controller = controller
             .filter(|value| !matches!(value, ScreenTabController::Unknown(_)))
             .cloned();
+        // Never retain page metadata: the desktop cannot yet prove all frame secrets were read.
+        let (title, url) = (None, None);
         if let Some(old) = state.owners.get(&key) {
             if tab_ref.generation < old.tab_ref.generation
                 || (old.closed && tab_ref.generation == old.tab_ref.generation)
@@ -698,6 +744,8 @@ impl TabRelay {
                 && old.owner == owner
                 && old.closed == closed
                 && old.controller == controller
+                && old.title == title
+                && old.url == url
                 && !future
                 && !human_report
             {
@@ -711,7 +759,18 @@ impl TabRelay {
             sequence: state.owner_sequence,
             closed,
             controller,
+            title,
+            url,
         };
+        if (closed
+            || matches!(
+                record.owner,
+                BrowserTabOwner::Person | BrowserTabOwner::Indeterminate
+            ))
+            && let Some(signal) = self.live_frames_signal.get()
+        {
+            signal.bump();
+        }
         if closed {
             let _ = self.owners_tx.send(record);
             state.owners.remove(&key);
@@ -729,8 +788,20 @@ impl TabRelay {
             .map(|entry| entry.tab_ref.clone())
             .collect();
         for tab in live {
-            self.publish_owner(state, tab, BrowserTabOwner::Indeterminate, false, None);
+            self.publish_owner(
+                state,
+                tab,
+                BrowserTabOwner::Indeterminate,
+                false,
+                None,
+                None,
+            );
         }
+    }
+
+    /// Subscribes to all desktop tab ownership/close transitions host-wide.
+    pub fn subscribe_owners(&self) -> tokio::sync::broadcast::Receiver<TabOwner> {
+        self.owners_tx.subscribe()
     }
 
     /// Atomically subscribe and get the current records for a thread.
@@ -1035,6 +1106,20 @@ impl TabRelay {
         reset: Option<&ScreenTabReset>,
         controller: Option<&ScreenTabController>,
     ) -> bool {
+        self.event_with_metadata(seq, thread_key, tab_ref, kind, reset, controller, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn event_with_metadata(
+        &self,
+        seq: u64,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: &ScreenTabRef,
+        kind: &ScreenTabEventKind,
+        reset: Option<&ScreenTabReset>,
+        controller: Option<&ScreenTabController>,
+        metadata: Option<(&str, &str)>,
+    ) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.current.as_ref().is_none_or(|a| a.seq != seq)
             || tab_ref.thread_id.as_str() != thread_key.as_str()
@@ -1054,7 +1139,14 @@ impl TabRelay {
                 Some(ScreenTabController::Human) if !closed => BrowserTabOwner::Person,
                 _ => BrowserTabOwner::Indeterminate,
             };
-            self.publish_owner(&mut state, tab_ref.clone(), owner, closed, controller);
+            self.publish_owner(
+                &mut state,
+                tab_ref.clone(),
+                owner,
+                closed,
+                controller,
+                metadata,
+            );
         }
         true
     }
@@ -2565,6 +2657,14 @@ mod tests {
             desktop.requests().is_empty(),
             "neither closed nor stale request may leave the host"
         );
+    }
+
+    #[test]
+    fn supported_relay_os_includes_macos_windows_and_linux() {
+        assert!(is_supported_relay_os("macos"));
+        assert!(is_supported_relay_os("windows"));
+        assert!(is_supported_relay_os("linux"));
+        assert!(!is_supported_relay_os("freebsd"));
     }
 
     impl TabSend {

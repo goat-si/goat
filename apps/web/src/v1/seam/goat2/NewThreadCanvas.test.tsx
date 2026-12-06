@@ -72,7 +72,8 @@ describe("NewThreadCanvas project scripts run feedback", () => {
     document.body.append(container);
     const root = createRoot(container);
     act(() => root.render(createElement(Fragment, null, createElement(NewThreadHero), createElement(TargetProbe))));
-    expect(container.textContent).toContain("Run on Studio");
+    expect(container.querySelector("h1")?.textContent).toContain("What should we work on?");
+    expect(container.querySelector('select[aria-label="Project"]')).toBeNull();
     expect(target).toMatchObject({ machine: { nodeId: "remote-1", name: "Studio" }, cwd: undefined, projectId: undefined, workspaceStrategy: undefined });
     act(() => newThreadDraft.targetNewThread(scopeProjectRef(GOAT2_ENVIRONMENT_ID, newThreadDraft.GOAT2_SCRATCH_PROJECT_ID)));
     expect(newThreadDraft.readNewThreadDraft().machine).toBeNull();

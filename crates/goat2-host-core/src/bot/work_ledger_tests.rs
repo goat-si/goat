@@ -554,11 +554,19 @@ fn notices_are_queued_once_even_after_delivery() {
 // --- On a real host ------------------------------------------------------------------------------
 
 async fn test_host(dir: &std::path::Path) -> Host {
+    test_host_with_fake(dir).await.0
+}
+
+async fn test_host_with_fake(
+    dir: &std::path::Path,
+) -> (Host, Arc<crate::engine::fake::FakeEngine>) {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
-    let fake = crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript {
-        auto_finish: false,
-        ..Default::default()
-    });
+    let fake = Arc::new(crate::engine::fake::FakeEngine::new(
+        crate::engine::fake::FakeScript {
+            auto_finish: false,
+            ..Default::default()
+        },
+    ));
     let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
     // These tests drive the watchdog by hand with a fake clock: no supervisor of their own, and
     // a bot's delegation goes through the ledger only where a test turns it on (ADMISSION_ON).
@@ -566,13 +574,13 @@ async fn test_host(dir: &std::path::Path) -> Host {
     let host = Host::open(
         opts,
         Arc::new(store),
-        Arc::new(fake),
+        fake.clone(),
         crate::stall::StallRecorder::open(dir).unwrap(),
     )
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    host
+    (host, fake)
 }
 
 fn engine() -> EngineConfig {
@@ -1129,6 +1137,7 @@ async fn child_report(
         attachments: Vec::new(),
         mode: None,
         client_request_id: key,
+        model_override: None,
     };
     crate::core::commands::ask(host, launcher, |tx| {
         crate::core::actor::Msg::Wake(input, tx)
@@ -1311,6 +1320,7 @@ fn finished(
         stopped_by: by_person.then_some(goat2_contracts::StoppedBy::Person),
         reason: None,
         token_usage: None,
+        model_unavailable: None,
     }
 }
 
@@ -2439,6 +2449,7 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
         attachments: Vec::new(),
         mode: None,
         client_request_id: format!("mcp:{}:start", slow.id),
+        model_override: None,
     };
     assert!(host.send(&slow.id, crate::core::actor::Msg::Input(task, tx)));
     drop(hold);
@@ -3343,6 +3354,313 @@ async fn a_retried_stall_notice_is_written_once() {
     host.shutdown().await;
 }
 
+#[tokio::test]
+async fn work_stall_stop_rejects_when_watchdog_is_off() {
+    // test_host_with_fake turns the host's watchdog switch off (HostOptions::bot_watchdog).
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake) = test_host_with_fake(dir.path()).await;
+    assert!(!crate::api::WsHost::serves_bot_stall_stop(&host));
+    let (_, _, card) = worker(&host, "Index");
+    stall_send(&host, &card.id, "off-first").await;
+    let active = stall_active(&host, &card.id, None).await;
+    let turn = stall_engine_started(&fake, &card.id, None).await;
+    let run = active.active_run_id.clone().unwrap();
+    watchdog::observe(&host, &active, T0);
+    assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
+    let command = goat2_contracts::ClientFrame::WorkStallStop {
+        req_id: "r-stop".into(),
+        client_request_id: "stop".into(),
+        thread_id: card.id.clone(),
+        run_id: run,
+        last_activity_at: "2027-01-15T08:00:00.000Z".into(),
+    };
+    let error = crate::api::WsHost::command(&host, command)
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, "not_available");
+    assert_eq!(fake.active_turn(&card.id).as_deref(), Some(turn.as_str()));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn work_stall_stop_does_not_interrupt_a_stopping_run_twice() {
+    use crate::engine::fake::FakeCall;
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake) = test_host_with_fake(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let (_, _, card) = worker(&host, "Index");
+    stall_send(&host, &card.id, "start-for-stop").await;
+    let active = stall_active(&host, &card.id, None).await;
+    let turn = stall_engine_started(&fake, &card.id, None).await;
+    let run = active.active_run_id.clone().unwrap();
+    watchdog::observe(&host, &active, T0);
+    assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
+    fake.hold_interrupts(true);
+    for key in ["stop-first", "stop-second"] {
+        crate::api::WsHost::command(&host, stall_stop_frame(&card.id, &run, key))
+            .await
+            .expect("stopping is acknowledged");
+    }
+    let calls = fake.calls();
+    assert_eq!(calls.iter().filter(|call| matches!(call, FakeCall::Interrupt { thread_id, .. } if thread_id == &card.id)).count(), 1);
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Shutdown { thread_id } if thread_id == &card.id))
+    );
+    assert_eq!(fake.active_turn(&card.id).as_deref(), Some(turn.as_str()));
+    assert_eq!(fake.release_interrupts(&card.id), 1);
+    fake.hold_interrupts(false);
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn work_stall_stop_only_accepts_unwaited_current_stretch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake) = test_host_with_fake(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let (_, _, card) = worker(&host, "Index");
+    stall_send(&host, &card.id, "wait-first").await;
+    let active = stall_active(&host, &card.id, None).await;
+    let turn = stall_engine_started(&fake, &card.id, None).await;
+    watchdog::observe(&host, &active, T0);
+    assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
+    let run = active.active_run_id.clone().unwrap();
+    let at = "2027-01-15T08:00:00.000Z";
+    assert!(watchdog::stall_can_stop(&host, &card.id, &run, at));
+    assert!(!watchdog::stall_can_stop(
+        &host,
+        &card.id,
+        &run,
+        "old-stretch"
+    ));
+    assert!(watchdog::stall_wait(&host, &card.id, &run, at));
+    assert!(
+        crate::api::WsHost::command(&host, stall_stop_frame(&card.id, &run, "waited-stop"))
+            .await
+            .is_err()
+    );
+    assert!(!watchdog::stall_can_stop(&host, &card.id, &run, at));
+    assert_eq!(fake.active_turn(&card.id).as_deref(), Some(turn.as_str()));
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn work_stall_stop_interrupts_the_current_worker_run() {
+    use goat2_contracts::{ClientFrame, InputMode};
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake) = test_host_with_fake(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let (_, _, card) = worker(&host, "Index");
+    crate::api::WsHost::command(
+        &host,
+        ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r-input".into(),
+            client_request_id: "input".into(),
+            thread_id: card.id.clone(),
+            text: "work".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            model_override: None,
+        },
+    )
+    .await
+    .unwrap();
+    let running = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let card = host.store().card(&card.id).unwrap();
+            if card.active_run_id.is_some() {
+                break card;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("worker starts");
+    let run = running.active_run_id.clone().unwrap();
+    let turn = stall_engine_started(&fake, &card.id, None).await;
+    watchdog::observe(&host, &running, T0);
+    assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
+    crate::api::WsHost::command(
+        &host,
+        ClientFrame::WorkStallStop {
+            req_id: "r-stop".into(),
+            client_request_id: "stop".into(),
+            thread_id: card.id.clone(),
+            run_id: run,
+            last_activity_at: "2027-01-15T08:00:00.000Z".into(),
+        },
+    )
+    .await
+    .expect("stalled run stopped");
+    assert_ne!(fake.active_turn(&card.id).as_deref(), Some(turn.as_str()));
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+async fn stall_send(host: &Host, thread: &ThreadId, key: &str) {
+    use goat2_contracts::{ClientFrame, InputMode};
+    crate::api::WsHost::command(
+        host,
+        ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: format!("req-{key}"),
+            client_request_id: key.into(),
+            thread_id: thread.clone(),
+            text: key.into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            model_override: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn stall_active(host: &Host, thread: &ThreadId, previous: Option<&RunId>) -> ThreadCard {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let card = host.store().card(thread).unwrap();
+            if card
+                .active_run_id
+                .as_ref()
+                .is_some_and(|run| Some(run) != previous)
+            {
+                break card;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("worker run starts")
+}
+
+async fn stall_engine_started(
+    fake: &crate::engine::fake::FakeEngine,
+    thread: &ThreadId,
+    previous: Option<&str>,
+) -> String {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Some(turn) = fake.active_turn(thread)
+                && Some(turn.as_str()) != previous
+            {
+                break turn;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("fake engine started")
+}
+
+fn stall_stop_frame(thread: &ThreadId, run: &RunId, key: &str) -> goat2_contracts::ClientFrame {
+    goat2_contracts::ClientFrame::WorkStallStop {
+        req_id: format!("req-{key}"),
+        client_request_id: key.into(),
+        thread_id: thread.clone(),
+        run_id: run.clone(),
+        last_activity_at: "2027-01-15T08:00:00.000Z".into(),
+    }
+}
+
+#[tokio::test]
+async fn work_stall_stop_refuses_replacement_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake) = test_host_with_fake(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let (_, _, card) = worker(&host, "Index");
+    stall_send(&host, &card.id, "first").await;
+    let first = stall_active(&host, &card.id, None).await;
+    let first_turn = stall_engine_started(&fake, &card.id, None).await;
+    let old = first.active_run_id.clone().unwrap();
+    watchdog::observe(&host, &first, T0);
+    assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
+    stall_send(&host, &card.id, "second").await;
+    assert!(fake.finish_turn(&card.id, "finished"));
+    let second = stall_active(&host, &card.id, Some(&old)).await;
+    let new_turn = stall_engine_started(&fake, &card.id, Some(&first_turn)).await;
+    watchdog::observe(&host, &second, T0 + 21 * MIN);
+    assert!(
+        crate::api::WsHost::command(&host, stall_stop_frame(&card.id, &old, "old-stop"))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        host.store().card(&card.id).unwrap().active_run_id,
+        second.active_run_id
+    );
+    assert_eq!(
+        fake.active_turn(&card.id).as_deref(),
+        Some(new_turn.as_str())
+    );
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn work_stall_stop_race_refuses_replacement_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake) = test_host_with_fake(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let (_, _, card) = worker(&host, "Index");
+    stall_send(&host, &card.id, "first").await;
+    let first = stall_active(&host, &card.id, None).await;
+    let first_turn = stall_engine_started(&fake, &card.id, None).await;
+    let old = first.active_run_id.clone().unwrap();
+    watchdog::observe(&host, &first, T0);
+    assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
+    stall_send(&host, &card.id, "second").await;
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+    *crate::core::commands::STALL_STOP_HOOK.lock().unwrap() =
+        Some((card.id.clone(), entered_tx, resume_rx));
+    let h = host.clone();
+    let frame = stall_stop_frame(&card.id, &old, "race-stop");
+    let stop = tokio::spawn(async move { crate::api::WsHost::command(&h, frame).await });
+    tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(fake.finish_turn(&card.id, "finished"));
+    let second = stall_active(&host, &card.id, Some(&old)).await;
+    let new_turn = stall_engine_started(&fake, &card.id, Some(&first_turn)).await;
+    resume_tx.send(()).unwrap();
+    assert!(stop.await.unwrap().is_err());
+    assert_eq!(
+        host.store().card(&card.id).unwrap().active_run_id,
+        second.active_run_id
+    );
+    assert_eq!(
+        fake.active_turn(&card.id).as_deref(),
+        Some(new_turn.as_str())
+    );
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
 /// The person's Wait reaches the ledger through the command path (`work_stall_wait`), and the
 /// host announces the feature only while the watchdog runs.
 #[tokio::test]
@@ -3353,6 +3671,11 @@ async fn work_stall_wait_is_answered_on_the_command_path() {
         crate::api::WsHost::serves_bot_stall_alerts(&host),
         host.options().bot_watchdog,
         "host_status.botStallAlerts follows GOAT2_BOT_WATCHDOG"
+    );
+    assert_eq!(
+        crate::api::WsHost::serves_bot_stall_stop(&host),
+        host.options().bot_watchdog,
+        "host_status.botStallStop follows GOAT2_BOT_WATCHDOG"
     );
     let (_, _, card) = worker(&host, "Index");
     watchdog::observe(&host, &running(&card), T0);
@@ -3372,5 +3695,213 @@ async fn work_stall_wait_is_answered_on_the_command_path() {
     });
     let refused = crate::api::WsHost::command(&host, wait("run-gone", "wait-2")).await;
     assert!(refused.is_err(), "{refused:?}");
+    host.shutdown().await;
+}
+
+fn open_request(host: &Host, thread: &ThreadId, id: &str, kind: RequestKind) {
+    let request = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
+        computer_use_app: None,
+        code_cell_approval: None,
+        opened_at: None,
+        request_id: RequestId::new(id),
+        run_id: None,
+        item_id: None,
+        kind,
+        summary: "Waiting".into(),
+        context: None,
+        options: None,
+        recommended: None,
+        item: None,
+        origin: Some(RequestOrigin::Agent),
+        expires_at: None,
+        secret: None,
+        handoff: None,
+    };
+    host.append(thread, vec![LogEvent::RequestOpened(request)])
+        .unwrap();
+}
+
+fn close_request(host: &Host, thread: &ThreadId, id: &str) {
+    host.append(
+        thread,
+        vec![LogEvent::RequestResolved(
+            goat2_contracts::RequestResolved {
+                request_id: RequestId::new(id),
+                outcome: goat2_contracts::RequestOutcome::Withdrawn,
+                option_id: None,
+                text: None,
+                answers: None,
+            },
+        )],
+    )
+    .unwrap();
+}
+
+fn row_state(host: &Host, bot: &BotId, thread: &ThreadId) -> goat2_contracts::BotWorkState {
+    watchdog::work_rows(host, bot)
+        .into_iter()
+        .find(|r| r.thread_id.as_ref() == Some(thread))
+        .expect("a row for the worker")
+        .state
+}
+
+/// Lane goat2_p7_host_events S5 (PRD part7/multi-bot "screens"): a bot's work rows follow the
+/// ledger and the worker's card: Working, No progress (and back on Wait), Waiting for you,
+/// Waiting reset (usage limit), Done; work over the lane limit is Queued.
+#[tokio::test]
+async fn work_rows_follow_the_ledger_and_the_workers_card() {
+    use goat2_contracts::BotWorkState;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (b, _, card) = worker(&host, "Build Release");
+    watchdog::observe(&host, &running(&card), T0);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Working);
+    let row = watchdog::work_rows(&host, &b).remove(0);
+    assert_eq!(row.title, "Build Release");
+    assert_eq!(row.since, "2027-01-15T08:00:00.000Z");
+
+    watchdog::tick(&host, T0 + 20 * MIN);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::NoProgress);
+    assert!(watchdog::stall_wait(
+        &host,
+        &card.id,
+        &RunId::new("run-1"),
+        "2027-01-15T08:00:00.000Z"
+    ));
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Working);
+
+    open_request(&host, &card.id, "req-q", RequestKind::Question);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::WaitingForYou);
+    close_request(&host, &card.id, "req-q");
+    open_request(&host, &card.id, "req-limit", RequestKind::UsageLimit);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::WaitingReset);
+    close_request(&host, &card.id, "req-limit");
+
+    watchdog::observe(&host, &ended(&card, LatestRunOutcome::Completed), T0 + HOUR);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Done);
+
+    // Over the lane limit: the fifth piece waits in the queue.
+    work_ledger::with(&host, |l| {
+        for i in 0..5 {
+            l.request(
+                WorkRequest {
+                    bot_id: b.clone(),
+                    work_key: format!("w{i}"),
+                    target_machine: None,
+                    task: format!("do w{i}"),
+                    origin: WorkOrigin::Bot,
+                    resume: false,
+                    request_id: None,
+                    remote: false,
+                },
+                T0 + HOUR,
+            );
+        }
+    });
+    let rows = watchdog::work_rows(&host, &b);
+    assert!(
+        rows.iter().any(|r| r.work_key == "w4"
+            && r.state == BotWorkState::Queued
+            && r.thread_id.is_none()),
+        "{rows:?}"
+    );
+    host.shutdown().await;
+}
+
+/// `bot_work_changed` goes out when a bot's rows change, not on every card of its worker.
+#[tokio::test]
+async fn bot_work_changed_is_sent_only_when_the_rows_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let mut rx = host.inner.cards_tx.subscribe();
+    let (b, _, card) = worker(&host, "Index");
+    let changes = |rx: &mut tokio::sync::broadcast::Receiver<crate::api::CardUpdate>| {
+        let mut out = Vec::new();
+        while let Ok(update) = rx.try_recv() {
+            if let crate::api::CardUpdate::BotWorkChanged { bot_id, rows } = update {
+                out.push((bot_id, rows));
+            }
+        }
+        out
+    };
+    changes(&mut rx);
+    watchdog::observe(&host, &running(&card), T0);
+    let first = changes(&mut rx);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].0, b);
+    assert_eq!(first[0].1.len(), 1);
+    watchdog::observe(&host, &running(&card), T0 + MIN);
+    assert!(changes(&mut rx).is_empty(), "same rows, nothing sent");
+    watchdog::tick(&host, T0 + 20 * MIN);
+    let stalled = changes(&mut rx);
+    assert_eq!(stalled.len(), 1);
+    assert_eq!(
+        stalled[0].1[0].state,
+        goat2_contracts::BotWorkState::NoProgress
+    );
+    host.shutdown().await;
+}
+
+/// `list_bot_work` on the command path, and the capability the host announces with it.
+#[tokio::test]
+async fn list_bot_work_is_answered_on_the_command_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    assert!(
+        crate::api::WsHost::serves_bot_work_ledger(&host),
+        "host_status.botWorkLedger is on while the watchdog runs"
+    );
+    let (b, _, card) = worker(&host, "Deploy");
+    watchdog::observe(&host, &running(&card), T0);
+    let value = crate::api::WsHost::command(
+        &host,
+        goat2_contracts::ClientFrame::ListBotWork {
+            req_id: "r".into(),
+            client_request_id: "list-work-1".into(),
+            bot_id: b.clone(),
+        },
+    )
+    .await
+    .expect("rows");
+    let rows = value.bot_work.expect("botWork");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].thread_id.as_ref(), Some(&card.id));
+    let missing = crate::api::WsHost::command(
+        &host,
+        goat2_contracts::ClientFrame::ListBotWork {
+            req_id: "r".into(),
+            client_request_id: "list-work-2".into(),
+            bot_id: BotId::new("no-such-bot"),
+        },
+    )
+    .await;
+    assert!(missing.is_err());
+
+    // S5 review R2 P1: with the watchdog off, the ledger (saved by an earlier run with the
+    // switch on) stays unread: the capability is false and the command answers no rows.
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    assert!(!host.options().bot_watchdog, "test_host keeps the switch off");
+    {
+        assert!(!crate::api::WsHost::serves_bot_work_ledger(&host));
+        assert!(crate::api::WsHost::bot_work_rows(&host, &b).is_empty());
+        let off = crate::api::WsHost::command(
+            &host,
+            goat2_contracts::ClientFrame::ListBotWork {
+                req_id: "r".into(),
+                client_request_id: "list-work-3".into(),
+                bot_id: b.clone(),
+            },
+        )
+        .await
+        .expect("answered");
+        assert_eq!(off.bot_work, Some(Vec::new()), "no rows while switched off");
+    }
     host.shutdown().await;
 }

@@ -36,6 +36,7 @@ import {
   SURFACE_DISABLED_REASONS,
   type RightPanelLauncherSurface,
 } from "../../../components/rightPanelSurfaceAvailability";
+import { requestWorkspaceFocus } from "../../../lib/workspaceFocus";
 import { PanelLayoutControls, RightPanelMaximizeControl } from "../../../components/chat/PanelLayoutControls";
 import { usePreviewPanelInlineSize } from "../../../hooks/usePreviewPanelInlineSize";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
@@ -269,8 +270,7 @@ export function useThreadRightPanel(threadId: string | null) {
     }
   });
   const toggleMaximized = useStableCallback(() => {
-    if (!open) return;
-    useRightPanelStore.getState().setMaximized(ref, !maximized);
+    toggleThreadRightPanelMaximized(threadId);
   });
   const openAgents = useStableCallback((selectedAgentKey?: string) => {
     if (threadId !== null) useRightPanelStore.getState().openAgents(ref, selectedAgentKey);
@@ -689,7 +689,7 @@ function PresentRightPanel(
   ) : activeSurface.kind === "side-chat" ? (
     props.sideChat && activeSideChat !== null
       ? (
-        <div data-right-panel="side-chat" className="relative flex min-h-0 flex-1 flex-col">
+        <div data-right-panel="side-chat" className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           {sideChatOverflowMenu}
           {props.sideChat(activeSideChat)}
         </div>
@@ -765,7 +765,7 @@ function PresentRightPanel(
     />
   ) : activeSurface.kind === "diff" && props.threadId !== null ? (
     // P3-D: the Changes tab (seam goat2/changes/V1ChangesSurface.tsx).
-    <div data-right-panel="diff" className="flex min-h-0 flex-1 flex-col">
+    <div data-right-panel="diff" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <V1ChangesSurface threadId={props.threadId} cwd={props.cwd} visible={open} />
     </div>
   ) : forgeEnabled && activeSurface.kind === "pull-requests" ? (
@@ -788,6 +788,7 @@ function PresentRightPanel(
     // P3-G / S12: the Pull Request detail tab (Summary / Guide / Timeline / Code, gated on host forge capability).
     <V1PullRequestDetailSurface
       key={`${scopedThreadKey(ref)}:${activeSurface.id}:${props.cwd ?? ""}`}
+      surfaceId={activeSurface.id}
       threadId={props.threadId}
       cwd={props.cwd}
       reference={{
@@ -986,4 +987,14 @@ function PresentRightPanel(
       </RightPanelSheet>
     </V1DialogPortalContainer>
   );
+}
+
+export function toggleThreadRightPanelMaximized(threadId: string | null): boolean {
+  const ref = rightPanelThreadRef(threadId);
+  const store = useRightPanelStore.getState();
+  const state = selectThreadRightPanelState(store.byThreadKey, ref);
+  if (!state.isOpen) return false;
+  if (!state.maximized) requestWorkspaceFocus({ area: "panel" });
+  store.setMaximized(ref, !state.maximized);
+  return true;
 }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::audit_lock::AuditDirLock;
-use crate::screen::app_port::{AppCallCtx, AppMethod, Effect};
+use crate::screen::app_port::{AppCallCtx, AppMethod, Effect, SafeRefusalCode};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -16,6 +16,7 @@ pub enum Phase {
     NotSent,
     Started,
     Unknown,
+    RefusedRecoverable,
 }
 
 #[derive(Serialize)]
@@ -29,11 +30,15 @@ pub struct Record {
     action: AppMethod,
     outcome: Phase,
     duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolve_ms: Option<u64>,
     window: Option<u64>,
     bundle: Option<String>,
     verdict: Option<Verdict>,
     permission: Option<Permission>,
     refusal: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raw_code: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -66,7 +71,60 @@ fn id(s: &str) -> String {
     }
 }
 
+fn closed_refusal_code(code: &str) -> String {
+    match code {
+        "plan_mode_read_only"
+        | "computer_use_disabled"
+        | "computer_use_emergency_stopped"
+        | "screen_locked"
+        | "timeout"
+        | "screen_paused"
+        | "app_denied"
+        | "app_needs_approval"
+        | "app_excluded"
+        | "app_not_approved"
+        | "app_busy"
+        | "app_mismatch"
+        | "computer_use_permission_missing"
+        | "computer_use_permission_declined"
+        | "computer_use_permission_pending"
+        | "computer_use_driver_missing"
+        | "computer_use_helper_unreachable"
+        | "computer_use_identity_unverified"
+        | "computer_use_unavailable"
+        | "driver_stop_unconfirmed"
+        | "driver_unavailable"
+        | "driver_refused"
+        | "driver_crash_loop"
+        | "computer_audit_unavailable"
+        | "computer_audit_outcome_unknown"
+        | "stale_reference"
+        | "target_missing"
+        | "target_closed"
+        | "invalid_argument"
+        | "invalid_target"
+        | "permission_denied"
+        | "secure_input"
+        | "private_window"
+        | "browser_surface_required"
+        | "foreground_not_approved"
+        | "user_in_control"
+        | "screenshot_required"
+        | "tree_limit"
+        | "run_ended"
+        | "not_run"
+        | "downstream_failure"
+        | "unsupported"
+        | "unknown_outcome" => code.to_owned(),
+        _ => "other_refusal".to_owned(),
+    }
+}
+
 impl Record {
+    fn suppresses_target(&self) -> bool {
+        matches!(self.outcome, Phase::Attempted | Phase::Unknown)
+    }
+
     pub fn new(
         ctx: &AppCallCtx,
         method: AppMethod,
@@ -74,6 +132,14 @@ impl Record {
         succeeded: bool,
         duration_ms: Option<u64>,
     ) -> Self {
+        let outcome = match effect {
+            None => Phase::Attempted,
+            Some(Effect::NotSent) if succeeded => Phase::Completed,
+            Some(Effect::NotSent) => Phase::NotSent,
+            Some(Effect::Started) => Phase::Started,
+            Some(Effect::Unknown) => Phase::Unknown,
+        };
+        let suppress_target = matches!(outcome, Phase::Attempted | Phase::Unknown);
         Self {
             schema: 1,
             time: crate::util::now_rfc3339(),
@@ -82,29 +148,64 @@ impl Record {
             cell: id(&ctx.cell_id),
             call: ctx.call_id,
             action: method,
-            outcome: match effect {
-                None => Phase::Attempted,
-                Some(Effect::NotSent) if succeeded => Phase::Completed,
-                Some(Effect::NotSent) => Phase::NotSent,
-                Some(Effect::Started) => Phase::Started,
-                Some(Effect::Unknown) => Phase::Unknown,
-            },
+            outcome,
             duration_ms: duration_ms.map(|n| n.min(86_400_000)),
-            // Attempts and refused/unknown outcomes never retain target identifiers. Only a
-            // successful terminal record may name the bound window, and only through set_bundle.
-            window: succeeded
+            resolve_ms: None,
+            // Attempts and `Phase::Unknown` (`Effect::Unknown`) outcomes keep target identifiers
+            // empty for privacy; terminal successes and refusals/errors retain host-resolved
+            // window/bundle attribution (`DF-805`).
+            window: (!suppress_target)
                 .then(|| ctx.binding.map(|b| b.window_id))
                 .flatten(),
             bundle: None,
             verdict: None,
             permission: None,
             refusal: None,
+            raw_code: None,
         }
     }
 
-    // Only host-resolved bundle identifiers are eligible. Paths, URLs, labels and arbitrary
-    // free-form text are omitted rather than copied.
+    pub fn set_window(&mut self, window: Option<u64>) {
+        if self.suppresses_target() {
+            return;
+        }
+        self.window = window.filter(|id| *id > 0);
+    }
+
+    pub fn set_resolve_ms(&mut self, resolve_ms: Option<u64>) {
+        self.resolve_ms = resolve_ms.map(|n| n.min(86_400_000));
+    }
+
+    /// Marks a confirmed mutating action as `completed` rather than merely `started`.
+    pub fn mark_completed(&mut self) {
+        self.outcome = Phase::Completed;
+    }
+
+    /// Marks a Tier 2 recoverable pass-through refusal (`outcome = "refused_recoverable"`)
+    /// with a closed refusal reason and strictly sanitized `raw_code`.
+    pub fn mark_refused_recoverable(&mut self, code: &str, raw_code: Option<&str>) {
+        self.outcome = Phase::RefusedRecoverable;
+        self.verdict = None;
+        self.refusal = Some(closed_refusal_code(code));
+        self.set_raw_code(raw_code);
+    }
+
+    /// Stores a strictly sanitized snake_case driver refusal code (`^[a-z][a-z0-9_]{1,63}$`).
+    /// Arbitrary or PII-bearing text is normalized to `driver_refused_unknown`.
+    pub fn set_raw_code(&mut self, raw_code: Option<&str>) {
+        self.raw_code = raw_code
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| SafeRefusalCode::parse_or_unknown(s).as_str().to_owned());
+    }
+
+    // Only host-resolved bundle/app identifiers are eligible. Paths, URLs, labels and arbitrary
+    // free-form text are omitted rather than copied. Attempt and Unknown outcomes suppress target
+    // identifiers for privacy.
     pub fn set_bundle(&mut self, bundle: Option<&str>) {
+        if self.suppresses_target() {
+            return;
+        }
         self.bundle = bundle
             .filter(|bundle| {
                 (3..=200).contains(&bundle.len())
@@ -119,37 +220,10 @@ impl Record {
         match error {
             None => self.verdict = Some(Verdict::Allowed),
             Some(error) => {
-                self.refusal = Some(match error.code() {
-                    "plan_mode_read_only"
-                    | "computer_use_disabled"
-                    | "computer_use_emergency_stopped"
-                    | "screen_locked"
-                    | "timeout"
-                    | "screen_paused"
-                    | "app_denied"
-                    | "app_needs_approval"
-                    | "app_excluded"
-                    | "app_busy"
-                    | "computer_use_permission_missing"
-                    | "computer_use_permission_declined"
-                    | "computer_use_driver_missing"
-                    | "computer_use_helper_unreachable"
-                    | "computer_use_identity_unverified"
-                    | "computer_use_unavailable"
-                    | "driver_stop_unconfirmed"
-                    | "computer_audit_unavailable"
-                    | "computer_audit_outcome_unknown"
-                    | "stale_reference"
-                    | "target_missing"
-                    | "target_closed"
-                    | "invalid_argument"
-                    | "permission_denied"
-                    | "secure_input"
-                    | "private_window"
-                    | "unsupported"
-                    | "unknown_outcome" => error.code().to_owned(),
-                    _ => "other_refusal".to_owned(),
-                });
+                self.refusal = Some(closed_refusal_code(error.code()));
+                if let Some(raw) = error.raw_code() {
+                    self.set_raw_code(Some(raw.as_str()));
+                }
                 match error.code() {
                     "app_denied" => self.verdict = Some(Verdict::Denied),
                     "app_needs_approval" => self.verdict = Some(Verdict::ApprovalRequired),

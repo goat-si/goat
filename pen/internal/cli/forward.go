@@ -15,6 +15,7 @@ import (
 
 	"github.com/goat-si/goat/apps/pen/internal/daemon"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
 	"github.com/goat-si/goat/apps/pen/internal/state"
 	"github.com/goat-si/goat/apps/pen/internal/stream"
@@ -125,7 +126,8 @@ func runForward(ctx context.Context, ln net.Listener, st *state.Store, p *peer, 
 			tc := c.(*net.TCPConn)
 			defer tc.Close()
 			tr := newOpenTrace(stderr, fmt.Sprintf(" conn=%d", n))
-			sec, used, err := daemon.OpenTCPVia(tr.context(ctx), p.relays, p.id, m, port)
+			dialCtx := relay.WithEntitlement(tr.context(ctx), daemon.LoadEntitlementToken(st))
+			sec, used, err := daemon.OpenTCPVia(dialCtx, p.relays, p.id, m, port)
 			if err != nil {
 				if ctx.Err() == nil {
 					fmt.Fprintln(stderr, "goat2-pen forward:", openErr(err, m, port, false))

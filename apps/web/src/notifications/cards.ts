@@ -156,6 +156,8 @@ export function notificationRoute(
     root = parent;
   }
   if (root.kind !== "bot") return THREAD_ROUTE;
+  // Only the owning machine can supply this bot profile. Its relayed card carries its title.
+  if (root.machine) return { kind: "bot", botId: root.botId ?? root.id, botName: root.title, own: root === card };
   const botId = root.botId ?? (botsByThread ? botsByThread.get(root.id) : Object.values(bots).find((b) => b.sessionThreadId === root.id))?.botId ?? root.id;
   return { kind: "bot", botId, botName: bots[botId]?.name ?? root.title, own: root.id === card.id };
 }

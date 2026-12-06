@@ -17,11 +17,36 @@ use super::inventory::{
     CleanupEntry, CleanupPreview, InventoryError, WorktreeFacts, host_context, saved_by, scan_one,
     scan_with, sweep_blocker, threads_within, unsaved_work,
 };
-use super::removal::{RemovalInput, RemovalOutcome, remove};
+use super::removal::{BRAIN_PERMIT_RAN_OUT, RemovalInput, RemovalOutcome, remove};
+
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::{
+        collections::HashMap,
+        path::{Path, PathBuf},
+        sync::{LazyLock, Mutex},
+    };
+    type Hook = Box<dyn FnOnce() + Send>;
+    static HOOKS: LazyLock<Mutex<HashMap<(PathBuf, &'static str), Hook>>> =
+        LazyLock::new(Default::default);
+    fn key(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+    pub fn install(path: &Path, point: &'static str, hook: Hook) {
+        HOOKS.lock().unwrap().insert((key(path), point), hook);
+    }
+    pub fn run(path: &Path, point: &'static str) {
+        let hook = HOOKS.lock().unwrap().remove(&(key(path), point));
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
 
 /// Why a removal was refused (C5-39 reasons), or that its outcome is unknown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoveRefusal {
+    RemoteBranchDeletionUnsupported,
     Busy(String),
     MainCheckout(String),
     ProjectFolder(String),
@@ -35,11 +60,17 @@ pub enum RemoveRefusal {
     DefaultBranch(String),
     /// A step after the folder was moved failed; never retried.
     Unknown(String),
+    /// The Pool's main bot (GOAT2_POOL=1): the brain permit of the MCP call ran out before this
+    /// step; nothing more was changed.
+    BrainFenced(String),
 }
 
 impl RemoveRefusal {
     pub fn message(&self) -> &str {
         match self {
+            Self::RemoteBranchDeletionUnsupported => {
+                "remote worktree removal cannot delete branches"
+            }
             Self::Busy(m)
             | Self::MainCheckout(m)
             | Self::ProjectFolder(m)
@@ -49,24 +80,28 @@ impl RemoveRefusal {
             | Self::Unavailable(m)
             | Self::Conflict(m)
             | Self::DefaultBranch(m)
-            | Self::Unknown(m) => m,
+            | Self::Unknown(m)
+            | Self::BrainFenced(m) => m,
         }
     }
 }
 
 /// Stop only eligible bound sessions, and only when every observed holder belongs to one of
 /// their process groups. The normal removal still acquires its lease and checks holders again.
-async fn stop_cleanup_sessions(host: &crate::core::Host, facts: &WorktreeFacts) {
+async fn stop_cleanup_sessions(
+    host: &crate::core::Host,
+    facts: &WorktreeFacts,
+) -> Result<(), RemoveRefusal> {
     let ctx = match host_context(host) {
         Ok(ctx) => ctx,
-        Err(_) => return,
+        Err(_) => return Ok(()),
     };
     let threads = threads_within(&ctx.threads, &facts.entry.path);
     if threads
         .iter()
         .any(|t| t.busy || (t.unfinished && !t.archived))
     {
-        return;
+        return Ok(());
     }
     let ids: Vec<_> = threads
         .iter()
@@ -83,7 +118,7 @@ async fn stop_cleanup_sessions(host: &crate::core::Host, facts: &WorktreeFacts) 
             .collect()
     };
     if sessions.is_empty() {
-        return;
+        return Ok(());
     }
     let groups: Vec<i32> = sessions
         .iter()
@@ -92,7 +127,7 @@ async fn stop_cleanup_sessions(host: &crate::core::Host, facts: &WorktreeFacts) 
         .collect();
     let handles = super::handles::find_open_handles().await;
     if !handles.complete {
-        return;
+        return Ok(());
     }
     let root = real(&facts.entry.path);
     for (pid, path) in &handles.holders {
@@ -102,29 +137,32 @@ async fn stop_cleanup_sessions(host: &crate::core::Host, facts: &WorktreeFacts) 
         #[cfg(unix)]
         {
             let Ok(pid) = i32::try_from(*pid) else {
-                return;
+                return Ok(());
             };
             // SAFETY: getpgid only reads the process group for this PID.
             let group = unsafe { libc::getpgid(pid) };
             if !groups.contains(&group) {
-                return;
+                return Ok(());
             }
         }
         #[cfg(not(unix))]
         {
             let _ = (pid, &groups);
-            return;
+            return Ok(());
         }
     }
     for (id, generation, _) in sessions {
+        // Right before each stop (the handle scan above may have taken a while).
+        brain_holds()?;
         if host
             .stop_idle_session_for_workspace_generation(&id, Some(generation))
             .await
             .is_err()
         {
-            return;
+            return Ok(());
         }
     }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -145,6 +183,7 @@ pub struct PendingReceipt {
     pub data_dir: PathBuf,
     pub key: String,
     pub args: String,
+    key_guard: std::sync::Arc<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 fn real(path: &Path) -> PathBuf {
@@ -239,6 +278,15 @@ fn holder_now(host: &crate::core::Host, path: &Path) -> Option<String> {
 /// rechecks it under the lease (GOAT 1 #3757 / PR #4032: before, the sweep probed every worktree and
 /// each removal scanned the whole repository twice). A dry run still probes every one
 /// (`cleanup_preview`).
+/// Right before a removal step: the Pool brain deadline of the MCP call this task runs (none for
+/// a person's removal) still holds.
+fn brain_holds() -> Result<(), RemoveRefusal> {
+    if goat2_host_ports::brain_deadline::call_brain_deadline_passed() {
+        return Err(RemoveRefusal::BrainFenced(BRAIN_PERMIT_RAN_OUT.into()));
+    }
+    Ok(())
+}
+
 pub async fn host_cleanup_sweep(
     host: &crate::core::Host,
     ctx: &super::inventory::InventoryContext,
@@ -255,6 +303,12 @@ pub async fn host_cleanup_sweep(
             branch: fact.entry.branch.clone(),
             reason: String::new(),
         };
+        // The brain permit of this call ran out (GOAT2_POOL=1): no further worktree is touched.
+        if goat2_host_ports::brain_deadline::call_brain_deadline_passed() {
+            entry.reason = BRAIN_PERMIT_RAN_OUT.into();
+            preview.kept.push(entry);
+            continue;
+        }
         if let Some(blocker) = sweep_blocker(fact) {
             entry.reason = blocker;
             preview.kept.push(entry);
@@ -300,14 +354,28 @@ pub async fn host_remove_worktree_with_path(
     host: &crate::core::Host,
     request: &RemoveRequest,
 ) -> Result<(String, WorktreeRemoval), RemoveRefusal> {
-    Box::pin(host_remove_worktree_with_path_inner(host, request)).await
+    Box::pin(host_remove_worktree_with_path_inner(host, request, false)).await
 }
 
 async fn host_remove_worktree_with_path_inner(
     host: &crate::core::Host,
     request: &RemoveRequest,
+    require_managed: bool,
 ) -> Result<(String, WorktreeRemoval), RemoveRefusal> {
     let git = Git::default();
+    let _workspace_change = if require_managed {
+        let id =
+            goat2_contracts::ThreadId::from(request.thread_id.as_deref().ok_or_else(|| {
+                RemoveRefusal::NotAWorktree("remote removal requires a thread ID".into())
+            })?);
+        Some(
+            super::wiring::WorkspaceChangeGuard::acquire(host, &id).ok_or_else(|| {
+                RemoveRefusal::InUse("another workspace change is in progress".into())
+            })?,
+        )
+    } else {
+        None
+    };
     let target = match (&request.path, &request.thread_id) {
         (Some(path), None) => path.clone(),
         (None, Some(id)) => {
@@ -330,6 +398,23 @@ async fn host_remove_worktree_with_path_inner(
             ));
         }
     };
+    let peer_record = if require_managed {
+        let records = super::managed_record::load(&host.inner.opts.data_dir).map_err(|e| {
+            RemoveRefusal::Unavailable(format!("cannot read managed worktree records: {e}"))
+        })?;
+        Some(
+            records
+                .into_iter()
+                .find(|r| super::managed_record::owns(r, &target))
+                .ok_or_else(|| {
+                    RemoveRefusal::NotAWorktree(
+                        "thread worktree is not owned by GOAT or its identity changed".into(),
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
     let ctx = host_context(host).map_err(|e| match e {
         InventoryError::Unavailable(m) | InventoryError::InvalidRequest(m) => {
             RemoveRefusal::Unavailable(m)
@@ -348,6 +433,16 @@ async fn host_remove_worktree_with_path_inner(
         )));
     };
     let shown = facts.entry.path.display().to_string();
+    let expected_managed = ctx
+        .managed_records
+        .iter()
+        .find(|r| super::managed_record::matches_path(r, &facts.entry.path))
+        .cloned();
+    if require_managed && facts.entry.missing {
+        return Err(RemoveRefusal::NotAWorktree(
+            "managed worktree folder is missing".into(),
+        ));
+    }
     if request.cleanup {
         if sweep_blocker(&facts).is_some() {
             return Err(RemoveRefusal::InUse(
@@ -402,12 +497,15 @@ async fn host_remove_worktree_with_path_inner(
         });
     }
     if request.cleanup {
-        stop_cleanup_sessions(host, &facts).await;
+        stop_cleanup_sessions(host, &facts).await?;
     }
+    #[cfg(test)]
+    test_hooks::run(&facts.entry.path, "after_probe");
     let repository = facts.entry.repository.clone();
     let mut recoverable = None;
     let mut retained = false;
     if facts.entry.missing {
+        brain_holds()?;
         // No folder to snapshot or move: only git's entry goes (v1 removed it the same way).
         super::remove::prune_worktrees(&git, &repository)
             .await
@@ -429,6 +527,7 @@ async fn host_remove_worktree_with_path_inner(
             );
         }
     } else {
+        brain_holds()?;
         let data_dir = &host.inner.opts.data_dir;
         let home = resolve_user_home(host);
         // Compute both cache and legacy scratch paths before removing the worktree so path
@@ -450,14 +549,52 @@ async fn host_remove_worktree_with_path_inner(
         };
         let path = facts.entry.path.clone();
         let cleanup = request.cleanup;
+        let force = request.force;
         let expected_head = facts.head.clone();
+        let expected_branch = branch.clone();
         let pending = request.pending.clone();
+        // Captured: the recheck below may run where this task's call deadline is not visible.
+        let brain = goat2_host_ports::brain_deadline::call_brain_deadline();
+        let peer_thread = require_managed.then(|| request.thread_id.clone()).flatten();
+        let selected_target = target.clone();
         match remove(
             &git,
             &host.inner.worktree_snapshots,
             &input,
             None,
             async move || {
+                if let Some(id) = peer_thread {
+                    let bound = host
+                        .inner
+                        .store
+                        .card(&goat2_contracts::ThreadId::from(id.as_str()))
+                        .and_then(|card| card.workspace)
+                        .and_then(|workspace| workspace.worktree_path)
+                        .map(PathBuf::from);
+                    if bound.as_deref() != Some(selected_target.as_path()) {
+                        return Some("thread workspace binding changed".into());
+                    }
+                }
+                if let Some(expected) = peer_record {
+                    let current = match super::managed_record::load(&host.inner.opts.data_dir) {
+                        Ok(records) => records,
+                        Err(e) => {
+                            return Some(format!("cannot recheck managed worktree records: {e}"));
+                        }
+                    };
+                    if !current
+                        .iter()
+                        .any(|r| r == &expected && super::managed_record::owns(r, &path))
+                    {
+                        return Some("managed worktree record or identity changed".into());
+                    }
+                }
+                if expected_managed
+                    .as_ref()
+                    .is_some_and(|r| !super::managed_record::owns(r, &path))
+                {
+                    return Some("managed worktree identity changed".into());
+                }
                 if let Some(reason) = holder_now(host, &path) {
                     return Some(if cleanup {
                         "worktree is in use".into()
@@ -465,7 +602,7 @@ async fn host_remove_worktree_with_path_inner(
                         reason
                     });
                 }
-                if cleanup {
+                if cleanup || require_managed {
                     let ctx = match host_context(host) {
                         Ok(ctx) => ctx,
                         Err(e) => return Some(format!("could not recheck worktree: {e}")),
@@ -477,13 +614,19 @@ async fn host_remove_worktree_with_path_inner(
                     let Some(current) = current else {
                         return Some("it is no longer a registered worktree".into());
                     };
-                    if sweep_blocker(&current).is_some() {
+                    if cleanup && sweep_blocker(&current).is_some() {
                         return Some("worktree is no longer eligible for cleanup".into());
                     }
-                    if current.entry.missing || current.head != expected_head {
-                        return Some("its folder or HEAD changed during cleanup".into());
+                    if current.entry.missing
+                        || (require_managed && current.entry.branch != expected_branch)
+                        || (current.head != expected_head
+                            && (cleanup || (require_managed && !force)))
+                    {
+                        return Some("its folder, branch or HEAD changed during removal".into());
                     }
-                    if let Err(reason) = unsaved_work(&Git::default(), &current).await {
+                    if (cleanup || (require_managed && !force))
+                        && let Err(reason) = unsaved_work(&Git::default(), &current).await
+                    {
                         return Some(reason);
                     }
                 }
@@ -498,8 +641,12 @@ async fn host_remove_worktree_with_path_inner(
                         unknown: Some(PENDING.into()),
                     };
                     let dir = p.data_dir.clone();
-                    let written =
-                        tokio::task::spawn_blocking(move || record_receipt(&dir, receipt)).await;
+                    let guard = p.key_guard;
+                    let written = tokio::task::spawn_blocking(move || {
+                        let _guard = guard;
+                        record_receipt(&dir, receipt)
+                    })
+                    .await;
                     match written {
                         Ok(Ok(())) => {}
                         Ok(Err(e)) => {
@@ -518,17 +665,29 @@ async fn host_remove_worktree_with_path_inner(
                         "could not close terminals in worktree before removal"
                     );
                 }
+                // The last check before the folder moves (after the terminal close, which may
+                // wait): the Pool brain permit still holds.
+                if brain.is_some_and(|d| d.passed()) {
+                    return Some(BRAIN_PERMIT_RAN_OUT.into());
+                }
                 None
             },
         )
         .await
         {
+            // The brain permit ran out during the removal's checks: typed, so its key is released.
+            RemovalOutcome::Kept { reason } if reason == BRAIN_PERMIT_RAN_OUT => {
+                return Err(RemoveRefusal::BrainFenced(reason));
+            }
             RemovalOutcome::Kept { reason } => {
                 return Err(RemoveRefusal::InUse(format!(
                     "Refused to remove {shown}: {reason}."
                 )));
             }
             RemovalOutcome::Removed { snapshot_ref, .. } => {
+                if let Err(error) = super::managed_record::retire(data_dir, &facts.entry.path) {
+                    tracing::warn!(%error, "could not retire managed worktree ownership");
+                }
                 notes.push(note(format!("A snapshot was saved as {snapshot_ref}.")));
             }
             RemovalOutcome::Retained {
@@ -763,6 +922,23 @@ struct ReceiptsFile {
 }
 
 static RECEIPTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// Bound memory independently of the number of request keys. Collisions only serialize unrelated
+// removals; both local and peer callers take the same stripe before reading or writing receipts.
+static REMOVAL_KEYS: std::sync::LazyLock<Vec<std::sync::Arc<tokio::sync::Mutex<()>>>> =
+    std::sync::LazyLock::new(|| {
+        (0..64)
+            .map(|_| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+            .collect()
+    });
+
+fn removal_key_stripe(data_dir: &Path, key: &str) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    data_dir.hash(&mut hash);
+    key.hash(&mut hash);
+    (hash.finish() % REMOVAL_KEYS.len() as u64) as usize
+}
 const RECEIPT_KEEP: usize = 500;
 const RECEIPT_DAYS_MS: i64 = 30 * 86_400_000;
 
@@ -839,7 +1015,42 @@ pub async fn host_remove_worktree_keyed(
     args: &str,
     request: &RemoveRequest,
 ) -> Result<WorktreeRemoval, RemoveRefusal> {
+    host_remove_worktree_keyed_inner(host, key, args, request, false).await
+}
+
+/// Peer-only constraint: the caller must authorize ManageThreads before calling this.
+/// The constraint is internal and cannot be selected by a wire request.
+pub(crate) async fn host_remove_worktree_peer_keyed(
+    host: &crate::core::Host,
+    key: &str,
+    args: &str,
+    request: &RemoveRequest,
+) -> Result<WorktreeRemoval, RemoveRefusal> {
+    if request.delete_branch || request.delete_unsaved_branch {
+        return Err(RemoveRefusal::RemoteBranchDeletionUnsupported);
+    }
+    if request.path.is_some() || request.thread_id.is_none() || request.cleanup {
+        return Err(RemoveRefusal::NotAWorktree(
+            "remote removal requires a thread ID".into(),
+        ));
+    }
+    host_remove_worktree_keyed_inner(host, key, args, request, true).await
+}
+
+async fn host_remove_worktree_keyed_inner(
+    host: &crate::core::Host,
+    key: &str,
+    args: &str,
+    request: &RemoveRequest,
+    require_managed: bool,
+) -> Result<WorktreeRemoval, RemoveRefusal> {
     let data_dir = host.inner.opts.data_dir.clone();
+    let key_guard = std::sync::Arc::new(
+        REMOVAL_KEYS[removal_key_stripe(&data_dir, key)]
+            .clone()
+            .lock_owned()
+            .await,
+    );
     let found = {
         let (data_dir, key) = (data_dir.clone(), key.to_string());
         tokio::task::spawn_blocking(move || find_receipt(&data_dir, &key))
@@ -867,8 +1078,15 @@ pub async fn host_remove_worktree_keyed(
         data_dir: data_dir.clone(),
         key: key.to_string(),
         args: args.to_string(),
+        key_guard: key_guard.clone(),
     });
-    let result = host_remove_worktree(host, &keyed).await;
+    let result = Box::pin(host_remove_worktree_with_path_inner(
+        host,
+        &keyed,
+        require_managed,
+    ))
+    .await
+    .map(|(_, removal)| removal);
     let receipt = |removal: Option<WorktreeRemoval>, unknown: Option<String>| Receipt {
         key: key.to_string(),
         args: args.to_string(),
@@ -882,9 +1100,12 @@ pub async fn host_remove_worktree_keyed(
         Err(_) => None,
     };
     let (dir, key) = (data_dir, key.to_string());
-    let stored = tokio::task::spawn_blocking(move || match write {
-        Some(r) => record_receipt(&dir, r),
-        None => forget_receipt(&dir, &key),
+    let stored = tokio::task::spawn_blocking(move || {
+        let _guard = key_guard;
+        match write {
+            Some(r) => record_receipt(&dir, r),
+            None => forget_receipt(&dir, &key),
+        }
     })
     .await;
     match stored {

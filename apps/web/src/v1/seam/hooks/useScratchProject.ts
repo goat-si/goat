@@ -5,15 +5,18 @@
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import type { EnvironmentId } from "@goat/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
-import { GOAT2_SCRATCH_PROJECT, GOAT2_SCRATCH_ROOT, targetNewThread } from "../goat2/newThreadDraft";
+import { draftEnvironmentId, GOAT2_SCRATCH_PROJECT, GOAT2_SCRATCH_ROOT, targetNewThread } from "../goat2/newThreadDraft";
 import { currentPalettePort } from "../goat2/palette/palettePort";
 
 const actions = {
-  scratchWorkspaceRootFor: (environmentId: EnvironmentId | null): string | null => (environmentId === GOAT2_ENVIRONMENT_ID ? GOAT2_SCRATCH_ROOT : null),
-  scratchEnvironmentId: (_fallback: EnvironmentId | null): EnvironmentId | null => GOAT2_ENVIRONMENT_ID,
-  openScratchProject: async (_environmentId: EnvironmentId, _failureTitle?: string): Promise<EnvironmentProject | null> => GOAT2_SCRATCH_PROJECT,
-  startScratchThread: async (_environmentId: EnvironmentId) => {
-    targetNewThread({ environmentId: GOAT2_ENVIRONMENT_ID, projectId: GOAT2_SCRATCH_PROJECT.id });
+  scratchWorkspaceRootFor: (environmentId: EnvironmentId | null): string | null =>
+    environmentId === null ? null : GOAT2_SCRATCH_ROOT,
+  scratchEnvironmentId: (fallback: EnvironmentId | null): EnvironmentId | null =>
+    fallback ?? draftEnvironmentId(),
+  openScratchProject: async (environmentId: EnvironmentId, _failureTitle?: string): Promise<EnvironmentProject | null> =>
+    environmentId === GOAT2_ENVIRONMENT_ID ? GOAT2_SCRATCH_PROJECT : { ...GOAT2_SCRATCH_PROJECT, environmentId },
+  startScratchThread: async (environmentId: EnvironmentId) => {
+    targetNewThread({ environmentId, projectId: GOAT2_SCRATCH_PROJECT.id });
     currentPalettePort()?.openNewThread();
   },
 };

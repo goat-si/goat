@@ -49,6 +49,16 @@ const TRUNCATED_ELEMENT_NAME_MAX_JSON_BYTES: usize = 256;
 /// Byte overhead of the `{"v":...}` result wrapper checked by the screen cell against `return_bytes`.
 const RESULT_WRAPPER_BYTES: usize = r#"{"v":}"#.len();
 
+/// Bounded per-attempt response timeout for `list_tabs` so a stalled preview relay never hangs
+/// until the 30s outer cell deadline (`DF-804`).
+const LIST_TABS_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+/// Maximum attempts for read-only `list_tabs` (initial attempt + 1 clean recovery retry).
+const LIST_TABS_MAX_ATTEMPTS: usize = 2;
+/// Minimum remaining cell budget required to attempt a `list_tabs` recovery retry.
+const LIST_TABS_RETRY_MIN_REMAINING: std::time::Duration = std::time::Duration::from_millis(250);
+/// Outer backstop grace past an RPC deadline in case a `TabPort` implementation hangs.
+const RELAY_TIMEOUT_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// One rendered element row retained from a tab's latest observation for safe diffing.
 #[derive(Clone)]
 struct StoredTabObservationRow {
@@ -557,6 +567,12 @@ fn refusal_step(reason: &str) -> &'static str {
         "image_too_large" => {
             "The screenshot exceeded the image transfer limit; use observe() or read() instead."
         }
+        "redaction_refused" => {
+            "Sensitive page content or secret coverage blocked this observation; inspect non-sensitive tab.status() or a narrower non-sensitive scope, or ask the person to handle this page directly."
+        }
+        "redaction_history_lost" => {
+            "The tab's redaction history was reset; check tab.status() or open a fresh non-sensitive view, or ask the person if sensitive content blocks observation."
+        }
         _ => "Nothing was sent; check the tab with observe() before trying again.",
     }
 }
@@ -623,6 +639,17 @@ fn parse_point(val: &Value) -> Option<ScreenTabPoint> {
 }
 
 fn parse_target(args: &Value) -> Result<Option<ScreenTabTarget>, ()> {
+    let has_ref = args.get("ref").is_some();
+    let has_selector = args.get("selector").is_some();
+    let has_point = args.get("point").is_some();
+    let has_xy = args.get("x").is_some() || args.get("y").is_some();
+    let target_kinds = usize::from(has_ref)
+        + usize::from(has_selector)
+        + usize::from(has_point)
+        + usize::from(has_xy);
+    if target_kinds > 1 {
+        return Err(());
+    }
     if let Some(v) = args.get("ref") {
         return parse_element_ref(v)
             .map(|element_ref| Some(ScreenTabTarget::Ref { element_ref }))
@@ -640,12 +667,48 @@ fn parse_target(args: &Value) -> Result<Option<ScreenTabTarget>, ()> {
             .map(|point| Some(ScreenTabTarget::Point { point }))
             .ok_or(());
     }
-    if args.get("x").is_some() || args.get("y").is_some() {
+    if has_xy {
         return parse_point(args)
             .map(|point| Some(ScreenTabTarget::Point { point }))
             .ok_or(());
     }
     Ok(None)
+}
+
+fn parse_drag_path(val: Option<&Value>) -> Result<Option<Vec<ScreenTabPoint>>, ()> {
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    let arr = v.as_array().ok_or(())?;
+    if !(2..=64).contains(&arr.len()) {
+        return Err(());
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        out.push(parse_point(item).ok_or(())?);
+    }
+    Ok(Some(out))
+}
+
+fn parse_drag_steps(val: Option<&Value>) -> Result<Option<u32>, ()> {
+    match val {
+        None => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=64).contains(n))
+            .map(|n| Some(n as u32))
+            .ok_or(()),
+    }
+}
+
+fn parse_scroll_delta(args: &Value, primary: &str, alias: &str) -> Result<Option<i32>, ()> {
+    let p = parse_i32_opt(args.get(primary))?;
+    let a = parse_i32_opt(args.get(alias))?;
+    match (p, a) {
+        (Some(pv), Some(av)) if pv != av => Err(()),
+        (Some(pv), _) | (None, Some(pv)) => Ok(Some(pv)),
+        (None, None) => Ok(None),
+    }
 }
 
 fn parse_drag_end(
@@ -941,52 +1004,10 @@ async fn send_and_unwrap(
     send_and_unwrap_with_upload_roots(port, thread, request, deadline, effecting, &[]).await
 }
 
-async fn send_and_unwrap_with_upload_roots(
-    port: &dyn TabPort,
-    thread: &goat2_contracts::ThreadId,
-    request: ScreenTabRequest,
-    deadline: Instant,
+fn unwrap_tab_outcome(
+    outcome: ScreenTabOutcome,
     effecting: bool,
-    upload_roots: &[std::path::PathBuf],
 ) -> Result<OkReply, (Value, bool)> {
-    let outcome = match port
-        .send_with_upload_roots(thread, request, deadline, upload_roots)
-        .await
-    {
-        TabSend::Unavailable => return Err((unavailable(), false)),
-        TabSend::NotSent => {
-            return Err((
-                refused(
-                    "not_sent",
-                    "The tab request was not sent: the cell's deadline passed or the desktop reattached first; nothing was sent.",
-                    "Run the step again if the cell has time left.",
-                ),
-                false,
-            ));
-        }
-        TabSend::NoAnswer => {
-            return Err(if effecting {
-                (
-                    possibly_landed(
-                        "unknown_outcome",
-                        "The desktop did not answer; the tab request may have taken effect.",
-                        "Observe the tab before retrying; never resend blindly.",
-                    ),
-                    true,
-                )
-            } else {
-                (
-                    refused(
-                        "no_answer",
-                        "The desktop did not answer this read.",
-                        "Read the tab again.",
-                    ),
-                    false,
-                )
-            });
-        }
-        TabSend::Answered(outcome) => outcome,
-    };
     match outcome {
         // A refusal whose receipt says the request was dispatched (or is unknown) contradicts
         // itself: never nothing-sent.
@@ -1051,6 +1072,165 @@ async fn send_and_unwrap_with_upload_roots(
             )
         }),
     }
+}
+
+async fn send_list_tabs_bounded(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    deadline: Instant,
+) -> Result<OkReply, (Value, bool)> {
+    for attempt in 0..LIST_TABS_MAX_ATTEMPTS {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(if attempt == 0 {
+                (
+                    refused(
+                        "not_sent",
+                        "The tab request was not sent: the cell's deadline passed before sending; nothing was sent.",
+                        "Run the step again if the cell has time left.",
+                    ),
+                    false,
+                )
+            } else {
+                (
+                    refused(
+                        "no_answer",
+                        "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
+                        "Check that the GOAT desktop app is responsive, then retry listTabs().",
+                    ),
+                    false,
+                )
+            });
+        }
+        let attempt_deadline = deadline.min(now + LIST_TABS_ATTEMPT_TIMEOUT);
+        let send_result = match tokio::time::timeout_at(
+            attempt_deadline + RELAY_TIMEOUT_GRACE,
+            port.send_with_upload_roots(
+                thread,
+                ScreenTabRequest::ListTabs {},
+                attempt_deadline,
+                &[],
+            ),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => TabSend::NoAnswer,
+        };
+        match send_result {
+            TabSend::Unavailable => return Err((unavailable(), false)),
+            TabSend::Answered(outcome) => return unwrap_tab_outcome(outcome, false),
+            TabSend::NotSent => {
+                let can_retry = attempt + 1 < LIST_TABS_MAX_ATTEMPTS
+                    && deadline.saturating_duration_since(Instant::now())
+                        >= LIST_TABS_RETRY_MIN_REMAINING;
+                if can_retry {
+                    continue;
+                }
+                return Err(if attempt == 0 {
+                    (
+                        refused(
+                            "not_sent",
+                            "The tab request was not sent: the cell's deadline passed or the desktop reattached first; nothing was sent.",
+                            "Run the step again if the cell has time left.",
+                        ),
+                        false,
+                    )
+                } else {
+                    (
+                        refused(
+                            "no_answer",
+                            "The desktop preview relay stopped answering list_tabs within the bounded response timeout.",
+                            "Check that the GOAT desktop app is responsive, then retry listTabs().",
+                        ),
+                        false,
+                    )
+                });
+            }
+            TabSend::NoAnswer => {
+                let can_retry = attempt + 1 < LIST_TABS_MAX_ATTEMPTS
+                    && deadline.saturating_duration_since(Instant::now())
+                        >= LIST_TABS_RETRY_MIN_REMAINING;
+                if can_retry {
+                    continue;
+                }
+                return Err((
+                    refused(
+                        "no_answer",
+                        "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
+                        "Check that the GOAT desktop app is responsive, then retry listTabs().",
+                    ),
+                    false,
+                ));
+            }
+        }
+    }
+    Err((
+        refused(
+            "no_answer",
+            "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
+            "Check that the GOAT desktop app is responsive, then retry listTabs().",
+        ),
+        false,
+    ))
+}
+
+async fn send_and_unwrap_with_upload_roots(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    request: ScreenTabRequest,
+    deadline: Instant,
+    effecting: bool,
+    upload_roots: &[std::path::PathBuf],
+) -> Result<OkReply, (Value, bool)> {
+    if matches!(request, ScreenTabRequest::ListTabs {}) {
+        return send_list_tabs_bounded(port, thread, deadline).await;
+    }
+    let send_result = match tokio::time::timeout_at(
+        deadline + RELAY_TIMEOUT_GRACE,
+        port.send_with_upload_roots(thread, request, deadline, upload_roots),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => TabSend::NoAnswer,
+    };
+    let outcome = match send_result {
+        TabSend::Unavailable => return Err((unavailable(), false)),
+        TabSend::NotSent => {
+            return Err((
+                refused(
+                    "not_sent",
+                    "The tab request was not sent: the cell's deadline passed or the desktop reattached first; nothing was sent.",
+                    "Run the step again if the cell has time left.",
+                ),
+                false,
+            ));
+        }
+        TabSend::NoAnswer => {
+            return Err(if effecting {
+                (
+                    possibly_landed(
+                        "unknown_outcome",
+                        "The desktop did not answer; the tab request may have taken effect.",
+                        "Observe the tab before retrying; never resend blindly.",
+                    ),
+                    true,
+                )
+            } else {
+                (
+                    refused(
+                        "no_answer",
+                        "The desktop did not answer this read.",
+                        "Read the tab again.",
+                    ),
+                    false,
+                )
+            });
+        }
+        TabSend::Answered(outcome) => outcome,
+    };
+    unwrap_tab_outcome(outcome, effecting)
 }
 
 fn safe_observe_total_chars(return_bytes: usize) -> u32 {
@@ -1270,16 +1450,18 @@ fn truncate_observation_to_fit(obs: &mut Value, lines: &[String], max_bytes: usi
         return false;
     }
 
-    // Compact duplicated `elements[i].name` strings first; `indexedText` still carries the text.
+    // Compact duplicated `elements[i].name` and `elements[i].text` strings first; `indexedText` still carries the text.
     for entry in &mut elements {
-        if let Some(name) = entry.get("name").and_then(Value::as_str)
-            && let Some(short) = truncate_str_to_json_bytes(
-                name,
-                TRUNCATED_ELEMENT_NAME_MAX_JSON_BYTES,
-                OBSERVATION_TRUNCATION_MARKER,
-            )
-        {
-            entry["name"] = Value::String(short);
+        for field in ["name", "text"] {
+            if let Some(val) = entry.get(field).and_then(Value::as_str)
+                && let Some(short) = truncate_str_to_json_bytes(
+                    val,
+                    TRUNCATED_ELEMENT_NAME_MAX_JSON_BYTES,
+                    OBSERVATION_TRUNCATION_MARKER,
+                )
+            {
+                entry[field] = Value::String(short);
+            }
         }
     }
 
@@ -1536,6 +1718,9 @@ fn build_observation(
             if let Some(name) = element.get("name").filter(|n| n.is_string()) {
                 entry["name"] = name.clone();
             }
+            if let Some(text) = element.get("text").filter(|t| t.is_string()) {
+                entry["text"] = text.clone();
+            }
             elements.push(entry);
         }
         for old in &prev.rows {
@@ -1582,6 +1767,9 @@ fn build_observation(
             });
             if let Some(name) = element.get("name").filter(|n| n.is_string()) {
                 entry["name"] = name.clone();
+            }
+            if let Some(text) = element.get("text").filter(|t| t.is_string()) {
+                entry["text"] = text.clone();
             }
             elements.push(entry);
         }
@@ -1798,7 +1986,7 @@ fn mint_tab_binding<'a>(
     Ok((out, tab_ref, pending_site_note))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn seed_tab_for_child_test(
     tabs: &Mutex<super::child::Bindings>,
     thread: &str,
@@ -2683,23 +2871,45 @@ async fn call_impl(
                             false,
                         );
                     };
-                    let scope = match args.get("scope") {
+                    let scope_raw = match (args.get("scope"), args.get("selector")) {
+                        (Some(s), Some(sel)) if s != sel => {
+                            return (
+                                invalid_arg(
+                                    "Pass either scope or selector, not conflicting values; nothing was sent.",
+                                    "Pass a single CSS selector in scope or selector.",
+                                ),
+                                false,
+                            );
+                        }
+                        (Some(s), _) | (None, Some(s)) => Some(s),
+                        (None, None) => None,
+                    };
+                    let scope = match scope_raw {
                         None => None,
                         Some(v) => match v.as_str().and_then(ScreenRelaySelector::new) {
                             Some(sel) => Some(sel),
                             None => {
                                 return (
                                     invalid_arg(
-                                        "scope must be a non-empty CSS selector up to 2048 characters; nothing was sent.",
-                                        "Pass a valid CSS selector for scope or omit it.",
+                                        "scope/selector must be a non-empty CSS selector up to 2048 characters; nothing was sent.",
+                                        "Pass a valid CSS selector for scope or selector, or omit it.",
                                     ),
                                     false,
                                 );
                             }
                         },
                     };
+                    let Ok(diff_opt) = parse_bool_opt(args.get("diff")) else {
+                        return (
+                            invalid_arg(
+                                "diff must be a boolean; nothing was sent.",
+                                "Pass diff: true or false.",
+                            ),
+                            false,
+                        );
+                    };
                     let want_diff = args.get("mode").and_then(Value::as_str) == Some("diff")
-                        || args.get("diff") == Some(&Value::Bool(true));
+                        || diff_opt == Some(true);
                     let base_observation_id = args
                         .get("baseObservationId")
                         .and_then(Value::as_str)
@@ -2952,24 +3162,24 @@ async fn call_impl(
                         return (
                             invalid_arg(
                                 "Invalid target for scroll; nothing was sent.",
-                                "Pass an observed element handle, CSS selector, point, or omit target.",
+                                "Pass an observed element handle, CSS selector, point (or x/y), or omit target.",
                             ),
                             false,
                         );
                     };
-                    let Ok(delta_x) = parse_i32_opt(args.get("deltaX")) else {
+                    let Ok(delta_x) = parse_scroll_delta(&args, "deltaX", "scrollX") else {
                         return (
                             invalid_arg(
-                                "deltaX must be a finite integer; nothing was sent.",
+                                "deltaX/scrollX must be a finite integer (and non-conflicting); nothing was sent.",
                                 "Pass numeric scroll deltas.",
                             ),
                             false,
                         );
                     };
-                    let Ok(delta_y) = parse_i32_opt(args.get("deltaY")) else {
+                    let Ok(delta_y) = parse_scroll_delta(&args, "deltaY", "scrollY") else {
                         return (
                             invalid_arg(
-                                "deltaY must be a finite integer; nothing was sent.",
+                                "deltaY/scrollY must be a finite integer (and non-conflicting); nothing was sent.",
                                 "Pass numeric scroll deltas.",
                             ),
                             false,
@@ -3016,32 +3226,62 @@ async fn call_impl(
                     }
                 }
                 TabMethod::Drag => {
-                    let Some(from) = parse_drag_end(
+                    let Ok(path) = parse_drag_path(args.get("path")) else {
+                        return (
+                            invalid_arg(
+                                "drag path must be an array of 2 to 64 {x, y} points; nothing was sent.",
+                                "Pass path: [{x, y}, ...] with 2 to 64 finite points.",
+                            ),
+                            false,
+                        );
+                    };
+                    let Ok(_steps) = parse_drag_steps(args.get("steps")) else {
+                        return (
+                            invalid_arg(
+                                "drag steps must be an integer from 1 to 64; nothing was sent.",
+                                "Pass steps between 1 and 64, or omit it.",
+                            ),
+                            false,
+                        );
+                    };
+                    let from = parse_drag_end(
                         &args,
                         "sourceRef",
                         "sourceSelector",
                         "point",
                         Some("sourcePoint"),
-                    ) else {
+                    )
+                    .or_else(|| {
+                        path.as_ref()
+                            .and_then(|pts| pts.first().copied())
+                            .map(|point| ScreenTabTarget::Point { point })
+                    });
+                    let Some(from) = from else {
                         return (
                             invalid_arg(
-                                "drag requires a valid source target; nothing was sent.",
-                                "Pass source and destination elements or points.",
+                                "drag requires a valid source target or path; nothing was sent.",
+                                "Pass source and destination elements/points, or a path array of {x, y} points.",
                             ),
                             false,
                         );
                     };
-                    let Some(to) = parse_drag_end(
+                    let to = parse_drag_end(
                         &args,
                         "destinationRef",
                         "destinationSelector",
                         "toPoint",
-                        None,
-                    ) else {
+                        Some("destinationPoint"),
+                    )
+                    .or_else(|| {
+                        path.as_ref()
+                            .and_then(|pts| pts.last().copied())
+                            .map(|point| ScreenTabTarget::Point { point })
+                    });
+                    let Some(to) = to else {
                         return (
                             invalid_arg(
-                                "drag requires a valid destination target; nothing was sent.",
-                                "Pass source and destination elements or points.",
+                                "drag requires a valid destination target or path; nothing was sent.",
+                                "Pass source and destination elements/points, or a path array of {x, y} points.",
                             ),
                             false,
                         );
@@ -4205,6 +4445,7 @@ mod tests {
         upload_roots: &[std::path::PathBuf],
     ) -> crate::screen::supervisor::CellResult {
         let request = CellRequest {
+            brain_deadline: None,
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             upload_roots,
             run_id: "run",
@@ -4410,6 +4651,7 @@ mod tests {
         let ticket = s.admit("t").unwrap();
         let ticket_images = ticket.images();
         let request = CellRequest {
+            brain_deadline: None,
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             upload_roots: &[],
             run_id: "run",
@@ -4497,6 +4739,7 @@ mod tests {
             .run(
                 s.admit("t").unwrap(),
                 CellRequest {
+                    brain_deadline: None,
                     binding_hints: &hints,
                     upload_roots: &[],
                     run_id: "run",
@@ -6687,6 +6930,7 @@ mod tests {
             .run(
                 s.admit("t").unwrap(),
                 CellRequest {
+                    brain_deadline: None,
                     binding_hints: &hints,
                     upload_roots: &[],
                     run_id: "run",
@@ -6846,6 +7090,7 @@ mod tests {
             .run(
                 ticket,
                 CellRequest {
+                    brain_deadline: None,
                     run_id: "run",
                     turn_id: "turn-shot",
                     cell_id: "c-shot",
@@ -8043,5 +8288,375 @@ mod tests {
             store.note_for("https://tiny-reply.example").map(|n| n.text),
             Some("saved despite tiny reply cap".to_owned())
         );
+    }
+
+    #[tokio::test]
+    async fn df804_list_tabs_fast_fails_within_bounded_timeout_instead_of_hanging_30s() {
+        tokio::time::pause();
+        let relay = relay();
+        // Fake desktop that accepts list_tabs frames (written = true) but never answers.
+        let _desktop = FakeDesktop::attach(&relay, |_request| None);
+        let mut bindings_inner = crate::screen::child::Bindings::default();
+        bindings_inner.turn = "turn-df804".to_owned();
+        let tabs = std::sync::Mutex::new(bindings_inner);
+        let images = std::sync::Mutex::new(Vec::new());
+        let start = tokio::time::Instant::now();
+        let ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "r1",
+            turn_id: "turn-df804",
+            cell_id: "c1",
+            call_id: 1,
+            deadline: start + std::time::Duration::from_secs(30),
+            return_bytes: 16_384,
+            image_bytes: 1_048_576,
+            cursor_phases: None,
+            secret_requests: None,
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
+            site_notes: None,
+        };
+        let (body, may_have_landed) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::ListTabs,
+            &json!({"method": "list_tabs", "args": [{}]}),
+            &tabs,
+            &images,
+        )
+        .await;
+        let elapsed = start.elapsed();
+        assert!(!may_have_landed);
+        assert_eq!(body["error"]["code"], json!("no_answer"));
+        assert_eq!(body["error"]["effectStarted"], json!(false));
+        assert!(
+            elapsed < std::time::Duration::from_secs(15),
+            "list_tabs must fast-fail well before 30s outer deadline, took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn df804_list_tabs_recovers_on_retry_after_transient_relay_stall() {
+        tokio::time::pause();
+        let relay = relay();
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts_cb = attempts.clone();
+        // First list_tabs attempt hangs (returns None -> times out at bounded attempt timeout);
+        // second attempt succeeds cleanly and returns the tab list.
+        let _desktop = FakeDesktop::attach(&relay, move |request| match request {
+            ScreenTabRequest::ListTabs {} => {
+                if attempts_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    None
+                } else {
+                    Some(ok(Some(
+                        json!({"tabs": [{"tabId": "tab-recovered", "url": "https://example.test/"}]}),
+                    )))
+                }
+            }
+            _ => None,
+        });
+        let mut bindings_inner = crate::screen::child::Bindings::default();
+        bindings_inner.turn = "turn-df804-retry".to_owned();
+        let tabs = std::sync::Mutex::new(bindings_inner);
+        let images = std::sync::Mutex::new(Vec::new());
+        let start = tokio::time::Instant::now();
+        let ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "r1",
+            turn_id: "turn-df804-retry",
+            cell_id: "c1",
+            call_id: 1,
+            deadline: start + std::time::Duration::from_secs(30),
+            return_bytes: 16_384,
+            image_bytes: 1_048_576,
+            cursor_phases: None,
+            secret_requests: None,
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
+            site_notes: None,
+        };
+        let (body, may_have_landed) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::ListTabs,
+            &json!({"method": "list_tabs", "args": [{}]}),
+            &tabs,
+            &images,
+        )
+        .await;
+        assert!(!may_have_landed);
+        assert_eq!(
+            body["result"]["v"]["tabs"][0]["tabId"],
+            json!("tab-recovered"),
+            "list_tabs should recover on retry: {body}"
+        );
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(start.elapsed() < std::time::Duration::from_secs(15));
+    }
+
+    #[tokio::test]
+    async fn redaction_refusal_next_steps_never_loop_back_to_observe() {
+        use goat2_contracts::screen_relay::ScreenTabRefusalReason;
+
+        for (reason, expected_code) in [
+            (
+                ScreenTabRefusalReason::RedactionRefused,
+                "redaction_refused",
+            ),
+            (
+                ScreenTabRefusalReason::RedactionHistoryLost,
+                "redaction_history_lost",
+            ),
+        ] {
+            let reason_clone = reason.clone();
+            let relay = relay();
+            let _desk = FakeDesktop::attach(&relay, move |req| match req {
+                ScreenTabRequest::Observe { .. } => Some(ScreenTabOutcome::Refused {
+                    reason: reason_clone.clone(),
+                    receipt: None,
+                }),
+                other => desktop(other),
+            });
+            let s = supervisor(&relay, None);
+            let res = cell(
+                &s,
+                "turn-redact-step",
+                &format!("cell-{expected_code}"),
+                "const t = await screen.openTab({url:'https://example.test/'}); \
+                 try { await t.observe(); return { ok: true }; } \
+                 catch (e) { return { code: e.code, nothingSent: e.nothingSent, nextStep: e.nextStep }; }",
+            )
+            .await;
+            assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+            assert_eq!(res.frame["value"]["code"], json!(expected_code));
+            assert_eq!(res.frame["value"]["nothingSent"], json!(true));
+            let next_step = res.frame["value"]["nextStep"]
+                .as_str()
+                .expect("nextStep string");
+            assert!(
+                !next_step.contains("observe()"),
+                "{expected_code} nextStep must never loop back to observe(): {next_step}"
+            );
+            assert!(
+                next_step.to_ascii_lowercase().contains("sensitive")
+                    || next_step.to_ascii_lowercase().contains("redaction"),
+                "{expected_code} nextStep should explain redaction/sensitive recovery: {next_step}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn tab_observe_selector_diff_scroll_coords_drag_path_and_over_16_calls_in_one_cell() {
+        use goat2_contracts::screen_relay::{ScreenTabPoint, ScreenTabTarget};
+        let relay = relay();
+        let captured_observe = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+        let captured_scroll = Arc::new(std::sync::Mutex::new(Vec::<(
+            Option<ScreenTabTarget>,
+            Option<i32>,
+            Option<i32>,
+        )>::new()));
+        let captured_drag = Arc::new(std::sync::Mutex::new(Vec::<(
+            ScreenTabTarget,
+            ScreenTabTarget,
+        )>::new()));
+        let obs_step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let obs_c = captured_observe.clone();
+        let scr_c = captured_scroll.clone();
+        let drg_c = captured_drag.clone();
+        let step_c = obs_step.clone();
+
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Observe { scope, .. } => {
+                obs_c
+                    .lock()
+                    .unwrap()
+                    .push(scope.as_ref().map(|s| s.as_str().to_owned()));
+                let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let payload = if n == 0 {
+                    json!({
+                        "version": 1, "surfaceGeneration": 1, "url": "https://grid.example/", "title": "Grid", "frames": [],
+                        "elements": [
+                            {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Add to cart"},
+                            {"frameId": "f", "backendNodeId": 20, "role": "button", "name": "Add to cart"}
+                        ],
+                        "truncated": false, "omitted": {"total": 0, "byReason": {}}
+                    })
+                } else {
+                    json!({
+                        "version": 1, "surfaceGeneration": 1, "url": "https://grid.example/", "title": "Grid", "frames": [],
+                        "elements": [
+                            {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Add to cart"},
+                            {"frameId": "f", "backendNodeId": 20, "role": "button", "name": "Remove"}
+                        ],
+                        "truncated": false, "omitted": {"total": 0, "byReason": {}}
+                    })
+                };
+                Some(ok(Some(payload)))
+            }
+            ScreenTabRequest::Scroll {
+                target,
+                delta_x,
+                delta_y,
+                ..
+            } => {
+                scr_c
+                    .lock()
+                    .unwrap()
+                    .push((target.clone(), *delta_x, *delta_y));
+                Some(ok(Some(json!({}))))
+            }
+            ScreenTabRequest::Drag { from, to, .. } => {
+                drg_c.lock().unwrap().push((from.clone(), to.clone()));
+                Some(ok(Some(json!({}))))
+            }
+            other => desktop(other),
+        });
+        let s = supervisor(&relay, None);
+
+        // Single cell executes > 20 host calls (well above the old 16-call cap) including
+        // observe({ selector, diff: true }), coordinate-targeted scroll, multi-point drag,
+        // and semantic locators.
+        let res = cell(
+            &s,
+            "turn-w5",
+            "cell-w5-e2e",
+            r#"
+            const t = await screen.openTab({ url: 'https://grid.example/' });
+            const o1 = await t.observe({ selector: '.ag-header' });
+            const o2 = await t.observe({ selector: '.ag-header', diff: true });
+            await t.scroll({ x: 450, y: 770, deltaY: 1260, deltaX: 0 });
+            await t.drag({
+              path: [
+                { x: 311, y: 263 }, { x: 364, y: 263 }, { x: 407, y: 263 },
+                { x: 449, y: 263 }, { x: 492, y: 263 }, { x: 524, y: 263 }
+              ],
+              steps: 12,
+            });
+            await t.getByRole('button', { name: 'Remove', exact: true }).click();
+            await t.locator('#user-name').fill('standard_user');
+            // Perform 16 more status calls to prove > 20 calls succeed in one cell.
+            for (let i = 0; i < 16; i++) {
+              await t.status();
+            }
+            return {
+              o1Scope: o1.scope,
+              o2Mode: o2.mode,
+              o2Text: o2.text,
+            };
+            "#,
+        )
+        .await;
+        assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+        assert_eq!(res.frame["value"]["o1Scope"], json!(".ag-header"));
+        assert_eq!(res.frame["value"]["o2Mode"], json!("diff"));
+        assert!(
+            res.frame["value"]["o2Text"]
+                .as_str()
+                .unwrap()
+                .contains("~ [2] button \"Remove\""),
+            "{}",
+            res.frame
+        );
+        assert_eq!(
+            &captured_observe.lock().unwrap()[..2],
+            &[Some(".ag-header".to_owned()), Some(".ag-header".to_owned())]
+        );
+        assert_eq!(
+            *captured_scroll.lock().unwrap(),
+            vec![(
+                Some(ScreenTabTarget::Point {
+                    point: ScreenTabPoint { x: 450, y: 770 },
+                }),
+                Some(0),
+                Some(1260),
+            )]
+        );
+        assert_eq!(
+            *captured_drag.lock().unwrap(),
+            vec![(
+                ScreenTabTarget::Point {
+                    point: ScreenTabPoint { x: 311, y: 263 },
+                },
+                ScreenTabTarget::Point {
+                    point: ScreenTabPoint { x: 524, y: 263 },
+                },
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn host_tabs_validates_drag_path_steps_observe_selector_and_scroll_conflicts() {
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, desktop);
+        let tabs = std::sync::Mutex::new(crate::screen::child::Bindings::default());
+        let images = std::sync::Mutex::new(Vec::new());
+        let tab_ref = goat2_contracts::screen_relay::ScreenTabRef {
+            thread_id: goat2_contracts::ThreadId::new("t"),
+            tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab-val").unwrap(),
+            generation: 1,
+        };
+        let target_ref = super::seed_tab_for_child_test(
+            &tabs,
+            "t",
+            "r1",
+            "turn-val",
+            "target-val",
+            tab_ref,
+            Some("https://example.test/"),
+        );
+        let ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "r1",
+            turn_id: "turn-val",
+            cell_id: "c1",
+            call_id: 1,
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+            return_bytes: 16_384,
+            image_bytes: 1_048_576,
+            cursor_phases: None,
+            secret_requests: None,
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
+            site_notes: None,
+        };
+
+        for (method, arg) in [
+            (
+                super::TabMethod::Drag,
+                json!({"targetRef": target_ref, "path": [{"x": 1, "y": 2}]}),
+            ),
+            (
+                super::TabMethod::Drag,
+                json!({"targetRef": target_ref, "path": [{"x": 1, "y": 2}, {"x": 3, "y": 4}], "steps": 0}),
+            ),
+            (
+                super::TabMethod::Drag,
+                json!({"targetRef": target_ref, "path": [{"x": 1, "y": 2}, {"x": 3, "y": 4}], "steps": 65}),
+            ),
+            (
+                super::TabMethod::Observe,
+                json!({"targetRef": target_ref, "scope": "#a", "selector": "#b"}),
+            ),
+            (
+                super::TabMethod::Observe,
+                json!({"targetRef": target_ref, "diff": "yes"}),
+            ),
+            (
+                super::TabMethod::Scroll,
+                json!({"targetRef": target_ref, "selector": ".grid", "x": 10, "y": 20, "deltaY": 100}),
+            ),
+            (
+                super::TabMethod::Scroll,
+                json!({"targetRef": target_ref, "deltaY": 100, "scrollY": 200}),
+            ),
+        ] {
+            let frame = json!({"targetRef": target_ref, "args": [arg]});
+            let (body, landed) =
+                super::call(Some(relay.as_ref()), &ctx, method, &frame, &tabs, &images).await;
+            assert!(!landed, "invalid {method:?} must not land: {body}");
+            assert_eq!(body["error"]["code"], json!("invalid_argument"), "{body}");
+            assert_eq!(body["error"]["effectStarted"], json!(false), "{body}");
+        }
     }
 }

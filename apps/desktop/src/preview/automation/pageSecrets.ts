@@ -20,8 +20,18 @@ import { playwrightQuoted } from "./secretForms.ts";
 export const MASKED_VALUE = "••••••••";
 
 /** A cookie value, or a secret GOAT filled, which masks as a substring wherever it stands. */
-export type Cookie = { readonly name: string; readonly value: string; readonly filled?: boolean };
+export type Cookie = {
+  readonly name: string;
+  readonly value: string;
+  readonly filled?: boolean;
+  readonly httpOnly?: boolean;
+};
 export type Cookies = ReadonlyArray<Cookie>;
+
+const MIN_WORD_PATTERN_LENGTH = 3;
+const MIN_SUBSTRING_PATTERN_LENGTH = 4;
+const MAX_SHORT_NUMERIC_WORD_LENGTH = 6;
+const isDigitsOnly = (text: string): boolean => /^\d+$/.test(text);
 
 const VALUE_TOO_LONG = "A private field holds a value too long to mask.";
 
@@ -55,8 +65,8 @@ export const protectedNumbers = (values: ReadonlyArray<string>): ReadonlySet<num
   );
 
 /**
- * Masks every string in an evaluation result, object keys included: all of it is the page's. A
- * number, or a run of digits in a string, equal to a masked field's numeric form is masked too;
+ * Masks every string value in an evaluation result while preserving JSON object keys intact (BD-216).
+ * A number, or a run of digits in a string, equal to a masked field's numeric form is masked too;
  * this applies to evaluation results only, so short codes never mask ordinary page text.
  */
 export const redactValue = (
@@ -75,21 +85,20 @@ export const redactValue = (
     return MASKED_VALUE;
   if (Array.isArray(value)) return value.map((each) => redactValue(each, mask, numbers));
   if (value === null || typeof value !== "object") return value;
-  // Two keys that mask alike both stay, the later one numbered.
-  const entries = new Map<string, unknown>();
-  for (const [key, each] of Object.entries(value)) {
-    const masked = text(key);
-    let name = masked;
-    for (let copy = 2; entries.has(name); copy++) name = `${masked} (${copy})`;
-    entries.set(name, redactValue(each, mask, numbers));
-  }
-  return Object.fromEntries(entries);
+  return Object.fromEntries(
+    Object.entries(value).map(([key, each]) => [key, redactValue(each, mask, numbers)]),
+  );
 };
 
-/** Short values need word boundaries to avoid masking unrelated text. */
+/**
+ * Compiles a dynamic masking RegExp for sensitive values.
+ * BD-216: <3-char strings (e.g. checkbox default "on") never compile; <4-char non-digits and short
+ * numeric OTP/PINs (3..6 digits) require word boundaries so ordinary prose & identifiers stay intact.
+ */
 export const dottedPattern = (values: ReadonlyArray<string>) => {
   const sources = values
     .flatMap((value) => {
+      if (value.length < MIN_WORD_PATTERN_LENGTH) return [];
       const json = JSON.stringify(value).slice(1, -1);
       const quoted = playwrightQuoted(value);
       const wellFormed = value.toWellFormed();
@@ -109,7 +118,18 @@ export const dottedPattern = (values: ReadonlyArray<string>) => {
         }),
       );
       const forms = [value, wellFormed, json, quoted, ...encoded].flatMap((form) => [form, form.replaceAll("'", "''")]);
-      return [...new Set(forms)].map((form) => ({ form, word: false }));
+      const shortNumeric = isDigitsOnly(value) && value.length <= MAX_SHORT_NUMERIC_WORD_LENGTH;
+      const shortValue = value.length < MIN_SUBSTRING_PATTERN_LENGTH;
+      return [...new Set(forms)]
+        .filter((form) => form.length >= MIN_WORD_PATTERN_LENGTH)
+        .map((form) => ({
+          form,
+          word:
+            shortValue ||
+            shortNumeric ||
+            form.length < MIN_SUBSTRING_PATTERN_LENGTH ||
+            (isDigitsOnly(form) && form.length <= MAX_SHORT_NUMERIC_WORD_LENGTH),
+        }));
     })
     // Longest first, so a form inside another never leaves the rest showing.
     .toSorted((a, b) => b.form.length - a.form.length)

@@ -25,6 +25,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
+	"github.com/goat-si/goat/apps/pen/internal/state"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
@@ -141,6 +142,17 @@ func (d *Daemon) queueRequest(card *mesh.Card, c mesh.Claim) (string, error) {
 }
 
 func (d *Daemon) serveAccount(ctx context.Context, sec *session.Secure, slot *acctSlot) {
+	// Counted before the second read of joiningOut, so an outgoing join that starts meanwhile waits for this session.
+	if d.joiningOut.Load() != 0 {
+		sec.Close(wire.CodeNotAdmitted)
+		return
+	}
+	d.accountAdmissions.Add(1)
+	defer d.accountAdmissions.Add(-1)
+	if d.joiningOut.Load() != 0 {
+		sec.Close(wire.CodeNotAdmitted)
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, meshSessionTimeout)
 	defer cancel()
 	joiner := ident.B64.EncodeToString(sec.RemoteStatic)
@@ -198,6 +210,15 @@ var beforeAccountAdmit func()
 func (d *Daemon) approve(ctx context.Context, arg string) (ApproveResult, error) {
 	if d.isAccountDeleting() {
 		return ApproveResult{}, errors.New("account deletion is in progress")
+	}
+	// An approval admits: never while an outgoing join runs, and counted so one that starts meanwhile waits for it.
+	if d.joiningOut.Load() != 0 {
+		return ApproveResult{}, errors.New("this node is joining another mesh; approve after that ends")
+	}
+	d.accountAdmissions.Add(1)
+	defer d.accountAdmissions.Add(-1)
+	if d.joiningOut.Load() != 0 {
+		return ApproveResult{}, errors.New("this node is joining another mesh; approve after that ends")
 	}
 	p, err := d.pending.find(arg, d.now())
 	if err != nil {
@@ -306,7 +327,19 @@ func (d *Daemon) bindAccountAndApply(ctx context.Context, acct *mesh.Account, lo
 	if err := d.requireV11(ctx, "the mesh's account binding changes"); err != nil {
 		return nil, err
 	}
-	if _, err := d.mesh().Append(d.id, mesh.TypeAccount, d.now().UnixMilli(), mesh.Fields{Bind: acct}); err != nil {
+	// A binding lets account joins in: never while an outgoing code join may replace this mesh, and never between its
+	// last solo check and its adoption (admitMu; the record is signed locally).
+	if d.joiningOut.Load() != 0 {
+		return nil, errors.New("this node is joining another mesh; bind after that ends")
+	}
+	d.admitMu.Lock()
+	if d.joiningOut.Load() != 0 {
+		d.admitMu.Unlock()
+		return nil, errors.New("this node is joining another mesh; bind after that ends")
+	}
+	_, err := d.mesh().Append(d.id, mesh.TypeAccount, d.now().UnixMilli(), mesh.Fields{Bind: acct})
+	d.admitMu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	if localState != nil {
@@ -826,6 +859,27 @@ func (d *Daemon) entitlementToken() string {
 	return strings.TrimSpace(string(d.localAcct.EntitlementRaw))
 }
 
+// withEntitlement attaches the daemon's current signed entitlement JWT to ctx when present so
+// outbound relay client and tunnel dials authenticate identically to uplinks.
+func (d *Daemon) withEntitlement(ctx context.Context) context.Context {
+	return relay.WithEntitlement(ctx, d.entitlementToken())
+}
+
+// LoadEntitlementToken reads the persisted entitlement.token from st (if present) for standalone
+// dialers such as goat2-pen pipe. Missing or empty files return "".
+func LoadEntitlementToken(st *state.Store) string {
+	if st == nil {
+		return ""
+	}
+	raw, err := os.ReadFile(st.Path(entitlementTokenFile))
+	if err != nil {
+		return ""
+	}
+	tok := strings.TrimSpace(string(raw))
+	zeroSecretBytes(raw)
+	return tok
+}
+
 // allowRelayUplinks reports whether the daemon is permitted to open relay uplinks.
 // When ZeroRelayAnonymous is true, anonymous mode (no active local account or entitlement) holds
 // zero relay uplinks at boot and after logout or account deletion, unless the node is meant to be
@@ -1099,6 +1153,45 @@ func (d *Daemon) AccountLogin(ctx context.Context, provider, loginURL string) (A
 // persists canonical LocalAccountState when sign-in succeeds.
 func (d *Daemon) AccountLoginComplete(ctx context.Context, provider, loginURL string) (AccountLoginResult, error) {
 	return d.accountLogin(ctx, provider, loginURL, true)
+}
+
+// AccountRedeemEarlyAccessCode redeems a GOAT-XXXX-XXXX early-access invite code via the login
+// service. When the service returns a fresh signed relay entitlement JWT, it is persisted and
+// applied to relay uplinks immediately (without exposing the raw token in the reply).
+func (d *Daemon) AccountRedeemEarlyAccessCode(ctx context.Context, code, loginURL string) (login.EarlyAccessStatus, error) {
+	if d.isAccountDeleting() {
+		return login.EarlyAccessStatus{}, login.ErrAccountDeleting
+	}
+	normalized := login.NormalizeEarlyAccessCode(code)
+	if !login.ValidEarlyAccessCode(normalized) {
+		return login.EarlyAccessStatus{}, login.ErrInvalidEarlyAccessCode
+	}
+	loginURL = strings.TrimRight(strings.TrimSpace(loginURL), "/")
+	if loginURL == "" {
+		loginURL = strings.TrimRight(strings.TrimSpace(d.AccountStatus().LoginURL), "/")
+	}
+	if loginURL == "" {
+		loginURL = strings.TrimRight(strings.TrimSpace(login.DefaultURL), "/")
+	}
+	if loginURL == "" {
+		return login.EarlyAccessStatus{}, errors.New(login.NoServiceYet)
+	}
+	validatedURL, err := validPushGatewayURL(loginURL)
+	if err != nil {
+		return login.EarlyAccessStatus{}, fmt.Errorf("daemon: invalid login url: %w", err)
+	}
+	acctID := strings.TrimSpace(d.AccountStatus().AccountID)
+	bearer := d.entitlementToken()
+	res, err := login.New(validatedURL).RedeemEarlyAccessCode(ctx, d.id, acctID, bearer, normalized, d.now())
+	if err != nil {
+		return login.EarlyAccessStatus{}, err
+	}
+	if ent := strings.TrimSpace(res.Entitlement); ent != "" {
+		d.SetEntitlementToken(ent)
+	}
+	// Never return raw secret JWT bytes back over the control reply.
+	res.Entitlement = ""
+	return res, nil
 }
 
 // AccountLoginCompleteDevice completes an already-started device flow (Wait -> Register ->

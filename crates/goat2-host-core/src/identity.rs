@@ -89,6 +89,16 @@ async fn pen_call(
     Ok(value)
 }
 
+/// One control op on this machine's Pen node with the read deadline (code_join answers).
+pub(crate) async fn pen_request(data_dir: &Path, request: Value) -> Result<Value, IdentityError> {
+    pen_call(data_dir, request, PEN_READ_TIMEOUT).await
+}
+
+/// Pen's `ls` on this machine (tailnet_peers_list reads the members' addresses from it).
+pub(crate) async fn pen_ls(data_dir: &Path) -> Result<Value, IdentityError> {
+    pen_call(data_dir, json!({"op": "ls"}), PEN_READ_TIMEOUT).await
+}
+
 fn owner_of(status: &Value) -> Option<String> {
     status
         .get("owner")

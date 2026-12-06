@@ -10,8 +10,77 @@ import { LoadingStrip } from "../../components/ui/LoadingStrip";
 import { PdfPreview } from "../../components/PdfPreview";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { useHardwareBack } from "../../lib/backHandler";
+import { isAllowedExternalUrl, tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { isPdfPreviewUri } from "../../lib/pdfPreview";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
+
+const withoutFragment = (url: string): string => url.split("#", 1)[0] ?? "";
+
+function hasControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function parseHttpUrl(raw: string): URL | null {
+  if (raw.length === 0 || hasControlChar(raw)) return null;
+  try {
+    const parsed = new URL(raw);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.hostname.length > 0 &&
+      parsed.username === "" &&
+      parsed.password === ""
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export type WorkspaceFileNavigationDecision =
+  | { readonly action: "allow" }
+  | { readonly action: "open-pdf"; readonly url: string }
+  | { readonly action: "open-external"; readonly url: string }
+  | { readonly action: "block" };
+
+export function evaluateWorkspaceFileNavigation(
+  request: { readonly url: string; readonly isTopFrame?: boolean | undefined },
+  initialUri: string,
+): WorkspaceFileNavigationDecision {
+  if (typeof request.url !== "string" || request.url.length === 0) {
+    return { action: "block" };
+  }
+  if (withoutFragment(request.url) === "about:blank") {
+    return { action: "allow" };
+  }
+  const initial = parseHttpUrl(initialUri);
+  const target = parseHttpUrl(request.url);
+  if (initial === null || target === null) {
+    return { action: "block" };
+  }
+  if (target.origin === initial.origin) {
+    if (withoutFragment(target.href) === withoutFragment(initial.href)) {
+      return { action: "allow" };
+    }
+    if (target.pathname.startsWith("/api/assets/")) {
+      if (request.isTopFrame !== false && isPdfPreviewUri(request.url)) {
+        return { action: "open-pdf", url: request.url };
+      }
+      return { action: "allow" };
+    }
+    return { action: "block" };
+  }
+  if (
+    request.isTopFrame !== false &&
+    target.protocol === "https:" &&
+    isAllowedExternalUrl(request.url)
+  ) {
+    return { action: "open-external", url: request.url };
+  }
+  return { action: "block" };
+}
 
 export function WorkspaceFileWebPreview(props: { readonly uri: string | null }) {
   if (props.uri === null) {
@@ -66,17 +135,31 @@ function DocumentWebPreview(props: { readonly uri: string }) {
         <WebView
           source={{ uri: props.uri }}
           contentInsetAdjustmentBehavior="automatic"
+          // react-native-webview@14.0.1 WebViewShared.tsx::createOnShouldStartLoadWithRequest uses
+          // originWhitelist as a Linking.openURL escape hatch (not a deny policy): any non-matching
+          // URL skips onShouldStartLoadWithRequest and calls Linking.openURL directly. Keep ["*"]
+          // so 100% of navigations pass through our fail-closed onShouldStartLoadWithRequest gate.
           originWhitelist={["*"]}
+          allowFileAccess={false}
+          allowFileAccessFromFileURLs={false}
+          allowUniversalAccessFromFileURLs={false}
+          mixedContentMode="never"
+          javaScriptCanOpenWindowsAutomatically={false}
           allowsBackForwardNavigationGestures
           allowsFullscreenVideo
           allowsInlineMediaPlayback
           setSupportMultipleWindows={false}
           onShouldStartLoadWithRequest={(request) => {
-            if (request.isTopFrame !== false && isPdfPreviewUri(request.url)) {
-              setLinkedPdf(request.url);
+            const decision = evaluateWorkspaceFileNavigation(request, props.uri);
+            if (decision.action === "allow") return true;
+            if (decision.action === "open-pdf") {
+              setLinkedPdf(decision.url);
               return false;
             }
-            return true;
+            if (decision.action === "open-external") {
+              void tryOpenExternalUrl(decision.url, "file-preview");
+            }
+            return false;
           }}
           startInLoadingState
           onLoadProgress={(event) => {

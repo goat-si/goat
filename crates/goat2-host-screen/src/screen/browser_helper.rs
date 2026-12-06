@@ -1864,6 +1864,10 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::SelectText { tab_ref, .. }
         | ScreenTabRequest::VerifyState { tab_ref, .. }
         | ScreenTabRequest::Screenshot { tab_ref, .. }
+        | ScreenTabRequest::LiveFrame { tab_ref, .. }
+        | ScreenTabRequest::HumanTakeControl { tab_ref }
+        | ScreenTabRequest::HumanReleaseControl { tab_ref }
+        | ScreenTabRequest::HumanInput { tab_ref, .. }
         | ScreenTabRequest::Claim { tab_ref }
         | ScreenTabRequest::Keep { tab_ref, .. }
         | ScreenTabRequest::Reload { tab_ref, .. }
@@ -1892,21 +1896,33 @@ enum TabBackend {
     Helper,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TabOwnerRecord {
+    backend: TabBackend,
+    generation: u64,
+    seq: u64,
+}
+
 #[derive(Default)]
 struct TabOwners {
-    by_tab: HashMap<(String, String), TabBackend>,
+    by_tab: HashMap<(String, String), TabOwnerRecord>,
     order: VecDeque<(String, String)>,
+    next_seq: u64,
 }
 
 impl TabOwners {
     fn get(&self, key: &(String, String)) -> Option<TabBackend> {
-        self.by_tab.get(key).copied()
+        self.by_tab.get(key).map(|record| record.backend)
     }
 
-    fn record(&mut self, thread_id: String, tab_id: String, backend: TabBackend) {
+    fn record(&mut self, thread_id: String, tab_id: String, backend: TabBackend, generation: u64) {
+        self.next_seq = self.next_seq.saturating_add(1);
+        let seq = self.next_seq;
         let key = (thread_id, tab_id);
         if let Some(existing) = self.by_tab.get_mut(&key) {
-            *existing = backend;
+            existing.backend = backend;
+            existing.generation = existing.generation.max(generation);
+            existing.seq = seq;
             return;
         }
         while self.by_tab.len() >= TABS_KEPT {
@@ -1916,7 +1932,14 @@ impl TabOwners {
             self.by_tab.remove(&oldest);
         }
         self.order.push_back(key.clone());
-        self.by_tab.insert(key, backend);
+        self.by_tab.insert(
+            key,
+            TabOwnerRecord {
+                backend,
+                generation,
+                seq,
+            },
+        );
     }
 
     fn forget(&mut self, key: &(String, String)) {
@@ -1925,6 +1948,22 @@ impl TabOwners {
         {
             self.order.remove(pos);
         }
+    }
+
+    fn resolve_for_thread(
+        &self,
+        thread_key: &str,
+        tab_id: Option<&str>,
+    ) -> Option<(String, TabOwnerRecord)> {
+        if let Some(wanted) = tab_id {
+            let key = (thread_key.to_owned(), wanted.to_owned());
+            return self.by_tab.get(&key).copied().map(|rec| (key.1, rec));
+        }
+        self.by_tab
+            .iter()
+            .filter(|((tk, _), _)| tk == thread_key)
+            .max_by_key(|(_, rec)| rec.seq)
+            .map(|((_, tid), rec)| (tid.clone(), *rec))
     }
 }
 
@@ -1988,6 +2027,75 @@ impl FallbackTabPort {
         if let Some(helper) = &self.helper {
             helper.shutdown().await;
         }
+    }
+
+    /// Resolves the live [ScreenTabRef] for `thread` (specific `tab_id`, or the newest open tab).
+    pub fn resolve_live_tab(
+        &self,
+        thread: &ThreadId,
+        tab_id: Option<&str>,
+    ) -> Option<ScreenTabRef> {
+        let thread_key = self.desktop.thread_key(thread)?;
+        // Desktop relay tracks live owners + closes authoritatively when attached.
+        if self.desktop_ready() {
+            let (owners, _) = self.desktop.watch_owners(thread);
+            let matched = if let Some(wanted) = tab_id {
+                owners
+                    .into_iter()
+                    .find(|entry| !entry.closed && entry.tab_ref.tab_id.as_str() == wanted)
+            } else {
+                owners
+                    .into_iter()
+                    .filter(|entry| !entry.closed)
+                    .max_by_key(|entry| entry.sequence)
+            };
+            if let Some(entry) = matched {
+                return Some(entry.tab_ref);
+            }
+        }
+        let found = self
+            .tab_owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .resolve_for_thread(thread_key.as_str(), tab_id)?;
+        let (resolved_tab_id, record) = found;
+        match record.backend {
+            TabBackend::Desktop if !self.desktop_ready() => return None,
+            TabBackend::Helper if self.helper.as_ref().is_none_or(|h| h.is_closed()) => {
+                return None;
+            }
+            _ => {}
+        }
+        let parsed_tab_id = goat2_contracts::screen_relay::ScreenRelayTabId::new(resolved_tab_id)?;
+        Some(ScreenTabRef {
+            thread_id: ThreadId::new(thread_key.as_str()),
+            tab_id: parsed_tab_id,
+            generation: record.generation.max(1),
+        })
+    }
+
+    /// Forgets a closed or stale tab entry so subsequent live-view lookups do not retry it.
+    pub fn forget_live_tab(&self, thread: &ThreadId, tab_id: &str) {
+        let Some(thread_key) = self.desktop.thread_key(thread) else {
+            return;
+        };
+        let key = (thread_key.as_str().to_owned(), tab_id.to_owned());
+        self.tab_owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .forget(&key);
+    }
+
+    /// Subscribes to desktop tab owner/close events for immediate live-view gate fencing.
+    pub fn subscribe_desktop_owners(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<crate::screen::relay::TabOwner> {
+        self.desktop.subscribe_owners()
+    }
+
+    /// Registers the browser live-frames synchronous gate signal on the desktop [TabRelay].
+    pub fn set_live_frames_signal(&self, signal: Arc<crate::screen::live_frames::LiveStateSignal>) {
+        self.desktop.set_live_frames_signal(signal);
     }
 }
 
@@ -2122,6 +2230,7 @@ impl TabPort for FallbackTabPort {
                         r.thread_id.as_str().to_owned(),
                         r.tab_id.as_str().to_owned(),
                         backend,
+                        r.generation,
                     );
             }
             if is_close && let Some(ref key) = target_tab {

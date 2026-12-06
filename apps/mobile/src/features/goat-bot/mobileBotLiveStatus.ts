@@ -5,6 +5,7 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
 } from "@goat/contracts";
+import * as DateTime from "effect/DateTime";
 
 import type { GoatBotKeptWork } from "./useKeptWhileOffline";
 
@@ -35,14 +36,63 @@ const NON_TOOL_ITEM_TYPES = new Set([
   "run_interrupt_result",
 ]);
 
-function hasRunningTool(items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>): boolean {
+type ProjectedItem = OrchestrationV2ProjectedTurnItem["item"];
+
+function startedAtMillis(item: ProjectedItem): number | null {
+  const at = item.startedAt ?? item.updatedAt ?? null;
+  return at === null ? null : DateTime.toEpochMillis(at);
+}
+
+/** A tool started after `afterMillis` (any tool without it); the send call that delivered a result started before. */
+function startedAfter(item: ProjectedItem, afterMillis: number | null | undefined): boolean {
+  if (afterMillis == null) return true;
+  const started = startedAtMillis(item);
+  return started === null || started > afterMillis;
+}
+
+function hasRunningTool(
+  items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  startedAfterMillis?: number | null,
+): boolean {
   for (const entry of items) {
     const { item } = entry;
-    if (item.status === "running" && !NON_TOOL_ITEM_TYPES.has(item.type)) {
+    if (item.status === "running" && !NON_TOOL_ITEM_TYPES.has(item.type) && startedAfter(item, startedAfterMillis)) {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * When the active run already answered every message it carries (the projection marks the `goat_send_to_user`
+ * result that does so `final_answer`, threadProjection.ts): that bubble's time, else null. A message steered in,
+ * anything the bot says after it, or a tool started after it reopens the run; a follow-up still queued does not.
+ */
+export function mobileBotDeliveredResultAt(
+  items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  activeRunId: string | null,
+): number | null {
+  if (activeRunId === null) return null;
+  let at: number | null = null;
+  for (const { item, visibility } of items) {
+    if (item.runId !== activeRunId) continue;
+    if (item.type === "assistant_message") {
+      // Only the projection's own result bubble (synthetic, from user.notified) says the run is answered; an
+      // engine's final_answer message is the engine's word, not a delivered result.
+      at =
+        visibility === "synthetic" && !item.streaming && item.phase === "final_answer"
+          ? (startedAtMillis(item) ?? at)
+          : null;
+      continue;
+    }
+    if (at === null) continue;
+    if (item.type === "user_message") {
+      if (item.status !== "pending" && item.inputIntent !== "queued_turn") at = null;
+      continue;
+    }
+    if (!NON_TOOL_ITEM_TYPES.has(item.type) && startedAfter(item, at)) at = null;
+  }
+  return at;
 }
 
 function hasWaitingRequestItem(items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>): boolean {
@@ -67,6 +117,8 @@ export function deriveMobileBotLiveStatus(input: {
   readonly visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
   readonly activeBackgroundCount: number;
   readonly activityWait: GoatBotWaitKind | null;
+  /** The active run's delivered result (mobileBotDeliveredResultAt): the answer is in, so no Thinking under it. */
+  readonly resultDeliveredAt?: number | null;
 }): MobileBotLiveStatus | null {
   // 1. Waiting on person (or usage-limit pause): stay quiet so the approval/question card speaks.
   if (
@@ -85,6 +137,12 @@ export function deriveMobileBotLiveStatus(input: {
     input.reading;
 
   if (hasActiveRun) {
+    if (input.resultDeliveredAt != null) {
+      // Only new work after the delivered result speaks; the model closing its turn does not.
+      return hasRunningTool(input.visibleTurnItems, input.resultDeliveredAt)
+        ? { kind: "phase", phase: "working", label: "Working" }
+        : null;
+    }
     // 4. Streaming / wrapping up.
     if (input.streamingReplyCount > 0) {
       return { kind: "phase", phase: "wrapping_up", label: "Wrapping up" };
@@ -163,5 +221,6 @@ export function deriveSessionLiveStatus(input: {
     visibleTurnItems: input.visibleTurnItems,
     activeBackgroundCount: countActiveBackgroundWork(input.keptWork, input.taskChips),
     activityWait: input.activity?.wait ?? null,
+    resultDeliveredAt: mobileBotDeliveredResultAt(input.visibleTurnItems, projectionRun?.id ?? null),
   });
 }

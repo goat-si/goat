@@ -722,10 +722,14 @@ pub fn sanitize_screen_run_meta(
                 }
                 let label = validate_safe_cell_title_str(Some(t.label.as_str()))?;
                 let bundle_id = t.bundle_id.as_deref().and_then(|b| ascii_tok(b, 128));
+                let tab_id = (t.kind == "tab")
+                    .then(|| t.tab_id.as_deref().and_then(|id| ascii_tok(id, 128)))
+                    .flatten();
                 Some(ScreenTargetLabel {
                     kind: t.kind.clone(),
                     label,
                     bundle_id,
+                    tab_id,
                     extra: std::collections::BTreeMap::new(),
                 })
             })
@@ -778,6 +782,7 @@ pub fn sanitize_screen_run_meta(
                         kind: target.kind.clone(),
                         label,
                         bundle_id: None,
+                        tab_id: None,
                         extra: Default::default(),
                     })
                 });
@@ -2267,6 +2272,7 @@ mod screen_call_privacy_tests {
                 kind: "tab".into(),
                 label: "example.com/private".into(),
                 bundle_id: Some("secret".into()),
+                tab_id: Some("secret/bad".into()),
                 extra: Default::default(),
             }),
             shortcut: Some("secret text".into()),
@@ -2288,5 +2294,41 @@ mod screen_call_privacy_tests {
         let json = serde_json::to_string(&calls).unwrap();
         assert!(!json.contains("secret"));
         assert!(!json.contains("private"));
+    }
+
+    #[test]
+    fn sanitize_screen_run_meta_preserves_safe_tab_id_on_tab_targets_only() {
+        let meta = ScreenRunMeta {
+            targets: Some(vec![
+                ScreenTargetLabel {
+                    kind: "tab".into(),
+                    label: "naver.com".into(),
+                    bundle_id: None,
+                    tab_id: Some("tab-uuid-1".into()),
+                    extra: Default::default(),
+                },
+                ScreenTargetLabel {
+                    kind: "tab".into(),
+                    label: "example.com".into(),
+                    bundle_id: None,
+                    tab_id: Some("https://secret.example/token".into()),
+                    extra: Default::default(),
+                },
+                ScreenTargetLabel {
+                    kind: "app".into(),
+                    label: "Notes".into(),
+                    bundle_id: Some("com.apple.Notes".into()),
+                    tab_id: Some("should-be-stripped".into()),
+                    extra: Default::default(),
+                },
+            ]),
+            ..Default::default()
+        };
+        let sanitized = sanitize_screen_run_meta(&meta).unwrap();
+        let targets = sanitized.targets.unwrap();
+        assert_eq!(targets.len(), 3);
+        assert_eq!(targets[0].tab_id.as_deref(), Some("tab-uuid-1"));
+        assert_eq!(targets[1].tab_id, None);
+        assert_eq!(targets[2].tab_id, None);
     }
 }

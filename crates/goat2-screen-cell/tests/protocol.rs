@@ -193,9 +193,9 @@ fn target_surfaces_and_exposed_data_use_guest_prototypes() {
 #[test]
 fn calls_are_bounded_and_stale_replies_ignored() {
     let mut p = Process::new();
-    p.cell("calls", "let valid = true; for (let i=0; i<16; i++) valid &&= (await screen.listTabs()).length === 0; try { await screen.listTabs(); valid = false } catch (e) {} return valid", false, deadline(5000));
+    p.cell("calls", "let valid = true; for (let i=0; i<64; i++) valid &&= (await screen.listTabs()).length === 0; try { await screen.listTabs(); valid = false } catch (e) {} return valid", false, deadline(5000));
     let mut previous = 0;
-    for _ in 0..16 {
+    for _ in 0..64 {
         let call = p.next();
         assert_eq!(call["t"], "call", "{call}");
         let id = call["callId"].as_u64().unwrap();
@@ -206,7 +206,7 @@ fn calls_are_bounded_and_stale_replies_ignored() {
         p.reply("calls", id);
     }
     let out = p.next();
-    assert_eq!(out["t"], "result", "17th call dispatched: {out}");
+    assert_eq!(out["t"], "result", "65th call dispatched: {out}");
     assert_eq!(
         out["value"], true,
         "stale reply used or refusal missed: {out}"
@@ -360,7 +360,7 @@ fn requested_limits_only_lower_and_source_rejection_has_no_effect() {
     );
     p.send(
         json!({"t":"cell", "runId":"run", "turnId":"turn", "cellId":"raise",
-        "code":"return 1", "limits":{"callsPerCell":17}, "deadlineMs":deadline(5000)}),
+        "code":"return 1", "limits":{"callsPerCell":65}, "deadlineMs":deadline(5000)}),
     );
     let out = p.next();
     assert!(out["status"] == "failed" || out["t"] == "error", "{out}");
@@ -751,11 +751,11 @@ fn batch_group_uses_one_pending_place_and_is_admitted_whole() {
 #[test]
 fn batch_that_would_cross_call_limit_is_not_partially_dispatched() {
     let mut p = Process::new();
-    p.cell("batch-limit", "const app = await screen.app(); for (let i=0;i<14;i++) await screen.listTabs(); return await Promise.allSettled([app.press('Enter'), app.press('Enter')])", false, deadline(5000));
+    p.cell("batch-limit", "const app = await screen.app(); for (let i=0;i<62;i++) await screen.listTabs(); return await Promise.allSettled([app.press('Enter'), app.press('Enter')])", false, deadline(5000));
     let bind = p.next();
     let reference = json!({"id":"app-1", "kind":"app", "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
     p.send(json!({"t":"reply", "cellId":"batch-limit", "callId":bind["callId"], "result":{"v":{"targetRef":reference}}}));
-    for _ in 0..14 {
+    for _ in 0..62 {
         let call = p.next();
         assert_eq!(call["method"], "list_tabs", "{call}");
         p.reply("batch-limit", call["callId"].as_u64().unwrap());

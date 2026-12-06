@@ -60,7 +60,9 @@ const payloadOf = (item: DecisionItem | null) =>
       ? item.decision
       : item.kind === "handoff"
         ? item.handoff
-        : item.request;
+        : item.kind === "secret"
+          ? item.item
+          : item.request;
 
 function prune<A>(values: Record<string, A>, keep: (id: string) => boolean) {
   const entries = Object.entries(values);
@@ -230,8 +232,9 @@ export function useDecisionInbox(
     const item = latest.items.find((entry) => entry.id === id);
     if (
       !item ||
-      // A handoff card answers its own handoff; this hook never submits one.
+      // A handoff or secret card answers its own request; this hook never submits one.
       item.kind === "handoff" ||
+      item.kind === "secret" ||
       (item.kind === "decision"
         ? !latest.feedEnvironments.includes(item.ref.environmentId)
         : latest.loadingRefs.some((ref) => sameRef(ref, item.ref)) ||

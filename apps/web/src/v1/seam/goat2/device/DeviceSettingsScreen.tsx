@@ -7,8 +7,8 @@ import { HostErrorText } from "../../../../i18n/HostErrorText";
 // <dataDir>/device/config.json), so there is no fan-out over environments; v1's tool version rows, SSH and EAS device
 // hosts are not in GOAT 2's Stage 1 device support. Per-project overrides were a project-scope settings value in v1;
 // GOAT 2 keeps them in the host's device config (projectAgentAccess), so they are listed here with Revoke.
-import { AuthSettingsWriteScope } from "@goat/contracts";
-import { useState } from "react";
+import { AuthSettingsWriteScope, type DeviceServiceState } from "@goat/contracts";
+import { useEffect, useRef, useState } from "react";
 import type * as Api from "../surfaces.types.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import {
@@ -16,7 +16,7 @@ import {
   deviceHubReadiness,
   platformSetupStatus,
 } from "../../../components/device/DeviceSetup";
-import { CheckIcon, CircleAlertIcon, ChevronDownIcon, PlusIcon, RefreshCwIcon, SmartphoneIcon } from "../../../components/solar";
+import { CheckIcon, CircleAlertIcon, ChevronDownIcon, LockIcon, PlusIcon, RefreshCwIcon, SmartphoneIcon } from "../../../components/solar";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../../components/ui/collapsible";
 import { DeviceAuthModal } from "./DeviceAuthModal";
 import { DeviceHostUpdates } from "../../../components/device/DeviceHostUpdates";
@@ -24,7 +24,14 @@ import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../../co
 import { Button } from "../../../components/ui/button";
 import { Switch } from "../../../components/ui/switch";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
-import { deviceEnvironment, readProjectAgentAccess, useDeviceState, type DeviceConfigureRequest } from "../../state/device";
+import {
+  deviceEnvironment,
+  readDevicePhysicalMeta,
+  readProjectAgentAccess,
+  useDeviceState,
+  type DeviceConfigureRequest,
+  type PhysicalIosDeviceInfo,
+} from "../../state/device";
 import { formatEnvironmentQueryError } from "../../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -33,6 +40,87 @@ import { FallbackToastProviders } from "../V1AppRootOverlay";
 
 type Props = import("react").ComponentProps<typeof Api.DeviceSettingsScreen>;
 type Pending = "hub" | "check" | "agent" | `project:${string}`;
+type PhysicalLoadState = "idle" | "loading" | "ready" | "error";
+
+interface PhysicalDeviceRow {
+  readonly id: string;
+  readonly platform: "ios" | "android";
+  readonly name: string;
+  readonly model: string | null;
+  readonly osVersion: string | null;
+  readonly transport: "usb" | "wifi" | null;
+  readonly pairedWifi: boolean;
+  readonly locked: boolean;
+  readonly paused: boolean;
+  readonly waitAuthReason: string | null;
+  readonly allowControl: boolean | null;
+}
+
+function formatIosVersion(iosVersion: string | null, deviceClass: string | null): string | null {
+  const trimmed = iosVersion?.trim();
+  if (!trimmed) return null;
+  if (/^(?:iOS|iPadOS)\b/iu.test(trimmed)) return trimmed;
+  return `${deviceClass?.toLowerCase() === "ipad" ? "iPadOS" : "iOS"} ${trimmed}`;
+}
+
+function collectPhysicalDevices(
+  state: DeviceServiceState,
+  physicalIos: readonly PhysicalIosDeviceInfo[],
+): readonly PhysicalDeviceRow[] {
+  const byId = new Map<string, PhysicalDeviceRow>();
+  for (const item of physicalIos) {
+    const model =
+      item.productType?.trim() ||
+      (item.deviceClass && !item.name.toLowerCase().includes(item.deviceClass.toLowerCase())
+        ? item.deviceClass
+        : null);
+    byId.set(item.udid, {
+      id: item.udid,
+      platform: "ios",
+      name: item.name,
+      model,
+      osVersion: formatIosVersion(item.iosVersion, item.deviceClass),
+      transport: item.transport,
+      pairedWifi: item.pairedWifi === true,
+      locked: item.locked === true,
+      paused: item.paused === true,
+      waitAuthReason: null,
+      allowControl: item.allowControl,
+    });
+  }
+  for (const device of state.devices) {
+    if (!device.physical || (device.platform !== "ios" && device.platform !== "android")) continue;
+    const meta = readDevicePhysicalMeta(device);
+    const existing = byId.get(device.id);
+    if (existing) {
+      byId.set(device.id, {
+        ...existing,
+        osVersion: existing.osVersion ?? (device.version?.trim() || null),
+        transport: existing.transport ?? meta.transport,
+        paused: existing.paused || meta.paused === true,
+        waitAuthReason: meta.waitAuth?.reason ?? existing.waitAuthReason,
+        allowControl: existing.allowControl ?? meta.allowControl,
+      });
+      continue;
+    }
+    const transport =
+      meta.transport ?? (device.platform === "android" ? (meta.wirelessAdb ? "wifi" : "usb") : null);
+    byId.set(device.id, {
+      id: device.id,
+      platform: device.platform,
+      name: device.name,
+      model: null,
+      osVersion: device.version?.trim() || null,
+      transport,
+      pairedWifi: device.platform === "android" && meta.wirelessAdb,
+      locked: false,
+      paused: meta.paused === true,
+      waitAuthReason: meta.waitAuth?.reason ?? null,
+      allowControl: device.platform === "ios" ? meta.allowControl : state.agentAccessEnabled,
+    });
+  }
+  return [...byId.values()];
+}
 
 export function DeviceSettingsScreen(props: Props) {
   const t = useWebT();
@@ -64,15 +152,79 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
   const { state, loaded, error: loadError } = useDeviceState(environmentId);
   const configure = useAtomCommand(deviceEnvironment.configure, { reportFailure: false });
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
-  const [modalOpen, setModalOpen] = useState(false);
+  const physicalList = useAtomCommand(deviceEnvironment.physicalList, { reportFailure: false });
+  const [modal, setModal] = useState<{ open: boolean; tab: "apple" | "android"; seq: number }>({
+    open: false,
+    tab: "apple",
+    seq: 0,
+  });
   const [pending, setPending] = useState<Pending | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [physicalIos, setPhysicalIos] = useState<readonly PhysicalIosDeviceInfo[]>([]);
+  const [physicalLoadState, setPhysicalLoadState] = useState<PhysicalLoadState>("idle");
+  const physicalReqRef = useRef(0);
   const enabled = loaded && state.hostStatus !== "disabled";
+  const canDiscoverPhysical = enabled && state.hostStatus !== "failed";
   const { busy } = deviceHubReadiness(state);
   const failedDetail = state.hostStatus === "failed" ? (state.hostStatusDetail ?? null) : null;
   const overrides = Object.entries(readProjectAgentAccess(state)).sort(([a], [b]) =>
     (projectTitles[a] ?? a).localeCompare(projectTitles[b] ?? b),
   );
+
+  const refreshPhysical = async () => {
+    const seq = ++physicalReqRef.current;
+    setPhysicalLoadState((prev) => (prev === "ready" ? prev : "loading"));
+    const result = await physicalList({ environmentId, input: {} });
+    if (physicalReqRef.current !== seq) return;
+    if (result._tag === "Success") {
+      setPhysicalIos(result.value);
+      setPhysicalLoadState("ready");
+    } else {
+      setPhysicalLoadState("error");
+    }
+  };
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Trigger live physical iOS discovery when local device support is enabled and discard stale responses.
+  useEffect(() => {
+    if (!canDiscoverPhysical) {
+      physicalReqRef.current += 1;
+      setPhysicalIos([]);
+      setPhysicalLoadState("idle");
+      return;
+    }
+    const seq = ++physicalReqRef.current;
+    setPhysicalLoadState("loading");
+    void physicalList({ environmentId, input: {} }).then((result) => {
+      if (physicalReqRef.current !== seq) return;
+      if (result._tag === "Success") {
+        setPhysicalIos(result.value);
+        setPhysicalLoadState("ready");
+      } else {
+        setPhysicalLoadState("error");
+      }
+    });
+    return () => {
+      physicalReqRef.current += 1;
+    };
+  }, [canDiscoverPhysical, environmentId]);
+
+  const openModal = (tab: "apple" | "android") => {
+    setModal((prev) => ({ open: true, tab, seq: prev.seq + 1 }));
+  };
+
+  const handleModalOpenChange = (open: boolean) => {
+    setModal((prev) => ({ ...prev, open }));
+    if (!open && canDiscoverPhysical) {
+      void refreshPhysical();
+    }
+  };
+
+  const refreshAll = () => {
+    setPending("check");
+    const tasks: Array<Promise<unknown>> = [list({ environmentId, input: {} })];
+    if (canDiscoverPhysical) tasks.push(refreshPhysical());
+    void Promise.allSettled(tasks).finally(() => setPending(null));
+  };
 
   const update = async (kind: Pending, input: DeviceConfigureRequest) => {
     if (!canConfigure) return;
@@ -83,12 +235,63 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
     if (result._tag === "Failure") setSaveError(formatEnvironmentQueryError(result.cause));
   };
 
+  const physicalDevices = enabled ? collectPhysicalDevices(state, physicalIos) : [];
   const status = loadError || state.hostStatus === "failed" ? t("settings.deviceSettings.attention") : !loaded || busy || pending === "check" ? t("settings.deviceSettings.checking") : !enabled ? t("settings.deviceSettings.off") : t("settings.deviceSettings.ready");
   const iosCount = state.devices.filter((d) => d.platform === "ios" && !d.physical).length;
   const androidCount = state.devices.filter((d) => d.platform === "android").length;
-  const physicalCount = state.devices.filter((d) => d.platform === "ios" && d.physical).length;
+  const physicalCount = physicalDevices.filter((d) => d.platform === "ios").length;
   const badge = (text: string, ready: boolean, failed = false) => <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">{ready ? <CheckIcon className="size-3.5 shrink-0" /> : failed ? <CircleAlertIcon className="size-3.5 shrink-0" /> : <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-muted-foreground/50" />}{text}</span>;
   const platformRow = (name: string, ready: boolean, count: number) => <div className="flex items-center justify-between gap-3"><span className="flex items-center gap-2"><SmartphoneIcon className="size-3.5 shrink-0" />{name}</span>{badge(count ? t("settings.deviceSettings.connected", { count }) : ready ? t("settings.deviceSettings.ready") : t("settings.deviceSettings.notDetected"), ready)}</div>;
+
+  const deviceReadinessBadge = (device: PhysicalDeviceRow) => {
+    if (device.locked) {
+      return (
+        <span data-physical-device-status="locked" className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300">
+          <LockIcon className="size-3 shrink-0" />
+          {t("settings.deviceSettings.deviceLocked")}
+        </span>
+      );
+    }
+    if (device.waitAuthReason) {
+      return (
+        <span data-physical-device-status="action-needed" className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300">
+          <CircleAlertIcon className="size-3 shrink-0" />
+          {t("settings.deviceSettings.deviceActionNeeded")}
+        </span>
+      );
+    }
+    if (device.paused) {
+      return (
+        <span data-physical-device-status="paused" className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+          {t("settings.deviceSettings.devicePaused")}
+        </span>
+      );
+    }
+    if (device.allowControl === true) {
+      return (
+        <span data-physical-device-status="control-allowed" className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+          <CheckIcon className="size-3 shrink-0" />
+          {t("settings.deviceSettings.deviceControlAllowed")}
+        </span>
+      );
+    }
+    if (device.allowControl === false) {
+      return (
+        <span data-physical-device-status="read-only" className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
+          {t("settings.deviceSettings.deviceReadOnly")}
+        </span>
+      );
+    }
+    return (
+      <span data-physical-device-status="ready" className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+        <CheckIcon className="size-3 shrink-0" />
+        {t("settings.deviceSettings.ready")}
+      </span>
+    );
+  };
+
   return <>
     <SettingsSection id="devices" title={t("settings.deviceSettings.sectionTitle")}>
       {!canConfigure && <p role="status" className="px-3 pt-3 text-xs text-muted-foreground sm:px-4">{t("settings.deviceSettings.readOnly")}</p>}
@@ -96,7 +299,89 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
         status={<div className="space-y-1">{badge(status, enabled && state.hostStatus === "ready", !!loadError || state.hostStatus === "failed")}{loadError && <p role="alert" className="text-destructive"><HostErrorText message={loadError} /></p>}{failedDetail && <p role="alert" className="text-destructive">{failedDetail}</p>}</div>}
         control={<Switch className="relative before:absolute before:inset-1/2 before:size-6 before:-translate-x-1/2 before:-translate-y-1/2" checked={enabled} disabled={!canConfigure || !loaded || busy || pending !== null} aria-label={t("settings.deviceSettings.supportTitle")} onCheckedChange={(checked) => void update("hub", checked ? { enableDeviceSupport: true, onboardingCompleted: true } : { enableDeviceSupport: false, enableAgentDeviceAccess: false })} />} />
       {enabled && <SettingsRow id="device-platform-support" title={t("settings.deviceSettings.platformTitle")} status={<div className="space-y-2">{platformRow(t("settings.deviceSettings.iosSimulators"), platformSetupStatus(state, "ios").ready, iosCount)}{platformRow(t("settings.deviceSettings.androidDevices"), platformSetupStatus(state, "android").ready, androidCount)}<div className="flex items-center justify-between gap-3"><span className="flex items-center gap-2"><SmartphoneIcon className="size-3.5 shrink-0" />{t("settings.deviceSettings.physicalApple")}</span>{badge(physicalCount ? t("settings.deviceSettings.connected", { count: physicalCount }) : t("settings.deviceSettings.physicalReady"), true)}</div></div>}
-        control={<div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy || pending !== null} onClick={() => { setPending("check"); void list({ environmentId, input: {} }).finally(() => setPending(null)); }}><RefreshCwIcon className="size-3.5 shrink-0" />{pending === "check" ? t("settings.deviceSettings.checking") : t("settings.deviceSettings.refresh")}</Button><Button size="sm" className="bg-foreground text-background hover:bg-foreground/90 border-foreground" disabled={!canConfigure || !enabled || busy || pending !== null} onClick={() => setModalOpen(true)}><PlusIcon className="size-3.5 shrink-0" />{t("settings.deviceSettings.connectPhysical")}</Button></div>} />}
+        control={<div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy || pending !== null} onClick={refreshAll}><RefreshCwIcon className="size-3.5 shrink-0" />{pending === "check" ? t("settings.deviceSettings.checking") : t("settings.deviceSettings.refresh")}</Button><Button size="sm" className="bg-foreground text-background hover:bg-foreground/90 border-foreground" disabled={!canConfigure || !enabled || busy || pending !== null} onClick={() => openModal("apple")}><PlusIcon className="size-3.5 shrink-0" />{t("settings.deviceSettings.connectPhysical")}</Button></div>} />}
+      {enabled && (
+        <div data-physical-devices-list="" className="border-t border-border/60">
+          {physicalDevices.length > 0 ? (
+            <div>
+              <p className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground sm:px-4">
+                {t("settings.deviceSettings.physicalDevicesHeading", { count: physicalDevices.length })}
+              </p>
+              <div className="divide-y divide-border/50">
+                {physicalDevices.map((device) => {
+                  const metaParts = [device.model, device.osVersion].filter((part): part is string => Boolean(part));
+                  const transportLabel =
+                    device.transport === "wifi"
+                      ? t("settings.deviceSettings.transportWifi")
+                      : device.transport === "usb"
+                        ? t("settings.deviceSettings.transportUsb")
+                        : null;
+                  const modalTab = device.platform === "ios" ? "apple" : "android";
+                  const actionLabel =
+                    device.pairedWifi || device.allowControl !== null
+                      ? t("settings.deviceSettings.manageDevice")
+                      : t("deviceAuth.connect");
+                  return (
+                    <div
+                      key={device.id}
+                      data-physical-device={device.id}
+                      data-physical-device-platform={device.platform}
+                      className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 sm:px-4"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <SmartphoneIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-sm font-medium text-foreground">{device.name}</span>
+                            {transportLabel ? (
+                              <span
+                                data-physical-device-transport={device.transport ?? undefined}
+                                className="inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium leading-none text-muted-foreground"
+                              >
+                                {transportLabel}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                            {metaParts.length > 0 ? <span>{metaParts.join(" · ")}</span> : null}
+                            {deviceReadinessBadge(device)}
+                          </div>
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!canConfigure || busy || pending !== null}
+                        onClick={() => openModal(modalTab)}
+                      >
+                        {actionLabel}
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : physicalLoadState === "loading" ? (
+            <p role="status" data-physical-devices-loading="" className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+              {t("settings.deviceSettings.scanningPhysical")}
+            </p>
+          ) : physicalLoadState === "error" ? (
+            <div data-physical-devices-error="" className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+              <span className="flex items-center gap-1.5">
+                <CircleAlertIcon className="size-3.5 shrink-0" />
+                {t("settings.deviceSettings.physicalScanUnavailable")}
+              </span>
+              <Button size="sm" variant="outline" disabled={busy || pending !== null} onClick={() => void refreshPhysical()}>
+                {t("settings.deviceSettings.refresh")}
+              </Button>
+            </div>
+          ) : (
+            <p data-physical-devices-empty="" className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+              {t("settings.deviceSettings.noPhysicalDevices")}
+            </p>
+          )}
+        </div>
+      )}
       {!enabled && <div id="device-platform-support" tabIndex={-1} className="sr-only" />}
       {saveError && <p role="alert" className="px-3 pb-3 text-xs text-destructive sm:px-4">{t("settings.deviceSettings.saveFailed", { error: saveError })}</p>}
     </SettingsSection>
@@ -106,6 +391,6 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
       {overrides.length ? <div id="device-project-overrides" tabIndex={-1}><p className="px-3 pt-3 text-xs font-medium sm:px-4">{t("settings.deviceSettings.overridesTitle")}</p>{overrides.map(([projectId, allowed]) => <SettingsRow key={projectId} data-device-project-override={projectId} title={projectTitles[projectId] ?? t("settings.deviceSettings.unknownProject", { id: projectId })} description={allowed ? t("settings.deviceSettings.overrideAllowed") : t("settings.deviceSettings.overrideBlocked")} control={<Button size="sm" variant="outline" disabled={!canConfigure || pending !== null} onClick={() => void update(`project:${projectId}`, { projectAgentAccess: { [projectId]: allowed && state.agentAccessEnabled ? false : null } })}>{allowed ? t("settings.deviceSettings.revoke") : t("settings.deviceSettings.useMachineSetting")}</Button>} />)}</div> : <div id="device-project-overrides" tabIndex={-1} className="sr-only" />}
     </SettingsSection>
     <SettingsSection hideTitle title={t("settings.deviceSettings.diagnosticsTitle")}><Collapsible defaultOpen={false}><CollapsibleTrigger className="group flex w-full items-center justify-between gap-3 px-4 py-3 text-left"><span><span className="block text-sm font-medium">{t("settings.deviceSettings.diagnosticsTitle")}</span><span className="text-xs text-muted-foreground">{t("settings.deviceSettings.diagnosticsSummary")}</span></span><ChevronDownIcon className="size-4 shrink-0 transition-transform group-data-[panel-open]:rotate-180" /></CollapsibleTrigger><CollapsiblePanel className="space-y-3 px-4 pb-4 text-xs"><h3 className="font-medium">{t("settings.deviceSettings.toolVersions")}</h3>{state.hosts.map((host) => <pre key={host.id} className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono"><code>{host.label}: {JSON.stringify(host.tools ?? {}, null, 2)}</code></pre>)}<h3 className="font-medium">{t("settings.deviceSettings.hostDiagnostics")}</h3>{Object.keys(state.hostStatuses).length === 0 && <p>{t("settings.deviceSettings.noDiagnostics")}</p>}<DeviceHostDiagnostics hosts={state.hosts} hostStatuses={state.hostStatuses} /><DeviceHostUpdates state={state} environmentId={environmentId} /><h3 className="font-medium">{t("settings.deviceSettings.errors")}</h3><pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono"><code>{JSON.stringify(state.hostStatuses, null, 2)}</code></pre></CollapsiblePanel></Collapsible></SettingsSection>
-    <DeviceAuthModal open={modalOpen} onOpenChange={setModalOpen} environmentId={environmentId} state={state} canConfigure={canConfigure} />
+    <DeviceAuthModal key={modal.seq} open={modal.open} onOpenChange={handleModalOpenChange} environmentId={environmentId} state={state} canConfigure={canConfigure} initialTab={modal.tab} />
   </>;
 }

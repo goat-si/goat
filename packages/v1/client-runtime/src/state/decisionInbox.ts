@@ -17,12 +17,17 @@ import {
 } from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
+import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "../goat2/remoteThreadIdentity.ts";
 import type { EnvironmentPresentation } from "../connection/presentation.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
 import { parseThreadKey, threadKey, threadRefsEqual } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { createEnvironmentThreadDetailAtoms } from "./threadDetail.ts";
-import type { ThreadPendingApproval, ThreadPendingUserInput } from "./threadRequests.ts";
+import type {
+  ThreadPendingApproval,
+  ThreadPendingSecret,
+  ThreadPendingUserInput,
+} from "./threadRequests.ts";
 
 /** Who is asked first, and the names the server resolved; person when the server said nothing. */
 export type DecisionRouting = {
@@ -44,6 +49,8 @@ export type DecisionItem = {
   | { readonly kind: "decision"; readonly decision: DurableDecision }
   /** An approval handoff; its card answers it through the handoff RPCs. */
   | { readonly kind: "handoff"; readonly handoff: Handoff }
+  /** A pending secret request; answered directly through SecretRequestCard without exposing values. */
+  | { readonly kind: "secret"; readonly item: ThreadPendingSecret }
 );
 
 export type DecisionRequestTarget = ScopedThreadRef & {
@@ -124,7 +131,9 @@ export function matchesDecisionRequest(item: DecisionItem, target: DecisionReque
     item.ref.threadId === target.threadId &&
     (item.kind === "handoff"
       ? String(item.handoff.handoffId) === target.requestId
-      : item.kind !== "decision" && item.request.requestId === target.requestId)
+      : item.kind === "secret"
+        ? String(item.item.id) === target.requestId
+        : item.kind !== "decision" && item.request.requestId === target.requestId)
   );
 }
 
@@ -344,6 +353,8 @@ export function skipDecisionItem(
   return next;
 }
 
+const REMOTE_WATCH_LIMIT = 200;
+
 type Summary = {
   /** Items the person should act on now. */
   readonly count: number;
@@ -361,7 +372,7 @@ export function createDecisionInboxAtoms(input: {
   readonly details: Pick<
     ReturnType<typeof createEnvironmentThreadDetailAtoms>,
     "pendingRequestsAtom" | "pendingHandoffsAtom" | "statusAtom" | "errorAtom"
-  >;
+  > & Partial<Pick<ReturnType<typeof createEnvironmentThreadDetailAtoms>, "stateAtom">>;
   /** The environment's decision feed; null while unavailable (older servers, no read scope). */
   readonly feedAtom?: (environmentId: EnvironmentId) => Atom.Atom<DecisionFeed | null>;
 }) {
@@ -437,6 +448,16 @@ export function createDecisionInboxAtoms(input: {
       feedsByEnvironment.set(environmentId, feed);
       if (feed !== null) hasLoadedFeed.add(environmentId);
     }
+    const forwardedCounts = new Map<string, number>();
+    for (const [environmentId, feed] of feedsByEnvironment) {
+      if (feed === null) continue;
+      for (const item of listedFeedItems(feed)) {
+        const host = forwardedRemoteHost(item, environmentId);
+        if (!host || !item.pending) continue;
+        const key = threadKey({ environmentId, threadId: ThreadId.make(encodeRemoteMachineThreadId(host, item.pending.threadId)) });
+        forwardedCounts.set(key, (forwardedCounts.get(key) ?? 0) + 1);
+      }
+    }
     let count = 0;
     let total = 0;
     // Card counts are hints; opening the Inbox reads the actual requests, including load errors.
@@ -449,9 +470,10 @@ export function createDecisionInboxAtoms(input: {
       const ref = { environmentId: thread.environmentId, threadId: thread.id };
       if (unique.has(threadKey(ref))) continue;
       unique.set(threadKey(ref), ref);
-      const openAsks = thread.source.remoteOpenAsks ?? 1;
-      count += openAsks;
-      total += openAsks;
+      const forwarded = forwardedCounts.get(threadKey(ref)) ?? 0;
+      const remaining = Math.max((thread.source.remoteOpenAsks ?? 1) - forwarded, 0);
+      count += remaining;
+      total += remaining;
     }
     for (const environmentId of connected) {
       const feed = feedsByEnvironment.get(environmentId) ?? null;
@@ -494,6 +516,9 @@ export function createDecisionInboxAtoms(input: {
           } else if (remoteEnvId !== undefined) {
             const ref = { environmentId: remoteEnvId, threadId };
             unique.set(threadKey(ref), ref);
+          } else {
+            const ref = { environmentId, threadId: ThreadId.make(encodeRemoteMachineThreadId(remoteHost, threadId)) };
+            unique.set(threadKey(ref), ref);
           }
         }
       }
@@ -520,7 +545,7 @@ export function createDecisionInboxAtoms(input: {
     const items: DecisionItem[] = [];
     const authoritativeRefs: ScopedThreadRef[] = [];
     const loadingRefs: ScopedThreadRef[] = [];
-    const errors: { readonly ref: ScopedThreadRef; readonly message: string }[] = [];
+    const errors: { readonly ref: ScopedThreadRef; readonly message: string; readonly code?: string | undefined }[] = [];
     const feedEnvironments: EnvironmentId[] = [];
     const catalogEnvironments: EnvironmentId[] = [];
     const catalog = get(input.catalogValueAtom);
@@ -535,6 +560,7 @@ export function createDecisionInboxAtoms(input: {
       feedsByEnvironment.set(environmentId, feed);
       if (feed !== null) hasLoadedFeed.add(environmentId);
     }
+    const remoteOpenedAt = new Map<string, string>();
     const pendingRouting = new Map<string, DecisionRouting>();
     for (const environmentId of connected) {
       const feed = feedsByEnvironment.get(environmentId) ?? null;
@@ -555,6 +581,16 @@ export function createDecisionInboxAtoms(input: {
               pendingKey(environmentId, item.pending.threadId, item.pending.requestId),
               routingOf(environmentId, item),
             );
+            continue;
+          }
+          const scopedRef = remoteEnvId === undefined
+            ? { environmentId, threadId: ThreadId.make(encodeRemoteMachineThreadId(remoteHost, item.pending.threadId)) }
+            : undefined;
+          if (scopedRef !== undefined) {
+            const key = threadKey(scopedRef);
+            const earlier = remoteOpenedAt.get(key);
+            if (!earlier || item.createdAt < earlier) remoteOpenedAt.set(key, item.createdAt);
+            pendingRouting.set(pendingKey(environmentId, scopedRef.threadId, item.pending.requestId), routingOf(environmentId, item));
             continue;
           }
           if (remoteEnvId !== undefined) {
@@ -579,21 +615,43 @@ export function createDecisionInboxAtoms(input: {
     }
     // Approvals open beyond what the capped feeds list; each stays docked in its own thread.
     let unlistedApprovals = 0;
+    const seenHandoffIds = new Set<string>();
     for (const [environmentId, known] of get(knownHandoffsAtom)) {
       unlistedApprovals += Math.max(known.open - known.handoffs.length, 0);
       for (const entry of known.handoffs) {
-        items.push(
-          handoffDecision(environmentId, entry.handoff, handoffRouting(environmentId, entry)),
-        );
+        const dec = handoffDecision(environmentId, entry.handoff, handoffRouting(environmentId, entry));
+        seenHandoffIds.add(dec.id);
+        items.push(dec);
       }
     }
-    for (const ref of get(summaryAtom).refs) {
+    const refs = get(summaryAtom).refs;
+    const relayed = refs.filter((ref) => decodeRemoteMachineThreadId(ref.threadId) !== null);
+    const overflow = new Map<string, ScopedThreadRef>();
+    if (relayed.length > REMOTE_WATCH_LIMIT) {
+      for (const shell of get(input.threadShellsAtom)) {
+        if (!shell.source.remoteMachine) continue;
+        const key = threadKey({ environmentId: shell.environmentId, threadId: shell.id });
+        if (!remoteOpenedAt.has(key)) remoteOpenedAt.set(key, shell.pendingUserInputAt ?? shell.updatedAt);
+      }
+      const byAge = relayed.map((ref) => {
+        const key = threadKey(ref);
+        return { ref, key, at: remoteOpenedAt.get(key) ?? "" };
+      }).sort((a, b) => compareStrings(a.at, b.at) || compareStrings(a.key, b.key));
+      for (const entry of byAge.slice(REMOTE_WATCH_LIMIT)) overflow.set(entry.key, entry.ref);
+    }
+    for (const ref of refs) {
+      if (overflow.size && overflow.has(threadKey(ref))) continue;
       const pending = get(input.details.pendingRequestsAtom(ref));
       const status = get(input.details.statusAtom(ref));
       const error = get(input.details.errorAtom(ref));
       if (status === "deleted") continue;
-      if (error !== null) errors.push({ ref, message: error });
-      else if (status !== "live") loadingRefs.push(ref);
+      if (error !== null) {
+        const code = input.details.stateAtom && get(input.details.stateAtom(ref)).errorCode;
+        errors.push({ ref, message: error, code });
+        if (code === "remote_outdated") continue;
+      } else if (status !== "live") {
+        loadingRefs.push(ref);
+      }
       if (pending === null) continue;
       if (status === "live" && error === null) authoritativeRefs.push(ref);
       for (const request of pending.approvals) {
@@ -618,9 +676,28 @@ export function createDecisionInboxAtoms(input: {
           request,
         });
       }
+      for (const secret of pending.secrets ?? []) {
+        const id = pendingKey(ref.environmentId, ref.threadId, String(secret.id));
+        items.push({
+          id,
+          ref,
+          kind: "secret",
+          createdAt: DateTime.formatIso(secret.startedAt ?? secret.updatedAt),
+          routing: pendingRouting.get(id) ?? PERSON,
+          item: secret,
+        });
+      }
+      for (const handoff of pending.handoffs ?? []) {
+        const id = handoffKey(ref.environmentId, handoff.handoffId);
+        if (seenHandoffIds.has(id)) continue;
+        seenHandoffIds.add(id);
+        const routingId = pendingKey(ref.environmentId, ref.threadId, String(handoff.handoffId));
+        items.push(handoffDecision(ref.environmentId, handoff, pendingRouting.get(routingId) ?? PERSON));
+      }
     }
     return {
       items: orderDecisionQueue(items, []),
+      ...(overflow.size ? { overflowRefs: [...overflow.values()] } : {}),
       authoritativeRefs,
       feedEnvironments,
       catalogEnvironments,

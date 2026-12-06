@@ -59,6 +59,7 @@ vi.mock("./localMachineName", () => ({ useLocalMachineName: () => localMachine.n
 const { useRightPanelStore } = await import("../../../rightPanelStore");
 const { V1Boundary } = await import("../../V1Boundary");
 const { rightPanelThreadRef, V1ThreadRightPanel } = await import("../rightPanel/V1ThreadRightPanel");
+const { BrowserEnginePill } = await import("./BrowserEnginePill");
 const { Goat2BrowserHost, goat2RuntimeTabId } = await import("./Goat2BrowserHost");
 const { openGoat2BrowserTab, readGoat2ThreadBrowser } = await import("../../previewStateStore");
 
@@ -102,38 +103,51 @@ const activeBrowserTabId = () => {
   return id?.startsWith("browser:") ? id.slice("browser:".length) : null;
 };
 
-/** The pill's text a person sees (the part laid out), its accessible name and its box. */
-function enginePill() {
-  const pill = document.querySelector<HTMLElement>("[data-surface-subheader] [data-browser-engine-pill]");
-  if (!pill) return null;
-  const shown = [...pill.querySelectorAll<HTMLElement>("span")].filter((span) => span.getClientRects().length > 0);
-  return { pill, seen: shown.map((span) => span.textContent).join(""), label: pill.getAttribute("aria-label") };
-}
-
-it("says in the address row which engine draws the tab and on which machine (PRD engines.md:181)", async () => {
+it("hides the engine pill in the address row for the local default builtin browser", async () => {
   localMachine.name = "mac-studio";
   useRightPanelStore.getState().openBrowser(ref, null);
   await mount();
   await expect.poll(addressInput).not.toBeNull();
-
-  // A normal panel: the machine name, before the address field, which keeps its room; the full text is its name.
-  await expect.poll(() => enginePill()?.seen).toBe("mac-studio");
-  const narrow = enginePill()!;
-  expect(narrow.pill.getAttribute("data-browser-engine-pill")).toBe("builtin");
-  expect(narrow.label).toBe("in GOAT browser · mac-studio");
-  expect(narrow.pill.getBoundingClientRect().right).toBeLessThanOrEqual(addressInput()!.getBoundingClientRect().left);
+  expect(document.querySelector("[data-surface-subheader] [data-browser-engine-pill]")).toBeNull();
   expect(addressInput()!.getBoundingClientRect().width).toBeGreaterThanOrEqual(120);
-
-  // A wide panel: the whole "in GOAT browser · mac-studio".
-  useRightPanelStore.getState().setMaximized(ref, true);
-  await expect.poll(() => enginePill()?.seen).toBe("in GOAT browser · mac-studio");
 });
 
-it("names only the engine while the machine is not known yet", async () => {
-  useRightPanelStore.getState().openBrowser(ref, null);
-  await mount();
-  await expect.poll(() => enginePill()?.seen).toBe("in GOAT browser");
-  expect(enginePill()!.label).toBe("in GOAT browser");
+it("renders a 24px logo-only focusable engine button with remote dot and click popover for external or remote engines", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  cleanups.push(() => {
+    root.unmount();
+    host.remove();
+  });
+  root.render(
+    <V1Boundary>
+      <div className="flex items-center gap-2 p-4">
+        <BrowserEnginePill engine="aside" device="mac-studio" />
+        <BrowserEnginePill engine="builtin" device="remote-box" isRemote />
+      </div>
+    </V1Boundary>,
+  );
+
+  await expect.poll(() => host.querySelector<HTMLButtonElement>('[data-browser-engine-pill="aside"]')).not.toBeNull();
+  const asideBtn = host.querySelector<HTMLButtonElement>('[data-browser-engine-pill="aside"]')!;
+  expect(asideBtn.textContent).toBe("");
+  expect(asideBtn.getAttribute("aria-label")).toBe("Aside · mac-studio");
+  expect(asideBtn.querySelector("[data-browser-engine-remote-dot]")).toBeNull();
+  expect(Math.round(asideBtn.getBoundingClientRect().width)).toBe(24);
+  expect(Math.round(asideBtn.getBoundingClientRect().height)).toBe(24);
+
+  const remoteBtn = host.querySelector<HTMLButtonElement>('[data-browser-engine-pill="builtin"]')!;
+  expect(remoteBtn.textContent).toBe("");
+  expect(remoteBtn.getAttribute("aria-label")).toBe("GOAT browser · remote-box");
+  expect(remoteBtn.querySelector("[data-browser-engine-remote-dot]")).not.toBeNull();
+
+  await userEvent.click(remoteBtn);
+  await expect.poll(() => document.querySelector("[data-browser-engine-popover]")).not.toBeNull();
+  const popover = document.querySelector("[data-browser-engine-popover]")!;
+  expect(popover.textContent).toContain("GOAT browser");
+  expect(popover.textContent).toContain("Remote");
+  expect(popover.textContent).toContain("remote-box");
 });
 
 it("shows the v1 address row with Ask last, turns a new tab into a real one on submit and navigates after that", async () => {

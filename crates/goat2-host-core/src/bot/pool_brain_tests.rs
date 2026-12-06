@@ -413,6 +413,7 @@ async fn the_switch_off_gates_nothing_and_on_it_fails_closed_without_a_record() 
                 model: "gpt-5".into(),
                 options: None,
             },
+            approved_fallbacks: None,
         })
         .await
         .unwrap();
@@ -539,6 +540,7 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
         Some(Some(BrainPermit {
             until: Instant::now() + Duration::from_secs(60),
             until_wall_ms: now_ms() + 60_000,
+            fence: 1,
         })),
     );
     assert_eq!(output_still_valid(&host, &thread), Ok(()));
@@ -548,6 +550,7 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
         Some(Some(BrainPermit {
             until: Instant::now() + Duration::from_secs(60),
             until_wall_ms: now_ms() - 1,
+            fence: 1,
         })),
     );
     assert_eq!(
@@ -782,6 +785,7 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -941,5 +945,752 @@ async fn a_takeover_waits_on_the_monotonic_clock_however_far_the_wall_clock_jump
         .await
         .unwrap();
     assert_eq!(held(&host).unwrap().machine, "m-b");
+    host.shutdown().await;
+}
+
+/// S5c-C1b: a reply of the Pool's main bot on another model (a one-reply override) is sent only
+/// under a fence the record confirms. Without the brain nothing reaches the engine and the input
+/// waits for a resend; once this machine holds the brain the resent override runs on its model.
+#[tokio::test]
+async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(crate::engine::fake::FakeEngine::new(Default::default()));
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        fake.clone(),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    let own = host.store().card(&thread).unwrap().engine.model_selection;
+    let models: Vec<goat2_contracts::ServerProviderModel> = [own.model.as_str(), "gpt-override"]
+        .iter()
+        .map(|slug| {
+            serde_json::from_value(serde_json::json!({
+                "slug": slug, "name": slug, "isCustom": false, "capabilities": null
+            }))
+            .unwrap()
+        })
+        .collect();
+    fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
+        "installed": true, "version": "1.0", "status": "ready",
+        "auth": { "status": "authenticated" }, "models": models,
+        "checkedAt": "2026-12-05T00:00:00Z"
+    }))
+    .unwrap()));
+    host.command(
+        serde_json::from_value(serde_json::json!({
+            "type": "refresh_providers", "reqId": "r", "clientRequestId": "rp"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    eventually("the catalog lists the override model", async || {
+        host.inner.providers.current().is_some_and(|list| {
+            list.iter().any(|e| {
+                e.instance_id == own.instance_id
+                    && e.probe.models.iter().any(|m| m.slug == "gpt-override")
+            })
+        })
+    })
+    .await;
+    crate::bot::model_policy::set_enabled(&host, true);
+
+    let cp = crate::control_plane::ControlPlaneHandle::start(
+        crate::control_plane::ControlPlaneConfig::standalone(
+            dir.path().to_path_buf(),
+            "m-solo".into(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(host.inner.control_plane.set(cp.clone()).is_ok());
+    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    let node = cp.node().unwrap();
+    let join = pool::JoinCtx {
+        machine: "m-solo".into(),
+        node: node.id(),
+        label: "solo".into(),
+        pooled: false,
+    };
+    eventually("the join kept the main bot", async || {
+        pool::reconcile(&host, &pool::NodeRecord(node.clone()), &join)
+            .await
+            .is_ok_and(|r| r.local_main == LocalMain::Kept)
+    })
+    .await;
+    assert!(held(&host).is_none(), "no brain yet");
+
+    let model_override = goat2_contracts::ReplyModelOverride {
+        selection: goat2_contracts::ModelSelection {
+            instance_id: own.instance_id.clone(),
+            model: "gpt-override".into(),
+            options: None,
+        },
+        consent: None,
+    };
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "r".into(),
+        client_request_id: "fenced-override".into(),
+        thread_id: thread.clone(),
+        text: "hello".into(),
+        mode: goat2_contracts::InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: Some(Box::new(model_override)),
+    })
+    .await
+    .unwrap();
+    let finished = || {
+        host.inner
+            .store
+            .read_after(&thread, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|l| match l.event {
+                goat2_contracts::LogEvent::RunFinished(f) => Some(f),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let turns = || {
+        fake.calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn {
+                    thread_id, model, ..
+                } if thread_id == thread => Some(model),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    eventually("the fenced run ended", async || !finished().is_empty()).await;
+    let run = finished().remove(0);
+    assert_eq!(run.outcome, goat2_contracts::RunOutcome::Failed);
+    assert!(
+        run.reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("not sent")),
+        "{run:?}"
+    );
+    assert!(turns().is_empty(), "nothing reached the engine");
+
+    // This machine takes the brain; the person resends: the override runs on its model.
+    keep_once(
+        &host,
+        &NodeBrain(node.clone()),
+        &desktop("m-solo", node.id()),
+        now_ms(),
+        &Instant::now,
+    )
+    .await
+    .unwrap();
+    assert!(held(&host).is_some());
+    host.command(
+        serde_json::from_value(serde_json::json!({
+            "type": "resolve_request", "reqId": "rr", "clientRequestId": "rr",
+            "threadId": thread, "requestId": format!("resend:{}", run.run_id), "outcome": "resend"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    eventually("the resent override ran", async || !turns().is_empty()).await;
+    assert_eq!(turns(), ["gpt-override"]);
+    host.shutdown().await;
+}
+
+/// C4: the main bot answers on its channel conversations too (a `kind: bot` thread whose parent is
+/// its session thread and whose `botId` is its own), so those are gated like its session thread;
+/// the same shape naming another bot is not. The host's router hook refuses a gated bot run and
+/// passes everything else.
+#[tokio::test]
+async fn the_main_bots_channel_conversations_are_gated_like_its_session_thread() {
+    use crate::api::McpHost;
+    use goat2_contracts::{BotId, ItemId, ParentRef, RunId};
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    // Enrolled with no record running: a gated write is refused.
+    write_journal(
+        dir.path(),
+        &JoinJournal {
+            machine: Some("m-a".into()),
+            enrolled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let conversation = |id: &str, bot_id: BotId| {
+        crate::core::commands::create_thread(
+            &host,
+            Some(ThreadId::new(id)),
+            crate::core::commands::NewThread {
+                kind: ThreadKind::Bot,
+                title: "Slack: hi".into(),
+                bot_id: Some(bot_id),
+                parent: Some(ParentRef {
+                    thread_id: main.session_thread_id.clone(),
+                    by_item_id: ItemId::new(format!("slack-{id}")),
+                }),
+                launched_by: None,
+                bot_work_kind: None,
+                side_chat_of: None,
+                engine: crate::core::commands::engine_config(
+                    &main.default_model_selection,
+                    goat2_contracts::RuntimeMode::FullAccess,
+                    dir.path().display().to_string(),
+                ),
+                project_id: None,
+            },
+        )
+        .unwrap()
+        .id
+    };
+    let slack = conversation("thr_slack_main", main.bot_id.clone());
+    let forged = conversation("thr_slack_forged", BotId::new("another-bot"));
+    assert_eq!(
+        main_bot_of(&host, &slack).map(|b| b.bot_id),
+        Some(main.bot_id.clone())
+    );
+    assert_eq!(main_bot_of(&host, &forged), None);
+
+    let caller = |thread: &ThreadId, kind: ThreadKind| crate::api::Caller {
+        thread_id: thread.clone(),
+        run_id: RunId::new("run"),
+        process_generation: 1,
+        kind,
+    };
+    let fenced = |r: Result<(), crate::api::SurfaceResult>| match r {
+        Err(crate::api::SurfaceResult::Error { error }) => error.reason == "brain_fenced",
+        _ => false,
+    };
+    // The Pool off: nothing is gated, on any thread.
+    for thread in [&main.session_thread_id, &slack] {
+        assert_eq!(output_allowed(&host, thread).await, Ok(()));
+        assert!(
+            host.brain_fence(&caller(thread, ThreadKind::Bot), "user.send")
+                .await
+                .is_ok()
+        );
+    }
+    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    for thread in [&main.session_thread_id, &slack] {
+        assert!(matches!(
+            output_allowed(&host, thread).await,
+            Err(BrainRefusal::Unconfirmed(_))
+        ));
+        assert!(fenced(
+            host.brain_fence(&caller(thread, ThreadKind::Bot), "memory.remember")
+                .await
+        ));
+        assert!(output_still_valid(&host, thread).is_err());
+    }
+    assert_eq!(output_allowed(&host, &forged).await, Ok(()));
+    assert!(
+        host.brain_fence(&caller(&forged, ThreadKind::Bot), "user.send")
+            .await
+            .is_ok()
+    );
+    // A caller that is not a bot run never asks the brain.
+    assert!(
+        host.brain_fence(
+            &caller(&main.session_thread_id, ThreadKind::User),
+            "user.send"
+        )
+        .await
+        .is_ok()
+    );
+    host.shutdown().await;
+}
+
+/// C4: the fence an agent write to another machine carries is the held lease, and only while the
+/// permit its write fence recorded is still good under that same fence; outside a Pool, for
+/// another thread or with the Pool off it carries none.
+#[tokio::test]
+async fn a_dispatch_carries_the_held_fence_only_while_its_permit_is_good() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    let good = |fence| {
+        Some(Some(BrainPermit {
+            until: Instant::now() + Duration::from_secs(60),
+            until_wall_ms: now_ms() + 60_000,
+            fence,
+        }))
+    };
+    let lease = HeldBrain {
+        machine: "m-a".into(),
+        lease_seq: 1,
+        fence: 7,
+        expires_at_ms: now_ms() + 15_000,
+    };
+    set_held(&host, Some(lease.clone()));
+    set_permit(&host, &thread, good(7));
+    // The Pool off: no fence, whatever is held.
+    assert_eq!(dispatch_fence(&host, &thread), Ok(None));
+
+    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    assert_eq!(
+        dispatch_fence(&host, &thread),
+        Ok(Some(PeerBrainFence {
+            bot_id: main.bot_id.to_string(),
+            machine: "m-a".into(),
+            fence: 7,
+        }))
+    );
+    assert_eq!(
+        reusable_permit(&host, &thread, "m-a").map(|p| p.fence),
+        Some(7)
+    );
+    assert_eq!(reusable_permit(&host, &thread, "m-b"), None);
+    // Another thread (not the main bot's): not gated.
+    assert_eq!(dispatch_fence(&host, &ThreadId::new("thr_other")), Ok(None));
+    // Not in a Pool (the write fence passed it ungated).
+    set_permit(&host, &thread, Some(None));
+    assert_eq!(dispatch_fence(&host, &thread), Ok(None));
+    // The permit ran out.
+    set_permit(
+        &host,
+        &thread,
+        Some(Some(BrainPermit {
+            until: Instant::now() + Duration::from_secs(60),
+            until_wall_ms: now_ms() - 1,
+            fence: 7,
+        })),
+    );
+    assert_eq!(dispatch_fence(&host, &thread), Err(BrainRefusal::Expired));
+    assert_eq!(reusable_permit(&host, &thread, "m-a"), None);
+    // The permit is for a fence this machine no longer holds (another grant since).
+    set_permit(&host, &thread, good(6));
+    assert_eq!(
+        dispatch_fence(&host, &thread),
+        Err(BrainRefusal::Stale { holder: None })
+    );
+    assert_eq!(reusable_permit(&host, &thread, "m-a"), None);
+    set_held(&host, None);
+    set_permit(&host, &thread, good(7));
+    assert_eq!(
+        dispatch_fence(&host, &thread),
+        Err(BrainRefusal::Stale { holder: None })
+    );
+    // No write fence preceded it.
+    set_permit(&host, &thread, None);
+    assert!(matches!(
+        dispatch_fence(&host, &thread),
+        Err(BrainRefusal::Unconfirmed(_))
+    ));
+    host.shutdown().await;
+}
+
+/// C4: the receiver confirms a fence only as the live lease of the Pen-proved sender with the
+/// margin to spare, by a quorum check now; a fence naming another machine, the Pool off there, no
+/// record, no quorum, a stale fence and a lease about to end are refused.
+#[tokio::test]
+async fn the_receivers_check_needs_the_senders_live_lease_with_the_margin() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let shared = main_on_a();
+    let link = Link::new(&shared);
+    let a = desktop("m-a", 1);
+    tick(&host, &link, &a, T0).await.unwrap();
+    let lease = shared.lease();
+    let claim = |machine: &str, fence: u64| PeerBrainFence {
+        bot_id: "goat".into(),
+        machine: machine.into(),
+        fence,
+    };
+    let ok = claim("m-a", lease.fence);
+    assert_eq!(
+        verify_fence_with(Some(&link), true, "m-a", &ok)
+            .await
+            .map(|_| ()),
+        Ok(())
+    );
+    assert_eq!(
+        verify_fence_with(Some(&link), true, "m-b", &ok).await,
+        Err(PeerFenceRefusal::Mismatch {
+            claimed: "m-a".into()
+        })
+    );
+    assert_eq!(
+        verify_fence_with(Some(&link), false, "m-a", &ok).await,
+        Err(PeerFenceRefusal::PoolOff)
+    );
+    assert!(matches!(
+        verify_fence_with(None::<&Link>, true, "m-a", &ok).await,
+        Err(PeerFenceRefusal::Unverified(_))
+    ));
+    assert_eq!(
+        verify_fence_with(Some(&link), true, "m-a", &claim("m-a", lease.fence + 1)).await,
+        Err(PeerFenceRefusal::Fenced {
+            holder: Some("m-a".into())
+        })
+    );
+    link.cut.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        verify_fence_with(Some(&link), true, "m-a", &ok).await,
+        Err(PeerFenceRefusal::Unverified(_))
+    ));
+    link.cut.store(false, Ordering::SeqCst);
+    // Within the margin of the lease's end: refused (the sender's lease may lapse mid-write).
+    shared.now.store(
+        lease.expires_at_ms - BRAIN_CHECK_MARGIN_MS,
+        Ordering::SeqCst,
+    );
+    assert_eq!(
+        verify_fence_with(Some(&link), true, "m-a", &ok).await,
+        Err(PeerFenceRefusal::Fenced { holder: None })
+    );
+    host.shutdown().await;
+}
+
+/// A record whose fence answers reach this machine `delay` late (it paused or slept meanwhile).
+struct Slow<'a> {
+    inner: &'a Link,
+    delay: Duration,
+}
+
+impl BrainRecord for Slow<'_> {
+    async fn view(&self) -> BrainView {
+        self.inner.view().await
+    }
+
+    async fn acquire(
+        &self,
+        machine: &str,
+        node: u64,
+        ttl_ms: u64,
+        waited_ms: u64,
+    ) -> Result<Response, String> {
+        self.inner.acquire(machine, node, ttl_ms, waited_ms).await
+    }
+
+    async fn check(
+        &self,
+        machine: &str,
+        fence: u64,
+        margin_ms: u64,
+    ) -> Result<BrainFence, FenceCheckError> {
+        let answer = self.inner.check(machine, fence, margin_ms).await;
+        tokio::time::sleep(self.delay).await;
+        answer
+    }
+}
+
+/// Review R1 P1: a live answer that reaches the machine after the time it allows confirms
+/// nothing, on the holder's own gate and on a receiver's check: by then another machine may hold
+/// the brain. The same answer on time confirms.
+#[tokio::test]
+async fn a_live_answer_that_arrives_after_its_permit_confirms_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let shared = main_on_a();
+    let link = Link::new(&shared);
+    tick(&host, &link, &desktop("m-a", 1), T0).await.unwrap();
+    let lease = shared.lease();
+    // Live with 2 s past the margin: the permit lasts 2 s from the ask (room for a loaded
+    // machine on time; the late answer comes 2.5 s after the ask).
+    shared.now.store(
+        lease.expires_at_ms - BRAIN_CHECK_MARGIN_MS - 2_000,
+        Ordering::SeqCst,
+    );
+    let claim = PeerBrainFence {
+        bot_id: "goat".into(),
+        machine: "m-a".into(),
+        fence: lease.fence,
+    };
+    let on_time = Slow {
+        inner: &link,
+        delay: Duration::ZERO,
+    };
+    assert!(gate(&host, &on_time, "m-a").await.is_ok());
+    assert_eq!(
+        verify_fence_with(Some(&on_time), true, "m-a", &claim)
+            .await
+            .map(|_| ()),
+        Ok(())
+    );
+    let late = Slow {
+        inner: &link,
+        delay: Duration::from_millis(2_500),
+    };
+    assert_eq!(gate(&host, &late, "m-a").await, Err(BrainRefusal::Expired));
+    assert!(matches!(
+        verify_fence_with(Some(&late), true, "m-a", &claim).await,
+        Err(PeerFenceRefusal::Unverified(_))
+    ));
+    host.shutdown().await;
+}
+
+/// Review R1/R2 P1: a write after a wait (a screen cell, a terminal write) runs under the absolute
+/// end of the permit its gate confirmed: the permit itself while it is good; nothing when not
+/// gated; refused once it is gone.
+#[tokio::test]
+async fn a_gated_write_gets_the_permit_its_gate_confirmed_as_its_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    let permit = BrainPermit {
+        until: Instant::now() + Duration::from_secs(4),
+        until_wall_ms: now_ms() + 2_000,
+        fence: 7,
+    };
+    set_permit(&host, &thread, Some(Some(permit)));
+    // The Pool off: not gated.
+    assert_eq!(output_permit(&host, &thread), Ok(None));
+    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    assert_eq!(output_permit(&host, &thread), Ok(Some(permit)));
+    set_permit(&host, &thread, Some(None));
+    assert_eq!(output_permit(&host, &thread), Ok(None));
+    set_permit(
+        &host,
+        &thread,
+        Some(Some(BrainPermit {
+            until_wall_ms: now_ms() - 1,
+            ..permit
+        })),
+    );
+    assert_eq!(output_permit(&host, &thread), Err(BrainRefusal::Expired));
+    set_permit(&host, &thread, None);
+    assert!(matches!(
+        output_permit(&host, &thread),
+        Err(BrainRefusal::Unconfirmed(_))
+    ));
+    assert_eq!(output_permit(&host, &ThreadId::new("thr_other")), Ok(None));
+
+    // A handler that waited past its call's deadline is refused right before its write.
+    use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
+    assert!(call_deadline_refusal().is_none(), "not gated: no deadline");
+    let open = BrainDeadline {
+        until: Instant::now() + Duration::from_secs(60),
+        until_wall_ms: now_ms() + 60_000,
+    };
+    CALL_BRAIN_DEADLINE
+        .scope(open, async { assert!(call_deadline_refusal().is_none()) })
+        .await;
+    let passed = BrainDeadline {
+        until_wall_ms: now_ms() - 1,
+        ..open
+    };
+    CALL_BRAIN_DEADLINE
+        .scope(passed, async {
+            let refused = call_deadline_refusal().expect("refused");
+            assert!(
+                matches!(&refused, crate::api::SurfaceResult::Error { error } if error.reason == "brain_fenced"),
+                "{refused:?}"
+            );
+        })
+        .await;
+    host.shutdown().await;
+}
+
+/// C4 fresh review R2 P1: a thread write sent inside an MCP call of the Pool's main bot carries the
+/// call's brain deadline to the thread's actor: taken after it, the write is refused as fenced
+/// (nothing done); taken within it, the write runs.
+#[tokio::test]
+async fn a_thread_takes_a_fenced_write_only_before_its_deadline() {
+    use crate::core::actor::Msg;
+    use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    let stop = || {
+        crate::core::commands::ask(&host, &thread, |tx| Msg::Stop {
+            hold: false,
+            reply: Some(tx),
+        })
+    };
+    let passed = BrainDeadline {
+        until: Instant::now() + Duration::from_secs(60),
+        until_wall_ms: now_ms() - 1,
+    };
+    let refused = CALL_BRAIN_DEADLINE.scope(passed, stop()).await;
+    assert!(
+        matches!(&refused, Err(r) if r.code == crate::api::Reason::BrainFenced),
+        "{refused:?}"
+    );
+    let open = BrainDeadline {
+        until: Instant::now() + Duration::from_secs(60),
+        until_wall_ms: now_ms() + 60_000,
+    };
+    let done = CALL_BRAIN_DEADLINE.scope(open, stop()).await;
+    assert!(done.is_ok(), "{done:?}");
+    // Not gated: unchanged.
+    assert!(stop().await.is_ok());
+    host.shutdown().await;
+}
+
+/// Starts a run of the main bot (kept open) and returns its thread and run.
+async fn running_main_bot(host: &Host) -> (ThreadId, goat2_contracts::RunId) {
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "r".into(),
+        client_request_id: format!("run-{}", thread),
+        thread_id: thread.clone(),
+        text: "hello".into(),
+        mode: goat2_contracts::InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(run) = host.runtime_of(&thread).and_then(|rt| rt.active_run) {
+            return (thread, run);
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no run");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// C4 Desk A light check P1/P2: a fenced stop, interrupt or task cancel of the Pool's main bot
+/// that waits on the thread's fence until after its brain deadline does nothing and answers
+/// fenced (the run keeps running, its screen cell is not cancelled), and leaves nothing behind:
+/// a later stop cascade and a later stop outside a gated call still stop the run.
+#[tokio::test]
+async fn a_fenced_stop_that_waits_past_its_deadline_on_the_thread_fence_does_nothing() {
+    use crate::core::actor::Msg;
+    use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host_with(
+        dir.path(),
+        crate::engine::fake::FakeScript {
+            auto_finish: false,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (thread, run) = running_main_bot(&host).await;
+    for op in ["stop", "interrupt", "cancel"] {
+        // The thread fence is held (a write committing) until after the deadline.
+        let guard = host.fence_lock(&thread).lock_owned().await;
+        let soon = BrainDeadline {
+            until: Instant::now() + Duration::from_millis(300),
+            until_wall_ms: now_ms() + 60_000,
+        };
+        let (h, t) = (host.clone(), thread.clone());
+        let sent = tokio::spawn(CALL_BRAIN_DEADLINE.scope(soon, async move {
+            match op {
+                "stop" => crate::core::commands::ask(&h, &t, |tx| Msg::Stop {
+                    hold: false,
+                    reply: Some(tx),
+                })
+                .await
+                .map(|_| ()),
+                "interrupt" => crate::core::commands::ask(&h, &t, |tx| Msg::Interrupt {
+                    run_id: None,
+                    hold: false,
+                    reason: None,
+                    stopped_by: None,
+                    cascade: false,
+                    reply: tx,
+                })
+                .await
+                .map(|_| ()),
+                _ => crate::core::commands::ask(&h, &t, |tx| Msg::CancelTask {
+                    reason: None,
+                    stopped_by: None,
+                    reply: tx,
+                })
+                .await
+                .map(|_| ()),
+            }
+        }));
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        drop(guard);
+        let answer = sent.await.unwrap();
+        assert!(
+            matches!(&answer, Err(r) if r.code == crate::api::Reason::BrainFenced),
+            "{op}: {answer:?}"
+        );
+        let rt = host.runtime_of(&thread).unwrap();
+        assert_eq!(
+            rt.active_run.as_ref(),
+            Some(&run),
+            "{op}: the run keeps running"
+        );
+        assert!(!rt.stopping, "{op}: nothing marked it stopping");
+    }
+    // Nothing left behind: a later cascade (no reply) and stop (outside a gated call) stop it.
+    assert!(host.send(&thread, Msg::StopCascade { hold: false }));
+    eventually("the cascade stopped the run", async || {
+        host.runtime_of(&thread)
+            .is_some_and(|rt| rt.stopping || rt.active_run.as_ref() != Some(&run))
+    })
+    .await;
+    host.shutdown().await;
+}
+
+/// C4 Desk A light check P2: a cleanup's session stop sent inside a gated call past its brain
+/// deadline is refused (the actor drops it, the caller hears not stopped); outside one it stops.
+#[tokio::test]
+async fn a_cleanup_session_stop_past_its_brain_deadline_is_refused() {
+    use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let main = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let thread = main.session_thread_id.clone();
+    assert!(host.actor(&thread).is_some(), "the thread's actor runs");
+    let passed = BrainDeadline {
+        until: Instant::now() + Duration::from_secs(60),
+        until_wall_ms: now_ms() - 1,
+    };
+    let refused = CALL_BRAIN_DEADLINE
+        .scope(
+            passed,
+            host.stop_idle_session_for_workspace_generation(&thread, None),
+        )
+        .await;
+    assert_eq!(refused, Err(()));
+    assert_eq!(
+        host.stop_idle_session_for_workspace_generation(&thread, None)
+            .await,
+        Ok(())
+    );
     host.shutdown().await;
 }

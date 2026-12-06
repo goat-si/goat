@@ -38,6 +38,17 @@ struct Fake {
     history_read_delay_ms: std::sync::atomic::AtomicU64,
     history_in_flight: AtomicUsize,
     history_max_in_flight: AtomicUsize,
+    /// The Pool brain refuses the bot (as a stale or unconfirmed fence would).
+    brain_fenced: std::sync::atomic::AtomicBool,
+    /// Paths the router asked the brain fence for.
+    brain_asks: std::sync::Mutex<Vec<String>>,
+    /// Some(n): the brain fence passes n more bot asks, then refuses (the brain moved mid-call).
+    brain_passes_left: std::sync::Mutex<Option<usize>>,
+    /// The brain deadline the host gives a gated bot call.
+    brain_deadline_given: std::sync::Mutex<Option<goat2_host_ports::brain_deadline::BrainDeadline>>,
+    /// The call deadline terminal.write saw inside its handler.
+    terminal_saw_deadline:
+        std::sync::Mutex<Vec<Option<goat2_host_ports::brain_deadline::BrainDeadline>>>,
 }
 
 impl Fake {
@@ -54,6 +65,37 @@ impl Fake {
 
 #[async_trait]
 impl McpHost for Fake {
+    async fn brain_fence(&self, caller: &api::Caller, path: &str) -> Result<(), SurfaceResult> {
+        self.brain_asks.lock().unwrap().push(path.to_owned());
+        let lost = caller.kind == ThreadKind::Bot
+            && match self.brain_passes_left.lock().unwrap().as_mut() {
+                Some(0) => true,
+                Some(n) => {
+                    *n -= 1;
+                    false
+                }
+                None => false,
+            };
+        if lost || (caller.kind == ThreadKind::Bot && self.brain_fenced.load(Ordering::SeqCst)) {
+            return Err(SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "brain_fenced",
+                "not sent: this machine does not hold the Pool's brain",
+                false,
+            ));
+        }
+        Ok(())
+    }
+    fn brain_deadline(
+        &self,
+        caller: &api::Caller,
+    ) -> Result<Option<goat2_host_ports::brain_deadline::BrainDeadline>, SurfaceResult> {
+        Ok(if caller.kind == ThreadKind::Bot {
+            *self.brain_deadline_given.lock().unwrap()
+        } else {
+            None
+        })
+    }
     async fn provider_list(&self, _: &api::Caller, args: api::ProviderListArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("provider.list");
         self.provider_searches.lock().unwrap().push(args.search);
@@ -106,6 +148,10 @@ impl McpHost for Fake {
     }
     async fn terminal_write(&self, _: &api::Caller, _: api::TerminalWriteArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("terminal.write");
+        self.terminal_saw_deadline
+            .lock()
+            .unwrap()
+            .push(goat2_host_ports::brain_deadline::call_brain_deadline());
         SurfaceResult::ok(json!({}))
     }
     async fn terminal_clear(
@@ -778,6 +824,14 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("thread.wait");
         SurfaceResult::ok(json!({}))
     }
+    async fn thread_replies_inbox(
+        &self,
+        _: &api::Caller,
+        _: api::ThreadRepliesInboxArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.replies_inbox");
+        SurfaceResult::ok(json!({}))
+    }
     async fn authorize_thread_interrupt(
         &self,
         caller: &api::Caller,
@@ -801,6 +855,17 @@ impl McpHost for Fake {
         _: api::ThreadInterruptArgs,
     ) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.interrupt");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_thread_resend(
+        &self,
+        _: &api::Caller,
+        _: &api::ThreadResendArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn thread_resend(&self, _: &api::Caller, _: api::ThreadResendArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.resend");
         SurfaceResult::ok(json!({}))
     }
     async fn thread_stop(&self, _: &api::Caller, _: api::ThreadStopArgs) -> SurfaceResult {
@@ -957,6 +1022,14 @@ impl McpHost for Fake {
     async fn bot_notes_read(&self, _: &api::Caller, _: api::BotNotesReadArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("bot.notes_read");
         SurfaceResult::ok(json!({}))
+    }
+    async fn bot_proposals(&self, _: &api::Caller, _: api::BotProposalsArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.proposals");
+        SurfaceResult::ok(json!({"botProposals": []}))
+    }
+    async fn bot_propose(&self, _: &api::Caller, _: api::BotProposeArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.propose");
+        SurfaceResult::ok(json!({"proposalId": "proposal"}))
     }
     async fn bot_notes_change(&self, _: &api::Caller, _: api::BotNotesChangeArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("bot.notes_change");
@@ -1158,7 +1231,7 @@ async fn worktree_remove_refusal_releases_and_unknown_retains_key() {
             &url,
             "good",
             "goat_call",
-            json!({"path":"worktree.remove", "args":{"clientRequestId":key, "path":"/a"}}),
+            json!({"path":"worktree.remove", "args":{"clientRequestId":key, "path":abs_path("/a")}}),
         )
     };
     host.remove_outcome.store(1, Ordering::SeqCst);
@@ -1751,10 +1824,14 @@ fn registry_examples_decode() {
                 }
                 "thread.list" => serde_json::from_value::<api::ThreadListArgs>(a).map(|_| ()),
                 "thread.wait" => serde_json::from_value::<api::ThreadWaitArgs>(a).map(|_| ()),
+                "thread.replies_inbox" => {
+                    serde_json::from_value::<api::ThreadRepliesInboxArgs>(a).map(|_| ())
+                }
                 "thread.stop" => serde_json::from_value::<api::ThreadStopArgs>(a).map(|_| ()),
                 "thread.interrupt" => {
                     serde_json::from_value::<api::ThreadInterruptArgs>(a).map(|_| ())
                 }
+                "thread.resend" => serde_json::from_value::<api::ThreadResendArgs>(a).map(|_| ()),
                 "queued_run.start" => {
                     serde_json::from_value::<api::QueuedRunStartArgs>(a).map(|_| ())
                 }
@@ -1835,6 +1912,8 @@ fn registry_examples_decode() {
                     serde_json::from_value::<goat2_contracts::DecisionEscalateInput>(a).map(|_| ())
                 }
                 "bot.notes_read" => serde_json::from_value::<api::BotNotesReadArgs>(a).map(|_| ()),
+                "bot.propose" => serde_json::from_value::<api::BotProposeArgs>(a).map(|_| ()),
+                "bot.proposals" => serde_json::from_value::<api::BotProposalsArgs>(a).map(|_| ()),
                 "bot.notes_change" => {
                     serde_json::from_value::<api::BotNotesChangeArgs>(a).map(|_| ())
                 }
@@ -2051,6 +2130,41 @@ fn registry_examples_decode() {
     }
 }
 
+#[tokio::test]
+async fn bot_proposal_paths_dispatch_through_mcp() {
+    let (url, host) = serve().await;
+    let created = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path":"bot.propose", "args":{
+            "name":"Helper", "purpose":"Help", "reason":"Useful", "clientRequestId":"proposal-1"
+        }}),
+    )
+    .await;
+    assert_eq!(created["status"], "ok", "{created}");
+    let listed = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path":"bot.proposals", "args":{"clientRequestId":"proposal-1"}}),
+    )
+    .await;
+    assert_eq!(listed["status"], "ok", "{listed}");
+    for path in ["bot.propose", "bot.proposals"] {
+        let described = call(&url, "good", "goat_describe", json!({"path":path})).await;
+        assert_eq!(described["value"]["entry"]["available"]["now"], false);
+        assert!(
+            described["value"]["entry"]["available"]["reason"]
+                .as_str()
+                .is_some()
+        );
+    }
+    let routes = host.routes.lock().unwrap();
+    assert!(routes.contains(&"bot.propose"));
+    assert!(routes.contains(&"bot.proposals"));
+}
+
 /// thread.send names only the modes this build knows: an unknown one (`queue`, P0 "An invalid
 /// send argument locks a thread until GOAT restarts") is `invalid_params` naming the argument,
 /// never reaches the host and never quotes the value back.
@@ -2225,7 +2339,11 @@ fn registry_schema_fields_match_structs() {
         match e["path"].as_str().unwrap() {
             "thread.fork" => fields::<api::ThreadForkArgs>(e),
             "thread.merge_back" => fields::<api::ThreadMergeBackArgs>(e),
-            "thread.organize" => fields::<goat2_contracts::ThreadOrganizeInput>(e),
+            "thread.organize" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["host"] = json!("peer-b");
+                fields_of::<goat2_contracts::ThreadOrganizeInput>(e, args);
+            }
             "thread.start" => {
                 // Absent-only optional fields are omitted on the wire when None (C5-41).
                 let mut full = e.clone();
@@ -2257,7 +2375,8 @@ fn registry_schema_fields_match_structs() {
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
             "origin.report" => fields::<api::OriginReportArgs>(e),
-            "thread.send" => fields::<api::ThreadSendArgs>(e),
+            // The second example sets the reply wait fields, which are omitted when absent.
+            "thread.send" => fields_of::<api::ThreadSendArgs>(e, e["examples"][1]["args"].clone()),
             "worktree.list" => fields::<api::WorktreeListArgs>(e),
             "thread.send_attachments" => fields::<api::ThreadSendAttachmentsArgs>(e),
             "attachment.prepare_upload" => fields::<api::AttachmentPrepareUploadArgs>(e),
@@ -2301,14 +2420,20 @@ fn registry_schema_fields_match_structs() {
             ),
             "thread.turn_diff" => fields::<api::ThreadTurnDiffArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
+            "thread.replies_inbox" => fields::<api::ThreadRepliesInboxArgs>(e),
             "thread.wait" => fields_of::<api::ThreadWaitArgs>(
                 e,
-                json!({"threadId": "<threadId>", "timeoutMs": 60000, "host": "peer-a"}),
+                json!({"threadId": "<threadId>", "timeoutMs": 60000, "host": "peer-a",
+                    "afterSeq": 41, "inputId": "<inputId>", "returnReply": true}),
             ),
             // The second example names a host, so every optional field is set.
             "thread.stop" => fields_of::<api::ThreadStopArgs>(e, e["examples"][1]["args"].clone()),
             "thread.interrupt" => {
                 fields_of::<api::ThreadInterruptArgs>(e, e["examples"][1]["args"].clone())
+            }
+            // The second example names a host, so every field is set.
+            "thread.resend" => {
+                fields_of::<api::ThreadResendArgs>(e, e["examples"][1]["args"].clone())
             }
             "queued_run.start" => fields::<api::QueuedRunStartArgs>(e),
             "host.status" => fields::<api::HostStatusArgs>(e),
@@ -2377,6 +2502,7 @@ fn registry_schema_fields_match_structs() {
                 assert_eq!(actual, expected, "handoff.create");
             }
             "bot.notes_read" => fields::<api::BotNotesReadArgs>(e),
+            "bot.propose" => fields::<api::BotProposeArgs>(e),
             "bot.notes_change" => fields::<api::BotNotesChangeArgs>(e),
             "memory.search" => fields::<api::MemorySearchArgs>(e),
             "memory.read" => fields::<api::MemoryReadArgs>(e),
@@ -2555,11 +2681,42 @@ fn registry_schema_fields_match_structs() {
                 e["inputSchema"],
                 goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>()
             ),
+            "bot.proposals" => fields::<api::BotProposalsArgs>(e),
             // The meta tools have no dedicated serde input structs.
             "surface.describe" | "surface.call" => (),
             path => panic!("no schema comparison for {path}"),
         }
     }
+}
+
+/// An absolute path on this OS for a Unix-style test path: "/a" on Unix, "C:\\a" on Windows,
+/// where a path without a drive is not absolute and the router refuses it
+/// (worktree_paths_that_are_not_absolute_are_refused).
+fn abs_path(unix: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{}", unix.replace('/', "\\"))
+    } else {
+        unix.to_owned()
+    }
+}
+
+/// The catalog's worktree and project.clone examples name Unix paths ("/example"). On Windows their
+/// absolute-path fields get a drive so the example is a valid call there too; every other example
+/// is sent as written.
+fn os_example_args(path: &str, args: &Value) -> Value {
+    let mut args = args.clone();
+    let fields: &[&str] = match path {
+        "worktree.inventory" | "worktree.cleanup" => &["repo"],
+        "worktree.remove" => &["path"],
+        "project.clone" => &["targetDir"],
+        _ => &[],
+    };
+    for field in fields {
+        if let Some(value) = args.get(*field).and_then(Value::as_str) {
+            args[*field] = json!(abs_path(value));
+        }
+    }
+    args
 }
 
 /// Exercise the real Service admission and dispatcher over HTTP, with effects confined to Fake.
@@ -2592,7 +2749,7 @@ async fn every_canonical_example_reaches_a_handler() {
                     &url,
                     token,
                     "goat_call",
-                    json!({"path": path, "args": example["args"]}),
+                    json!({"path": path, "args": os_example_args(path, &example["args"])}),
                 )
                 .await
             };
@@ -2680,8 +2837,10 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "origin.report"
                 | "thread.list"
                 | "thread.wait"
+                | "thread.replies_inbox"
                 | "thread.stop"
                 | "thread.interrupt"
+                | "thread.resend"
                 | "thread.report_result"
                 | "user.send"
                 | "request.ask"
@@ -2778,6 +2937,15 @@ async fn every_canonical_example_reaches_a_handler() {
                 "workspace.write" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
+                }
+                "bot.propose" | "bot.proposals" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[path]);
+                    if path == "bot.propose" {
+                        assert_eq!(result["value"]["proposalId"], "proposal");
+                    } else {
+                        assert_eq!(result["value"]["botProposals"], json!([]));
+                    }
                 }
                 "html.list" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
@@ -4083,18 +4251,48 @@ async fn worktree_cleanup_validates_and_replays() {
     let result = invoke(removing.clone()).await;
     assert_eq!(result["status"], "ok");
     assert_eq!(invoke(removing).await, result);
-    let args = json!({"clientRequestId":"k", "repo":"/one"});
+    let args = json!({"clientRequestId":"k", "repo":abs_path("/one")});
     let first = invoke(args.clone()).await;
     assert_eq!(first["status"], "ok");
     assert_eq!(invoke(args).await, first);
     assert_eq!(
-        invoke(json!({"clientRequestId":"k", "repo":"/two"})).await["error"]["reason"],
+        invoke(json!({"clientRequestId":"k", "repo":abs_path("/two")})).await["error"]["reason"],
         "idempotency_mismatch"
     );
     assert_eq!(
         host.routes.lock().unwrap().as_slice(),
         &["worktree.cleanup", "worktree.cleanup"]
     );
+}
+
+/// On Windows a path without a drive ("/a") is not absolute: worktree and project.clone calls naming
+/// one are refused before they reach the host, as a relative path is on every OS.
+#[tokio::test]
+async fn worktree_paths_that_are_not_absolute_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let mut not_absolute = vec!["a", "./a"];
+    if cfg!(windows) {
+        not_absolute.extend(["/a", "\\a", "C:a"]);
+    }
+    for p in not_absolute {
+        for (path, args) in [
+            ("worktree.remove", json!({"clientRequestId":"k", "path":p})),
+            ("worktree.cleanup", json!({"clientRequestId":"k", "repo":p})),
+            ("worktree.inventory", json!({"repo":p})),
+            (
+                "project.clone",
+                json!({"repository":"https://github.com/o/r.git", "targetDir":p, "clientRequestId":"k"}),
+            ),
+        ] {
+            let result = call(&url, "good", "goat_call", json!({"path":path, "args":args})).await;
+            assert_eq!(
+                result["error"]["reason"], "invalid_params",
+                "{path} {p:?}: {result}"
+            );
+        }
+    }
+    assert!(host.routes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -4110,27 +4308,27 @@ async fn worktree_remove_validates_authorizes_and_replays() {
         )
     };
     for bad in [
-        json!({"path":"/a"}),
-        json!({"clientRequestId":"", "path":"/a"}),
+        json!({"path":abs_path("/a")}),
+        json!({"clientRequestId":"", "path":abs_path("/a")}),
         json!({"clientRequestId":"k"}),
-        json!({"clientRequestId":"k", "path":"/a", "threadId":"t"}),
-        json!({"clientRequestId":"k", "path":"/a", "host":"remote"}),
-        json!({"clientRequestId":"k", "path":"/a", "extra":true}),
+        json!({"clientRequestId":"k", "path":abs_path("/a"), "threadId":"t"}),
+        json!({"clientRequestId":"k", "path":abs_path("/a"), "host":"remote"}),
+        json!({"clientRequestId":"k", "path":abs_path("/a"), "extra":true}),
     ] {
         assert_eq!(invoke(bad).await["error"]["reason"], "invalid_params");
     }
     assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
-    let args = json!({"clientRequestId":"k", "path":"/a"});
+    let args = json!({"clientRequestId":"k", "path":abs_path("/a")});
     let first = invoke(args.clone()).await;
     assert_eq!(first["status"], "ok");
     assert_eq!(invoke(args.clone()).await, first);
     assert_eq!(
-        invoke(json!({"clientRequestId":"k", "path":"/b"})).await["error"]["reason"],
+        invoke(json!({"clientRequestId":"k", "path":abs_path("/b")})).await["error"]["reason"],
         "idempotency_mismatch"
     );
     host.deny_workspace_write.store(true, Ordering::SeqCst);
     let used = invoke(args).await;
-    let unused = invoke(json!({"clientRequestId":"new", "path":"/a"})).await;
+    let unused = invoke(json!({"clientRequestId":"new", "path":abs_path("/a")})).await;
     assert_eq!(used, unused);
     assert_eq!(used["error"]["reason"], "not_allowed");
     assert_eq!(host.routes.lock().unwrap().as_slice(), &["worktree.remove"]);
@@ -4449,6 +4647,8 @@ async fn control_plane_paths_are_discoverable_via_describe() {
         (
             "bot",
             vec![
+                "bot.propose",
+                "bot.proposals",
                 "bot.notes_read",
                 "bot.notes_change",
                 "bot.list",
@@ -5606,4 +5806,185 @@ async fn tier1_history_reads_bounded_by_semaphore_of_two() {
         max_in_flight
     );
     assert_eq!(host.history_in_flight.load(Ordering::SeqCst), 0);
+}
+
+/// GOAT2_POOL=1 blocker 1: the router asks the host's brain fence before every registry tool whose
+/// effect is not `read` (each with its own example arguments), so a refused bot changes nothing
+/// and no write tool, present or added later, can skip it. Reads never ask; the containers'
+/// inner calls ask on their own; an open fence lets the writes through.
+#[tokio::test]
+async fn every_non_read_tool_of_a_bot_asks_the_brain_fence_before_it_runs() {
+    let host = Arc::new(Fake::default());
+    host.brain_fenced.store(true, Ordering::SeqCst);
+    let svc = Service::for_test(host.clone());
+    let breaker = circuit_breaker::McpCircuitBreaker::default();
+    // "parent" resolves to a bot caller with an active run.
+    let grant = host.grant("parent").unwrap();
+    let mut fenced = Vec::new();
+    let mut leaked = Vec::new();
+    for e in registry() {
+        let path = e["path"].as_str().unwrap();
+        let args = e["examples"][0]["args"].clone();
+        host.routes.lock().unwrap().clear();
+        host.brain_asks.lock().unwrap().clear();
+        let result = svc.call(&breaker, grant.clone(), path, args).await;
+        if !brain_fenced_path(path, e) {
+            assert!(
+                host.brain_asks.lock().unwrap().iter().all(|p| p != path),
+                "{path} is {} and must not ask the brain fence",
+                e["effect"]
+            );
+            continue;
+        }
+        match &result {
+            SurfaceResult::Error { error } if error.reason == "brain_fenced" => {
+                fenced.push(path.to_owned());
+            }
+            other => leaked.push(format!("{path}: {other:?}")),
+        }
+        assert!(
+            host.routes.lock().unwrap().is_empty(),
+            "{path} reached the host past a refused brain fence"
+        );
+    }
+    assert!(leaked.is_empty(), "not fenced: {leaked:#?}");
+    let expected: Vec<String> = registry()
+        .iter()
+        .filter(|e| e["effect"].as_str() != Some("read"))
+        .map(|e| e["path"].as_str().unwrap().to_owned())
+        .filter(|p| p != "code.run" && p != "surface.call")
+        .collect();
+    assert_eq!(fenced, expected);
+    // Writes that never take Host::fence are fenced here too.
+    for path in [
+        "user.send",
+        "thread.launch",
+        "task.create",
+        "thread.send",
+        "memory.remember",
+        "memory.forget",
+        "schedule.create",
+        "bot.update",
+        "project.create",
+        "workspace.write",
+        "terminal.write",
+        "screen.run",
+        "decision.answer",
+        "origin.report",
+    ] {
+        assert!(fenced.iter().any(|p| p == path), "{path}");
+    }
+
+    // A container's inner write is fenced on its own.
+    let nested = svc
+        .call(
+            &breaker,
+            grant.clone(),
+            "surface.call",
+            json!({"path": "user.send", "args": {"kind": "ack", "text": "hi"}}),
+        )
+        .await;
+    assert!(
+        matches!(&nested, SurfaceResult::Error { error } if error.reason == "brain_fenced"),
+        "{nested:?}"
+    );
+
+    // An open fence (the Pool off, or this machine holds the brain) lets the same writes run.
+    host.brain_fenced.store(false, Ordering::SeqCst);
+    host.routes.lock().unwrap().clear();
+    host.brain_asks.lock().unwrap().clear();
+    let terminal = registry()
+        .iter()
+        .find(|e| e["path"] == "terminal.write")
+        .unwrap();
+    let passed = svc
+        .call(
+            &breaker,
+            grant,
+            "terminal.write",
+            terminal["examples"][0]["args"].clone(),
+        )
+        .await;
+    assert!(
+        !matches!(&passed, SurfaceResult::Error { error } if error.reason == "brain_fenced"),
+        "{passed:?}"
+    );
+    // Asked at the router's entry and again right before the handler.
+    assert_eq!(
+        *host.brain_asks.lock().unwrap(),
+        ["terminal.write", "terminal.write"]
+    );
+    assert_eq!(*host.routes.lock().unwrap(), ["terminal.write"]);
+}
+
+/// Review R1 P1: the brain may move after the router's first check (a person's approval, a slow
+/// authorization): the router asks again right before the handler, the write does not run, and
+/// its key is released so a retry runs once the brain is back.
+#[tokio::test]
+async fn a_brain_lost_after_the_first_check_stops_the_write_and_releases_its_key() {
+    let host = Arc::new(Fake::default());
+    let svc = Service::for_test(host.clone());
+    let breaker = circuit_breaker::McpCircuitBreaker::default();
+    let grant = host.grant("parent").unwrap();
+    let terminal = registry()
+        .iter()
+        .find(|e| e["path"] == "terminal.write")
+        .unwrap();
+    let args = terminal["examples"][0]["args"].clone();
+    assert!(args["clientRequestId"].is_string(), "a keyed write: {args}");
+    *host.brain_passes_left.lock().unwrap() = Some(1);
+    let lost = svc
+        .call(&breaker, grant.clone(), "terminal.write", args.clone())
+        .await;
+    assert!(
+        matches!(&lost, SurfaceResult::Error { error } if error.reason == "brain_fenced"),
+        "{lost:?}"
+    );
+    assert!(
+        host.routes.lock().unwrap().is_empty(),
+        "nothing was written"
+    );
+    assert_eq!(host.brain_asks.lock().unwrap().len(), 2);
+    // The brain is back: the same key runs (the refusal released it).
+    *host.brain_passes_left.lock().unwrap() = None;
+    let retried = svc.call(&breaker, grant, "terminal.write", args).await;
+    assert!(matches!(retried, SurfaceResult::Ok { .. }), "{retried:?}");
+    assert_eq!(*host.routes.lock().unwrap(), ["terminal.write"]);
+}
+
+/// Review R2 P1: the handler of a gated call runs inside the brain deadline its gate confirmed, so
+/// a mutation after a wait in it (terminal, workspace, worktree, screen) is checked against that
+/// absolute deadline; an ungated call (a person's thread, the Pool off) has none.
+#[tokio::test]
+async fn a_gated_handler_runs_inside_its_brain_deadline() {
+    use goat2_host_ports::brain_deadline::{BrainDeadline, wall_now_ms};
+    let host = Arc::new(Fake::default());
+    let svc = Service::for_test(host.clone());
+    let breaker = circuit_breaker::McpCircuitBreaker::default();
+    let terminal = registry()
+        .iter()
+        .find(|e| e["path"] == "terminal.write")
+        .unwrap();
+    let args = |key: &str| {
+        let mut a = terminal["examples"][0]["args"].clone();
+        a["clientRequestId"] = json!(key);
+        a
+    };
+    let deadline = BrainDeadline {
+        until: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        until_wall_ms: wall_now_ms() + 60_000,
+    };
+    *host.brain_deadline_given.lock().unwrap() = Some(deadline);
+    let bot = host.grant("parent").unwrap();
+    let ok = svc.call(&breaker, bot, "terminal.write", args("k1")).await;
+    assert!(matches!(ok, SurfaceResult::Ok { .. }), "{ok:?}");
+    let worker = host.grant("good").unwrap();
+    let ok = svc
+        .call(&breaker, worker, "terminal.write", args("k2"))
+        .await;
+    assert!(matches!(ok, SurfaceResult::Ok { .. }), "{ok:?}");
+    assert_eq!(
+        *host.terminal_saw_deadline.lock().unwrap(),
+        [Some(deadline), None]
+    );
 }

@@ -1519,6 +1519,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: ws,
+        model_override: None,
     };
     let ws = || {
         Some(strategy(
@@ -1592,6 +1593,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: ws(),
+            model_override: None,
         })
         .await
         .unwrap_err();
@@ -1652,6 +1654,7 @@ async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: w,
+        model_override: None,
     };
     // send_input refuses a message over 64 KB after the workspace was recorded.
     let first = t
@@ -1666,6 +1669,7 @@ async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: ws(worktree.clone()),
+            model_override: None,
         })
         .await;
     assert!(
@@ -2139,6 +2143,7 @@ async fn create_cache_write_failure_preserves_saved_launch_across_host_restart()
             context_records: None,
             workspace_strategy: None,
             machine: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -2281,6 +2286,7 @@ async fn remove_worktree_refuses_what_v1_refuses_and_removes_with_a_snapshot() {
             client_request_id: key.into(),
             path: Some(goat2_contracts::ProjectText::parse(&path.to_string_lossy()).unwrap()),
             thread_id: None,
+            machine: None,
             force: force.then_some(true),
             delete_branch: delete_branch.then_some(true),
             delete_unsaved_branch: None,
@@ -2413,6 +2419,7 @@ async fn remove_worktree_keeps_the_default_branch_and_answers_a_retry_from_its_r
             client_request_id: key.into(),
             path: Some(goat2_contracts::ProjectText::parse(&path.to_string_lossy()).unwrap()),
             thread_id: None,
+            machine: None,
             force: force.then_some(true),
             delete_branch: delete_branch.then_some(true),
             delete_unsaved_branch: delete_branch.then_some(true),
@@ -2539,6 +2546,7 @@ async fn a_removal_cut_off_after_its_pending_receipt_replays_unknown() {
         client_request_id: key.into(),
         path: Some(goat2_contracts::ProjectText::parse(&wt.to_string_lossy()).unwrap()),
         thread_id: None,
+        machine: None,
         force: None,
         delete_branch: None,
         delete_unsaved_branch: None,
@@ -2664,6 +2672,7 @@ async fn list_worktrees_shows_snapshots_and_flags_what_it_leaves_out() {
             client_request_id: "ls-remove".into(),
             path: Some(goat2_contracts::ProjectText::parse(&gone.to_string_lossy()).unwrap()),
             thread_id: None,
+            machine: None,
             force: Some(true),
             delete_branch: None,
             delete_unsaved_branch: None,

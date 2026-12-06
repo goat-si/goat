@@ -26,6 +26,21 @@ pub const MESH_CAP_REMOTE_SEND_MODE: &str = "remote_dispatch.send_mode/1";
 /// Peer serves `PeerRpcBody::StopThread` and `PeerRpcBody::InterruptThread`: an agent stops a
 /// thread it launched there without sending it another input.
 pub const MESH_CAP_REMOTE_STOP: &str = "remote_dispatch.stop/1";
+/// Peer serves `PeerRpcBody::CancelThread`: the launcher cancels a thread it launched there the
+/// way `task.cancel` does locally (a running run ends with the given reason and `stoppedBy`, a
+/// start under way does not happen, and the queue is held), so nothing queued runs after it.
+/// A bot whose tools narrowed cancels its remote work this way (lane goat2_p7_host_events S1b).
+pub const MESH_CAP_REMOTE_CANCEL: &str = "remote_dispatch.cancel/1";
+/// Peer serves `PeerRpcBody::OrganizeThread`: an agent pins, snoozes, settles or archives a thread
+/// there (its launch, or any thread for a full peer) under the caller's runtime mode. Older peers
+/// decode `PeerRpcBody` with `deny_unknown_fields`, so the op is sent only to a peer that
+/// advertises this.
+pub const MESH_CAP_REMOTE_ORGANIZE: &str = "remote_dispatch.organize/1";
+/// Peer serves `PeerRpcBody::ResendThread`: an agent answers the "The engine could not start.
+/// Retry or drop?" of a thread there (its launch, or any thread for a full peer) under the
+/// caller's runtime mode. Older peers decode `PeerRpcBody` with `deny_unknown_fields`, so the
+/// op is sent only to a peer that advertises this.
+pub const MESH_CAP_REMOTE_RESEND: &str = "remote_dispatch.resend/1";
 /// Peer serves `PeerRpcBody::DecisionList`, `DecisionRead` and `DecisionAnswer`: an agent lists,
 /// reads and answers the decisions and questions of the threads it launched there, with the
 /// authority a local parent has over its workers' items.
@@ -57,6 +72,10 @@ pub const MESH_CAP_UI_SIDE_CHAT_FORK: &str = "ui_thread_control.side_chat_fork/1
 /// Peer accepts a person's `reorder_pinned_thread` and `stop_held_turn` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_MORE_THREAD_COMMANDS: &str = "ui_thread_control.more_commands/1";
+/// Peer accepts workspace status, restore, change, and handoff over thread control.
+pub const MESH_CAP_UI_THREAD_WORKSPACE: &str = "ui_thread_control.workspace/1";
+pub const MESH_CAP_UI_REMOVE_WORKTREE: &str = "ui_thread_control.remove_worktree/1";
+pub const MESH_CAP_UI_MERGE_RECEIPTS: &str = "ui_thread_control.merge_receipts/1";
 /// Peer mints asset URLs for its own threads' files for a person on another machine
 /// (`ui_asset_open`) and serves their bytes by chunks (`ui_asset_read`).
 pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
@@ -66,6 +85,16 @@ pub const MESH_CAP_UI_REMOTE_SKILLS: &str = "ui_remote_panels.skills/1";
 /// Peer serves a person's `subscribe_preview_frames` for one of its threads on
 /// `/mesh/panel_stream` (latest-only, its own Pause/Private/Stop gate applied before each write).
 pub const MESH_CAP_UI_REMOTE_PREVIEW: &str = "ui_remote_panels.preview/1";
+/// Peer serves a person's `subscribe_preview_frames` with `surface: "browser"` for one of its
+/// threads on `/mesh/panel_stream` (redacted browser frames, zero title/URL, fail-closed on
+/// redaction refusal or local human takeover). Older peers advertising only
+/// [MESH_CAP_UI_REMOTE_PREVIEW] ignore unknown `surface`/`tabId` fields and would stream
+/// desktop CUA frames instead, so browser subscriptions require this capability.
+pub const MESH_CAP_UI_REMOTE_BROWSER_PREVIEW: &str = "ui_remote_panels.browser_preview/1";
+/// Peer serves paired-person `live_view_take_control`, `live_view_release_control`, and
+/// `live_view_input` over an active `/mesh/panel_stream` live-view subscription, with RAII
+/// disconnect/revocation release.
+pub const MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL: &str = "ui_remote_panels.live_view_control/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
@@ -102,16 +131,32 @@ pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
-pub const MESH_CAPABILITIES: [&str; 37] = [
+/// Peer serves `PeerRpcBody::WaitThread`: a reply wait (`thread.wait` with `afterSeq`, `inputId` or
+/// `returnReply`) on one of its threads, under the authorization of a remote `thread.read`
+/// (docs/lanes/goat2_mcp_reply_delivery.md S1). Older peers decode `PeerRpcBody` with
+/// `deny_unknown_fields`, so it is asked only of a peer that advertises this.
+pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
+/// Peer reads `brainFence` on a `/mesh/rpc` request ([crate::rpc::PeerRpcRequest]) and, before it
+/// runs an agent-origin write ([crate::rpc::PeerRpcBody::is_agent_write]) that carries one, checks
+/// it again against its own Pool control record (`GOAT2_POOL=1`): the fence must still be the live
+/// brain lease of the sending machine. Older peers decode the request with `deny_unknown_fields`,
+/// so the Pool's main bot dispatches a write only to a peer that advertises this.
+pub const MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE: &str = "remote_dispatch.brain_fence/1";
+pub const MESH_CAPABILITIES: [&str; 46 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
     MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND,
+    MESH_CAP_REMOTE_WAIT_REPLY,
+    MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE,
     MESH_CAP_REMOTE_DISPATCH_INTERACTION,
     MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_REMOTE_STOP,
+    MESH_CAP_REMOTE_CANCEL,
+    MESH_CAP_REMOTE_ORGANIZE,
+    MESH_CAP_REMOTE_RESEND,
     MESH_CAP_REMOTE_DECISIONS,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
@@ -125,9 +170,16 @@ pub const MESH_CAPABILITIES: [&str; 37] = [
     MESH_CAP_UI_SECRET_ANSWERS,
     MESH_CAP_UI_SIDE_CHAT_FORK,
     MESH_CAP_UI_MORE_THREAD_COMMANDS,
+    MESH_CAP_UI_THREAD_WORKSPACE,
+    MESH_CAP_UI_MERGE_RECEIPTS,
+    // The owner currently verifies managed-record device/inode identity only on Unix.
+    #[cfg(unix)]
+    MESH_CAP_UI_REMOVE_WORKTREE,
     MESH_CAP_UI_ASSETS,
     MESH_CAP_UI_REMOTE_SKILLS,
     MESH_CAP_UI_REMOTE_PREVIEW,
+    MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
+    MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,

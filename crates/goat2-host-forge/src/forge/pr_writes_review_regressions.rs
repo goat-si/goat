@@ -38,7 +38,7 @@ async fn stale_review_revision_is_refused_for_every_non_github_provider_without_
             repository: "org/repo".into(),
             number: 1.try_into().unwrap(),
         };
-        let result = host.pull_request_submit_review("/repo".into(), pr, json!({
+        let result = host.pull_request_submit_review(abs("repo"), pr, json!({
             "verdict":"approve", "body":"", "comments":[], "revision":{"baseSha":"abc1234", "headSha":"deadbeef"}
         })).await;
         assert!(
@@ -80,6 +80,6 @@ async fn github_review_with_revision_remains_available() {
         repository: "org/repo".into(),
         number: 1.try_into().unwrap(),
     };
-    host.pull_request_submit_review("/repo".into(), pr, json!({"verdict":"approve", "body":"", "comments":[], "revision":{"baseSha":"abc1234", "headSha":"deadbeef"}})).await.unwrap();
+    host.pull_request_submit_review(abs("repo"), pr, json!({"verdict":"approve", "body":"", "comments":[], "revision":{"baseSha":"abc1234", "headSha":"deadbeef"}})).await.unwrap();
     assert_eq!(*backend.0.lock().unwrap(), ["pr.submit_review"]);
 }

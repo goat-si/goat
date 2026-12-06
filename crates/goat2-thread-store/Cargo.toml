@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Crash-test hooks that write thread data without the write gate (testing::create_thread_stopping_after).
+# Off in product builds and enabled by no crate: this crate's tests reach the hook through cfg(test)
+# (src/crash_create_tests.rs), so the crate needs no self dev-dependency (scripts/check-layers.py).
+testing = []
+
 [dependencies]
 goat2-contracts = { path = "../goat2-contracts" }
 goat2-secret-redaction = { path = "../goat2-secret-redaction" }
@@ -20,6 +26,10 @@ zstd = "0.13"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Windows file identity of the open goat.jsonl handle (store.rs file_id).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,0 +1,100 @@
+{
+  "$defs": {
+    "BotFace": {
+      "description": "A bot's face, drawn by `packages/bot-face`.",
+      "properties": {
+        "color": {
+          "type": "string"
+        },
+        "goat": {
+          "description": "The GOAT mark instead of a generated face.",
+          "type": "boolean"
+        },
+        "shape": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "shape",
+        "color",
+        "goat"
+      ],
+      "type": "object"
+    },
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    },
+    "BotProposalStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "accepted",
+            "dismissed",
+            "expired"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A proposed member bot awaiting a person's decision.",
+  "properties": {
+    "botId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "expiresAt": {
+      "type": "string"
+    },
+    "face": {
+      "$ref": "#/$defs/BotFace"
+    },
+    "instructions": {
+      "maxLength": 16384,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "proposalId": {
+      "type": "string"
+    },
+    "purpose": {
+      "type": "string"
+    },
+    "reason": {
+      "maxLength": 1000,
+      "minLength": 1,
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/BotProposalStatus"
+    }
+  },
+  "required": [
+    "proposalId",
+    "name",
+    "face",
+    "purpose",
+    "reason",
+    "expiresAt",
+    "status"
+  ],
+  "title": "BotProposal",
+  "type": "object"
+}

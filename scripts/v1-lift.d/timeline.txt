@@ -3,13 +3,13 @@ apps/web/src/components/chat/WorkLog.tsx
 apps/web/src/components/chat/TurnFoldLabel.tsx
 apps/web/src/components/chat/TimelineWorkGroupRows.tsx
 apps/web/src/components/chat/TimelineWorkGroupRows.logic.ts
-adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx a7ea1bb9ab7d4757951374584fcb7135303cb33e23dc442a9363efb9fcc2a205
+adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx 64e021c25e61b7bf543f2034e09c6fbce5d330b52a0c5f19e1c77a5f083babab  # GOAT 2 (goat2_chat_media_parity S2): render inline promoted generated/viewed tool images via seam ViewedToolImages (2-line hook, timelineWorkEntryRowAdaptation.test.ts)
 apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts
 apps/web/src/components/chat/TimelineRowParts.tsx
 apps/web/src/components/chat/TimelineToolActivityIcon.tsx
 apps/web/src/components/chat/selectionClick.ts
 apps/web/src/components/chat/timelineRowContext.ts
-adapted:apps/web/src/components/chat/MessagesTimeline.logic.ts 86ff42d8dc114d666795a008fbbebe93c80ef3ca43ca926718367ec2f5d52647  # GOAT 2: memory activity in timeline work
+adapted:apps/web/src/components/chat/MessagesTimeline.logic.ts d517ea94509d28044c59bb8633797b689afe9055a32a74338aef5b1c1c6abadd  # GOAT 2: memory activity in timeline work; goat2_chat_media_parity S2: promote completed generated/viewed tool output images inline below collapsed work groups; multi-segment turn copy text
 adapted:apps/web/src/components/ui/button.tsx 0fe61e17595ca8ee47a85431633690f8ac3f47eeebb79bfa53061044e5da8403  # GOAT 2 PERF-P0-04: no standing will-change (docs/parity/button-will-change.md)
 apps/web/src/components/ui/spinner.tsx
 apps/web/src/components/ui/popover.tsx
@@ -31,7 +31,7 @@ adapted:apps/web/src/components/chat/goatThreadCalls.ts f0d467e51d0c82f131730ad3
 apps/web/src/components/chat/terminalAssistantMessages.ts
 apps/web/src/components/chat/useNoticeCutOff.ts
 apps/web/src/components/chat/MessagesTimeline.toolCallVisibility.ts
-apps/web/src/components/chat/AssistantCitationSource.tsx
+adapted:apps/web/src/components/chat/AssistantCitationSource.tsx 202808069ca38a052db882e52530af5da516fa368c4d60b7caceb8bfe6d1c72f  # GOAT 2 Q21: guard inactive highlight styles
 apps/web/src/components/chat/WorktreeSetupCard.tsx
 apps/web/src/components/pullRequest/pullRequestIcons.tsx
 apps/web/src/lib/sentFromNavigation.ts
@@ -128,15 +128,15 @@ apps/web/src/components/ProjectMonogram.tsx
 apps/web/src/projectIdentity.ts
 apps/web/src/projectIconColors.ts
 # wp7 (owner 2026-11-29 direction: the whole thread view from v1): MessagesTimeline and its message rows
-adapted:apps/web/src/components/chat/MessagesTimeline.tsx ddf494f0d46f3fb265474ae069648ecffe37deefb6a8a918726a183dc9475d49  # GOAT 2: memory activity in timeline work
-adapted:apps/web/src/components/chat/TimelineAssistantRows.tsx 94bc3948d5598e39f4b1ce322f1d25c968fd5020b1a3f9af8491246272f66242  # GOAT 2: show the final-answer card with run-specific host diff statistics and checkpoint-reverted badge
-adapted:apps/web/src/components/chat/TimelineUserMessageRow.tsx 5a59ce66b9a8b94a912a3442ba9f0551b1a33ef9a2450cf09d2edaaa4fe0f86a  # GOAT 2: composer action in the message footer; memory rendered as timeline work; focusable unavailable checkpoint controls while checkpoints load or fail
+adapted:apps/web/src/components/chat/MessagesTimeline.tsx eeb9b595bd124d2fa626a2e138ea9714adf70ec77b104f862d5a554fb14ce607  # GOAT 2: memory activity in timeline work; useTimelineEndPin viewport binding, liveFollowEnabled initialScrollAtEnd guard, data-timeline-ready (b741d5754e5)
+adapted:apps/web/src/components/chat/TimelineAssistantRows.tsx 98aa9a406852181310f6032218c713d033ff1b23e286ec6a15918b73045c29fd  # GOAT 2: plan card live-html visuals keyed by the plan row (ChatMarkdownVisualScopeContext); show the final-answer card with run-specific host diff statistics and checkpoint-reverted badge; goat2_chat_media_parity S2: render assistant_message attachments inline via MessageMediaGrid / InlineAudioPreview / file chips; multi-segment turn copy text
+adapted:apps/web/src/components/chat/TimelineUserMessageRow.tsx cf379ca26b09f1f35c7e756f334d7473b8ed0b389915b7436eb3608a021c7292  # GOAT 2: composer action in the message footer; memory rendered as timeline work; focusable unavailable checkpoint controls while checkpoints load or fail; goat2_chat_media_parity S2: standalone natural-aspect-ratio and 2/3/4+ collage attachments via MessageMediaGrid
 adapted:apps/web/src/components/chat/TimelineUserMessageRow.logic.ts bee8166c8066339a0aa5ddad7d33c7a3a6335d7926f897a053f46a9b9e9d862c  # GOAT 2: a bare @path file mention links like a composer-picked file (seam/goat2/timeline/messageFileMentions.ts)
 apps/web/src/components/chat/MessageCopyButton.tsx
 apps/web/src/components/chat/ThreadActivityAnnouncer.tsx
 apps/web/src/components/chat/TimelineHistoryControl.tsx
 apps/web/src/components/chat/TimelineListFooter.tsx
-apps/web/src/components/chat/TimelineMinimap.tsx
+adapted:apps/web/src/components/chat/TimelineMinimap.tsx 35f2a846b4c61a8977cb94067802f81ea4659d0f47b62366fedf0826eba8671c  # GOAT 2: subscribe to navigation availability, read live targets
 apps/web/src/components/chat/TimelineSentByLabel.tsx
 adapted:apps/web/src/components/chat/TurnThreadCards.tsx 21f5400d4c8cb6b86994e24d4f3da4c098f4b9386c066e2e858643081c50fd5e  # GOAT 2 (goat2_turn_thread_cards_remote d22aaf04cd): a card for a thread on another machine shows that machine's live card and opens it like the sidebar; goat2_mobile_dispatched_threads_vis: a reloaded turn reads the launch call's kept output to place its thread
 adapted:apps/web/src/components/chat/turnThreadTargets.ts 63271e7280414e1286beb53f94635399a72626c8d6fce7d15d54f702f5b113f3  # GOAT 2 (goat2_turn_thread_cards_remote d22aaf04cd): a card for a thread on another machine shows that machine's live card and opens it like the sidebar; goat2_mobile_dispatched_threads_vis: a reloaded turn reads the launch call's kept output to place its thread
@@ -149,7 +149,9 @@ apps/web/src/components/chat/threadFind.ts
 apps/web/src/components/chat/useDisclosureReveal.ts
 apps/web/src/components/chat/useSentCallReveal.ts
 apps/web/src/components/chat/useTallEnoughToFold.ts
-apps/web/src/components/chat/useTimelineEndPin.ts
+adapted:apps/web/src/components/chat/useTimelineEndPin.ts 26f0b6a052a90fb3ada89aec2055fa38e29f619b5d83fdffd9cf3f86eb8f3cd8  # GOAT 2: harden end-pin follow release via TimelineViewport + viewportHeight clamp guard + reset viewport scroll baseline on LegendList scrollAdjust
+adapted:apps/web/src/components/chat/timelineScrollTarget.ts 36f1e9dca618246558c55a69b52d9d92b3c0af87f24bc359d0b587981d714cfa  # GOAT 2: ignore browser scrollTop clamp when viewport clientHeight grows (composer shrink on turn start)
+adapted:apps/web/src/components/chat/timelineViewport.ts 502909345c032f4058f81701cdce48a2ae9f3c8cbe76bb95e756a60c4d9c0222  # GOAT 2: pass viewportHeight (clientHeight) to upward scroll detector and expose resetScrollBaseline for LegendList scrollAdjust
 apps/web/src/components/chat/useTimelinePositionRestore.ts
 apps/web/src/components/chat/useTimelineRows.ts
 apps/web/src/lib/preserveReadingPosition.ts
@@ -162,7 +164,7 @@ apps/web/src/lib/surfaceShortcutKey.ts
 apps/web/src/components/chat/useAssistantCitationTarget.ts
 apps/web/src/components/chat/useDeferredWorkLoading.ts
 apps/web/src/components/chat/useThreadFindNavigation.ts
-apps/web/src/components/chat/threadFindHighlights.ts
+adapted:apps/web/src/components/chat/threadFindHighlights.ts 002077a705cc356a8cc1c8891968ef1e77d3b3f33ac2209c137c4360f4da6b13  # GOAT 2 Q21: guard inactive highlight styles
 apps/web/src/components/chat/useThreadFindPositionReader.ts
 apps/web/src/components/chat/threadFindStore.ts
 apps/web/src/components/chat/threadFindPosition.ts

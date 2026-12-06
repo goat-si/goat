@@ -83,7 +83,7 @@ class ScreenError extends __guestError {
     Object.defineProperty(this, 'code', { value: code, enumerable: true, writable: true, configurable: true });
     Object.defineProperty(this, 'nothingSent', { value: nothingSent, enumerable: true, writable: true, configurable: true });
     if (host)
-      for (const key of ['callId', 'effectStarted', 'nextStep', 'safety', 'refused', 'detail', 'evidence', 'receipts', 'limit'])
+      for (const key of ['callId', 'effectStarted', 'nextStep', 'safety', 'refused', 'detail', 'rawCode', 'recoveryAction', 'retryAfterMs', 'evidence', 'receipts', 'limit'])
         if (host[key] !== undefined)
           Object.defineProperty(this, key, { value: __guestValue(host[key]), enumerable: true, writable: true, configurable: true });
   }
@@ -274,7 +274,7 @@ const __checked = async (method, arg, queued = false) => {
     throw error;
   }
 };
-const __verdict = (reply) => reply.c === 'confirmed' ? 'confirmed' : reply.c === 'suspected_noop' ? 'suspected_noop' : 'unverifiable';
+const __verdict = (reply) => reply.c === 'confirmed' ? 'confirmed' : reply.c === 'suspected_noop' ? 'suspected_noop' : reply.c === 'refused' ? 'refused' : 'unverifiable';
 const __keys = (key, tab) => {
   if (typeof key !== 'string' || key.length === 0)
     throw new ScreenError('invalid_argument', 'A key must be a nonempty string; nothing was sent.', true);
@@ -329,6 +329,7 @@ const __winPt = (arg) =>
   Array.isArray(arg.window) && arg.window.length === 2;
 const __handles = new WeakMap();
 const __currentObservations = new Map();
+const __sharedObservations = new Map();
 const __lowInputResolvers = new WeakMap();
 const __lowTargetInputs = new Set(['click', 'right_click', 'hover', 'drag', 'scroll', 'select_text',
   'set_value', 'press_key', 'type_text', 'select', 'tab_upload', 'tab_fill_secret']);
@@ -424,6 +425,171 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   },
 });
 
+// Read-only DOM chain evaluator for semantic locators (CSS filter/nth/count/text and cap-truncated getByRole fallback).
+const __buildLocatorEvalExpr = (steps, mode) => {
+  const payload = __safeStringify({ steps, mode });
+  return `(() => {
+    const spec = ${payload};
+    const norm = (s) => String(s ?? '').replace(/\\s+/g, ' ').trim();
+    const textOf = (el) => norm(el.innerText ?? el.textContent ?? '');
+    const implicitRole = (el) => {
+      const explicit = el.getAttribute && el.getAttribute('role');
+      if (explicit && explicit.trim()) return explicit.trim().split(/\\s+/)[0].toLowerCase();
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'button') return 'button';
+      if (tag === 'a' && el.hasAttribute && el.hasAttribute('href')) return 'link';
+      if (tag === 'textarea') return 'textbox';
+      if (tag === 'select') return 'combobox';
+      if (tag === 'li') return 'listitem';
+      if (tag === 'tr') return 'row';
+      if (tag === 'td') return 'cell';
+      if (tag === 'th') return 'columnheader';
+      if (tag === 'main') return 'main';
+      if (tag === 'nav') return 'navigation';
+      if (tag === 'dialog') return 'dialog';
+      if (tag === 'img') return 'img';
+      if (/^h[1-6]$/.test(tag)) return 'heading';
+      if (tag === 'input') {
+        const t = (el.getAttribute('type') || 'text').toLowerCase();
+        if (t === 'button' || t === 'submit' || t === 'reset') return 'button';
+        if (t === 'checkbox') return 'checkbox';
+        if (t === 'radio') return 'radio';
+        if (t === 'search') return 'searchbox';
+        if (t === 'number') return 'spinbutton';
+        if (t === 'range') return 'slider';
+        if (t !== 'hidden') return 'textbox';
+      }
+      const ce = el.getAttribute && el.getAttribute('contenteditable');
+      if (ce === '' || ce === 'true') return 'textbox';
+      return '';
+    };
+    const accessibleName = (el) => {
+      const ariaLabel = el.getAttribute && el.getAttribute('aria-label');
+      if (ariaLabel && ariaLabel.trim()) return norm(ariaLabel);
+      const labelledBy = el.getAttribute && el.getAttribute('aria-labelledby');
+      if (labelledBy && labelledBy.trim()) {
+        const parts = labelledBy.trim().split(/\\s+/).map((id) => {
+          const ref = document.getElementById(id);
+          return ref ? textOf(ref) : '';
+        }).filter(Boolean);
+        if (parts.length) return norm(parts.join(' '));
+      }
+      if (el.labels && el.labels.length) {
+        const parts = Array.from(el.labels).map(textOf).filter(Boolean);
+        if (parts.length) return norm(parts.join(' '));
+      }
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'input') {
+        const t = (el.getAttribute('type') || 'text').toLowerCase();
+        if ((t === 'button' || t === 'submit' || t === 'reset') && el.value) return norm(el.value);
+        const ph = el.getAttribute('placeholder');
+        if (ph) return norm(ph);
+      }
+      if (tag === 'textarea') {
+        const ph = el.getAttribute('placeholder');
+        if (ph) return norm(ph);
+      }
+      const alt = el.getAttribute && el.getAttribute('alt');
+      if (alt) return norm(alt);
+      const title = el.getAttribute && el.getAttribute('title');
+      const txt = textOf(el);
+      return txt || (title ? norm(title) : '');
+    };
+    const uniqueSelector = (el) => {
+      if (!el || el.nodeType !== 1) return null;
+      if (el === document.documentElement) return 'html';
+      const parts = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1 && cur !== document.documentElement) {
+        const parent = cur.parentElement;
+        if (!parent) return null;
+        let idx = 1;
+        let sib = cur.previousElementSibling;
+        while (sib) { idx++; sib = sib.previousElementSibling; }
+        parts.unshift(':nth-child(' + idx + ')');
+        cur = parent;
+      }
+      if (cur !== document.documentElement) return null;
+      const sel = 'html > ' + parts.join(' > ');
+      return document.querySelector(sel) === el ? sel : null;
+    };
+    let nodes = [document];
+    for (const step of spec.steps) {
+      if (step.kind === 'css') {
+        const next = [];
+        const seen = new Set();
+        for (const root of nodes) {
+          let found;
+          try { found = root.querySelectorAll(step.selector); }
+          catch (_) { return { status: 'invalid_selector' }; }
+          for (const el of found) {
+            if (!seen.has(el)) { seen.add(el); next.push(el); }
+          }
+        }
+        nodes = next;
+      } else if (step.kind === 'role') {
+        const wantedRole = String(step.role).toLowerCase();
+        const next = [];
+        const seen = new Set();
+        for (const root of nodes) {
+          const all = root.querySelectorAll('*');
+          for (const el of all) {
+            if (seen.has(el)) continue;
+            if (implicitRole(el) !== wantedRole) continue;
+            if (step.name !== undefined) {
+              const label = accessibleName(el);
+              const txt = textOf(el);
+              if (step.exact) {
+                if (label !== step.name && txt !== step.name) continue;
+              } else {
+                const needle = step.name.toLowerCase();
+                if (!label.toLowerCase().includes(needle) && !txt.toLowerCase().includes(needle)) continue;
+              }
+            }
+            seen.add(el);
+            next.push(el);
+          }
+        }
+        nodes = next;
+      } else if (step.kind === 'filter') {
+        if (step.hasText !== undefined) {
+          const needle = step.hasText.toLowerCase();
+          nodes = nodes.filter((el) => el !== document && textOf(el).toLowerCase().includes(needle));
+        }
+      } else if (step.kind === 'nth') {
+        const idx = step.index < 0 ? nodes.length + step.index : step.index;
+        nodes = idx >= 0 && idx < nodes.length ? [nodes[idx]] : [];
+      }
+    }
+    nodes = nodes.filter((el) => el && el.nodeType === 1);
+    if (spec.mode === 'count') return { status: 'ok', count: nodes.length };
+    if (nodes.length === 0) return { status: 'missing' };
+    if (nodes.length > 1) return { status: 'ambiguous', count: nodes.length };
+    if (spec.mode === 'text') return { status: 'ok', text: textOf(nodes[0]) };
+    const sel = uniqueSelector(nodes[0]);
+    return sel ? { status: 'ok', selector: sel } : { status: 'missing' };
+  })()`;
+};
+
+const __dragPoint = (pt, what) => {
+  const checked = __only(what, pt, ['x', 'y']);
+  if (!Number.isFinite(checked.x) || !Number.isFinite(checked.y))
+    throw new ScreenError('invalid_argument', what + ' requires finite numeric x and y; nothing was sent.', true);
+  return { x: checked.x, y: checked.y };
+};
+const __dragSteps = (steps) => {
+  if (steps === undefined) return undefined;
+  if (!Number.isInteger(steps) || steps < 1 || steps > 64)
+    throw new ScreenError('invalid_argument', 'drag steps must be an integer from 1 to 64; nothing was sent.', true);
+  return steps;
+};
+const __dragPath = (path) => {
+  if (path === undefined) return undefined;
+  if (!Array.isArray(path) || path.length < 2 || path.length > 64)
+    throw new ScreenError('invalid_argument', 'drag path must be an array of 2 to 64 {x, y} points; nothing was sent.', true);
+  return path.map((pt) => __dragPoint(pt, 'drag path point'));
+};
+
 const __target = (binding, note, owner, extraProps = {}) => {
   const bindingKey = __bindingKeys.get(binding);
   if (bindingKey === undefined) throw new ScreenError('unknown_outcome', 'Target binding was not retained; observe before retrying.', false);
@@ -434,7 +600,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
   let currentNote = note;
   const tab = ref.kind === 'tab';
   const observationKey = __jsonStringify([ref.kind, ref.environmentId, ref.runId, ref.turnId, ref.id]);
-  const seen = { observation: undefined, image: undefined, replaced: false, retired: false };
+  const priorSharedObs = __sharedObservations.get(observationKey);
+  const reusedObs = priorSharedObs && priorSharedObs.targetRef && priorSharedObs.targetRef.generation === ref.generation ? priorSharedObs : undefined;
+  const seen = { observation: reusedObs, image: undefined, replaced: false, retired: false };
+  let observationDirty = false;
+  let observationScope;
   const preflight = (arg) => {
     if (!__inputFits(__safeStringify([{ ...arg, targetRef: ref }])))
       throw new ScreenError('invalid_argument', 'Input exceeds the remaining call or argument limit; nothing was sent.', true);
@@ -443,7 +613,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
   const retire = () => { if (seen.image) seen.retired = true; seen.image = undefined; };
   // Older call forms reach the host directly.
   const call = (method, arg = {}) => {
-    if (tab && __inputs.has(method) && method !== 'click' && method !== 'right_click') retire();
+    if (tab && __inputs.has(method)) {
+      observationDirty = true;
+      if (method !== 'click' && method !== 'right_click') retire();
+    }
     const withRegion =
       !tab &&
       __pointerMethods.has(method) &&
@@ -477,25 +650,71 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return value;
     });
   };
-  const act = async (name, method, arg, verify = false) => {
-    if (tab && method !== 'click' && method !== 'right_click') retire();
+  const act = async (name, method, arg, verify = false, throwOnRefusal = false) => {
+    if (tab) {
+      observationDirty = true;
+      if (method !== 'click' && method !== 'right_click') retire();
+    }
     const reply = await __checked(method, { ...arg, targetRef: ref }, !tab && __batchable.has(method) && (__batchWithoutTarget.has(method) || arg.elementRef !== undefined || 'x' in arg));
-    const verdict = __verdict(reply);
-    __remember({ call: name, verdict });
-    const result = done(reply, arg, verify);
+    const result = done(reply, arg, verify, throwOnRefusal);
+    if (result && result.verdict === 'refused') {
+      __remember({ call: name, verdict: 'refused', refusalCode: result.refusalCode, nothingSent: result.nothingSent });
+    } else {
+      __remember({ call: name, verdict: __verdict(reply) });
+    }
     __doneCallIds.set(result, __replyCallIds.get(reply));
     return result;
   };
-  const done = (reply, arg, verify = false) => {
+  const done = (reply, arg, verify = false, throwOnRefusal = false) => {
     const verdict = __verdict(reply);
     const value = reply.v;
+    const debug = __debug || arg.verify === true || verify;
+    if (reply.c === 'refused') {
+      const r = reply.r && typeof reply.r === 'object' ? reply.r : {};
+      if (r.recoverable !== false) {
+        const effectStarted = r.effectStarted === true;
+        const nothingSent = r.nothingSent !== false && !effectStarted;
+        const code = typeof r.code === 'string' ? r.code : 'driver_refused';
+        const refusalCode = typeof r.refusalCode === 'string' ? r.refusalCode : 'driver_refused_unknown';
+        const recoveryAction = r.recoveryAction === 'retry' ? 'retry' : 'use_different_tool';
+        const reason = typeof r.reason === 'string' ? r.reason : 'The driver refused this step before input was sent.';
+        const nextStep = typeof r.nextStep === 'string' ? r.nextStep : 'Re-observe and continue with an alternative route.';
+        if (throwOnRefusal === true || arg.throwOnRefusal === true) {
+          throw new ScreenError(code, reason, nothingSent, {
+            effectStarted,
+            nextStep,
+            detail: refusalCode,
+            rawCode: refusalCode,
+            recoveryAction,
+            ...(Number.isSafeInteger(r.retryAfterMs) ? { retryAfterMs: r.retryAfterMs } : {}),
+            ...(reply.e?.length ? { evidence: reply.e } : {}),
+          });
+        }
+        return {
+          ok: false,
+          verdict: 'refused',
+          recoverable: true,
+          effectStarted,
+          nothingSent,
+          code,
+          refusalCode,
+          recoveryAction,
+          reason,
+          nextStep,
+          ...(typeof r.nextCall === 'string' ? { nextCall: r.nextCall } : {}),
+          ...(typeof r.playbook === 'string' ? { playbook: r.playbook } : {}),
+          ...(Number.isSafeInteger(r.retryAfterMs) ? { retryAfterMs: r.retryAfterMs } : {}),
+          ...(reply.w?.length ? { warnings: reply.w } : {}),
+          ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}),
+        };
+      }
+    }
     const isObj = value !== null && typeof value === 'object' && !Array.isArray(value);
     const observed = [...(isObj && Array.isArray(value._observed) ? value._observed : []), ...(reply.e ?? [])];
     const opened = [...new Set(observed.filter((line) => /^observed:window_opened:\d{1,16}$/.test(line)).map((line) => line.split(':')[2]))];
     const closed = observed.includes('observed:window_closed') && currentWindowId !== undefined ? [String(currentWindowId)] : [];
     const unchanged = isObj && value.pressed === false ? 'already in that state; nothing was sent' : '';
     const note = [unchanged, opened.length ? 'windows opened [' + opened.slice(0, 4).join(', ') + ']' : '', closed.length ? 'closed [' + closed.join(', ') + ']' : ''].filter(Boolean).join(' / ');
-    const debug = __debug || arg.verify === true || verify;
     return { ok: true, verdict, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
 
   };
@@ -694,21 +913,32 @@ const __target = (binding, note, owner, extraProps = {}) => {
     }
     if (observation && Array.isArray(observation.elements)) {
       seen.observation = observation;
+      observationDirty = false;
       __currentObservations.set(observationKey, observation.observationId);
+      __sharedObservations.set(observationKey, observation);
     }
     if (observation && observation.image) { seen.image = observation.image; seen.replaced = false; seen.retired = false; }
     return observation;
   };
   const observe = async (arg = {}) => {
-    const isTabBaseOnly = tab && arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
-      'baseObservationId' in arg && !('mode' in arg) && !('ref' in arg) && !('elementRef' in arg) &&
-      !('point' in arg) && !('x' in arg) && !('selector' in arg) && !('targetRef' in arg) &&
+    const isTabModernObserve = tab && arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
+      ('baseObservationId' in arg || 'selector' in arg) && !('mode' in arg) && !('ref' in arg) && !('elementRef' in arg) &&
+      !('point' in arg) && !('x' in arg) && !('targetRef' in arg) &&
       !('sourceRef' in arg) && !('deltaY' in arg) && !('deltaX' in arg) && !('urlIncludes' in arg) && !('loadState' in arg);
-    if (__legacy(arg) && !isTabBaseOnly) {
+    if (__legacy(arg) && !isTabModernObserve) {
       try { const { elements: _elements, ...value } = remember(await call(tab ? 'observe' : 'get_accessibility_tree', arg)); return value; }
       catch (raw) { if (!tab && arg.after === undefined) seen.observation = undefined; throw __error(raw); }
     }
-    __only('observe options', arg, tab ? ['diff', 'screenshot', 'interactiveOnly', 'fullPage', 'scope', 'baseObservationId'] : ['diff', 'screenshot', 'interactiveOnly', 'after', 'query', 'depth', 'within']);
+    __only('observe options', arg, tab ? ['diff', 'screenshot', 'interactiveOnly', 'fullPage', 'scope', 'selector', 'baseObservationId'] : ['diff', 'screenshot', 'interactiveOnly', 'after', 'query', 'depth', 'within']);
+    if (tab && arg.diff !== undefined && typeof arg.diff !== 'boolean')
+      throw new ScreenError('invalid_argument', 'diff must be a boolean; nothing was sent.', true);
+    if (tab && arg.scope !== undefined && (typeof arg.scope !== 'string' || arg.scope.length === 0))
+      throw new ScreenError('invalid_argument', 'scope must be a nonempty string; nothing was sent.', true);
+    if (tab && arg.selector !== undefined && (typeof arg.selector !== 'string' || arg.selector.length === 0))
+      throw new ScreenError('invalid_argument', 'selector must be a nonempty string; nothing was sent.', true);
+    if (tab && arg.scope !== undefined && arg.selector !== undefined && arg.scope !== arg.selector)
+      throw new ScreenError('invalid_argument', 'Pass either scope or selector, not conflicting values; nothing was sent.', true);
+    const tabScope = tab ? (arg.scope ?? arg.selector) : undefined;
     if (!tab && [arg.after, arg.query, arg.depth, arg.within].filter((each) => each !== undefined).length > 1)
       throw new ScreenError('invalid_argument', 'Pass one of after, query, depth or within; nothing was sent.', true);
     if (!tab && arg.within !== undefined && !seen.observation)
@@ -719,11 +949,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
     const explicitBase = tab && typeof arg.baseObservationId === 'string' && arg.baseObservationId.length > 0 ? arg.baseObservationId : undefined;
     if (tab && arg.baseObservationId !== undefined && explicitBase === undefined)
       throw new ScreenError('invalid_argument', 'baseObservationId must be a nonempty string; nothing was sent.', true);
-    const diff = arg.diff !== false && (explicitBase !== undefined || seen.observation !== undefined);
+    const hasBase = explicitBase !== undefined || seen.observation !== undefined;
+    const diff = arg.diff !== false && hasBase;
     const page = !tab && (arg.after !== undefined || arg.within !== undefined);
-    const base = diff ? { mode: 'diff', baseObservationId: explicitBase ?? seen.observation.observationId } : {};
+    const base = diff
+      ? { mode: 'diff', baseObservationId: explicitBase ?? seen.observation.observationId, ...(tab && arg.diff === true ? { diff: true } : {}) }
+      : (tab && arg.diff === true ? { diff: true } : {});
     const options = tab
-      ? { ...base, ...(arg.screenshot ? { screenshot: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(arg.scope ? { scope: arg.scope } : {}) }
+      ? { ...base, ...(arg.screenshot ? { screenshot: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}) }
       : arg.within !== undefined ? { within: arg.within, withinBase: seen.observation.observationId }
       : page ? { after: arg.after, ...(seen.observation ? { baseObservationId: seen.observation.observationId } : {}) }
       : arg.query ? { mode: 'query', query: arg.query }
@@ -739,11 +972,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (tab && value && typeof value.siteNote === 'string') currentNote = value.siteNote;
       const samePage = page && seen.observation && value && value.observationId === seen.observation.observationId;
       observation = samePage ? value : remember(value);
+      if (tab) observationScope = tabScope;
       // A page's elements join the read it continues, so numbers and names from every page resolve.
-      if (samePage && Array.isArray(value.elements))
+      if (samePage && Array.isArray(value.elements)) {
         seen.observation = { ...seen.observation, elements: [...seen.observation.elements, ...value.elements.filter((item) => !seen.observation.elements.some((known) => known.index === item.index))] };
+        __sharedObservations.set(observationKey, seen.observation);
+      }
     }
-    catch (raw) { if (!page) seen.observation = undefined; throw __error(raw); }
+    catch (raw) { if (!page) { seen.observation = undefined; __sharedObservations.delete(observationKey); } throw __error(raw); }
     if (!tab && arg.screenshot) {
       try {
         const prior = {};
@@ -778,7 +1014,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
   };
   const condition = (wanted, timeoutMs) => {
     const arg = timeoutMs === undefined ? {} : { timeoutMs };
-    if (!tab) return { ...wanted, ...arg };
+    if (!tab) {
+      if (__legacy(wanted)) return { ...wanted, ...arg };
+      __only('An app condition', wanted, ['role', 'name', 'value', 'enabled', 'selected', 'window', 'gone']);
+      return { ...wanted, ...arg };
+    }
     if (__legacy(wanted)) return { ...wanted, ...arg };
     __only('A tab condition', wanted, ['text', 'url', 'load', 'download', 'target', 'role', 'name', 'enabled', 'value', 'checked', 'selected', 'state']);
     return {
@@ -826,8 +1066,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
         return legacyInput('click', target);
       }
       // timeoutMs is a tab's wait for its target; action names an app's accessibility action.
-      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', ...(tab ? ['timeoutMs', 'checked'] : ['action'])]);
-      if (['send', 'verify', 'checked'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
+      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked'] : ['action'])]);
+      if (['send', 'verify', 'checked', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, verify and checked must be booleans; nothing was sent.', true);
       if (options.button !== undefined && options.button !== 'left' && options.button !== 'right')
         throw new ScreenError('invalid_argument', 'button is "left" or "right"; nothing was sent.', true);
@@ -845,10 +1085,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(!tab && options.action !== undefined ? { action: options.action } : {}),
           ...(options.modifiers !== undefined ? { modifiers: options.modifiers } : {}),
           ...(!tab && options.verify === true ? { verify: true } : {}),
-        }, options.verify === true);
+        }, options.verify === true, options.throwOnRefusal === true);
       if (needsImplicitObserve(target)) {
         preflight(options);
-        return __afterInput(ensureObserved, run);
+        return ensureObserved().then(run);
       }
       return run();
     },
@@ -862,8 +1102,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
       });
     },
     type: (text, target, options = {}) => {
-      options = __only('type options', options, tab ? ['send', 'verify'] : ['send', 'replace', 'verify']);
-      if (typeof text !== 'string' || ['send', 'replace', 'verify'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
+      options = __only('type options', options, tab ? ['send', 'verify', 'throwOnRefusal'] : ['send', 'replace', 'verify', 'throwOnRefusal']);
+      if (typeof text !== 'string' || ['send', 'replace', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'type needs text and boolean options; nothing was sent.', true);
       if (Array.isArray(target) || __winPt(target))
         throw new ScreenError('invalid_argument', 'Click the point first, then type without a target.', true);
@@ -874,10 +1114,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(!tab && options && options.replace === true ? { replace: true } : {}),
           ...(!tab && options && options.send === true ? { send: true } : {}),
           ...(!tab && options && options.verify === true ? { verify: true } : {}),
-        }, options.verify === true);
+        }, options.verify === true, options.throwOnRefusal === true);
       if (target !== undefined && needsImplicitObserve(target)) {
         preflight({ text, ...options });
-        return __afterInput(ensureObserved, run);
+        return ensureObserved().then(run);
       }
       return run();
     },
@@ -885,13 +1125,13 @@ const __target = (binding, note, owner, extraProps = {}) => {
       // An object naming no element is the options, so a misspelt key is refused rather than aimed at.
       const targetIsSendOpts =
         target !== null && typeof target === 'object' && !Array.isArray(target) && !__winPt(target) &&
-        Object.keys(target).length > 0 && Object.keys(target).every((key) => ['send', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode'].includes(key));
+        Object.keys(target).length > 0 && Object.keys(target).every((key) => ['send', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal'].includes(key));
       const actualTarget = targetIsSendOpts ? undefined : target;
-      const actualOpts = __only('press options', targetIsSendOpts ? target : options, ['send', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode']);
+      const actualOpts = __only('press options', targetIsSendOpts ? target : options, ['send', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal']);
       const deliveryMode = actualOpts.delivery_mode ?? actualOpts.deliveryMode;
       if (actualOpts.delivery_mode !== undefined && actualOpts.deliveryMode !== undefined && actualOpts.delivery_mode !== actualOpts.deliveryMode)
         throw new ScreenError('invalid_argument', 'Pass either delivery_mode or deliveryMode, not conflicting values; nothing was sent.', true);
-      if (['send', 'verify'].some((field) => actualOpts[field] !== undefined && typeof actualOpts[field] !== 'boolean'))
+      if (['send', 'verify', 'throwOnRefusal'].some((field) => actualOpts[field] !== undefined && typeof actualOpts[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send and verify must be booleans; nothing was sent.', true);
       if (actualOpts.holdMs !== undefined && (!Number.isInteger(actualOpts.holdMs) || actualOpts.holdMs < 0 || actualOpts.holdMs > 30000))
         throw new ScreenError('invalid_argument', 'holdMs must be an integer from 0 to 30000; nothing was sent.', true);
@@ -914,18 +1154,51 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(!tab && actualOpts && actualOpts.verify === true ? { verify: true } : {}),
         ...(!tab && actualOpts.holdMs !== undefined ? { holdMs: actualOpts.holdMs } : {}),
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
-      }, actualOpts.verify === true);
+      }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
       const run = () => tab && actualTarget !== undefined
         ? __afterInput(() => common.click(actualTarget), sendPress)
         : sendPress();
       if (actualTarget !== undefined && needsImplicitObserve(actualTarget)) {
         preflight({ ...parsedKey, ...actualOpts });
-        return __afterInput(ensureObserved, run);
+        return ensureObserved().then(run);
       }
       return run();
     },
     scroll: (target, direction, amount = 3) => {
-      if (typeof direction !== 'string') return legacyInput('scroll', target);
+      if (typeof direction !== 'string') {
+        if (tab && target !== null && typeof target === 'object' && !Array.isArray(target) && !('point' in target)) {
+          if (['ref', 'elementRef', 'targetRef', 'sourceRef', 'destinationRef', 'sourcePoint', 'toPoint', 'fromEnd', 'toEnd'].some((key) => key in target))
+            throw new ScreenError('invalid_argument', 'Use an observed handle for element references; nothing was sent.', true);
+          const opts = __only('scroll options', target, ['x', 'y', 'deltaX', 'deltaY', 'scrollX', 'scrollY', 'selector', 'verify', 'throwOnRefusal']);
+          if (['verify', 'throwOnRefusal'].some((field) => opts[field] !== undefined && typeof opts[field] !== 'boolean'))
+            throw new ScreenError('invalid_argument', 'verify and throwOnRefusal must be booleans; nothing was sent.', true);
+          const hasXY = 'x' in opts || 'y' in opts;
+          const hasSel = 'selector' in opts;
+          if (hasXY && hasSel)
+            throw new ScreenError('invalid_argument', 'Use one target; nothing was sent.', true);
+          if (hasXY && (!Number.isFinite(opts.x) || !Number.isFinite(opts.y)))
+            throw new ScreenError('invalid_argument', 'Coordinates need numeric x and y; nothing was sent.', true);
+          if (hasSel && (typeof opts.selector !== 'string' || opts.selector.length === 0))
+            throw new ScreenError('invalid_argument', 'selector must be a nonempty string; nothing was sent.', true);
+          if (opts.deltaX !== undefined && opts.scrollX !== undefined && opts.deltaX !== opts.scrollX)
+            throw new ScreenError('invalid_argument', 'Pass either deltaX or scrollX, not conflicting values; nothing was sent.', true);
+          if (opts.deltaY !== undefined && opts.scrollY !== undefined && opts.deltaY !== opts.scrollY)
+            throw new ScreenError('invalid_argument', 'Pass either deltaY or scrollY, not conflicting values; nothing was sent.', true);
+          const deltaX = opts.deltaX ?? opts.scrollX;
+          const deltaY = opts.deltaY ?? opts.scrollY;
+          if ((deltaX !== undefined && !Number.isFinite(deltaX)) || (deltaY !== undefined && !Number.isFinite(deltaY)))
+            throw new ScreenError('invalid_argument', 'Scroll deltas must be finite numbers; nothing was sent.', true);
+          if (deltaX === undefined && deltaY === undefined)
+            throw new ScreenError('invalid_argument', 'scroll requires deltaY or deltaX; nothing was sent.', true);
+          return act('scroll', 'scroll', {
+            ...(hasXY ? { x: opts.x, y: opts.y } : {}),
+            ...(hasSel ? { selector: opts.selector } : {}),
+            ...(deltaX !== undefined ? { deltaX } : {}),
+            ...(deltaY !== undefined ? { deltaY } : {}),
+          }, opts.verify === true, opts.throwOnRefusal === true);
+        }
+        return legacyInput('scroll', target);
+      }
       if (!['up', 'down', 'left', 'right'].includes(direction))
         throw new ScreenError('invalid_argument', 'scroll direction must be up, down, left or right; nothing was sent.', true);
       if (!Number.isInteger(amount) || amount < 1 || amount > 50)
@@ -943,27 +1216,66 @@ const __target = (binding, note, owner, extraProps = {}) => {
           return act('scroll', 'scroll', { scrollCenter: true, direction, amount });
         return act('scroll', 'scroll', { ...aim(target), direction, amount });
       };
-      return target !== null && target !== undefined && needsImplicitObserve(target) ? __afterInput(ensureObserved, run) : run();
+      return target !== null && target !== undefined && needsImplicitObserve(target) ? ensureObserved().then(run) : run();
     },
-    setValue: (target, value) => {
+    setValue: (target, value, options = {}) => {
       if (value === undefined) return legacyInput('set_value', target);
       if (typeof value !== 'string') throw new ScreenError('invalid_argument', 'value must be text; nothing was sent.', true);
       if (Array.isArray(target) || __winPt(target))
         throw new ScreenError('invalid_argument', 'Name the field by number, selector or role and name; a point cannot hold a value.', true);
+      const opts = __only('setValue options', options, ['throwOnRefusal']);
+      if (opts.throwOnRefusal !== undefined && typeof opts.throwOnRefusal !== 'boolean')
+        throw new ScreenError('invalid_argument', 'throwOnRefusal must be a boolean; nothing was sent.', true);
       const run = () =>
-        act('setValue', 'set_value', tab ? { ...aim(target), text: value } : { ...aim(target), value });
+        act('setValue', 'set_value', tab ? { ...aim(target), text: value } : { ...aim(target), value }, false, opts.throwOnRefusal === true);
       if (needsImplicitObserve(target)) {
         preflight({ value });
-        return __afterInput(ensureObserved, run);
+        return ensureObserved().then(run);
       }
       return run();
     },
     drag: (...args) => {
       let [from, to, options = {}] = args;
-      if (args.length < 2) return legacyInput('drag', from);
-      options = __only('drag options', options, ['send', 'verify']);
-      if (['send', 'verify'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
+      if (args.length < 2) {
+        if (tab && from !== null && typeof from === 'object' && !Array.isArray(from) &&
+            ('from' in from || 'to' in from || 'path' in from || 'steps' in from)) {
+          const opts = __only('drag options', from, ['from', 'to', 'path', 'steps', 'verify', 'throwOnRefusal']);
+          if (['verify', 'throwOnRefusal'].some((field) => opts[field] !== undefined && typeof opts[field] !== 'boolean'))
+            throw new ScreenError('invalid_argument', 'verify and throwOnRefusal must be booleans; nothing was sent.', true);
+          const steps = __dragSteps(opts.steps);
+          const path = __dragPath(opts.path);
+          const hasFrom = opts.from !== undefined;
+          const hasTo = opts.to !== undefined;
+          if (!hasFrom && !hasTo && !path)
+            throw new ScreenError('invalid_argument', 'drag requires { from, to } or { path: [{x, y}, ...] }; nothing was sent.', true);
+          if (hasFrom !== hasTo && !path)
+            throw new ScreenError('invalid_argument', 'drag requires both from and to when path is omitted; nothing was sent.', true);
+          const resolveEnd = (end, label) => {
+            if (end !== null && typeof end === 'object' && !Array.isArray(end) && !__handles.has(end) && ('x' in end || 'y' in end))
+              return { cssPoint: __dragPoint(end, label) };
+            checkTarget(end);
+            return aim(end);
+          };
+          const source = hasFrom ? resolveEnd(opts.from, 'drag from point') : { cssPoint: path[0] };
+          const target = hasTo ? resolveEnd(opts.to, 'drag to point') : { cssPoint: path[path.length - 1] };
+          const sourceIsPoint = Boolean(source.point || source.cssPoint);
+          const targetIsPoint = Boolean(target.point || target.cssPoint);
+          if (sourceIsPoint !== targetIsPoint && !path)
+            throw new ScreenError('unsupported', 'Drag between two elements or two points [x, y] / {x, y}.', true);
+          const payload = {
+            ...(source.point ? { point: source.point } : source.cssPoint ? { sourcePoint: source.cssPoint } : source.ref ? { sourceRef: source.ref } : { sourceSelector: source.selector }),
+            ...(target.point ? { toPoint: target.point } : target.cssPoint ? { toPoint: target.cssPoint } : target.ref ? { destinationRef: target.ref } : { destinationSelector: target.selector }),
+            ...(path !== undefined ? { path } : {}),
+            ...(steps !== undefined ? { steps } : {}),
+          };
+          return act('drag', 'drag', payload, opts.verify === true, opts.throwOnRefusal === true);
+        }
+        return legacyInput('drag', from);
+      }
+      options = __only('drag options', options, tab ? ['send', 'verify', 'throwOnRefusal', 'steps'] : ['send', 'verify', 'throwOnRefusal']);
+      if (['send', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send and verify must be booleans; nothing was sent.', true);
+      const steps = tab ? __dragSteps(options.steps) : undefined;
       checkTarget(from);
       checkTarget(to);
       if (tab) {
@@ -971,12 +1283,13 @@ const __target = (binding, note, owner, extraProps = {}) => {
         const target = aim(to);
         // A map or canvas drags between two screenshot points; an element and a point do not mix.
         if (source.point && target.point)
-          return act('drag', 'drag', { point: source.point, toPoint: target.point }, options.verify === true);
+          return act('drag', 'drag', { point: source.point, toPoint: target.point, ...(steps !== undefined ? { steps } : {}) }, options.verify === true, options.throwOnRefusal === true);
         if (source.point || target.point) throw new ScreenError('unsupported', 'Drag between two elements or two points [x, y].', true);
         return act('drag', 'drag', {
           ...(source.ref ? { sourceRef: source.ref } : { sourceSelector: source.selector }),
           ...(target.ref ? { destinationRef: target.ref } : { destinationSelector: target.selector }),
-        }, options.verify === true);
+          ...(steps !== undefined ? { steps } : {}),
+        }, options.verify === true, options.throwOnRefusal === true);
       }
       const run = () =>
         act('drag', 'drag', {
@@ -984,9 +1297,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
           toEnd: aim(to),
           ...(options && options.send === true ? { send: true } : {}),
           ...(options && options.verify === true ? { verify: true } : {}),
-        });
+        }, options.verify === true, options.throwOnRefusal === true);
       return needsImplicitObserve(from) || needsImplicitObserve(to)
-        ? __afterInput(ensureObserved, run)
+        ? ensureObserved().then(run)
         : run();
     },
     // The timeout comes as a number, waitFor(c, 5000), or as options, waitFor(c, {timeoutMs: 5000}).
@@ -1000,24 +1313,273 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (Array.isArray(target) || __winPt(target))
         throw new ScreenError('invalid_argument', 'Name the field by number, id, or role and name; a point holds no text.', true);
       // A misspelled option must not fall back to selecting the whole match.
-      const chosen = __only('selectText options', options, ['occurrence', 'prefix', 'suffix', 'selection']);
+      const chosen = __only('selectText options', options, ['occurrence', 'prefix', 'suffix', 'selection', 'throwOnRefusal']);
       if (typeof text !== 'string' || (chosen.occurrence !== undefined && (!Number.isInteger(chosen.occurrence) || chosen.occurrence < 0)) ||
           ['prefix', 'suffix'].some((field) => chosen[field] !== undefined && typeof chosen[field] !== 'string') ||
-          (chosen.selection !== undefined && !['text', 'cursor_before', 'cursor_after'].includes(chosen.selection)))
+          (chosen.selection !== undefined && !['text', 'cursor_before', 'cursor_after'].includes(chosen.selection)) ||
+          (chosen.throwOnRefusal !== undefined && typeof chosen.throwOnRefusal !== 'boolean'))
         throw new ScreenError('invalid_argument', 'Invalid text or selection options; nothing was sent.', true);
-      const run = () => act('selectText', 'select_text', { ...aim(target), text, ...chosen });
+      const { throwOnRefusal, ...wireChosen } = chosen;
+      const run = () => act('selectText', 'select_text', { ...aim(target), text, ...wireChosen }, false, throwOnRefusal === true);
       if (needsImplicitObserve(target)) {
-        preflight({ text, ...chosen });
-        return __afterInput(ensureObserved, run);
+        preflight({ text, ...wireChosen });
+        return ensureObserved().then(run);
       }
       return run();
     },
     pressKey: (arg = {}) => legacyKeyboard('press_key', arg),
     typeText: (arg = {}) => legacyKeyboard('type_text', arg),
   };
+  const makeTabLocator = (steps) => {
+    const parseRoleStep = (role, options = {}) => {
+      if (typeof role !== 'string' || role.trim().length === 0)
+        throw new ScreenError('invalid_argument', 'getByRole requires a nonempty role string; nothing was sent.', true);
+      const opts = __only('getByRole options', options, ['name', 'exact']);
+      if (opts.name !== undefined && typeof opts.name !== 'string')
+        throw new ScreenError('invalid_argument', 'getByRole name must be a string; nothing was sent.', true);
+      if (opts.exact !== undefined && typeof opts.exact !== 'boolean')
+        throw new ScreenError('invalid_argument', 'getByRole exact must be a boolean; nothing was sent.', true);
+      return { kind: 'role', role: role.trim(), ...(opts.name !== undefined ? { name: opts.name } : {}), exact: opts.exact === true };
+    };
+    const parseCssStep = (selector) => {
+      if (typeof selector !== 'string' || selector.trim().length === 0)
+        throw new ScreenError('invalid_argument', 'locator requires a nonempty CSS selector string; nothing was sent.', true);
+      return { kind: 'css', selector: selector.trim() };
+    };
+    const describeSteps = () => __safeStringify(steps);
+    const combineCss = (cssSteps) =>
+      cssSteps.length === 1
+        ? cssSteps[0].selector
+        : cssSteps.map((s) => (s.selector.includes(',') ? ':is(' + s.selector + ')' : s.selector)).join(' ');
+    const isPlainCssChain = () => steps.length > 0 && steps.every((s) => s.kind === 'css');
+    // Match optional leading CSS scope steps + one role step + trailing filter/nth steps.
+    const splitObserveRolePlan = () => {
+      let idx = 0;
+      const cssPrefix = [];
+      while (idx < steps.length && steps[idx].kind === 'css') {
+        cssPrefix.push(steps[idx]);
+        idx++;
+      }
+      if (idx >= steps.length || steps[idx].kind !== 'role') return null;
+      const roleStep = steps[idx++];
+      const tail = [];
+      while (idx < steps.length) {
+        if (steps[idx].kind !== 'filter' && steps[idx].kind !== 'nth') return null;
+        tail.push(steps[idx++]);
+      }
+      return { scope: cssPrefix.length ? combineCss(cssPrefix) : undefined, roleStep, tail };
+    };
+    const isCapTruncated = (observation) =>
+      Boolean(observation && (observation.truncated === true ||
+        (Array.isArray(observation.omitted) && observation.omitted.some((entry) => entry && entry.kind === 'cap'))));
+    const matchObserved = (observation, roleStep, tail) => {
+      const wantedRole = roleStep.role.toLowerCase();
+      let list = (observation && Array.isArray(observation.elements) ? observation.elements : []).filter((item) => {
+        if (String(item.role ?? '').toLowerCase() !== wantedRole) return false;
+        if (roleStep.name !== undefined) {
+          const nameStr = typeof item.name === 'string' ? item.name : '';
+          const textStr = typeof item.text === 'string' ? item.text : '';
+          if (roleStep.exact) {
+            if (nameStr !== roleStep.name && textStr !== roleStep.name) return false;
+          } else {
+            const needle = roleStep.name.toLowerCase();
+            if (!nameStr.toLowerCase().includes(needle) && !textStr.toLowerCase().includes(needle)) return false;
+          }
+        }
+        return true;
+      });
+      for (const step of tail) {
+        if (step.kind === 'filter' && step.hasText !== undefined) {
+          const needle = step.hasText.toLowerCase();
+          list = list.filter((item) =>
+            String(item.name ?? '').toLowerCase().includes(needle) ||
+            String(item.text ?? '').toLowerCase().includes(needle));
+        } else if (step.kind === 'nth') {
+          const pos = step.index < 0 ? list.length + step.index : step.index;
+          list = pos >= 0 && pos < list.length ? [list[pos]] : [];
+        }
+      }
+      return list;
+    };
+    const evalDomChain = async (mode) => {
+      const answer = await call('tab_evaluate', { expression: __buildLocatorEvalExpr(steps, mode) });
+      const res = answer ? answer.result : undefined;
+      if (!res || typeof res !== 'object')
+        throw new ScreenError('unknown_outcome', 'Locator evaluation returned an unexpected result.', false);
+      if (res.status === 'invalid_selector')
+        throw new ScreenError('invalid_argument', 'Invalid CSS selector in locator; nothing was sent.', true);
+      if (res.status === 'missing')
+        throw new ScreenError('target_missing', 'Nothing matches locator ' + describeSteps() + '.', true);
+      if (res.status === 'ambiguous')
+        throw new ScreenError('target_ambiguous', res.count + ' elements match locator ' + describeSteps() + '; narrow with .first(), .nth(i), or .filter({ hasText }).', true);
+      return res;
+    };
+    const resolveTarget = async () => {
+      if (isPlainCssChain()) return combineCss(steps);
+      const rolePlan = splitObserveRolePlan();
+      if (rolePlan) {
+        const needFresh = !seen.observation || observationDirty || observationScope !== rolePlan.scope;
+        if (needFresh) await observe({ diff: false, ...(rolePlan.scope !== undefined ? { scope: rolePlan.scope } : {}) });
+        let matches = matchObserved(seen.observation, rolePlan.roleStep, rolePlan.tail);
+        if (matches.length === 0 && !needFresh) {
+          await observe({ diff: false, ...(rolePlan.scope !== undefined ? { scope: rolePlan.scope } : {}) });
+          matches = matchObserved(seen.observation, rolePlan.roleStep, rolePlan.tail);
+        }
+        if (matches.length === 0 && isCapTruncated(seen.observation)) {
+          const resolved = await evalDomChain('selector');
+          return resolved.selector;
+        }
+        if (matches.length === 0)
+          throw new ScreenError('target_missing', 'Nothing matches locator ' + describeSteps() + '.', true);
+        if (matches.length > 1)
+          throw new ScreenError('target_ambiguous', matches.length + ' elements match locator ' + describeSteps() + '; narrow with .first(), .nth(i), or .filter({ hasText }).', true);
+        const match = matches[0];
+        const handle = Object.freeze({ elementHandle: seen.observation.observationId + ':' + match.index });
+        __handles.set(handle, Object.freeze({ ...match.ref }));
+        return handle;
+      }
+      const resolved = await evalDomChain('selector');
+      return resolved.selector;
+    };
+    const resolveCount = async () => {
+      const rolePlan = splitObserveRolePlan();
+      if (rolePlan) {
+        const needFresh = !seen.observation || observationDirty || observationScope !== rolePlan.scope;
+        if (needFresh) await observe({ diff: false, ...(rolePlan.scope !== undefined ? { scope: rolePlan.scope } : {}) });
+        if (isCapTruncated(seen.observation)) {
+          const resolved = await evalDomChain('count');
+          return resolved.count;
+        }
+        return matchObserved(seen.observation, rolePlan.roleStep, rolePlan.tail).length;
+      }
+      const resolved = await evalDomChain('count');
+      return resolved.count;
+    };
+    const resolveText = async () => {
+      const rolePlan = splitObserveRolePlan();
+      if (rolePlan) {
+        const needFresh = !seen.observation || observationDirty || observationScope !== rolePlan.scope;
+        if (needFresh) await observe({ diff: false, ...(rolePlan.scope !== undefined ? { scope: rolePlan.scope } : {}) });
+        let matches = matchObserved(seen.observation, rolePlan.roleStep, rolePlan.tail);
+        if (matches.length === 0 && !needFresh) {
+          await observe({ diff: false, ...(rolePlan.scope !== undefined ? { scope: rolePlan.scope } : {}) });
+          matches = matchObserved(seen.observation, rolePlan.roleStep, rolePlan.tail);
+        }
+        if (matches.length === 0 && isCapTruncated(seen.observation)) {
+          const resolved = await evalDomChain('text');
+          return resolved.text;
+        }
+        if (matches.length === 0)
+          throw new ScreenError('target_missing', 'Nothing matches locator ' + describeSteps() + '.', true);
+        if (matches.length > 1)
+          throw new ScreenError('target_ambiguous', matches.length + ' elements match locator ' + describeSteps() + '; narrow with .first(), .nth(i), or .filter({ hasText }).', true);
+        return String(matches[0].text ?? matches[0].name ?? '');
+      }
+      const resolved = await evalDomChain('text');
+      return resolved.text;
+    };
+    const wrapMethod = (fn) => (...args) => {
+      __checkArgs(args, []);
+      const plain = args.map((arg) => {
+        if (arg === null || typeof arg !== 'object') return arg;
+        let copy;
+        try { copy = __jsonParse(__safeStringify(arg)); }
+        catch { throw new ScreenError('invalid_argument', 'Arguments are plain data that JSON can carry; nothing was sent.', true); }
+        if (__handles.has(arg) || 'elementHandle' in arg || (copy !== null && typeof copy === 'object' && __argProblem(copy, false) === 'handle')) throw __handleRefusal();
+        return copy;
+      });
+      __checkArgs(plain, []);
+      return __publicResult(fn(...plain));
+    };
+    const loc = Object.create(__guestObjectPrototype);
+    loc.nth = wrapMethod((index) => {
+      if (!Number.isInteger(index))
+        throw new ScreenError('invalid_argument', 'nth(index) requires an integer index; nothing was sent.', true);
+      return makeTabLocator([...steps, { kind: 'nth', index }]);
+    });
+    loc.first = wrapMethod((...extra) => {
+      if (extra.length > 0 && extra[0] !== undefined)
+        throw new ScreenError('invalid_argument', 'first() takes no arguments; nothing was sent.', true);
+      return makeTabLocator([...steps, { kind: 'nth', index: 0 }]);
+    });
+    loc.last = wrapMethod((...extra) => {
+      if (extra.length > 0 && extra[0] !== undefined)
+        throw new ScreenError('invalid_argument', 'last() takes no arguments; nothing was sent.', true);
+      return makeTabLocator([...steps, { kind: 'nth', index: -1 }]);
+    });
+    loc.filter = wrapMethod((options = {}) => {
+      const opts = __only('locator filter options', options, ['hasText']);
+      if (opts.hasText !== undefined && typeof opts.hasText !== 'string')
+        throw new ScreenError('invalid_argument', 'filter({ hasText }) requires a string; nothing was sent.', true);
+      return makeTabLocator([...steps, { kind: 'filter', ...(opts.hasText !== undefined ? { hasText: opts.hasText } : {}) }]);
+    });
+    loc.locator = wrapMethod((selector) => makeTabLocator([...steps, parseCssStep(selector)]));
+    loc.getByRole = wrapMethod((role, options = {}) => makeTabLocator([...steps, parseRoleStep(role, options)]));
+    loc.click = wrapMethod(async (options = {}) => {
+      __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', 'timeoutMs', 'checked']);
+      const target = await resolveTarget();
+      return common.click(target, options);
+    });
+    loc.type = wrapMethod(async (text, options = {}) => {
+      __only('type options', options, ['send', 'verify', 'throwOnRefusal']);
+      if (typeof text !== 'string')
+        throw new ScreenError('invalid_argument', 'type(text, opts?) requires a text string; nothing was sent.', true);
+      const target = await resolveTarget();
+      return common.type(text, target, options);
+    });
+    loc.fill = wrapMethod(async (text, options = {}) => {
+      __only('setValue options', options, ['throwOnRefusal']);
+      if (typeof text !== 'string')
+        throw new ScreenError('invalid_argument', 'fill(text, opts?) requires a text string; nothing was sent.', true);
+      const target = await resolveTarget();
+      return common.setValue(target, text, options);
+    });
+    loc.press = wrapMethod(async (key, options = {}) => {
+      __keys(key, true);
+      __only('press options', options, ['send', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal']);
+      const target = await resolveTarget();
+      return common.press(key, target, options);
+    });
+    loc.hover = wrapMethod(async (options = {}) => {
+      __only('hover options', options, ['timeoutMs']);
+      const target = await resolveTarget();
+      return common.hover(target, options);
+    });
+    loc.select = wrapMethod(async (valueOrOptions) => {
+      const target = await resolveTarget();
+      return surface.select(target, valueOrOptions);
+    });
+    loc.text = wrapMethod((...extra) => {
+      if (extra.length > 0 && extra[0] !== undefined)
+        throw new ScreenError('invalid_argument', 'text() takes no arguments; nothing was sent.', true);
+      return resolveText();
+    });
+    loc.count = wrapMethod((...extra) => {
+      if (extra.length > 0 && extra[0] !== undefined)
+        throw new ScreenError('invalid_argument', 'count() takes no arguments; nothing was sent.', true);
+      return resolveCount();
+    });
+    __surfaces.add(loc);
+    return Object.freeze(loc);
+  };
   const surface = tab ? {
     ...common,
     ...__tabExtras(tab, call, aim, act, seen, preflight),
+    getByRole: (role, options = {}) => {
+      if (typeof role !== 'string' || role.trim().length === 0)
+        throw new ScreenError('invalid_argument', 'getByRole requires a nonempty role string; nothing was sent.', true);
+      const opts = __only('getByRole options', options, ['name', 'exact']);
+      if (opts.name !== undefined && typeof opts.name !== 'string')
+        throw new ScreenError('invalid_argument', 'getByRole name must be a string; nothing was sent.', true);
+      if (opts.exact !== undefined && typeof opts.exact !== 'boolean')
+        throw new ScreenError('invalid_argument', 'getByRole exact must be a boolean; nothing was sent.', true);
+      return makeTabLocator([{ kind: 'role', role: role.trim(), ...(opts.name !== undefined ? { name: opts.name } : {}), exact: opts.exact === true }]);
+    },
+    locator: (selector) => {
+      if (typeof selector !== 'string' || selector.trim().length === 0)
+        throw new ScreenError('invalid_argument', 'locator requires a nonempty CSS selector string; nothing was sent.', true);
+      return makeTabLocator([{ kind: 'css', selector: selector.trim() }]);
+    },
     status: () => call('tab_status'),
     read: (arg = {}) => call('read_page', __only('read options', arg, ['format', 'offset', 'revision', 'maxBytes', 'maxChars', 'settleMs', 'timeoutMs', 'scope'])),
     fetch: async (url, options = {}) =>
@@ -1053,12 +1615,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (arg === undefined || (arg !== null && typeof arg === 'object' && !Array.isArray(arg) && Object.keys(arg).length === 0)) {
         const { image, ms, phases } = await observe({ screenshot: true });
         seen.observation = undefined;
+        observationScope = undefined;
         return { ...(ms === undefined ? {} : { ms, phases }), ...image };
       }
       const opts = __only('screenshot options', arg, ['region', 'format', 'quality']);
       if (opts.region !== undefined) __only('screenshot region', opts.region, ['x', 'y', 'width', 'height']);
       const image = await call('screenshot', opts);
       seen.observation = undefined;
+      observationScope = undefined;
       if (image && typeof image === 'object') {
         seen.image = image;
         seen.replaced = false;
@@ -1070,12 +1634,16 @@ const __target = (binding, note, owner, extraProps = {}) => {
     ...common,
     ...__tabExtras(tab, call, aim, act, seen, preflight),
     ...extraProps,
-    menu: (path, options = {}) =>
-      act('menu', 'invoke_menu', {
+    menu: (path, options = {}) => {
+      const opts = __only('menu options', options, ['send', 'verify', 'throwOnRefusal']);
+      if (['send', 'verify', 'throwOnRefusal'].some((field) => opts[field] !== undefined && typeof opts[field] !== 'boolean'))
+        throw new ScreenError('invalid_argument', 'send, verify and throwOnRefusal must be booleans; nothing was sent.', true);
+      return act('menu', 'invoke_menu', {
         path,
-        ...(__only('menu options', options, ['send', 'verify']).send === true ? { send: true } : {}),
-        ...(options && options.verify === true ? { verify: true } : {}),
-      }),
+        ...(opts.send === true ? { send: true } : {}),
+        ...(opts.verify === true ? { verify: true } : {}),
+      }, opts.verify === true, opts.throwOnRefusal === true);
+    },
     launch: () => act('launch', 'launch_app', {}),
     getWindowState: async (arg = {}) => {
       try { return remember(await call('get_window_state', arg)); }
@@ -1126,7 +1694,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
     ...(!tab ? { windowId: { get: () => currentWindowId, enumerable: true } } : {}),
   });
   const lowSend = (name, value) => {
-    if (tab && name !== 'click' && name !== 'right_click') retire();
+    if (tab && __inputs.has(name)) {
+      observationDirty = true;
+      if (name !== 'click' && name !== 'right_click') retire();
+    }
     return __reply(name, [{ ...value, targetRef: ref }]).then((reply) => __plain(reply.v));
   };
   const lowInput = (method, arg) => {
@@ -1139,7 +1710,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       checkTarget(rest.selector);
       if (['x', 'y', 'ref', 'elementRef', 'point', 'sourceRef', 'destinationRef', 'sourcePoint', 'toPoint', 'fromEnd', 'toEnd'].some((key) => key in rest))
         throw new ScreenError('invalid_argument', 'Use an observed handle for element references; nothing was sent.', true);
-      return __afterInput(ensureObserved, run);
+      return ensureObserved().then(run);
     }
     return run();
   };

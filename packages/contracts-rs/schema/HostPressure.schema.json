@@ -59,6 +59,7 @@
             "cpu",
             "memory",
             "disk",
+            "thermal",
             "event_loop"
           ],
           "type": "string"
@@ -77,6 +78,13 @@
       "minimum": 0,
       "type": [
         "integer",
+        "null"
+      ]
+    },
+    "hardHold": {
+      "description": "Present and true when admission is held by hard pressure.",
+      "type": [
+        "boolean",
         "null"
       ]
     },

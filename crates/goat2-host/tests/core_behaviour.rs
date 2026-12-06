@@ -16,6 +16,8 @@ mod launch_placement;
 mod provider_wait;
 #[path = "core_behaviour/queued_start.rs"]
 mod queued_start;
+#[path = "core_behaviour/reply_wait.rs"]
+mod reply_wait;
 #[path = "core_behaviour/restart_durability.rs"]
 mod restart_durability;
 #[path = "core_behaviour/reused_item_ids.rs"]
@@ -308,6 +310,7 @@ async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -349,6 +352,7 @@ async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
                 LogEvent::RunStarted(goat2_contracts::RunStarted {
                     run_id: "new".into(),
@@ -507,6 +511,7 @@ async fn merge_back_durable_replay_and_busy_target() {
                     stopped_by: None,
                     reason: None,
                     token_usage: None,
+                    model_unavailable: None,
                 }),
             ],
         )
@@ -690,6 +695,7 @@ async fn merge_back_expired_key_accepts_different_source_and_target() {
                         stopped_by: None,
                         reason: None,
                         token_usage: None,
+                        model_unavailable: None,
                     }),
                 ],
             )
@@ -921,6 +927,7 @@ async fn send(
             mode,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
@@ -1118,6 +1125,7 @@ async fn compact_guard_keeps_other_steers_and_non_codex_behavior() {
             mode: InputMode::Steer,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -1628,6 +1636,7 @@ async fn commands_are_deduped_by_client_request_id() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap_err();
@@ -1846,6 +1855,7 @@ async fn restart_settles_runs_and_wakes_parents() {
                         source: None,
                         request_hash: None,
                         starts_run: false,
+                        model_override: None,
                     })],
                 )
                 .unwrap();
@@ -2188,6 +2198,7 @@ async fn refused_steer_fails_closed_and_unknown_steer_asks_a_person() {
             mode: InputMode::Steer,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap_err();
@@ -2355,6 +2366,8 @@ async fn mcp_keys_survive_a_restart() {
                         text: "more".into(),
                         mode: None,
                         client_request_id: Some("send-key".into()),
+                        wait_for_reply: None,
+                        wait_timeout_ms: None,
                     },
                 )
                 .await;
@@ -2400,6 +2413,8 @@ async fn mcp_keys_survive_a_restart() {
                 text: "more".into(),
                 mode: None,
                 client_request_id: Some("send-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
@@ -2571,6 +2586,8 @@ async fn keyed_send_is_found_past_the_recent_lines() {
                 text: "x".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("far-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
@@ -2593,6 +2610,8 @@ async fn keyed_send_is_found_past_the_recent_lines() {
                 text: "x".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("far-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
@@ -2669,6 +2688,7 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                             source: None,
                             request_hash: None,
                             starts_run: false,
+                            model_override: None,
                         }),
                     ],
                 )
@@ -2790,6 +2810,8 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
                 text: "x".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("ul-key".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
             },
         )
         .await;
@@ -5802,6 +5824,7 @@ fn send_frame(id: &ThreadId, key: &str, mode: InputMode) -> ClientFrame {
         mode,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     }
 }
 
@@ -5973,6 +5996,7 @@ async fn a_failed_log_write_fences_the_thread() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -6330,6 +6354,7 @@ async fn a_session_signin_left_by_a_restart_is_closed() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await;
     eventually("stale sign-in closed", || {
@@ -8021,6 +8046,265 @@ async fn accepted_unread_steer_is_held_after_restart() {
 }
 
 #[tokio::test]
+async fn accepted_read_steers_are_not_held_after_restart_while_unread_is_held() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (id, unread_id) = flaky_first_generation(path.clone(), |t, _| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "read-vs-unread-steers", Some("start")).await;
+            eventually("turn running", || running(&t, &id)).await;
+            let turn_id = t.fake.active_turn(&id).unwrap();
+
+            // 20 steers that the engine accepts AND marks read (SteerStatus::Completed).
+            for idx in 0..20 {
+                let input_id = send(
+                    &t,
+                    &id,
+                    &format!("read-steer-{idx}"),
+                    &format!("read steer {idx}"),
+                    InputMode::Steer,
+                )
+                .await
+                .input_id
+                .unwrap();
+                eventually("steer accepted", || {
+                    t.host.store().fold(&id).is_some_and(|f| {
+                        f.steered_inputs
+                            .iter()
+                            .any(|input| input.input_id == input_id)
+                    })
+                })
+                .await;
+                t.fake.emit(
+                    &id,
+                    goat2_host::engine::EngineEvent::SteerUpdated {
+                        turn_id: turn_id.clone(),
+                        input_ids: vec![input_id.clone()],
+                        status: goat2_host::engine::SteerStatus::Completed,
+                    },
+                );
+                eventually("steer durably marked read", || {
+                    t.host.store().fold(&id).is_some_and(|f| {
+                        !f.steered_inputs
+                            .iter()
+                            .any(|input| input.input_id == input_id)
+                    })
+                })
+                .await;
+            }
+
+            // 1 accepted steer that has NOT been read by the engine when the host crashes.
+            let unread_id = send(&t, &id, "still-unread", "still unread", InputMode::Steer)
+                .await
+                .input_id
+                .unwrap();
+            eventually("unread steer accepted", || {
+                t.host.store().fold(&id).is_some_and(|f| {
+                    f.steered_inputs.len() == 1 && f.steered_inputs[0].input_id == unread_id
+                })
+            })
+            .await;
+            (id, unread_id)
+        })
+    });
+
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.steered_inputs.is_empty());
+    assert!(fold.pending_steers.is_empty());
+    let held_ids: Vec<&str> = fold
+        .held_inputs
+        .iter()
+        .flat_map(|h| h.inputs.iter().map(|i| i.input_id.as_str()))
+        .collect();
+    assert_eq!(
+        held_ids,
+        vec![unread_id.as_str()],
+        "only the 1 accepted-but-unread steer should be held after restart, never the 20 read steers"
+    );
+    let resend_req = fold
+        .open_requests
+        .iter()
+        .find(|r| r.kind == RequestKind::Resend)
+        .expect("resend request open for the 1 unread steer")
+        .request_id
+        .clone();
+    // Resending queues only that 1 unread steer and starts a single turn with it.
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "r-resend-only-unread".into(),
+            client_request_id: "resend-only-unread".into(),
+            thread_id: id.clone(),
+            request_id: resend_req,
+            outcome: RequestOutcome::Resend,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .unwrap();
+    eventually("resent turn started with only the 1 unread steer", || {
+        t.fake.calls().iter().any(|call| {
+            matches!(call, FakeCall::Turn { thread_id, input_ids, .. } if thread_id == &id && input_ids == &[unread_id.to_string()])
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn accepted_steer_without_consumption_evidence_on_clean_turn_finished_is_held_and_survives_restart()
+ {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (id, unconfirmed_id) = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "unconfirmed-clean-finish", Some("start")).await;
+            eventually("turn running", || running(&t, &id)).await;
+            let unconfirmed_id = send(
+                &t,
+                &id,
+                "unconfirmed-steer",
+                "never echoed by engine",
+                InputMode::Steer,
+            )
+            .await
+            .input_id
+            .unwrap();
+            eventually("steer accepted", || {
+                t.host.store().fold(&id).is_some_and(|f| {
+                    f.steered_inputs
+                        .iter()
+                        .any(|input| input.input_id == unconfirmed_id)
+                })
+            })
+            .await;
+            // Clean TurnFinished with NO SteerUpdated(Completed) consumption evidence.
+            t.fake.finish_turn(&id, "done without reading steer");
+            eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+            let log = events(&t, &id);
+            assert!(
+                !log.iter().any(|e| matches!(
+                    e,
+                    LogEvent::InputSteerRead(r) if r.input_id == unconfirmed_id
+                )),
+                "unconfirmed steer must never be silently marked input.steer_read on clean TurnFinished"
+            );
+            let fold = t.host.store().fold(&id).unwrap();
+            assert!(fold.steered_inputs.is_empty());
+            let held_ids: Vec<&str> = fold
+                .held_inputs
+                .iter()
+                .flat_map(|h| h.inputs.iter().map(|i| i.input_id.as_str()))
+                .collect();
+            assert_eq!(held_ids, vec![unconfirmed_id.as_str()]);
+            assert_eq!(
+                fold.open_requests
+                    .iter()
+                    .filter(|r| r.kind == RequestKind::Resend)
+                    .count(),
+                1
+            );
+            (id, unconfirmed_id)
+        })
+    });
+
+    // After host restart, the unconfirmed steer remains held behind the single resend request.
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    let fold = t.host.store().fold(&id).unwrap();
+    let held_ids: Vec<&str> = fold
+        .held_inputs
+        .iter()
+        .flat_map(|h| h.inputs.iter().map(|i| i.input_id.as_str()))
+        .collect();
+    assert_eq!(held_ids, vec![unconfirmed_id.as_str()]);
+    assert_eq!(
+        fold.open_requests
+            .iter()
+            .filter(|r| r.kind == RequestKind::Resend)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn torn_batch_crash_before_run_finished_keeps_read_steer_and_holds_unread_steer() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (id, read_id, unread_id) = flaky_first_generation(path.clone(), |t, _| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "crash-before-run-finished", Some("start")).await;
+            eventually("turn running", || running(&t, &id)).await;
+            let turn_id = t.fake.active_turn(&id).unwrap();
+
+            // Steer A: accepted AND confirmed read before crash.
+            let read_id = send(&t, &id, "steer-a", "steer A read", InputMode::Steer)
+                .await
+                .input_id
+                .unwrap();
+            eventually("steer A accepted", || {
+                t.host.store().fold(&id).is_some_and(|f| {
+                    f.steered_inputs
+                        .iter()
+                        .any(|input| input.input_id == read_id)
+                })
+            })
+            .await;
+            t.fake.emit(
+                &id,
+                goat2_host::engine::EngineEvent::SteerUpdated {
+                    turn_id,
+                    input_ids: vec![read_id.clone()],
+                    status: goat2_host::engine::SteerStatus::Completed,
+                },
+            );
+            eventually("steer A durably read", || {
+                t.host
+                    .store()
+                    .fold(&id)
+                    .is_some_and(|f| f.steered_inputs.is_empty())
+            })
+            .await;
+
+            // Steer B: accepted-but-unread when the host crashes before RunFinished.
+            let unread_id = send(&t, &id, "steer-b", "steer B unread", InputMode::Steer)
+                .await
+                .input_id
+                .unwrap();
+            eventually("steer B accepted", || {
+                t.host.store().fold(&id).is_some_and(|f| {
+                    f.steered_inputs.len() == 1 && f.steered_inputs[0].input_id == unread_id
+                })
+            })
+            .await;
+            (id, read_id, unread_id)
+        })
+    });
+
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.steered_inputs.is_empty());
+    assert!(fold.pending_steers.is_empty());
+    let held_ids: Vec<&str> = fold
+        .held_inputs
+        .iter()
+        .flat_map(|h| h.inputs.iter().map(|i| i.input_id.as_str()))
+        .collect();
+    assert_eq!(held_ids, vec![unread_id.as_str()]);
+    assert!(
+        !held_ids.contains(&read_id.as_str()),
+        "confirmed read steer A must stay read across crash before RunFinished"
+    );
+    assert_eq!(
+        fold.open_requests
+            .iter()
+            .filter(|r| r.kind == RequestKind::Resend)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn an_accepted_steer_whose_outcome_is_lost_waits_for_resend_after_a_restart() {
     let keep = tempfile::tempdir().unwrap();
     let path = keep.path().to_path_buf();
@@ -8152,6 +8436,7 @@ async fn every_start_without_a_mode_is_full_access() {
                 goat: false,
             },
             model_selection: selection(),
+            approved_fallbacks: None,
         })
         .await
         .unwrap()
@@ -10241,6 +10526,35 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
         Some(goat2_contracts::LatestRunOutcome::Interrupted)
     );
 
+    // The child's finish wakes the running bot via steer; confirm the fake engine read it so
+    // stopping the bot tests person Stop without an unconfirmed-steer resend hold blocking resume.
+    eventually("child wake steered into bot", || {
+        !t.host.store().fold(&bot).unwrap().steered_inputs.is_empty()
+    })
+    .await;
+    let bot_turn = t.fake.active_turn(&bot).unwrap();
+    let bot_steered: Vec<_> = t
+        .host
+        .store()
+        .fold(&bot)
+        .unwrap()
+        .steered_inputs
+        .into_iter()
+        .map(|q| q.input_id)
+        .collect();
+    assert!(t.fake.emit(
+        &bot,
+        goat2_host::engine::EngineEvent::SteerUpdated {
+            turn_id: bot_turn,
+            input_ids: bot_steered,
+            status: goat2_host::engine::SteerStatus::Completed,
+        },
+    ));
+    eventually("bot steer read", || {
+        t.host.store().fold(&bot).unwrap().steered_inputs.is_empty()
+    })
+    .await;
+
     // The person presses Stop on the bot: interrupted, stoppedBy person.
     t.host
         .command(ClientFrame::StopThread {
@@ -10800,6 +11114,7 @@ async fn rebuilt_dedupe_across_restart_replays_matching_send_and_rejects_mismatc
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap_err();
@@ -11094,4 +11409,313 @@ async fn operation_handoff_pages_past_unknown_only_events() {
         t.host.handoff_read(&id, "older-approval").await.unwrap(),
         HandoffObservation::Cancelled
     );
+}
+
+#[tokio::test]
+async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_human_queue() {
+    use goat2_host::api::ThreadSendArgs;
+    let t = setup(manual()).await;
+    let parent = start_user_thread(&t, "steer-parent", Some("parent go")).await;
+    let foreign_target = start_user_thread(&t, "steer-foreign", Some("foreign go")).await;
+    eventually("parent and foreign running", || {
+        running(&t, &parent) && running(&t, &foreign_target)
+    })
+    .await;
+
+    // Set both targets to FollowUpMode::Followup so uncoerced sends would queue instead of steer.
+    for target in [&parent, &foreign_target] {
+        t.host
+            .command(ClientFrame::ChangeThread {
+                machine: None,
+                req_id: format!("req-followup-{target}"),
+                client_request_id: format!("followup-{target}"),
+                thread_id: target.clone(),
+                model_selection: None,
+                runtime_mode: None,
+                interaction_mode: None,
+                follow_up_mode: Some(goat2_contracts::FollowUpMode::Followup),
+            })
+            .await
+            .unwrap();
+    }
+
+    // Human UI sends with Followup and Collect remain queued (uncoerced).
+    send(
+        &t,
+        &foreign_target,
+        "human-followup",
+        "human followup",
+        InputMode::Followup,
+    )
+    .await;
+    send(
+        &t,
+        &foreign_target,
+        "human-collect",
+        "human collect",
+        InputMode::Collect,
+    )
+    .await;
+    let human_fold = t.host.store().fold(&foreign_target).unwrap();
+    assert_eq!(human_fold.queued_inputs.len(), 2);
+    assert_eq!(human_fold.queued_inputs[0].mode, InputMode::Followup);
+    assert_eq!(human_fold.queued_inputs[1].mode, InputMode::Collect);
+    assert_eq!(steers_of(&t, &foreign_target), 0);
+
+    // Parent launches a child and sets the child to FollowUpMode::Followup.
+    let me = caller(&t, &parent).await;
+    let child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartMcpInput {
+                    interaction_mode: None,
+                    task: "child go".into(),
+                    ..thread_start_input("")
+                },
+            )
+            .await,
+    );
+    eventually("child running", || running(&t, &child)).await;
+    t.host
+        .command(ClientFrame::ChangeThread {
+            machine: None,
+            req_id: "req-followup-child".into(),
+            client_request_id: "followup-child".into(),
+            thread_id: child.clone(),
+            model_selection: None,
+            runtime_mode: None,
+            interaction_mode: None,
+            follow_up_mode: Some(goat2_contracts::FollowUpMode::Followup),
+        })
+        .await
+        .unwrap();
+
+    // Parent -> child MCP sends with None, Followup, and Collect all steer into the active run.
+    for (idx, requested_mode) in [None, Some(InputMode::Followup), Some(InputMode::Collect)]
+        .into_iter()
+        .enumerate()
+    {
+        let res = t
+            .host
+            .thread_send(
+                &me,
+                ThreadSendArgs {
+                    thread_id: child.clone(),
+                    host: None,
+                    text: format!("parent-to-child-{idx}"),
+                    mode: requested_mode,
+                    client_request_id: Some(format!("p2c-{idx}")),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
+                },
+            )
+            .await;
+        assert!(matches!(res, SurfaceResult::Ok { .. }), "{res:?}");
+    }
+    eventually("three parent->child steers delivered", || {
+        steers_of(&t, &child) == 3
+    })
+    .await;
+
+    // Foreign thread -> Followup-mode thread also steers for None, Followup, and Collect.
+    for (idx, requested_mode) in [None, Some(InputMode::Followup), Some(InputMode::Collect)]
+        .into_iter()
+        .enumerate()
+    {
+        let res = t
+            .host
+            .thread_send(
+                &me,
+                ThreadSendArgs {
+                    thread_id: foreign_target.clone(),
+                    host: None,
+                    text: format!("foreign-{idx}"),
+                    mode: requested_mode,
+                    client_request_id: Some(format!("f2t-{idx}")),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
+                },
+            )
+            .await;
+        assert!(matches!(res, SurfaceResult::Ok { .. }), "{res:?}");
+    }
+    eventually("three foreign steers delivered", || {
+        steers_of(&t, &foreign_target) == 3
+    })
+    .await;
+    // Human followup/collect items remain untouched in the queue.
+    let human_still_queued: Vec<_> = t
+        .host
+        .store()
+        .fold(&foreign_target)
+        .unwrap()
+        .queued_inputs
+        .into_iter()
+        .map(|q| (q.text, q.mode))
+        .collect();
+    assert_eq!(
+        human_still_queued,
+        vec![
+            ("human followup".into(), InputMode::Followup),
+            ("human collect".into(), InputMode::Collect),
+        ]
+    );
+
+    // Unknown mode is still rejected with invalid_params before coercion.
+    let invalid = t
+        .host
+        .thread_send(
+            &me,
+            ThreadSendArgs {
+                thread_id: child.clone(),
+                host: None,
+                text: "bad mode".into(),
+                mode: Some(InputMode::Unknown("queue".into())),
+                client_request_id: Some("bad-mode-1".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(invalid, SurfaceResult::Error { ref error } if error.reason == "invalid_params"),
+        "{invalid:?}"
+    );
+
+    // Explicit Interrupt still interrupts (recorded as InputMode::Interrupt).
+    let interrupted = t
+        .host
+        .thread_send(
+            &me,
+            ThreadSendArgs {
+                thread_id: child.clone(),
+                host: None,
+                text: "stop and pivot".into(),
+                mode: Some(InputMode::Interrupt),
+                client_request_id: Some("interrupt-child".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(interrupted, SurfaceResult::Ok { .. }),
+        "{interrupted:?}"
+    );
+    let accepted_interrupt = events(&t, &child).into_iter().any(|ev| {
+        matches!(
+            ev,
+            LogEvent::InputAccepted(a)
+                if a.text == "stop and pivot" && a.mode == InputMode::Interrupt
+        )
+    });
+    assert!(accepted_interrupt, "Interrupt mode must be preserved");
+}
+
+#[tokio::test]
+async fn child_wake_steers_into_running_followup_parent_and_degrades_without_steering() {
+    // 1) Steerable engine: child completion wake steers into a running Followup-mode parent.
+    {
+        let t = setup(manual()).await;
+        let parent = start_user_thread(&t, "wake-parent-steer", Some("parent go")).await;
+        eventually("parent running", || running(&t, &parent)).await;
+        t.host
+            .command(ClientFrame::ChangeThread {
+                machine: None,
+                req_id: "req-wake-followup".into(),
+                client_request_id: "wake-followup".into(),
+                thread_id: parent.clone(),
+                model_selection: None,
+                runtime_mode: None,
+                interaction_mode: None,
+                follow_up_mode: Some(goat2_contracts::FollowUpMode::Followup),
+            })
+            .await
+            .unwrap();
+        let me = caller(&t, &parent).await;
+        let child = child_id(
+            &t.host
+                .thread_start(
+                    &me,
+                    ThreadStartMcpInput {
+                        interaction_mode: None,
+                        task: "child work".into(),
+                        ..thread_start_input("")
+                    },
+                )
+                .await,
+        );
+        eventually("child running", || running(&t, &child)).await;
+        t.fake.finish_turn(&child, "child done");
+
+        eventually("child wake steered into running parent", || {
+            steers_of(&t, &parent) == 1
+        })
+        .await;
+        assert!(events(&t, &parent).into_iter().any(|ev| {
+            matches!(
+                ev,
+                LogEvent::InputAccepted(a)
+                    if matches!(a.from, InputSource::Child { ref thread_id } if thread_id == &child)
+                        && a.mode == InputMode::Steer
+            )
+        }));
+    }
+
+    // 2) Engine without steering: child completion wake degrades cleanly to Followup.
+    {
+        let t = setup(manual()).await;
+        t.fake.without_steering();
+        let parent = start_user_thread(&t, "wake-parent-nosteer", Some("parent go")).await;
+        eventually("parent running", || running(&t, &parent)).await;
+        t.host
+            .command(ClientFrame::ChangeThread {
+                machine: None,
+                req_id: "req-wake-nosteer-followup".into(),
+                client_request_id: "wake-nosteer-followup".into(),
+                thread_id: parent.clone(),
+                model_selection: None,
+                runtime_mode: None,
+                interaction_mode: None,
+                follow_up_mode: Some(goat2_contracts::FollowUpMode::Followup),
+            })
+            .await
+            .unwrap();
+        let me = caller(&t, &parent).await;
+        let child = child_id(
+            &t.host
+                .thread_start(
+                    &me,
+                    ThreadStartMcpInput {
+                        interaction_mode: None,
+                        task: "child work".into(),
+                        ..thread_start_input("")
+                    },
+                )
+                .await,
+        );
+        eventually("child running", || running(&t, &child)).await;
+        t.fake.finish_turn(&child, "child done");
+
+        eventually("child wake accepted as followup", || {
+            events(&t, &parent).into_iter().any(|ev| {
+                matches!(
+                    ev,
+                    LogEvent::InputAccepted(a)
+                        if matches!(a.from, InputSource::Child { ref thread_id } if thread_id == &child)
+                )
+            })
+        })
+        .await;
+        assert!(events(&t, &parent).into_iter().any(|ev| {
+            matches!(
+                ev,
+                LogEvent::InputAccepted(a)
+                    if matches!(a.from, InputSource::Child { ref thread_id } if thread_id == &child)
+                        && a.mode == InputMode::Followup
+            )
+        }));
+        assert_eq!(steers_of(&t, &parent), 0);
+    }
 }

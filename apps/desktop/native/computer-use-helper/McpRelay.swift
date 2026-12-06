@@ -1,3 +1,4 @@
+import CoreGraphics
 import Darwin
 import Foundation
 
@@ -61,12 +62,16 @@ func runMcp() -> Never {
     flag + 1 < arguments.count, arguments[flag + 1].hasPrefix("/")
   else { mcpFail(64, "--mcp needs --capability-manifest with an absolute path.") }
   let service = DriverService()
-  // Readiness binds the driver's reported parent to this service. Send our identity before
-  // the driver can write to shared stderr; stdout remains exclusively MCP.
-  let greeting: [String: Any] = [
-    "type": "hello", "protocol": protocolVersion, "pid": Int(getpid()),
-    "bundleId": service.bundleId,
-  ]
+  // Readiness binds the driver's reported parent to this service. Send our identity and
+  // advertised features before the driver can write to shared stderr; stdout remains exclusively MCP.
+  let greeting = HelperSafety.helloGreeting(
+    protocolVersion: protocolVersion,
+    pid: Int(getpid()),
+    bundleId: service.bundleId,
+    frameCaptureAvailable: frameCaptureAvailable,
+    version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+      ?? "",
+    inputMonitoring: CGPreflightListenEventAccess())
   let launched: SessionDriver
   do {
     // Only the knobs a host may set come from this process's environment; the rest is fixed.
@@ -74,7 +79,7 @@ func runMcp() -> Never {
       service, manifestPath: arguments[flag + 1],
       settable: ProcessInfo.processInfo.environment.map { ["name": $0.key, "value": $0.value] },
       beforeSpawn: {
-        if let data = try? JSONSerialization.data(withJSONObject: greeting) {
+        if let data = try? JSONSerialization.data(withJSONObject: greeting, options: [.sortedKeys]) {
           try? FileHandle.standardError.write(contentsOf: data + Data([0x0A]))
         }
       })

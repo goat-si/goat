@@ -162,7 +162,7 @@ export function harness() {
   };
 }
 export const requestOf = (entry: DecisionItem) => {
-  if (entry.kind === "decision" || entry.kind === "handoff")
+  if (entry.kind === "decision" || entry.kind === "handoff" || entry.kind === "secret")
     throw new Error("Expected a thread request");
   return entry.request;
 };

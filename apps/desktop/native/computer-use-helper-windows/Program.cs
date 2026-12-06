@@ -2,8 +2,20 @@ using System.Text;
 
 namespace Goat.ComputerUseHelper;
 
-internal static class Program
+public static class Program
 {
+    public static readonly string[] McpHelloFeatures = ["sessions", "overlayAck"];
+
+    public static string BuildMcpHelloGreeting(int pid) =>
+        System.Text.Json.JsonSerializer.Serialize(new
+        {
+            type = "hello",
+            protocol = DriverService.ProtocolVersion,
+            pid,
+            platform = "windows",
+            features = McpHelloFeatures,
+        });
+
     public static async Task<int> Main(string[] args)
     {
         bool mcpMode = args.Contains("--mcp", StringComparer.Ordinal);
@@ -14,8 +26,13 @@ internal static class Program
 
         if (driverPolicy is null)
         {
+#if DEBUG
             Console.Error.WriteLine(
                 $"GOAT 2 Computer Use: WARNING driver verification disabled via dev opt-out ({DriverVerificationConfig.DevOptOutFlag} / {DriverVerificationConfig.DevOptOutEnvVar}).");
+#else
+            Console.Error.WriteLine("GOAT 2 Computer Use: refused to start without an active driver verification policy.");
+            return 77;
+#endif
         }
 
         if (mcpMode)
@@ -42,14 +59,15 @@ internal static class Program
                     return 77;
                 }
             }
-
-            string greeting = System.Text.Json.JsonSerializer.Serialize(new
+#if !DEBUG
+            else
             {
-                type = "hello",
-                protocol = DriverService.ProtocolVersion,
-                pid = Environment.ProcessId,
-                platform = "windows",
-            });
+                Console.Error.WriteLine("GOAT 2 Computer Use: refused to relay cua-driver.exe without driver verification.");
+                return 77;
+            }
+#endif
+
+            string greeting = BuildMcpHelloGreeting(Environment.ProcessId);
             Console.Error.WriteLine(greeting);
 
             var relay = new McpRelay();

@@ -690,4 +690,61 @@ describe("PreviewSessionPicture live computer-use frames", () => {
     await rerender({ cards: [batchedCard], stopped: true });
     expect(container.querySelector("img")).toBeNull();
   });
+
+  it("renders paired live frames and cursors simultaneously across multiple desktop cards on the same thread (DF-505)", async () => {
+    const card1: PreviewCard = {
+      id: "card-notes",
+      threadId: "t-1",
+      runId: "run-1",
+      target: "Notes",
+      bundleId: "com.apple.Notes",
+      thread: "Multi",
+      status: "working",
+      kind: "desktop",
+    };
+    const card2: PreviewCard = {
+      id: "card-calc",
+      threadId: "t-1",
+      runId: "run-1",
+      target: "Calculator",
+      bundleId: "com.apple.calculator",
+      thread: "Multi",
+      status: "working",
+      kind: "desktop",
+    };
+    const { fake, container } = await mountWithFakeHost([card1, card2]);
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(2);
+
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 1,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_1,
+        capturedAt: Date.now(),
+        ageMs: 5,
+        windowId: 101,
+        cursorState: {
+          identity: {
+            environmentId: "t-1",
+            runId: "run-1",
+            turnId: "turn-1",
+            targetId: "window:101",
+            generation: 1,
+            sequence: 1,
+          },
+          phase: "acting",
+          point: { fx: 0.4, fy: 0.4 },
+          label: "Agent",
+        },
+      });
+      await flushMicrotasks();
+    });
+
+    // Both cards on the same thread render live frames and mount their paired cursor layer (single-card cap removed).
+    expect(container.querySelectorAll('img[data-live-frame="true"]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-app-picture-agent-cursor]')).toHaveLength(2);
+  });
 });

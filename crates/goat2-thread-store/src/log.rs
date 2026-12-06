@@ -40,14 +40,26 @@ fn read_range(file: &File, start: u64, end: u64) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// Create a new log with its header and first line. Fails if the file exists.
-pub fn create(path: &Path, epoch: &Epoch, first: &[u8], fsync: bool) -> io::Result<(u64, u64)> {
+/// Create the log file, empty (fails if it exists), so its identity can be checked before
+/// anything is written to it (the store's only way to make a new goat.jsonl; see
+/// `Store::create_reserved`).
+pub fn create_empty(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// Write the header and the first line into a log just made by [create_empty]. Returns (header
+/// end, length).
+pub fn write_initial(
+    mut file: &File,
+    epoch: &Epoch,
+    first: &[u8],
+    fsync: bool,
+) -> io::Result<(u64, u64)> {
     let mut header =
         serde_json::to_vec(&LogHeader::new(epoch.clone())).map_err(io::Error::other)?;
     header.push(b'\n');
     let header_end = header.len() as u64;
     header.extend_from_slice(first);
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(&header)?;
     if fsync {
         file.sync_all()?;
@@ -208,6 +220,17 @@ pub enum Repair {
     NewlineAdded,
 }
 
+/// A tail repair [verify_tail] found necessary but was not allowed to make (the store's write gate
+/// refused it: a read-only data folder, or a log whose identity could not be read). The file is
+/// left exactly as it is; [Tail] then ends at the last complete line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingRepair {
+    /// The last line is complete but has no newline.
+    NewlineMissing,
+    /// `bytes` after the last valid line are an incomplete write.
+    IncompleteTail { bytes: u64 },
+}
+
 /// State of a log after verifying (and, if needed, repairing) its tail.
 #[derive(Debug)]
 pub struct Tail {
@@ -217,6 +240,8 @@ pub struct Tail {
     /// The last line, if any.
     pub last: Option<Parsed>,
     pub repair: Option<Repair>,
+    /// A repair that was needed but not made (see [PendingRepair]).
+    pub pending: Option<PendingRepair>,
 }
 
 impl Tail {
@@ -225,26 +250,41 @@ impl Tail {
     }
 }
 
-/// Verify the end of a log. Only a demonstrably incomplete tail is repaired: bytes after the last
-/// newline that are not a complete next line, and trailing lines made only of NUL bytes
-/// (zero-filled growth after a crash). A complete line that does not decode is `Corrupt` and the
-/// file is left as it is.
-pub fn verify_tail(path: &Path, fsync: bool) -> Result<Tail, TailError> {
-    let file = match OpenOptions::new().read(true).write(true).open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(TailError::Missing),
-        Err(e) => return Err(e.into()),
-    };
+/// Open a log for [verify_tail]: read and write when repairs may be made, else read only. Opening
+/// never truncates or creates, so the caller can check the handle's identity before anything
+/// changes.
+pub fn open_for_verify(path: &Path, write: bool) -> Result<File, TailError> {
+    match OpenOptions::new().read(true).write(write).open(path) {
+        Ok(file) => Ok(file),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(TailError::Missing),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Verify the end of the log open as `file` (at `path`, which names the `.torn-N` backup). Only a
+/// demonstrably incomplete tail is repaired: bytes after the last newline that are not a complete
+/// next line, and trailing lines made only of NUL bytes (zero-filled growth after a crash). A
+/// complete line that does not decode is `Corrupt` and the file is left as it is.
+///
+/// With `allow_repair` false nothing is written: a needed repair is reported in [Tail::pending] and
+/// the tail ends at the last complete, newline-terminated line. The caller allows repairs only after
+/// it checked the identity of `file` (the store's write gate).
+pub fn verify_tail(
+    file: &File,
+    path: &Path,
+    fsync: bool,
+    allow_repair: bool,
+) -> Result<Tail, TailError> {
     let len = file.metadata()?.len();
-    let (header, header_end) = read_header(&file, len)?;
-    let last_nl = rfind_newline(&file, header_end, len)?;
+    let (header, header_end) = read_header(file, len)?;
+    let last_nl = rfind_newline(file, header_end, len)?;
     let mut frag_start = last_nl.map_or(header_end, |p| p + 1);
     let unterminated_only = frag_start;
     // Trailing complete lines made only of NUL bytes belong to the incomplete tail.
     while frag_start > header_end {
-        let prev = rfind_newline(&file, header_end, frag_start - 1)?;
+        let prev = rfind_newline(file, header_end, frag_start - 1)?;
         let line_start = prev.map_or(header_end, |q| q + 1);
-        let bytes = read_range(&file, line_start, frag_start - 1)?;
+        let bytes = read_range(file, line_start, frag_start - 1)?;
         if !bytes.is_empty() && bytes.iter().all(|&b| b == 0) {
             frag_start = line_start;
         } else {
@@ -254,16 +294,17 @@ pub fn verify_tail(path: &Path, fsync: bool) -> Result<Tail, TailError> {
     // The last complete line before the fragment must decode.
     let mut last = None;
     if frag_start > header_end {
-        let prev = rfind_newline(&file, header_end, frag_start - 1)?;
+        let prev = rfind_newline(file, header_end, frag_start - 1)?;
         let line_start = prev.map_or(header_end, |q| q + 1);
-        let bytes = read_range(&file, line_start, frag_start - 1)?;
+        let bytes = read_range(file, line_start, frag_start - 1)?;
         last = Some(line::decode(&bytes).map_err(TailError::Corrupt)?);
     }
     let prev_seq = last.as_ref().map_or(0, Parsed::seq);
     let mut repair = None;
+    let mut pending = None;
     let mut new_len = len;
     if frag_start < len {
-        let frag = read_range(&file, frag_start, len)?;
+        let frag = read_range(file, frag_start, len)?;
         let only_nul = frag.iter().all(|&b| b == 0 || b == b'\n');
         let candidate = if only_nul || frag_start != unterminated_only {
             // Zero-filled growth (possibly ending in a partial line): incomplete.
@@ -296,8 +337,18 @@ pub fn verify_tail(path: &Path, fsync: bool) -> Result<Tail, TailError> {
                 }
             }
         };
-        let mut writer = &file;
-        if let Some(parsed) = candidate {
+        let mut writer = file;
+        if !allow_repair {
+            // Nothing is written: the log is read up to its last complete line.
+            new_len = frag_start;
+            pending = Some(if candidate.is_some() {
+                PendingRepair::NewlineMissing
+            } else {
+                PendingRepair::IncompleteTail {
+                    bytes: len - frag_start,
+                }
+            });
+        } else if let Some(parsed) = candidate {
             writer.seek(SeekFrom::End(0))?;
             writer.write_all(b"\n")?;
             new_len = len + 1;
@@ -324,7 +375,7 @@ pub fn verify_tail(path: &Path, fsync: bool) -> Result<Tail, TailError> {
                 saved_to,
             });
         }
-        if fsync {
+        if fsync && allow_repair {
             file.sync_all()?;
         }
     }
@@ -334,6 +385,7 @@ pub fn verify_tail(path: &Path, fsync: bool) -> Result<Tail, TailError> {
         len: new_len,
         last,
         repair,
+        pending,
     })
 }
 

@@ -8,6 +8,7 @@ import IconAlertTriangle from "@tabler/icons-react-native/IconAlertTriangle";
 import IconApps from "@tabler/icons-react-native/IconApps";
 import IconArchive from "@tabler/icons-react-native/IconArchive";
 import IconCalendarClock from "@tabler/icons-react-native/IconCalendarClock";
+import IconPointer from "@tabler/icons-react-native/IconPointer";
 import IconArrowBackUp from "@tabler/icons-react-native/IconArrowBackUp";
 import IconArrowDown from "@tabler/icons-react-native/IconArrowDown";
 import IconArrowForwardUp from "@tabler/icons-react-native/IconArrowForwardUp";
@@ -217,6 +218,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "folder.fill": IconFolder,
   gearshape: IconSettings,
   globe: IconWorld,
+  cursorarrow: IconPointer,
   hammer: IconHammer,
   headphones: IconHeadphones,
   house: IconHome,
@@ -227,6 +229,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   keyboard: IconKeyboard,
   laptopcomputer: IconDeviceLaptop,
   link: IconLink,
+  lock: IconLock,
   "list.number": IconListNumbers,
   "line.3.horizontal": IconMenu2,
   "line.3.horizontal.decrease": IconFilter,

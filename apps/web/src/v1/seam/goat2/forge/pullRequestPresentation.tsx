@@ -3,6 +3,7 @@
 // and `PullRequestListRow.tsx` (:15-135) @ 916b5ccc1b2, typed against `@goat2/contracts-rs`.
 import { useState } from "react";
 import { webT, useWebT, getWebLocale, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 import type {
   MergeCapabilities,
   PullRequestCheck,
@@ -322,7 +323,7 @@ export function PullRequestChecksList({
   const { attention, running, completed } = groupPullRequestChecks(checks);
   const canCollapse = attention.length + running.length > 0 && completed.length > 0;
   const visibleChecks = [...attention, ...running, ...(showAll || !canCollapse ? completed : [])];
-  const hasDetails = visibleChecks.some((check) => check.url !== null);
+  const hasDetails = visibleChecks.some((check) => safeHttpUrl(check.url) !== null);
 
   if (checks.length === 0) {
     return <p className="text-muted-foreground text-xs">{t("pullRequest.noChecks")}</p>;
@@ -339,7 +340,9 @@ export function PullRequestChecksList({
               : "grid-cols-[auto_minmax(0,1fr)_auto]",
           )}
         >
-          {visibleChecks.map((check, index) => (
+          {visibleChecks.map((check, index) => {
+            const safeCheckUrl = safeHttpUrl(check.url);
+            return (
             <li
               key={`${index}:${check.name}`}
               className="col-span-full grid grid-cols-subgrid items-center text-xs"
@@ -352,16 +355,16 @@ export function PullRequestChecksList({
               <span className="justify-self-end whitespace-nowrap text-muted-foreground">
                 {pullRequestCheckStatusLabel(check)}
               </span>
-              {check.url === null ? null : (
+              {safeCheckUrl === null ? null : (
                 <a
-                  href={check.url}
+                  href={safeCheckUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-primary hover:underline"
                   onClick={(event) => {
-                    if (onOpenExternal && check.url) {
+                    if (onOpenExternal) {
                       event.preventDefault();
-                      onOpenExternal(check.url);
+                      onOpenExternal(safeCheckUrl);
                     }
                   }}
                 >
@@ -369,7 +372,8 @@ export function PullRequestChecksList({
                 </a>
               )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       </ScrollArea>
       {canCollapse ? (

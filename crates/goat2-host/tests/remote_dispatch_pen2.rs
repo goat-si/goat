@@ -15,6 +15,10 @@ mod bot_remote_lanes;
 mod delegation_delivery;
 #[path = "remote_dispatch_pen2/preparation_retry.rs"]
 mod preparation_retry;
+#[path = "remote_dispatch_pen2/reply_wait.rs"]
+mod reply_wait;
+#[path = "remote_dispatch_pen2/resend.rs"]
+mod resend;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -142,6 +146,7 @@ async fn make_peer_with(
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
     opts.plan_mode_enabled = true; // Plan coverage behind the host switch (off by default, owner 2026-12-05)
+    opts.bot_tools_enabled = true; // bot tool limits behind their switch (lane goat2_p7_host_events)
     opts.memory_sample = Duration::from_secs(3600);
     opts.child_coalesce = Duration::from_millis(10);
     opts.collect_window = Duration::from_millis(10);
@@ -942,6 +947,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     text: "Second remote instruction".into(),
                     mode: Some(InputMode::Followup),
                     client_request_id: Some("remote-send-1".into()),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -962,6 +969,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     text: "Second remote instruction".into(),
                     mode: Some(InputMode::Followup),
                     client_request_id: Some("remote-send-1".into()),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -1030,6 +1039,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     text: "Message to existing thread".into(),
                     mode: None,
                     client_request_id: None,
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -1122,6 +1133,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     text: "Another coordinator".into(),
                     mode: None,
                     client_request_id: None,
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -1268,6 +1281,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
         .handle_peer_rpc(
             &spoofed_peer,
             PeerRpcRequest {
+                brain_fence: None,
                 req_id: "spoof-1".into(),
                 body: PeerRpcBody::ReadThread {
                     caller_thread_id: coord_1_id,
@@ -1287,6 +1301,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
         .handle_peer_rpc(
             &spoofed_peer,
             PeerRpcRequest {
+                brain_fence: None,
                 req_id: "spoof-list".into(),
                 body: PeerRpcBody::ListThreads {
                     caller_thread_id: ThreadId::new("spoofed-caller"),
@@ -1336,6 +1351,8 @@ async fn remote_send_respects_mode_and_worker_scope() {
         text: text.into(),
         mode: Some(InputMode::Followup),
         client_request_id: None,
+        wait_for_reply: None,
+        wait_timeout_ms: None,
     };
     let denied = a
         .host
@@ -1367,6 +1384,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -1417,6 +1435,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -1620,6 +1639,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                 name: "peer-b".into(),
             },
             PeerRpcRequest {
+                brain_fence: None,
                 req_id: "question-retry".into(),
                 body: PeerRpcBody::DeliverOriginReport {
                     correlation_id: correlation_id.clone(),
@@ -1752,6 +1772,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                 name: "peer-c".into(),
             },
             PeerRpcRequest {
+                brain_fence: None,
                 req_id: "spoof-rpt".into(),
                 body: PeerRpcBody::DeliverOriginReport {
                     correlation_id: correlation_id.clone(),
@@ -1871,6 +1892,8 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                     text: "ping".into(),
                     mode: None,
                     client_request_id: None,
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -2320,6 +2343,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
     // frames omit optional callerThreadTitle/launchedBy when absent, and inbound legacy v1
     // LaunchThread frames without those fields parse cleanly and produce expected LaunchLineage.
     let wire_req = PeerRpcRequest {
+        brain_fence: None,
         req_id: "compat-launch-1".into(),
         body: PeerRpcBody::LaunchThread {
             interaction_mode: None,
@@ -2665,6 +2689,7 @@ async fn remote_launch_carries_caller_title_and_never_trusts_spoofed_launched_by
         name: "Authenticated Peer".into(),
     };
     let req = PeerRpcRequest {
+        brain_fence: None,
         req_id: "spoof-lineage-1".into(),
         body: PeerRpcBody::LaunchThread {
             interaction_mode: None,
@@ -3236,6 +3261,9 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                 host: None,
                 run_id: None,
                 until_delegated_work_settled: None,
+                after_seq: None,
+                input_id: None,
+                return_reply: None,
             },
         )
         .await;
@@ -3292,6 +3320,9 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                     host: None,
                     run_id: None,
                     until_delegated_work_settled: None,
+                    after_seq: None,
+                    input_id: None,
+                    return_reply: None,
                 },
             )
             .await
@@ -4352,6 +4383,8 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
                     text: "to the old peer".into(),
                     mode: None,
                     client_request_id: None,
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -4360,6 +4393,33 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     assert!(
         captured.lock().unwrap().is_none(),
         "a send frame reached the old peer"
+    );
+
+    // A reply wait (lane goat2_mcp_reply_delivery S1) is asked only of a peer that advertises
+    // remote_dispatch.wait_reply/1: the old peer gets no frame and the caller a clear refusal.
+    let refused = surface_error(
+        peer_a
+            .host
+            .thread_wait(
+                &coord_caller,
+                goat2_host::api::ThreadWaitArgs {
+                    thread_id: ThreadId::new("thr_legacy_remote_1"),
+                    timeout_ms: Some(1_000),
+                    host: Some("peer-legacy".into()),
+                    run_id: None,
+                    until_delegated_work_settled: None,
+                    after_seq: Some(1),
+                    input_id: None,
+                    return_reply: Some(true),
+                },
+            )
+            .await,
+    );
+    assert_eq!(refused.reason, "remote_outdated", "{refused:?}");
+    assert!(refused.message.contains("update"), "{refused:?}");
+    assert!(
+        captured.lock().unwrap().is_none(),
+        "a wait frame reached the old peer"
     );
 
     let stop = serde_json::from_value(serde_json::json!({
@@ -4430,6 +4490,7 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
                 model: "gpt-6.1-terra".into(),
                 options: None,
             },
+            approved_fallbacks: None,
         })
         .await
         .expect("create bot");
@@ -4454,6 +4515,7 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -4596,6 +4658,9 @@ async fn thread_wait_on_launched_thread_suppresses_duplicate_completion_wake() {
                     host: None,
                     run_id: None,
                     until_delegated_work_settled: None,
+                    after_seq: None,
+                    input_id: None,
+                    return_reply: None,
                 },
             )
             .await
@@ -4699,6 +4764,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
                         text: user_text.into(),
                         attachments: Vec::new(),
                         context_records: Vec::new(),
+                        model_override: None,
                     }),
                     LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                         run_id: RunId::new("run-seed-1"),
@@ -5064,6 +5130,7 @@ async fn a_remote_launch_cwd_with_tilde_runs_in_the_receiving_hosts_home() {
         name: "Origin".into(),
     };
     let launch = |req_id: &str, cwd: &str| PeerRpcRequest {
+        brain_fence: None,
         req_id: req_id.into(),
         body: PeerRpcBody::LaunchThread {
             caller_thread_id: ThreadId::new("thr_tilde_origin"),
@@ -5379,6 +5446,7 @@ async fn remote_interrupt_enforces_the_carried_ceiling_on_the_owning_machine() {
         name: "peer-a".into(),
     };
     let interrupt = |key: &str, ceiling: Option<RuntimeMode>| PeerRpcRequest {
+        brain_fence: None,
         req_id: key.into(),
         body: PeerRpcBody::InterruptThread {
             caller_thread_id: coord_id.clone(),
@@ -5568,6 +5636,7 @@ async fn remote_delete_needs_an_owner_trusted_peer_policy() {
     };
     let request = |kind: &str| {
         PeerRpcRequest {
+        brain_fence: None,
         req_id: kind.into(),
         body: serde_json::from_value(serde_json::json!({"op":"ui_thread_control", "frame": if kind == "delete_thread" {
             serde_json::json!({"type": kind, "reqId":"r", "clientRequestId": kind, "threadId": id})
@@ -5802,6 +5871,8 @@ async fn a_thread_messages_reads_and_checks_a_thread_it_did_not_launch_on_anothe
         text: text.into(),
         mode: None,
         client_request_id: None,
+        wait_for_reply: None,
+        wait_timeout_ms: None,
     };
     let read = || ThreadReadArgs {
         thread_id: target.clone(),
@@ -5942,6 +6013,8 @@ async fn send_while_the_caller_changes(
                     text,
                     mode: None,
                     client_request_id: None,
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await
@@ -6045,6 +6118,390 @@ async fn a_caller_that_turns_to_plan_mode_during_the_peer_handshake_sends_nothin
     );
 }
 
+/// Review R1 P1 (lane goat2_p7_host_events S1): narrowing a bot's tools stops the work it started
+/// on another machine too (GOAT 1 channelBotToolRevocation.ts:17-41 cancels every task of the
+/// bot, remote ones included).
+#[tokio::test]
+async fn narrowing_a_bots_tools_stops_its_work_on_another_machine() {
+    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
+    peer_a.host.set_peer_dialer(dialer_a);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
+    peer_b.host.set_peer_dialer(dialer_b);
+
+    let bot_caller = create_bot_thread(&peer_a.host, &peer_a.fake, "bot-tools").await;
+    let (tid, run) = remote_launch_running(&peer_a, &peer_b, &bot_caller, "tools-remote").await;
+    let bot_id = peer_a
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.session_thread_id == bot_caller.thread_id)
+        .expect("the bot")
+        .bot_id;
+    let narrow: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "update_bot", "reqId": "r", "clientRequestId": "narrow-tools", "botId": bot_id,
+        "tools": { "mcpServers": ["github"], "skills": "all" },
+    }))
+    .unwrap();
+    peer_a.host.command(narrow).await.unwrap();
+    assert_eq!(
+        wait_run_finished(&peer_b.host, &tid, &run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    peer_a.host.shutdown().await;
+    peer_b.host.shutdown().await;
+}
+
+async fn narrow_bot_tools(host: &Host, bot_thread: &ThreadId, key: &str) {
+    let bot_id = host
+        .bots()
+        .into_iter()
+        .find(|b| &b.session_thread_id == bot_thread)
+        .expect("the bot")
+        .bot_id;
+    let narrow: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "update_bot", "reqId": "r", "clientRequestId": key, "botId": bot_id,
+        "tools": { "mcpServers": ["github"], "skills": "all" },
+    }))
+    .unwrap();
+    host.command(narrow).await.unwrap();
+}
+
+fn runs_started(host: &Host, tid: &ThreadId) -> usize {
+    host.store()
+        .read_after(tid, 0)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|line| matches!(line.event, LogEvent::RunStarted(_)))
+        .count()
+}
+
+fn last_finished(host: &Host, tid: &ThreadId) -> Option<goat2_contracts::RunFinished> {
+    host.store()
+        .read_after(tid, 0)
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .find_map(|line| match line.event {
+            LogEvent::RunFinished(f) => Some(f),
+            _ => None,
+        })
+}
+
+async fn two_peers() -> (PeerNodeHarness, PeerNodeHarness, Arc<LoopbackMeshDialer>) {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer_a.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer_a.clone());
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    (a, b, dialer_a)
+}
+
+/// S1b (review R2 P1): the bot's remote thread is cancelled like local work: its run ends with
+/// stoppedBy tools_changed and v1's reason, and a follow-up queued there does not run after it.
+#[tokio::test]
+async fn narrowing_cancels_a_remote_thread_and_holds_its_queue() {
+    let (a, b, _dialer) = two_peers().await;
+    let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-q").await;
+    let (tid, run) = remote_launch_running(&a, &b, &bot_caller, "tools-queued").await;
+    b.host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r-q".into(),
+            client_request_id: "queued-after".into(),
+            model_override: None,
+            thread_id: tid.clone(),
+            text: "and then this".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-q").await;
+    assert_eq!(
+        wait_run_finished(&b.host, &tid, &run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    let f = last_finished(&b.host, &tid).unwrap();
+    assert_eq!(f.stopped_by, Some(goat2_contracts::StoppedBy::ToolsChanged));
+    assert_eq!(
+        f.reason.as_deref(),
+        Some("Stopped: Bot bot-q's tools changed")
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        runs_started(&b.host, &tid),
+        1,
+        "the queued follow-up stays held"
+    );
+    assert_eq!(goat2_host::bot::tools::pending_remote_cancels(&a.host), 0);
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// S1b (review R2 P1): a remote cancel that cannot reach its machine is kept and retried.
+#[tokio::test]
+async fn a_remote_cancel_that_cannot_reach_its_machine_is_retried() {
+    let (a, b, dialer) = two_peers().await;
+    let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-r").await;
+    let (tid, run) = remote_launch_running(&a, &b, &bot_caller, "tools-retry").await;
+    dialer.unregister("peer-b");
+    narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-r").await;
+    let start = Instant::now();
+    while a
+        .host
+        .store()
+        .card(&bot_caller.thread_id)
+        .unwrap()
+        .active_run_id
+        .is_some()
+    {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    goat2_host::bot::tools::retry_remote_cancels(&a.host).await;
+    assert_eq!(
+        goat2_host::bot::tools::pending_remote_cancels(&a.host),
+        1,
+        "kept"
+    );
+    assert!(
+        b.fake.active_turn(&tid).is_some(),
+        "still running on peer-b"
+    );
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    goat2_host::bot::tools::retry_remote_cancels(&a.host).await;
+    assert_eq!(
+        wait_run_finished(&b.host, &tid, &run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    assert_eq!(goat2_host::bot::tools::pending_remote_cancels(&a.host), 0);
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// S1b (review R2 P1): a remote launch racing a narrowing of its bot's tools never leaves work
+/// running on the other machine: held at its dial while the tools narrow, it is either refused
+/// (the bot's run was cancelled, so the launch's caller check after the dial fails closed and
+/// nothing reaches peer-b) or, if it got through, its remote thread is cancelled once it answers.
+#[tokio::test]
+async fn a_remote_launch_racing_a_tools_narrowing_leaves_nothing_running() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (a, b, dialer) = two_peers().await;
+    let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-f").await;
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(tokio::sync::Notify::new());
+    a.host.set_peer_dialer(Arc::new(GatedDialer {
+        inner: dialer.clone(),
+        entered: entered.clone(),
+        release: release.clone(),
+    }));
+    let host = a.host.clone();
+    let caller = bot_caller.clone();
+    let launch = tokio::spawn(async move {
+        host.thread_launch(
+            &caller,
+            ThreadLaunchArgs {
+                title: "In flight".into(),
+                host: Some("peer-b".into()),
+                project_id: None,
+                cwd: Some("/tmp".into()),
+                scratch: Some(true),
+                generate_title: None,
+                model_selection: None,
+                runtime_mode: None,
+                interaction_mode: None,
+                workspace_strategy: None,
+                message: Some("Work until stopped".into()),
+                notify_on_completion: Some(false),
+                report_delivery: None,
+                client_request_id: Some("tools-in-flight".into()),
+                bot_work_kind: None,
+            },
+        )
+        .await
+    });
+    let start = Instant::now();
+    while !entered.load(Ordering::SeqCst) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the launch never dialed"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-f").await;
+    a.host.set_peer_dialer(dialer.clone());
+    release.notify_one();
+    let answer = launch.await.unwrap();
+    let launched = match answer {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.reason, "no_active_run", "{error:?}");
+            assert!(
+                b.host
+                    .store()
+                    .cards()
+                    .into_iter()
+                    .all(|c| c.title != "In flight"),
+                "nothing reached peer-b"
+            );
+            assert_eq!(goat2_host::bot::tools::pending_remote_cancels(&a.host), 0);
+            a.host.shutdown().await;
+            b.host.shutdown().await;
+            return;
+        }
+        ok => unwrap_ok(ok),
+    };
+    let tid = ThreadId::new(launched["threadId"].as_str().unwrap().to_owned());
+    let start = Instant::now();
+    loop {
+        let settled = goat2_host::bot::tools::pending_remote_cancels(&a.host) == 0
+            && b.host
+                .store()
+                .card(&tid)
+                .is_some_and(|c| c.active_run_id.is_none())
+            && b.fake.active_turn(&tid).is_none();
+        if settled {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the in-flight launch kept running"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    if let Some(f) = last_finished(&b.host, &tid) {
+        assert_eq!(f.stopped_by, Some(goat2_contracts::StoppedBy::ToolsChanged));
+    }
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// S1b review R1 P1: the launch reached peer-b but its answer was lost (no remote id here): the
+/// cancel names the launch by its correlation id and still reaches it.
+#[tokio::test]
+async fn a_remote_cancel_reaches_a_launch_whose_answer_was_lost() {
+    let (a, b, _dialer) = two_peers().await;
+    let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-l").await;
+    let (tid, run) = remote_launch_running(&a, &b, &bot_caller, "tools-lost").await;
+    goat2_host::bot::tools::remote_dispatch_for_tests(&a.host).forget_remote_ids_for_tests();
+    narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-l").await;
+    assert_eq!(
+        wait_run_finished(&b.host, &tid, &run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    let f = last_finished(&b.host, &tid).unwrap();
+    assert_eq!(f.stopped_by, Some(goat2_contracts::StoppedBy::ToolsChanged));
+    let start = Instant::now();
+    while goat2_host::bot::tools::pending_remote_cancels(&a.host) != 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the cancel stayed pending"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// S1b review R1 P1: an older peer can only stop the current run, so its queue may start another:
+/// the cancel stays pending and the stop is repeated on each retry.
+#[tokio::test]
+async fn an_older_peer_is_stopped_again_until_its_queue_is_quiet() {
+    let (a, b, _dialer) = two_peers().await;
+    goat2_host::bot::tools::remote_dispatch_for_tests(&a.host).set_legacy_cancel_for_tests(true);
+    let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-o").await;
+    let (tid, run) = remote_launch_running(&a, &b, &bot_caller, "tools-old").await;
+    b.host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r-o".into(),
+            client_request_id: "queued-old".into(),
+            model_override: None,
+            thread_id: tid.clone(),
+            text: "and then this".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-o").await;
+    assert_eq!(
+        wait_run_finished(&b.host, &tid, &run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    // The old stop does not hold the queue: the follow-up starts a second run there.
+    let start = Instant::now();
+    let second = loop {
+        if let Some(r) = b.host.store().card(&tid).and_then(|c| c.active_run_id)
+            && r != run
+        {
+            break r;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no second run");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+    assert_eq!(
+        goat2_host::bot::tools::pending_remote_cancels(&a.host),
+        1,
+        "the cancel is kept for an older peer"
+    );
+    goat2_host::bot::tools::retry_remote_cancels(&a.host).await;
+    assert_eq!(
+        wait_run_finished(&b.host, &tid, &second).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// S1b review R1 P1: the remote worker's own work on its machine is cancelled with it (GOAT 1
+/// asks for stopCascade, ChannelRemoteWorkers.ts:2673-2686).
+#[tokio::test]
+async fn a_remote_cancel_reaches_the_threads_the_remote_worker_started_there() {
+    let (a, b, _dialer) = two_peers().await;
+    let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-d").await;
+    let (tid, _run) = remote_launch_running(&a, &b, &bot_caller, "tools-desc").await;
+    let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    let started = b
+        .host
+        .thread_start(
+            &worker,
+            goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
+                task: "Help with it".into(),
+                ..goat2_host::api::thread_start_input("")
+            },
+        )
+        .await;
+    let child = ThreadId::new(
+        unwrap_ok(started)["started"]["childThreadId"]
+            .as_str()
+            .unwrap(),
+    );
+    let child_run = wait_for_active_caller(&b.host, &b.fake, &child)
+        .await
+        .run_id;
+    narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-d").await;
+    assert_eq!(
+        wait_run_finished(&b.host, &child, &child_run).await,
+        goat2_contracts::RunOutcome::Interrupted
+    );
+    let f = last_finished(&b.host, &child).unwrap();
+    assert_eq!(f.stopped_by, Some(goat2_contracts::StoppedBy::ToolsChanged));
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
 /// Review r1b P1: a peer's text never counts as the person's authored text, so a $name in a
 /// remote launch or a remote send cannot run a native provider skill on this machine.
 #[tokio::test]
@@ -6111,6 +6568,8 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
                     text: "also $review".into(),
                     mode: Some(InputMode::Steer),
                     client_request_id: Some("remote-skills-send".into()),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
                 },
             )
             .await,
@@ -6217,6 +6676,7 @@ async fn a_child_syncs_for_its_home_only_while_idle_and_holds_new_runs_until_ocx
         name: "peer-a".into(),
     };
     let request = || PeerRpcRequest {
+        brain_fence: None,
         req_id: "sync".into(),
         body: serde_json::from_value(
             serde_json::json!({"op": "opencodex_child_sync", "linkId": LINK}),
@@ -6676,4 +7136,664 @@ async fn a_launcher_pages_through_more_remote_decisions_than_a_page_holds() {
     assert_eq!(ids.len(), 101, "every decision once");
     a.host.shutdown().await;
     b.host.shutdown().await;
+}
+
+fn organize(value: serde_json::Value) -> goat2_contracts::ThreadOrganizeInput {
+    serde_json::from_value(value).unwrap()
+}
+
+/// Two peers that can call each other over loopback mesh streams.
+async fn linked_pair() -> (PeerNodeHarness, PeerNodeHarness) {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    (a, b)
+}
+
+/// Owner request 2026-12-05: thread.organize with host archives (and pins, snoozes, settles) a
+/// thread on the machine that owns it. The owning machine's card changes, and the caller sees it
+/// through host; a repeat of the same clientRequestId answers the first result without applying
+/// it again, even after a person undid the change; the same key for another action is refused.
+#[tokio::test]
+async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
+    let (a, b) = linked_pair().await;
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "org-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (tid, run) = remote_launch_running(&a, &b, &coord, "org-launch-1").await;
+    // A failed or finished worker is what one archives; stop it first so nothing is running.
+    unwrap_ok(
+        a.host
+            .thread_stop(
+                &coord,
+                goat2_host::api::ThreadStopArgs {
+                    thread_id: tid.clone(),
+                    host: Some("peer-b".into()),
+                },
+            )
+            .await,
+    );
+    wait_run_finished(&b.host, &tid, &run).await;
+
+    let archived = unwrap_ok(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "archive", "threadId": tid, "host": "peer-b",
+                    "clientRequestId": "org-archive-1",
+                })),
+            )
+            .await,
+    );
+    assert_eq!(archived["host"], "peer-b", "{archived}");
+    assert_eq!(archived["threadId"], tid.as_str(), "{archived}");
+    assert!(archived["sequence"].as_u64().is_some(), "{archived}");
+    let card = b.host.store().card(&tid).unwrap();
+    assert!(card.archived_at.is_some(), "archived on the owning machine");
+    // The caller's view of that machine shows the archived card.
+    let listed = unwrap_ok(
+        a.host
+            .thread_list(
+                &coord,
+                ThreadListArgs {
+                    host: Some("peer-b".into()),
+                    include_finished: Some(true),
+                    detail: Some(goat2_host::api::ListDetail::Full),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    let seen = listed["threads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["threadId"] == tid.as_str())
+        .cloned();
+    assert!(
+        seen.as_ref().is_some_and(|t| t["archivedAt"].is_string()),
+        "the caller sees the thread archived: {listed}"
+    );
+
+    // A person on the owning machine unarchives it; the caller's retry of the same key answers the
+    // recorded result and leaves the person's change alone.
+    b.host
+        .command(ClientFrame::ArchiveThread {
+            machine: None,
+            req_id: "person-unarchive".into(),
+            client_request_id: "person-unarchive".into(),
+            thread_id: tid.clone(),
+            archived: false,
+        })
+        .await
+        .unwrap();
+    let again = unwrap_ok(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "archive", "threadId": tid, "host": "peer-b",
+                    "clientRequestId": "org-archive-1",
+                })),
+            )
+            .await,
+    );
+    assert_eq!(again["deduplicated"], true, "{again}");
+    assert_eq!(again["sequence"], archived["sequence"], "{again}");
+    assert!(
+        b.host.store().card(&tid).unwrap().archived_at.is_none(),
+        "a retry never applies the archive twice"
+    );
+    let mismatch = surface_error(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "pin", "threadId": tid, "host": "peer-b",
+                    "clientRequestId": "org-archive-1",
+                })),
+            )
+            .await,
+    );
+    assert_eq!(mismatch.reason, "idempotency_mismatch", "{mismatch:?}");
+
+    // Pin, snooze and settle land there too.
+    unwrap_ok(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "pin", "threadId": tid, "host": "peer-b",
+                    "clientRequestId": "org-pin-1",
+                })),
+            )
+            .await,
+    );
+    assert!(
+        b.host.store().card(&tid).unwrap().pinned_at.is_some(),
+        "pinned there"
+    );
+    unwrap_ok(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "snooze", "threadId": tid, "host": "peer-b",
+                    "snoozedUntil": "2030-01-01T00:00:00Z", "clientRequestId": "org-snooze-1",
+                })),
+            )
+            .await,
+    );
+    assert!(
+        b.host.store().card(&tid).unwrap().snoozed_until.is_some(),
+        "snoozed there"
+    );
+    unwrap_ok(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "settle", "threadId": tid, "host": "peer-b",
+                    "clientRequestId": "org-settle-1",
+                })),
+            )
+            .await,
+    );
+    // Settled there, which (as a local settle) leaves Pinned and ends the snooze.
+    let card = b.host.store().card(&tid).unwrap();
+    assert!(card.settled_at.is_some(), "settled there");
+    assert!(
+        card.pinned_at.is_none() && card.snoozed_until.is_none(),
+        "{card:?}"
+    );
+
+    // With host, threadId is required (the caller's own thread is not on that machine).
+    let missing = surface_error(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "archive", "host": "peer-b", "clientRequestId": "org-no-id",
+                })),
+            )
+            .await,
+    );
+    assert_eq!(missing.reason, "invalid_params", "{missing:?}");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// The rules of a remote thread.send apply: a caller whose runtime mode is below the thread's is
+/// refused, and a worker member of the mesh reaches only the threads it launched there.
+#[tokio::test]
+async fn organize_with_host_keeps_the_runtime_mode_and_worker_rules() {
+    let (a, b) = linked_pair().await;
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "orgr-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (_, other) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "orgr-other",
+        "Restricted",
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let (tid, _) = remote_launch_running(&a, &b, &coord, "orgr-launch-1").await;
+    let archive = |key: &str| {
+        organize(serde_json::json!({
+            "action": "archive", "threadId": tid, "host": "peer-b", "clientRequestId": key,
+        }))
+    };
+    // A full peer's other thread may organize any thread there, but not one above its own mode.
+    let above = surface_error(a.host.thread_organize(&other, archive("orgr-1")).await);
+    assert_eq!(above.reason, "runtime_mode_escalation_denied", "{above:?}");
+    // A worker member reaches only its own launches: the launcher still may, another thread not.
+    b.access.set_member_role("peer-a", PeerRole::Worker);
+    let pin = |key: &str| {
+        organize(serde_json::json!({
+            "action": "pin", "threadId": tid, "host": "peer-b", "clientRequestId": key,
+        }))
+    };
+    let (_, peer_full) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "orgr-full",
+        "Other",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let denied = surface_error(a.host.thread_organize(&peer_full, pin("orgr-2")).await);
+    assert_eq!(denied.reason, "not_authorized", "{denied:?}");
+    unwrap_ok(a.host.thread_organize(&coord, pin("orgr-3")).await);
+    let card = b.host.store().card(&tid).unwrap();
+    assert!(card.pinned_at.is_some(), "the launcher pinned it");
+    assert!(card.archived_at.is_none(), "nothing refused was applied");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// A machine before remote_dispatch.organize/1 is told to update and is sent nothing (it would
+/// refuse the op as a bad frame).
+#[tokio::test]
+async fn organize_on_an_older_peer_is_refused_before_sending() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{
+        MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
+    };
+    use tokio_tungstenite::tungstenite::Message;
+    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
+    #[async_trait]
+    impl PeerDialer for OlderPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let frames = self.0.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_REMOTE_SEND_MODE.into(),
+                            MESH_CAP_REMOTE_STOP.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(
+                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
+                    )
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(message)) = ws.next().await {
+                    if matches!(message, Message::Text(_)) {
+                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "peer-b".into(),
+                peer_name: "peer-b".into(),
+                expect_device: Some("peer-b".into()),
+            })
+        }
+    }
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "orgo-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let refused = surface_error(
+        a.host
+            .thread_organize(
+                &coord,
+                organize(serde_json::json!({
+                    "action": "archive", "threadId": "thr_remote", "host": "peer-b",
+                    "clientRequestId": "orgo-1",
+                })),
+            )
+            .await,
+    );
+    assert_eq!(refused.reason, "remote_outdated", "{refused:?}");
+    assert!(
+        refused.message.contains("Update GOAT 2 on peer-b"),
+        "{}",
+        refused.message
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        frames.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing was sent to the older peer"
+    );
+    a.host.shutdown().await;
+}
+
+/// Review P1 (round 1): an archive cascades to the thread's side chats, which have their own
+/// runtime mode. A side chat above the caller's mode refuses the whole call (nothing changes);
+/// once it is within the caller's mode the cascade archives it with the thread.
+#[tokio::test]
+async fn organize_with_host_never_archives_a_side_chat_above_the_caller() {
+    let (a, b) = linked_pair().await;
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "orgs-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (tid, _) = remote_launch_running(&a, &b, &coord, "orgs-launch-1").await;
+    let side = b
+        .host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "req-orgs-side".into(),
+            client_request_id: "orgs-side".into(),
+            kind: ThreadKind::User,
+            title: Some("Side chat".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: Some(tid.clone()),
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some("/tmp".into()),
+            text: Some("side".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(
+        b.host.store().card(&side).unwrap().side_chat_of.as_ref(),
+        Some(&tid)
+    );
+    let archive = |key: &str| {
+        organize(serde_json::json!({
+            "action": "archive", "threadId": tid, "host": "peer-b", "clientRequestId": key,
+        }))
+    };
+    let above = surface_error(a.host.thread_organize(&coord, archive("orgs-1")).await);
+    assert_eq!(above.reason, "runtime_mode_escalation_denied", "{above:?}");
+    assert!(above.message.contains(side.as_str()), "{}", above.message);
+    assert!(b.host.store().card(&tid).unwrap().archived_at.is_none());
+    assert!(b.host.store().card(&side).unwrap().archived_at.is_none());
+    // A person lowers the side chat's mode: the archive now takes both.
+    b.host
+        .command(ClientFrame::ChangeThread {
+            machine: None,
+            req_id: "orgs-lower".into(),
+            client_request_id: "orgs-lower".into(),
+            thread_id: side.clone(),
+            model_selection: None,
+            runtime_mode: Some(RuntimeMode::Auto),
+            interaction_mode: None,
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+    unwrap_ok(a.host.thread_organize(&coord, archive("orgs-2")).await);
+    assert!(b.host.store().card(&tid).unwrap().archived_at.is_some());
+    assert!(b.host.store().card(&side).unwrap().archived_at.is_some());
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{
+        MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
+    };
+    use tokio_tungstenite::tungstenite::Message;
+
+    // Part 1: Full Pen 2 round-trip onto a FollowUpMode::Followup running target.
+    let (a, b) = linked_pair().await;
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "rem-steer-coord",
+        "Coordinator",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let (target, _) = create_active_thread(
+        &b.host,
+        &b.fake,
+        "rem-steer-target",
+        "Target",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    b.host
+        .command(ClientFrame::ChangeThread {
+            machine: None,
+            req_id: "req-rem-followup".into(),
+            client_request_id: "rem-followup".into(),
+            thread_id: target.clone(),
+            model_selection: None,
+            runtime_mode: None,
+            interaction_mode: None,
+            follow_up_mode: Some(goat2_contracts::FollowUpMode::Followup),
+        })
+        .await
+        .unwrap();
+
+    for (idx, mode) in [None, Some(InputMode::Followup), Some(InputMode::Collect)]
+        .into_iter()
+        .enumerate()
+    {
+        unwrap_ok(
+            a.host
+                .thread_send(
+                    &coord,
+                    ThreadSendArgs {
+                        thread_id: target.clone(),
+                        host: Some("peer-b".into()),
+                        text: format!("remote-steer-{idx}"),
+                        mode,
+                        client_request_id: Some(format!("rem-steer-{idx}")),
+                        wait_for_reply: None,
+                        wait_timeout_ms: None,
+                    },
+                )
+                .await,
+        );
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let steers = b
+            .fake
+            .calls()
+            .into_iter()
+            .filter(
+                |call| matches!(call, FakeCall::Steer { thread_id, .. } if thread_id == &target),
+            )
+            .count();
+        if steers == 3 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for 3 remote steers (saw {steers})"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Explicit Interrupt is preserved over Pen 2.
+    unwrap_ok(
+        a.host
+            .thread_send(
+                &coord,
+                ThreadSendArgs {
+                    thread_id: target.clone(),
+                    host: Some("peer-b".into()),
+                    text: "remote-interrupt".into(),
+                    mode: Some(InputMode::Interrupt),
+                    client_request_id: Some("rem-interrupt-1".into()),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
+                },
+            )
+            .await,
+    );
+    let log = b.host.store().read_after(&target, 0).unwrap();
+    assert!(log.iter().any(|line| matches!(
+        &line.event,
+        LogEvent::InputAccepted(input)
+            if input.text.contains("remote-interrupt") && input.mode == InputMode::Interrupt
+    )));
+
+    // Unknown mode is still rejected with invalid_params.
+    let bad = surface_error(
+        a.host
+            .thread_send(
+                &coord,
+                ThreadSendArgs {
+                    thread_id: target.clone(),
+                    host: Some("peer-b".into()),
+                    text: "remote-bad-mode".into(),
+                    mode: Some(InputMode::Unknown("queue".into())),
+                    client_request_id: Some("rem-bad-1".into()),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
+                },
+            )
+            .await,
+    );
+    assert_eq!(bad.reason, "invalid_params", "{bad:?}");
+
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+
+    // Part 2: Inspect outbound wire PeerRpcBody::SendThread mode so older peers also receive Steer.
+    struct WireCapturePeer(Arc<std::sync::Mutex<Vec<Option<InputMode>>>>);
+    #[async_trait]
+    impl PeerDialer for WireCapturePeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let captured = self.0.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_REMOTE_SEND_MODE.into(),
+                            MESH_CAP_REMOTE_STOP.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(
+                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
+                    )
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    if let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
+                        && frame["body"]["op"] == "send_thread"
+                    {
+                        let req_id = frame["reqId"].as_str().unwrap().to_owned();
+                        let mode: Option<InputMode> =
+                            serde_json::from_value(frame["body"]["mode"].clone()).unwrap();
+                        captured.lock().unwrap().push(mode);
+                        let resp = serde_json::json!({
+                            "reqId": req_id,
+                            "ok": true,
+                            "value": {
+                                "threadId": "thr_remote",
+                                "inputId": "in_remote",
+                                "steeredInto": null,
+                            },
+                        });
+                        ws.send(Message::Text(resp.to_string().into()))
+                            .await
+                            .unwrap();
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "peer-b".into(),
+                peer_name: "peer-b".into(),
+                expect_device: Some("peer-b".into()),
+            })
+        }
+    }
+
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sender = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    sender
+        .host
+        .set_peer_dialer(Arc::new(WireCapturePeer(captured.clone())));
+    let (_, wire_coord) = create_active_thread(
+        &sender.host,
+        &sender.fake,
+        "wire-coord",
+        "Wire Coordinator",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    for (idx, mode) in [
+        None,
+        Some(InputMode::Followup),
+        Some(InputMode::Collect),
+        Some(InputMode::Interrupt),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        unwrap_ok(
+            sender
+                .host
+                .thread_send(
+                    &wire_coord,
+                    ThreadSendArgs {
+                        thread_id: ThreadId::new("thr_remote"),
+                        host: Some("peer-b".into()),
+                        text: format!("wire-{idx}"),
+                        mode,
+                        client_request_id: Some(format!("wire-{idx}")),
+                        wait_for_reply: None,
+                        wait_timeout_ms: None,
+                    },
+                )
+                .await,
+        );
+    }
+    assert_eq!(
+        *captured.lock().unwrap(),
+        vec![
+            Some(InputMode::Steer),
+            Some(InputMode::Steer),
+            Some(InputMode::Steer),
+            Some(InputMode::Interrupt),
+        ]
+    );
+    sender.host.shutdown().await;
 }

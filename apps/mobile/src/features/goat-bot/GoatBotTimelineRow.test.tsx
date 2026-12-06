@@ -6,7 +6,7 @@ import {
   type GoatBotRow,
   type GoatBotTaskCard,
 } from "@goat/client-runtime/goatBot";
-import { MessageId, type OrchestrationV2TurnItem, ThreadId, TurnItemId } from "@goat/contracts";
+import { EnvironmentId, MessageId, type OrchestrationV2TurnItem, ThreadId, TurnItemId } from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -54,9 +54,15 @@ vi.mock("./GoatBotShimmerText", async () => {
   };
 });
 // The native Markdown renderer cannot load under Vitest; its source text stands in for it.
+const markdown = vi.hoisted(() => ({ onVisualFollowUp: undefined as ((prompt: string) => void) | undefined }));
 vi.mock("./GoatBotMarkdown", async () => {
   const { Text } = await import("react-native");
-  return { GoatBotMarkdown: (props: { text: string }) => <Text>{`md[${props.text}]`}</Text> };
+  return {
+    GoatBotMarkdown: (props: { text: string; onVisualFollowUp?: (prompt: string) => void }) => {
+      markdown.onVisualFollowUp = props.onVisualFollowUp;
+      return <Text>{`md[${props.text}]`}</Text>;
+    },
+  };
 });
 vi.mock("./GoatBotComposerAttachments", () => ({
   GoatBotAttachButton: () => null,
@@ -91,6 +97,15 @@ vi.mock("./useMobileGoatBotMemberModel", () => ({ useMobileGoatBotMemberModelMen
 vi.mock("./GoatBotModelPill", () => ({ GoatBotModelPill: () => null }));
 // The composer is GoatBotScreen.composer.test's; these rows need only its box and Send.
 vi.mock("./GoatBotComposer", () => import("./goatBotComposerTestStub"));
+// A page the bot made is a WebView; its props stand in for it.
+vi.mock("../threads/HtmlRenderWebView", async () => {
+  const { Text } = await import("react-native");
+  return {
+    ThreadHtmlRender: (props: { render: { attachmentId: string; title: string }; threadId: string; frameWidth: number; slotId: string }) => (
+      <Text>{`page[${props.render.attachmentId}|${props.render.title}|${props.threadId}|${props.frameWidth > 0}|${props.slotId}]`}</Text>
+    ),
+  };
+});
 const clipboard = vi.hoisted(() => ({ copy: vi.fn(async (_text: string) => true) }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: clipboard.copy }));
 // The document sheet slides in unless Reduce Motion is on; this harness has no system setting.
@@ -102,6 +117,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     themeAppearance: appearance.mode,
     appearance: { baseFontSize: appearance.baseFontSize },
+    themeVariables: { "--color-icon-subtle": "#8a8a8a" },
   }),
 }));
 import { GoatBotTimelineRow } from "./GoatBotScreen";
@@ -144,6 +160,20 @@ const user = (
   groupPosition: "single",
   delivery,
   showReceipt,
+});
+
+it("sends a live-html visual's follow-up prompt to the bot, only while the chat can send", async () => {
+  const onSend = vi.fn(() => true);
+  h = createNativeMemoryHarness();
+  view = renderNative(h, <GoatBotTimelineRow {...props} onSend={onSend} row={bot({ text: "Sales: **up**" })} />);
+  await view.render();
+  expect(markdown.onVisualFollowUp).toBeTypeOf("function");
+  await act(async () => markdown.onVisualFollowUp?.("  Show March in detail "));
+  expect(onSend).toHaveBeenCalledWith("Show March in detail");
+  await view.unmount();
+  view = renderNative(h, <GoatBotTimelineRow {...props} canSend={false} onSend={onSend} row={bot({ text: "Sales: **up**" })} />);
+  await view.render();
+  expect(markdown.onVisualFollowUp).toBeUndefined();
 });
 
 it("shows time in a same-day pause stamp", async () => {
@@ -813,60 +843,18 @@ describe("a long structured answer", () => {
     "",
     ...section("Next steps"),
   ].join("\n");
-  const render = async (row: GoatBotRow, streaming?: boolean) => {
+
+  it("shows the answer once in the chat, folded with Show more, with no document card repeating it", async () => {
     h = createNativeMemoryHarness();
-    view = renderNative(h, <GoatBotTimelineRow {...props} row={row} streaming={streaming} />);
+    view = renderNative(h, <GoatBotTimelineRow {...props} row={bot({ text: report })} />);
     await view.render();
-  };
-  const dialog = () => view.container.querySelector('[role="dialog"]');
-
-  it("offers a document card that opens the whole answer to read, copy and close", async () => {
-    clipboard.copy.mockClear();
-    await render(bot({ text: report }));
-    const card = view.container.querySelector('[aria-label="Open Quarterly report"]');
-    expect(card?.textContent).toContain("Quarterly report");
-    expect(card?.textContent).toContain("2 sections · 1 table");
-    expect(dialog()).toBeNull();
-
-    await view.click("Open Quarterly report");
-    expect(dialog()?.textContent).toContain("Quarterly report");
-    // The document keeps its table in a card of its own, with its own Copy table.
-    expect(dialog()?.textContent).toContain("md[| Step | Result |");
-    expect(dialog()?.textContent).toContain("This section explains the finding");
-    expect(dialog()?.querySelectorAll('[aria-label="Copy table"]')).toHaveLength(1);
-
-    await view.click("Copy document");
-    expect(clipboard.copy).toHaveBeenCalledWith(report, { target: "document" });
-    expect(dialog()?.querySelector('[aria-label="Copied"]')).not.toBeNull();
-    expect(h.announcements).toEqual(["Document copied"]);
-
-    await view.click("Close document");
-    expect(dialog()).toBeNull();
-    // Back in the conversation, the card is where it was.
-    expect(view.container.querySelector('[aria-label="Open Quarterly report"]')).not.toBeNull();
-  });
-
-  it("says when the document could not be copied", async () => {
-    clipboard.copy.mockImplementationOnce(async () => false);
-    await render(bot({ text: report }));
-    await view.click("Open Quarterly report");
-    await view.click("Copy document");
-    expect(dialog()?.querySelector('[aria-label="Copy document"]')).not.toBeNull();
-    expect(h.announcements).toEqual(["Couldn't copy the document"]);
-  });
-
-  it("offers no card for a short answer, a question, or an answer still arriving", async () => {
-    await render(bot({ text: ["# Note", "", "## A", "", "Short."].join("\n") }));
     expect(view.container.querySelector('[aria-label^="Open "]')).toBeNull();
-    await view.rerender(
-      <GoatBotTimelineRow {...props} row={bot({ tone: "question", text: report, options: ["Yes"] })} />,
-    );
-    expect(view.container.querySelector('[aria-label^="Open "]')).toBeNull();
-    await view.rerender(<GoatBotTimelineRow {...props} row={bot({ text: report })} streaming />);
-    expect(view.container.querySelector('[aria-label^="Open "]')).toBeNull();
-    // Finished, the same answer gets its card.
-    await view.rerender(<GoatBotTimelineRow {...props} row={bot({ text: report })} />);
-    expect(view.container.querySelector('[aria-label="Open Quarterly report"]')).not.toBeNull();
+    expect(view.container.textContent).not.toContain("2 sections");
+    // The table keeps its card and Copy table in the chat.
+    expect(view.container.querySelectorAll('[aria-label="Copy table"]')).toHaveLength(1);
+    expect(view.container.textContent).toContain("This section explains the finding");
+    await view.click("Show more");
+    expect(view.container.querySelector('[aria-label="Show less"]')).not.toBeNull();
   });
 });
 
@@ -900,3 +888,51 @@ describe("event lines", () => {
 });
 
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
+
+describe("live visuals and pages in the bot chat", () => {
+  const visual = [
+    "Here is the trend:",
+    "",
+    "```live-html",
+    "<div class=\"viz-card\">" + "<p>row</p>".repeat(80) + "</div>",
+    "```",
+    "",
+    ...Array.from({ length: 14 }, (_, index) => `Line ${index + 1} of notes.`),
+  ].join("\n");
+
+  it("never folds a reply holding a live visual (GoatBotReplyCards.visual.test checks its width)", async () => {
+    h = createNativeMemoryHarness();
+    view = renderNative(h, <GoatBotTimelineRow {...props} row={bot({ text: visual })} />);
+    await view.render();
+    expect(view.container.textContent).toContain("live-html");
+    expect(view.container.textContent).not.toContain("Show more");
+    // The same length without a visual still folds.
+    await view.rerender(
+      <GoatBotTimelineRow {...props} row={bot({ text: visual.replace("```live-html", "```html") })} />,
+    );
+    expect(view.container.textContent).toContain("Show more");
+  });
+
+  it("draws a page the bot made with html.render inline, in its thread, at the chat's width", async () => {
+    h = createNativeMemoryHarness();
+    const row: GoatBotRow = {
+      kind: "html-render",
+      id: "h-1",
+      createdAt: "2026-10-12T09:40:00Z",
+      render: { attachmentId: "page-1", title: "Weekly report", height: 320 },
+      firstInGroup: true,
+      groupPosition: "single",
+    };
+    view = renderNative(
+      h,
+      <GoatBotTimelineRow {...props} row={row} environmentId={EnvironmentId.make("env-1")} threadId="bot-thread" />,
+    );
+    await view.render();
+    // The page's WebView loads lazily, only when a chat shows one.
+    for (let tick = 0; tick < 5; tick++) await act(async () => await new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(view.container.textContent).toContain("page[page-1|Weekly report|bot-thread|true|goat-bot:html-render:h-1]");
+    // Without the conversation's thread there is nowhere to read the page from.
+    await view.rerender(<GoatBotTimelineRow {...props} row={row} environmentId={EnvironmentId.make("env-1")} />);
+    expect(view.container.textContent).not.toContain("page[");
+  });
+});

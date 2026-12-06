@@ -1,4 +1,5 @@
 import type { DevicePlatform, DeviceServiceState, EnvironmentId } from "@goat/contracts";
+import type * as Cause from "effect/Cause";
 import { useEffect, useId, useRef, useState } from "react";
 import { useWebT } from "../../../../i18n/index.ts";
 import { CheckIcon, CircleAlertIcon, SmartphoneIcon, XIcon } from "../../../components/solar";
@@ -6,6 +7,7 @@ import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogPanel, DialogFooter } from "../../../components/ui/dialog";
 import { Switch } from "../../../components/ui/switch";
+import { formatEnvironmentQueryError } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { deviceEnvironment, readDevicePhysicalMeta, readProjectAgentAccess, type PhysicalIosDeviceInfo } from "../../state/device";
 
@@ -14,6 +16,26 @@ const validAddress = (value: string) => {
   const match = /^(?:\[[^\]\s]+\]|[^\s:]+):(\d{1,5})$/u.exec(value.trim());
   return !!match && Number(match[1]) > 0 && Number(match[1]) <= 65535;
 };
+
+function extractSafeError(cause: Cause.Cause<unknown>, fallback: string, secret?: string): string {
+  const raw = formatEnvironmentQueryError(cause).trim();
+  if (!raw) return fallback;
+  const trimmedSecret = secret?.trim();
+  if (trimmedSecret) {
+    const sanitized = raw.split(trimmedSecret).join("[redacted]");
+    if (!sanitized || sanitized.includes(trimmedSecret)) return fallback;
+    return sanitized;
+  }
+  return raw;
+}
+
+function phoneSetupGuideUrl(tab: "apple" | "android"): string {
+  const isKorean =
+    typeof document !== "undefined" &&
+    document.documentElement.lang.toLowerCase().startsWith("ko");
+  const base = isKorean ? "https://trygoat.ai/ko/phone/" : "https://trygoat.ai/phone/";
+  return `${base}${tab === "apple" ? "#ios-pairing" : "#android-usb-debugging"}`;
+}
 
 type PairedStatus =
   | { readonly kind: "off" }
@@ -31,7 +53,8 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
   const [address, setAddress] = useState("");
   const [connectAddress, setConnectAddress] = useState("");
   const [pairingCode, setPairingCode] = useState("");
-  const [pending, setPending] = useState<"wifi" | "pair" | "connect" | "disable-control" | null>(null);
+  const [selectedAppleId, setSelectedAppleId] = useState<string | null>(null);
+  const [pending, setPending] = useState<"wifi" | "pair" | "connect" | "disable-control" | "refresh" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [invalidField, setInvalidField] = useState<"address" | "code" | "connect" | null>(null);
   const [pairedStatus, setPairedStatus] = useState<PairedStatus | null>(null);
@@ -42,24 +65,54 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
   const pairWifi = useAtomCommand(deviceEnvironment.physicalPairWifi, { reportFailure: false });
   const controlMode = useAtomCommand(deviceEnvironment.physicalControlMode, { reportFailure: false });
   const physicalList = useAtomCommand(deviceEnvironment.physicalList, { reportFailure: false });
-  const listedApple = physicalDevices.find((device) => device.transport === "usb");
-  const fallbackApple = state.devices.find((device) => device.platform === "ios" && device.physical && readDevicePhysicalMeta(device).transport === "usb" && !physicalDevices.some((item) => item.udid === device.id && item.transport === "wifi"));
-  const apple = listedApple
-    ? { id: listedApple.udid, name: listedApple.name, allowControl: listedApple.allowControl }
-    : fallbackApple
-      ? { id: fallbackApple.id, name: fallbackApple.name, allowControl: readDevicePhysicalMeta(fallbackApple).allowControl }
-      : undefined;
+  const listedApples = physicalDevices
+    .filter((device) => device.transport === "usb")
+    .map((device) => ({ id: device.udid, name: device.name, allowControl: device.allowControl }));
+  const fallbackApples = state.devices
+    .filter(
+      (device) =>
+        device.platform === "ios" &&
+        device.physical &&
+        readDevicePhysicalMeta(device).transport === "usb" &&
+        !physicalDevices.some((item) => item.udid === device.id),
+    )
+    .map((device) => ({
+      id: device.id,
+      name: device.name,
+      allowControl: readDevicePhysicalMeta(device).allowControl,
+    }));
+  const usbApples = [...listedApples, ...fallbackApples];
+  const apple = usbApples.find((device) => device.id === selectedAppleId) ?? usbApples[0];
   // oxlint-disable-next-line goat/react-effect-budget -- Refresh physical USB discovery while the Apple dialog is open and discard stale responses.
   useEffect(() => {
     if (!open || tab !== "apple" || state.hostStatus !== "ready") { setPhysicalDevices([]); return; }
     let active = true;
-    void physicalList({ environmentId, input: {} }).then((result) => { if (active && result._tag === "Success") setPhysicalDevices(result.value); });
+    void physicalList({ environmentId, input: {} }).then((result) => {
+      if (!active) return;
+      if (result._tag === "Success") setPhysicalDevices(result.value);
+      else setError(extractSafeError(result.cause, t("settings.deviceSettings.physicalScanUnavailable")));
+    });
     return () => { active = false; };
   }, [open, tab, state.hostStatus, environmentId]);
   useEffect(() => { if (!open) setPairingCode(""); }, [open]);
   useEffect(() => () => { setPairingCode(""); }, []);
   const resetFeedback = () => { setError(null); setInvalidField(null); setPairedStatus(null); setDuplicate(false); };
   const close = (next: boolean) => { if (!next) { setPairingCode(""); resetFeedback(); } onOpenChange(next); };
+  const doRefreshPhysical = async () => {
+    if (pending !== null || state.hostStatus !== "ready") return;
+    setPending("refresh");
+    setError(null);
+    try {
+      const result = await physicalList({ environmentId, input: {} });
+      if (result._tag === "Success") {
+        setPhysicalDevices(result.value);
+      } else {
+        setError(extractSafeError(result.cause, t("settings.deviceSettings.physicalScanUnavailable")));
+      }
+    } finally {
+      setPending(null);
+    }
+  };
   const doPair = async () => {
     if (!validAddress(address)) { setInvalidField("address"); setError(t("deviceAuth.invalidAddress")); return; }
     if (!/^\d{6}$/u.test(pairingCode)) { setInvalidField("code"); setError(t("deviceAuth.invalidCode")); return; }
@@ -67,7 +120,10 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
     setPending("pair"); setError(null); setPairedStatus(null);
     try {
       const result = await pair({ environmentId, input: { address: address.trim(), pairingCode } });
-      if (result._tag === "Failure") { setError(t("deviceAuth.pairFailed")); return; }
+      if (result._tag === "Failure") {
+        setError(extractSafeError(result.cause, t("deviceAuth.pairFailed"), pairingCode));
+        return;
+      }
       setPairingCode("");
       const anyProjectGrant = Object.values(readProjectAgentAccess(state)).some(Boolean);
       setPairedStatus(!state.agentAccessEnabled && !anyProjectGrant ? { kind: "off" } : { kind: "android-enabled" });
@@ -79,7 +135,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
     setPending("connect"); setError(null);
     try {
       const result = await connect({ environmentId, input: { address: connectAddress.trim() } });
-      if (result._tag === "Failure") setError(t("deviceAuth.connectFailed"));
+      if (result._tag === "Failure") setError(extractSafeError(result.cause, t("deviceAuth.connectFailed")));
       else setDuplicate(result.value.duplicateTransport === true);
     } finally { setPending(null); }
   };
@@ -88,7 +144,10 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
     setPending("wifi"); setError(null); setPairedStatus(null);
     try {
       const result = await pairWifi({ environmentId, input: { udid: apple.id, enabled: wifi } });
-      if (result._tag === "Failure") { setError(t("deviceAuth.pairFailed")); return; }
+      if (result._tag === "Failure") {
+        setError(extractSafeError(result.cause, t("deviceAuth.pairFailed")));
+        return;
+      }
       if (!wifi) return;
       let confirmedAllowControl: boolean | null = null;
       const refreshed = await physicalList({ environmentId, input: {} });
@@ -106,7 +165,10 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
     setPending("disable-control"); setError(null);
     try {
       const result = await controlMode({ environmentId, input: { udid, allowControl: false } });
-      if (result._tag === "Failure") { setError(t("deviceAuth.pairFailed")); return; }
+      if (result._tag === "Failure") {
+        setError(extractSafeError(result.cause, t("deviceAuth.pairFailed")));
+        return;
+      }
       const refreshed = await physicalList({ environmentId, input: {} });
       if (refreshed._tag === "Success") {
         setPhysicalDevices(refreshed.value);
@@ -124,7 +186,37 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
         <div role="tablist" className="flex gap-2 border-b">{(["apple", "android"] as const).map((name) => <button key={name} type="button" role="tab" id={`${id}-${name}`} aria-controls={`${id}-${name}-panel`} aria-selected={tab === name} tabIndex={tab === name ? 0 : -1} onKeyDown={(event) => { if (event.key === "ArrowRight" || event.key === "ArrowLeft") { event.preventDefault(); const next = name === "apple" ? "android" : "apple"; setTab(next); resetFeedback(); document.getElementById(`${id}-${next}`)?.focus(); } }} onClick={() => { setTab(name); resetFeedback(); }} className="px-3 py-2 text-sm rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-selected:border-b-2 aria-selected:border-foreground aria-selected:font-semibold">{t(name === "apple" ? "deviceAuth.apple" : "deviceAuth.android")}</button>)}</div>
         <div role="tabpanel" id={`${id}-${tab}-panel`} aria-labelledby={`${id}-${tab}`} className="space-y-4 text-sm">
           {tab === "apple" ? <ol className="space-y-4">
-            <li><strong>1. {t("deviceAuth.usbTitle")}</strong><p className="text-muted-foreground">{apple ? t("deviceAuth.usbFound", { name: apple.name }) : t("deviceAuth.usbPrompt")}</p></li>
+            <li className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <strong>1. {t("deviceAuth.usbTitle")}</strong>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={state.hostStatus !== "ready" || pending !== null}
+                  onClick={() => void doRefreshPhysical()}
+                >
+                  {pending === "refresh"
+                    ? t("settings.deviceSettings.checking")
+                    : t("settings.deviceSettings.refresh")}
+                </Button>
+              </div>
+              <p className="text-muted-foreground">{apple ? t("deviceAuth.usbFound", { name: apple.name }) : t("deviceAuth.usbPrompt")}</p>
+              {usbApples.length > 1 ? (
+                <select
+                  aria-label={t("deviceAuth.usbTitle")}
+                  value={apple?.id ?? ""}
+                  disabled={pending !== null}
+                  onChange={(event) => setSelectedAppleId(event.target.value)}
+                  className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {usbApples.map((device) => (
+                    <option key={device.id} value={device.id}>
+                      {device.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+            </li>
             <li><strong>2. {t("deviceAuth.trustTitle")}</strong><p className="text-muted-foreground">{t("deviceAuth.trustHint")}</p></li>
             <li className="space-y-2"><div className="flex items-center justify-between gap-3"><strong>3. {t("deviceAuth.wifiTitle")}</strong><Switch className="relative before:absolute before:inset-1/2 before:size-6 before:-translate-x-1/2 before:-translate-y-1/2" aria-label={t("deviceAuth.wifiTitle")} checked={wifi} onCheckedChange={setWifi} disabled={!canConfigure || pending !== null} /></div><p className="text-muted-foreground">{t("deviceAuth.lanHint")}</p><p className="text-muted-foreground">{t("deviceAuth.penHint")}</p><Button className={primary} disabled={!apple || !canConfigure || pending !== null} onClick={() => void doWifi()}>{pending === "wifi" ? t("deviceAuth.saving") : t("deviceAuth.saveWifi")}</Button></li>
           </ol> : <div className="space-y-4">
@@ -139,7 +231,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
           {pairedStatus?.kind === "android-enabled" && <p role="status" className="flex items-center gap-2"><CircleAlertIcon className="size-4 shrink-0" />{t("deviceAuth.pairedAndroidAgentOn")}</p>}
           {error && !invalidField && <p role="alert" className="flex items-center gap-2 text-destructive"><CircleAlertIcon className="size-4 shrink-0" />{error}</p>}
         </div>
-      </DialogPanel><DialogFooter><Button variant="outline" onClick={() => close(false)}>{t("deviceAuth.close")}</Button></DialogFooter>
+      </DialogPanel><DialogFooter className="sm:justify-between"><a href={phoneSetupGuideUrl(tab)} target="_blank" rel="noopener noreferrer" className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">{t("deviceAuth.setupGuide")}</a><Button variant="outline" onClick={() => close(false)}>{t("deviceAuth.close")}</Button></DialogFooter>
     </DialogPopup>
   </Dialog>;
 }

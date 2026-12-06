@@ -35,6 +35,7 @@ export interface ComputerUseApprovalMeta {
   readonly detail: string | null;
   readonly allowAlways: boolean;
   readonly acceptAlwaysDecision: "acceptAlways" | "acceptForSession";
+  readonly inputMode?: "background" | "foreground_only" | "mixed" | null;
 }
 
 export interface ComputerUsePermissionDockItem {
@@ -148,7 +149,7 @@ const CUA_PERMISSION_REQUEST_KINDS: ReadonlySet<string> = new Set([
 const HELPER_UNREACHABLE_PATTERN =
   /helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|helper[_\s-]+unreachable|timed\s*out/i;
 const CUA_PERMISSION_TEXT_PATTERN =
-  /accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)/i;
+  /accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|wayland[_\s-]*portal|desktop\s+portal|at[\s_-]*spi|toolkit-accessibility|uac[_\s-]*secure[_\s-]*desktop|secure\s+desktop|session[\s_-]*0|uia[_\s-]*helper|ui\s+automation/i;
 const CUA_HUMAN_PAUSE_PATTERN =
   /paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard/i;
 const CUA_SUMMARY_APP_PATTERN = /^allow\s+computer\s+use\s+for\s+([^:\n]+?)(?::|\s*$)/i;
@@ -202,6 +203,19 @@ function question(q: {
 }
 
 function extractMissingPermissions(text: string): string | null {
+  const waylandPortal = /wayland[_\s-]*portal|(?:xdg[-_\s]*)?desktop\s+portal|screen\s+sharing\s+portal/i.test(text);
+  const atSpi = /\bat[\s_-]*spi\b|toolkit-accessibility/i.test(text);
+  const uacSecureDesktop = /uac[_\s-]*secure[_\s-]*desktop|secure[\s_-]+desktop|\buac\b/i.test(text);
+  const session0 = /\bsession[\s_-]*0\b/i.test(text);
+  const uiaHelper = /uia[_\s-]*helper|cua-driver-uia|\bui\s+automation\b/i.test(text);
+  const nonMacParts: string[] = [];
+  if (waylandPortal) nonMacParts.push(webT("cua.permissionName.waylandPortal"));
+  if (atSpi) nonMacParts.push(webT("cua.permissionName.atSpi"));
+  if (uacSecureDesktop) nonMacParts.push(webT("cua.permissionName.uacSecureDesktop"));
+  if (session0) nonMacParts.push(webT("cua.permissionName.session0"));
+  if (uiaHelper) nonMacParts.push(webT("cua.permissionName.uiaHelper"));
+  if (nonMacParts.length > 0) return nonMacParts.join(", ");
+
   const accessibility = /accessibility/i.test(text);
   const screenRecording = /screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|screen\s*capture/i.test(text);
   if (accessibility && screenRecording) return webT("cua.permissionName.accessibilityAndScreenRecording");
@@ -288,6 +302,12 @@ function buildComputerUseApprovalMeta(
       ? a.reason.trim()
       : null;
 
+  const rawInputMode = (r as { readonly inputMode?: unknown }).inputMode;
+  const inputMode: "background" | "foreground_only" | "mixed" | null =
+    rawInputMode === "background" || rawInputMode === "foreground_only" || rawInputMode === "mixed"
+      ? rawInputMode
+      : null;
+
   return {
     requestId: r.requestId,
     category,
@@ -296,6 +316,7 @@ function buildComputerUseApprovalMeta(
     detail,
     allowAlways,
     acceptAlwaysDecision,
+    ...(inputMode !== null ? { inputMode } : {}),
   };
 }
 

@@ -173,6 +173,45 @@
         }
       ]
     },
+    "ActualExecution": {
+      "description": "`run.accepted.actualExecution`: what the reply ran on, as far as it is confirmed. `provider` is\nconfirmed by the provider session that accepted the turn and `machine` by the host that runs\nthat session; `model` and `options` are confirmed only when the driver reports them, and are\n`unknown` otherwise. `requested` is what the host asked the driver to run.",
+      "properties": {
+        "fallbackReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FallbackReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ExecutionText",
+          "description": "The machine's node id."
+        },
+        "model": {
+          "$ref": "#/$defs/ExecutionText"
+        },
+        "options": {
+          "$ref": "#/$defs/ExecutionOptions"
+        },
+        "provider": {
+          "$ref": "#/$defs/ExecutionText"
+        },
+        "requested": {
+          "$ref": "#/$defs/ModelSelection"
+        }
+      },
+      "required": [
+        "requested",
+        "provider",
+        "model",
+        "options",
+        "machine"
+      ],
+      "type": "object"
+    },
     "AgentCursorOwner": {
       "description": "v1 `AgentCursorOwner`: who owns the cursor and which update this is.",
       "properties": {
@@ -399,8 +438,30 @@
       ],
       "type": "object"
     },
+    "ApprovedFallback": {
+      "description": "One pre-approved backup model of a bot (`BotProfile.approvedFallbacks`, in the order tried).\nAn entry on another provider than the bot's own carries the person's consent.",
+      "properties": {
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderBoundaryConsent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection"
+        }
+      },
+      "required": [
+        "selection"
+      ],
+      "type": "object"
+    },
     "AssetUrl": {
-      "description": "v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`): a same-origin path on the host's\n127.0.0.1 port with a signed token. Re-mint before `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).",
+      "description": "v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`, optional `imageDimensions` and\n`fileRevision`): a same-origin path on the host's 127.0.0.1 port with a signed token. Re-mint\nbefore `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).",
       "properties": {
         "expiresAt": {
           "description": "Unix time in milliseconds.",
@@ -408,6 +469,24 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "fileRevision": {
+          "description": "Strong file revision token (inode/size/mtime) for cache-busting edited assets.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "imageDimensions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageDimensions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Sniffed natural pixel dimensions (EXIF orientation applied for JPEG); omitted for non-images."
         },
         "relativeUrl": {
           "type": "string"
@@ -546,6 +625,13 @@
     "BotProfile": {
       "description": "`bots/<botId>.json` and the `bot_changed` payload.",
       "properties": {
+        "approvedFallbacks": {
+          "description": "Pre-approved backup models (PRD v3 B1), tried in order when the bot's own model cannot\nrun, on a host with the bot model policy on ([crate::BOT_MODEL_POLICY_CAPABILITY]). Empty\n(the default) = the bot never switches model by itself. An entry on another provider\ncarries the person's consent ([crate::validate_approved_fallbacks]).",
+          "items": {
+            "$ref": "#/$defs/ApprovedFallback"
+          },
+          "type": "array"
+        },
         "archivedAt": {
           "description": "RFC 3339 timestamp when this bot was archived; absent when active.",
           "type": [
@@ -587,6 +673,17 @@
         "sessionThreadId": {
           "$ref": "#/$defs/ThreadId",
           "description": "The bot's own `bot` thread (v1 `sessionThreadId`)."
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotTools"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "v1 `BotProfile.tools` (`botProfile.ts:46`): the MCP servers and skills this bot may use.\nAbsent means all. GOAT 2 cannot apply a narrower list to an engine yet, so as in v1\n(`channelBotTools.ts:16-22`) a bot whose list is narrower than all does not run: its\nrunning work ends with `run.finished` `stoppedBy: \"tools_changed\"` and later starts are\nrefused until its tools are all again."
         }
       },
       "required": [
@@ -600,6 +697,77 @@
       ],
       "type": "object"
     },
+    "BotProposal": {
+      "description": "A proposed member bot awaiting a person's decision.",
+      "properties": {
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "face": {
+          "$ref": "#/$defs/BotFace"
+        },
+        "instructions": {
+          "maxLength": 16384,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "proposalId": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/BotProposalStatus"
+        }
+      },
+      "required": [
+        "proposalId",
+        "name",
+        "face",
+        "purpose",
+        "reason",
+        "expiresAt",
+        "status"
+      ],
+      "type": "object"
+    },
+    "BotProposalStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "accepted",
+            "dismissed",
+            "expired"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "BotRole": {
       "description": "`main` is the GOAT bot; every other bot is a `member`.",
       "enum": [
@@ -608,12 +776,151 @@
       ],
       "type": "string"
     },
+    "BotToolAllowlist": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotToolsAll"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both)."
+    },
+    "BotTools": {
+      "description": "v1 `BotTools` (`botProfile.ts:35-38`): which MCP servers and skills a bot may use.",
+      "properties": {
+        "mcpServers": {
+          "$ref": "#/$defs/BotToolAllowlist"
+        },
+        "skills": {
+          "$ref": "#/$defs/BotToolAllowlist"
+        }
+      },
+      "required": [
+        "mcpServers",
+        "skills"
+      ],
+      "type": "object"
+    },
+    "BotToolsAll": {
+      "description": "The `\"all\"` of a [BotToolAllowlist].",
+      "enum": [
+        "all"
+      ],
+      "type": "string"
+    },
+    "BotWorkDeliverables": {
+      "description": "[BotWorkRow::deliverables]: how many of the work's deliverables are done.",
+      "properties": {
+        "done": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "total"
+      ],
+      "type": "object"
+    },
     "BotWorkKind": {
       "anyOf": [
         {
           "enum": [
             "coding",
             "general"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "BotWorkRow": {
+      "description": "One piece of a bot's delegated work, from the host's work ledger (`bot_work_changed`,\n`list_bot_work`): the rows of the bot's Work list.",
+      "properties": {
+        "deliverables": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotWorkDeliverables"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Deliverables done of total, when the work names them (not produced yet)."
+        },
+        "machine": {
+          "description": "The machine the work runs on (its name), when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resumeAt": {
+          "description": "`waiting_reset`: when the provider's limit resets and the work resumes, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "RFC 3339: when the row entered `state` (for `no_progress`, the last activity).",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/BotWorkState"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The worker thread; absent while the work is queued or its worker is being made."
+        },
+        "title": {
+          "type": "string"
+        },
+        "workKey": {
+          "description": "The ledger's key for the work (normalized title).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workKey",
+        "title",
+        "state",
+        "since"
+      ],
+      "type": "object"
+    },
+    "BotWorkState": {
+      "anyOf": [
+        {
+          "enum": [
+            "queued",
+            "working",
+            "waiting_for_you",
+            "waiting_reset",
+            "no_progress",
+            "done"
           ],
           "type": "string"
         },
@@ -651,6 +958,16 @@
           "type": "string"
         }
       ]
+    },
+    "CardCheckout": {
+      "description": "Checkout placement read in memory by the owning host, never stored.",
+      "properties": {
+        "mainRoot": {
+          "description": "Main checkout root, absent when the folder is outside a git work tree.",
+          "type": "string"
+        }
+      },
+      "type": "object"
     },
     "CardCursor": {
       "description": "Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per\nremote machine whose cards this subscription receives.",
@@ -1418,6 +1735,176 @@
       ],
       "type": "object"
     },
+    "CodeJoinAnswer": {
+      "additionalProperties": false,
+      "description": "Result of `code_join_answer`.",
+      "properties": {
+        "id": {
+          "maxLength": 16,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/CodeJoinAnswerState"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "CodeJoinAnswerState": {
+      "description": "What `code_join_answer` did.",
+      "oneOf": [
+        {
+          "enum": [
+            "accepted",
+            "declined"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "absent",
+          "description": "No such request any more (answered, cancelled or expired).",
+          "type": "string"
+        }
+      ]
+    },
+    "CodeJoinOutcome": {
+      "description": "How a code join ended for the new machine.",
+      "oneOf": [
+        {
+          "const": "joined",
+          "description": "This machine is a member now.",
+          "type": "string"
+        },
+        {
+          "const": "declined",
+          "description": "The other machine's person declined.",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "Nobody accepted within 10 minutes.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "This machine's person said the codes differ, or cancelled.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Anything else; `message` says what.",
+          "type": "string"
+        }
+      ]
+    },
+    "CodeJoinRequest": {
+      "additionalProperties": false,
+      "description": "A machine waiting to join this fleet through this machine, as the Home's dock (J4) shows it.",
+      "properties": {
+        "code": {
+          "description": "The six-digit code both screens show.",
+          "pattern": "^[0-9]{6}$",
+          "type": "string"
+        },
+        "confirmed": {
+          "description": "The joining machine's person already confirmed that the codes match.",
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "description": "When the request ends unanswered (RFC 3339, 10 minutes after it came).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "id": {
+          "description": "Pen's id for the request (canonical b64 of 12 bytes): what `code_join_answer.id` takes.",
+          "maxLength": 16,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "name": {
+          "description": "The joining machine's Pen name.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "code",
+        "expiresAt",
+        "confirmed"
+      ],
+      "type": "object"
+    },
+    "CodeJoinResult": {
+      "additionalProperties": false,
+      "description": "Result of `code_join_finish`.",
+      "properties": {
+        "machines": {
+          "description": "Machines in the fleet now, this one included (joined only).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "What went wrong (failed only), at most 300 characters.",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/CodeJoinOutcome"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "CodeJoinStarted": {
+      "additionalProperties": false,
+      "description": "Result of `code_join_start`: the code to show on the new machine (J3).",
+      "properties": {
+        "code": {
+          "pattern": "^[0-9]{6}$",
+          "type": "string"
+        },
+        "joinId": {
+          "description": "This host's handle for the waiting join: what `code_join_finish.joinId` takes.",
+          "maxLength": 16,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "nodeId": {
+          "description": "The Pen node id of the machine joined through.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "joinId",
+        "code",
+        "nodeId"
+      ],
+      "type": "object"
+    },
     "CodeRunInnerCall": {
       "additionalProperties": true,
       "description": "One inner GOAT tool invocation recorded inside a Universal Code Mode (`goat_run`) cell.",
@@ -1594,9 +2081,40 @@
             }
           ]
         },
+        "botProposals": {
+          "items": {
+            "$ref": "#/$defs/BotProposal"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "botWork": {
+          "description": "Result of `list_bot_work`.",
+          "items": {
+            "$ref": "#/$defs/BotWorkRow"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "checkpointRevert": {
           "$ref": "#/$defs/CheckpointRevertResult",
           "description": "Result of revert_checkpoint."
+        },
+        "codeJoinAnswer": {
+          "$ref": "#/$defs/CodeJoinAnswer",
+          "description": "Result of `code_join_answer`."
+        },
+        "codeJoinResult": {
+          "$ref": "#/$defs/CodeJoinResult",
+          "description": "Result of `code_join_finish`."
+        },
+        "codeJoinStarted": {
+          "$ref": "#/$defs/CodeJoinStarted",
+          "description": "Result of `code_join_start`."
         },
         "computerUseApps": {
           "$ref": "#/$defs/ComputerUseApps",
@@ -1616,6 +2134,9 @@
             "boolean",
             "null"
           ]
+        },
+        "defaultModelSelection": {
+          "$ref": "#/$defs/ModelSelection"
         },
         "deleteReceipt": {
           "$ref": "#/$defs/ThreadDeleteReceipt",
@@ -1743,8 +2264,22 @@
           ],
           "description": "Result of list_refs."
         },
+        "liveViewControl": {
+          "$ref": "#/$defs/LiveViewControlState",
+          "description": "Result of `live_view_take_control` and `live_view_release_control`."
+        },
+        "liveViewInput": {
+          "$ref": "#/$defs/LiveViewInputAck",
+          "description": "Result of `live_view_input` (carries `editable` for `probe` events)."
+        },
         "machineNewThreadOptions": {
           "$ref": "#/$defs/MachineNewThreadOptions"
+        },
+        "mainBotModelChosenByPerson": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "mcpCallTool": {
           "anyOf": [
@@ -1999,6 +2534,13 @@
             }
           ]
         },
+        "onboardingCompletedAt": {
+          "type": "string"
+        },
+        "onboardingStartedAt": {
+          "description": "Local client preferences, returned flat for client_settings_get/update.",
+          "type": "string"
+        },
         "opencodexSync": {
           "$ref": "#/$defs/OpenCodexSyncResult",
           "description": "Result of `opencodex_sync`."
@@ -2208,9 +2750,16 @@
         "storageCleanupReport": {
           "$ref": "#/$defs/StorageCleanupReport"
         },
+        "storageMeasurement": {
+          "$ref": "#/$defs/StorageMeasurement"
+        },
         "subagentActivity": {
           "$ref": "#/$defs/SubagentActivity",
           "description": "Reply-only get_turn_item detail; absent unless a subagent transcript can be read. Never logged or live."
+        },
+        "tailnetPeers": {
+          "$ref": "#/$defs/TailnetPeerList",
+          "description": "Result of `tailnet_peers_list`."
         },
         "terminal": {
           "anyOf": [
@@ -2846,6 +3395,20 @@
             "identity_unverified",
             "helper_unreachable",
             "driver_unavailable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ConsentScope": {
+      "anyOf": [
+        {
+          "enum": [
+            "bot_fallback",
+            "one_reply"
           ],
           "type": "string"
         },
@@ -3819,6 +4382,7 @@
             "staged",
             "unstaged",
             "branch",
+            "commit",
             "tool-call",
             "pr"
           ],
@@ -4082,6 +4646,117 @@
         "cloud"
       ],
       "type": "string"
+    },
+    "ExecutionOptions": {
+      "description": "[ExecutionText] for the options a reply ran with.",
+      "oneOf": [
+        {
+          "properties": {
+            "status": {
+              "const": "confirmed",
+              "type": "string"
+            },
+            "value": {
+              "items": {
+                "$ref": "#/$defs/ProviderOptionSelection"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "status",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ExecutionText": {
+      "description": "One fact about a reply: confirmed, or explicitly unknown. Never guessed.",
+      "oneOf": [
+        {
+          "properties": {
+            "status": {
+              "const": "confirmed",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FallbackKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "approved_fallback",
+            "reply_override"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "FallbackReason": {
+      "description": "`ActualExecution.fallbackReason`.",
+      "properties": {
+        "defaultSelection": {
+          "$ref": "#/$defs/ModelSelection",
+          "description": "The thread's own selection, which this reply did not run on."
+        },
+        "kind": {
+          "$ref": "#/$defs/FallbackKind"
+        },
+        "unavailable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelUnavailable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For `approved_fallback`: why the thread's own model could not run."
+        }
+      },
+      "required": [
+        "kind",
+        "defaultSelection"
+      ],
+      "type": "object"
     },
     "FenceReason": {
       "anyOf": [
@@ -4680,6 +5355,50 @@
       ],
       "type": "object"
     },
+    "FleetRelayUsage": {
+      "description": "Daily relay readings for bound devices. Thresholds warn only and never stop traffic.",
+      "properties": {
+        "bytesToday": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "capBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deviceWarningBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "perMachineBytes": {
+          "additionalProperties": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxProperties": 1000,
+          "propertyNames": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "bytesToday",
+        "capBytes",
+        "deviceWarningBytes",
+        "perMachineBytes"
+      ],
+      "type": "object"
+    },
     "FleetRuntimeKind": {
       "description": "Runtime category inside `fleet_update_check.runtimes`.",
       "enum": [
@@ -4834,6 +5553,10 @@
             "$ref": "#/$defs/FleetMachine"
           },
           "type": "array"
+        },
+        "relay": {
+          "$ref": "#/$defs/FleetRelayUsage",
+          "description": "Relay usage, when readings are available. Thresholds are informational; no traffic is stopped."
         }
       },
       "required": [
@@ -6317,6 +7040,13 @@
             "null"
           ]
         },
+        "hardHold": {
+          "description": "Present and true when admission is held by hard pressure.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "level": {
           "$ref": "#/$defs/HostPressureLevel"
         },
@@ -6408,6 +7138,7 @@
             "cpu",
             "memory",
             "disk",
+            "thermal",
             "event_loop"
           ],
           "type": "string"
@@ -6784,6 +7515,28 @@
       ],
       "type": "object"
     },
+    "ImageDimensions": {
+      "description": "Natural pixel dimensions of an image asset, sniffed from the image header on mint (v1\n`AssetImageDimensions`).",
+      "properties": {
+        "height": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
     "InboxPart": {
       "description": "One frame of an `inbox` snapshot split over several frames (C5-20; see `HostFrame::Inbox`).\nSent by the host; a newer host may add fields, which readers ignore.",
       "properties": {
@@ -6991,6 +7744,17 @@
         "mode": {
           "$ref": "#/$defs/InputMode",
           "description": "The mode the sender asked for. What reached the engine is in `input.delivered`."
+        },
+        "modelOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReplyModelOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`send_input.modelOverride`: this input's reply runs on that model, alone in its run."
         },
         "requestHash": {
           "description": "Keyed digest of canonical source, target and requested run arguments.",
@@ -7221,6 +7985,23 @@
         }
       ]
     },
+    "InputSteerRead": {
+      "description": "`input.steer_read`: the engine confirmed it consumed an accepted steer during the active run\n(`EngineEvent::SteerUpdated` `Completed`). Removing the input from `Fold.steeredInputs`\ndurably distinguishes steers the engine already read from accepted-but-unread steers that\nmust still be held for resend on a host crash/restart.\n\nDowngrade / rollback behavior: because `input.steer_read` is an additive format-v1 event, an\nolder build that does not know this tag skips the line as [ParsedLine::Unknown] without parse\nerror (see [parse_log_line]). Before compaction, that older build conservatively leaves the\nsteer in `Fold.steeredInputs` until the next `run.started` (or restart hold) rather than\ndropping it.",
+      "properties": {
+        "inputId": {
+          "$ref": "#/$defs/InputId"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The active run whose engine consumed the steer."
+        }
+      },
+      "required": [
+        "inputId",
+        "runId"
+      ],
+      "type": "object"
+    },
     "InputSteering": {
       "description": "`input.steering`: a steer's send boundary, written to disk before the host calls\n`session.steer` with this queued input (as `run.started` is before a turn start). The input\nmoves from `Fold.queuedInputs` to `Fold.pendingSteers` until `input.delivered {as: steer}`\nsettles it; a run that ends first (including restart settlement) holds it for resend or drop,\nso a crash in the send window never leads to a second automatic delivery. GOAT 2-only (v1 has\nno durable steer boundary).",
       "properties": {
@@ -7354,6 +8135,7 @@
             "failed",
             "interrupted",
             "stopped_by_person",
+            "tools_changed",
             "unknown"
           ],
           "type": "string"
@@ -7520,6 +8302,394 @@
       ],
       "type": "string"
     },
+    "LiveViewControlState": {
+      "additionalProperties": false,
+      "description": "Authoritative live-view control state returned on take/release and pushed on external revocation.",
+      "properties": {
+        "canOperate": {
+          "type": "boolean"
+        },
+        "controller": {
+          "$ref": "#/$defs/LiveViewController"
+        },
+        "generation": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "surface": {
+          "$ref": "#/$defs/PreviewFrameSurface"
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "viewportHeight": {
+          "format": "uint32",
+          "maximum": 16384,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "viewportWidth": {
+          "format": "uint32",
+          "maximum": 16384,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "threadId",
+        "surface",
+        "controller",
+        "canOperate",
+        "generation"
+      ],
+      "type": "object"
+    },
+    "LiveViewController": {
+      "description": "Who currently owns interactive control of a live-view target from this viewer's perspective.",
+      "enum": [
+        "none",
+        "agent",
+        "you",
+        "anotherViewer"
+      ],
+      "type": "string"
+    },
+    "LiveViewHistoryDirection": {
+      "description": "Browser history step direction for paired-person live-view control.",
+      "enum": [
+        "back",
+        "forward"
+      ],
+      "type": "string"
+    },
+    "LiveViewInputAck": {
+      "additionalProperties": false,
+      "description": "Result of `live_view_input` (carries `editable` for `Probe` events).",
+      "properties": {
+        "editable": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LiveViewInputEvent": {
+      "description": "One paired-person interactive input event dispatched while holding an active live-view takeover\nlease. Ported from GOAT 1 `PreviewStreamInput` (`serverBrowserStream.ts:88-129`) minus URL\nnavigation (Rule 6 keeps URL/title off phone browser live view).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/LiveViewMouseAction"
+            },
+            "button": {
+              "$ref": "#/$defs/LiveViewMouseButton"
+            },
+            "buttons": {
+              "format": "uint8",
+              "maximum": 7,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "clickCount": {
+              "format": "uint8",
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modifiers": {
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "mouse",
+              "type": "string"
+            },
+            "x": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "action",
+            "x",
+            "y",
+            "button",
+            "buttons",
+            "clickCount",
+            "modifiers"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "deltaX": {
+              "format": "int32",
+              "maximum": 32768,
+              "minimum": -32768,
+              "type": "integer"
+            },
+            "deltaY": {
+              "format": "int32",
+              "maximum": 32768,
+              "minimum": -32768,
+              "type": "integer"
+            },
+            "modifiers": {
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "wheel",
+              "type": "string"
+            },
+            "x": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "deltaX",
+            "deltaY",
+            "modifiers"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/LiveViewKeyAction"
+            },
+            "code": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "key": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "keyCode": {
+              "format": "uint32",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modifiers": {
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "$ref": "#/$defs/LiveViewInputText"
+            },
+            "type": {
+              "const": "key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "action",
+            "key",
+            "code",
+            "modifiers"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/LiveViewInputText"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Editable-element hit-test at CSS coordinates `(x, y)` so iOS/Android raise the soft keyboard\nonly when tapping an editable field (GOAT 1 `ServerBrowserViewerInput.ts:10-25`).",
+          "properties": {
+            "type": {
+              "const": "probe",
+              "type": "string"
+            },
+            "x": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "direction": {
+              "$ref": "#/$defs/LiveViewHistoryDirection"
+            },
+            "type": {
+              "const": "history",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "direction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ignoreCache": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "reload",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LiveViewInputText": {
+      "description": "Redacted text payload for human live-view typing (`1..=10_000` chars; allows `\\n`, `\\r`, `\\t`,\nforbids other control chars). Custom `Debug` prints only byte length so user keystrokes never\nappear in logs.",
+      "maxLength": 10000,
+      "minLength": 1,
+      "type": "string"
+    },
+    "LiveViewKeyAction": {
+      "description": "Keyboard transition matching GOAT 1 `PreviewStreamInput[\"key\"]` (`serverBrowserStream.ts:113-122`).",
+      "enum": [
+        "down",
+        "up"
+      ],
+      "type": "string"
+    },
+    "LiveViewMouseAction": {
+      "description": "Mouse pointer transition matching GOAT 1 `PreviewStreamInput[\"mouse\"]` (`serverBrowserStream.ts:94-103`).",
+      "enum": [
+        "move",
+        "down",
+        "up"
+      ],
+      "type": "string"
+    },
+    "LiveViewMouseButton": {
+      "description": "Mouse button matching GOAT 1 `PreviewStreamMouseButton` (`serverBrowserStream.ts:28`).",
+      "enum": [
+        "none",
+        "left",
+        "middle",
+        "right"
+      ],
+      "type": "string"
+    },
+    "LocalGitCommit": {
+      "description": "A local commit issued for a thread or turn.",
+      "properties": {
+        "author": {
+          "type": "string"
+        },
+        "committedAt": {
+          "type": "string"
+        },
+        "parents": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sha": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha",
+        "subject",
+        "author",
+        "committedAt",
+        "parents"
+      ],
+      "type": "object"
+    },
+    "LocalGitCommitList": {
+      "properties": {
+        "commits": {
+          "items": {
+            "$ref": "#/$defs/LocalGitCommit"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "commits",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "LogLine": {
       "description": "One event line.",
       "oneOf": [
@@ -7606,6 +8776,19 @@
           "properties": {
             "type": {
               "const": "input.steering",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/InputSteerRead",
+          "properties": {
+            "type": {
+              "const": "input.steer_read",
               "type": "string"
             }
           },
@@ -7886,6 +9069,60 @@
       ],
       "type": "object"
     },
+    "MachineLinkPhase": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "connecting",
+            "connected",
+            "reconnecting"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineLinkReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "unreachable",
+            "timeout",
+            "refused",
+            "disconnected"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineLinkStatus": {
+      "description": "Link state is present when retry is supported for this bound remote machine.",
+      "properties": {
+        "phase": {
+          "$ref": "#/$defs/MachineLinkPhase"
+        },
+        "reason": {
+          "$ref": "#/$defs/MachineLinkReason"
+        },
+        "retryAt": {
+          "description": "Next retry as a JSON-safe UNIX timestamp in milliseconds.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "phase"
+      ],
+      "type": "object"
+    },
     "MachineNewThreadOptions": {
       "additionalProperties": false,
       "description": "`command_result.value`: ids the command created or touched.",
@@ -7981,12 +9218,20 @@
             }
           ]
         },
+        "enabled": {
+          "description": "Present when the host supports switching this machine on or off.",
+          "type": "boolean"
+        },
         "lastSeenAt": {
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
           "type": [
             "string",
             "null"
           ]
+        },
+        "link": {
+          "$ref": "#/$defs/MachineLinkStatus",
+          "description": "Presence advertises retry support for this bound remote; omitted for local and older hosts."
         },
         "machine": {
           "$ref": "#/$defs/MachineRef"
@@ -9918,7 +11163,7 @@
           "items": {
             "$ref": "#/$defs/MeshText"
           },
-          "maxItems": 64,
+          "maxItems": 256,
           "type": "array"
         },
         "hostVersion": {
@@ -10001,6 +11246,56 @@
         "model"
       ],
       "type": "object"
+    },
+    "ModelUnavailable": {
+      "description": "A structured refusal: the model that was checked and the one cause it cannot run. Sent in\n`CommandError.details` and on `run.finished.modelUnavailable`.",
+      "properties": {
+        "checkedAt": {
+          "description": "The provider check this was decided on (RFC 3339), when there was one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/ModelUnavailableReason"
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection"
+        },
+        "unsupportedOptions": {
+          "description": "For `options_unsupported`: the option ids the model does not offer with these values.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "reason",
+        "selection"
+      ],
+      "type": "object"
+    },
+    "ModelUnavailableReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "unauthenticated",
+            "not_installed",
+            "model_unavailable",
+            "options_unsupported",
+            "worker_only_model",
+            "offline",
+            "unknown",
+            "cross_provider_unsupported"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "NativeAgentSummary": {
       "description": "A bounded projection of a provider-native subagent. Status is the enclosing\n`TurnItem.status` (`turn_item.rs`, `TurnItemBody::Subagent`). Store contract: the thread-store\nfold clamps title and task to 200 characters and model to 64 before serialization; readers\nreject overlong values.",
@@ -10740,8 +12035,39 @@
         }
       ]
     },
+    "PreviewFrameCursor": {
+      "description": "Legacy cursor position paired with a live preview frame at `captured_at`\n(v1 `PreviewSessionLegacyCursor`, `packages/contracts/src/previewSession.ts:20-24`).",
+      "properties": {
+        "phase": {
+          "$ref": "#/$defs/PreviewFrameCursorPhase"
+        },
+        "point": {
+          "$ref": "#/$defs/AgentCursorPoint"
+        },
+        "windowId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "windowId",
+        "point",
+        "phase"
+      ],
+      "type": "object"
+    },
+    "PreviewFrameCursorPhase": {
+      "description": "Legacy cursor phase paired with a live preview frame (v1 `PreviewSessionLegacyCursor`).",
+      "enum": [
+        "acting",
+        "resting"
+      ],
+      "type": "string"
+    },
     "PreviewFrameEvent": {
-      "description": "One live desktop preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
+      "description": "One live preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
       "oneOf": [
         {
           "properties": {
@@ -10758,6 +12084,14 @@
               "maximum": 9007199254740991,
               "minimum": 0,
               "type": "integer"
+            },
+            "cursor": {
+              "$ref": "#/$defs/PreviewFrameCursor",
+              "description": "Optional legacy cursor position paired with this frame at `captured_at`."
+            },
+            "cursorState": {
+              "$ref": "#/$defs/AgentCursorSnapshot",
+              "description": "Optional full agent cursor snapshot paired with this frame at `captured_at`."
             },
             "data": {
               "description": "Base64-encoded JPEG image bytes (decoded <= 256 KiB).",
@@ -10784,10 +12118,31 @@
               "const": "frame",
               "type": "string"
             },
+            "viewportHeight": {
+              "description": "Optional page viewport height in CSS px for accurate pointer mapping on scaled/Retina frames.",
+              "format": "uint32",
+              "maximum": 16384,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "viewportWidth": {
+              "description": "Optional page viewport width in CSS px for accurate pointer mapping on scaled/Retina frames.",
+              "format": "uint32",
+              "maximum": 16384,
+              "minimum": 1,
+              "type": "integer"
+            },
             "width": {
               "format": "uint32",
-              "maximum": 480,
+              "maximum": 960,
               "minimum": 1,
+              "type": "integer"
+            },
+            "windowId": {
+              "description": "Optional captured desktop window identifier for multi-card frame-cursor pairing.",
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
               "type": "integer"
             }
           },
@@ -10820,14 +12175,14 @@
       ]
     },
     "PreviewFrameMime": {
-      "description": "Wire MIME type for live desktop preview frames (v1 `Schema.Literal(\"image/jpeg\")`).",
+      "description": "Wire MIME type for live preview frames (v1 `Schema.Literal(\"image/jpeg\")`).",
       "enum": [
         "image/jpeg"
       ],
       "type": "string"
     },
     "PreviewFrameNoPicture": {
-      "description": "Why a desktop computer-use card currently shows no live picture.\nMatches v1 `PreviewSessionNoPicture` (`packages/contracts/src/previewSession.ts:132-143`).",
+      "description": "Why a live preview card currently shows no live picture.\nMatches v1 `PreviewSessionNoPicture` (`packages/contracts/src/previewSession.ts:132-143`).",
       "enum": [
         "screenRecordingNotGranted",
         "windowUnknown",
@@ -10838,6 +12193,14 @@
         "stopped",
         "unsupported",
         "captureFailed"
+      ],
+      "type": "string"
+    },
+    "PreviewFrameSurface": {
+      "description": "Which live surface a `subscribe_preview_frames` or live-view control frame targets.\nAbsent on the wire defaults to `Desktop` for backward compatibility.",
+      "enum": [
+        "desktop",
+        "browser"
       ],
       "type": "string"
     },
@@ -10913,6 +12276,10 @@
               "type": "null"
             }
           ]
+        },
+        "repositoryActionsEnabled": {
+          "description": "Absent on older projects means repository actions are enabled.",
+          "type": "boolean"
         },
         "repositoryIdentity": {
           "anyOf": [
@@ -11236,6 +12603,10 @@
               "type": "null"
             }
           ]
+        },
+        "repositoryActionsEnabled": {
+          "description": "Absent on older projects means repository actions are enabled.",
+          "type": "boolean"
         },
         "repositoryIdentity": {
           "anyOf": [
@@ -11901,6 +13272,33 @@
         "authorizationUrl",
         "expiresAt",
         "message"
+      ],
+      "type": "object"
+    },
+    "ProviderBoundaryConsent": {
+      "description": "A person agreed that a bot's conversation may go to another provider (its data boundary\nchanges). It names exactly what was agreed: the provider it leaves, and the provider, model and\noptions it goes to. Changing any of them needs a new consent.",
+      "properties": {
+        "consentedAt": {
+          "description": "RFC 3339 time the person agreed.",
+          "type": "string"
+        },
+        "fromProvider": {
+          "$ref": "#/$defs/ProviderInstanceId",
+          "description": "The provider the conversation runs on when the person agreed."
+        },
+        "scope": {
+          "$ref": "#/$defs/ConsentScope"
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection",
+          "description": "The provider, model and options the person agreed to."
+        }
+      },
+      "required": [
+        "fromProvider",
+        "selection",
+        "consentedAt",
+        "scope"
       ],
       "type": "object"
     },
@@ -14356,6 +15754,17 @@
         "mode": {
           "$ref": "#/$defs/InputMode"
         },
+        "modelOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReplyModelOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Copied from `input.accepted.modelOverride` and kept with the entry like the sender note."
+        },
         "senderThreadId": {
           "$ref": "#/$defs/ThreadId"
         },
@@ -14453,6 +15862,28 @@
       },
       "required": [
         "channelId"
+      ],
+      "type": "object"
+    },
+    "ReplyModelOverride": {
+      "description": "`SendInput.modelOverride`: this one reply runs on `selection`; the thread's and the bot's own\nmodel stay as they are, and so does every later reply. Bound to the input (and its\n`clientRequestId`): a retry with the same key and another override is `idempotency_conflict`.\nAn override on another provider than the thread's carries consent with scope `one_reply`.",
+      "properties": {
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderBoundaryConsent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelSelection"
+        }
+      },
+      "required": [
+        "selection"
       ],
       "type": "object"
     },
@@ -14947,6 +16378,17 @@
     "RunAccepted": {
       "description": "`run.accepted`: the engine acknowledged the turn. On restart, a run with `run.accepted` or\nany item/request settles as `interrupted`; a run with only `run.started` settles as\n`unknown` and is never re-sent automatically.",
       "properties": {
+        "actualExecution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ActualExecution"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this run's reply runs on, written by a host with the bot model policy on."
+        },
         "engineTurnRef": {
           "$ref": "#/$defs/EngineTurnRef"
         },
@@ -14963,6 +16405,17 @@
     "RunFinished": {
       "description": "`run.finished`.",
       "properties": {
+        "modelUnavailable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelUnavailable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A run that failed before anything was sent because its model cannot run: the one cause."
+        },
         "outcome": {
           "$ref": "#/$defs/RunOutcome"
         },
@@ -16967,6 +18420,98 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "description": "Capture a redacted live-preview JPEG frame of a browser tab for operator/phone live view.\nRuns the same capture-time secret redaction as `Screenshot` and fails closed on any\nunverified frame, active secret fence, or open DevTools. Never returns page title or URL.",
+          "properties": {
+            "allowHumanOwner": {
+              "description": "When true, permits capturing a redacted frame while `controller == \"human\"` because a\npaired operator holds an active live-view takeover lease on this tab.",
+              "type": "boolean"
+            },
+            "maxWidth": {
+              "format": "uint32",
+              "maximum": 960,
+              "minimum": 16,
+              "type": "integer"
+            },
+            "op": {
+              "const": "live_frame",
+              "type": "string"
+            },
+            "quality": {
+              "format": "uint8",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Host-only paired-person live-view takeover: transitions tab controller to `\"human\"`, ends\nactive agent leases (`user_in_control`), and returns CSS viewport dimensions. Never exposed\nto MCP or `screen_run`.",
+          "properties": {
+            "op": {
+              "const": "human_take_control",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Host-only paired-person live-view release: releases all held keys/mouse buttons and clears\nthe remote human takeover lease so the agent can resume. Never exposed to MCP or `screen_run`.",
+          "properties": {
+            "op": {
+              "const": "human_release_control",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Host-only paired-person interactive browser input dispatched while a live-view takeover\nlease is held. Never exposed to MCP or `screen_run`.",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/LiveViewInputEvent"
+            },
+            "op": {
+              "const": "human_input",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "event"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/ScreenTabRequestUnknown",
           "description": "An op from a newer host, preserved unchanged. The desktop answers refused\nunsupported_op without doing anything."
         }
@@ -17014,7 +18559,11 @@
               "fetch",
               "fill_secret",
               "fill_login",
-              "fill_card"
+              "fill_card",
+              "live_frame",
+              "human_take_control",
+              "human_release_control",
+              "human_input"
             ]
           },
           "type": "string"
@@ -17137,7 +18686,7 @@
     },
     "ScreenTargetLabel": {
       "additionalProperties": true,
-      "description": "Safe bound target display label for a `goat_screen_run` cell (GOAT 1 `ScreenTargetLabel`\nparity): desktop app name + optional bundle id, or browser tab hostname only.",
+      "description": "Safe bound target display label for a `goat_screen_run` cell (GOAT 1 `ScreenTargetLabel`\nparity): desktop app name + optional bundle id, or browser tab hostname + optional tab id.",
       "properties": {
         "bundleId": {
           "type": "string"
@@ -17146,6 +18695,9 @@
           "type": "string"
         },
         "label": {
+          "type": "string"
+        },
+        "tabId": {
           "type": "string"
         }
       },
@@ -17806,6 +19358,16 @@
     "SlackChannelResult": {
       "description": "Result of a `slack_channel` command: the connection after the op, plus what the op asked for.",
       "properties": {
+        "channels": {
+          "description": "`list_channels` op only.",
+          "items": {
+            "$ref": "#/$defs/SlackChannelSummary"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "config": {
           "anyOf": [
             {
@@ -17860,6 +19422,31 @@
           "type": "string"
         }
       ]
+    },
+    "SlackChannelSummary": {
+      "description": "One Slack channel the bot can see (`list_channels` op).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "isMember": {
+          "description": "The bot is in the channel (it only hears channels it is a member of).",
+          "type": "boolean"
+        },
+        "isPrivate": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "isPrivate",
+        "isMember"
+      ],
+      "type": "object"
     },
     "SlackConnectionConfig": {
       "description": "Public configuration and status snapshot for a Slack connection.\n\nTokens are write-only and never included in this struct.",
@@ -18758,7 +20345,8 @@
           "enum": [
             "person",
             "host",
-            "engine"
+            "engine",
+            "tools_changed"
           ],
           "type": "string"
         },
@@ -19051,6 +20639,66 @@
         }
       ]
     },
+    "StorageMeasurement": {
+      "additionalProperties": false,
+      "properties": {
+        "categories": {
+          "additionalProperties": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "recoverableBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/StorageMeasurementStatus"
+        },
+        "threads": {
+          "additionalProperties": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "totalBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "categories",
+        "threads",
+        "totalBytes",
+        "recoverableBytes"
+      ],
+      "type": "object"
+    },
+    "StorageMeasurementStatus": {
+      "enum": [
+        "complete",
+        "partial",
+        "unsupported"
+      ],
+      "type": "string"
+    },
     "StreamingCapabilities": {
       "description": "v1 `OrchestrationV2StreamingCapabilities`.",
       "properties": {
@@ -19200,6 +20848,59 @@
           "type": "string"
         }
       ]
+    },
+    "TailnetPeer": {
+      "additionalProperties": false,
+      "description": "One online tailnet device that is not a member of this fleet.",
+      "properties": {
+        "address": {
+          "description": "Its tailnet address, IPv4 when it has one, in canonical form: what `ssh_connect.target` takes for it. Serde takes\nonly an IP literal in Rust's canonical form; the schema checks only its length and characters (an IP grammar in a\nregex would be unreadable), so a non-IP like \":::\" passes the schema and is refused on read.",
+          "maxLength": 45,
+          "minLength": 2,
+          "pattern": "^[0-9A-Fa-f:.]+$",
+          "type": "string"
+        },
+        "goat": {
+          "description": "GOAT 2 answers there: its Pen node's direct listener on this channel's port says it is one.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Its Tailscale host name.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "address",
+        "goat"
+      ],
+      "type": "object"
+    },
+    "TailnetPeerList": {
+      "additionalProperties": false,
+      "description": "Result of `tailnet_peers_list`.",
+      "properties": {
+        "peers": {
+          "description": "Online peers that are not members of this fleet: GOAT machines first, then by name, then by address.",
+          "items": {
+            "$ref": "#/$defs/TailnetPeer"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "tailscale": {
+          "$ref": "#/$defs/TailscaleState",
+          "description": "Tailscale on this machine; `peers` is empty unless it is running."
+        }
+      },
+      "required": [
+        "tailscale",
+        "peers"
+      ],
+      "type": "object"
     },
     "TailscaleState": {
       "description": "Tailscale on this machine, as \"tailscale status --json\" says.",
@@ -19431,6 +21132,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "checkout": {
+          "$ref": "#/$defs/CardCheckout",
+          "description": "Checkout read by the owning host and served in memory; never stored.\nAn empty object means the folder exists outside a git work tree."
+        },
         "children": {
           "$ref": "#/$defs/ChildCounts"
         },
@@ -19554,6 +21259,13 @@
             }
           ],
           "description": "Outcome of the last finished run. Absent on old cached cards or before a run finishes;\nabsent means unknown."
+        },
+        "latestRunReason": {
+          "description": "The last finished run's `run.finished` reason, at most [LATEST_RUN_REASON_MAX_CHARS]\ncharacters; absent when it had none (or on cards folded before this field).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "latestUserMessageAt": {
           "$ref": "#/$defs/IsoDateTime",
@@ -20050,6 +21762,11 @@
               "type": "null"
             }
           ]
+        },
+        "workspaceHandoffId": {
+          "description": "Durable correlation for the handoff that wrote this workspace, absent on ordinary changes.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -22485,6 +24202,8 @@
             "opencode",
             "cursor",
             "grok",
+            "pi",
+            "omo",
             "other"
           ],
           "type": "string"
@@ -22744,7 +24463,7 @@
               "type": "null"
             }
           ],
-          "description": "A stalled worker this notice is about (`source: \"watchdog\"`): the UI offers Stop\n(`stop_thread`) and Wait (`work_stall_wait`) on it."
+          "description": "A stalled worker this notice is about (`source: \"watchdog\"`): the UI offers Stop\n(`work_stall_stop`) and Wait (`work_stall_wait`) on it."
         },
         "text": {
           "type": "string"
@@ -23711,6 +25430,56 @@
     "WorktreeMcpSetupScriptStatusKnown": {
       "oneOf": [
         {
+          "description": "A completed setup script; the output is redacted and bounded like a preparation log.",
+          "properties": {
+            "exitCode": {
+              "format": "int32",
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "type": "integer"
+            },
+            "outputTail": {
+              "description": "At most 6000 UTF-16 units, 40 lines and 300 UTF-16 units per line; JSON Schema counts Unicode code points.",
+              "maxLength": 6000,
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "completed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "scriptName",
+            "exitCode",
+            "outputTail"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "started-in-background",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "scriptName"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "detail": {
               "type": "string"
@@ -23824,7 +25593,9 @@
               "started",
               "no-script",
               "skipped",
-              "failed"
+              "failed",
+              "completed",
+              "started-in-background"
             ]
           },
           "type": "string"
@@ -24317,13 +26088,45 @@
         "admission": {
           "$ref": "#/$defs/HostAdmission"
         },
+        "botModelPolicy": {
+          "description": "This host runs the bot model policy ([crate::BOT_MODEL_POLICY_CAPABILITY]): approved\nfallbacks, `send_input.modelOverride`, structured model refusals and\n`run.accepted.actualExecution`. Omitted when false.",
+          "type": "boolean"
+        },
+        "botProposals": {
+          "description": "This host supports listing and resolving bot proposals.",
+          "type": "boolean"
+        },
         "botStallAlerts": {
           "description": "True when this host's bot work watchdog runs (`GOAT2_BOT_WATCHDOG`): a bot's worker quiet\nfor 20 minutes is told on the bot's thread (`user.notified` `stall`) and `work_stall_wait`\nis answered. The Stop/Wait line shows only then. Omitted when false.",
+          "type": "boolean"
+        },
+        "botStallStop": {
+          "description": "True when run-fenced Stop on a watchdog notice is available.",
+          "type": "boolean"
+        },
+        "botTools": {
+          "description": "True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's\nwork when they narrow). The bot Tools editor shows only then: an older host drops the\nfield and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,\n`GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.",
+          "type": "boolean"
+        },
+        "botWorkLedger": {
+          "description": "True when this host keeps the bot work ledger (`GOAT2_BOT_WATCHDOG`) and serves its rows\n(`list_bot_work`, `bot_work_changed`). Omitted when false.",
           "type": "boolean"
         },
         "checkpointRevertMarkers": {
           "description": "This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in\n`vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
+        },
+        "codeJoin": {
+          "description": "True when this host answers `code_join_start`, `code_join_finish` and `code_join_answer` (Pen v1.10\ncode join). Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "codeJoins": {
+          "description": "Machines waiting to join this fleet through this machine with a code (the Home's dock, J4), soonest to\nexpire first; at most 4. Omitted when none.",
+          "items": {
+            "$ref": "#/$defs/CodeJoinRequest"
+          },
+          "maxItems": 4,
+          "type": "array"
         },
         "computerUseApps": {
           "description": "True when this host runs the real computer-use engine.",
@@ -24427,6 +26230,10 @@
           "description": "This host forwards `mark_read` naming another machine to that machine (a host before this\nfield ignores `machine` and would mark a same-id local thread). Omitted when false.",
           "type": "boolean"
         },
+        "remoteMergeAndReceipts": {
+          "description": "This host forwards merge back and memory receipt requests to the thread owner.",
+          "type": "boolean"
+        },
         "remoteMoreThreadCommands": {
           "description": "This host forwards `reorder_pinned_thread` and `stop_held_turn` naming another machine to\nthat machine (a host before this field refuses the `machine` field). Omitted when false.",
           "type": "boolean"
@@ -24437,6 +26244,10 @@
         },
         "remotePreview": {
           "description": "This host relays the live preview frames of a thread on another machine\n(`subscribe_preview_frames` with `machine`). Clients send `machine` on it only when\nthis is true. Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteRemoveWorktree": {
+          "description": "This host forwards thread-targeted worktree removal to its owning machine.",
           "type": "boolean"
         },
         "remoteSecretAnswers": {
@@ -24463,8 +26274,16 @@
           "description": "True when this host resolves remote `@thread` composer context records\n(`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when\nfalse, as a host before this field sends.",
           "type": "boolean"
         },
+        "remoteThreadWorkspace": {
+          "description": "This host forwards workspace status, restore, change and handoff to the thread's machine.\nOmitted when false; older hosts refuse the machine field.",
+          "type": "boolean"
+        },
         "screenRelay": {
           "description": "True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on\nand relay protocol 2). The desktop attaches only when this is true. Omitted when false,\nas a host before this field sends.",
+          "type": "boolean"
+        },
+        "screenRelayOwnerMetadata": {
+          "description": "The relay accepts redacted browser-owner metadata on tab events.",
           "type": "boolean"
         },
         "screenRelayReady": {
@@ -24487,8 +26306,16 @@
           "description": "True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).\nThe UI draws Add a machine only then. Omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
+        "storageMeasure": {
+          "description": "This host accepts `measure_storage`. Omitted on older hosts.",
+          "type": "boolean"
+        },
         "subId": {
           "type": "string"
+        },
+        "tailnetPeers": {
+          "description": "True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted\nwhen false, as a host before this field sends.",
+          "type": "boolean"
         },
         "threadPrTracking": {
           "description": "True when this host supports host-side unlink tombstones, `watch_thread_pull_request`,\n`subscribe_pull_request_refreshes`, and card PR/watch state projection. Omitted when false.",
@@ -25236,8 +27063,17 @@
         "threadId": {
           "$ref": "#/$defs/ThreadId"
         },
+        "title": {
+          "description": "Redacted navigation metadata, present only for an agent-owned tab.",
+          "maxLength": 4096,
+          "type": "string"
+        },
         "type": {
           "const": "browser_tab_owner",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 4096,
           "type": "string"
         }
       },
@@ -25426,6 +27262,34 @@
         "threadId",
         "lines",
         "hasMore"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::VcsCommits].",
+      "properties": {
+        "list": {
+          "$ref": "#/$defs/LocalGitCommitList"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_commits",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "list"
       ],
       "type": "object"
     },
@@ -25662,6 +27526,27 @@
       "type": "object"
     },
     {
+      "description": "A proposed bot changed state (on the `subscribe_cards` stream).",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/BotProposal"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "bot_proposal_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "proposal"
+      ],
+      "type": "object"
+    },
+    {
       "description": "A bot was removed (on the `subscribe_cards` stream).",
       "properties": {
         "botId": {
@@ -25679,6 +27564,34 @@
         "type",
         "subId",
         "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A bot's work rows changed (on the `subscribe_cards` stream; host work ledger).",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/BotWorkRow"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "bot_work_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "botId",
+        "rows"
       ],
       "type": "object"
     },
@@ -26129,7 +28042,7 @@
       "type": "object"
     },
     {
-      "description": "Live desktop computer-use preview frame or unavailability reason for a\n`subscribe_preview_frames` subscription (port of v1 `PreviewSessionFrameEvent` @ `916b5ccc1b2`).",
+      "description": "Live desktop computer-use or browser preview frame or unavailability reason for a\n`subscribe_preview_frames` subscription (port of v1 `PreviewSessionFrameEvent` @ `916b5ccc1b2`).",
       "properties": {
         "event": {
           "$ref": "#/$defs/PreviewFrameEvent"
@@ -26150,6 +28063,23 @@
         "subId",
         "threadId",
         "event"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Unsolicited notification when a viewer's active live-view control lease changes or is\nrevoked externally (e.g. tab closed, desktop takeover, or disconnect cleanup).",
+      "properties": {
+        "control": {
+          "$ref": "#/$defs/LiveViewControlState"
+        },
+        "type": {
+          "const": "live_view_control_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "control"
       ],
       "type": "object"
     }

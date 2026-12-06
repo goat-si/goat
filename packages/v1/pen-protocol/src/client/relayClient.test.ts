@@ -24,6 +24,26 @@ describe("relay client socket (CONTRACT Relay, design 10.1)", () => {
     const { socket } = await opened();
     expect(socket.url).toBe(RELAY + "/v1/client/" + NODE);
     expect(socket.binaryType).toBe("arraybuffer");
+    expect(socket.headers).toBeUndefined();
+  });
+
+  it("attaches entitlementToken via Authorization Bearer header and never in URL query params", async () => {
+    const clock = new ManualClock();
+    const fake = fakeFactory();
+    const dial = dialRelay({
+      relay: RELAY,
+      nodeId: NODE,
+      factory: fake.factory,
+      clock,
+      entitlementToken: "  jwt-ea-token-123  ",
+    });
+    const socket = fake.socketFor(RELAY);
+    expect(socket.url).toBe(RELAY + "/v1/client/" + NODE);
+    expect(socket.url).not.toContain("jwt-ea-token-123");
+    expect(socket.headers).toEqual({ Authorization: "Bearer jwt-ea-token-123" });
+    socket.open();
+    const link = await dial.opened;
+    link.close(1000);
   });
 
   it("refuses a relay that is not wss (ws only for loopback) and a malformed node id", () => {

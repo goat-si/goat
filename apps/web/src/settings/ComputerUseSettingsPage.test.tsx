@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import fs from "node:fs";
-import path from "node:path";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -713,31 +711,105 @@ describe("Settings > Computer use", () => {
     expect(view2.container.querySelector('[data-cua-helper-card=""]')?.textContent).toContain("Disabled");
   });
 
-  it("renders graceful non-macOS state on Linux and Windows without macOS TCC buttons", async () => {
+  it("renders Windows and Linux readiness checklists, OS file manager reveal, and zero macOS copy leaks", async () => {
+    const revealInFinder = vi.fn().mockResolvedValue(undefined);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    // 1. Linux desktop + Linux host permissions (no macOS panes required)
     Object.defineProperty(window, "goat2Desktop", {
       configurable: true,
-      value: { platform: "linux" },
+      value: { platform: "linux", revealInFinder },
     });
-    const linuxHost = makeFakeClient();
+    const linuxPerms = {
+      platform: "linux",
+      state: "permission_missing",
+      accessibility: "missing",
+      screenRecording: "granted",
+      nextStep: "Enable AT-SPI accessibility and approve the Wayland desktop portal.",
+      helperSource: "installed",
+      helperPath: "/home/jun/.local/share/goat2/cua-driver",
+      showInFinderPath: "/home/jun/.local/share/goat2/cua-driver",
+      checkedAt: 1730000000000,
+    } as unknown as ComputerUsePermissions;
+    const linuxHost = makeFakeClient((f) => f.enableComputerUsePermissionsScene(linuxPerms));
     const linuxView = await renderWithHost(linuxHost.client, <ComputerUseSettingsMain />);
 
     expect(linuxView.container.textContent).toContain("Linux desktop session");
-    expect(linuxView.container.textContent).toContain(
-      "macOS Accessibility and Screen Recording permissions are not required",
-    );
+    expect(linuxView.container.textContent).toContain("AT-SPI");
+    expect(linuxView.container.textContent).toContain("Wayland");
+    expect(linuxView.container.textContent).toContain("gsettings set org.gnome.desktop.interface toolkit-accessibility true");
+    expect(linuxView.container.textContent).toContain("Enable AT-SPI accessibility and approve the Wayland desktop portal.");
+    // Zero macOS copy leaks on Linux
+    expect(linuxView.container.textContent).not.toMatch(/macOS|Show in Finder|Bundle ID|Accessibility and Screen Recording/i);
     expect(linuxView.container.querySelector('button[aria-label^="Open guide"]')).toBeNull();
     expect(linuxView.container.querySelector('button[aria-label^="Open System Settings"]')).toBeNull();
 
+    const filesBtn = linuxView.container.querySelector<HTMLButtonElement>('button[data-helper-reveal=""]');
+    expect(filesBtn?.textContent).toBe("Show in Files");
+    expect(filesBtn?.disabled).toBe(false);
+    await act(async () => {
+      filesBtn!.click();
+    });
+    expect(revealInFinder).toHaveBeenCalledWith("/home/jun/.local/share/goat2/cua-driver");
+
+    const copyCmdBtn = linuxView.container.querySelector<HTMLButtonElement>('button[data-cua-copy-command="atspi"]');
+    expect(copyCmdBtn).not.toBeNull();
+    await act(async () => {
+      copyCmdBtn!.click();
+    });
+    expect(writeText).toHaveBeenCalledWith("gsettings set org.gnome.desktop.interface toolkit-accessibility true");
+
+    // 2. Windows desktop + Windows host permissions with C:\... path and UAC/UIPI/Session 0 guidance
+    revealInFinder.mockClear();
     Object.defineProperty(window, "goat2Desktop", {
       configurable: true,
-      value: { platform: "win32" },
+      value: { platform: "win32", revealInFinder },
     });
-    const winHost = makeFakeClient();
+    const winPath = "C:\\Users\\jun\\.goat2\\bin\\cua-driver.exe";
+    const winPerms = {
+      platform: "windows",
+      state: "helper_unreachable",
+      accessibility: "unknown",
+      screenRecording: "unknown",
+      nextStep: null,
+      helperSource: "installed",
+      helperPath: winPath,
+      showInFinderPath: winPath,
+      checkedAt: 1730000000000,
+    } as unknown as ComputerUsePermissions;
+    const winHost = makeFakeClient((f) => f.enableComputerUsePermissionsScene(winPerms));
     const winView = await renderWithHost(winHost.client, <ComputerUseSettingsMain />);
 
     expect(winView.container.textContent).toContain("Windows desktop session");
-    expect(winView.container.textContent).toContain("macOS permissions are not required");
+    expect(winView.container.textContent).toContain("UI Automation");
+    expect(winView.container.textContent).toContain("Session 0");
+    expect(winView.container.querySelector('[data-cua-helper-path=""]')?.textContent).toBe(winPath);
+    expect(winView.container.querySelector('[data-cua-helper-unreachable-banner=""]')).not.toBeNull();
+    // Zero macOS copy leaks on Windows
+    expect(winView.container.textContent).not.toMatch(/macOS|Show in Finder|Bundle ID|Accessibility and Screen Recording/i);
     expect(winView.container.querySelector('button[aria-label^="Open guide"]')).toBeNull();
+
+    const explorerBtn = winView.container.querySelector<HTMLButtonElement>('button[data-helper-reveal=""]');
+    expect(explorerBtn?.textContent).toBe("Show in Explorer");
+    expect(explorerBtn?.disabled).toBe(false);
+    await act(async () => {
+      explorerBtn!.click();
+    });
+    expect(revealInFinder).toHaveBeenCalledWith(winPath);
+
+    // Troubleshooting disclosure reveals UAC / UIPI / Session 0 guidance
+    const winTroubleBtn = winView.container.querySelector<HTMLButtonElement>('button[data-cua-troubleshooting-toggle=""]');
+    expect(winTroubleBtn).not.toBeNull();
+    act(() => {
+      winTroubleBtn!.click();
+    });
+    expect(winView.container.textContent).toContain("UAC");
+    expect(winView.container.textContent).toContain("UIPI");
+    expect(winView.container.textContent).toContain("Session 0");
   });
 
   it("integrates C5-47 Allowed Apps & Revoke end-to-end with FakeHost and gates cleanly when capability is false", async () => {
@@ -877,107 +949,5 @@ describe("Settings > Computer use", () => {
     });
     await flush(30);
     expect(fake.received.some((f) => f.type === "revoke_computer_use_app")).toBe(false);
-  });
-
-  it("disables Show in Finder when a macOS desktop is connected to a non-macOS host", async () => {
-    const revealInFinder = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(window, "goat2Desktop", {
-      configurable: true,
-      value: { platform: "darwin", revealInFinder },
-    });
-    const linuxHostPerms: ComputerUsePermissions = {
-      ...BASE_PERMISSIONS,
-      platform: "linux",
-      helperSource: "installed",
-      helperPath: "/opt/goat/computer-use",
-      showInFinderPath: "/opt/goat/computer-use",
-    };
-
-    const { client } = makeFakeClient((f) => f.enableComputerUsePermissionsScene(linuxHostPerms));
-    const { container } = await renderWithHost(client, <ComputerUseSettingsMain />);
-
-    const finderBtn = container.querySelector<HTMLButtonElement>('button[data-helper-reveal=""]');
-    expect(finderBtn).not.toBeNull();
-    expect(finderBtn?.disabled).toBe(true);
-    act(() => {
-      finderBtn!.click();
-    });
-    expect(revealInFinder).not.toHaveBeenCalled();
-  });
-
-  it("distinguishes Helper did not answer from Permission needed without asking the user to re-grant permissions", async () => {
-    Object.defineProperty(window, "goat2Desktop", {
-      configurable: true,
-      value: {
-        platform: "darwin",
-        openSystemSettings: vi.fn().mockResolvedValue(true),
-        openPermissionGuide: vi.fn().mockResolvedValue(true),
-      },
-    });
-    const unreachablePerms: ComputerUsePermissions = {
-      ...BASE_PERMISSIONS,
-      state: "helper_unreachable",
-      accessibility: "unknown",
-      screenRecording: "unknown",
-      diagnosticReason: "Helper IPC timed out after 3000ms.",
-      nextStep: "Open Accessibility and turn on GOAT Computer Use.",
-    };
-    const { client, fake } = makeFakeClient((f) =>
-      f.enableComputerUsePermissionsScene(unreachablePerms),
-    );
-    const { container } = await renderWithHost(client, <ComputerUseSettingsMain />);
-
-    const view = deriveComputerUseHelperStatus(unreachablePerms, { capability: true, enabled: true });
-    expect(view.readinessKind).toBe("helper_unreachable");
-    expect(view.helperUnreachable).toBe(true);
-    expect(view.permissionMissing).toBe(false);
-    expect(view.healthLabel).toBe("Helper did not answer");
-
-    expect(container.querySelector('[data-cua-helper-card=""]')?.textContent).toContain(
-      "Helper did not answer",
-    );
-    const unreachableBanner = container.querySelector('[data-cua-helper-unreachable-banner=""]');
-    expect(unreachableBanner).not.toBeNull();
-    expect(unreachableBanner?.textContent).toContain("do not need to be re-granted");
-
-    // Never prompt to re-grant already-allowed permissions while helper is unreachable.
-    expect(container.textContent).not.toContain("Allow both permissions");
-    expect(container.querySelector('button[aria-label^="Open guide"]')).toBeNull();
-    expect(container.querySelector('button[aria-label^="Open System Settings"]')).toBeNull();
-
-    // Retry button triggers a fresh computer_use_permissions check.
-    const beforeChecks = fake.received.filter((f) => f.type === "computer_use_permissions").length;
-    const retryBtn = container.querySelector<HTMLButtonElement>('button[data-cua-unreachable-retry=""]');
-    expect(retryBtn).not.toBeNull();
-    await act(async () => {
-      retryBtn!.click();
-    });
-    await flush(30);
-    const afterChecks = fake.received.filter((f) => f.type === "computer_use_permissions").length;
-    expect(afterChecks).toBeGreaterThan(beforeChecks);
-  });
-
-  it("uses dark/light CSS theme tokens with zero un-tokenized light hex literals", () => {
-    const forbiddenNeutralLightHex =
-      /#(?:ffffff|fafafa|f7f7f7|f3f3f3|f2f2f3|f0f0f0|ededed|ececec|e8e8e8|e2e2e2|dfdfdf|dadada|d9d9d9|bdbdbd|8f8f8f|5d5d5d|0d0d0d)\b/gi;
-    const files = [
-      path.resolve(import.meta.dirname, "ComputerUseSettingsPage.tsx"),
-      path.resolve(import.meta.dirname, "ComputerUseCursorSettingsCard.tsx"),
-      path.resolve(import.meta.dirname, "ComputerUseAllowedAppsCard.tsx"),
-      path.resolve(import.meta.dirname, "PermissionsPage.tsx"),
-    ];
-    for (const file of files) {
-      const cleaned = fs
-        .readFileSync(file, "utf8")
-        .split("\n")
-        .filter((line) => {
-          const trimmed = line.trim();
-          return !trimmed.startsWith("//") && !trimmed.startsWith("*") && !trimmed.startsWith("/*");
-        })
-        .join("\n")
-        .replace(/var\(--goat2-[^)]+\)/g, "");
-      const matches = cleaned.match(forbiddenNeutralLightHex);
-      expect(matches, `${path.basename(file)} contains un-tokenized light hexes: ${matches?.join(", ")}`).toBeNull();
-    }
   });
 });

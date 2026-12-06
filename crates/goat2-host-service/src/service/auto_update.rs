@@ -281,8 +281,10 @@ impl AutoUpdateRunner {
         // it before it restarts OpenCodex, to see that every Child is idle.
         let local = self.local_candidates(&check);
         if role == Some(Role::Child) {
-            // Only OpenCodex is ordered after the Home; the server follows this machine's switch.
-            let gated = local.iter().any(|c| c.kind == ItemKind::OpenCodex);
+            // Both OpenCodex and the GOAT 2 server wait until Home/Hub is already on that version.
+            let gated = local
+                .iter()
+                .any(|c| matches!(c.kind, ItemKind::OpenCodex | ItemKind::Server));
             let cached = self
                 .lock()
                 .home
@@ -803,11 +805,15 @@ fn find_home(check: &FleetUpdateCheckResult) -> Option<(String, String, HomeView
         .strip_suffix(&format!(":{}", row.runtime))
         .unwrap_or(&row.id)
         .to_owned();
+    // If Home runs both a HostServer and a DesktopApp, pick the older reported version so a
+    // Child waits whenever either Home surface is still behind.
     let server_version = check
         .app_and_servers
         .iter()
-        .find(|e| e.host == row.host && e.kind == FleetServerKind::HostServer)
-        .and_then(|e| e.current_version.clone());
+        .filter(|e| e.host == row.host)
+        .filter_map(|e| e.current_version.as_deref())
+        .min_by(|a, b| policy::compare_versions(a, b).unwrap_or(std::cmp::Ordering::Equal))
+        .map(str::to_owned);
     Some((
         target_id,
         row.machine_label.clone(),

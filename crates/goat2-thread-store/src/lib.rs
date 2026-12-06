@@ -22,13 +22,19 @@ mod store;
 mod syncgroup;
 mod writers;
 
+// Unit tests that need cfg(test)-only hooks reuse tests/common, which names this crate by path.
+#[cfg(test)]
+extern crate self as goat2_thread_store;
+#[cfg(test)]
+mod crash_create_tests;
+
 /// Tool output as the store keeps it, for callers that seal it before their own locks.
 pub use blob::{seal_command_text, seal_dynamic_copy, seal_tool_output, seal_tool_outputs};
 pub use error::{Result, StoreError};
 pub use store::{
     Appended, CardFilter, CardUpdate, CardsRead, Faults, IndexOutcome, LOCK_WAIT, Page, Problem,
     Repaired, Settled, SizedPage, Snapshot, StartupReport, StartupTimings, Store, StoreOptions,
-    ThreadRead, ThreadUpdate,
+    ThreadRead, ThreadUpdate, VolumeProblem, data_dir_volume_problem,
 };
 
 #[doc(hidden)]

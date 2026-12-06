@@ -77,7 +77,7 @@ pub fn antigravity_auth_config_issue(
 
 /// v1 AntigravityInstallation.ts:282-307 and its `wrapFailure` / `completedRelease` details.
 const CUSTOM_MISSING: &str = "The custom Antigravity executable is missing or not executable, or it needs a localharness_external sibling. The agy CLI does not.";
-const NOT_INSTALLED: &str = "Antigravity ACP runtime is not installed. Install it in this environment's provider settings or set a custom ACP executable path. The Antigravity app, IDE, and CLI are separate installations.";
+const NOT_INSTALLED: &str = "Antigravity CLI (agy) is not installed. Install the agy CLI or set a custom ACP executable path in provider settings. The Antigravity app, IDE, and CLI are separate installations.";
 const MANAGED_INCOMPLETE: &str = "The managed Antigravity runtime is incomplete. Reinstall it.";
 const UNREADABLE: &str =
     "Could not read the Antigravity installation. Reinstall it or set a custom executable path.";
@@ -223,11 +223,20 @@ pub fn resolve_antigravity_runtime(
     if let Some(release) = managed.and_then(managed_release) {
         return release;
     }
-    [default_program, Path::new("agy")]
+    if let Some(found) = [default_program, Path::new("agy")]
         .into_iter()
         .find_map(|candidate| resolve_executable(candidate, None, env))
-        .map(external)
-        .ok_or(NOT_INSTALLED)
+    {
+        return Ok(external(found));
+    }
+    #[cfg(unix)]
+    if let Some(home) = env.get("HOME").filter(|h| !h.is_empty()) {
+        let local_agy = PathBuf::from(home).join(".local").join("bin").join("agy");
+        if let Some(found) = resolve_executable(&local_agy, None, env) {
+            return Ok(external(found));
+        }
+    }
+    Err(NOT_INSTALLED)
 }
 
 /// [resolve_antigravity_runtime] without a managed directory.
@@ -649,7 +658,14 @@ pub async fn catalog_check_with_step_timeout(
     let mut spec = super::probe_spec(&cwd, Some(launch));
     spec.engine.provider_instance_id =
         goat2_contracts::ProviderInstanceId::new(instance_of(factory, config));
-    check_catalog(factory.clone(), spec, timeout, step_timeout, kept).await
+    check_catalog(
+        factory.suppressing_instance_notifications(),
+        spec,
+        timeout,
+        step_timeout,
+        kept,
+    )
+    .await
 }
 
 /// Why [runtime_and_command] found no runtime.
@@ -782,7 +798,13 @@ pub fn check_antigravity_provider_with(
         Err(RuntimeError::Resolve(detail)) => {
             let missing =
                 detail == NOT_INSTALLED || detail == CUSTOM_MISSING || detail == MANAGED_INCOMPLETE;
-            return result(!missing, None, ServerProviderState::Error, detail.into());
+            let message = if detail == NOT_INSTALLED {
+                let env = crate::probe::support::instance_environment([]);
+                crate::probe::support::with_login_shell_path_note(detail, &env)
+            } else {
+                detail.into()
+            };
+            return result(!missing, None, ServerProviderState::Error, message);
         }
     };
     let binary_path = Some(runtime.executable.to_string_lossy().into_owned());
@@ -894,20 +916,21 @@ mod tests {
             resolve_antigravity_executable(None, Path::new("agy_acp_server"), &env),
             Err(NOT_INSTALLED)
         );
-        std::fs::write(dir.path().join("agy"), b"").unwrap();
-        // Only an executable file counts (v1 AntigravityInstallationLookup.ts:60-70).
+        // Only an executable file counts (v1 AntigravityInstallationLookup.ts:60-70): on Windows
+        // one with a PATHEXT extension (an extensionless `agy` is not a program there). The
+        // lookup names the file with PATHEXT's spelling (`.CMD`), as v1's `which` does.
+        let agy = dir
+            .path()
+            .join(if cfg!(windows) { "agy.CMD" } else { "agy" });
+        std::fs::write(&agy, b"").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(
-                dir.path().join("agy"),
-                std::fs::Permissions::from_mode(0o755),
-            )
-            .unwrap();
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         assert_eq!(
             resolve_antigravity_executable(None, Path::new("agy_acp_server"), &env),
-            Ok(dir.path().join("agy"))
+            Ok(agy)
         );
         assert_eq!(
             resolve_antigravity_executable(
@@ -1201,11 +1224,15 @@ mod tests {
     #[test]
     fn antigravity_probe_sets_can_logout_from_agent_capability_and_auth_mode() {
         let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
         let agy = dir.path().join("agy");
         #[cfg(unix)]
         crate::test_script::write_script(&agy, "#!/bin/sh\nexit 0\n");
+        // Windows runs only a file with a PATHEXT extension.
         #[cfg(not(unix))]
-        std::fs::write(&agy, "#!/bin/sh\nexit 0\n").unwrap();
+        let agy = dir.path().join("agy.cmd");
+        #[cfg(not(unix))]
+        std::fs::write(&agy, "@exit /b 0\r\n").unwrap();
         let profile_dir = dir.path().join("profile");
         let build = |auth: crate::agents::antigravity_auth::AntigravityAuthConfig,
                      can_logout: bool| {
@@ -1268,5 +1295,24 @@ mod tests {
             true,
         );
         assert_eq!(api_key_mode.auth.can_logout, Some(false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_antigravity_runtime_falls_back_to_home_local_bin_agy() {
+        let dir = tempfile::tempdir().unwrap();
+        let local_bin = dir.path().join(".local").join("bin");
+        std::fs::create_dir_all(&local_bin).unwrap();
+        let agy = local_bin.join("agy");
+        crate::test_script::write_script(&agy, "#!/bin/sh\necho 1.5.25\n");
+
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("PATH".into(), "/nonexistent-path-only".into());
+        env.insert("HOME".into(), dir.path().display().to_string());
+
+        let found = resolve_antigravity_runtime(None, Path::new("agy_acp_server"), &env, None)
+            .expect("should find ~/.local/bin/agy fallback");
+        assert_eq!(found.executable, agy);
+        assert!(!found.managed);
     }
 }

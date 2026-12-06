@@ -94,8 +94,18 @@ crate::open_enum! {
     }
 }
 
-/// v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`): a same-origin path on the host's
-/// 127.0.0.1 port with a signed token. Re-mint before `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).
+/// Natural pixel dimensions of an image asset, sniffed from the image header on mint (v1
+/// `AssetImageDimensions`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageDimensions {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`, optional `imageDimensions` and
+/// `fileRevision`): a same-origin path on the host's 127.0.0.1 port with a signed token. Re-mint
+/// before `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetUrl {
@@ -105,4 +115,12 @@ pub struct AssetUrl {
     #[ts(as = "u64")]
     #[schemars(with = "u64")]
     pub expires_at: u64,
+    /// Sniffed natural pixel dimensions (EXIF orientation applied for JPEG); omitted for non-images.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub image_dimensions: Option<ImageDimensions>,
+    /// Strong file revision token (inode/size/mtime) for cache-busting edited assets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub file_revision: Option<String>,
 }

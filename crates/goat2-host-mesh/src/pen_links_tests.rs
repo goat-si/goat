@@ -229,6 +229,183 @@ fn member(node: &str) -> SnapshotMember {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn relay_samples_follow_current_bindings_and_clear_on_failure() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("channel"), "dev\n").unwrap();
+    let node = PenNode {
+        dir: dir.path().to_owned(),
+        channel: PenChannel::Dev,
+    };
+    let listener = UnixListener::bind(node.socket_path()).unwrap();
+    let (answers, mut answer_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (requests, mut request_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (completed, mut completion_rx) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let mut socket = BufReader::new(socket);
+            let mut request = String::new();
+            socket.read_line(&mut request).await.unwrap();
+            requests.send(request).unwrap();
+            let Some(answer) = answer_rx.recv().await else {
+                break;
+            };
+            socket
+                .get_mut()
+                .write_all(format!("{answer}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut rest = Vec::new();
+            socket.read_to_end(&mut rest).await.unwrap();
+            completed.send(()).unwrap();
+        }
+    });
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    d(&bindings, &alerts, A, "device-a");
+    d(&bindings, &alerts, B, "device-b");
+    let (changed, mut changes) = watch::channel(0u64);
+    let pen = PenLinks::with_on_change(
+        node,
+        PathBuf::from("/nonexistent/pen"),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings.clone(),
+        alerts,
+        Some(Arc::new(move || {
+            changed.send_modify(|n| *n += 1);
+        })),
+    );
+    let mut offline = member(B);
+    offline.online = false;
+    let mut offline_a = member(A);
+    offline_a.online = false;
+    pen.sync(&[offline_a, offline]);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if pen
+                .members
+                .lock()
+                .unwrap()
+                .values()
+                .all(|m| m.task.is_finished())
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    changes.borrow_and_update();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx.recv())
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    let report = serde_json::json!({"trafficReading":1,"members":[
+        {"nodeId":A,"self":false,"traffic24h":{"in":3,"out":4,"relays":[{"url":"https://private.example","in":3,"out":4}]}},
+        {"nodeId":B,"self":false,"traffic24h":{"in":8,"out":9,"relays":[{"url":"","in":8,"out":9}]}},
+        {"nodeId":"cccccccccccccccccccccccccc","self":false,"traffic24h":{"in":50,"out":50,"relays":[{"url":"","in":50,"out":50}]}}
+    ]}).to_string();
+    answers.send(report.clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while pen.fleet_relay_usage().is_none() {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("first relay sample");
+    let usage = pen.fleet_relay_usage().unwrap();
+    assert_eq!(usage.bytes_today, 24);
+    assert_eq!(usage.per_machine_bytes.get("device-a"), Some(&7));
+    assert_eq!(usage.per_machine_bytes.get("device-b"), Some(&17));
+    assert_eq!(usage.per_machine_bytes.len(), 2);
+    assert_eq!(usage.cap_bytes, 30_000_000_000);
+    assert_eq!(usage.device_warning_bytes, 5_000_000_000);
+    tokio::time::timeout(Duration::from_secs(10), completion_rx.recv())
+        .await
+        .expect("sample completes in time")
+        .unwrap();
+    let previous_wakes = *changes.borrow_and_update();
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx.recv())
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    answers.send(report).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), completion_rx.recv())
+        .await
+        .expect("sample completes in time")
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx.recv())
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    answers.send("invalid".into()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while pen.fleet_relay_usage().is_some() {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("failure wake in time");
+    assert_eq!(
+        *changes.borrow_and_update(),
+        previous_wakes + 1,
+        "only the failed sample wakes subscribers"
+    );
+    assert!(
+        pen.fleet_relay_usage().is_none(),
+        "failed samples clear the prior report"
+    );
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx.recv())
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    answers
+        .send(
+            serde_json::json!({"trafficReading":1,"members":[
+                {"nodeId":A,"self":false,"traffic24h":{"in":3,"out":4,"relays":[{"url":"","in":3,"out":4}]}},
+                {"nodeId":B,"self":false,"traffic24h":{"in":8,"out":9,"relays":[{"url":"","in":8,"out":9}]}}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while pen.fleet_relay_usage().is_none() {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("recovery wake in time");
+    bindings.forget_device("device-a");
+    assert_eq!(pen.fleet_relay_usage().unwrap().bytes_today, 17);
+    pen.sync(&[member(A)]);
+    assert_eq!(pen.fleet_relay_usage().unwrap().bytes_today, 0);
+    pen.stop();
+    assert!(pen.fleet_relay_usage().is_none());
+    server.abort();
+}
+
 /// Lane E P2-1: a member that leaves the mesh loses its link and alert at once, but its binding stays (identity
 /// memory, not access): another node claiming its device id is still refused, the former node rebinds on its return.
 #[tokio::test]
@@ -536,6 +713,10 @@ async fn unlinked_fleet_machines_state_reflects_pen_online_flag() {
         .iter()
         .find(|m| m.status.machine.node_id == "device-a")
         .unwrap();
+    assert_eq!(
+        a.status.link.as_ref().unwrap().phase,
+        goat2_contracts::MachineLinkPhase::Idle
+    );
     let b = machines
         .iter()
         .find(|m| m.status.machine.node_id == "device-b")
@@ -983,8 +1164,16 @@ async fn leave_rejoin_allocates_monotonic_generations_and_fences_stale_card_and_
         .on_link_connected(A, "device-a", link_gen_2, hello("device-a"))
         .expect("incarnation 2 connects");
     assert!(conn_gen_2 > conn_gen_1);
+    pen.on_link_path(
+        A,
+        link_gen_2,
+        conn_gen_2,
+        &PenPath::Direct(DirectClass::Lan),
+    );
 
     // Stale incarnation 1 card & RPC callbacks must be ignored completely.
+    pen.on_link_path(A, link_gen_1, conn_gen_1, &PenPath::Relay(None));
+    assert_eq!(pen.active_path_for_node(A), Some(MachinePath::Direct));
     pen.on_link_disconnected(A, link_gen_1, conn_gen_1);
     assert!(pen.is_member_connected(A));
     assert_eq!(pen.active_path_for_node(A), Some(MachinePath::Direct));
@@ -1625,6 +1814,8 @@ async fn reboot_rechecks_coalesce_and_stay_bounded_to_four_concurrent_probes() {
         });
     }
 
+    let remote_links = RemoteLinks::new();
+    let _sub = remote_links.hub().subscribe();
     let pen = PenLinks::with_transport(
         Arc::new(ConcurrencyTrackingTransport {
             in_flight: in_flight.clone(),
@@ -1632,7 +1823,7 @@ async fn reboot_rechecks_coalesce_and_stay_bounded_to_four_concurrent_probes() {
             total_opens: total_opens.clone(),
         }),
         "self".into(),
-        RemoteLinks::new(),
+        remote_links,
         bindings,
         Arc::new(IdentityAlerts::default()),
         None,
@@ -2016,8 +2207,9 @@ async fn every_working_machine_of_a_100_machine_fleet_is_linked_and_idle_ones_ar
     );
 
     // A status that starts showing work wakes the reaper's re-check: reconcile_working links it without any other
-    // reconcile trigger.
+    // reconcile trigger (when a UI/phone subscriber is attached).
     let (pen2, remote_links2) = fleet_of(20);
+    let _sub2 = remote_links2.hub().subscribe();
     report_threads(&pen2, 17, 0, 1);
     pen2.reconcile_working();
     assert_eq!(linked_of(&remote_links2, 20), HashSet::from([17]));
@@ -2116,6 +2308,7 @@ async fn at_100_machines_a_machine_that_starts_work_is_linked_within_one_interva
             .unwrap();
     }
     let remote_links = RemoteLinks::new();
+    let _sub = remote_links.hub().subscribe();
     let pen = PenLinks::with_transport_and_config(
         Arc::new(FleetStatusTransport {
             delay: Duration::from_millis(300),
@@ -2207,4 +2400,1002 @@ async fn fleet_usage_machines_project_last_statuses_with_readings_only() {
     );
     assert_eq!(a.providers[0].usage.windows[0].used_percent, 40.0);
     pen.stop();
+}
+
+/// A connected card link whose pipe wrote no path line shows no path (never "direct"); the path its pipe names is the
+/// fleet's (relay with its URL, direct with its route), a late line from an older connection changes nothing, and a
+/// disconnect clears it (Part 10 #4b; GOAT 1 "route not confirmed", HubLinkLines.tsx:26 @ 916b5ccc1b2).
+#[tokio::test]
+async fn the_fleet_path_is_what_the_links_pipe_named_and_unknown_without_a_path_line() {
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        alerts,
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+        .unwrap();
+    let link_gen = pen.members.lock().unwrap().get(A).unwrap().link_gen;
+    let row = |pen: &PenLinks| {
+        let m = pen
+            .fleet_machines()
+            .into_iter()
+            .find(|m| m.status.machine.node_id == "device-a")
+            .unwrap();
+        (m.status.state, m.status.path, m.status.direct_route)
+    };
+
+    // A relay recorded for an earlier session must not leak into the next one either.
+    pen.record_connection_path(A, true, Some("https://old-relay.example.invalid".into()));
+    let conn_gen = pen
+        .on_link_connected(A, "device-a", link_gen, hello("device-a"))
+        .unwrap();
+    assert_eq!(row(&pen), (MachineState::Online, None, None));
+    let c = pen.relay_counters_for_node(A);
+    assert_eq!((c.direct_connections, c.relayed_connections), (0, 0));
+
+    pen.on_link_path(
+        A,
+        link_gen,
+        conn_gen,
+        &PenPath::Relay(Some("https://pen-relay.example.invalid".into())),
+    );
+    assert_eq!(
+        row(&pen),
+        (MachineState::Online, Some(MachinePath::Relay), None)
+    );
+    let c = pen.relay_counters_for_node(A);
+    assert_eq!(c.relayed_connections, 1);
+    assert_eq!(
+        c.active_relay_url.as_deref(),
+        Some("https://pen-relay.example.invalid")
+    );
+
+    // The link reconnects (a network change): the new session went direct over Tailscale.
+    pen.on_link_disconnected(A, link_gen, conn_gen);
+    assert_eq!(pen.active_route_for_node(A), (None, None));
+    let conn_gen2 = pen
+        .on_link_connected(A, "device-a", link_gen, hello("device-a"))
+        .unwrap();
+    pen.on_link_path(A, link_gen, conn_gen, &PenPath::Relay(None));
+    assert_eq!(
+        row(&pen),
+        (MachineState::Online, None, None),
+        "a late path line from the old connection must not count"
+    );
+    pen.on_link_path(
+        A,
+        link_gen,
+        conn_gen2,
+        &PenPath::Direct(DirectClass::Tailscale),
+    );
+    assert_eq!(
+        row(&pen),
+        (
+            MachineState::Online,
+            Some(MachinePath::Direct),
+            Some(DirectRoute::Tailscale)
+        )
+    );
+    let c = pen.relay_counters_for_node(A);
+    assert_eq!((c.direct_connections, c.relayed_connections), (1, 0));
+    assert_eq!(c.active_relay_url, None);
+
+    pen.on_link_path(A, link_gen, conn_gen2, &PenPath::Direct(DirectClass::Other));
+    assert_eq!(
+        row(&pen),
+        (MachineState::Online, Some(MachinePath::Direct), None)
+    );
+
+    pen.on_link_disconnected(A, link_gen, conn_gen2);
+    let (_, path, route) = row(&pen);
+    assert_eq!((path, route), (None, None));
+    pen.stop();
+}
+
+#[test]
+fn machine_enabled_persists_and_failed_write_does_not_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let bindings = Arc::new(Bindings::load(dir.path()));
+    bindings.check_and_bind("device", A, T).unwrap();
+    let links = links(bindings, Arc::new(IdentityAlerts::default()));
+    assert_eq!(links.machine_enabled("device"), Some(true));
+    assert!(links.set_machine_enabled("unknown", false).is_err());
+    std::fs::create_dir(dir.path().join("mesh/cache.json.tmp")).unwrap();
+    assert!(links.set_machine_enabled("device", false).is_err());
+    assert_eq!(links.machine_enabled("device"), Some(true));
+    assert_eq!(
+        Bindings::load(dir.path()).machine_enabled("device"),
+        Some(true)
+    );
+    std::fs::remove_dir(dir.path().join("mesh/cache.json.tmp")).unwrap();
+    links.set_machine_enabled("device", false).unwrap();
+    assert_eq!(links.machine_enabled("device"), Some(false));
+    assert_eq!(
+        Bindings::load(dir.path()).machine_enabled("device"),
+        Some(false)
+    );
+    std::fs::create_dir(dir.path().join("mesh/cache.json.tmp")).unwrap();
+    assert!(links.set_machine_enabled("device", false).is_ok());
+    assert!(links.set_machine_enabled("device", true).is_err());
+    assert_eq!(links.machine_enabled("device"), Some(false));
+    assert_eq!(
+        Bindings::load(dir.path()).machine_enabled("device"),
+        Some(false)
+    );
+    std::fs::remove_dir(dir.path().join("mesh/cache.json.tmp")).unwrap();
+    links.set_machine_enabled("device", true).unwrap();
+    assert_eq!(
+        Bindings::load(dir.path()).machine_enabled("device"),
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn disabled_machine_detaches_and_cannot_be_relinked_by_interest_or_work() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let remote = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+        .unwrap();
+    assert!(remote.has_link("device-a"));
+    let old_gen = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert!(!remote.has_link("device-a"));
+    assert_eq!(pen.fleet_machines()[0].status.enabled, Some(false));
+    assert_eq!(pen.retry_machine("device-a"), Err(MachineOpError::NotFound));
+    assert_eq!(pen.retry_machine("unknown"), Err(MachineOpError::NotFound));
+    let disabled_gen = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert_eq!(
+        pen.members.lock().unwrap().get(A).unwrap().member_gen,
+        disabled_gen
+    );
+    assert!(!pen.is_valid_rpc_incarnation(A, "device-a", old_gen));
+    assert!(pen.resolve_peer("device-a").is_none());
+    assert!(
+        pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+            .is_err()
+    );
+    pen.reconcile_working();
+    assert!(!remote.has_link("device-a"));
+    pen.set_machine_enabled("device-a", true).unwrap();
+    assert!(remote.has_link("device-a"));
+    assert!(!pen.is_valid_rpc_incarnation(A, "device-a", old_gen));
+    pen.stop();
+}
+
+#[tokio::test]
+async fn retry_link_status_is_fenced_by_binding_and_generation() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = links(bindings, Arc::new(IdentityAlerts::default()));
+    pen.sync(&[member(A)]);
+    let (member_gen, link_gen) = {
+        let members = pen.members.lock().unwrap();
+        let m = members.get(A).unwrap();
+        (m.member_gen, m.link_gen)
+    };
+    let connecting = goat2_contracts::MachineLinkStatus {
+        phase: goat2_contracts::MachineLinkPhase::Connecting,
+        retry_at: None,
+        reason: None,
+    };
+    pen.set_probe_link_status(A, "device-a", member_gen, link_gen, connecting.clone());
+    assert_eq!(pen.fleet_machines()[0].status.link, Some(connecting));
+    pen.set_machine_enabled("device-a", false).unwrap();
+    pen.set_probe_link_status(A, "device-a", member_gen, link_gen, idle_link_status());
+    assert_eq!(
+        pen.fleet_machines()[0].status.link,
+        Some(idle_link_status())
+    );
+    pen.stop();
+}
+
+#[tokio::test]
+async fn retry_unlinked_coalesces_while_probe_is_running() {
+    struct HoldingTransport(Arc<AtomicU64>);
+    impl PeerTransport for HoldingTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        }
+    }
+    let opens = Arc::new(AtomicU64::new(0));
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let remote = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(HoldingTransport(opens.clone())),
+        "self".into(),
+        remote.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.retry_machine("device-a").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while opens.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    for _ in 0..20 {
+        pen.retry_machine("device-a").unwrap();
+    }
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    assert!(pen.pending_rechecks.lock().unwrap().is_empty());
+    assert!(!remote.has_link("device-a"));
+    assert_eq!(
+        pen.fleet_machines()[0].status.link.as_ref().unwrap().phase,
+        goat2_contracts::MachineLinkPhase::Connecting
+    );
+    pen.stop();
+}
+
+#[tokio::test]
+async fn identity_alert_cancels_worker_probe_and_settles_status() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.retry_machine("device-a").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pen.fleet_machines()[0].status.link.as_ref().unwrap().phase
+            != goat2_contracts::MachineLinkPhase::Connecting
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let generation = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    pen.on_rpc_identity_refused(A, "device-a", generation, "test refusal");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pen.active_rechecks.lock().unwrap().contains_key(A) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        pen.fleet_machines()[0].status.link,
+        Some(idle_link_status())
+    );
+    assert!(pen.alerts.claimed(A).is_some());
+    pen.stop();
+}
+
+#[tokio::test]
+async fn restarting_probe_worker_releases_aborted_reservations() {
+    let bindings = Arc::new(Bindings::in_memory());
+    let mut members = Vec::new();
+    for i in 0..8 {
+        let node: String = std::iter::repeat_n((b'a' + i) as char, 26).collect();
+        bindings
+            .check_and_bind(&format!("device-{i}"), &node, T)
+            .unwrap();
+        members.push(SnapshotMember {
+            node_id: node,
+            noise_pub: "k".into(),
+            name: format!("peer-{i}"),
+            online: true,
+        });
+    }
+    let remote_links = RemoteLinks::new();
+    let _sub = remote_links.hub().subscribe();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links,
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&members);
+    pen.set_unlinked_probe_interval(Duration::from_millis(10));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pen.active_rechecks.lock().unwrap().len() != 8 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    pen.set_unlinked_probe_interval(Duration::from_secs(60));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !pen.active_rechecks.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("aborted worker must release its reservations");
+    pen.retry_machine("device-0").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !pen
+            .active_rechecks
+            .lock()
+            .unwrap()
+            .contains_key(&members[0].node_id)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("replacement worker must reserve again");
+    pen.stop();
+}
+
+#[tokio::test]
+async fn stale_sweep_cleanup_preserves_replacement_reservations() {
+    let pen = links(
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    let old = ProbeReservations {
+        links: Arc::downgrade(&pen),
+        generation: 1,
+    };
+    {
+        let mut active = pen.active_rechecks.lock().unwrap();
+        active.insert(A.into(), 2);
+        active.insert(B.into(), 1);
+    }
+    drop(old);
+    let active = pen.active_rechecks.lock().unwrap();
+    assert_eq!(active.get(A), Some(&2));
+    assert!(!active.contains_key(B));
+    drop(active);
+    pen.stop();
+}
+
+#[tokio::test]
+async fn card_link_status_ignores_stale_generation() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = links(bindings, Arc::new(IdentityAlerts::default()));
+    pen.sync(&[member(A)]);
+    let generation = pen.members.lock().unwrap().get(A).unwrap().link_gen;
+    let source = PenCardSource {
+        transport: Arc::new(NeverConnectTransport),
+        target: ServiceTarget {
+            node_id: A.into(),
+            noise_pub: "x".into(),
+        },
+        device: "device-a".into(),
+        link_gen: generation,
+        pen_links: Arc::downgrade(&pen),
+    };
+    let status = goat2_contracts::MachineLinkStatus {
+        phase: goat2_contracts::MachineLinkPhase::Reconnecting,
+        retry_at: Some(42),
+        reason: Some(goat2_contracts::MachineLinkReason::Unreachable),
+    };
+    source.link_status_changed(status.clone());
+    assert_eq!(pen.fleet_machines()[0].status.link, Some(status));
+    pen.set_machine_enabled("device-a", false).unwrap();
+    source.link_status_changed(goat2_contracts::MachineLinkStatus {
+        phase: goat2_contracts::MachineLinkPhase::Connected,
+        retry_at: None,
+        reason: None,
+    });
+    assert_eq!(
+        pen.fleet_machines()[0].status.link,
+        Some(idle_link_status())
+    );
+    pen.stop();
+}
+
+#[tokio::test]
+async fn enabling_idle_machine_wakes_probe() {
+    struct CountingTransport(Arc<tokio::sync::Notify>);
+    impl PeerTransport for CountingTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            self.0.notify_one();
+            Box::pin(async { Err(LinkError::Refused) })
+        }
+    }
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(CountingTransport(entered.clone())),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.set_machine_enabled("device-a", false).unwrap();
+    pen.sync(&[member(A)]);
+    pen.set_machine_enabled("device-a", true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("reenable should wake a probe");
+    pen.stop();
+}
+
+#[tokio::test]
+async fn disabling_revokes_resolved_outbound_streams_but_preserves_inbound_authorization() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    struct EchoTransport;
+    impl PeerTransport for EchoTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            let (client, mut server) = tokio::io::duplex(1024);
+            tokio::spawn(async move {
+                let mut byte = [0u8; 1];
+                while server.read_exact(&mut byte).await.is_ok() {
+                    if server.write_all(&byte).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
+        }
+    }
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(EchoTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    let peer = pen.resolve_peer("device-a").unwrap();
+    let mut socket = peer.transport.open(peer.target.clone()).await.unwrap();
+    socket.write_all(b"a").await.unwrap();
+    let mut byte = [0];
+    socket.read_exact(&mut byte).await.unwrap();
+    assert_eq!(&byte, b"a");
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert!(pen.is_authorized_bound_peer(A));
+    assert!(peer.transport.open(peer.target.clone()).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut byte))
+            .await
+            .unwrap()
+            .is_err()
+    );
+    pen.set_machine_enabled("device-a", true).unwrap();
+    assert!(peer.transport.open(peer.target.clone()).await.is_err());
+    assert!(pen.resolve_peer("device-a").is_some());
+    pen.stop();
+}
+
+#[tokio::test]
+async fn disabling_cancels_queued_and_open_status_and_usage_rpcs() {
+    struct HoldingTransport {
+        opened: Arc<AtomicU64>,
+        peers: Mutex<Vec<tokio::io::DuplexStream>>,
+    }
+    impl PeerTransport for HoldingTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            let (client, peer) = tokio::io::duplex(4096);
+            self.peers.lock().unwrap().push(peer);
+            Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
+        }
+    }
+    let mut failures = Vec::new();
+    for path in ["usage", "legacy", "mux"] {
+        for queued in [true, false] {
+            let opened = Arc::new(AtomicU64::new(0));
+            let transport = Arc::new(HoldingTransport {
+                opened: opened.clone(),
+                peers: Mutex::new(Vec::new()),
+            });
+            let bindings = Arc::new(Bindings::in_memory());
+            bindings.check_and_bind("device-a", A, T).unwrap();
+            let remote = RemoteLinks::new();
+            let pen = PenLinks::with_transport(
+                transport,
+                "self".into(),
+                remote.clone(),
+                bindings,
+                Arc::new(IdentityAlerts::default()),
+                None,
+            );
+            pen.sync(&[member(A)]);
+            if path == "legacy" {
+                pen.mux_pool.lock().unwrap().legacy_no_mux.insert(A.into());
+            }
+            let mut slots = Vec::new();
+            if queued {
+                for _ in 0..goat2_mesh::connect::DIAL_SLOTS {
+                    slots.push(remote.gate().admit(DialRank::Direct).await);
+                }
+            }
+            let rpc = async {
+                if path == "usage" {
+                    pen.fetch_host_usage_for_member(A, "device-a")
+                        .await
+                        .map(|_| ())
+                } else {
+                    pen.fetch_host_status_for_member(A, "device-a")
+                        .await
+                        .map(|_| ())
+                }
+            };
+            tokio::pin!(rpc);
+            assert!(
+                futures_util::poll!(&mut rpc).is_pending(),
+                "{path}: must be in flight"
+            );
+            assert_eq!(
+                opened.load(Ordering::SeqCst),
+                u64::from(!queued),
+                "{path}: actual open state"
+            );
+            pen.set_machine_enabled("device-a", false).unwrap();
+            let completed = futures_util::poll!(&mut rpc);
+            if !matches!(
+                completed,
+                std::task::Poll::Ready(Err(PeerStatusError::NotFound))
+            ) {
+                failures.push(format!("{path} queued={queued}: not cancelled"));
+            }
+            drop(slots);
+            if queued {
+                if completed.is_pending() {
+                    let _ = futures_util::poll!(&mut rpc);
+                }
+                if opened.load(Ordering::SeqCst) != 0 {
+                    failures.push(format!("{path}: dial after disable"));
+                }
+            }
+            pen.stop();
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join(", "));
+}
+
+#[tokio::test]
+async fn disabling_cancels_open_unlinked_probe_without_marking_unreachable() {
+    struct HoldingTransport {
+        opened: Arc<AtomicU64>,
+        peers: Mutex<Vec<tokio::io::DuplexStream>>,
+    }
+    impl PeerTransport for HoldingTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            let (client, peer) = tokio::io::duplex(4096);
+            self.peers.lock().unwrap().push(peer);
+            Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
+        }
+    }
+    let opened = Arc::new(AtomicU64::new(0));
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(HoldingTransport {
+            opened: opened.clone(),
+            peers: Mutex::new(Vec::new()),
+        }),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    let probe = pen.probe_unlinked_host_status(A, "device-a");
+    tokio::pin!(probe);
+    assert!(futures_util::poll!(&mut probe).is_pending());
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert!(
+        futures_util::poll!(&mut probe).is_ready(),
+        "probe must cancel promptly"
+    );
+    assert!(!pen.members.lock().unwrap().get(A).unwrap().host_unreachable);
+    pen.stop();
+}
+
+#[tokio::test]
+async fn rpc_guard_preserves_own_identity_refusal_but_fences_disabled_result() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    let generation = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    let result: Result<(), PeerStatusError> = pen
+        .guard_peer_rpc(A, "device-a", generation, async {
+            pen.on_rpc_identity_refused(A, "device-a", generation, "test refusal");
+            Err(PeerStatusError::IdentityMismatch)
+        })
+        .await;
+    assert!(matches!(result, Err(PeerStatusError::IdentityMismatch)));
+    pen.alerts.clear(A);
+    let result: Result<(), PeerStatusError> = pen
+        .guard_peer_rpc(A, "device-a", generation, async {
+            pen.set_machine_enabled("device-a", false).unwrap();
+            Err(PeerStatusError::IdentityMismatch)
+        })
+        .await;
+    assert!(matches!(result, Err(PeerStatusError::NotFound)));
+    pen.stop();
+}
+
+#[tokio::test(start_paused = true)]
+async fn headless_host_with_zero_subscribers_skips_probes_and_work_links_until_subscribed() {
+    let busy = Arc::new(Mutex::new(HashSet::from([1usize, 2usize])));
+    let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let bindings = Arc::new(Bindings::in_memory());
+    for i in 1..=4 {
+        bindings
+            .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
+            .unwrap();
+    }
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport_and_config(
+        Arc::new(FleetStatusTransport {
+            delay: Duration::from_millis(20),
+            busy: busy.clone(),
+            dials: dials.clone(),
+        }),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+        PenLinksConfig::default(),
+    );
+    pen.sync(
+        &(1..=4)
+            .map(|i| SnapshotMember {
+                node_id: fleet_node(i),
+                noise_pub: "k".into(),
+                name: format!("Worker {i}"),
+                online: true,
+            })
+            .collect::<Vec<_>>(),
+    );
+
+    // 1. Headless worker (0 UI/phone subscribers, 0 explicit interest/holds):
+    //    Periodic probe ticks do NOT dial any peer, and even reported running/attention work
+    //    must NOT admit outbound card links.
+    tokio::time::sleep(Duration::from_secs(35)).await;
+    assert_eq!(
+        dials.load(Ordering::SeqCst),
+        0,
+        "headless host with 0 subscribers must not run periodic unlinked probes"
+    );
+    report_threads(&pen, 1, 1, 0);
+    report_threads(&pen, 2, 0, 1);
+    pen.reconcile_working();
+    pen.reconcile_links();
+    assert!(
+        linked_of(&remote_links, 4).is_empty(),
+        "headless host with 0 subscribers must open 0 outbound work links"
+    );
+    assert_eq!(pen.interest_level(&fleet_dev(1)), MachineInterest::Summary);
+    assert_eq!(pen.interest_level(&fleet_dev(2)), MachineInterest::Summary);
+
+    // 2. Once a UI/phone subscriber attaches (subscribe_cards includeRemote), the host wakes,
+    //    links working peers, and runs unlinked probes normally.
+    let sub = remote_links.hub().subscribe();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while linked_of(&remote_links, 4) != HashSet::from([1, 2]) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "host with active subscriber never linked working peers: {:?}",
+            linked_of(&remote_links, 4)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(pen.interest_level(&fleet_dev(1)), MachineInterest::Visible);
+    assert_eq!(pen.interest_level(&fleet_dev(2)), MachineInterest::Visible);
+    assert!(
+        dials.load(Ordering::SeqCst) > 0,
+        "host with active subscriber must probe unlinked peers"
+    );
+
+    // 3. Dropping the last subscriber returns the host to headless mode and detaches work links.
+    drop(sub);
+    pen.reconcile_working();
+    assert!(
+        linked_of(&remote_links, 4).is_empty(),
+        "dropping last subscriber must detach background work links"
+    );
+    assert_eq!(pen.interest_level(&fleet_dev(1)), MachineInterest::Summary);
+    pen.stop();
+}
+
+#[tokio::test(start_paused = true)]
+async fn sync_resizes_dial_gate_for_100_machine_fleet_and_shrinks_back() {
+    let remote_links = RemoteLinks::new();
+    assert_eq!(
+        remote_links.gate().capacity(),
+        goat2_mesh::connect::DIAL_SLOTS
+    );
+    let bindings = Arc::new(Bindings::in_memory());
+    for i in 1..=100 {
+        bindings
+            .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
+            .unwrap();
+    }
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+
+    let fleet_100: Vec<SnapshotMember> = (1..=100).map(|i| member(&fleet_node(i))).collect();
+    pen.sync(&fleet_100);
+    let want_100 = goat2_mesh::connect::slots_for_mesh_size(100);
+    assert_eq!(want_100, 7);
+    assert_eq!(
+        remote_links.gate().capacity(),
+        want_100,
+        "sync(100 peers) must resize DialGate to slots_for_mesh_size(100)"
+    );
+
+    let mut slots = Vec::new();
+    for _ in 0..want_100 {
+        slots.push(
+            tokio::time::timeout(
+                Duration::from_millis(10),
+                remote_links.gate().admit(DialRank::Direct),
+            )
+            .await
+            .expect("resized gate admits 7 concurrent slots"),
+        );
+    }
+    assert_eq!(remote_links.gate().in_flight(), want_100);
+    drop(slots);
+
+    // Shrinking back to 4 peers shrinks the DialGate back to DIAL_SLOTS (4).
+    pen.sync(&fleet_100[..4]);
+    assert_eq!(
+        remote_links.gate().capacity(),
+        goat2_mesh::connect::DIAL_SLOTS
+    );
+    pen.stop();
+}
+
+#[tokio::test(start_paused = true)]
+async fn member_probe_ranks_known_relayed_peer_behind_direct_peer() {
+    struct RecordingOpenTransport {
+        opened: Arc<Mutex<Vec<String>>>,
+        notify: Arc<tokio::sync::Notify>,
+    }
+
+    impl PeerTransport for RecordingOpenTransport {
+        fn open(&self, target: ServiceTarget) -> TransportFuture {
+            let opened = self.opened.clone();
+            let notify = self.notify.clone();
+            Box::pin(async move {
+                opened.lock().unwrap().push(target.node_id);
+                notify.notify_waiters();
+                Err(LinkError::Refused)
+            })
+        }
+    }
+
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(RecordingOpenTransport {
+            opened: opened.clone(),
+            notify: notify.clone(),
+        }),
+        "self".into(),
+        remote_links.clone(),
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+
+    // Record A as relayed, then disconnect it: its relayed rank hint must survive disconnect.
+    pen.record_connection_path(A, true, Some("https://relay.example".into()));
+    pen.record_connection_disconnected(A);
+    assert_eq!(pen.dial_rank_for_node(A), DialRank::Relayed);
+    assert_eq!(pen.dial_rank_for_node(B), DialRank::Direct);
+
+    // Hold all 4 DialGate slots so both unbound member probes queue behind the gate.
+    let mut held = Vec::new();
+    for _ in 0..goat2_mesh::connect::DIAL_SLOTS {
+        held.push(remote_links.gate().admit(DialRank::Direct).await);
+    }
+
+    // Queue A (Relayed) FIRST, then B (Direct) SECOND.
+    pen.sync(&[member(A)]);
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    pen.sync(&[member(A), member(B)]);
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+
+    // Release one slot: B (Direct) must preempt A (Relayed) even though A queued earlier.
+    drop(held.pop());
+    tokio::time::timeout(Duration::from_millis(100), async {
+        while opened.lock().unwrap().is_empty() {
+            notify.notified().await;
+        }
+    })
+    .await
+    .expect("direct probe wakes on first freed slot");
+    assert_eq!(
+        opened.lock().unwrap()[0],
+        B,
+        "direct probe B must be admitted ahead of known-relayed probe A"
+    );
+    drop(held);
+    pen.stop();
+}
+
+#[tokio::test(start_paused = true)]
+async fn member_probe_times_out_on_hung_dial_and_hung_read_hello() {
+    #[derive(Clone, Copy)]
+    enum HangMode {
+        DialPath,
+        ReadHello,
+    }
+
+    struct HangOnceThenHelloTransport {
+        mode: HangMode,
+        attempts: Arc<std::sync::atomic::AtomicUsize>,
+        device: String,
+    }
+
+    impl PeerTransport for HangOnceThenHelloTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+            let mode = self.mode;
+            let device = self.device.clone();
+            Box::pin(async move {
+                if attempt == 0 && matches!(mode, HangMode::DialPath) {
+                    return futures_util::future::pending().await;
+                }
+                let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(server_io).await else {
+                        return;
+                    };
+                    if attempt == 0 && matches!(mode, HangMode::ReadHello) {
+                        // Complete WS upgrade, then hang forever before sending MeshHello.
+                        let _ = futures_util::future::pending::<()>().await;
+                        return;
+                    }
+                    let h = hello(&device);
+                    let frame = HostFrame::MeshHello {
+                        hello: h.hello,
+                        machine: h.machine,
+                    };
+                    let _ = ws
+                        .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+                        .await;
+                    let _ = futures_util::future::pending::<()>().await;
+                });
+                Ok(Box::pin(client_io) as PeerIo)
+            })
+        }
+    }
+
+    for (mode, dev) in [
+        (HangMode::DialPath, "device-hung-dial"),
+        (HangMode::ReadHello, "device-hung-hello"),
+    ] {
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let bindings = Arc::new(Bindings::in_memory());
+        let pen = PenLinks::with_transport(
+            Arc::new(HangOnceThenHelloTransport {
+                mode,
+                attempts: attempts.clone(),
+                device: dev.to_owned(),
+            }),
+            "self".into(),
+            RemoteLinks::new(),
+            bindings.clone(),
+            Arc::new(IdentityAlerts::default()),
+            None,
+        );
+        pen.sync(&[member(A)]);
+
+        // Advance past OPEN_MACHINE_TIMEOUT (10s) plus the first retry backoff (up to 2s).
+        for _ in 0..30 {
+            if bindings.device_of(A).as_deref() == Some(dev) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        assert!(
+            attempts.load(Ordering::SeqCst) >= 2,
+            "hung probe ({dev}) must time out at OPEN_MACHINE_TIMEOUT and retry"
+        );
+        assert_eq!(
+            bindings.device_of(A).as_deref(),
+            Some(dev),
+            "retry after hung probe timeout ({dev}) must bind the member"
+        );
+        pen.stop();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn member_probe_initial_jitter_is_bounded_and_interruptible_on_stop() {
+    assert_eq!(member_probe_initial_jitter(1, 1.0), Duration::ZERO);
+    assert_eq!(member_probe_initial_jitter(3, 1.0), Duration::ZERO);
+    assert_eq!(
+        member_probe_initial_jitter(4, 1.0),
+        goat2_mesh::link::FIRST_DIAL_JITTER
+    );
+    assert_eq!(
+        member_probe_initial_jitter(16, 0.5),
+        goat2_mesh::link::FIRST_DIAL_JITTER * 2
+    );
+    assert_eq!(
+        member_probe_initial_jitter(100, 1.0),
+        goat2_mesh::link::FIRST_DIAL_JITTER * 16
+    );
+    assert_eq!(member_probe_initial_jitter(100, f64::NAN), Duration::ZERO);
+
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    struct CountingTransport(Arc<std::sync::atomic::AtomicUsize>);
+    impl PeerTransport for CountingTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(LinkError::Refused) })
+        }
+    }
+
+    let pen = PenLinks::with_transport(
+        Arc::new(CountingTransport(attempts.clone())),
+        "self".into(),
+        RemoteLinks::new(),
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    let fleet_64: Vec<SnapshotMember> = (1..=64).map(|i| member(&fleet_node(i))).collect();
+    pen.sync(&fleet_64);
+    // Stop immediately before the 0..4s jitter window elapses; stopped probes must not dial.
+    pen.stop();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        0,
+        "stop() must interrupt initial probe jitter without dialing"
+    );
 }

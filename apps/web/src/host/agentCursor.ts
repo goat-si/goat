@@ -1,11 +1,63 @@
 import type { AgentCursorPhase, AgentCursorSnapshot } from "@goat2/contracts-rs";
 
 /**
+ * Extracts the underlying browser tab id from a serialized 4-tuple runtime tab id
+ * (`[environmentId, threadId, serverEpoch | null, tabId]`, see previewRuntimeTabId.ts).
+ * Returns null when `targetId` is not a valid 4-tuple runtime tab id.
+ */
+export function extractRuntimeTabId(targetId: string | null | undefined): string | null {
+  if (typeof targetId !== "string") return null;
+  const trimmed = targetId.trim();
+  if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return null;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!Array.isArray(parsed) || parsed.length !== 4) return null;
+    const [envId, threadId, serverEpoch, tabId] = parsed;
+    if (
+      typeof envId !== "string" ||
+      envId.trim().length === 0 ||
+      typeof threadId !== "string" ||
+      threadId.trim().length === 0 ||
+      (serverEpoch !== null && typeof serverEpoch !== "string") ||
+      typeof tabId !== "string" ||
+      tabId.trim().length === 0
+    ) {
+      return null;
+    }
+    return tabId.trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts the underlying browser tab id from any recognized browser cursor `targetId`
+ * (4-tuple JSON array runtime tab id, bare UUID, or `tab:`/`browser:`/`page:`/`webview:` prefix).
+ */
+export function extractBrowserTabIdFromCursorTargetId(targetId: string | null | undefined): string | null {
+  if (typeof targetId !== "string") return null;
+  const runtimeTabId = extractRuntimeTabId(targetId);
+  if (runtimeTabId !== null) return runtimeTabId;
+  const trimmed = targetId.trim();
+  const normalized = trimmed.toLowerCase();
+  if (normalized.length === 0) return null;
+  if (/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(normalized)) {
+    return trimmed;
+  }
+  if (/^(?:tab|browser|page|webview)[:_-]/i.test(trimmed)) {
+    const stripped = trimmed.replace(/^(?:tab|browser|page|webview)[:_-]/i, "").trim();
+    return stripped.length > 0 ? stripped : null;
+  }
+  return null;
+}
+
+/**
  * Returns true when an agent_cursor targetId identifies a browser tab / page surface
  * rather than a desktop Computer Use app target.
  */
 export function isBrowserTabCursorTargetId(targetId: string | null | undefined): boolean {
   if (typeof targetId !== "string") return false;
+  if (extractRuntimeTabId(targetId) !== null) return true;
   const normalized = targetId.trim().toLowerCase();
   if (normalized.length === 0) return false;
   return (

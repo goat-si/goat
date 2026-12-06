@@ -15,7 +15,7 @@ import { lazy, Suspense, useRef, useState } from "react";
 import { CopyIcon } from "~/components/solar";
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
-import { isWebUrl } from "../../browser/webUrl";
+import { safeHttpUrl } from "../../seam/goat2/safeHttpUrl";
 import { ensureLocalApi } from "../../localApi";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -144,7 +144,8 @@ export function ProviderAuthenticationSection({
 
   async function openBrowser() {
     if (!url || readOnly) return;
-    if (!isWebUrl(url)) {
+    const safeUrl = safeHttpUrl(url);
+    if (!safeUrl) {
       setError("This sign-in link is not a web address, so it was not opened.");
       return;
     }
@@ -157,8 +158,8 @@ export function ProviderAuthenticationSection({
         pending?.close();
         return;
       }
-      if (pending) pending.location.href = url;
-      else await ensureLocalApi().shell.openExternal(url);
+      if (pending) pending.location.href = safeUrl;
+      else await ensureLocalApi().shell.openExternal(safeUrl);
       setError(null);
     } catch {
       pending?.close();
@@ -252,12 +253,16 @@ export function ProviderAuthenticationSection({
             </>
           ) : null}
           <>
-            {needsExternalSetup && provider.setup?.documentationUrl ? (
+            {needsExternalSetup && safeHttpUrl(provider.setup?.documentationUrl) ? (
               <Button
                 size="sm"
                 variant="outline"
                 render={
-                  <a href={provider.setup.documentationUrl} target="_blank" rel="noreferrer" />
+                  <a
+                    href={safeHttpUrl(provider.setup?.documentationUrl) ?? undefined}
+                    target="_blank"
+                    rel="noreferrer"
+                  />
                 }
               >
                 {gt("Open docs")}

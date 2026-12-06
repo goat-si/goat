@@ -83,6 +83,8 @@ iwr -useb https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-
 .\install-goat2-server.ps1 -BaseUrl https://github.com/goat-si/goat2-releases/releases/latest/download
 ```
 
+On Windows the GOAT 2 data folder (`GOAT2_DATA_DIR`, or `goat2-host --data-dir`; default `%USERPROFILE%\.goat2`) must be on a local NTFS or ReFS drive. On a FAT32/exFAT volume or a network share the thread store cannot trust file ids, so it refuses thread writes with a message naming the volume, and `host.diagnostics` reports `dataDirVolume` from the start (docs/lanes/goat2_win_store_identity.md).
+
 A local `--archive` installs into `versions/<version>` named by the `version` field of the archive's `runtime-manifest.json`, and `--binary` by the version `goat2-host version` reports (the name the host's self-updater uses), unless `--version` is given. An archive without a manifest needs `--version`. After starting a host the installer waits `--start-timeout` seconds (default 60) for it to answer.
 
 #### macOS: one path for Full Disk Access and other permissions

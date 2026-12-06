@@ -60,6 +60,16 @@ pub async fn validate_peer_thread_cwd(
         .store()
         .card(thread_id)
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "no such thread"))?;
+    validate_peer_card_cwd(&card, cwd, access).await
+}
+
+/// Validate a previously captured card so a concurrent rebind cannot swap the checked root.
+#[allow(clippy::result_large_err)]
+pub async fn validate_peer_card_cwd(
+    card: &goat2_contracts::ThreadCard,
+    cwd: Option<&str>,
+    access: WorkspaceAccess,
+) -> Result<Option<ValidatedWorkspace>, CommandError> {
     let needs_workspace = cwd.is_some()
         || matches!(
             access,
@@ -86,7 +96,7 @@ pub async fn validate_peer_thread_cwd(
     if !needs_workspace {
         return Ok(None);
     }
-    let resolved = crate::worktree::wiring::resolve_thread_cwd(&card)
+    let resolved = crate::worktree::wiring::resolve_thread_cwd(card)
         .await
         .map_err(thread_cwd_error)?;
     if resolved.trim().is_empty() {

@@ -8,6 +8,7 @@ import * as P from "../paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { cardsSettled } from "../host/store.ts";
 import type { TranscriptEntry } from "../host/deriveThread.ts";
+import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { duration } from "../lib/format.ts";
 import { WorkFold } from "../threads/ThreadMode.tsx";
@@ -72,6 +73,9 @@ function outcomeOf(card: ThreadCard, ranBefore: boolean, copy: BotHomeCopy): Out
   const excerpt = card.latestAnswerExcerpt.trim() || null;
   if (card.status === "needs_you") return { label: copy.peekOutcomeNeedsYou, detail: card.needsYou?.summary ?? excerpt, next: null };
   if (card.status === "failed" || card.latestRunOutcome === "failed") return { label: copy.peekOutcomeFailed, detail: excerpt, next: copy.peekFailedNext };
+  // goat2_p7_host_events S1: the bot's tools were narrowed; the host's run.finished reason says so (v1
+  // channelBotToolRevocation.ts:31 "Stopped: <name>'s tools changed").
+  if (card.latestRunOutcome === "tools_changed") return { label: copy.peekOutcomeToolsChanged, detail: card.latestRunReason?.trim() || excerpt, next: null };
   if (card.latestRunOutcome === "interrupted" || card.latestRunOutcome === "stopped_by_person") return { label: copy.peekOutcomeStopped, detail: excerpt, next: null };
   if (card.latestRunOutcome === "completed" || ranBefore) return { label: copy.peekOutcomeDone, detail: excerpt, next: null };
   return null;
@@ -154,8 +158,8 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
     <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", justifyContent: "space-between" }}>
       <button
         type="button"
-        aria-label="Back to Overview"
-        title="Back to Overview"
+        aria-label={copy.peekBack}
+        title={copy.peekBack}
         onClick={onBack}
         style={{ ...iconButtonStyle, height: 28, width: 28 }}
       >
@@ -183,8 +187,8 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
         ) : null}
         <button
           type="button"
-          aria-label="Close thread"
-          title="Close thread"
+          aria-label={copy.peekCloseThread}
+          title={copy.peekCloseThread}
           onClick={onBack}
           style={iconButtonStyle}
         >
@@ -250,7 +254,15 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
         : e.kind === "bot" ? (
           <P.PanelAnswer
             key={e.key}
-            text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} />}
+            text={
+              <V1BotMarkdown
+                text={e.text}
+                streaming={e.streaming}
+                streamingId={e.key.replace(/^stream-/, "")}
+                threadId={threadId}
+                cwd={effectiveThreadCwd(card)}
+              />
+            }
           />
         ) : null)}
     </>

@@ -53,12 +53,22 @@ impl FilesService {
             .clone()
     }
 
+    /// Lists one workspace-relative folder level (strictly confined to `cwd`).
     pub fn list(
         &self,
         cwd: &str,
         directory_path: &str,
     ) -> Result<goat2_contracts::WorkspaceListing, FilesError> {
         list::list(&self.ignore, cwd, directory_path)
+    }
+
+    pub fn list_excluding(
+        &self,
+        cwd: &str,
+        directory_path: &str,
+        internal: Option<&std::path::Path>,
+    ) -> Result<goat2_contracts::WorkspaceListing, FilesError> {
+        list::list_excluding(&self.ignore, cwd, directory_path, internal)
     }
 
     /// The workspace's changed paths for the tree's colours: see [git_status::git_status].

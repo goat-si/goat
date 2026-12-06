@@ -19,6 +19,7 @@ describe("vizChartRuntime — signal gating, CDN script stripping & offline runt
     expect(GOAT_VIZ_CHART_RUNTIME_JS).not.toContain("backdrop-filter");
     expect(GOAT_VIZ_CHART_RUNTIME_JS).not.toContain("will-change");
     expect(GOAT_VIZ_CHART_RUNTIME_JS).not.toMatch(/https?:\/\//);
+    expect(GOAT_VIZ_CHART_RUNTIME_JS.toLowerCase()).not.toContain("</script");
 
     // Must parse cleanly as valid JavaScript
     expect(() => new Function(GOAT_VIZ_CHART_RUNTIME_JS)).not.toThrow();
@@ -64,6 +65,7 @@ describe("vizChartRuntime — signal gating, CDN script stripping & offline runt
   it("executes in an isolated VM and exposes window.GoatViz (24 icons, sparkline, gauge, chart, colors) and window.Chart", () => {
     const winListeners = new Map<string, Array<(ev: unknown) => void>>();
     let canvasDrawCalls = 0;
+    const drawn: Array<{ text: string; x: number }> = [];
 
     function makeFakeCtx() {
       return {
@@ -72,7 +74,7 @@ describe("vizChartRuntime — signal gating, CDN script stripping & offline runt
         fillRect: () => {
           canvasDrawCalls += 1;
         },
-        fillText: () => {},
+        fillText: (text: string, x: number) => { drawn.push({ text, x }); },
         measureText: (t: string) => ({ width: t.length * 6 }),
         beginPath: () => {},
         moveTo: () => {},
@@ -162,11 +164,30 @@ describe("vizChartRuntime — signal gating, CDN script stripping & offline runt
       querySelector: () => null,
     };
 
+    const resizeCallbacks: Array<() => void> = [];
+    class FakeResizeObserver {
+      private readonly cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+      }
+      observe() {
+        resizeCallbacks.push(this.cb);
+      }
+      disconnect() {
+        const idx = resizeCallbacks.indexOf(this.cb);
+        if (idx >= 0) resizeCallbacks.splice(idx, 1);
+      }
+    }
+
     const winObj: Record<string, unknown> = {
       devicePixelRatio: 2,
       innerWidth: 640,
-      getComputedStyle: () => ({
+      getComputedStyle: (el?: { __computedPadding?: { top?: string; bottom?: string; left?: string; right?: string } }) => ({
         getPropertyValue: (k: string) => (k === "--chart-1" ? "#3b82f6" : ""),
+        paddingTop: el?.__computedPadding?.top ?? "0px",
+        paddingBottom: el?.__computedPadding?.bottom ?? "0px",
+        paddingLeft: el?.__computedPadding?.left ?? "0px",
+        paddingRight: el?.__computedPadding?.right ?? "0px",
       }),
       addEventListener: (t: string, fn: (ev: unknown) => void) => {
         const list = winListeners.get(t) ?? [];
@@ -178,6 +199,7 @@ describe("vizChartRuntime — signal gating, CDN script stripping & offline runt
     NodeVM.runInNewContext(GOAT_VIZ_CHART_RUNTIME_JS, {
       window: winObj,
       document: docObj,
+      ResizeObserver: FakeResizeObserver,
     });
 
     const GoatViz = winObj.GoatViz as {
@@ -201,6 +223,222 @@ describe("vizChartRuntime — signal gating, CDN script stripping & offline runt
 
     expect(GoatViz).toBeDefined();
     expect(ChartCtor).toBeDefined();
+    const wide = makeFakeCanvas() as { width: number; height: number; clientWidth: number; clientHeight: number; parentElement: { clientWidth: number; clientHeight: number; style?: { height?: string }; __computedPadding?: { top?: string; bottom?: string; left?: string; right?: string } }; style: { width?: string; height?: string }; getAttribute: (name: string) => string | null };
+    wide.width = 300; wide.height = 150; wide.clientWidth = 300; wide.clientHeight = 150;
+    wide.parentElement = { clientWidth: 660, clientHeight: 220, style: { height: "220px" } };
+    const wideChart = new ChartCtor(wide, { type: "bar", data: { labels: ["Engines & ACP (264f)", "Super Long Horizontal Bar Label That Exceeds Forty Two Percent Budget"], datasets: [{ data: [1, 2] }] }, options: { indexAxis: "y" } });
+    expect(wide.width).toBe(1320);
+    expect(wide.height).toBe(440);
+    expect(wide.style.width).toBe("100%");
+    expect(wide.style.height).toBe("220px");
+    expect(drawn.some((entry) => entry.text === "Engines & ACP (264f)")).toBe(true);
+    expect(drawn.some((entry) => entry.text.endsWith("…") && entry.text.length > 15)).toBe(true);
+    // ResizeObserver triggers clean width resize without growing height
+    wide.parentElement.clientWidth = 400;
+    for (const cb of [...resizeCallbacks]) cb();
+    expect(wide.width).toBe(800);
+    expect(wide.height).toBe(440);
+    wideChart.destroy();
+    const sized = makeFakeCanvas() as typeof wide;
+    sized.clientWidth = 400; sized.clientHeight = 200;
+    sized.getAttribute = (name) => name === "width" ? "400" : name === "height" ? "200" : null;
+    const sizedChart = new ChartCtor(sized, { data: { labels: [], datasets: [] } });
+    expect(sized.width).toBe(800);
+    expect(sized.height).toBe(400);
+    sizedChart.destroy();
+    const inline = makeFakeCanvas() as typeof wide;
+    inline.style = { width: "380px", height: "180px" }; inline.clientWidth = 380; inline.clientHeight = 180;
+    const inlineChart = new ChartCtor(inline, { data: { labels: [], datasets: [] } });
+    expect(inline.style.width).toBe("380px");
+    expect(inline.style.height).toBe("180px");
+    expect(inline.width).toBe(760);
+    expect(inline.height).toBe(360);
+    inlineChart.destroy();
+    // Auto-height parent (both unset and explicit style.height="auto") with vertical padding stays idempotent
+    const auto = makeFakeCanvas() as typeof wide;
+    auto.width = 300; auto.height = 150; auto.clientWidth = 300; auto.clientHeight = 150;
+    auto.parentElement = {
+      clientWidth: 284,
+      clientHeight: 174,
+      style: { height: "auto" },
+      __computedPadding: { top: "12px", bottom: "12px", left: "12px", right: "12px" },
+    };
+    const autoChart = new ChartCtor(auto, { data: { labels: [], datasets: [] } });
+    expect(auto.style.height).toBe("240px");
+    expect(auto.width).toBe(520);
+    // Simulate browser growing padded auto-height parent to match canvas + 24px padding
+    auto.clientHeight = 240; auto.parentElement.clientHeight = 264;
+    for (const cb of [...resizeCallbacks]) cb();
+    for (const cb of [...resizeCallbacks]) cb();
+    expect(auto.style.height).toBe("240px");
+    expect(auto.height).toBe(480);
+    autoChart.destroy();
+    // Auto-height parent with 30px in-flow sibling (dynamic layout + ResizeObserver) must NOT grow indefinitely
+    for (const includeChildren of [true, false]) {
+      const sibCanvas = makeFakeCanvas() as Record<string, unknown>;
+      const sibStyle: { width?: string; height?: string; display?: string } = {};
+      sibCanvas.style = sibStyle;
+      Object.defineProperty(sibCanvas, "clientHeight", {
+        get: () => {
+          const parsed = sibStyle.height !== undefined && sibStyle.height !== "" ? Number.parseFloat(sibStyle.height) : Number.NaN;
+          return Number.isFinite(parsed) ? parsed : 150;
+        },
+        configurable: true,
+      });
+      const sibParent: Record<string, unknown> = {
+        clientWidth: 600,
+        style: {},
+        ...(includeChildren ? { children: [{ tagName: "H3" }, sibCanvas] } : {}),
+      };
+      Object.defineProperty(sibParent, "clientHeight", {
+        get: () => (sibCanvas.clientHeight as number) + 30,
+        configurable: true,
+      });
+      sibCanvas.parentElement = sibParent;
+      const sibChart = new ChartCtor(sibCanvas, { data: { labels: ["A"], datasets: [{ data: [1] }] } });
+      expect(sibStyle.height).toBe("240px");
+      expect(sibCanvas.height).toBe(480);
+      for (let i = 0; i < 5; i++) {
+        for (const cb of [...resizeCallbacks]) cb();
+      }
+      expect(sibStyle.height).toBe("240px");
+      expect(sibCanvas.height).toBe(480);
+      sibChart.destroy();
+    }
+    // Percentage parent height ("100%") resolving to auto inside an indefinite-height containing block
+    // with non-collapsing vertical margins (30px and 140px) must NOT grow across ResizeObserver cycles
+    for (const marginPx of [30, 140]) {
+      const pctCanvas = makeFakeCanvas() as Record<string, unknown>;
+      const pctStyle: { width?: string; height?: string; display?: string } = {};
+      pctCanvas.style = pctStyle;
+      Object.defineProperty(pctCanvas, "clientHeight", {
+        get: () => {
+          const parsed = pctStyle.height !== undefined && pctStyle.height !== "" ? Number.parseFloat(pctStyle.height) : Number.NaN;
+          return Number.isFinite(parsed) ? parsed : 150;
+        },
+        configurable: true,
+      });
+      const pctParent: Record<string, unknown> = {
+        clientWidth: 600,
+        style: { height: "100%" },
+        children: [pctCanvas],
+      };
+      Object.defineProperty(pctParent, "clientHeight", {
+        get: () => (pctCanvas.clientHeight as number) + marginPx,
+        configurable: true,
+      });
+      pctCanvas.parentElement = pctParent;
+      const pctChart = new ChartCtor(pctCanvas, { data: { labels: ["A"], datasets: [{ data: [1] }] } });
+      expect(pctStyle.height).toBe("240px");
+      expect(pctCanvas.height).toBe(480);
+      for (let i = 0; i < 5; i++) {
+        for (const cb of [...resizeCallbacks]) cb();
+      }
+      expect(pctStyle.height).toBe("240px");
+      expect(pctCanvas.height).toBe(480);
+      pctChart.destroy();
+    }
+    // Percentage parent height ("100%") inside a definite-height containing block (stays 220px independently)
+    {
+      const defPctCanvas = makeFakeCanvas() as Record<string, unknown>;
+      const defPctStyle: { width?: string; height?: string; display?: string } = {};
+      defPctCanvas.style = defPctStyle;
+      Object.defineProperty(defPctCanvas, "clientHeight", {
+        get: () => {
+          const parsed = defPctStyle.height !== undefined && defPctStyle.height !== "" ? Number.parseFloat(defPctStyle.height) : Number.NaN;
+          return Number.isFinite(parsed) ? parsed : 150;
+        },
+        configurable: true,
+      });
+      defPctCanvas.parentElement = { clientWidth: 600, clientHeight: 220, style: { height: "100%" }, children: [defPctCanvas] };
+      const defPctChart = new ChartCtor(defPctCanvas, { data: { labels: ["A"], datasets: [{ data: [1] }] } });
+      expect(defPctStyle.height).toBe("220px");
+      expect(defPctCanvas.height).toBe(440);
+      for (let i = 0; i < 3; i++) {
+        for (const cb of [...resizeCallbacks]) cb();
+      }
+      expect(defPctStyle.height).toBe("220px");
+      expect(defPctCanvas.height).toBe(440);
+      defPctChart.destroy();
+    }
+    // Independently constrained CSS-class parent (no inline style.height, fixed 220px height independent of canvas)
+    {
+      const cssCanvas = makeFakeCanvas() as Record<string, unknown>;
+      const cssStyle: { width?: string; height?: string; display?: string } = {};
+      cssCanvas.style = cssStyle;
+      Object.defineProperty(cssCanvas, "clientHeight", {
+        get: () => {
+          const parsed = cssStyle.height !== undefined && cssStyle.height !== "" ? Number.parseFloat(cssStyle.height) : Number.NaN;
+          return Number.isFinite(parsed) ? parsed : 150;
+        },
+        configurable: true,
+      });
+      cssCanvas.parentElement = { clientWidth: 600, clientHeight: 220, style: {}, children: [cssCanvas] };
+      const cssChart = new ChartCtor(cssCanvas, { data: { labels: ["A"], datasets: [{ data: [1] }] } });
+      expect(cssStyle.height).toBe("220px");
+      expect(cssCanvas.height).toBe(440);
+      for (let i = 0; i < 3; i++) {
+        for (const cb of [...resizeCallbacks]) cb();
+      }
+      expect(cssStyle.height).toBe("220px");
+      expect(cssCanvas.height).toBe(440);
+      cssChart.destroy();
+    }
+    // Dynamic HTML width/height attribute canvas without inline CSS at DPR=2 must NOT escalate 400->800->1600->3200
+    {
+      let attrW = 400;
+      let attrH = 200;
+      const dynStyle: { width?: string; height?: string; display?: string } = {};
+      const dynAttr = makeFakeCanvas() as Record<string, unknown>;
+      dynAttr.style = dynStyle;
+      dynAttr.parentElement = { clientWidth: 660, clientHeight: 260, style: {} };
+      dynAttr.getAttribute = (name: string) => (name === "width" ? String(attrW) : name === "height" ? String(attrH) : null);
+      Object.defineProperties(dynAttr, {
+        width: { get: () => attrW, set: (v: number) => { attrW = Number(v); }, configurable: true },
+        height: { get: () => attrH, set: (v: number) => { attrH = Number(v); }, configurable: true },
+        clientWidth: { get: () => (dynStyle.width ? Number.parseFloat(dynStyle.width) : attrW), configurable: true },
+        clientHeight: { get: () => (dynStyle.height ? Number.parseFloat(dynStyle.height) : attrH), configurable: true },
+      });
+      const dynChart = new ChartCtor(dynAttr, { data: { labels: ["A"], datasets: [{ data: [1] }] } });
+      expect(dynStyle.width).toBe("400px");
+      expect(dynStyle.height).toBe("200px");
+      expect(dynAttr.width).toBe(800);
+      expect(dynAttr.height).toBe(400);
+      for (let i = 0; i < 4; i++) {
+        dynChart.resize();
+        dynChart.update();
+        for (const cb of [...resizeCallbacks]) cb();
+      }
+      expect(dynStyle.width).toBe("400px");
+      expect(dynStyle.height).toBe("200px");
+      expect(dynAttr.width).toBe(800);
+      expect(dynAttr.height).toBe(400);
+      expect(dynAttr.clientWidth).toBe(400);
+      expect(dynAttr.clientHeight).toBe(200);
+      dynChart.destroy();
+      // Destroy + recreate on same canvas keeps frozen CSS display dimensions & DPR backing size
+      const dynChart2 = new ChartCtor(dynAttr, { data: { labels: ["A"], datasets: [{ data: [2] }] } });
+      expect(dynStyle.width).toBe("400px");
+      expect(dynStyle.height).toBe("200px");
+      expect(dynAttr.width).toBe(800);
+      expect(dynAttr.height).toBe(400);
+      dynChart2.destroy();
+    }
+    // Vertical bar and line x-axis last-label collision guard on narrow 300px chart
+    const narrow = makeFakeCanvas() as typeof wide;
+    narrow.width = 300; narrow.height = 150; narrow.clientWidth = 300; narrow.clientHeight = 150;
+    narrow.parentElement = { clientWidth: 300, clientHeight: 220, style: { height: "220px" } };
+    const ticks = Array.from({ length: 8 }, (_, i) => `12/0${i + 1}`);
+    for (const chartType of ["bar", "line"] as const) {
+      drawn.length = 0;
+      const tickChart = new ChartCtor(narrow, { type: chartType, data: { labels: ticks, datasets: [{ data: ticks.map(() => 1) }] } });
+      const positions = drawn.filter((entry) => ticks.includes(entry.text));
+      expect(positions.length).toBeGreaterThanOrEqual(2);
+      for (let i = 1; i < positions.length; i++) {
+        expect(positions[i]!.x - positions[i - 1]!.x).toBeGreaterThanOrEqual(36);
+      }
+      tickChart.destroy();
+    }
     expect(GoatViz.colors().palette[0]).toBe("#3b82f6");
 
     // 24 distinct crisp stroke SVG icons

@@ -37,7 +37,7 @@ use crate::process::ChildProcess;
 use crate::protocol::client::InitializeParams;
 use crate::protocol::methods;
 use crate::protocol::server::Notification;
-use crate::transport::{Connection, Inbound};
+use crate::transport::{CallError, Connection, Inbound};
 
 /// "Sign in with ChatGPT" (v1 method id): Codex's browser login with its own local callback.
 pub const METHOD_CHATGPT: &str = "chatgpt";
@@ -62,6 +62,14 @@ const NOT_COMPLETED: &str = "ChatGPT sign-in could not be completed. Start again
 /// Beyond the process's own kill grace, how long a canceller waits for the flow to end before
 /// it is aborted (which kills its Codex).
 const STOP_MARGIN: Duration = Duration::from_secs(2);
+/// Proactive Codex token-refresh cadence (`#49277` / `CodexManagedTokenProtocol.ts`).
+/// Setting interval 0 disables proactive refresh in Codex and can wedge turns on HTTP 400.
+pub const TOKEN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+/// Renew ChatGPT OAuth tokens this far ahead of expiry to absorb cache window, helper timeout,
+/// and clock skew (`#49277` / `CodexManagedTokenProtocol.ts`: 3 minutes).
+pub const TOKEN_RENEWAL_MARGIN: Duration = Duration::from_secs(3 * 60);
+const REFRESH_COOLDOWN: &str = "ChatGPT cannot renew this connection yet. Try again shortly.";
+const REFRESH_FAILED: &str = "Could not renew the ChatGPT connection. Retry, or sign in again.";
 /// Logout answers within this, so the host (30 s) always records an outcome.
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(20);
 const UNKNOWN_METHOD: &str = "The provider did not advertise this sign-in method.";
@@ -89,6 +97,138 @@ pub struct AuthFlows {
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     /// Instances whose credentials Codex refused on a turn (shared with the sessions).
     pub(crate) rejected: Arc<Rejections>,
+}
+
+/// Expiry schedule used to decide when a ChatGPT OAuth session should proactively refresh
+/// (`#49277` parity) before an active turn hits HTTP 400/401.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenRefreshSchedule {
+    /// Epoch milliseconds when the current access token expires.
+    pub expires_at_ms: i64,
+    /// Optional server-supplied earliest epoch milliseconds to attempt renewal
+    /// (`earliest_refresh_at`).
+    pub earliest_refresh_at_ms: Option<i64>,
+    /// Pre-expiry skew window before `expires_at_ms` (defaults to [TOKEN_RENEWAL_MARGIN]).
+    pub renewal_margin_ms: i64,
+}
+
+impl TokenRefreshSchedule {
+    pub fn new(expires_at_ms: i64) -> Self {
+        Self {
+            expires_at_ms,
+            earliest_refresh_at_ms: None,
+            renewal_margin_ms: TOKEN_RENEWAL_MARGIN.as_millis() as i64,
+        }
+    }
+
+    pub fn with_earliest_refresh_at(mut self, earliest_refresh_at_ms: Option<i64>) -> Self {
+        self.earliest_refresh_at_ms = earliest_refresh_at_ms;
+        self
+    }
+
+    pub fn with_renewal_margin(mut self, margin: Duration) -> Self {
+        self.renewal_margin_ms = margin.as_millis().min(i64::MAX as u128) as i64;
+        self
+    }
+
+    pub fn is_expired(&self, now_ms: i64) -> bool {
+        now_ms >= self.expires_at_ms
+    }
+
+    /// Whether a token should stay as-is, refresh proactively before expiry, or refresh mandatorily.
+    pub fn decision(&self, now_ms: i64) -> RefreshDecision {
+        let margin = self.renewal_margin_ms.max(0);
+        if self.expires_at_ms.saturating_sub(now_ms) > margin {
+            return RefreshDecision::Fresh;
+        }
+        if let Some(earliest) = self.earliest_refresh_at_ms
+            && earliest > now_ms
+        {
+            return if self.expires_at_ms > now_ms {
+                RefreshDecision::Fresh
+            } else {
+                RefreshDecision::CooldownExpired
+            };
+        }
+        if self.expires_at_ms > now_ms {
+            RefreshDecision::ProactiveRefresh
+        } else {
+            RefreshDecision::ExpiredRefreshRequired
+        }
+    }
+}
+
+/// Decision produced by [TokenRefreshSchedule::decision].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshDecision {
+    /// Outside the pre-expiry skew window (or waiting for `earliest_refresh_at` while unexpired).
+    Fresh,
+    /// Inside the pre-expiry skew window (`expires_at - margin <= now < expires_at`): refresh now,
+    /// falling back to the still-unexpired session on transient errors.
+    ProactiveRefresh,
+    /// Already expired (`now >= expires_at`): refresh is mandatory and failures cannot fall back.
+    ExpiredRefreshRequired,
+    /// Already expired while still inside `earliest_refresh_at` cooldown.
+    CooldownExpired,
+}
+
+/// Whether a refresh failure is transient (safe to retry on next tick while unexpired) or permanent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshErrorKind {
+    Transient,
+    Permanent,
+}
+
+/// Outcome of [AuthFlows::refresh_account] / [AuthFlows::ensure_fresh_account].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    /// Token is still outside the pre-expiry renewal window; Codex was not spawned.
+    Fresh,
+    /// Codex proactively refreshed the ChatGPT credentials in the instance home.
+    Refreshed { email: Option<String> },
+    /// Refresh failed transiently while the existing token is still unexpired; retry next tick.
+    StillValidAfterTransientError { reason: String },
+    /// Instance is authenticated with a non-ChatGPT account (e.g. API key).
+    NotChatGpt,
+}
+
+/// Classifies an OAuth/RPC refresh error into transient vs permanent (`#49277` parity:
+/// HTTP 400/401/403 and `invalid_grant`/`invalid_client` are always permanent;
+/// HTTP 408/429/5xx, `temporarily_unavailable`, `server_error`, or timeout are transient).
+pub fn classify_refresh_error(code: Option<i64>, message: &str) -> RefreshErrorKind {
+    if matches!(code, Some(400 | 401 | 403)) {
+        return RefreshErrorKind::Permanent;
+    }
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("invalid_grant") || lower.contains("invalid_client") {
+        return RefreshErrorKind::Permanent;
+    }
+    if matches!(code, Some(408 | 429) | Some(500..=599)) {
+        return RefreshErrorKind::Transient;
+    }
+    const TRANSIENT_MARKERS: [&str; 16] = [
+        "temporarily_unavailable",
+        "server_error",
+        "timeout",
+        "timed out",
+        "connection reset",
+        "connection refused",
+        "rate limit",
+        "too many requests",
+        "http 408",
+        "http 429",
+        "http 500",
+        "http 502",
+        "http 503",
+        "http 504",
+        "502 bad gateway",
+        "503 service unavailable",
+    ];
+    if TRANSIENT_MARKERS.iter().any(|m| lower.contains(m)) {
+        RefreshErrorKind::Transient
+    } else {
+        RefreshErrorKind::Permanent
+    }
 }
 
 /// Instances whose saved credentials Codex refused on a turn (owner decision: a wrong API key
@@ -620,6 +760,23 @@ impl Codex {
         .ok()
     }
 
+    async fn call_result(&self, method: &str, params: Value) -> Result<Value, CallFailure> {
+        match timeout_at(
+            Instant::now() + CALL_TIMEOUT,
+            self.conn.request_value(method, &params),
+        )
+        .await
+        {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(CallError::Rpc(rpc))) => Err(CallFailure::Rpc {
+                code: rpc.code,
+                message: rpc.message,
+            }),
+            Ok(Err(CallError::Deadline { .. })) | Err(_) => Err(CallFailure::Timeout),
+            Ok(Err(err)) => Err(CallFailure::Transport(err.to_string())),
+        }
+    }
+
     /// The signed-in account's email, if the instance has a ChatGPT account.
     async fn account_email(&self) -> Option<String> {
         let account = self.call(methods::ACCOUNT_READ, json!({})).await?;
@@ -646,6 +803,12 @@ impl Codex {
     fn pgid(&self) -> u32 {
         self.child.pid()
     }
+}
+
+enum CallFailure {
+    Timeout,
+    Transport(String),
+    Rpc { code: i64, message: String },
 }
 
 /// A sign-in URL GOAT shows: the contract's SignInUrl rule and a WHATWG http(s) URL.
@@ -734,6 +897,11 @@ fn now_ms() -> i64 {
 }
 
 impl AuthFlows {
+    /// Credential rejection tracker shared with sessions for this factory.
+    pub fn rejections(&self) -> &Arc<Rejections> {
+        &self.rejected
+    }
+
     fn slot(&self, instance: &ProviderInstanceId) -> Arc<Slot> {
         Arc::clone(
             lock(&self.slots)
@@ -1104,6 +1272,106 @@ impl AuthFlows {
             (ProviderAuthPhase::Failed, SIGN_OUT_FAILED)
         };
         Ok(state(&instance, phase, None, None, message, None))
+    }
+
+    /// Asks Codex to proactively refresh the instance's ChatGPT OAuth token via
+    /// `account/read { refreshToken: true }` (respecting GOAT 2's invariant that Codex owns
+    /// `auth.json` and GOAT 2 never holds OpenAI tokens). Codex `0.174+` also runs its own
+    /// built-in 5-minute pre-expiry window in managed auth mode; this delegates through Codex's
+    /// RPC layer so host-driven proactive checks stay non-competing with Codex's token store.
+    /// Serialized with sign-in/logout on the same instance home and fenced with
+    /// [Rejections::begin_change].
+    pub async fn refresh_account(
+        &self,
+        options: &CodexEngineOptions,
+        target: &ProviderTarget,
+    ) -> Result<RefreshOutcome, (RefreshErrorKind, String)> {
+        let instance = target.instance_id.clone();
+        let slot = self.slot(&instance);
+        let _op = slot.op.lock().await;
+        if slot.writer_lingers() {
+            return Err((RefreshErrorKind::Transient, STILL_ENDING.into()));
+        }
+        let redact = redactor(options, target);
+        let scrub = |raw: &str| goat2_secret_redaction::redact_text(&redact.apply(raw));
+        let mut change = self.rejected.begin_change(instance.as_str());
+        let codex = match Codex::spawn(options, target) {
+            Ok(codex) => codex,
+            Err(message) => {
+                change.finish(false);
+                return Err((RefreshErrorKind::Transient, scrub(&message)));
+            }
+        };
+        change.watch(codex.pgid());
+        let init_res = codex.initialize(options).await;
+        let result = match init_res {
+            Err(message) => Err((RefreshErrorKind::Transient, scrub(&message))),
+            Ok(()) => match codex
+                .call_result(methods::ACCOUNT_READ, json!({"refreshToken": true}))
+                .await
+            {
+                Ok(answer) => match answer.get("account") {
+                    Some(account) if account.is_object() => {
+                        if account.get("type").and_then(Value::as_str) == Some("chatgpt") {
+                            let email = account
+                                .get("email")
+                                .and_then(Value::as_str)
+                                .filter(|e| !e.is_empty())
+                                .map(|e| redact.apply(e));
+                            Ok(RefreshOutcome::Refreshed { email })
+                        } else {
+                            Ok(RefreshOutcome::NotChatGpt)
+                        }
+                    }
+                    _ => Err((RefreshErrorKind::Permanent, REFRESH_FAILED.into())),
+                },
+                Err(CallFailure::Timeout) => {
+                    Err((RefreshErrorKind::Transient, "refresh timeout".into()))
+                }
+                Err(CallFailure::Transport(msg)) => Err((RefreshErrorKind::Transient, scrub(&msg))),
+                Err(CallFailure::Rpc { code, message }) => {
+                    let kind = classify_refresh_error(Some(code), &message);
+                    Err((kind, REFRESH_FAILED.into()))
+                }
+            },
+        };
+        codex.close().await;
+        let confirmed = matches!(result, Ok(RefreshOutcome::Refreshed { .. }));
+        change.finish(confirmed);
+        result
+    }
+
+    /// Proactive pre-expiry refresh gate (`#49277` parity): skips Codex when the token is still
+    /// outside the pre-expiry skew window, runs [Self::refresh_account] inside the skew window,
+    /// and keeps returning an unexpired session on transient failures until the next
+    /// [TOKEN_REFRESH_INTERVAL] tick (failing closed once expired or on permanent auth errors).
+    pub async fn ensure_fresh_account<F>(
+        &self,
+        options: &CodexEngineOptions,
+        target: &ProviderTarget,
+        schedule: TokenRefreshSchedule,
+        mut now_ms_fn: F,
+    ) -> Result<RefreshOutcome, EngineError>
+    where
+        F: FnMut() -> i64,
+    {
+        match schedule.decision(now_ms_fn()) {
+            RefreshDecision::Fresh => Ok(RefreshOutcome::Fresh),
+            RefreshDecision::CooldownExpired => {
+                Err(EngineError::Unavailable(REFRESH_COOLDOWN.into()))
+            }
+            RefreshDecision::ProactiveRefresh | RefreshDecision::ExpiredRefreshRequired => {
+                match self.refresh_account(options, target).await {
+                    Ok(outcome) => Ok(outcome),
+                    Err((RefreshErrorKind::Transient, reason))
+                        if !schedule.is_expired(now_ms_fn()) =>
+                    {
+                        Ok(RefreshOutcome::StillValidAfterTransientError { reason })
+                    }
+                    Err(_) => Err(EngineError::Unavailable(REFRESH_FAILED.into())),
+                }
+            }
+        }
     }
 }
 

@@ -13,6 +13,8 @@ import { serverEnvironment, type Goat2ServerConfig } from "./server";
 import { hostHttpBase } from "../goat2/timeline/assetUrl.ts";
 import { usePalettePort } from "../goat2/palette/palettePort";
 import { InCommandPalette } from "../goat2/palette/inCommandPalette.ts";
+import { InNewThreadHero } from "../goat2/inNewThreadHero";
+import { readNewThreadDraft, subscribeNewThreadDraft } from "../goat2/newThreadDraft";
 
 export interface EnvironmentPresentation {
   readonly environmentId: EnvironmentId;
@@ -63,7 +65,7 @@ const NO_SUBSCRIBE = () => () => {};
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
 const READ_EMPTY_CARDS = () => EMPTY_CARDS;
 
-function remotePresentation(nodeId: string, label: string): EnvironmentPresentation {
+function remotePresentation(nodeId: string, label: string, phase: "connected" | "offline" = "offline"): EnvironmentPresentation {
   const environmentId = EnvironmentId.make(nodeId);
   return {
     environmentId,
@@ -77,13 +79,19 @@ function remotePresentation(nodeId: string, label: string): EnvironmentPresentat
     },
     // Offline keeps CommandPalette's "Add project" picker local-only while exposing machine names
     // in projectEnvironmentLocationById and enabling environmentLabelOf search for remote threads.
-    connection: { phase: "offline", error: null, traceId: null },
+    connection: { phase, error: null, traceId: null },
     serverConfig: null,
   };
 }
 
 export function useEnvironments() {
   const local = useLocal();
+  const inNewThreadHero = useContext(InNewThreadHero);
+  const draftMachine = useSyncExternalStore(
+    inNewThreadHero ? subscribeNewThreadDraft : NO_SUBSCRIBE,
+    inNewThreadHero ? () => readNewThreadDraft().machine : () => null,
+    () => null,
+  );
   const inPalette = useContext(InCommandPalette);
   const client = useOptionalHostClient();
   const palettePort = usePalettePort();
@@ -93,6 +101,15 @@ export function useEnvironments() {
     READ_EMPTY_CARDS,
   );
   if (!inPalette) {
+    if (inNewThreadHero && draftMachine) {
+      const remote = remotePresentation(draftMachine.nodeId, draftMachine.name.trim() || draftMachine.nodeId, "connected");
+      return {
+        isReady: true,
+        networkStatus: "online" as const,
+        environments: [local, remote],
+        presentationById: new Map([[local.environmentId, local], [remote.environmentId, remote]]),
+      };
+    }
     return {
       isReady: true,
       networkStatus: "online" as const,

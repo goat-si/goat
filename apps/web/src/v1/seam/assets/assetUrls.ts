@@ -21,6 +21,7 @@ export type AssetUrlState = (
       readonly url: string;
       readonly expiresAt: number;
       readonly sourcePath?: string;
+      readonly imageDimensions?: { readonly width: number; readonly height: number };
       readonly fileRevision?: string;
     }
 ) & { readonly waiting?: boolean };
@@ -231,6 +232,8 @@ export function useAssetUrlState(
       url: entry.value.url,
       expiresAt: entry.value.expiresAt,
       ...(entry.value.sourcePath ? { sourcePath: entry.value.sourcePath } : {}),
+      ...(entry.value.imageDimensions ? { imageDimensions: entry.value.imageDimensions } : {}),
+      ...(entry.value.fileRevision ? { fileRevision: entry.value.fileRevision } : {}),
     };
   }
   if (entry?.kind === "failed") return UNAVAILABLE;

@@ -625,7 +625,7 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
 
     const entryCss = fs.readFileSync(path.join(srcRoot, "v1/seam/v1-entry.css"), "utf8");
     expect(entryCss).toContain("[data-v1] [data-goat2-timeline-root]");
-    expect(entryCss).toContain("container-type: inline-size;");
+    expect(entryCss).toContain("container: goat2-markdown-pane / inline-size;");
     expect(entryCss).toContain("padding-inline: clamp(16px, 4.5cqi, 48px);");
     // Composer sets its own fluid paddingInline directly without !important or self container-type.
     expect(entryCss).not.toMatch(/\[data-v1\]\[data-goat2-composer\]/);

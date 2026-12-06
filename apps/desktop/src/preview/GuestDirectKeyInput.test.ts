@@ -1,0 +1,149 @@
+// Unit tests for unfocused <webview> direct widget key/text input and scroll fallback (BD-207, BD-215).
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import {
+  dispatchGuestDirectInput,
+  isUnfocusedWebviewGuest,
+  planGuestKeyboardEvents,
+  scrollAtPointViaCdp,
+  type DirectKeyWebContents,
+} from "./GuestDirectKeyInput.ts";
+
+describe("planGuestKeyboardEvents (BD-207)", () => {
+  it("plans Enter keyDown as rawKeyDown + char('\\r') with skipIfUnhandled: true so forms submit", () => {
+    const down = planGuestKeyboardEvents({
+      type: "keyDown",
+      key: "Enter",
+      code: "Enter",
+      text: "\r",
+      modifiers: 0,
+    });
+    assert.deepEqual(down, {
+      events: [
+        { type: "rawKeyDown", keyCode: "Enter", modifiers: [], skipIfUnhandled: true },
+        { type: "char", keyCode: "\r", modifiers: [], skipIfUnhandled: true },
+      ],
+      commands: [],
+    });
+
+    const up = planGuestKeyboardEvents({ type: "keyUp", key: "Enter", code: "Enter", modifiers: 0 });
+    assert.deepEqual(up, {
+      events: [{ type: "keyUp", keyCode: "Enter", modifiers: [], skipIfUnhandled: true }],
+      commands: [],
+    });
+  });
+
+  it("maps arrows, modifiers, printable keys, and safe edit commands while excluding clipboard commands", () => {
+    const arrow = planGuestKeyboardEvents({ type: "keyDown", key: "ArrowDown", modifiers: 8 });
+    assert.deepEqual(arrow?.events, [{ type: "rawKeyDown", keyCode: "Down", modifiers: ["shift"], skipIfUnhandled: true }]);
+
+    const edit = planGuestKeyboardEvents({
+      type: "rawKeyDown",
+      key: "a",
+      commands: ["selectAll", "copy", "paste", "deleteBackward"],
+    });
+    assert.deepEqual(edit?.commands, ["selectAll", "deleteBackward"]);
+  });
+});
+
+describe("dispatchGuestDirectInput (BD-207)", () => {
+  const makeGuest = (over: Partial<DirectKeyWebContents> = {}) => {
+    const sentEvents: Electron.InputEvent[] = [];
+    const insertedTexts: string[] = [];
+    const wc: DirectKeyWebContents = {
+      getType: () => "webview",
+      isDestroyed: () => false,
+      isFocused: () => false,
+      focusedFrame: null,
+      sendInputEvent: (event: Electron.InputEvent) => {
+        sentEvents.push(event);
+      },
+      insertText: async (text: string) => {
+        insertedTexts.push(text);
+      },
+      selectAll: mock.fn(),
+      undo: mock.fn(),
+      redo: mock.fn(),
+      delete: mock.fn(),
+      ...over,
+    };
+    return { wc, sentEvents, insertedTexts };
+  };
+
+  it("routes Enter and insertText via widget input on unfocused <webview> main/same-origin frames", async () => {
+    const { wc, sentEvents, insertedTexts } = makeGuest();
+    assert.equal(isUnfocusedWebviewGuest(wc), true);
+    const cdpCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const sendCdp = async (method: string, params: Record<string, unknown>) => {
+      cdpCalls.push({ method, params });
+      return { result: { value: true } };
+    };
+
+    const handledDown = await dispatchGuestDirectInput(wc, sendCdp, "Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Enter",
+      text: "\r",
+      modifiers: 0,
+    });
+    const handledUp = await dispatchGuestDirectInput(wc, sendCdp, "Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Enter",
+      modifiers: 0,
+    });
+    const handledText = await dispatchGuestDirectInput(wc, sendCdp, "Input.insertText", {
+      text: "경복궁 관람시간",
+    });
+
+    assert.equal(handledDown, true);
+    assert.equal(handledUp, true);
+    assert.equal(handledText, true);
+    assert.deepEqual(sentEvents, [
+      { type: "rawKeyDown", keyCode: "Enter", modifiers: [], skipIfUnhandled: true },
+      { type: "char", keyCode: "\r", modifiers: [], skipIfUnhandled: true },
+      { type: "keyUp", keyCode: "Enter", modifiers: [], skipIfUnhandled: true },
+    ]);
+    assert.deepEqual(insertedTexts, ["경복궁 관람시간"]);
+    assert.ok(cdpCalls.some((c) => c.method === "Runtime.evaluate" && String(c.params["expression"]).includes("MessageChannel")));
+  });
+
+  it("falls back to CDP when webview is focused or focus is inside a cross-origin iframe", async () => {
+    const focused = makeGuest({ isFocused: () => true, focusedFrame: {} as Electron.WebFrameMain });
+    assert.equal(isUnfocusedWebviewGuest(focused.wc), false);
+    assert.equal(
+      await dispatchGuestDirectInput(focused.wc, async () => ({ result: { value: true } }), "Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Enter",
+        text: "\r",
+      }),
+      false,
+    );
+
+    const crossOrigin = makeGuest();
+    const handledCrossOrigin = await dispatchGuestDirectInput(
+      crossOrigin.wc,
+      async () => ({ result: { value: false } }),
+      "Input.dispatchKeyEvent",
+      { type: "keyDown", key: "Enter", text: "\r" },
+    );
+    assert.equal(handledCrossOrigin, false);
+    assert.equal(crossOrigin.sentEvents.length, 0);
+  });
+});
+
+describe("scrollAtPointViaCdp (BD-215)", () => {
+  it("evaluates inner-container-first scrollBy at (x, y) with rounded deltas", async () => {
+    let seenExpr = "";
+    const ok = await scrollAtPointViaCdp(
+      async (method, params) => {
+        assert.equal(method, "Runtime.evaluate");
+        seenExpr = String(params["expression"]);
+        return { result: { value: true } };
+      },
+      { x: 450.4, y: 770.2, deltaX: 0, deltaY: 360 },
+    );
+    assert.equal(ok, true);
+    assert.ok(seenExpr.includes("elementFromPoint(450, 770)"));
+    assert.ok(seenExpr.includes("const dx = 0, dy = 360;"));
+    assert.ok(seenExpr.includes("window.scrollBy"));
+  });
+});

@@ -21,6 +21,10 @@ const ADDED_AFTER_FREEZE: &[(&str, &str)] = &[
         include_str!("fixtures/log_line/input_steering.json"),
     ),
     (
+        "input.steer_read",
+        include_str!("fixtures/log_line/input_steer_read.json"),
+    ),
+    (
         "provider.switched",
         include_str!("fixtures/log_line/provider_switched.json"),
     ),

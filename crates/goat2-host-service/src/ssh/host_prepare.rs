@@ -185,6 +185,8 @@ pub struct ProcessSshTransport {
     pub extra: Vec<String>,
     /// Where the ssh and scp programs are found.
     pub client: super::host_key::OpenSshClient,
+    /// The home whose GOAT files are secured before each start ([super::pin::secure_all]); None: the person's.
+    pub home: Option<std::path::PathBuf>,
 }
 
 impl ProcessSshTransport {
@@ -257,6 +259,7 @@ impl SshTransport for ProcessSshTransport {
         Some(std::sync::Arc::new(Self {
             extra,
             client: self.client.clone(),
+            home: self.home.clone(),
         }))
     }
 
@@ -266,6 +269,7 @@ impl SshTransport for ProcessSshTransport {
         remote_cmd: &str,
         timeout_duration: Duration,
     ) -> Result<SshExecOutput, SshTransportError> {
+        super::pin::secure_all_in(self.home.as_deref()).map_err(SshTransportError::Io)?;
         let mut cmd = Command::new(self.client.program("ssh")?);
         cmd.args(self.exec_args(host, remote_cmd))
             .stdin(Stdio::null())
@@ -307,6 +311,7 @@ impl SshTransport for ProcessSshTransport {
         timeout_duration: Duration,
     ) -> Result<(), SshTransportError> {
         let scp_target = format_scp_target(host, remote_path);
+        super::pin::secure_all_in(self.home.as_deref()).map_err(SshTransportError::Io)?;
         let mut cmd = Command::new(self.client.program("scp")?);
         cmd.args(self.scp_args(local_path, &scp_target))
             .stdin(Stdio::null())
@@ -1051,9 +1056,9 @@ async fn validate_request(
 
     let base_url = match request.base_url.as_deref() {
         Some(raw) => {
-            let parsed = crate::update::validate_release_base_url(raw)
+            let normalized = crate::update::resolve_installer_base_url(raw)
                 .map_err(|e| (SshHostPrepareStage::Validate, e))?;
-            Some(parsed.as_str().trim_end_matches('/').to_owned())
+            Some(normalized)
         }
         None => None,
     };

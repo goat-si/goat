@@ -9,6 +9,7 @@ import { useRightPanelStore } from "../../../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
+import { MergeBackControl } from "./MergeBackControl";
 import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../../../../host/threadIdentity.ts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 
@@ -44,7 +45,6 @@ import { cn } from "../../../lib/utils";
 
 const THREAD_LINEAGE_INITIAL_COUNT = 6;
 const THREAD_LINEAGE_PAGE_COUNT = 12;
-
 // Owner 2026-12-04 (docs/parity/failed-marks.md): failed rows sink to the bottom and the "N failed" counts name only
 // failures the person has not read. GOAT 1 orders lineage newest first with no status rank (threadRelationships.ts:230-255)
 // and keeps running agents in their own list above Previous agents (ThreadRelationshipsControl.tsx:478-505).
@@ -720,7 +720,7 @@ export function V1AgentsDetailsSection({
     close();
   };
 
-  if (!delegatedFrom && !showLaunchedBy && !parentRef && activeAgents.length === 0 && previousAgents.length === 0 && launchedRows.length === 0) return null;
+  if (!delegatedFrom && !showLaunchedBy && !parentRef && !card.forkedFrom && activeAgents.length === 0 && previousAgents.length === 0 && launchedRows.length === 0) return null;
 
   return (
     <ThreadDetailsSection
@@ -741,6 +741,7 @@ export function V1AgentsDetailsSection({
       }
       data-thread-relationships-panel=""
     >
+      {card.forkedFrom && <MergeBackControl threadId={threadKey(card.id, card.machine)} card={card} onOpen={openThreadAndClose} />}
       {delegatedFrom ? (
         <ul aria-label={webT("agents.delegatedFromFallback")} data-lineage-delegated-from="" className="m-0 list-none p-0">
           <li className="group relative flex items-center rounded-lg">

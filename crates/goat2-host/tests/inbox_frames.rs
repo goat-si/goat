@@ -572,9 +572,16 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     })
     .await;
     assert_eq!(res["error"]["reason"], "attachment_not_uploaded", "{res}");
-    // C5-38: computer use permissions. On macOS the host answers (P3-U, crate::cua::status) and a
+    // C5-38: computer use permissions. On supported OSes (macOS, Windows, Linux — see
+    // `goat2_host::cua::status::serves`) the host answers (P3-U, crate::cua::status) and a
     // resend under the same key asks again: a read, never a replay of a cached answer; the key is
     // reserved, so another command under it conflicts. Elsewhere it passes as not_available.
+    let serves_cua = goat2_host::cua::status::serves();
+    let expected_platform = match std::env::consts::OS {
+        "windows" => "windows",
+        "linux" => "linux",
+        _ => "macos",
+    };
     let mut checked = Vec::new();
     for req in ["cup", "cup-same"] {
         ws.send(Message::text(
@@ -587,9 +594,9 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             f["type"] == "command_result" && f["reqId"] == req
         })
         .await;
-        if cfg!(target_os = "macos") {
+        if serves_cua {
             let answer = &res["value"]["computerUsePermissions"];
-            assert_eq!(answer["platform"], "macos", "{res}");
+            assert_eq!(answer["platform"], expected_platform, "{res}");
             assert!(answer["state"].is_string(), "{res}");
             assert!(res["value"]["deduped"].is_null(), "{res}");
             checked.push(answer["checkedAt"].as_u64().expect("checkedAt"));
@@ -597,7 +604,7 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             assert_eq!(res["error"]["reason"], "not_available", "{res}");
         }
     }
-    if cfg!(target_os = "macos") {
+    if serves_cua {
         assert!(checked[1] >= checked[0], "{checked:?}");
         ws.send(Message::text(
             json!({"type":"create_phone_invite","reqId":"cup-other","clientRequestId":"c538"})

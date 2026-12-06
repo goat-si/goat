@@ -121,6 +121,11 @@ impl WsHost for BoundHost {
     fn preview_frames(&self) -> Option<Arc<goat2_host::cua::live_frames::LiveFramesHub>> {
         WsHost::preview_frames(&self.host)
     }
+    fn browser_preview_frames(
+        &self,
+    ) -> Option<Arc<goat2_host::screen::live_frames::BrowserLiveFramesHub>> {
+        WsHost::browser_preview_frames(&self.host)
+    }
     fn peer_device_id(&self, node: &str) -> Option<String> {
         if node == "node-a" {
             self.binding.lock().unwrap().clone()
@@ -1022,6 +1027,435 @@ async fn remote_thread_commands_run_on_the_owner() {
     mesh.close().await;
 }
 
+#[tokio::test]
+async fn workspace_controls_reach_the_thread_owner() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    let status = mesh.b.host.command(serde_json::from_value(json!({
+        "type":"get_thread_workspace_status","reqId":"owner-status","clientRequestId":"owner-status","threadId":id
+    })).unwrap()).await.unwrap();
+    send(&mut ws, json!({"type":"get_thread_workspace_status","reqId":"remote-status","clientRequestId":"remote-status","threadId":id,"machine":remote()})).await;
+    let remote_status = command_result(&mut ws, "remote-status").await;
+    assert_eq!(remote_status["ok"], true, "{remote_status}");
+    assert_eq!(
+        remote_status["value"]["threadWorkspaceStatus"],
+        serde_json::to_value(status.thread_workspace_status.unwrap()).unwrap()
+    );
+    for (req, extra) in [
+        ("restore_thread_workspace", json!({"mode":"restore"})),
+        ("handoff_worktree", json!({"branch":"topic"})),
+    ] {
+        let mut frame =
+            json!({"type":req,"reqId":req,"clientRequestId":req,"threadId":id,"machine":remote()});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut local_frame = frame.clone();
+        local_frame.as_object_mut().unwrap().remove("machine");
+        local_frame["clientRequestId"] = json!(format!("owner-{req}"));
+        let owner_error = mesh
+            .b
+            .host
+            .command(serde_json::from_value(local_frame).unwrap())
+            .await
+            .unwrap_err();
+        send(&mut ws, frame).await;
+        let answer = command_result(&mut ws, req).await;
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert_eq!(answer["error"]["reason"], owner_error.reason, "{answer}");
+    }
+    drop(ws);
+    mesh.close().await;
+}
+
+#[test]
+fn remote_workspace_controls_preserve_phone_scopes() {
+    use goat2_host::ws::phone::phone_frame_allowed_for_scopes;
+    for (kind, extra, scope) in [
+        (
+            "get_thread_workspace_status",
+            json!({}),
+            "orchestration:read",
+        ),
+        (
+            "restore_thread_workspace",
+            json!({"mode":"fresh"}),
+            "orchestration:operate",
+        ),
+        (
+            "change_thread_workspace",
+            json!({"workspaceStrategy":{"type":"root"}}),
+            "source-control:write",
+        ),
+        (
+            "handoff_worktree",
+            json!({"branch":"topic"}),
+            "orchestration:operate",
+        ),
+    ] {
+        let mut value = json!({"type":kind,"reqId":"r","clientRequestId":"c","threadId":"t","machine":remote()});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let frame: ClientFrame = serde_json::from_value(value).unwrap();
+        assert!(!phone_frame_allowed_for_scopes(&frame, &["unrelated"]));
+        assert!(phone_frame_allowed_for_scopes(&frame, &[scope]));
+    }
+}
+
+#[tokio::test]
+async fn remote_remove_worktree_requires_trust_and_removes_only_owned_checkout() {
+    let mesh = Mesh::new().await;
+    let repo = mesh.b._dir.path().join("workspace-repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = goat2_host_testkit::git()
+            .args([
+                "-c",
+                "user.name=GOAT Test",
+                "-c",
+                "user.email=test@goat.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("README"), "test\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "initial"]);
+    let project = mesh.b.host.command(serde_json::from_value(json!({"type":"create_project","reqId":"project","clientRequestId":"project","title":"repo","workspaceRoot":repo})).unwrap()).await.unwrap().project_created.unwrap().project.id;
+    let id = mesh.b.host.command(serde_json::from_value(json!({"type":"start_thread","reqId":"ws-start","clientRequestId":"ws-start","kind":"user","title":"Workspace owner","cwd":repo,"projectId":project,"modelSelection":{"instanceId":"codex","model":"test-model"},"runtimeMode":"full-access"})).unwrap()).await.unwrap().thread_id.unwrap();
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"handoff_worktree","reqId":"handoff-rm","clientRequestId":"handoff-rm","threadId":id,"machine":remote(),"branch":"feature/remove","baseRef":"main","startFromOrigin":false})).await;
+    let handoff = command_result(&mut ws, "handoff-rm").await;
+    assert_eq!(handoff["ok"], true, "{handoff}");
+    let path = std::path::PathBuf::from(
+        handoff["value"]["worktreeHandoff"]["worktreePath"]
+            .as_str()
+            .unwrap(),
+    );
+    let lookalike = mesh.b._dir.path().join("unmanaged-lookalike");
+    git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "lookalike",
+        lookalike.to_str().unwrap(),
+        "main",
+    ]);
+    for (req, role) in [("worker-rm", PeerRole::Worker)] {
+        mesh.access.set_member_role("node-a", role);
+        send(&mut ws, json!({"type":"remove_worktree","reqId":req,"clientRequestId":req,"threadId":id,"machine":remote()})).await;
+        let denied = command_result(&mut ws, req).await;
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert_eq!(denied["error"]["reason"], "not_allowed", "{denied}");
+        assert!(path.is_dir());
+    }
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+    mesh.access
+        .set_members(["node-b".to_string()].into_iter().collect());
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"no-access-rm","clientRequestId":"no-access-rm","threadId":id,"machine":remote()})).await;
+    let denied = command_result(&mut ws, "no-access-rm").await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert!(path.is_dir());
+    mesh.access.set_members(
+        ["node-a".to_string(), "node-b".to_string()]
+            .into_iter()
+            .collect(),
+    );
+    let other = mesh.b.host.command(serde_json::from_value(json!({"type":"start_thread","reqId":"outside-start","clientRequestId":"outside-start","kind":"user","title":"Outside","cwd":repo,"projectId":project,"modelSelection":{"instanceId":"codex","model":"test-model"},"runtimeMode":"full-access"})).unwrap()).await.unwrap().thread_id.unwrap();
+    mesh.b.host.command(serde_json::from_value(json!({"type":"change_thread_workspace","reqId":"outside-change","clientRequestId":"outside-change","threadId":other,"workspaceStrategy":{"type":"existing_worktree","worktreePath":lookalike,"branch":"lookalike"}})).unwrap()).await.unwrap();
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"outside-rm","clientRequestId":"outside-rm","threadId":other,"machine":remote()})).await;
+    let outside = command_result(&mut ws, "outside-rm").await;
+    assert_eq!(outside["ok"], false, "{outside}");
+    assert_eq!(outside["error"]["reason"], "not_a_worktree", "{outside}");
+    assert!(lookalike.is_dir());
+    // Branch deletion is local-only. The owner rejects both options before removing
+    // even a clean, GOAT-owned checkout for a fully trusted peer.
+    for option in ["deleteBranch", "deleteUnsavedBranch"] {
+        let frame = json!({"type":"remove_worktree","reqId":option,"clientRequestId":option,
+            "threadId":id,"machine":remote(), (option):true});
+        send(&mut ws, frame).await;
+        let answer = command_result(&mut ws, option).await;
+        assert_eq!(answer["error"]["code"], "failed_precondition", "{answer}");
+        assert_eq!(
+            answer["error"]["reason"], "remote_branch_delete_unsupported",
+            "{answer}"
+        );
+        assert!(path.join("README").is_file());
+        git(&["show-ref", "--verify", "refs/heads/feature/remove"]);
+    }
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"trusted-rm","clientRequestId":"trusted-rm","threadId":id,"machine":remote()})).await;
+    let removed = command_result(&mut ws, "trusted-rm").await;
+    assert_eq!(removed["ok"], true, "{removed}");
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"replay-ok","clientRequestId":"trusted-rm","threadId":id,"machine":remote()})).await;
+    let replay_ok = command_result(&mut ws, "replay-ok").await;
+    assert_eq!(replay_ok["ok"], true, "{replay_ok}");
+    assert_eq!(
+        replay_ok["value"]["worktreeRemoval"],
+        removed["value"]["worktreeRemoval"]
+    );
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"replay-conflict","clientRequestId":"trusted-rm","threadId":id,"force":true,"machine":remote()})).await;
+    let conflict = command_result(&mut ws, "replay-conflict").await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_conflict",
+        "{conflict}"
+    );
+    // A receipt is not an authorization bypass after trust is revoked.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"replay-denied","clientRequestId":"trusted-rm","threadId":id,"machine":remote()})).await;
+    let replay = command_result(&mut ws, "replay-denied").await;
+    assert_eq!(replay["error"]["reason"], "not_allowed", "{replay}");
+    assert!(!path.exists(), "managed checkout must be removed on owner");
+    assert!(lookalike.is_dir(), "unmanaged checkout must remain");
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn workspace_controls_apply_and_replay_on_the_owner() {
+    let mesh = Mesh::new().await;
+    let repo = mesh.b._dir.path().join("workspace-repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = goat2_host_testkit::git()
+            .args([
+                "-c",
+                "user.name=GOAT Test",
+                "-c",
+                "user.email=test@goat.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("README"), "test\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "initial"]);
+    let project = mesh.b.host.command(serde_json::from_value(json!({"type":"create_project","reqId":"project","clientRequestId":"project","title":"repo","workspaceRoot":repo})).unwrap()).await.unwrap().project_created.unwrap().project.id;
+    let id = mesh.b.host.command(serde_json::from_value(json!({"type":"start_thread","reqId":"ws-start","clientRequestId":"ws-start","kind":"user","title":"Workspace owner","cwd":repo,"projectId":project,"modelSelection":{"instanceId":"codex","model":"test-model"},"runtimeMode":"full-access"})).unwrap()).await.unwrap().thread_id.unwrap();
+    mesh.a
+        .host
+        .store()
+        .create(
+            &id,
+            goat2_contracts::ThreadCreated {
+                title: "Colliding local thread".into(),
+                kind: ThreadKind::User,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                project_id: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                engine: goat2_contracts::EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "test-model".into(),
+                        options: None,
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                    cwd: "/tmp".into(),
+                },
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+    let local_before = serde_json::to_value(mesh.a.host.store().card(&id).unwrap()).unwrap();
+    let mut ws = mesh.connect().await;
+    let status_frame = json!({"type":"get_thread_workspace_status","reqId":"status","clientRequestId":"status-key","threadId":id,"machine":remote()});
+    // A local owner's reservation under the same raw key cannot claim this peer's receipt.
+    let local_reservation: ClientFrame = serde_json::from_value(json!({"type":"get_thread_workspace_status","reqId":"local-reservation","clientRequestId":"handoff-key","threadId":id})).unwrap();
+    mesh.b.host.command(local_reservation).await.unwrap();
+    send(&mut ws, status_frame.clone()).await;
+    let before = command_result(&mut ws, "status").await;
+    assert_eq!(
+        before["value"]["threadWorkspaceStatus"]["state"], "none",
+        "{before}"
+    );
+    let handoff = json!({"type":"handoff_worktree","reqId":"handoff","clientRequestId":"handoff-key","threadId":id,"machine":remote(),"branch":"feature/remote","baseRef":"main","startFromOrigin":false});
+    send(&mut ws, handoff.clone()).await;
+    let first = command_result(&mut ws, "handoff").await;
+    assert_eq!(first["ok"], true, "{first}");
+    let path = first["value"]["worktreeHandoff"]["worktreePath"]
+        .as_str()
+        .unwrap();
+    assert!(std::path::Path::new(path).is_dir());
+    let records = goat2_host::worktree::managed_record::load(mesh.b._dir.path()).unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|record| goat2_host::worktree::managed_record::owns(
+                record,
+                std::path::Path::new(path)
+            ))
+    );
+    send(&mut ws, handoff).await;
+    let replay = command_result(&mut ws, "handoff").await;
+    assert_eq!(
+        replay["value"]["worktreeHandoff"],
+        first["value"]["worktreeHandoff"]
+    );
+    send(&mut ws, status_frame.clone()).await;
+    let present = command_result(&mut ws, "status").await;
+    assert_eq!(
+        present["value"]["threadWorkspaceStatus"]["state"], "present",
+        "{present}"
+    );
+    git(&["worktree", "remove", path]);
+    send(&mut ws, status_frame.clone()).await;
+    let missing = command_result(&mut ws, "status").await;
+    assert_eq!(
+        missing["value"]["threadWorkspaceStatus"]["state"], "missing",
+        "{missing}"
+    );
+    send(&mut ws, json!({"type":"restore_thread_workspace","reqId":"restore","clientRequestId":"restore-key","threadId":id,"machine":remote(),"mode":"fresh"})).await;
+    let restored = command_result(&mut ws, "restore").await;
+    assert_eq!(restored["ok"], true, "{restored}");
+    let stale = json!({"type":"change_thread_workspace","reqId":"stale","clientRequestId":"stale-key","threadId":id,"machine":remote(),"workspaceStrategy":{"type":"root"},"expectedWorktreePath":"/not-the-owner-path"});
+    let owner_before_stale = serde_json::to_value(mesh.b.host.store().card(&id).unwrap()).unwrap();
+    let mut local_stale = stale.clone();
+    local_stale.as_object_mut().unwrap().remove("machine");
+    local_stale["clientRequestId"] = json!("owner-stale-key");
+    let owner_error = mesh
+        .b
+        .host
+        .command(serde_json::from_value(local_stale).unwrap())
+        .await
+        .unwrap_err();
+    send(&mut ws, stale).await;
+    let refusal = command_result(&mut ws, "stale").await;
+    assert_eq!(refusal["error"]["reason"], owner_error.reason, "{refusal}");
+    assert!(
+        refusal["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("workspace changed"),
+        "{refusal}"
+    );
+    assert_eq!(
+        serde_json::to_value(mesh.b.host.store().card(&id).unwrap()).unwrap(),
+        owner_before_stale
+    );
+    let phone_frame: ClientFrame = serde_json::from_value(json!({"type":"change_thread_workspace","reqId":"phone","clientRequestId":"phone-key","threadId":id,"machine":remote(),"workspaceStrategy":{"type":"worktree","baseRef":"main","branch":"phone-branch"}})).unwrap();
+    let phone_error = WsHost::command_from_phone_connection(
+        &mesh.a.host,
+        1,
+        Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        phone_frame,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(phone_error.reason, "invalid_request");
+    send(&mut ws, json!({"type":"change_thread_workspace","reqId":"change","clientRequestId":"change-key","threadId":id,"machine":remote(),"workspaceStrategy":{"type":"root"}})).await;
+    let changed = command_result(&mut ws, "change").await;
+    assert_eq!(changed["ok"], true, "{changed}");
+    let outside = mesh.b._dir.path().join("outside-worktree");
+    let owner_change: ClientFrame = serde_json::from_value(json!({"type":"change_thread_workspace","reqId":"local-change","clientRequestId":"cached-key","threadId":id,"workspaceStrategy":{"type":"root"}})).unwrap();
+    mesh.b.host.command(owner_change).await.unwrap();
+    git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "phone-check",
+        outside.to_str().unwrap(),
+        "main",
+    ]);
+    let cached = json!({"type":"change_thread_workspace","reqId":"cached","clientRequestId":"cached-key","threadId":id,"machine":remote(),"workspaceStrategy":{"type":"existing_worktree","worktreePath":outside,"branch":"phone-check"}});
+    send(&mut ws, cached.clone()).await;
+    let cached_result = command_result(&mut ws, "cached").await;
+    assert_eq!(cached_result["ok"], true, "{cached_result}");
+    send(&mut ws, json!({"type":"change_thread_workspace","reqId":"back","clientRequestId":"back-key","threadId":id,"machine":remote(),"workspaceStrategy":{"type":"root"}})).await;
+    let back = command_result(&mut ws, "back").await;
+    assert_eq!(back["ok"], true, "{back}");
+    let phone_cached: ClientFrame = serde_json::from_value(cached).unwrap();
+    let denied = WsHost::command_from_phone_connection(
+        &mesh.a.host,
+        1,
+        Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        phone_cached,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(denied.reason, "not_allowed");
+    mesh.access.set_members(
+        [
+            "node-a".to_string(),
+            "node-b".to_string(),
+            "node-c".to_string(),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let peer_c = Peer {
+        node_id: "node-c".into(),
+        name: "C".into(),
+    };
+    // C's incoming requests run in their own task, as B's real peer connection does.
+    let call_as_c = |request| {
+        let host = mesh.b.host.clone();
+        let access = Arc::clone(&mesh.access);
+        let peer = peer_c.clone();
+        tokio::spawn(async move {
+            WsHost::handle_peer_rpc_with_access(&host, &peer, request, &access).await
+        })
+    };
+    let forged: PeerRpcRequest = serde_json::from_value(json!({"reqId":"forged","body":{"op":"ui_thread_control","fromPhone":true,"frame":{"type":"rename_thread","reqId":"f","clientRequestId":"f","threadId":id,"title":"forged"}}})).unwrap();
+    let refused = call_as_c(forged).await.unwrap();
+    assert!(!refused.ok);
+    assert_eq!(refused.error.unwrap().reason, "invalid_request");
+    let request = || {
+        PeerRpcRequest {
+        req_id: "peer-c".into(),
+        body: serde_json::from_value(json!({"op":"ui_thread_control", "frame":{"type":"change_thread_workspace","reqId":"c","clientRequestId":"cached-key","threadId":id,"workspaceStrategy":{"type":"root"}}})).unwrap(),
+        brain_fence: None,
+    }
+    };
+    let answer = call_as_c(request()).await.unwrap();
+    let first_c: CommandReply = serde_json::from_value(answer.value.unwrap()).unwrap();
+    assert!(first_c.is_ok(), "{first_c:?}");
+    let answer = call_as_c(request()).await.unwrap();
+    let retry_c: CommandReply = serde_json::from_value(answer.value.unwrap()).unwrap();
+    assert_eq!(retry_c.unwrap().deduped, Some(true));
+    assert_eq!(
+        serde_json::to_value(mesh.a.host.store().card(&id).unwrap()).unwrap(),
+        local_before
+    );
+    assert!(mesh.b.host.store().card(&id).is_some());
+    drop(ws);
+    mesh.close().await;
+}
+
 fn runtime_mode(host: &Host, id: &ThreadId) -> Value {
     serde_json::to_value(host.store().card(id).unwrap()).unwrap()["engine"]["runtimeMode"].clone()
 }
@@ -1742,6 +2176,695 @@ async fn a_remote_preview_is_wiped_when_its_machine_goes_silent_or_drops_the_str
     }
 }
 
+/// Mixed-version fail-closed: an older remote peer that advertises `ui_remote_panels.preview/1`
+/// (desktop CUA) but NOT `ui_remote_panels.browser_preview/1` would silently drop unknown
+/// `surface`/`tabId` fields and stream desktop CUA pixels. Require the browser-preview capability
+/// and fail closed with Private wipe + `remote_outdated` without sending the subscription frame.
+#[tokio::test]
+async fn remote_browser_preview_fails_closed_on_older_peer_without_browser_preview_capability() {
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct LegacyDesktopPreviewPeer {
+        received_frames: Arc<AtomicUsize>,
+    }
+    #[async_trait]
+    impl PeerDialer for LegacyDesktopPreviewPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(4096);
+            let received_frames = Arc::clone(&self.received_frames);
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_UI_REMOTE_PANELS.into(),
+                            MESH_CAP_UI_REMOTE_PREVIEW.into(),
+                        ],
+                        host_version: "legacy".into(),
+                    },
+                    machine: serde_json::from_value(json!({"nodeId":"device-b","name":"B"}))
+                        .unwrap(),
+                };
+                let _ = ws
+                    .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await;
+                while let Some(Ok(Message::Text(_))) = ws.next().await {
+                    received_frames.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "node-b".into(),
+                peer_name: "B".into(),
+                expect_device: Some("device-b".into()),
+            })
+        }
+    }
+
+    let received_frames = Arc::new(AtomicUsize::new(0));
+    let mesh = Mesh::new().await;
+    mesh.a
+        .host
+        .set_peer_dialer(Arc::new(LegacyDesktopPreviewPeer {
+            received_frames: Arc::clone(&received_frames),
+        }));
+    let mut ws = mesh.connect().await;
+    send(
+        &mut ws,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-browser",
+            "threadId": "t-remote",
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1",
+            "maxWidth": 720,
+            "frameIntervalMs": 250
+        }),
+    )
+    .await;
+    let mut events = Vec::new();
+    let err = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let frame = receive(&mut ws).await;
+            if frame["type"] == "preview_frame" && frame["subId"] == "pf-browser" {
+                events.push(frame["event"].clone());
+            } else if frame["type"] == "error" && frame["subId"] == "pf-browser" {
+                return frame;
+            }
+        }
+    })
+    .await
+    .expect("expected remote_outdated refusal");
+    assert_eq!(err["code"], "remote_outdated", "{err}");
+    assert_eq!(
+        events,
+        vec![json!({"type": "unavailable", "reason": "private"})],
+        "older peer must fail closed with Private wipe and zero desktop pixels"
+    );
+    assert_eq!(
+        received_frames.load(Ordering::SeqCst),
+        0,
+        "must not transmit subscribe_preview_frames(browser) to an older peer"
+    );
+    drop(ws);
+    mesh.close().await;
+}
+
+/// Mixed-version control fail-closed: a peer advertising `ui_remote_panels.browser_preview/1`
+/// WITHOUT `ui_remote_panels.live_view_control/1` streams frames cleanly, while
+/// `live_view_take_control` fails closed with `remote_outdated` without sending control frames.
+#[tokio::test]
+async fn remote_browser_live_view_control_refuses_remote_outdated_without_control_cap() {
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{
+        MESH_CAP_UI_REMOTE_BROWSER_PREVIEW, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ViewOnlyBrowserPeer {
+        control_frames_seen: Arc<AtomicUsize>,
+    }
+    #[async_trait]
+    impl PeerDialer for ViewOnlyBrowserPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(4096);
+            let control_frames_seen = Arc::clone(&self.control_frames_seen);
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_UI_REMOTE_PANELS.into(),
+                            MESH_CAP_UI_REMOTE_PREVIEW.into(),
+                            MESH_CAP_UI_REMOTE_BROWSER_PREVIEW.into(),
+                        ],
+                        host_version: "view-only".into(),
+                    },
+                    machine: serde_json::from_value(json!({"nodeId":"device-b","name":"B"}))
+                        .unwrap(),
+                };
+                let _ = ws
+                    .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await;
+                while let Some(Ok(Message::Text(txt))) = ws.next().await {
+                    let frame: Value = serde_json::from_str(&txt).unwrap();
+                    if frame["type"] == "subscribe_preview_frames" {
+                        let pic = json!({
+                            "type": "preview_frame",
+                            "subId": frame["subId"],
+                            "threadId": frame["threadId"],
+                            "event": {
+                                "type": "frame",
+                                "seq": 1,
+                                "width": 320,
+                                "height": 200,
+                                "mime": "image/jpeg",
+                                "data": "/9j/4AAQ"
+                            }
+                        });
+                        let _ = ws.send(Message::Text(pic.to_string().into())).await;
+                    } else if frame["type"] == "live_view_take_control" {
+                        control_frames_seen.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "node-b".into(),
+                peer_name: "B".into(),
+                expect_device: Some("device-b".into()),
+            })
+        }
+    }
+
+    let seen = Arc::new(AtomicUsize::new(0));
+    let mesh = Mesh::new().await;
+    mesh.a.host.set_peer_dialer(Arc::new(ViewOnlyBrowserPeer {
+        control_frames_seen: Arc::clone(&seen),
+    }));
+    let mut ws = mesh.connect().await;
+    // Open the browser preview stream first (required for remote control).
+    send(
+        &mut ws,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-view-only",
+            "threadId": "t-remote",
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let first = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let f = receive(&mut ws).await;
+            if f["type"] == "preview_frame" && f["subId"] == "pf-view-only" {
+                return f;
+            }
+        }
+    })
+    .await
+    .expect("expected first frame");
+    assert_eq!(first["event"]["type"], "frame");
+
+    // Attempt live_view_take_control -> refused remote_outdated without transmitting control frame.
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "lv-outdated",
+            "clientRequestId": "lv-outdated-c",
+            "threadId": "t-remote",
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let reply = command_result(&mut ws, "lv-outdated").await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["reason"], "remote_outdated", "{reply}");
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+    drop(ws);
+    mesh.close().await;
+}
+
+/// Full end-to-end remote browser takeover + input over `/mesh/panel_stream`:
+/// Host A opens browser preview on Host B, takes control, probes an editable field, and
+/// unsubscribes -> Host B's RAII `PeerLiveControlGuard` immediately clears human takeover and
+/// sends `HumanReleaseControl`.
+#[tokio::test]
+async fn remote_browser_live_view_takeover_and_input_releases_on_unsubscribe() {
+    use base64::Engine as _;
+    use goat2_contracts::screen_relay::{
+        ScreenRelayTabId, ScreenRelayValue, ScreenTabOutcome, ScreenTabRef, ScreenTabRequest,
+    };
+    use goat2_host::screen::live_frames::{BrowserLiveFramePort, BrowserLiveFramesHub};
+    use goat2_host::screen::relay::TabSend;
+
+    struct RemoteBrowserPort {
+        ops: Mutex<Vec<String>>,
+    }
+    #[async_trait]
+    impl BrowserLiveFramePort for RemoteBrowserPort {
+        fn enabled(&self) -> bool {
+            true
+        }
+        fn thread_key(&self, thread_id: &ThreadId) -> Option<String> {
+            Some(format!("env:{}", thread_id.as_str()))
+        }
+        fn resolve_live_tab(
+            &self,
+            thread_id: &ThreadId,
+            tab_id: Option<&str>,
+        ) -> Option<ScreenTabRef> {
+            Some(ScreenTabRef {
+                thread_id: ThreadId::new(format!("env:{}", thread_id.as_str())),
+                tab_id: ScreenRelayTabId::new(tab_id.unwrap_or("tab-1"))?,
+                generation: 1,
+            })
+        }
+        fn forget_live_tab(&self, _thread_id: &ThreadId, _tab_id: &str) {}
+        async fn send_live_frame(
+            &self,
+            _thread_id: &ThreadId,
+            request: ScreenTabRequest,
+            _deadline: tokio::time::Instant,
+        ) -> TabSend {
+            match request {
+                ScreenTabRequest::HumanTakeControl { .. } => {
+                    self.ops.lock().unwrap().push("take".into());
+                    TabSend::Answered(ScreenTabOutcome::Ok {
+                        tab_ref: None,
+                        value: ScreenRelayValue::new(json!({
+                            "viewportWidth": 1280,
+                            "viewportHeight": 800
+                        })),
+                        receipt: None,
+                        truncated: false,
+                    })
+                }
+                ScreenTabRequest::HumanReleaseControl { .. } => {
+                    self.ops.lock().unwrap().push("release".into());
+                    TabSend::Answered(ScreenTabOutcome::Ok {
+                        tab_ref: None,
+                        value: ScreenRelayValue::new(json!({})),
+                        receipt: None,
+                        truncated: false,
+                    })
+                }
+                ScreenTabRequest::HumanInput { .. } => {
+                    self.ops.lock().unwrap().push("input".into());
+                    TabSend::Answered(ScreenTabOutcome::Ok {
+                        tab_ref: None,
+                        value: ScreenRelayValue::new(json!({ "editable": true })),
+                        receipt: None,
+                        truncated: false,
+                    })
+                }
+                _ => {
+                    let jpeg_b64 = base64::engine::general_purpose::STANDARD
+                        .encode([0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9]);
+                    TabSend::Answered(ScreenTabOutcome::Ok {
+                        tab_ref: None,
+                        value: ScreenRelayValue::new(json!({
+                            "mimeType": "image/jpeg",
+                            "base64": jpeg_b64,
+                            "width": 640,
+                            "height": 400,
+                            "viewportWidth": 1280,
+                            "viewportHeight": 800,
+                            "capturedAt": 1_700_000_000_000u64
+                        })),
+                        receipt: None,
+                        truncated: false,
+                    })
+                }
+            }
+        }
+    }
+
+    let remote_port = Arc::new(RemoteBrowserPort {
+        ops: Mutex::new(Vec::new()),
+    });
+    let remote_hub = BrowserLiveFramesHub::new(remote_port.clone());
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let store_a = LaneAStore::open(dir_a.path()).unwrap().0;
+    let store_b = LaneAStore::open(dir_b.path()).unwrap().0;
+    let mut opts_a = HostOptions::new(
+        dir_a.path().to_path_buf(),
+        1,
+        "ui-token".into(),
+        "/tmp".into(),
+    );
+    opts_a.memory_sample = Duration::from_secs(3600);
+    let mut opts_b = HostOptions::new(
+        dir_b.path().to_path_buf(),
+        1,
+        "ui-token".into(),
+        "/tmp".into(),
+    );
+    opts_b.memory_sample = Duration::from_secs(3600);
+    opts_b.browser_preview_frames = Some(remote_hub.clone());
+    let fake_a = FakeEngine::new(FakeScript::default());
+    let fake_b = FakeEngine::new(FakeScript::default());
+    let host_a = Host::open(
+        opts_a,
+        Arc::new(store_a),
+        Arc::new(fake_a),
+        StallRecorder::open(dir_a.path()).unwrap(),
+    )
+    .unwrap();
+    let host_b = Host::open(
+        opts_b,
+        Arc::new(store_b),
+        Arc::new(fake_b),
+        StallRecorder::open(dir_b.path()).unwrap(),
+    )
+    .unwrap();
+    host_a.set_machine(
+        serde_json::from_value(json!({"nodeId":"device-a","name":"device-a"})).unwrap(),
+    );
+    host_b.set_machine(
+        serde_json::from_value(json!({"nodeId":"device-b","name":"device-b"})).unwrap(),
+    );
+    host_a.start(&[]).await.unwrap();
+    host_b.start(&[]).await.unwrap();
+
+    let id = start_thread(&host_b).await;
+    let bound = Arc::new(BoundHost {
+        fleet_machines: Arc::new(Mutex::new(vec![])),
+        cards: goat2_mesh::remote::RemoteCards::new(std::num::NonZeroUsize::new(64).unwrap()),
+        host: host_b.clone(),
+        binding: Mutex::new(Some("device-a".into())),
+        child_machines: Mutex::new(Vec::new()),
+    });
+    let access = PeerAccess::new("node-b");
+    access.set_members(
+        ["node-a".to_string(), "node-b".to_string()]
+            .into_iter()
+            .collect(),
+    );
+    let (streams, rx) = mpsc::channel(32);
+    let peer_server = tokio::spawn(serve_peers(
+        rx,
+        peer_router(bound, access, WsOptions::default()),
+    ));
+    host_a.set_peer_dialer(Arc::new(LoopbackDialer {
+        streams,
+        expected_device: Mutex::new(Some("device-b".into())),
+        online: std::sync::atomic::AtomicBool::new(true),
+        dials: std::sync::atomic::AtomicUsize::new(0),
+        binding: Mutex::new(None),
+        decoy_next: std::sync::atomic::AtomicBool::new(false),
+        decoy_got_frame: Arc::default(),
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let ui_server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router(Arc::new(host_a.clone()))).await;
+    });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{url}?token=ui-token"))
+        .await
+        .unwrap();
+
+    // Taking control BEFORE opening remote browser live view fails closed (Privacy Rule 5).
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "lv-before-open",
+            "clientRequestId": "lv-before-open-c",
+            "threadId": id,
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let before = command_result(&mut ws, "lv-before-open").await;
+    assert_eq!(before["ok"], false);
+    assert_eq!(before["error"]["reason"], "not_available");
+
+    // Open remote browser live view -> receive frame -> take control -> probe -> unsubscribe auto-releases!
+    send(
+        &mut ws,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-rem-ctrl",
+            "threadId": id,
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1",
+            "maxWidth": 640,
+            "frameIntervalMs": 100
+        }),
+    )
+    .await;
+    let pic = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let f = receive(&mut ws).await;
+            if f["type"] == "preview_frame"
+                && f["subId"] == "pf-rem-ctrl"
+                && f["event"]["type"] == "frame"
+            {
+                return f;
+            }
+        }
+    })
+    .await
+    .expect("expected remote browser frame");
+    assert_eq!(pic["event"]["viewportWidth"], 1280);
+
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "lv-take",
+            "clientRequestId": "lv-take-c",
+            "threadId": id,
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let taken = command_result(&mut ws, "lv-take").await;
+    assert_eq!(taken["ok"], true, "{taken}");
+    assert_eq!(taken["value"]["liveViewControl"]["controller"], "you");
+    assert!(remote_hub.is_human_takeover(&id, "tab-1"));
+
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_input",
+            "reqId": "lv-probe",
+            "threadId": id,
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1",
+            "event": { "type": "probe", "x": 100, "y": 120 }
+        }),
+    )
+    .await;
+    let probed = command_result(&mut ws, "lv-probe").await;
+    assert_eq!(probed["ok"], true, "{probed}");
+    assert_eq!(probed["value"]["liveViewInput"]["editable"], true);
+
+    // Unsubscribing remote live view closes /mesh/panel_stream -> Host B auto-releases control!
+    send(
+        &mut ws,
+        json!({"type": "unsubscribe", "subId": "pf-rem-ctrl"}),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let released_takeover = !remote_hub.is_human_takeover(&id, "tab-1");
+            let saw_release_op = remote_port
+                .ops
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|op| op == "release");
+            if released_takeover && saw_release_op {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("closing remote live view stream must auto-release control on remote host");
+
+    // P1-4: Pipelining live_view_take_control right after subscribe_preview_frames (before waiting
+    // for handshake or first frame) must NOT race to a false remote_outdated error.
+    send(
+        &mut ws,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-rem-pipe",
+            "threadId": id,
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1",
+            "maxWidth": 640,
+            "frameIntervalMs": 100
+        }),
+    )
+    .await;
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "lv-pipe-take",
+            "clientRequestId": "lv-pipe-take-c",
+            "threadId": id,
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    let piped = command_result(&mut ws, "lv-pipe-take").await;
+    assert_eq!(
+        piped["ok"], true,
+        "pipelined take_control must succeed: {piped}"
+    );
+    assert_eq!(piped["value"]["liveViewControl"]["controller"], "you");
+    send(
+        &mut ws,
+        json!({"type": "unsubscribe", "subId": "pf-rem-pipe"}),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if !remote_hub.is_human_takeover(&id, "tab-1") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("pipelined unsubscribe must auto-release control");
+
+    drop(ws);
+    ui_server.abort();
+    peer_server.abort();
+    host_b.shutdown().await;
+}
+
+/// P1-4: A rogue peer on `/mesh/panel_stream` cannot spoof `command_result` for an unrelated
+/// `reqId` on the local UI socket; Host A drops the spoofed frame, fails the stream closed,
+/// wipes the preview (`private`), synthesizes `live_view_control_changed { controller: "none" }`,
+/// and fails pending requests with `remote_unreachable`.
+#[tokio::test]
+async fn remote_browser_live_view_rejects_spoofed_peer_command_result_fail_closed() {
+    struct SpoofingBrowserPeer;
+    #[async_trait]
+    impl PeerDialer for SpoofingBrowserPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(server).await else {
+                    return;
+                };
+                let hello = json!({
+                    "type": "mesh_hello",
+                    "hello": {
+                        "protocolVersion": 1,
+                        "minProtocolVersion": 1,
+                        "hostVersion": "test",
+                        "capabilities": [
+                            goat2_host::ws::peer::MESH_CAP_UI_REMOTE_PANELS,
+                            goat2_host::ws::peer::MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
+                            goat2_host::ws::peer::MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL,
+                        ]
+                    },
+                    "machine": { "nodeId": "device-b", "name": "B" }
+                });
+                let _ = ws.send(Message::Text(hello.to_string().into())).await;
+                let mut sent_spoof = false;
+                while let Some(Ok(Message::Text(txt))) = ws.next().await {
+                    let Ok(v) = serde_json::from_str::<Value>(&txt) else {
+                        continue;
+                    };
+                    if v["type"] == "live_view_take_control" && !sent_spoof {
+                        sent_spoof = true;
+                        // Spoof a command_result for an unrelated local reqId!
+                        let spoof = json!({
+                            "type": "command_result",
+                            "reqId": "unrelated-local-admin-req",
+                            "ok": true,
+                            "value": {}
+                        });
+                        let _ = ws.send(Message::Text(spoof.to_string().into())).await;
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "node-b".into(),
+                peer_name: "B".into(),
+                expect_device: Some("device-b".into()),
+            })
+        }
+    }
+
+    let mesh = Mesh::new().await;
+    mesh.a.host.set_peer_dialer(Arc::new(SpoofingBrowserPeer));
+    let mut ws = mesh.connect().await;
+    send(
+        &mut ws,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-spoof",
+            "threadId": "t-remote",
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_take_control",
+            "reqId": "lv-real-req",
+            "clientRequestId": "lv-real-c",
+            "threadId": "t-remote",
+            "machine": remote(),
+            "surface": "browser",
+            "tabId": "tab-1"
+        }),
+    )
+    .await;
+
+    let mut saw_real_err = false;
+    let mut saw_private_wipe = false;
+    let mut saw_control_cleared = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !(saw_real_err && saw_private_wipe && saw_control_cleared) {
+            let f = receive(&mut ws).await;
+            assert_ne!(
+                f["reqId"], "unrelated-local-admin-req",
+                "spoofed peer command_result MUST NEVER reach UI socket: {f}"
+            );
+            if f["type"] == "command_result" && f["reqId"] == "lv-real-req" {
+                assert_eq!(f["ok"], false, "{f}");
+                assert_eq!(f["error"]["reason"], "remote_unreachable", "{f}");
+                saw_real_err = true;
+            }
+            if f["type"] == "preview_frame"
+                && f["subId"] == "pf-spoof"
+                && f["event"]["type"] == "unavailable"
+                && f["event"]["reason"] == "private"
+            {
+                saw_private_wipe = true;
+            }
+            if f["type"] == "live_view_control_changed"
+                && f["control"]["threadId"] == "t-remote"
+                && f["control"]["controller"] == "none"
+            {
+                saw_control_cleared = true;
+            }
+        }
+    })
+    .await
+    .expect("expected fail-closed private wipe, control cleared, and remote_unreachable error");
+
+    drop(ws);
+    mesh.close().await;
+}
+
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
 /// the thread stays as it was.
 #[tokio::test]
@@ -1766,22 +2889,27 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    struct OlderOwner(Arc<AtomicUsize>);
+    struct OlderOwner(Arc<AtomicUsize>, bool);
     #[async_trait]
     impl PeerDialer for OlderOwner {
         async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
             let (client, server) = tokio::io::duplex(1 << 16);
             let frames = self.0.clone();
+            let base_control = self.1;
             tokio::spawn(async move {
                 let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
                 let hello = HostFrame::MeshHello {
                     hello: MeshHello {
                         protocol_version: 1,
                         min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                        ],
+                        capabilities: if base_control {
+                            vec![
+                                MESH_CAP_REMOTE_DISPATCH.into(),
+                                MESH_CAP_UI_THREAD_CONTROL.into(),
+                            ]
+                        } else {
+                            vec![MESH_CAP_REMOTE_DISPATCH.into()]
+                        },
                         host_version: "test".into(),
                     },
                     machine: serde_json::from_value(json!({"nodeId":"device-b","name":"B"}))
@@ -1808,7 +2936,7 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     let frames = Arc::new(AtomicUsize::new(0));
     mesh.a
         .host
-        .set_peer_dialer(Arc::new(OlderOwner(frames.clone())));
+        .set_peer_dialer(Arc::new(OlderOwner(frames.clone(), true)));
     let mut ws = mesh.connect().await;
     send(&mut ws, json!({"type":"rename_thread","reqId":"rename","clientRequestId":"rename-key","threadId":"t-remote","machine":remote(),"title":"x"})).await;
     let refused = command_result(&mut ws, "rename").await;
@@ -1816,6 +2944,33 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    for (req, extra) in [
+        ("get_thread_workspace_status", json!({})),
+        ("restore_thread_workspace", json!({"mode":"restore"})),
+        (
+            "change_thread_workspace",
+            json!({"workspaceStrategy":{"type":"root"}}),
+        ),
+        ("handoff_worktree", json!({"branch":"topic"})),
+        ("remove_worktree", json!({})),
+    ] {
+        let mut frame = json!({"type":req,"reqId":req,"clientRequestId":req,"threadId":"t-remote","machine":remote()});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        send(&mut ws, frame).await;
+        let refused = command_result(&mut ws, req).await;
+        assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Update GOAT 2 on"),
+            "{refused}"
+        );
+        assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    }
     // Nor its live preview (ui_remote_panels.preview/1 is missing).
     send(&mut ws, json!({"type":"subscribe_preview_frames","subId":"pf","threadId":"t-remote","machine":remote()})).await;
     let refused = loop {
@@ -1856,6 +3011,36 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    mesh.a
+        .host
+        .set_peer_dialer(Arc::new(OlderOwner(frames.clone(), false)));
+    send(&mut ws, json!({"type":"get_thread_workspace_status","reqId":"no-base","clientRequestId":"no-base","threadId":"t-remote","machine":remote()})).await;
+    let refused = command_result(&mut ws, "no-base").await;
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Update GOAT 2 on"),
+        "{refused}"
+    );
+    assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    for (req, extra) in [
+        ("merge_back", json!({"targetThreadId":"t-origin"})),
+        ("memory_turn_receipt", json!({"turnId":"run-old"})),
+    ] {
+        let mut frame = json!({"type":req,"reqId":req,"clientRequestId":req,"threadId":"t-remote","machine":remote()});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        send(&mut ws, frame).await;
+        let refused = tokio::time::timeout(Duration::from_secs(15), command_result(&mut ws, req))
+            .await
+            .expect("older peer result deadline");
+        assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+        assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing sent to old peer");
+    }
     drop(ws);
     mesh.close().await;
 }
@@ -1902,6 +3087,134 @@ async fn finished_thread(owner: &TestHost) -> ThreadId {
     })
     .await;
     id
+}
+
+#[tokio::test]
+async fn s3_remote_merge_back_targets_owner_with_colliding_local_ids() {
+    let mesh = Mesh::new().await;
+    let origin = finished_thread(&mesh.b).await;
+    let fork = mesh.b.host.command(serde_json::from_value(json!({
+        "type":"fork_thread", "reqId":"s3-fork", "clientRequestId":"s3-fork", "threadId":origin
+    })).unwrap()).await.unwrap().thread_id.unwrap();
+    mesh.b.host.command(serde_json::from_value(json!({
+        "type":"send_input", "reqId":"s3-input", "clientRequestId":"s3-input", "threadId":fork,
+        "text":"work in the fork", "mode":"followup"
+    })).unwrap()).await.unwrap();
+    until("fork turn ended", || {
+        mesh.b.fake.finish_turn(&fork, "fork answer").then_some(())
+    })
+    .await;
+    until("fork idle", || {
+        (mesh.b.host.store().card(&fork)?.status == goat2_contracts::ThreadStatus::Idle)
+            .then_some(())
+    })
+    .await;
+    for id in [&origin, &fork] {
+        let lines = mesh.b.host.store().read_after(id, 0).unwrap();
+        let LogEvent::ThreadCreated(created) = &lines[0].event else {
+            panic!("missing creation")
+        };
+        mesh.a.host.store().create(id, *created.clone()).unwrap();
+    }
+    let before_a = mesh.a.host.store().read_after(&origin, 0).unwrap().len();
+    let mut ws = mesh.connect().await;
+    send(
+        &mut ws,
+        json!({"type":"merge_back", "reqId":"s3-merge", "clientRequestId":"s3-merge",
+        "threadId":fork, "targetThreadId":origin, "machine":remote()}),
+    )
+    .await;
+    let result = tokio::time::timeout(Duration::from_secs(15), command_result(&mut ws, "s3-merge"))
+        .await
+        .expect("remote merge result deadline");
+    assert_eq!(result["ok"], true, "{result}");
+    let owner_log = mesh.b.host.store().read_after(&origin, 0).unwrap();
+    assert!(owner_log.iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.kind == Some(goat2_contracts::InputKind::MergeBack))));
+    assert_eq!(
+        mesh.a.host.store().read_after(&origin, 0).unwrap().len(),
+        before_a
+    );
+    send(
+        &mut ws,
+        json!({"type":"merge_back", "reqId":"s3-replay", "clientRequestId":"s3-merge",
+        "threadId":fork, "targetThreadId":origin, "machine":remote()}),
+    )
+    .await;
+    let replay = command_result(&mut ws, "s3-replay").await;
+    assert_eq!(replay["ok"], true, "{replay}");
+    assert_eq!(replay["value"]["inputId"], result["value"]["inputId"]);
+    assert_eq!(replay["value"]["deduped"], true);
+    send(
+        &mut ws,
+        json!({"type":"merge_back", "reqId":"s3-bad-target", "clientRequestId":"s3-bad-target",
+        "threadId":fork, "targetThreadId":"missing-target", "machine":remote()}),
+    )
+    .await;
+    let bad = command_result(&mut ws, "s3-bad-target").await;
+    assert_eq!(bad["ok"], false, "{bad}");
+    send(
+        &mut ws,
+        json!({"type":"merge_back", "reqId":"s3-bad-lineage", "clientRequestId":"s3-bad-lineage",
+        "threadId":fork, "targetThreadId":fork, "machine":remote()}),
+    )
+    .await;
+    let bad = command_result(&mut ws, "s3-bad-lineage").await;
+    assert_eq!(bad["error"]["reason"], "not_allowed", "{bad}");
+    send(
+        &mut ws,
+        json!({"type":"merge_back", "reqId":"s3-bad-run", "clientRequestId":"s3-bad-run",
+        "threadId":fork, "targetThreadId":origin, "runId":"missing-run", "machine":remote()}),
+    )
+    .await;
+    let bad = command_result(&mut ws, "s3-bad-run").await;
+    assert_eq!(bad["ok"], false, "{bad}");
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn s3_remote_memory_receipt_reads_fresh_owner_not_sender() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let a = WsHost::memory(&mesh.a.host).unwrap();
+    let b = WsHost::memory(&mesh.b.host).unwrap();
+    a.receipts()
+        .record_provided(&id, Some("s3-turn"), &["sender-only".into()], None);
+    b.receipts()
+        .record_provided(&id, Some("s3-turn"), &["owner-first".into()], None);
+    let mut ws = mesh.connect().await;
+    for (req, marker) in [
+        ("s3-receipt-1", "owner-first"),
+        ("s3-receipt-2", "owner-second"),
+    ] {
+        if req == "s3-receipt-2" {
+            b.receipts()
+                .record_provided(&id, Some("s3-turn"), &["owner-second".into()], None);
+        }
+        send(
+            &mut ws,
+            json!({"type":"memory_turn_receipt", "reqId":req, "clientRequestId":"s3-receipt-key",
+            "threadId":id, "turnId":"s3-turn", "machine":remote()}),
+        )
+        .await;
+        let result = tokio::time::timeout(Duration::from_secs(15), command_result(&mut ws, req))
+            .await
+            .expect("remote receipt result deadline");
+        assert_eq!(result["ok"], true, "{result}");
+        let owner = serde_json::to_value(b.turn_receipt(&id, "s3-turn").unwrap()).unwrap();
+        assert_eq!(result["value"]["memoryTurnReceipt"], owner);
+        assert!(owner.to_string().contains(marker));
+        assert!(!result.to_string().contains("sender-only"));
+    }
+    send(&mut ws, json!({"type":"memory_turn_receipt", "reqId":"s3-receipt-conflict", "clientRequestId":"s3-receipt-key",
+        "threadId":id, "turnId":"different-turn", "machine":remote()})).await;
+    let conflict = command_result(&mut ws, "s3-receipt-conflict").await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_conflict",
+        "{conflict}"
+    );
+    drop(ws);
+    mesh.close().await;
 }
 
 /// ui_thread_control.side_chat_fork/1 (owner report 2026-12-05: /side and Fork did nothing on a thread of
@@ -1954,6 +3267,101 @@ async fn a_side_chat_and_a_fork_of_a_remote_thread_are_created_on_its_machine() 
     let refused = command_result(&mut ws, "w-side").await;
     assert_eq!(refused["ok"], false, "{refused}");
     assert_eq!(mesh.b.host.store().cards().len(), before);
+    drop(ws);
+    mesh.close().await;
+}
+
+/// Questions and approvals shown on A are answered by B's engine, through the real peer endpoint.
+#[tokio::test]
+async fn remote_question_and_approval_are_viewed_and_answered_on_the_owner() {
+    use goat2_contracts::{RequestKind, RequestOutcome};
+    use goat2_host::engine::EngineEvent;
+
+    let mesh = Mesh::new().await;
+    let (id, _caller) = running_thread_with_caller(&mesh.b).await;
+    let mut ws = mesh.connect().await;
+    for (kind, key, outcome, text) in [
+        (
+            RequestKind::Question,
+            "question-key",
+            "answered",
+            Some("left"),
+        ),
+        (RequestKind::Approval, "approval-key", "accept", None),
+    ] {
+        mesh.b.fake.emit(
+            &id,
+            EngineEvent::RequestOpened {
+                turn_id: mesh.b.fake.active_turn(&id).unwrap(),
+                key: key.into(),
+                item_id: None,
+                kind: kind.clone(),
+                summary: key.into(),
+                item: None,
+            },
+        );
+        let request_id = until("owner request opened", || {
+            mesh.b
+                .host
+                .store()
+                .fold(&id)?
+                .open_requests
+                .iter()
+                .find(|request| request.kind == kind)
+                .map(|request| request.request_id.clone())
+        })
+        .await;
+        send(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":key,"threadId":id,"machine":remote()}),
+        )
+        .await;
+        let mut seen = false;
+        loop {
+            let frame = receive(&mut ws).await;
+            if frame["type"] == "thread_event" && frame.to_string().contains(request_id.as_str()) {
+                seen = true;
+            }
+            if frame["type"] == "thread_caught_up" && frame["subId"] == key {
+                break;
+            }
+            assert_ne!(frame["type"], "error", "{frame}");
+        }
+        assert!(seen, "the remote view includes {key}");
+        send(&mut ws, json!({"type":"unsubscribe","subId":key})).await;
+        send(&mut ws, json!({"type":"resolve_request","reqId":key,"clientRequestId":key,"threadId":id,"machine":remote(),"requestId":request_id,"outcome":outcome,"text":text})).await;
+        let answer = command_result(&mut ws, key).await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        let expected = if kind == RequestKind::Question {
+            RequestOutcome::Answered
+        } else {
+            RequestOutcome::Accept
+        };
+        until("owner engine answered", || {
+            mesh.b
+                .fake
+                .calls()
+                .iter()
+                .any(|call| {
+                    matches!(call,
+            FakeCall::Answer { thread_id, key: answered_key, outcome, .. }
+                if thread_id == &id && answered_key == key && *outcome == expected)
+                })
+                .then_some(())
+        })
+        .await;
+        assert!(
+            mesh.b
+                .host
+                .store()
+                .fold(&id)
+                .unwrap()
+                .open_requests
+                .iter()
+                .all(|request| request.request_id != request_id)
+        );
+        assert!(mesh.a.host.store().card(&id).is_none());
+    }
     drop(ws);
     mesh.close().await;
 }
@@ -2082,6 +3490,103 @@ async fn pinned_reorder_and_held_turn_stop_of_a_remote_thread_run_on_its_machine
     assert_eq!(held["ok"], true, "{held}");
     assert_eq!(held["value"]["stopHeldTurnOutcome"], "none", "{held}");
     assert!(mesh.a.host.store().card(&id).is_none());
+    drop(ws);
+    mesh.close().await;
+}
+
+/// Review P2 (S4): a held Codex turn of a thread on another machine is really stopped there: a wrong native turn id
+/// answers "none" and calls nothing, the held turn's id answers "stopping" and reaches that machine's engine session.
+#[tokio::test]
+async fn a_remote_thread_s_held_codex_turn_is_stopped_on_its_machine() {
+    use goat2_contracts::{RunStartHold, RunStartHoldReason};
+    use goat2_host::engine::EngineEvent;
+    let mesh = Mesh::new().await;
+    let hold = mesh.b.fake.hold_all_turn_starts();
+    let id = mesh
+        .b
+        .host
+        .command(ClientFrame::StartThread {
+            attachments: None,
+            context_records: None,
+            interaction_mode: None,
+            machine: None,
+            req_id: "start-held".into(),
+            client_request_id: "start-held".into(),
+            kind: ThreadKind::User,
+            title: Some("Held".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("held message".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let run_id = until("active run", || {
+        mesh.b.host.store().card(&id)?.active_run_id.clone()
+    })
+    .await;
+    until("start_turn held", || {
+        (mesh.b.fake.turn_starts_held_by_all() == 1).then_some(())
+    })
+    .await;
+    assert!(mesh.b.fake.emit(
+        &id,
+        EngineEvent::StartHoldChanged {
+            run_id: run_id.clone(),
+            hold: Some(RunStartHold {
+                run_id: run_id.clone(),
+                reason: RunStartHoldReason::UnownedTurn,
+                native_turn_id: Some("native-held-1".into()),
+            }),
+        },
+    ));
+    let mut ws = mesh.connect().await;
+    // The hold reaches the owner's runtime asynchronously: ask with the held turn's id until it answers "stopping"
+    // (before that it answers "none" and calls nothing), each ask with its own key.
+    let mut attempt = 0;
+    let held = loop {
+        attempt += 1;
+        let req = format!("held-{attempt}");
+        send(&mut ws, json!({"type":"stop_held_turn","reqId":req,"clientRequestId":req,"threadId":id,"machine":remote(),"nativeTurnId":"native-held-1"})).await;
+        let held = command_result(&mut ws, &req).await;
+        assert_eq!(held["ok"], true, "{held}");
+        if held["value"]["stopHeldTurnOutcome"] == "stopping" {
+            break held;
+        }
+        assert_eq!(held["value"]["stopHeldTurnOutcome"], "none", "{held}");
+        assert!(attempt < 500, "the hold never reached the owner");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(held["value"]["stopHeldTurnOutcome"], "stopping", "{held}");
+    let stops = |calls: Vec<FakeCall>| {
+        calls
+            .into_iter()
+            .filter(|c| matches!(c, FakeCall::StopHeldTurn { .. }))
+            .count()
+    };
+    assert!(mesh.b.fake.calls().iter().any(|c| matches!(
+        c,
+        FakeCall::StopHeldTurn { thread_id, native_turn_id } if thread_id == &id && native_turn_id == "native-held-1"
+    )));
+    assert_eq!(stops(mesh.b.fake.calls()), 1);
+    // A wrong native turn id answers "none" and reaches no engine session.
+    send(&mut ws, json!({"type":"stop_held_turn","reqId":"wrong","clientRequestId":"wrong-key","threadId":id,"machine":remote(),"nativeTurnId":"native-other"})).await;
+    let wrong = command_result(&mut ws, "wrong").await;
+    assert_eq!(wrong["value"]["stopHeldTurnOutcome"], "none", "{wrong}");
+    assert_eq!(stops(mesh.b.fake.calls()), 1, "the wrong id called nothing");
+    drop(hold);
     drop(ws);
     mesh.close().await;
 }

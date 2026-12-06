@@ -213,6 +213,66 @@ pub struct AppReply {
 
 pub use goat2_host_api::app_image::{APP_IMAGE_MIME_TYPES, APP_IMAGE_REF_MAX, AppImage};
 
+/// Bounded, PII-zero driver refusal code token (`^[a-z][a-z0-9_]{1,63}$`).
+///
+/// Enforces a strict ASCII lowercase snake_case identifier (2..=64 bytes) so arbitrary runtime
+/// text (window titles, typed secrets, localized messages, spaces, uppercase, or Unicode) can
+/// never cross the screen boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SafeRefusalCode(String);
+
+impl SafeRefusalCode {
+    pub const UNKNOWN: &'static str = "driver_refused_unknown";
+
+    /// Parses a strict `^[a-z][a-z0-9_]{1,63}$` refusal token; returns `None` on any violation.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let bytes = raw.as_bytes();
+        if bytes.len() < 2 || bytes.len() > 64 {
+            return None;
+        }
+        if !bytes[0].is_ascii_lowercase() {
+            return None;
+        }
+        if !bytes[1..]
+            .iter()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+        {
+            return None;
+        }
+        Some(Self(raw.to_owned()))
+    }
+
+    pub fn unknown() -> Self {
+        Self(Self::UNKNOWN.to_owned())
+    }
+
+    /// Parses `raw`, falling back to `driver_refused_unknown` if it violates the token grammar.
+    pub fn parse_or_unknown(raw: &str) -> Self {
+        Self::parse(raw).unwrap_or_else(Self::unknown)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for SafeRefusalCode {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Display for SafeRefusalCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// A refusal or failure from the app engine.
 ///
 /// Owner rule: the text goes to logs and UI and must never carry secrets or typed text. A
@@ -234,6 +294,11 @@ pub struct AppError {
     message: &'static str,
     effect: Effect,
     next_step: Option<&'static str>,
+    raw_code: Option<SafeRefusalCode>,
+    refused: Option<&'static str>,
+    detail: Option<SafeRefusalCode>,
+    recovery_action: Option<&'static str>,
+    retry_after_ms: Option<u64>,
 }
 
 impl AppError {
@@ -243,11 +308,41 @@ impl AppError {
             message,
             effect,
             next_step: None,
+            raw_code: None,
+            refused: None,
+            detail: None,
+            recovery_action: None,
+            retry_after_ms: None,
         }
     }
 
     pub fn with_next_step(mut self, next_step: &'static str) -> Self {
         self.next_step = Some(next_step);
+        self
+    }
+
+    pub fn with_raw_code(mut self, raw_code: SafeRefusalCode) -> Self {
+        self.raw_code = Some(raw_code);
+        self
+    }
+
+    pub fn with_refused(mut self, refused: &'static str) -> Self {
+        self.refused = Some(refused);
+        self
+    }
+
+    pub fn with_detail(mut self, detail: SafeRefusalCode) -> Self {
+        self.detail = Some(detail);
+        self
+    }
+
+    pub fn with_recovery_action(mut self, recovery_action: &'static str) -> Self {
+        self.recovery_action = Some(recovery_action);
+        self
+    }
+
+    pub fn with_retry_after_ms(mut self, retry_after_ms: u64) -> Self {
+        self.retry_after_ms = Some(retry_after_ms);
         self
     }
 
@@ -266,6 +361,26 @@ impl AppError {
 
     pub fn next_step(&self) -> Option<&'static str> {
         self.next_step
+    }
+
+    pub fn raw_code(&self) -> Option<&SafeRefusalCode> {
+        self.raw_code.as_ref()
+    }
+
+    pub fn refused(&self) -> Option<&'static str> {
+        self.refused
+    }
+
+    pub fn detail(&self) -> Option<&SafeRefusalCode> {
+        self.detail.as_ref()
+    }
+
+    pub fn recovery_action(&self) -> Option<&'static str> {
+        self.recovery_action
+    }
+
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        self.retry_after_ms
     }
 
     /// nothingSent for the cell: true only when the engine is certain.
@@ -359,6 +474,15 @@ pub struct CuaActivityState {
     pub audit_error: Option<super::audit_error::AuditErrorCode>,
 }
 
+/// Reason a conversation turn ended, forwarded to computer-use cleanup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEndReason {
+    Stop,
+    Interrupt,
+    SubagentStop,
+}
+
 #[async_trait]
 pub trait AppEngine: Send + Sync {
     /// Cheap and side-effect free. Asked before a cell's first app call and for screen_run's
@@ -384,6 +508,17 @@ pub trait AppEngine: Send + Sync {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError>;
+
+    /// Preflights a grouped desktop input batch (`Promise.all`) before any member is dispatched.
+    /// Returns `Some(errors)` keyed by `call_id` if any member is refused so the entire group is
+    /// rejected atomically (the failing call with its error, all siblings with `not_run`), or
+    /// `None` if every member passed preflight.
+    async fn preflight_batch(
+        &self,
+        _calls: &[(AppCallCtx, AppMethod, Value)],
+    ) -> Option<Vec<(u64, AppError)>> {
+        None
+    }
 
     /// Immediately halts all active computer-use sessions and leases across all threads on this
     /// machine (physical Esc / Stop all) and requires explicit human resume. Returns affected threads.
@@ -466,6 +601,11 @@ pub trait AppEngine: Send + Sync {
 
     /// Updates whether the active helper/host has Input Monitoring for physical Esc emergency stop.
     fn update_escape_tap_available(&self, _available: bool) {}
+
+    /// Notifies the engine that a turn ended so it can deterministically drain held inputs,
+    /// leases, and native cursors. Stale `turn_rank` values older than a newer already-ended turn
+    /// for `session_key` must be ignored.
+    async fn on_turn_ended(&self, _session_key: &str, _turn_rank: u64, _reason: TurnEndReason) {}
 }
 
 /// Scripted app engine for P3-S dispatcher tests. Not used by production code.
@@ -485,8 +625,10 @@ pub mod fake {
     struct State {
         not_ready: Option<(&'static str, &'static str)>,
         scripted: HashMap<AppMethod, VecDeque<Result<AppReply, AppError>>>,
+        preflight_batches: VecDeque<Option<Vec<(u64, AppError)>>>,
         bump_target: std::collections::HashSet<AppMethod>,
         calls: Vec<FakeCall>,
+        turn_ended_calls: Vec<(String, u64, TurnEndReason)>,
         host_cursor_allowed: bool,
         agent_cursor_enabled: bool,
     }
@@ -496,8 +638,10 @@ pub mod fake {
             Self {
                 not_ready: None,
                 scripted: HashMap::new(),
+                preflight_batches: VecDeque::new(),
                 bump_target: std::collections::HashSet::new(),
                 calls: Vec::new(),
+                turn_ended_calls: Vec::new(),
                 host_cursor_allowed: true,
                 agent_cursor_enabled: true,
             }
@@ -566,8 +710,20 @@ pub mod fake {
             self.push(method, Err(AppError::new(code, "fake app failure", effect)));
         }
 
+        pub fn push_preflight_batch(&self, result: Option<Vec<(u64, AppError)>>) {
+            self.state
+                .lock()
+                .unwrap()
+                .preflight_batches
+                .push_back(result);
+        }
+
         pub fn calls(&self) -> Vec<FakeCall> {
             self.state.lock().unwrap().calls.clone()
+        }
+
+        pub fn turn_ended_calls(&self) -> Vec<(String, u64, TurnEndReason)> {
+            self.state.lock().unwrap().turn_ended_calls.clone()
         }
 
         /// For unscripted calls of this method, answer like a v1 observe that followed a
@@ -608,6 +764,26 @@ pub mod fake {
             let mut state = self.state.lock().unwrap();
             state.agent_cursor_enabled = enabled;
             state.host_cursor_allowed && state.agent_cursor_enabled
+        }
+
+        async fn on_turn_ended(&self, session_key: &str, turn_rank: u64, reason: TurnEndReason) {
+            self.state.lock().unwrap().turn_ended_calls.push((
+                session_key.to_owned(),
+                turn_rank,
+                reason,
+            ));
+        }
+
+        async fn preflight_batch(
+            &self,
+            _calls: &[(AppCallCtx, AppMethod, Value)],
+        ) -> Option<Vec<(u64, AppError)>> {
+            self.state
+                .lock()
+                .unwrap()
+                .preflight_batches
+                .pop_front()
+                .flatten()
         }
 
         async fn call(
@@ -835,5 +1011,49 @@ mod tests {
         );
         app.set_ready();
         assert_eq!(app.readiness(&thread).await, AppReadiness::Ready);
+    }
+
+    #[test]
+    fn safe_refusal_code_rejects_pii_and_non_token_strings() {
+        for valid in [
+            "future_unknown_code_xyz",
+            "window_not_key",
+            "a1",
+            "x_0_9_z",
+            &"a".repeat(64),
+        ] {
+            let parsed = SafeRefusalCode::parse(valid).expect("valid token");
+            assert_eq!(parsed.as_str(), valid);
+            assert_eq!(SafeRefusalCode::parse_or_unknown(valid).as_str(), valid);
+        }
+        for invalid in [
+            "",
+            "a",
+            &"a".repeat(65),
+            "my secret password",
+            "KakaoTalk - 홍길동",
+            "비밀번호",
+            "MySecretCode",
+            "POINTER_BUSY",
+            "1leading_digit",
+            "_leading_underscore",
+            "has-hyphen",
+            "has.dot",
+            "has:colon",
+            "has/slash",
+            "line1\nline2",
+            "tab\tchar",
+        ] {
+            assert_eq!(
+                SafeRefusalCode::parse(invalid),
+                None,
+                "must reject PII/invalid token: {invalid:?}"
+            );
+            assert_eq!(
+                SafeRefusalCode::parse_or_unknown(invalid).as_str(),
+                SafeRefusalCode::UNKNOWN,
+                "must normalize invalid token to driver_refused_unknown: {invalid:?}"
+            );
+        }
     }
 }

@@ -83,6 +83,16 @@ const INPUT_KINDS: Readonly<Record<string, FieldState["kind"]>> = {
   radio: "radio", range: "range", file: "file",
 };
 const MIN_TYPED_MATCH = 3;
+/** HTML default / boolean / low-entropy tokens that must never pollute global sensitiveValues masking (BD-216). */
+const LOW_ENTROPY_DEFAULT_VALUES: ReadonlySet<string> = new Set(["on", "off", "true", "false", "yes", "no"]);
+const isMaskableSensitiveValue = (raw: string): boolean => {
+  const trimmed = raw.trim();
+  if (trimmed === "") return false;
+  if (LOW_ENTROPY_DEFAULT_VALUES.has(trimmed.toLowerCase())) return false;
+  const compact = trimmed.replace(/\s+/g, "");
+  if (compact.length < MIN_TYPED_MATCH && !/^\d+$/.test(compact)) return false;
+  return true;
+};
 /** Above this many typed values (or chars) no AX name is used at all: names come from attributes only (bounded work). */
 const MAX_TYPED_VALUES = 512;
 const MAX_TYPED_CHARS = 65_536;
@@ -231,7 +241,7 @@ export function buildObservationDraft(input: {
       if (tag === "INPUT" && inputType === "hidden") {
         // Never emitted, but a secret it holds still masks page echoes (review P1-2 on 3980533).
         const value = str(inputValues.get(node));
-        if (value !== "" && input.isSensitiveField({ type: a["type"] ?? null, autocomplete: a["autocomplete"] ?? null, name: a["name"] ?? null, id: a["id"] ?? null }))
+        if (isMaskableSensitiveValue(value) && input.isSensitiveField({ type: a["type"] ?? null, autocomplete: a["autocomplete"] ?? null, name: a["name"] ?? null, id: a["id"] ?? null }))
           sensitiveValues.push(value);
         skip[node] = 1;
         continue;
@@ -277,16 +287,16 @@ export function buildObservationDraft(input: {
           }
         }
       selectedOf.set(node, selected);
+      if (tag === "INPUT" && NOT_TYPED_INPUTS.has(inputType)) continue;
       const textSecurity = styleOf(node, "-webkit-text-security");
       const sensitive =
         input.isSensitiveField({ type: a["type"] ?? null, autocomplete: a["autocomplete"] ?? null, name: a["name"] ?? null, id: a["id"] ?? null }) ||
         (textSecurity !== "" && textSecurity !== "none");
       if (sensitive) {
         sensitiveField[node] = 1;
-        if (value !== "") sensitiveValues.push(value);
-        for (const label of selected) if (label !== "") sensitiveValues.push(label);
+        if (isMaskableSensitiveValue(value)) sensitiveValues.push(value);
+        for (const label of selected) if (isMaskableSensitiveValue(label)) sensitiveValues.push(label);
       }
-      if (tag === "INPUT" && NOT_TYPED_INPUTS.has(inputType)) continue;
       addTyped(value);
       for (const line of value.split(/\r?\n/)) addTyped(line);
       for (const piece of fieldPieces.get(node) ?? []) addTyped(piece);

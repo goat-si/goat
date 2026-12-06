@@ -266,6 +266,10 @@ export function applyQueueTrackerLine(
       }
       return;
     }
+    case "input.steer_read": {
+      tracker.steeredInputIds.delete(line.inputId);
+      return;
+    }
     case "input.delivered": {
       tracker.startingInputIds.delete(line.inputId);
       tracker.waitingStartIds.delete(line.inputId);
@@ -743,6 +747,14 @@ export function applyEvictedQueueFoldLine(fold: Fold, line: LogLine): Fold {
         },
         dropStarting(fold.startingInputIds, line.inputId),
       );
+    }
+    case "input.steer_read": {
+      if (fold.steeredInputs === undefined) return fold;
+      const next = fold.steeredInputs.filter((q) => q.inputId !== line.inputId);
+      return {
+        ...fold,
+        steeredInputs: next,
+      };
     }
     case "input.delivered": {
       const starting = dropStarting(fold.startingInputIds, line.inputId);

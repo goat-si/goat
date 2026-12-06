@@ -15,8 +15,11 @@
 pub mod authored;
 mod branch_base;
 pub mod capture;
+mod commit_cache;
+mod commit_diff;
 pub mod diff;
 pub mod git;
+mod local_commits;
 pub mod restore;
 mod reverts;
 pub mod turn_start;
@@ -98,6 +101,8 @@ struct IndexTurn {
     #[serde(default)]
     binary_stats: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_commits: Option<commit_cache::TurnCommits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     totals: Option<CheckpointFileTotals>,
 }
 
@@ -164,6 +169,10 @@ pub enum CheckpointWriteError {
     /// folder was not made again.
     #[error("the thread folder is gone")]
     ThreadGone,
+    /// The thread store refused the write (goat2_win_store_write_gate): a read-only data folder,
+    /// or the thread's hot log could not be checked. Nothing was written.
+    #[error("the thread store refused the write")]
+    Refused,
     #[error("checkpoint write i/o: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -204,6 +213,22 @@ type LiveInflightTx = tokio::sync::watch::Sender<LiveInflightOutcome>;
 /// while one of them is there. `Err` is a sentence for the person; dropping the box releases it.
 pub type FolderClaim =
     Arc<dyn Fn(&Path) -> Result<Box<dyn std::any::Any + Send>, String> + Send + Sync>;
+
+/// The thread store's write gate (`Store::with_thread_write_gate`, goat2_win_store_write_gate
+/// decision 2): runs the write while the thread store holds the thread's lock and its hot log
+/// passed the append's identity check, and answers false (without running it) when the store
+/// refused. The host wires it at start; unset (unit tests) writes run ungated.
+pub type ThreadWriteGate = Arc<dyn Fn(&ThreadId, &mut dyn FnMut()) -> bool + Send + Sync>;
+
+/// Whether the host that owns this service still has its thread store (the host wires a weak
+/// store probe at start). A seal checks it before each side effect, so a seal that outlives its
+/// host never touches a work tree, ref or index a later host owns.
+pub type HostAlive = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// How long [CheckpointService::shutdown] waits for end-of-run seals before it stops them.
+pub const SEAL_SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+/// How long a stopped seal task gets to end after the stop (it ends at its next await).
+const SEAL_STOP_WAIT: Duration = Duration::from_secs(2);
 
 /// The checkpoint service: one per host.
 pub struct CheckpointService {
@@ -252,6 +277,29 @@ pub struct CheckpointService {
     reverts_warned: Mutex<std::collections::HashSet<ThreadId>>,
     /// Taken by a file restore for its whole rewrite (see [FolderClaim]); unset in unit tests.
     folder_claim: std::sync::OnceLock<FolderClaim>,
+    /// Every write into a thread's folder (`checkpoints/`) runs under it (see [ThreadWriteGate]).
+    thread_gate: std::sync::OnceLock<ThreadWriteGate>,
+    /// See [HostAlive]; unset in unit tests (always alive).
+    host_alive: std::sync::OnceLock<HostAlive>,
+    /// End-of-run seal tasks (each the follow-up task that owns its seal and the file lists),
+    /// paired with the shutdown latch so [Self::after_run] and [Self::shutdown] cannot race:
+    /// every seal released by `after_run` is seen and awaited by `shutdown`.
+    seal_tasks: Mutex<SealTasks>,
+    /// Fast-path mirror of `seal_tasks.closing`: lets [Self::after_run] skip index writes once
+    /// shutdown started.
+    closing: std::sync::atomic::AtomicBool,
+    /// Set when shutdown's wait ran out (and when it ends): seals stop before their next side
+    /// effect and are cancelled; thread-folder writes are refused.
+    stopped: tokio::sync::watch::Sender<bool>,
+    seal_shutdown_wait: Mutex<Duration>,
+    /// Test-only barrier a seal awaits after taking its locks, before any side effect.
+    #[cfg(any(test, feature = "test-support"))]
+    test_seal_pause: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
     /// Test-only barrier invoked inside `restore_ref` after `RestoringGuard` + `check_idle` and
     /// before `restore_worktree_to_commit`, to prove run starts block until restore completes.
     #[cfg(any(test, feature = "test-support"))]
@@ -391,6 +439,7 @@ impl IndexTurn {
             files: None,
             files_ws: None,
             binary_stats: false,
+            local_commits: None,
             totals: None,
         }
     }
@@ -400,6 +449,8 @@ struct IssuedRange {
     from: String,
     to: String,
     paths: std::collections::HashSet<String>,
+    commit_range: bool,
+    root: bool,
 }
 
 /// Ranges remembered per thread for `vcs_patch`.
@@ -429,6 +480,14 @@ impl CheckpointService {
             next_start: std::sync::atomic::AtomicU64::new(1),
             reverts_warned: Mutex::new(std::collections::HashSet::new()),
             folder_claim: std::sync::OnceLock::new(),
+            thread_gate: std::sync::OnceLock::new(),
+            host_alive: std::sync::OnceLock::new(),
+            seal_tasks: Mutex::new(SealTasks::default()),
+            closing: std::sync::atomic::AtomicBool::new(false),
+            stopped: tokio::sync::watch::Sender::new(false),
+            seal_shutdown_wait: Mutex::new(SEAL_SHUTDOWN_WAIT),
+            #[cfg(any(test, feature = "test-support"))]
+            test_seal_pause: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
             test_restore_pause: Mutex::new(None),
             #[cfg(test)]
@@ -443,6 +502,130 @@ impl CheckpointService {
     /// Sets the claim file restores take (once, at host start).
     pub fn set_folder_claim(&self, claim: FolderClaim) {
         let _ = self.folder_claim.set(claim);
+    }
+
+    /// Sets the thread store's write gate (once, at host start).
+    pub fn set_thread_write_gate(&self, gate: ThreadWriteGate) {
+        let _ = self.thread_gate.set(gate);
+    }
+
+    /// Sets the host's store probe (once, at host start); see [HostAlive].
+    pub fn set_host_alive(&self, alive: HostAlive) {
+        let _ = self.host_alive.set(alive);
+    }
+
+    /// Whether this service must not touch a work tree, ref or thread folder any more: its
+    /// shutdown stopped it, or its host's store is gone.
+    fn fenced(&self) -> bool {
+        *self.stopped.borrow() || self.host_alive.get().is_some_and(|alive| !alive())
+    }
+
+    /// Host shutdown (GOAT 1 EffectWorkerDaemon interrupts its scoped effects on shutdown): no new
+    /// end-of-run seal starts; the ones in flight get [SEAL_SHUTDOWN_WAIT] to finish, then are
+    /// stopped (fenced before their next side effect and cancelled) and awaited. When this
+    /// returns no seal of this service runs any more, so the host may let its store go and the
+    /// next host owns the folders, refs and index files alone.
+    pub async fn shutdown(&self) {
+        let wait = *self
+            .seal_shutdown_wait
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let mut batch = {
+                let mut state = self.seal_tasks.lock().unwrap_or_else(|e| e.into_inner());
+                state.closing = true;
+                self.closing
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                std::mem::take(&mut state.tasks)
+            };
+            if batch.is_empty() {
+                break;
+            }
+            while let Some(mut task) = batch.pop() {
+                if !*self.stopped.borrow() {
+                    if tokio::time::timeout_at(deadline, &mut task).await.is_ok() {
+                        continue;
+                    }
+                    tracing::warn!(
+                        "end-of-run checkpoint seals still running at shutdown; stopping them"
+                    );
+                    self.stopped.send_replace(true);
+                }
+                // Stopped: the task ends at its next await (its seal is cancelled and awaited).
+                if tokio::time::timeout(SEAL_STOP_WAIT, &mut task)
+                    .await
+                    .is_err()
+                {
+                    task.abort();
+                    tracing::warn!("a stopped checkpoint seal did not end in time; aborted");
+                }
+            }
+        }
+        self.stopped.send_replace(true);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_seal_shutdown_wait_for_test(&self, wait: Duration) {
+        *self
+            .seal_shutdown_wait
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = wait;
+    }
+
+    /// Holds the next seal after it took its locks, before any side effect: answers (entered,
+    /// release).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_seal_pause(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self
+            .test_seal_pause
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    async fn seal_pause_point(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let pause = self
+                .test_seal_pause
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some((entered, release)) = pause {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+        }
+    }
+
+    /// Run `write` under the thread store's write gate; false when it refused (nothing ran).
+    /// Lock rule: `write` must not call the thread store for this thread.
+    fn gated(&self, thread: &ThreadId, write: impl FnOnce()) -> bool {
+        if self.fenced() {
+            return false;
+        }
+        let mut write = Some(write);
+        match self.thread_gate.get() {
+            Some(gate) => gate(thread, &mut || {
+                if let Some(write) = write.take() {
+                    write();
+                }
+            }),
+            None => {
+                if let Some(write) = write.take() {
+                    write();
+                }
+                true
+            }
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -612,10 +795,34 @@ impl CheckpointService {
         }
     }
 
-    /// Writes `checkpoints/<name>` atomically (temp file `.<tmp_stem>-<uuid>.json`, then rename).
-    /// No step creates a parent folder, so a thread deleted at any point is never brought back: a
-    /// write that fails because the thread folder went away is `ThreadGone`.
+    /// Writes `checkpoints/<name>` atomically under the thread store's write gate
+    /// (goat2_win_store_write_gate decision 2): the store holds the thread's lock and its hot log
+    /// passed the append's identity check for the whole write. A refusal is `Refused`, or
+    /// `ThreadGone` when the thread folder is gone.
     fn write_checkpoint_file(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+        tmp_stem: &str,
+        bytes: &[u8],
+    ) -> Result<(), CheckpointWriteError> {
+        let mut written = None;
+        if !self.gated(thread, || {
+            written = Some(self.write_checkpoint_file_gated(thread, name, tmp_stem, bytes));
+        }) {
+            return Err(if self.thread_dir(thread).is_dir() {
+                CheckpointWriteError::Refused
+            } else {
+                CheckpointWriteError::ThreadGone
+            });
+        }
+        written.unwrap_or(Err(CheckpointWriteError::Refused))
+    }
+
+    /// [Self::write_checkpoint_file] inside the gate (temp file `.<tmp_stem>-<uuid>.json`, then
+    /// rename). No step creates a parent folder, so a thread deleted at any point is never brought
+    /// back: a write that fails because the thread folder went away is `ThreadGone`.
+    fn write_checkpoint_file_gated(
         &self,
         thread: &ThreadId,
         name: &str,
@@ -796,6 +1003,7 @@ impl CheckpointService {
                         files: known.files.filter(|_| same_commit),
                         files_ws: known.files_ws.filter(|_| same_commit),
                         binary_stats: same_commit && known.binary_stats,
+                        local_commits: known.local_commits.filter(|_| same_commit),
                         totals: known.totals.filter(|_| same_commit),
                         ..from_ref
                     };
@@ -1123,6 +1331,7 @@ impl CheckpointService {
                 files: None,
                 files_ws: None,
                 binary_stats: false,
+                local_commits: None,
                 totals: None,
             })
         });
@@ -1135,6 +1344,12 @@ impl CheckpointService {
     /// actor, the run permit and a child's report never wait for git or a folder lock; review r1).
     /// The seal (private index, tree, commit, create-only ref) is followed by the file lists.
     pub fn after_run(self: &Arc<Self>, thread: &ThreadId, cwd: &str, run_id: &RunId) {
+        // A host that is shutting down starts no seal: its reservation (if any) stays `pending`,
+        // which the next host reads like the end of a host that died mid-run.
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst) || self.fenced() {
+            tracing::info!(thread = %thread.as_str(), "run ended during shutdown; no checkpoint seal");
+            return;
+        }
         self.last_restored
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1166,21 +1381,27 @@ impl CheckpointService {
         });
         let (sealed_tx, _) = tokio::sync::watch::channel(false);
         let cwd = PathBuf::from(cwd);
-        // The seal waits until its pending entry is in place, so its end is always seen (review r6).
+        // The seal waits until both its pending entry and its shutdown-tracking entry are in place
+        // (review r6 + R2: if shutdown won the race, `registered_tx` is dropped and the seal exits
+        // without touching any lock, ref or file).
         let (registered_tx, registered) = tokio::sync::oneshot::channel::<()>();
         let seal = {
             let this = self.clone();
             let (thread, cwd, run_id) = (thread.clone(), cwd.clone(), run_id.clone());
             tokio::spawn(async move {
-                let _ = registered.await;
+                if registered.await.is_err() {
+                    return None;
+                }
                 let thread_lock = this.thread_lock(&thread);
                 let _thread_guard = thread_lock.lock().await;
                 let lock = this.lock_for(&cwd).await;
                 let _guard = lock.lock().await;
+                this.seal_pause_point().await;
                 this.seal_turn_end(&thread, &cwd, &run_id, turn, start)
                     .await
             })
         };
+        let seal_abort = seal.abort_handle();
         self.pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1189,28 +1410,74 @@ impl CheckpointService {
                 Pending {
                     run_id: run_id.clone(),
                     sealed: sealed_tx,
-                    abort: seal.abort_handle(),
+                    abort: seal_abort.clone(),
                 },
             );
-        let _ = registered_tx.send(());
         let this = self.clone();
-        let (thread, run_id) = (thread.clone(), run_id.clone());
-        tokio::spawn(async move {
-            let sealed = seal.await;
+        let (follow_thread, follow_run_id) = (thread.clone(), run_id.clone());
+        let mut stop_rx = self.stopped.subscribe();
+        let follow_up = tokio::spawn(async move {
+            // If shutdown aborts this follow-up task directly (after SEAL_STOP_WAIT), abort the
+            // inner seal too instead of detaching it.
+            let _abort_seal = AbortOnDrop(seal.abort_handle());
+            let mut seal = seal;
+            let sealed = tokio::select! {
+                sealed = &mut seal => sealed,
+                () = until_stopped(&mut stop_rx) => {
+                    // Host shutdown ran out of time: the seal is cancelled and awaited here, so
+                    // shutdown knows it is over once this task ends.
+                    seal.abort();
+                    let _ = seal.await;
+                    return;
+                }
+            };
             // A cancelled seal is finished by before_run, which marks its reservation.
             if matches!(&sealed, Err(e) if e.is_cancelled()) {
                 return;
             }
             if sealed.is_err() {
-                this.mark_reservation(&thread, &run_id, "error");
+                this.mark_reservation(&follow_thread, &follow_run_id, "error");
             }
-            this.finish_seal(&thread, &run_id);
+            this.finish_seal(&follow_thread, &follow_run_id);
             if let Ok(Some(sealed)) = sealed {
-                let thread_lock = this.thread_lock(&thread);
-                let _thread_guard = thread_lock.lock().await;
-                this.list_turn_files(&thread, &cwd, &run_id, sealed).await;
+                if this.fenced() {
+                    return;
+                }
+                tokio::select! {
+                    () = async {
+                        let thread_lock = this.thread_lock(&follow_thread);
+                        let _thread_guard = thread_lock.lock().await;
+                        this.list_turn_files(&follow_thread, &cwd, &follow_run_id, sealed).await;
+                    } => {}
+                    () = until_stopped(&mut stop_rx) => {}
+                }
             }
         });
+        let mut follow_up = Some(follow_up);
+        let registered = {
+            let mut state = self.seal_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            if state.closing || self.fenced() {
+                false
+            } else {
+                state.tasks.retain(|task| !task.is_finished());
+                if let Some(task) = follow_up.take() {
+                    state.tasks.push(task);
+                }
+                true
+            }
+        };
+        if registered {
+            let _ = registered_tx.send(());
+        } else {
+            // Shutdown won the race between the entry check and registration: drop `registered_tx`
+            // so `seal` never starts, abort both handles, and clear our `pending` entry.
+            drop(registered_tx);
+            if let Some(task) = follow_up {
+                task.abort();
+            }
+            seal_abort.abort();
+            self.finish_seal(thread, run_id);
+        }
     }
 
     /// Whether the folder is a git work tree, remembered for after_run. Only git's own answer is
@@ -1255,6 +1522,11 @@ impl CheckpointService {
         reserved: u32,
         start: Option<u32>,
     ) -> Option<Sealed> {
+        // Every side effect below (work tree capture, ref publish or delete, index writes) is
+        // fenced: a seal whose host shut down or lost its store stops here (R1 P1).
+        if self.fenced() {
+            return None;
+        }
         match self.work_tree_answer(cwd).await {
             Some(true) => {}
             // Git's own answer: the folder is no repository, so the run has no turn.
@@ -1271,6 +1543,9 @@ impl CheckpointService {
                 self.mark_reservation(thread, run_id, "error");
                 return None;
             }
+        }
+        if self.fenced() {
+            return None;
         }
         // Persist the refs into the file and take a number past every turn another run holds, before
         // anything is captured: an index older than the refs (a host that died between a ref and its
@@ -1320,6 +1595,9 @@ impl CheckpointService {
         // The turn is compared with the folder it started from, wherever its number moves.
         let previous = start.map(|s| checkpoint_ref(thread.as_str(), s));
         for _ in 0..3 {
+            if self.fenced() {
+                return None;
+            }
             let name = checkpoint_ref(thread.as_str(), turn);
             let result = capture::capture(CaptureInput {
                 cwd,
@@ -1380,6 +1658,9 @@ impl CheckpointService {
             }
         };
         if sealed.is_some() {
+            if self.fenced() {
+                return None;
+            }
             self.count_baseline_timeout(cwd, false);
             self.last_restored
                 .lock()
@@ -1410,13 +1691,20 @@ impl CheckpointService {
         let mut files = None;
         let mut files_ws = None;
         let mut totals_all = None;
+        let mut local_commits = None;
         // A pull or rebase can change thousands of files the turn did not write. Both whitespace
         // settings are kept, so the default list (whitespace ignored) needs no diff. A turn whose
         // start is unknown keeps no list.
         if let Some(start) = sealed.start
             && let previous = checkpoint_ref(thread.as_str(), start)
-            && matches!(capture::resolve_commit(cwd, &previous).await, Ok(Some(_)))
+            && let Ok(Some(from)) = capture::resolve_commit(cwd, &previous).await
         {
+            match commit_cache::TurnCommits::read(cwd, &from, &sealed.commit).await {
+                Ok(commits) => local_commits = Some(commits),
+                Err(e) => {
+                    tracing::warn!(thread = %thread.as_str(), error = %e, "turn commit list capture failed")
+                }
+            }
             for ignore_whitespace in [false, true] {
                 match turn_files(cwd, &previous, &sealed.commit, ignore_whitespace).await {
                     Ok(list) => {
@@ -1444,12 +1732,19 @@ impl CheckpointService {
                 entry.files = files;
                 entry.files_ws = files_ws;
                 entry.binary_stats = true;
+                if local_commits.is_some() {
+                    entry.local_commits = local_commits;
+                }
                 entry.totals = totals_all;
             }
         });
     }
 
     fn issue(&self, thread: &ThreadId, list: &DiffList) {
+        self.issue_range(thread, list, false, false);
+    }
+
+    fn issue_range(&self, thread: &ThreadId, list: &DiffList, commit_range: bool, root: bool) {
         let (Some(from), Some(to)) = (&list.from, &list.to) else {
             return;
         };
@@ -1465,18 +1760,27 @@ impl CheckpointService {
             from: from.clone(),
             to: to.clone(),
             paths,
+            commit_range,
+            root,
         });
         while ranges.len() > ISSUED_RANGES_KEPT {
             ranges.pop_front();
         }
     }
 
-    fn is_issued(&self, thread: &ThreadId, from: &str, to: &str, paths: &[String]) -> bool {
+    fn issued_mode(
+        &self,
+        thread: &ThreadId,
+        from: &str,
+        to: &str,
+        paths: &[String],
+    ) -> Option<(bool, bool)> {
         let issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
-        issued.get(thread).is_some_and(|ranges| {
+        issued.get(thread).and_then(|ranges| {
             ranges
                 .iter()
-                .any(|r| r.from == from && r.to == to && paths.iter().all(|p| r.paths.contains(p)))
+                .find(|r| r.from == from && r.to == to && paths.iter().all(|p| r.paths.contains(p)))
+                .map(|r| (r.commit_range, r.root))
         })
     }
 
@@ -2017,11 +2321,11 @@ impl CheckpointService {
             ));
         }
         // Only a range a list of this thread answered with, and only the paths it listed (review r1).
-        if !self.is_issued(thread, from, to, paths) {
-            return Err(PatchError::Invalid(
-                "ask vcs_diff first: this range or path was not listed for the thread",
-            ));
-        }
+        let (exact, root) =
+            self.issued_mode(thread, from, to, paths)
+                .ok_or(PatchError::Invalid(
+                    "ask vcs_diff first: this range or path was not listed for the thread",
+                ))?;
         let _permit = self.patch_permits.acquire().await.ok();
         let cwd = PathBuf::from(cwd);
         if !capture::is_work_tree(&cwd).await {
@@ -2039,13 +2343,15 @@ impl CheckpointService {
             .collect();
         let batches: Vec<Option<Vec<String>>> =
             batch_file_paths(&files).into_iter().map(Some).collect();
-        let (patch, truncated) = diff::capped_patch(
+        let (patch, truncated) = diff::capped_patch_range(
             &cwd,
             from,
             to,
             ignore_whitespace,
             &batches,
             CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+            exact,
+            root,
         )
         .await?;
         Ok(DiffPatch { patch, truncated })
@@ -2088,7 +2394,10 @@ impl CheckpointService {
                 }
             }
         };
-        if !self.is_issued(thread, from, to, &required_paths) {
+        if self
+            .issued_mode(thread, from, to, &required_paths)
+            .is_none()
+        {
             return Err(DiffFileContentsError::Invalid(
                 "ask vcs_diff first: this range or path was not listed for the thread",
             ));
@@ -2802,6 +3111,25 @@ async fn empty_commit(cwd: &Path) -> Result<String, GitError> {
     )
 }
 
+/// Resolves once the service's shutdown stopped its seals (see [CheckpointService::shutdown]).
+async fn until_stopped(stopped: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = stopped.wait_for(|s| *s).await;
+}
+
+#[derive(Default)]
+struct SealTasks {
+    closing: bool,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 fn capture_to_git(e: CaptureError) -> GitError {
     match e {
         CaptureError::Git(e) => e,
@@ -2877,6 +3205,7 @@ async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
             files: None,
             files_ws: None,
             binary_stats: false,
+            local_commits: None,
             totals: None,
         });
     }

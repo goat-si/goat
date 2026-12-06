@@ -223,6 +223,14 @@ fn result_json(
 
 fn map_terminal_error(error: TerminalError) -> SurfaceResult {
     match error {
+        TerminalError::BrainDeadline => crate::bot::pool_brain::deadline_refusal(),
+        TerminalError::Core(HcError::BrainDeadline) => crate::bot::pool_brain::deadline_refusal(),
+        TerminalError::Core(HcError::LateWrite) => SurfaceResult::err(
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The terminal operation may have taken effect after this machine's Pool brain permit ran out; read the terminal before retrying.",
+            false,
+        ),
         TerminalError::NotOwned(_) | TerminalError::NotRestartable(_) => {
             denied("Only the terminal opener may mutate it.")
         }
@@ -502,6 +510,10 @@ pub(crate) async fn open(host: &Host, caller: &Caller, _args: TerminalOpenArgs) 
         Ok(permit) => permit,
         Err(refusal) => return refusal,
     };
+    // Nothing awaits from here to the spawn: the Pool brain deadline of this call still holds.
+    if let Some(refusal) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refusal;
+    }
     let info = match host
         .inner
         .terminals
@@ -554,6 +566,10 @@ async fn load_owned_for_mutation(
         ));
     }
     recheck_grant(host, caller, Grant::TerminalOperate, path).await?;
+    // The callers mutate with no await after this: the Pool brain deadline of the call still holds.
+    if let Some(refusal) = crate::bot::pool_brain::call_deadline_refusal() {
+        return Err(refusal);
+    }
     Ok((permit, info))
 }
 

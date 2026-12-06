@@ -1,5 +1,4 @@
 import { Button } from "../../components/ui/Button";
-import deviceStreamScript from "@goat/mobile-device-stream";
 import {
   useEffectEvent,
   useImperativeHandle,
@@ -29,10 +28,33 @@ export interface DeviceStreamRef {
   rotate: () => void;
 }
 
+function loadDeviceStreamScript(): string {
+  const loaded: unknown = require("@goat/mobile-device-stream");
+  if (typeof loaded === "string") return loaded;
+  if (
+    typeof loaded === "object" &&
+    loaded !== null &&
+    "default" in loaded &&
+    typeof loaded.default === "string"
+  ) {
+    return loaded.default;
+  }
+  return "";
+}
+
+export function shouldAllowDeviceStreamNavigation(
+  request: { readonly url: string; readonly isTopFrame?: boolean | undefined },
+  baseUrl: string,
+): boolean {
+  if (typeof request.url !== "string" || request.isTopFrame === false) return false;
+  return request.url === "about:blank" || request.url === baseUrl;
+}
+
 type NativeStreamBridge = {
   readonly ref?: Ref<DeviceStreamRef>;
   readonly onUnauthorized: () => Promise<void>;
   readonly onInputConnected: (connected: boolean) => Promise<void>;
+  readonly streamScript?: string;
 };
 
 export function DeviceStreamWebView({
@@ -54,6 +76,7 @@ export function DeviceStreamWebView({
       configuration={configuration}
       baseUrl={deviceStreamBaseUrl(Platform.OS, props.platform, props.access.httpBase)}
       background={props.colors.background}
+      streamScript={props.streamScript}
       onUnauthorized={props.onUnauthorized}
       onInputConnected={props.onInputConnected}
       onRetry={() => {
@@ -80,6 +103,7 @@ function DeviceStreamDocumentView({
   configuration,
   baseUrl,
   background,
+  streamScript,
   onUnauthorized,
   onInputConnected,
   onRetry,
@@ -132,7 +156,7 @@ function DeviceStreamDocumentView({
     };
   }, []);
   const source = {
-    html: deviceStreamDocument(configuration, deviceStreamScript),
+    html: deviceStreamDocument(configuration, streamScript ?? loadDeviceStreamScript()),
     baseUrl,
   };
   const command = (button: keyof DeviceStreamRef) => {
@@ -156,11 +180,18 @@ function DeviceStreamDocumentView({
       <WebView<object>
         ref={webView}
         source={source}
+        // react-native-webview@14.0.1 WebViewShared.tsx::createOnShouldStartLoadWithRequest uses
+        // originWhitelist as a Linking.openURL escape hatch (not a deny policy): any non-matching
+        // URL skips onShouldStartLoadWithRequest and calls Linking.openURL directly. Keep ["*"]
+        // so 100% of navigations pass through our fail-closed onShouldStartLoadWithRequest gate.
         originWhitelist={["*"]}
         scrollEnabled={false}
         bounces={false}
-        mixedContentMode="always"
-        allowUniversalAccessFromFileURLs
+        allowFileAccess={false}
+        allowFileAccessFromFileURLs={false}
+        allowUniversalAccessFromFileURLs={false}
+        mixedContentMode="never"
+        javaScriptCanOpenWindowsAutomatically={false}
         contentInsetAdjustmentBehavior="never"
         setSupportMultipleWindows={false}
         style={{ flex: 1, backgroundColor: background }}
@@ -169,7 +200,7 @@ function DeviceStreamDocumentView({
         onContentProcessDidTerminate={processTerminated}
         onRenderProcessGone={processTerminated}
         onShouldStartLoadWithRequest={(request) =>
-          request.url === "about:blank" || request.url === source.baseUrl
+          shouldAllowDeviceStreamNavigation(request, source.baseUrl)
         }
         onMessage={(event) => {
           if (!active.current || failed.current) return;

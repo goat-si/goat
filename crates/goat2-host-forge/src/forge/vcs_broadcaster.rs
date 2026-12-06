@@ -24,7 +24,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,7 +36,7 @@ use tokio::task::JoinHandle;
 use crate::worktree::git::Git;
 
 use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefreshOutcome};
-use super::git_actions::{GitActionError, GitStatusOptions, read_git_status_with_options};
+use super::git_actions::{GitActionError, GitStatusOptions, read_fresh_git_status_with_options};
 use super::vcs_broadcaster_loops::{
     publish_status_update, read_status_with_lock_retry, run_branch_debouncer, run_status_debouncer,
     run_upstream_poller, wait_ready,
@@ -68,6 +67,14 @@ pub struct VcsStatusUpdate {
 pub struct VcsBranchUpdate {
     pub ref_name: Option<String>,
     pub is_repo: bool,
+}
+
+/// OS events (watcher errors excluded) delivered so far to the live watchers of one repository;
+/// `None` when no subscription of that kind is active for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VcsWatcherEventCounts {
+    pub status: Option<u64>,
+    pub branch: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +124,9 @@ pub(super) struct StatusEntry {
     pub(super) wake: Arc<Notify>,
     pub(super) updates: broadcast::Sender<VcsStatusUpdate>,
     pub(super) snapshot: Mutex<StatusSnapshotState>,
+    /// OS events delivered to the watcher callback (before classification, errors excluded); see
+    /// `watcher_event_counts`.
+    pub(super) watcher_events: Arc<AtomicU64>,
     pub(super) repo_paths: Arc<Mutex<Option<RepoPaths>>>,
     pub(super) noisy_dir_policies: Arc<Mutex<NoisyDirMap>>,
     pub(super) watcher: Arc<Mutex<Option<WatcherBundle>>>,
@@ -134,6 +144,9 @@ pub(super) struct BranchEntry {
     pub(super) wake: Arc<Notify>,
     pub(super) updates: broadcast::Sender<VcsBranchUpdate>,
     pub(super) snapshot: Mutex<BranchSnapshotState>,
+    /// OS events delivered to the watcher callback (before classification, errors excluded); see
+    /// `watcher_event_counts`.
+    pub(super) watcher_events: Arc<AtomicU64>,
     pub(super) repo_paths: Arc<Mutex<Option<RepoPaths>>>,
     pub(super) watcher: Arc<Mutex<Option<WatcherBundle>>>,
     pub(super) config: BroadcasterConfig,
@@ -375,6 +388,29 @@ impl VcsStatusBroadcaster {
         }
     }
 
+    /// OS events (watcher errors excluded) delivered so far to the active status and branch
+    /// watchers for `cwd`. Observability only: live tests poke the repository's `.git` directory
+    /// until this count moves, which shows the OS watcher delivers events to its callback, before
+    /// they arm a deadline on a live update. On macOS `FSEventStreamStart` returns before
+    /// fseventsd delivers to the new stream, so the readiness barrier alone does not show that.
+    #[doc(hidden)]
+    pub fn watcher_event_counts(&self, cwd: &Path) -> VcsWatcherEventCounts {
+        let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let status = self
+            .status_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&canonical)
+            .map(|entry| entry.watcher_events.load(Ordering::Acquire));
+        let branch = self
+            .branch_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&canonical)
+            .map(|entry| entry.watcher_events.load(Ordering::Acquire));
+        VcsWatcherEventCounts { status, branch }
+    }
+
     /// Run an explicit non-interactive isolated upstream fetch for `cwd` (bypassing automatic
     /// failure backoff), read fresh status, and broadcast any updated snapshot to active
     /// `subscribe_vcs_status` subscribers.
@@ -399,7 +435,7 @@ impl VcsStatusBroadcaster {
             || active_entry
                 .as_ref()
                 .is_some_and(|e| e.branch_changes_demand.load(Ordering::Acquire) > 0);
-        let status = read_git_status_with_options(
+        let status = read_fresh_git_status_with_options(
             &self.git,
             &canonical,
             GitStatusOptions {
@@ -465,7 +501,7 @@ impl VcsStatusBroadcaster {
             return;
         };
         let want_branch = entry.branch_changes_demand.load(Ordering::Acquire) > 0;
-        if let Ok(status) = read_git_status_with_options(
+        if let Ok(status) = read_fresh_git_status_with_options(
             &self.git,
             &canonical,
             GitStatusOptions {
@@ -654,6 +690,7 @@ impl VcsStatusBroadcaster {
             wake: Arc::new(Notify::new()),
             updates,
             snapshot: Mutex::new(StatusSnapshotState::default()),
+            watcher_events: Arc::new(AtomicU64::new(0)),
             repo_paths: Arc::new(Mutex::new(None)),
             noisy_dir_policies: Arc::new(Mutex::new(NoisyDirMap::new())),
             watcher: Arc::new(Mutex::new(None)),
@@ -738,6 +775,7 @@ impl VcsStatusBroadcaster {
             wake: Arc::new(Notify::new()),
             updates,
             snapshot: Mutex::new(BranchSnapshotState::default()),
+            watcher_events: Arc::new(AtomicU64::new(0)),
             repo_paths: Arc::new(Mutex::new(None)),
             watcher: Arc::new(Mutex::new(None)),
             config: self.config,

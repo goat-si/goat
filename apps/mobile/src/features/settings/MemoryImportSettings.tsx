@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useFocusEffect } from "@react-navigation/native";
 import {
   MemoryOperationId,
@@ -70,6 +71,7 @@ export function MemoryImportSettings({
   enabled: boolean;
   retireRef: React.RefObject<() => Promise<void>>;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const allowed = useAtomValue(memory.importProvider.permissionAtom(params.environmentId));
@@ -168,7 +170,7 @@ export function MemoryImportSettings({
         if (mounted.current && token === generation.current)
           setError(
             memoryImportRequestFailureMessage(error, source) ??
-              "Import could not finish. Check the saved result before previewing again.",
+              gt("Import could not finish. Check the saved result before previewing again."),
           );
       } finally {
         if (mounted.current && token === generation.current) {
@@ -245,7 +247,7 @@ export function MemoryImportSettings({
         })
         .catch(() => {
           if (mounted.current)
-            setError("Could not clear the previous import. Reopen Settings before importing.");
+            setError(gt("Could not clear the previous import. Reopen Settings before importing."));
         });
     } else if (allowed) void Promise.resolve().then(recover);
   }, [
@@ -282,32 +284,36 @@ export function MemoryImportSettings({
     allowed && enabled && !busy && state.phase !== "save_failed" && state.phase !== "recovery";
   const selecting = state.phase === "selecting";
   return (
-    <SettingsSection title="Import memories">
+    <SettingsSection title={gt("Import memories")}>
       <Copy>
-        Import from{" "}
-        {formats.includes("aside") ? "Codex, Claude, OMO or Aside" : "Codex, Claude or OMO"}. Other
-        provider profiles are not supported. Choose a profile, preview its memories and confirm a
-        destination before applying.
         {formats.includes("aside")
-          ? " Aside imports only the Current section of each page; project pages need a project scope."
-          : ""}
+          ? gt(
+              "Import from Codex, Claude, OMO or Aside. Other provider profiles are not supported. Choose a profile, preview its memories and confirm a destination before applying. Aside imports only the Current section of each page; project pages need a project scope.",
+            )
+          : gt(
+              "Import from Codex, Claude or OMO. Other provider profiles are not supported. Choose a profile, preview its memories and confirm a destination before applying.",
+            )}
       </Copy>
       <Copy>
-        Destination:{" "}
-        {savedConnectionsById[params.environmentId]?.environmentLabel ?? "Selected environment"} ·{" "}
-        {scope?.kind === "user"
-          ? "User memories"
-          : scope?.kind === "project"
-            ? "Selected project"
-            : scope?.kind === "thread"
-              ? "Selected thread"
-              : "Choose a scope"}
+        {gt("Destination: {device} · {scope}", {
+          device:
+            savedConnectionsById[params.environmentId]?.environmentLabel ??
+            gt("Selected environment"),
+          scope:
+            scope?.kind === "user"
+              ? gt("User memories")
+              : scope?.kind === "project"
+                ? gt("Selected project")
+                : scope?.kind === "thread"
+                  ? gt("Selected thread")
+                  : gt("Choose a scope"),
+        })}
       </Copy>
-      {!allowed ? <Copy>Memory write and file read permissions are required.</Copy> : null}
+      {!allowed ? <Copy>{gt("Memory write and file read permissions are required.")}</Copy> : null}
       {formats.map((value) => (
         <Action
           key={value}
-          label={`Discover ${memoryImportFormatLabels[value]} profiles`}
+          label={gt("Discover {format} profiles", { format: memoryImportFormatLabels[value] })}
           disabled={!writable}
           onPress={() => {
             invalidateSelection();
@@ -321,7 +327,7 @@ export function MemoryImportSettings({
       ))}
       {canCheck && format === "codex" ? (
         <Action
-          label="Check for updates"
+          label={gt("Check for updates")}
           disabled={!writable || !scope}
           onPress={() => {
             setPreview(null);
@@ -348,8 +354,11 @@ export function MemoryImportSettings({
           key={source.sourceId}
           label={
             source.format === "aside"
-              ? `Preview Aside ${source.label}`
-              : `Preview ${format ? memoryImportFormatLabels[format] : ""} profile ${index + 1}`
+              ? gt("Preview Aside {label}", { label: source.label })
+              : gt("Preview {format} profile {number}", {
+                  format: format ? memoryImportFormatLabels[format] : "",
+                  number: index + 1,
+                })
           }
           disabled={!writable}
           onPress={() => {
@@ -367,25 +376,27 @@ export function MemoryImportSettings({
       {preview ? (
         <>
           <Copy>
-            {preview.items.length} memories in this preview. Select the memories to import.
+            {gt("{count} memories in this preview. Select the memories to import.", {
+              count: preview.items.length,
+            })}
           </Copy>
           {preview.items.map((item, index) => (
             <Fragment key={item.sourceItemKey}>
               <SettingsSwitchRow
                 label={
                   item.issue
-                    ? `${format === "aside" ? item.sourceItemKey : `Memory ${index + 1}`}: ${memoryImportIssueReason(item.issue, "item")}`
+                    ? `${format === "aside" ? item.sourceItemKey : gt("Memory {number}", { number: index + 1 })}: ${memoryImportIssueReason(item.issue, "item")}`
                     : (item.title ??
                         (format === "aside" || item.change
                           ? item.sourceItemKey
-                          : `Memory ${index + 1}`)) +
+                          : gt("Memory {number}", { number: index + 1 }))) +
                       (item.change ? ` · ${item.change}` : "") +
                       (!importScopeMatches(item, scope)
-                        ? " · Select the original destination scope to update"
+                        ? ` · ${gt("Select the original destination scope to update")}`
                         : "")
                 }
                 {...(item.tooLargeForTurnStart
-                  ? { subtitle: "Stored, but too large to add to new turns automatically" }
+                  ? { subtitle: gt("Stored, but too large to add to new turns automatically") }
                   : {})}
                 value={selected.has(item.sourceItemKey)}
                 disabled={
@@ -407,12 +418,12 @@ export function MemoryImportSettings({
               {item.change === "Changed in both" && canCheck && allowed && enabled ? (
                 <>
                   <Copy>
-                    Selecting this and applying it can create a conflict; GOAT may resolve it
-                    automatically using a model. Comparing versions does not choose which version to
-                    keep.
+                    {gt(
+                      "Selecting this and applying it can create a conflict; GOAT may resolve it automatically using a model. Comparing versions does not choose which version to keep.",
+                    )}
                   </Copy>
                   <Action
-                    label="Compare versions"
+                    label={gt("Compare versions")}
                     disabled={!writable || !canShowCodexComparison(item, exposure, exposure)}
                     onPress={() =>
                       void run(async () => {
@@ -427,9 +438,9 @@ export function MemoryImportSettings({
                   />
                   {comparison?.item === item ? (
                     <>
-                      <Copy>Saved in GOAT</Copy>
+                      <Copy>{gt("Saved in GOAT")}</Copy>
                       <Copy>{comparison.savedText}</Copy>
-                      <Copy>Codex source</Copy>
+                      <Copy>{gt("Codex source")}</Copy>
                       <Copy>{comparison.sourceText}</Copy>
                     </>
                   ) : null}
@@ -438,13 +449,13 @@ export function MemoryImportSettings({
             </Fragment>
           ))}
           <SettingsSwitchRow
-            label="Use selected scope and this environment as the import destination"
+            label={gt("Use selected scope and this environment as the import destination")}
             value={destinationConfirmed}
             disabled={!writable || !selecting || !scope}
             onValueChange={setDestinationConfirmed}
           />
           <Action
-            label="Confirm import selection"
+            label={gt("Confirm import selection")}
             disabled={
               !writable || !selecting || !scope || !destinationConfirmed || selected.size === 0
             }
@@ -471,12 +482,12 @@ export function MemoryImportSettings({
             }}
           />
           <Action
-            label="Apply selected memories"
+            label={gt("Apply selected memories")}
             disabled={!writable || state.phase !== "previewed"}
             onPress={() => void run(() => workflow.apply())}
           />
           <Action
-            label="Change import selection"
+            label={gt("Change import selection")}
             disabled={!writable || selecting}
             onPress={() => {
               workflow.invalidate();
@@ -487,44 +498,53 @@ export function MemoryImportSettings({
       ) : null}
       {busy ? (
         <Action
-          label="Stop import"
+          label={gt("Stop import")}
           onPress={() => {
             workflow.stop();
           }}
         />
       ) : null}
       <Action
-        label="Check saved import result"
+        label={gt("Check saved import result")}
         disabled={!allowed || !enabled || busy}
         onPress={() => void run(() => workflow.recover())}
       />
       {state.phase === "save_failed" ? (
         <Action
-          label="Retry saving import"
+          label={gt("Retry saving import")}
           disabled={!allowed || !enabled || busy}
           onPress={() => void run(() => workflow.retry())}
         />
       ) : null}
       {state.phase === "recovery" ? (
-        <Copy>Check the saved import result before continuing.</Copy>
+        <Copy>{gt("Check the saved import result before continuing.")}</Copy>
       ) : null}
       {state.message ? <Copy>{state.message}</Copy> : null}
       {state.phase === "completed" ? (
-        <Copy>Import completed. Accepted memories may still be processing or waiting to sync.</Copy>
+        <Copy>
+          {gt("Import completed. Accepted memories may still be processing or waiting to sync.")}
+        </Copy>
       ) : null}
       {state.phase === "partial" ? (
-        <Copy>Import stopped with partial progress. Preview again before importing more.</Copy>
+        <Copy>
+          {gt("Import stopped with partial progress. Preview again before importing more.")}
+        </Copy>
       ) : null}
       {state.receipt ? (
         <Copy>
-          {state.receipt.items.length} results in the latest batch; {state.receipt.remaining}{" "}
-          remaining. Completed batches: {state.settledChunks}. Accepted items may still be
-          processing.
+          {gt(
+            "{items} results in the latest batch; {remaining} remaining. Completed batches: {batches}. Accepted items may still be processing.",
+            {
+              items: state.receipt.items.length,
+              remaining: state.receipt.remaining,
+              batches: state.settledChunks,
+            },
+          )}
         </Copy>
       ) : null}
       {state.receipt ? (
         <>
-          <Copy>Totals across all import batches</Copy>
+          <Copy>{gt("Totals across all import batches")}</Copy>
           {memoryImportResultLines(state.totals).map((label) => (
             <Copy key={label}>{label}</Copy>
           ))}

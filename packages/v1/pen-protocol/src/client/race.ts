@@ -36,6 +36,7 @@ export interface SessionOptions {
   readonly factory: RelaySocketFactory;
   readonly clock: Clock;
   readonly random: Random;
+  readonly entitlementToken?: string | undefined;
 }
 
 export interface OpenedSession {
@@ -288,6 +289,7 @@ function dialAll(
           nodeId: options.nodeId,
           factory: options.factory,
           clock: options.clock,
+          entitlementToken: options.entitlementToken,
         }),
       };
     } catch (error) {

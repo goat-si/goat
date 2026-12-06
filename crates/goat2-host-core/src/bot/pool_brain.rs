@@ -8,12 +8,15 @@
 //!   holds, takes the brain over when the holder's lease ran out (the holder slept or went
 //!   offline: a new `lease_seq` and `fence`), and, as the primary computer (the one set, or the
 //!   Pool main bot's machine), asks a stand-in to hand the brain back. A worker never asks.
-//! - **Gate** ([`output_allowed`]): before the Pool's main bot replies or dispatches (the MCP
-//!   write fence, `Host::fence`), this machine must hold the brain and a quorum must confirm its
-//!   fence with [`BRAIN_CHECK_MARGIN_MS`] to spare (`ControlNode::check_brain_fence`). Anything
-//!   else refuses the write: a stale or expired fence (this machine slept and another took over),
-//!   no quorum in time, or no control record. So a main bot that wakes after a stand-in answered
-//!   cannot answer a second time.
+//! - **Gate** ([`output_allowed`]): before the Pool's main bot changes anything (every MCP tool
+//!   whose registry `effect` is not `read`, at the MCP router's chokepoint
+//!   `McpHost::brain_fence`, and again in the write fence `Host::fence` of the tools that take
+//!   it), this machine must hold the brain and a quorum must confirm its fence with
+//!   [`BRAIN_CHECK_MARGIN_MS`] to spare (`ControlNode::check_brain_fence`). Anything else
+//!   refuses the write: a stale or expired fence (this machine slept and another took over), no
+//!   quorum in time, or no control record. So a main bot that wakes after a stand-in answered
+//!   cannot answer a second time. The main bot answers on its session thread and on its channel
+//!   conversations ([`main_bot_of`]); both are gated.
 //! - **Permit** ([`BrainPermit`], [`output_still_valid`]): a live answer is good only until the
 //!   time the lease had left minus the margin, counted from before the check was sent, on both
 //!   this process's monotonic clock and the wall clock (which keeps running while a laptop
@@ -21,8 +24,32 @@
 //!   that paused or slept after its check writes nothing. The record keeps its clock at real
 //!   pace within `MAX_BRAIN_SKEW_MS` (goat2-control `state::pool_brain`), and the margin is at
 //!   least twice that, so no other machine can be granted the brain before the permit ends.
-//!   Dispatches to another machine are checked before they leave; the receiving machine does not
-//!   check the fence again (its dispatch code is outside the Pool's files).
+//!   For the same reason a later gate of the same thread reuses a permit that is still good under
+//!   the fence this machine still holds instead of asking the quorum again (the router's gates and
+//!   `Host::fence` of one call cost one check). An answer that arrives after the permit it allows
+//!   has ended (the machine paused or slept while it waited) confirms nothing. The router asks at
+//!   a call's entry and again right before its handler (after authorization, which may wait on a
+//!   person), and runs the handler inside the absolute end of the permit that check confirmed
+//!   ([`output_permit`], `goat2_engine_api::brain_deadline`): the effect sites check it right
+//!   before they act, inside the services that wait (the terminal service before it sends input,
+//!   clears, closes or starts a terminal; worktree removal before it stops sessions, prunes, and
+//!   right before the folder moves, and a cleanup sweep before each worktree; workspace writes
+//!   before the file is written; [`call_deadline_refusal`]); `Host::fence` takers check again at
+//!   their fence, and a screen cell of the main bot carries it into the cell runtime, which
+//!   refuses every input after it however late the cell started. Thread writes carry it into the
+//!   thread's actor (`core::commands::ask` wraps them in `Msg::Fenced`; taken after it they are
+//!   refused, and input, stop and interrupt check it again before they commit), and terminal
+//!   frames carry it to the socket writer, which never writes one after it. A receiving machine runs a
+//!   fenced request inside the deadline of its own confirmation, carried into the task a keyed
+//!   launch spawns, and checks it before it creates the thread, queues the input, stops,
+//!   interrupts, answers or wakes.
+//! - **Dispatch** ([`dispatch_fence`], [`verify_peer_fence`]): an agent-origin write to another
+//!   machine (`remote_dispatch`: launch, send, stop, interrupt, decision answer, report) from the
+//!   main bot carries this machine's `(bot id, machine, fence)` while its permit is good, and only
+//!   to a peer that advertises `remote_dispatch.brain_fence/1`. The receiving machine checks it
+//!   again against its own Pool record before it runs anything: the fence must be the live lease
+//!   of the Pen-proved sending machine with the margin to spare. A stale fence, a fence of another
+//!   machine, a receiver with the Pool off (it cannot check) and no quorum are refused there.
 //! - **Failover notice** ([`failover_notice`]): a request that needs a sleeping machine's own files,
 //!   login or browser is not run elsewhere silently; the notice names the machine that sleeps and
 //!   the one answering meanwhile.
@@ -37,10 +64,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{BotRole, ThreadId};
+use goat2_contracts::{BotProfile, BotRole, ThreadId, ThreadKind};
 use goat2_control::ControlNode;
 use goat2_control::node::{BrainFence, FenceCheckError};
 use goat2_control::state::{Command, MAX_BRAIN_SKEW_MS, PoolBrainLease, PoolRefusal, Response};
+use goat2_host_peer::rpc::PeerBrainFence;
 use serde::Serialize;
 
 use super::pool::{JoinJournal, LocalMain, PoolRole, read_journal};
@@ -63,6 +91,8 @@ const _: () = assert!(BRAIN_CHECK_MARGIN_MS >= 2 * MAX_BRAIN_SKEW_MS);
 pub struct BrainPermit {
     pub until: Instant,
     pub until_wall_ms: u64,
+    /// The fence the quorum confirmed.
+    pub fence: u64,
 }
 
 impl BrainPermit {
@@ -76,6 +106,7 @@ impl BrainPermit {
         Some(Self {
             until: sent + Duration::from_millis(left),
             until_wall_ms: sent_wall_ms.saturating_add(left),
+            fence: lease.fence,
         })
     }
 
@@ -395,7 +426,7 @@ pub(crate) fn brain_role(journal: &JoinJournal) -> PoolRole {
     }
 }
 
-fn set_held(host: &Host, held: Option<HeldBrain>) {
+pub(crate) fn set_held(host: &Host, held: Option<HeldBrain>) {
     *host.inner.bot.brain.lock().expect("brain") = held;
 }
 
@@ -539,9 +570,11 @@ pub(crate) async fn gate(
         .check(machine, held.fence, BRAIN_CHECK_MARGIN_MS)
         .await
     {
-        Ok(answer) if answer.live => {
-            BrainPermit::of(&answer, sent, sent_wall_ms).ok_or(BrainRefusal::Expired)
-        }
+        // An answer that arrives after its permit ended (the machine paused or slept while it
+        // waited) confirms nothing now: another machine may hold the brain by then.
+        Ok(answer) if answer.live => BrainPermit::of(&answer, sent, sent_wall_ms)
+            .filter(|p| p.valid_at(Instant::now(), now_ms()))
+            .ok_or(BrainRefusal::Expired),
         Ok(BrainFence { lease, .. }) => {
             // Never valid again under this fence: the next grant is a new one.
             if self::held(host).is_some_and(|h| h.fence == held.fence) {
@@ -581,7 +614,7 @@ async fn in_pool(host: &Host, journal: &JoinJournal) -> bool {
 
 /// Records what [`output_allowed`] decided for the write on `thread` now: `Some(None)` not
 /// gated, `Some(Some(_))` gated and confirmed, removed when refused.
-fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<BrainPermit>>) {
+pub(crate) fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<BrainPermit>>) {
     let mut permits = host.inner.bot.brain_permits.lock().expect("brain permits");
     match permit {
         Some(p) => {
@@ -593,14 +626,51 @@ fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<BrainPermit>
     }
 }
 
-/// Hook (the MCP write fence, `Host::fence`): whether a bot run on `thread` may reply or dispatch.
-/// Only the Pool's main bot on a machine with the Pool on is gated (see the module docs); a gated
-/// write's permit is kept for [`output_still_valid`].
+/// The Pool's main bot when it answers on `thread`: its session thread, or one of its channel
+/// conversations (a `kind: bot` thread whose parent is the main bot's session thread and whose
+/// `botId` is the main bot's, the rule `core::commands::is_bot_work_caller` reads). Any other
+/// thread, member bots' included, is not gated.
+pub(crate) fn main_bot_of(host: &Host, thread: &ThreadId) -> Option<BotProfile> {
+    if let Some(bot) = registry::bot_of_thread(host, thread) {
+        return (bot.role == BotRole::Main).then_some(bot);
+    }
+    let card = host.inner.store.card(thread)?;
+    if card.kind != ThreadKind::Bot {
+        return None;
+    }
+    let bot = registry::bot_of_thread(host, &card.parent.as_ref()?.thread_id)?;
+    (bot.role == BotRole::Main && card.bot_id.as_ref() == Some(&bot.bot_id)).then_some(bot)
+}
+
+/// A permit an earlier gate of `thread` recorded that is still good now under the fence this
+/// machine still holds on `machine`: by the permit's construction no other machine can be granted
+/// the brain before it ends, so a second write in that window needs no new quorum answer.
+fn reusable_permit(host: &Host, thread: &ThreadId, machine: &str) -> Option<BrainPermit> {
+    let permit = host
+        .inner
+        .bot
+        .brain_permits
+        .lock()
+        .expect("brain permits")
+        .get(thread)
+        .copied()
+        .flatten()?;
+    let held = held(host)?;
+    (held.machine == machine
+        && held.fence == permit.fence
+        && permit.valid_at(Instant::now(), now_ms()))
+    .then_some(permit)
+}
+
+/// Hook (the MCP router's chokepoint `McpHost::brain_fence` for every non-read tool, and the
+/// write fence `Host::fence`): whether a bot run on `thread` may change anything. Only the
+/// Pool's main bot ([`main_bot_of`]) on a machine with the Pool on is gated (see the module
+/// docs); a gated write's permit is kept for [`output_still_valid`] and [`dispatch_fence`].
 pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
     if !host.inner.bot.pool_on.load(Ordering::Relaxed) {
         return Ok(());
     }
-    if registry::bot_of_thread(host, thread).is_none_or(|b| b.role != BotRole::Main) {
+    if main_bot_of(host, thread).is_none() {
         return Ok(());
     }
     let decided = async {
@@ -617,6 +687,9 @@ pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(),
             cp.is_active().then(|| cp.node()).flatten().ok_or_else(|| {
                 BrainRefusal::Unconfirmed("the control record is not running".into())
             })?;
+        if let Some(permit) = reusable_permit(host, thread, &machine) {
+            return Ok(Some(permit));
+        }
         gate(host, &NodeBrain(node), &machine).await.map(Some)
     };
     match decided.await {
@@ -637,7 +710,7 @@ pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), B
     if !host.inner.bot.pool_on.load(Ordering::Relaxed) {
         return Ok(());
     }
-    if registry::bot_of_thread(host, thread).is_none_or(|b| b.role != BotRole::Main) {
+    if main_bot_of(host, thread).is_none() {
         return Ok(());
     }
     let permit = host
@@ -657,6 +730,220 @@ pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), B
             "no brain check preceded this write".into(),
         )),
     }
+}
+
+/// Hook (right before the mutation of an MCP handler that waited since the router's check, with no
+/// await between this and the write): refused once the brain deadline of the call this task runs
+/// has passed (`goat2_host_ports::brain_deadline`); None when it has not or the call is not gated.
+pub(crate) fn call_deadline_refusal() -> Option<crate::api::SurfaceResult> {
+    goat2_host_ports::brain_deadline::call_brain_deadline_passed().then(deadline_refusal)
+}
+
+/// The refusal of a write that comes after its call's brain deadline.
+pub(crate) fn deadline_refusal() -> crate::api::SurfaceResult {
+    crate::api::SurfaceResult::err(
+        crate::api::ErrorCode::FailedPrecondition,
+        "brain_fenced",
+        BrainRefusal::Expired.to_string(),
+        false,
+    )
+}
+
+/// Hook (right after a gated check of a bot run: the MCP router before a handler, a screen cell
+/// after its write fence): the permit that check confirmed, whose deadline bounds the writes that
+/// follow (`goat2_host_ports::brain_deadline`). None when the write is not gated; refused when
+/// the permit is gone.
+pub(crate) fn output_permit(
+    host: &Host,
+    thread: &ThreadId,
+) -> Result<Option<BrainPermit>, BrainRefusal> {
+    if !host.inner.bot.pool_on.load(Ordering::Relaxed) || main_bot_of(host, thread).is_none() {
+        return Ok(None);
+    }
+    let permit = host
+        .inner
+        .bot
+        .brain_permits
+        .lock()
+        .expect("brain permits")
+        .get(thread)
+        .copied();
+    match permit {
+        Some(None) => Ok(None),
+        Some(Some(p)) if p.valid_at(Instant::now(), now_ms()) => Ok(Some(p)),
+        Some(Some(_)) => Err(BrainRefusal::Expired),
+        None => Err(BrainRefusal::Unconfirmed(
+            "no brain check preceded this write".into(),
+        )),
+    }
+}
+
+/// Hook (an agent-origin write to another machine, right after the caller's write fence): the
+/// brain fence the request carries. None when the write is not gated (the Pool off, not the
+/// Pool's main bot, outside a Pool); this machine's held lease while the permit the fence
+/// recorded for `thread` is still good under it; refused otherwise (nothing is sent).
+pub(crate) fn dispatch_fence(
+    host: &Host,
+    thread: &ThreadId,
+) -> Result<Option<PeerBrainFence>, BrainRefusal> {
+    if !host.inner.bot.pool_on.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let Some(bot) = main_bot_of(host, thread) else {
+        return Ok(None);
+    };
+    let permit = host
+        .inner
+        .bot
+        .brain_permits
+        .lock()
+        .expect("brain permits")
+        .get(thread)
+        .copied();
+    let permit = match permit {
+        // Not gated (outside a Pool).
+        Some(None) => return Ok(None),
+        Some(Some(p)) if p.valid_at(Instant::now(), now_ms()) => p,
+        Some(Some(_)) => return Err(BrainRefusal::Expired),
+        None => {
+            return Err(BrainRefusal::Unconfirmed(
+                "no brain check preceded this dispatch".into(),
+            ));
+        }
+    };
+    match held(host) {
+        Some(h) if h.fence == permit.fence => Ok(Some(PeerBrainFence {
+            bot_id: bot.bot_id.as_str().to_owned(),
+            machine: h.machine,
+            fence: h.fence,
+        })),
+        // The keeper or another gate learned the fence is gone since this permit.
+        _ => Err(BrainRefusal::Stale { holder: None }),
+    }
+}
+
+/// Why a peer's agent-origin write is refused on this machine before it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PeerFenceRefusal {
+    /// The fence names another machine than the Pen-proved sender.
+    Mismatch { claimed: String },
+    /// The Pool is off here: this machine cannot check the Pool's brain.
+    PoolOff,
+    /// No quorum answered, or this machine's control record is not running (retryable).
+    Unverified(String),
+    /// The record does not confirm the fence: the sender's lease ran out or another machine took
+    /// the brain over (`holder`, if anyone holds it now).
+    Fenced { holder: Option<String> },
+}
+
+impl std::fmt::Display for PeerFenceRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Mismatch { claimed } => write!(
+                f,
+                "nothing ran: the request carries the brain fence of {claimed}, not of the machine that sent it"
+            ),
+            Self::PoolOff => write!(
+                f,
+                "nothing ran: the Pool is off on this machine, so it cannot check the Pool's brain fence this request carries"
+            ),
+            Self::Unverified(why) => write!(
+                f,
+                "nothing ran: this machine could not confirm the sender still answers for the Pool's main bot ({why})"
+            ),
+            Self::Fenced { holder: Some(h) } => write!(
+                f,
+                "nothing ran: the sender's brain lease is no longer live; {h} answers for the Pool's main bot now"
+            ),
+            Self::Fenced { holder: None } => write!(
+                f,
+                "nothing ran: the sender's brain lease is no longer live and no machine holds the Pool's brain right now"
+            ),
+        }
+    }
+}
+
+/// The receiver's check of a brain fence against a record (pure apart from the record): `fence`
+/// must name `peer` (the Pen-proved sender) and be its live lease with [`BRAIN_CHECK_MARGIN_MS`]
+/// to spare, as a quorum confirms it now. Returns the permit that confirmation gives (from before
+/// the check was sent), which bounds the writes the request then makes.
+pub(crate) async fn verify_fence_with(
+    record: Option<&impl BrainRecord>,
+    pool_on: bool,
+    peer: &str,
+    fence: &PeerBrainFence,
+) -> Result<BrainPermit, PeerFenceRefusal> {
+    if fence.machine != peer {
+        return Err(PeerFenceRefusal::Mismatch {
+            claimed: fence.machine.clone(),
+        });
+    }
+    if !pool_on {
+        return Err(PeerFenceRefusal::PoolOff);
+    }
+    let Some(record) = record else {
+        return Err(PeerFenceRefusal::Unverified(
+            "the control record is not running".into(),
+        ));
+    };
+    let (sent, sent_wall_ms) = (Instant::now(), now_ms());
+    match record
+        .check(&fence.machine, fence.fence, BRAIN_CHECK_MARGIN_MS)
+        .await
+    {
+        Ok(answer) if answer.live => match BrainPermit::of(&answer, sent, sent_wall_ms) {
+            Some(p) if p.valid_at(Instant::now(), now_ms()) => Ok(p),
+            // Live when the record answered, but the answer reached this machine after the time
+            // it allows (this machine paused or slept meanwhile): it confirms nothing now.
+            Some(_) => Err(PeerFenceRefusal::Unverified(
+                "the Pool's confirmation arrived after its time ran out".into(),
+            )),
+            None => Err(PeerFenceRefusal::Fenced { holder: None }),
+        },
+        Ok(BrainFence { lease, .. }) => Err(PeerFenceRefusal::Fenced {
+            holder: lease
+                .filter(|l| l.fence != fence.fence || l.holder_machine != fence.machine)
+                .map(|l| l.holder_machine),
+        }),
+        Err(e) => Err(PeerFenceRefusal::Unverified(e.to_string())),
+    }
+}
+
+/// Hook (the `/mesh/rpc` handler, before an agent-origin write runs): a request without a brain
+/// fence passes as before (not from the Pool's main bot, no deadline); one with a fence runs only
+/// when this machine's Pool record confirms it is the live lease of `peer`, the Pen-proved
+/// sender, and then inside the deadline of that confirmation (its writes check it right before
+/// they land, across waits and the tasks they spawn).
+pub(crate) async fn verify_peer_fence(
+    host: &Host,
+    peer: &str,
+    fence: Option<&PeerBrainFence>,
+) -> Result<Option<goat2_host_ports::brain_deadline::BrainDeadline>, PeerFenceRefusal> {
+    let Some(fence) = fence else {
+        return Ok(None);
+    };
+    let pool_on = host.inner.bot.pool_on.load(Ordering::Relaxed);
+    let record = if pool_on {
+        let cp = host.control_plane();
+        cp.is_active().then(|| cp.node()).flatten().map(NodeBrain)
+    } else {
+        None
+    };
+    let verdict = verify_fence_with(record.as_ref(), pool_on, peer, fence).await;
+    match &verdict {
+        Ok(_) => {
+            tracing::debug!(%peer, fence = fence.fence, "pool brain: peer dispatch fence confirmed")
+        }
+        Err(refusal) => {
+            tracing::info!(%peer, bot = %fence.bot_id, fence = fence.fence, %refusal, "pool brain: peer dispatch refused")
+        }
+    }
+    verdict.map(|p| {
+        Some(goat2_host_ports::brain_deadline::BrainDeadline {
+            until: p.until,
+            until_wall_ms: p.until_wall_ms,
+        })
+    })
 }
 
 /// Hook (Pool join start, switch on): runs the keeper while this machine is in a Pool.

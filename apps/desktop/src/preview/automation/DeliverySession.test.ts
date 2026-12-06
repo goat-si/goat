@@ -211,3 +211,129 @@ test("3-, 4- and 5-character values: overlapping fragments across calls cannot c
   assert.ok("delivery" in observe(all, page("t", "b", ["unrelated paragraph"])));
   assert.equal((observe(all, page("t", "a", ["cde"])) as { kind?: string }).kind, "refused");
 });
+
+test("BD-216: short/low-entropy/non-HttpOnly UI preference cookies (MDN & Amazon) and select labels never false-trigger redaction_refused", () => {
+  const all = sessions();
+  // Typical public-site cookies from MDN & Amazon (short, low-entropy, or non-HttpOnly UI/preference/analytics)
+  assert.equal(
+    all.remember(
+      "t",
+      ["on", "off", "true", "false", "yes", "no"],
+      [
+        { name: "theme", value: "light", httpOnly: false },
+        { name: "color_scheme", value: "dark", httpOnly: false },
+        { name: "mdn_theme", value: "os-default", httpOnly: false },
+        { name: "preferredlocale", value: "en-US" },
+        { name: "i18n-prefs", value: "USD" },
+        { name: "lc-main", value: "en_US" },
+        { name: "skin", value: "noskin" },
+        { name: "sp-cdn", value: "L5Z9:KR" },
+        { name: "timezone", value: "America/Los_Angeles", httpOnly: false },
+        { name: "ui_prefs", value: "theme=dark&lang=en-US&currency=USD", httpOnly: false },
+        { name: "OptanonConsent", value: "isGpcEnabled=0&datestamp=Sun+Dec+06+2026&version=6.33.0", httpOnly: false },
+        { name: "_ga", value: "GA1.1.123456789.1700000000", httpOnly: false },
+        { name: "custom_mode", value: "default-light-theme", httpOnly: false },
+      ],
+      { selectLabels: ["United States", "Relevance", "English"] },
+    ),
+    true,
+  );
+
+  // Public MDN Fetch API page & Amazon mechanical keyboard search page must NEVER refuse.
+  const mdn = observe(
+    all,
+    page("t", "mdn", [
+      "Fetch API - Web APIs | MDN",
+      "Switch between Light and Dark theme or os-default in en-us",
+      "America Los_Angeles default light theme true false yes no",
+    ]),
+  );
+  assert.ok("delivery" in mdn, JSON.stringify(mdn));
+
+  const amazon = observe(
+    all,
+    page("t", "amz", [
+      "Mechanical Keyboard - 89.99 usd - Sort by Relevance",
+      "Shipping to United States in English, noskin layout",
+    ]),
+  );
+  assert.ok("delivery" in amazon, JSON.stringify(amazon));
+});
+
+test("BD-216: real high-entropy session cookies & HttpOnly/CSRF tokens remain strictly fail-closed in coverage", () => {
+  // 1) HttpOnly high-entropy session cookie
+  const s1 = sessions();
+  const sessToken = "9f8e7d6c5b4a3210fedcba9876543210";
+  assert.equal(s1.remember("t", [], [{ name: "session_id", value: sessToken, httpOnly: true }]), true);
+  assert.ok("delivery" in observe(s1, page("t", "a", [sessToken.slice(0, 16) + " unrelated trailing words"])));
+  assert.equal((observe(s1, page("t", "b", [sessToken.slice(16) + " trailing"])) as { reason?: string }).reason, "redaction_refused");
+
+  // 2) Unspecified httpOnly (like Network.getCookies { name, value }) high-entropy session cookie
+  const s2 = sessions();
+  const sidToken = "s3ssionCookieValue42";
+  assert.equal(s2.remember("t", [], [{ name: "sid", value: sidToken }]), true);
+  assert.ok("delivery" in observe(s2, page("t", "a", [sidToken.slice(0, 10) + " unrelated trailing words"])));
+  assert.equal((observe(s2, page("t", "b", [sidToken.slice(10) + " trailing"])) as { reason?: string }).reason, "redaction_refused");
+
+  // 3) Non-HttpOnly CSRF token (credential-named, high entropy)
+  const s3 = sessions();
+  const csrfToken = "a8f9b2c3d4e5f6a7b8c9d0e1";
+  assert.equal(s3.remember("t", [], [{ name: "csrftoken", value: csrfToken, httpOnly: false }]), true);
+  assert.ok("delivery" in observe(s3, page("t", "a", [csrfToken.slice(0, 12) + " unrelated trailing words"])));
+  assert.equal((observe(s3, page("t", "b", [csrfToken.slice(12) + " trailing"])) as { reason?: string }).reason, "redaction_refused");
+
+  // 4) Filled secret cookie (even short) stays strictly fail-closed
+  const s4 = sessions();
+  assert.equal(s4.remember("t", [], [{ name: "otp", value: "481516", filled: true }]), true);
+  assert.ok("delivery" in observe(s4, page("t", "a", ["481 trailing"])));
+  assert.equal((observe(s4, page("t", "b", ["516 trailing"])) as { reason?: string }).reason, "redaction_refused");
+});
+
+test("BD-216 C-GATE R1: selectLabels cannot poison session.values against later real secret coverage", () => {
+  const all = sessions();
+  assert.equal(all.remember("t", [], [], { selectLabels: ["MySecret42!"] }), true);
+  // Same string later arrives as a real sensitive field value -> MUST enroll in session.coverage!
+  assert.equal(all.remember("t", ["MySecret42!"]), true);
+  assert.ok("delivery" in observe(all, page("t", "a", ["MySec trailing"])));
+  assert.equal((observe(all, page("t", "b", ["ret42! trailing"])) as { reason?: string }).reason, "redaction_refused");
+
+  // Also fails closed when history is incomplete before the upgrade.
+  const bounded = createDeliverySessions({
+    redactText,
+    replacement: REDACTION_REPLACEMENT,
+    limits: { ...DEFAULT_DELIVERY_LIMITS, maxHistoryTokens: 2 },
+  });
+  assert.equal(bounded.remember("t", [], [], { selectLabels: ["LateSecret99!"] }), true);
+  assert.ok("delivery" in observe(bounded, page("t", "a", ["alpha bravo charlie delta"])));
+  assert.equal(bounded.remember("t", ["LateSecret99!"]), false);
+  assert.equal((bounded.masking("t") as { reason?: string }).reason, "redaction_history_lost");
+});
+
+test("BD-216 C-GATE R1: non-filled / non-HttpOnly cookie cannot block later filled or HttpOnly upgrade", () => {
+  // 1) Short non-filled cookie observed first, later upgraded to filled: true -> upgrades masking + enrolls coverage!
+  const s1 = sessions();
+  assert.equal(s1.remember("t", [], [{ name: "otp", value: "481516" }]), true);
+  assert.equal(s1.remember("t", [], [{ name: "otp", value: "481516", filled: true }]), true);
+  // Filled substring masking works too (even embedded inside another word).
+  const embedded = observe(s1, page("t", "a", ["prefix481516suffix"]));
+  assert.ok("delivery" in embedded && !seen([embedded]).includes("481516"), JSON.stringify(embedded));
+  // Cross-call coverage refusal holds.
+  assert.ok("delivery" in observe(s1, page("t", "a", ["481 trailing"])));
+  assert.equal((observe(s1, page("t", "b", ["516 trailing"])) as { reason?: string }).reason, "redaction_refused");
+
+  // 2) Non-HttpOnly cookie observed first, later upgraded to httpOnly: true -> enrolls coverage!
+  const s2 = sessions();
+  const numericSess = "100200300400";
+  assert.equal(s2.remember("t", [], [{ name: "session_id", value: numericSess, httpOnly: false }]), true);
+  assert.equal(s2.remember("t", [], [{ name: "session_id", value: numericSess, httpOnly: true }]), true);
+  assert.ok("delivery" in observe(s2, page("t", "a", ["100200 trailing"])));
+  assert.equal((observe(s2, page("t", "b", ["300400 trailing"])) as { reason?: string }).reason, "redaction_refused");
+});
+
+test("BD-216 C-GATE R1: HttpOnly cookies >= 12 chars stay strictly fail-closed even with numeric/limited alphabet", () => {
+  const all = sessions();
+  const numericHttpOnly = "100200300400"; // 12 chars, only 5 unique digits
+  assert.equal(all.remember("t", [], [{ name: "session_id", value: numericHttpOnly, httpOnly: true }]), true);
+  assert.ok("delivery" in observe(all, page("t", "a", ["100200 trailing"])));
+  assert.equal((observe(all, page("t", "b", ["300400 trailing"])) as { reason?: string }).reason, "redaction_refused");
+});

@@ -73,6 +73,22 @@ describe("the Node relay socket factory meets the factory contract (network fixt
     const link = await dial.opened;
     expect(relay.upgrades[0]?.["sec-websocket-extensions"]).toBeUndefined();
     expect(relay.upgrades[0]?.["sec-websocket-protocol"]).toBeUndefined();
+    expect(relay.upgrades[0]?.["authorization"]).toBeUndefined();
+    link.close(1000);
+    expect(await (await relay.connection(1)).closeCode).toBe(1000);
+  });
+
+  it("sends Authorization Bearer header on real HTTP upgrade when entitlementToken is provided", async () => {
+    await using relay = await relayStandIn();
+    const dial = dialRelay({
+      relay: relay.origin,
+      nodeId: NODE,
+      factory: wsRelaySocketFactory,
+      clock: new ManualClock(),
+      entitlementToken: "ea-jwt-upgrade-proof",
+    });
+    const link = await dial.opened;
+    expect(relay.upgrades[0]?.["authorization"]).toBe("Bearer ea-jwt-upgrade-proof");
     link.close(1000);
     expect(await (await relay.connection(1)).closeCode).toBe(1000);
   });

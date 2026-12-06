@@ -33,6 +33,7 @@ import { useMobileBotRowSignals } from "./useMobileBotRowSignals";
 import { mobileGoatBotMemberPicture } from "./mobileGoatBotMembers";
 import { goatBotPicture } from "./goatBotAvatarPicture";
 import { MobileNeedsYouStrip } from "./MobileNeedsYouStrip";
+import { useSafeGT } from "../../i18n/safeGT";
 
 /** Servers without member bots keep New bot disabled. */
 const ignorePress = () => undefined;
@@ -42,6 +43,7 @@ export function MobileHomeSegments(props: {
   mode: MobileHomeMode;
   onSelect: (mode: MobileHomeMode) => void;
 }) {
+  const gt = useSafeGT();
   const { themeAppearance } = useAppearancePreferences();
   const dark = themeAppearance === "dark";
   return (
@@ -54,8 +56,8 @@ export function MobileHomeSegments(props: {
     >
       {(
         [
-          ["bot", "Bots"],
-          ["thread", "Threads"],
+          ["bot", gt("Bots")],
+          ["thread", gt("Threads")],
         ] as const
       ).map(([mode, label]) => (
         <Pressable
@@ -125,6 +127,7 @@ export function MobileBotRosterView(props: {
     readonly onRestoreDeleted: (bot: BotProfile) => void;
   };
 }) {
+  const gt = useSafeGT();
   const [hiddenOpen, setHiddenOpen] = useState(false);
   const insets = useSafeAreaInsets();
   // Like the other workspace lists: the last row clears the tab bar; iOS already insets the safe area.
@@ -203,7 +206,7 @@ export function MobileBotRosterView(props: {
                   accessibilityLabel={[
                     mainFaceLabel,
                     bot.profile?.name ?? "GOAT Bot",
-                    props.unread ? "unread" : null,
+                    props.unread ? gt("unread") : null,
                     ...(mainSignals?.spoken ?? []),
                     props.preview || null,
                   ]
@@ -245,7 +248,7 @@ export function MobileBotRosterView(props: {
                     </View>
                   ) : null}
                   {props.slackEnabled ? (
-                    <Text className="text-xs text-foreground-muted">Also in Slack</Text>
+                    <Text className="text-xs text-foreground-muted">{gt("Also in Slack")}</Text>
                   ) : null}
                 </Pressable>
               ))}
@@ -275,7 +278,7 @@ export function MobileBotRosterView(props: {
             className="min-h-[44px] justify-center px-4 py-3"
           >
             <Text className="text-foreground-muted">
-              Hidden bots ({props.members.hidden.length})
+              {gt("Hidden bots ({count})", { count: props.members.hidden.length })}
             </Text>
           </Pressable>
           {hiddenOpen
@@ -297,7 +300,7 @@ export function MobileBotRosterView(props: {
       {props.members && props.members.deleted.length > 0 ? (
         <View>
           <Text accessibilityRole="header" className="px-4 pt-3 text-foreground-muted">
-            Deleted bots
+            {gt("Deleted bots")}
           </Text>
           {props.members.canRestore && props.members.unavailable !== undefined ? (
             <Text
@@ -305,15 +308,17 @@ export function MobileBotRosterView(props: {
               importantForAccessibility="no-hide-descendants"
               className="px-4 text-sm text-foreground-muted"
             >
-              Restore: {props.members.unavailable.replace(/^Unavailable/, "unavailable")}
+              {gt("Restore: {reason}", {
+                reason: props.members.unavailable.replace(/^Unavailable/, "unavailable"),
+              })}
             </Text>
           ) : null}
           {props.members.deleted.map((profile) => (
             <View key={profile.botId} className="flex-row items-center pr-4">
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`${profile.name}, deleted`}
-                accessibilityHint="Opens its archived conversation"
+                accessibilityLabel={gt("{name}, deleted", { name: profile.name })}
+                accessibilityHint={gt("Opens its archived conversation")}
                 {...(props.members?.canRestore && props.members.unavailable === undefined
                   ? { onLongPress: () => props.members?.onRestoreDeleted(profile) }
                   : {})}
@@ -321,12 +326,12 @@ export function MobileBotRosterView(props: {
                 className="min-h-[44px] flex-1 flex-row items-center justify-between px-4 py-3"
               >
                 <Text className="text-foreground-muted">{profile.name}</Text>
-                <Text className="text-foreground-muted">Deleted</Text>
+                <Text className="text-foreground-muted">{gt("Deleted")}</Text>
               </Pressable>
               {props.members?.canRestore ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`Restore ${profile.name}`}
+                  accessibilityLabel={gt("Restore {name}", { name: profile.name })}
                   disabled={props.members.unavailable !== undefined}
                   accessibilityState={{ disabled: props.members.unavailable !== undefined }}
                   {...(props.members.unavailable === undefined
@@ -342,7 +347,7 @@ export function MobileBotRosterView(props: {
                         : "font-goat-medium text-foreground-muted"
                     }
                   >
-                    Restore
+                    {gt("Restore")}
                   </Text>
                 </Pressable>
               ) : null}
@@ -354,7 +359,7 @@ export function MobileBotRosterView(props: {
         {props.members ? (
           <>
             <Button
-              label="New bot"
+              label={gt("New bot")}
               icon="plus"
               disabled={!props.members.canCreate}
               fullWidth
@@ -365,7 +370,7 @@ export function MobileBotRosterView(props: {
             />
             {props.members.onTemplates && (
               <Button
-                label="From a template"
+                label={gt("From a template")}
                 fullWidth
                 disabled={!props.members.canCreate}
                 onPress={props.members.onTemplates}
@@ -384,11 +389,11 @@ export function MobileBotRosterView(props: {
           </>
         ) : (
           <Button
-            label="New bot · Unavailable"
+            label={gt("New bot · Unavailable")}
             icon="plus"
             disabled
             fullWidth
-            accessibilityHint="Update this computer to create more bots."
+            accessibilityHint={gt("Update this computer to create more bots.")}
             onPress={ignorePress}
           />
         )}
@@ -409,6 +414,7 @@ function MemberRow(props: {
   readonly onPress: () => void;
   readonly onLongPress: (() => void) | undefined;
 }) {
+  const gt = useSafeGT();
   const { bot } = props;
   const member = useMobileMemberStatus(bot);
   const { waitingState, latest, unread, status } = member;
@@ -432,15 +438,15 @@ function MemberRow(props: {
   const line =
     latestText !== ""
       ? latest?.author === "person"
-        ? `You: ${latestText}`
+        ? gt("You: {text}", { text: latestText })
         : latestText
       : bot.purpose.trim();
   // The state comes first and says waiting once, with its count; the badge stays silent.
   const label = [
     goatBotFaceSpoken(face.state, waitingCount),
     bot.name,
-    props.hidden ? "hidden" : null,
-    unread ? "unread" : null,
+    props.hidden ? gt("hidden") : null,
+    unread ? gt("unread") : null,
     ...(signals?.spoken ?? []),
     line || null,
   ]

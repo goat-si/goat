@@ -15,11 +15,20 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use goat2_contracts::{AgentCursorOwner, AgentCursorPhase, AgentCursorPoint, ThreadId};
+use goat2_contracts::{
+    AgentCursorOwner, AgentCursorPhase, AgentCursorPoint, AgentCursorSnapshot, PreviewFrameCursor,
+    PreviewFrameCursorPhase, ThreadId,
+};
 use serde_json::{Value, json};
 
-use super::cursor_sync::HostCursorConfig;
+use super::cursor_sync::{HostCursorConfig, HostCursorEmitter, HostCursorFrame};
+use super::live_frames::LiveFrameCursorCandidate;
 use crate::cursor::{CursorHideReason, CursorPhaseEvent};
+
+/// Canonical per-target key used for cross-OS daemon `host_cursor_frame` / `host_cursor_forget`.
+pub fn host_cursor_key(thread_id: &ThreadId, target_id: &str) -> String {
+    format!("{}:{target_id}", thread_id.as_str())
+}
 
 /// Bound macOS desktop window metadata for a screen cursor target.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +157,12 @@ pub struct NativeOverlayBridge {
     suppressed: Option<OverlaySuppression>,
     /// Whether the helper overlay panel may currently be visible on screen.
     visible_on_helper: bool,
+    /// Pending cross-OS daemon cursor keys that must be released via `host_cursor_forget` after
+    /// `unbind_target`, `unbind_thread`, `unbind_run`, `end_turn`, or suppression/emergency stop.
+    pending_cursor_forgets: Vec<String>,
+    /// Latest host-clock-stamped desktop cursor snapshot per `(thread_id, window_id)` for
+    /// single-clock pairing inside `LiveFramesHub::deliver`.
+    live_cursors: HashMap<(ThreadId, u64), LiveFrameCursorCandidate>,
 }
 
 impl NativeOverlayBridge {
@@ -176,17 +191,30 @@ impl NativeOverlayBridge {
 
     /// Removes a desktop target binding. If that target is currently shown, returns a non-fatal
     /// `hide` (`reason: "idle"`, per v1 `ComputerUseOverlay.ts:184-186` so the shared macOS helper
-    /// never interrupts its `McpNativeSession`).
+    /// never interrupts its `McpNativeSession`). Also queues `host_cursor_forget` for this target.
     pub fn unbind_target(&mut self, thread_id: &ThreadId, target_id: &str) -> Option<Value> {
         let key = (thread_id.clone(), target_id.to_owned());
-        self.bindings.remove(&key);
+        let removed_window = self.bindings.remove(&key).map(|b| b.window_id);
+        let had_binding = removed_window.is_some();
         self.active_tools.remove(&key);
         self.target_order.retain(|entry| entry != &key);
-        if self
+        if let Some(win_id) = removed_window {
+            let still_bound = self
+                .bindings
+                .iter()
+                .any(|((t, _), b)| t == thread_id && b.window_id == win_id);
+            if !still_bound {
+                self.live_cursors.remove(&(thread_id.clone(), win_id));
+            }
+        }
+        let was_active = self
             .active
             .as_ref()
-            .is_some_and(|a| &a.thread_id == thread_id && a.target_id == target_id)
-        {
+            .is_some_and(|a| &a.thread_id == thread_id && a.target_id == target_id);
+        if had_binding || was_active {
+            self.push_cursor_forget(host_cursor_key(thread_id, target_id));
+        }
+        if was_active {
             self.active = None;
             self.visible_on_helper = false;
             return Some(json!({"op": "hide", "reason": "idle"}));
@@ -196,16 +224,25 @@ impl NativeOverlayBridge {
 
     /// Clears all desktop bindings for a thread (e.g., thread/foreground end). Uses `reason:
     /// "idle"` so the shared macOS helper does not terminate its `McpNativeSession` for other
-    /// active threads (v1 `ComputerUseOverlay.ts:184-186`).
+    /// active threads (v1 `ComputerUseOverlay.ts:184-186`). Also queues `host_cursor_forget` for
+    /// every unbound target in the thread.
     pub fn unbind_thread(&mut self, thread_id: &ThreadId) -> Option<Value> {
+        let unbound_keys: Vec<String> = self
+            .bindings
+            .keys()
+            .filter(|(t, _)| t == thread_id)
+            .map(|(t, target)| host_cursor_key(t, target))
+            .collect();
         self.bindings.retain(|(t, _), _| t != thread_id);
         self.active_tools.retain(|(t, _), _| t != thread_id);
         self.target_order.retain(|(t, _)| t != thread_id);
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|a| &a.thread_id == thread_id)
-        {
+        self.live_cursors.retain(|(t, _), _| t != thread_id);
+        for k in unbound_keys {
+            self.push_cursor_forget(k);
+        }
+        if let Some(active) = self.active.as_ref().filter(|a| &a.thread_id == thread_id) {
+            let active_key = host_cursor_key(&active.thread_id, &active.target_id);
+            self.push_cursor_forget(active_key);
             self.active = None;
             self.visible_on_helper = false;
             return Some(json!({"op": "hide", "reason": "idle"}));
@@ -262,14 +299,59 @@ impl NativeOverlayBridge {
     /// launch-only, or post-screenshot overlays with no active phase entry). Uses `reason: "idle"`
     /// so the shared macOS helper does not terminate its `McpNativeSession`.
     pub fn unbind_run(&mut self, run_id: &str) -> Option<Value> {
-        if self
+        self.live_cursors.retain(|_, candidate| {
+            candidate
+                .snapshot
+                .as_ref()
+                .is_none_or(|snap| snap.identity.run_id.as_str() != run_id)
+        });
+        if let Some(active) = self
             .active
             .as_ref()
-            .is_some_and(|a| a.run_id.as_deref() == Some(run_id))
+            .filter(|a| a.run_id.as_deref() == Some(run_id))
         {
+            let key = host_cursor_key(&active.thread_id, &active.target_id);
+            self.push_cursor_forget(key);
             self.active = None;
             self.visible_on_helper = false;
             return Some(json!({"op": "hide", "reason": "idle"}));
+        }
+        None
+    }
+
+    /// Ends a turn for `thread_id` / `turn_id`: hides any active overlay for that turn on the
+    /// macOS fd-3 helper and queues `host_cursor_forget` keys for daemon-backed transports.
+    pub fn end_turn(&mut self, thread_id: &ThreadId, turn_id: &str) -> Option<Value> {
+        let mut turn_keys: Vec<String> = self
+            .owners
+            .keys()
+            .filter(|k| k.turn_id == turn_id)
+            .map(|k| host_cursor_key(thread_id, &k.target_id))
+            .collect();
+        self.owners.retain(|k, _| k.turn_id != turn_id);
+        self.owner_order.retain(|k| k.turn_id != turn_id);
+        self.turn_active.retain(|k, _| k.turn_id != turn_id);
+        self.turn_order.retain(|k| k.turn_id != turn_id);
+        self.live_cursors.retain(|(t, _), candidate| {
+            t != thread_id
+                || candidate
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|snap| snap.identity.turn_id != turn_id)
+        });
+        let matches_active = self.active.as_ref().is_some_and(|a| {
+            &a.thread_id == thread_id && a.identity.as_ref().is_none_or(|id| id.turn_id == turn_id)
+        });
+        if matches_active && let Some(active) = self.active.take() {
+            turn_keys.push(host_cursor_key(&active.thread_id, &active.target_id));
+            self.visible_on_helper = false;
+            for key in turn_keys {
+                self.push_cursor_forget(key);
+            }
+            return Some(json!({"op": "hide", "reason": "idle"}));
+        }
+        for key in turn_keys {
+            self.push_cursor_forget(key);
         }
         None
     }
@@ -283,6 +365,75 @@ impl NativeOverlayBridge {
         self.active = None;
         self.capturing = 0;
         self.visible_on_helper = false;
+        self.pending_cursor_forgets.clear();
+        self.live_cursors.clear();
+    }
+
+    /// Returns the latest active host-clock-stamped cursor candidate for `(thread_id, window_id)`
+    /// unless a safety suppression is holding the overlay hidden.
+    pub fn live_cursor_for(
+        &self,
+        thread_id: &ThreadId,
+        window_id: u64,
+    ) -> Option<LiveFrameCursorCandidate> {
+        if self.suppressed.is_some() {
+            return None;
+        }
+        self.live_cursors
+            .get(&(thread_id.clone(), window_id))
+            .cloned()
+    }
+
+    /// Drains cursor keys queued for `host_cursor_forget` on daemon-backed transports (Windows,
+    /// Linux, and daemon-backed macOS) after unbind, turn-end, or safety suppression transitions.
+    pub fn drain_pending_cursor_forgets(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_cursor_forgets)
+    }
+
+    /// Projects the currently active desktop overlay state into a monotonic cross-OS
+    /// [HostCursorFrame] at global screen coordinates `(x, y)` for daemon-backed transports.
+    ///
+    /// Returns `None` if no target is active, if `(x, y)` is non-finite, or if capture/suppression
+    /// is holding the cursor hidden (in which case a `visible: false` frame is emitted only when
+    /// explicitly requested via [Self::build_hidden_host_cursor_frame]).
+    pub fn build_active_host_cursor_frame(
+        &self,
+        emitter: &mut HostCursorEmitter,
+        config: &HostCursorConfig,
+        x: f64,
+        y: f64,
+    ) -> Option<HostCursorFrame> {
+        let active = self.active.as_ref()?;
+        let key = host_cursor_key(&active.thread_id, &active.target_id);
+        let visible = self.capturing == 0
+            && self.suppressed.is_none()
+            && !is_hidden_phase(&active.phase)
+            && config.show_agent_cursor
+            && config.agent_cursor_enabled
+            && active.overlay_enabled;
+        let pressed = visible && matches!(active.phase, AgentCursorPhase::Acting);
+        emitter.next_frame(&key, x, y, visible, pressed)
+    }
+
+    fn push_cursor_forget(&mut self, key: String) {
+        if !key.trim().is_empty() && !self.pending_cursor_forgets.contains(&key) {
+            self.pending_cursor_forgets.push(key);
+        }
+    }
+
+    fn queue_all_active_forgets(&mut self) {
+        let keys: Vec<String> = self
+            .bindings
+            .keys()
+            .map(|(t, target)| host_cursor_key(t, target))
+            .collect();
+        for key in keys {
+            self.push_cursor_forget(key);
+        }
+        if let Some(active) = self.active.as_ref() {
+            let active_key = host_cursor_key(&active.thread_id, &active.target_id);
+            self.push_cursor_forget(active_key);
+        }
     }
 
     fn accepts_scoped(
@@ -429,6 +580,8 @@ impl NativeOverlayBridge {
                         .is_none_or(|active_id| same_owner(active_id, identity))
             });
             self.record_scoped(identity, true);
+            self.live_cursors
+                .remove(&(event.thread_id.clone(), binding.window_id));
             if is_currently_shown {
                 self.active = None;
                 self.visible_on_helper = false;
@@ -474,6 +627,33 @@ impl NativeOverlayBridge {
                     .is_some_and(|active_id| !same_owner(active_id, identity))
             });
         self.record_scoped(identity, false);
+        if !event.overlay_only {
+            let observed_at_ms = super::live_frames::wall_ms();
+            let snapshot = AgentCursorSnapshot {
+                identity: identity.clone(),
+                phase: phase.clone(),
+                point: carried_point,
+                label: event.snapshot.label.clone(),
+                needs_you: event.snapshot.needs_you,
+            };
+            let legacy_cursor = carried_point.map(|point| PreviewFrameCursor {
+                window_id: binding.window_id,
+                point,
+                phase: match phase {
+                    AgentCursorPhase::Resting => PreviewFrameCursorPhase::Resting,
+                    _ => PreviewFrameCursorPhase::Acting,
+                },
+            });
+            self.live_cursors.insert(
+                (event.thread_id.clone(), binding.window_id),
+                LiveFrameCursorCandidate {
+                    window_id: Some(binding.window_id),
+                    cursor_at_ms: Some(observed_at_ms),
+                    legacy_cursor,
+                    snapshot: Some(snapshot),
+                },
+            );
+        }
         if is_other_run_overlay_toggle {
             if let Some(active) = self.active.as_mut() {
                 active.overlay_enabled = event.overlay_enabled;
@@ -568,6 +748,7 @@ impl NativeOverlayBridge {
     /// stop, screen lock, human-input pause) without leaving a sticky suppression flag inside
     /// the bridge (the engine gates `show` dynamically against its live atomic/pause flags).
     pub fn clear_active_for_suppression(&mut self) {
+        self.queue_all_active_forgets();
         self.active = None;
         self.turn_active.clear();
         self.turn_order.clear();
@@ -575,10 +756,12 @@ impl NativeOverlayBridge {
     }
 
     /// Updates host-level suppression (emergency stop, screen lock, human input pause).
-    /// Entering suppression clears active visibility and emits a safety `hide`.
+    /// Entering suppression clears active visibility, queues `host_cursor_forget` for tracked
+    /// targets, and emits a safety `hide`.
     pub fn set_suppressed(&mut self, suppression: Option<OverlaySuppression>) -> Option<Value> {
         self.suppressed = suppression;
         if let Some(sup) = suppression {
+            self.queue_all_active_forgets();
             self.active = None;
             self.turn_active.clear();
             self.turn_order.clear();

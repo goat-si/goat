@@ -3,11 +3,14 @@ import type { AgentCursorSnapshot } from "./AgentCursorSnapshot.ts";
 import type { AttentionGap } from "./AttentionGap.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
+import type { BotProposal } from "./BotProposal.ts";
+import type { BotWorkRow } from "./BotWorkRow.ts";
 import type { BrowserTabOwner } from "./BrowserTabOwner.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardKey } from "./CardKey.ts";
 import type { ChannelAttentionEvent } from "./ChannelAttentionEvent.ts";
 import type { ClientAppearanceSettings } from "./ClientAppearanceSettings.ts";
+import type { CodeJoinRequest } from "./CodeJoinRequest.ts";
 import type { CommandError } from "./CommandError.ts";
 import type { CommandValue } from "./CommandValue.ts";
 import type { ContentStreamKind } from "./ContentStreamKind.ts";
@@ -35,6 +38,8 @@ import type { InheritedHistory } from "./InheritedHistory.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { LaunchFoldSummary } from "./LaunchFoldSummary.ts";
+import type { LiveViewControlState } from "./LiveViewControlState.ts";
+import type { LocalGitCommitList } from "./LocalGitCommitList.ts";
 import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
@@ -112,6 +117,12 @@ remoteMarkRead?: boolean,
  */
 remoteThreadCommands?: boolean,
 /**
+ * This host runs the bot model policy ([crate::BOT_MODEL_POLICY_CAPABILITY]): approved
+ * fallbacks, `send_input.modelOverride`, structured model refusals and
+ * `run.accepted.actualExecution`. Omitted when false.
+ */
+botModelPolicy?: boolean,
+/**
  * This host forwards `delete_thread` and `archive_thread` naming another machine to that
  * machine (a host before this field refuses the `machine` field). Omitted when false.
  */
@@ -127,6 +138,19 @@ remoteSideChatFork?: boolean,
  * that machine (a host before this field refuses the `machine` field). Omitted when false.
  */
 remoteMoreThreadCommands?: boolean,
+/**
+ * This host forwards workspace status, restore, change and handoff to the thread's machine.
+ * Omitted when false; older hosts refuse the machine field.
+ */
+remoteThreadWorkspace?: boolean,
+/**
+ * This host forwards thread-targeted worktree removal to its owning machine.
+ */
+remoteRemoveWorktree?: boolean,
+/**
+ * This host forwards merge back and memory receipt requests to the thread owner.
+ */
+remoteMergeAndReceipts?: boolean,
 /**
  * True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
  * false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
@@ -147,6 +171,10 @@ remoteSettings?: boolean,
  * when false, as a host before this field sends.
  */
 keybindings?: boolean,
+/**
+ * This host accepts `measure_storage`. Omitted on older hosts.
+ */
+storageMeasure?: boolean,
 /**
  * This host sends a person's answer to a secret request of a thread on another machine
  * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
@@ -230,6 +258,10 @@ computerUsePermissionGuide?: boolean,
  */
 screenRelay?: boolean,
 /**
+ * The relay accepts redacted browser-owner metadata on tab events.
+ */
+screenRelayOwnerMetadata?: boolean,
+/**
  * True while a desktop adapter is attached to this host's screen relay, so screen cells
  * can drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends
  * it only when both hold, and a client ignores it without `screenRelay`. Omitted when
@@ -280,10 +312,45 @@ remoteThreadContext?: boolean,
  */
 botStallAlerts?: boolean,
 /**
+ * True when run-fenced Stop on a watchdog notice is available.
+ */
+botStallStop?: boolean,
+/**
+ * True when this host keeps the bot work ledger (`GOAT2_BOT_WATCHDOG`) and serves its rows
+ * (`list_bot_work`, `bot_work_changed`). Omitted when false.
+ */
+botWorkLedger?: boolean,
+/**
  * True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
  * The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
  */
 sshConnect?: boolean,
+/**
+ * This host supports listing and resolving bot proposals.
+ */
+botProposals?: boolean,
+/**
+ * True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted
+ * when false, as a host before this field sends.
+ */
+tailnetPeers?: boolean,
+/**
+ * True when this host answers `code_join_start`, `code_join_finish` and `code_join_answer` (Pen v1.10
+ * code join). Omitted when false, as a host before this field sends.
+ */
+codeJoin?: boolean,
+/**
+ * Machines waiting to join this fleet through this machine with a code (the Home's dock, J4), soonest to
+ * expire first; at most 4. Omitted when none.
+ */
+codeJoins?: Array<CodeJoinRequest>,
+/**
+ * True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
+ * work when they narrow). The bot Tools editor shows only then: an older host drops the
+ * field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,
+ * `GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.
+ */
+botTools?: boolean,
 /**
  * True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
  * Omitted when false, as a host before this field sends.
@@ -415,6 +482,10 @@ card?: ThreadCard,
  */
 fold?: Fold, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number,
 /**
+ * Redacted navigation metadata, present only for an agent-owned tab.
+ */
+title?: string, url?: string,
+/**
  * True on a closing transition; the tab is absent from later replays.
  */
 closed?: boolean, } | { "type": "browser_tab_owners_caught_up", subId: string, threadId: ThreadId,
@@ -445,7 +516,7 @@ replace?: true, } | { "type": "page",
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "vcs_diff",
+machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -461,7 +532,7 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileConte
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "screen_tab_cancel", id: ScreenRelayRequestId, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "vcs_status_changed",
+machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_proposal_changed", subId: string, proposal: BotProposal, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "bot_work_changed", subId: string, botId: BotId, rows: Array<BotWorkRow>, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "screen_tab_cancel", id: ScreenRelayRequestId, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "vcs_status_changed",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -478,4 +549,4 @@ updateKind?: VcsStatusUpdateKind, status: GitStatusResult, } | { "type": "vcs_br
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "pull_request_refreshes", subId: string, epoch: number, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "keybindings_updated", rules: Array<KeybindingEntry>, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, };
+machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "pull_request_refreshes", subId: string, epoch: number, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "keybindings_updated", rules: Array<KeybindingEntry>, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, } | { "type": "live_view_control_changed", control: LiveViewControlState, };

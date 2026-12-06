@@ -9,6 +9,8 @@
 //! contents. All calls here touch the disk: run them on a blocking thread.
 
 use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -25,11 +27,13 @@ use super::paths;
 /// v1 `PROJECT_READ_FILE_MAX_BYTES` (WorkspaceFileSystem.ts:70): the most a whole-file read returns.
 pub const READ_MAX_BYTES: u64 = limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES as u64;
 
-/// v1 `ProjectFileFailure` (packages/contracts/src/project.ts:482-491).
+/// v1 `ProjectFileFailure` (packages/contracts/src/project.ts:482-491), plus `PermissionDenied`
+/// for OS `EACCES`/`EPERM` reads so the UI never shows a generic read failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileFailure {
     WorkspacePathOutsideRoot,
     ResolvedPathOutsideRoot,
+    PermissionDenied,
     PathNotFile,
     BinaryFile,
     ChangedOnDisk,
@@ -43,6 +47,7 @@ impl FileFailure {
         match self {
             Self::WorkspacePathOutsideRoot => "workspace_path_outside_root",
             Self::ResolvedPathOutsideRoot => "resolved_path_outside_root",
+            Self::PermissionDenied => "permission_denied",
             Self::PathNotFile => "path_not_file",
             Self::BinaryFile => "binary_file",
             Self::ChangedOnDisk => "changed_on_disk",
@@ -57,6 +62,7 @@ impl FileFailure {
         match self {
             Self::WorkspacePathOutsideRoot => "The file is outside the workspace.",
             Self::ResolvedPathOutsideRoot => "The file resolves outside the workspace.",
+            Self::PermissionDenied => "Permission denied reading the file.",
             Self::PathNotFile => "The path is not a file.",
             Self::BinaryFile => "The file is binary and cannot be shown as text.",
             Self::ChangedOnDisk => "The file changed on disk.",
@@ -68,9 +74,9 @@ impl FileFailure {
 
     fn code(self) -> AgentSurfaceErrorCode {
         match self {
-            Self::WorkspacePathOutsideRoot | Self::ResolvedPathOutsideRoot => {
-                AgentSurfaceErrorCode::PermissionDenied
-            }
+            Self::WorkspacePathOutsideRoot
+            | Self::ResolvedPathOutsideRoot
+            | Self::PermissionDenied => AgentSurfaceErrorCode::PermissionDenied,
             Self::PathNotFile | Self::BinaryFile | Self::UnsupportedTextFormat => {
                 AgentSurfaceErrorCode::FailedPrecondition
             }
@@ -97,6 +103,14 @@ fn failed<T>(_: impl std::fmt::Debug) -> Outcome<T> {
     Err(FileFailure::OperationFailed)
 }
 
+fn io_failed<T>(e: io::Error) -> Outcome<T> {
+    match e.kind() {
+        io::ErrorKind::NotFound => Err(FileFailure::DeletedOnDisk),
+        io::ErrorKind::PermissionDenied => Err(FileFailure::PermissionDenied),
+        _ => Err(FileFailure::OperationFailed),
+    }
+}
+
 /// v1 `workspaceFileVersion` (atomicWorkspaceWrite.ts:56-58).
 pub fn version_of(bytes: &[u8]) -> String {
     use sha2::Digest;
@@ -109,22 +123,382 @@ fn not_found(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::NotFound
 }
 
-/// `root` is `path` or contains it (both canonical).
 /// The host data folder's subfolder that holds GOAT's managed worktrees by default
 /// (worktree/wiring.rs): user workspaces, readable like any other (review on f90cd1e04).
 pub const MANAGED_WORKTREES: &str = "worktrees";
 
-/// `path` is the host's own data (inside `internal`, the canonical data folder), outside the managed
-/// worktrees kept there. Host state (host.json, secrets, provider homes, keys, threads, logs) is never
-/// readable; a worktree's files are.
-fn internal_hit(internal: &Path, path: &Path) -> bool {
-    inside(internal, path) && !inside(&internal.join(MANAGED_WORKTREES), path)
+const MAX_SYMLINK_HOPS: usize = 40;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum InternalPlace {
+    Outside,
+    DataRoot,
+    WorktreesRoot,
+    Worktree,
+    DataSecret,
+    SystemForbidden,
 }
 
-/// The canonical data folder, when one is configured. A configured folder that cannot be resolved
-/// refuses the read instead of skipping the check (review on 05762a37d).
-fn internal_dir(internal: Option<&Path>) -> Outcome<Option<PathBuf>> {
-    internal.map(fs::canonicalize).transpose().or_else(failed)
+#[derive(Debug)]
+struct InternalData {
+    data: PathBuf,
+    worktrees: PathBuf,
+    #[cfg(unix)]
+    data_id: (u64, u64),
+    #[cfg(unix)]
+    worktrees_id: Option<(u64, u64)>,
+    #[cfg(not(unix))]
+    data_folded: String,
+    #[cfg(not(unix))]
+    worktrees_folded: String,
+}
+
+/// Guards the host's own data folder (outside managed worktrees) and Unix fd pseudo-paths
+/// (`/dev/fd`, `/proc/{self,thread-self,<pid>}/fd`, matching GOAT 1 `serverInternalPaths.ts:24-25`).
+///
+/// On Unix, identity is checked by both canonical path and `(dev, ino)` so case-insensitive mounts
+/// (`ext4 casefold`, exFAT, SMB, APFS) cannot bypass it with alternate spellings; elsewhere by
+/// case-folded paths with any `\\?\` prefix stripped.
+#[derive(Debug)]
+pub(crate) struct InternalGuard {
+    data: Option<InternalData>,
+}
+
+enum OwnedComponent {
+    Prefix(OsString),
+    RootDir,
+    CurDir,
+    ParentDir,
+    Normal(OsString),
+}
+
+impl From<Component<'_>> for OwnedComponent {
+    fn from(component: Component<'_>) -> Self {
+        match component {
+            Component::Prefix(p) => Self::Prefix(p.as_os_str().to_os_string()),
+            Component::RootDir => Self::RootDir,
+            Component::CurDir => Self::CurDir,
+            Component::ParentDir => Self::ParentDir,
+            Component::Normal(s) => Self::Normal(s.to_os_string()),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn unix_identity(meta: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+#[cfg(not(unix))]
+fn fold_non_unix_path(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('/', "\\");
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    s.trim_end_matches('\\').to_lowercase()
+}
+
+/// GOAT 1 `serverInternalPaths.ts:24-25`: `/dev/fd` (and Linux `/proc/{self,thread-self,<pid>}/fd`)
+/// expose open host descriptors without resolving to the underlying file's real path.
+#[cfg(unix)]
+fn is_forbidden_system_path(path: &Path) -> bool {
+    let mut comps = path.components();
+    if !matches!(comps.next(), Some(Component::RootDir)) {
+        return false;
+    }
+    let Some(Component::Normal(first)) = comps.next() else {
+        return false;
+    };
+    let Some(Component::Normal(second)) = comps.next() else {
+        return false;
+    };
+    let first = first.to_string_lossy();
+    let second = second.to_string_lossy();
+    if first.eq_ignore_ascii_case("dev") && second.eq_ignore_ascii_case("fd") {
+        return true;
+    }
+    if first == "proc"
+        && (second == "self"
+            || second == "thread-self"
+            || second.parse::<u32>().ok() == Some(std::process::id()))
+        && let Some(Component::Normal(third)) = comps.next()
+    {
+        let third = third.to_string_lossy();
+        if third == "fd" || third == "fdinfo" {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(unix))]
+fn is_forbidden_system_path(_: &Path) -> bool {
+    false
+}
+
+impl InternalGuard {
+    /// Builds a guard for `internal`, failing closed if a configured data folder cannot be
+    /// resolved or identified (review on 05762a37d).
+    pub(crate) fn new(internal: Option<&Path>) -> Outcome<Self> {
+        let Some(internal) = internal else {
+            return Ok(Self { data: None });
+        };
+        let data = fs::canonicalize(internal).or_else(failed)?;
+        let worktrees = data.join(MANAGED_WORKTREES);
+        #[cfg(unix)]
+        let inner = {
+            let data_id = unix_identity(&fs::metadata(&data).or_else(failed)?);
+            let worktrees_id = fs::metadata(&worktrees).ok().map(|m| unix_identity(&m));
+            InternalData {
+                data,
+                worktrees,
+                data_id,
+                worktrees_id,
+            }
+        };
+        #[cfg(not(unix))]
+        let inner = {
+            let data_folded = fold_non_unix_path(&data);
+            let worktrees_folded = fold_non_unix_path(&worktrees);
+            InternalData {
+                data,
+                worktrees,
+                data_folded,
+                worktrees_folded,
+            }
+        };
+        Ok(Self { data: Some(inner) })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn data_id(&self) -> Option<(u64, u64)> {
+        self.data.as_ref().map(|d| d.data_id)
+    }
+
+    #[cfg(unix)]
+    fn canonicalize_known_step(&self, next: PathBuf, meta: &fs::Metadata) -> PathBuf {
+        if let Some(d) = &self.data {
+            let id = unix_identity(meta);
+            if id == d.data_id {
+                return d.data.clone();
+            }
+            if Some(id) == d.worktrees_id {
+                return d.worktrees.clone();
+            }
+        }
+        next
+    }
+
+    #[cfg(not(unix))]
+    fn canonicalize_known_step(&self, next: PathBuf, _meta: &fs::Metadata) -> PathBuf {
+        next
+    }
+
+    fn place(&self, path: &Path) -> InternalPlace {
+        if is_forbidden_system_path(path) {
+            return InternalPlace::SystemForbidden;
+        }
+        let Some(d) = &self.data else {
+            return InternalPlace::Outside;
+        };
+        #[cfg(unix)]
+        {
+            if path == d.data {
+                return InternalPlace::DataRoot;
+            }
+            if path == d.worktrees {
+                return InternalPlace::WorktreesRoot;
+            }
+            if inside(&d.worktrees, path) {
+                return InternalPlace::Worktree;
+            }
+            if inside(&d.data, path) {
+                return InternalPlace::DataSecret;
+            }
+            for (depth, ancestor) in path.ancestors().enumerate() {
+                let Ok(meta) = fs::symlink_metadata(ancestor) else {
+                    continue;
+                };
+                let id = unix_identity(&meta);
+                if Some(id) == d.worktrees_id {
+                    return if depth == 0 {
+                        InternalPlace::WorktreesRoot
+                    } else {
+                        InternalPlace::Worktree
+                    };
+                }
+                if id == d.data_id {
+                    return if depth == 0 {
+                        InternalPlace::DataRoot
+                    } else {
+                        InternalPlace::DataSecret
+                    };
+                }
+            }
+            InternalPlace::Outside
+        }
+        #[cfg(not(unix))]
+        {
+            let folded = fold_non_unix_path(path);
+            if folded == d.data_folded {
+                return InternalPlace::DataRoot;
+            }
+            if folded == d.worktrees_folded {
+                return InternalPlace::WorktreesRoot;
+            }
+            if folded
+                .strip_prefix(&d.worktrees_folded)
+                .is_some_and(|rest| rest.starts_with('\\'))
+            {
+                return InternalPlace::Worktree;
+            }
+            if folded
+                .strip_prefix(&d.data_folded)
+                .is_some_and(|rest| rest.starts_with('\\'))
+            {
+                return InternalPlace::DataSecret;
+            }
+            InternalPlace::Outside
+        }
+    }
+
+    /// True if a resolved/canonical path must not be accessed (inside host data outside a managed
+    /// worktree, the `worktrees` container itself, or `/dev/fd` / `/proc/*/fd`).
+    pub(crate) fn is_blocked_resolved(&self, real: &Path) -> bool {
+        !matches!(
+            self.place(real),
+            InternalPlace::Outside | InternalPlace::Worktree
+        )
+    }
+
+    /// True if a direct directory entry (file or folder) must be hidden from listings.
+    pub(crate) fn blocks_entry(&self, child: &Path) -> bool {
+        if is_forbidden_system_path(child) {
+            return true;
+        }
+        #[cfg(unix)]
+        if let Some(d) = &self.data
+            && let Ok(meta) = fs::symlink_metadata(child)
+        {
+            let id = unix_identity(&meta);
+            if id == d.data_id || Some(id) == d.worktrees_id {
+                return true;
+            }
+        }
+        self.is_blocked_resolved(child)
+    }
+
+    /// Component-by-component walk of `candidate` resolving symlinks (including dangling ones via
+    /// `read_link`) BEFORE popping `..`, so `symlink/..`, dangling symlinks, case-insensitive
+    /// spellings, and missing/unreadable entries inside host `internal` or `/dev/fd` are refused
+    /// before `canonicalize` can act as an existence or permission oracle.
+    ///
+    /// If `allowed_network_root` is `None`, any symlink targeting a Windows network/device path is
+    /// also refused before `canonicalize` can contact it.
+    pub(crate) fn hits_candidate(
+        &self,
+        candidate: &Path,
+        allowed_network_root: Option<&Path>,
+    ) -> bool {
+        let mut queue: VecDeque<OwnedComponent> =
+            candidate.components().map(OwnedComponent::from).collect();
+        let mut current = PathBuf::new();
+        let mut symlink_hops = 0usize;
+        let mut touched_internal = false;
+
+        while let Some(component) = queue.pop_front() {
+            match component {
+                OwnedComponent::Prefix(p) => current.push(p),
+                OwnedComponent::RootDir => current.push(Component::RootDir.as_os_str()),
+                OwnedComponent::CurDir => {}
+                OwnedComponent::ParentDir => match self.place(&current) {
+                    InternalPlace::SystemForbidden
+                    | InternalPlace::DataSecret
+                    | InternalPlace::DataRoot
+                    | InternalPlace::WorktreesRoot => return true,
+                    InternalPlace::Worktree => {
+                        current.pop();
+                        if self.place(&current) != InternalPlace::Worktree {
+                            return true;
+                        }
+                    }
+                    InternalPlace::Outside => {
+                        if current.parent().is_some() {
+                            current.pop();
+                        }
+                    }
+                },
+                OwnedComponent::Normal(name) => {
+                    let next = current.join(name);
+                    if is_forbidden_system_path(&next) {
+                        return true;
+                    }
+                    match fs::symlink_metadata(&next) {
+                        Ok(meta) if meta.file_type().is_symlink() => {
+                            symlink_hops += 1;
+                            if symlink_hops > MAX_SYMLINK_HOPS {
+                                return touched_internal;
+                            }
+                            match fs::read_link(&next) {
+                                Ok(target) => {
+                                    if is_forbidden_system_path(&target) {
+                                        return true;
+                                    }
+                                    if is_network_path(&target)
+                                        && !allowed_network_root.is_some_and(|root| {
+                                            paths::lexical(&target).starts_with(root)
+                                        })
+                                    {
+                                        return true;
+                                    }
+                                    if target.is_absolute() {
+                                        current.clear();
+                                    } else if target.has_root() {
+                                        if let Some(Component::Prefix(prefix)) =
+                                            current.components().next()
+                                        {
+                                            current = PathBuf::from(prefix.as_os_str());
+                                        } else {
+                                            current.clear();
+                                        }
+                                    }
+                                    let comps: Vec<OwnedComponent> =
+                                        target.components().map(OwnedComponent::from).collect();
+                                    for comp in comps.into_iter().rev() {
+                                        queue.push_front(comp);
+                                    }
+                                    continue;
+                                }
+                                Err(_) => {
+                                    if touched_internal
+                                        || !matches!(self.place(&next), InternalPlace::Outside)
+                                    {
+                                        return true;
+                                    }
+                                    current = next;
+                                }
+                            }
+                        }
+                        Ok(meta) => {
+                            current = self.canonicalize_known_step(next, &meta);
+                        }
+                        Err(_) => {
+                            current = next;
+                        }
+                    }
+                    match self.place(&current) {
+                        InternalPlace::SystemForbidden | InternalPlace::DataSecret => return true,
+                        InternalPlace::DataRoot
+                        | InternalPlace::WorktreesRoot
+                        | InternalPlace::Worktree => {
+                            touched_internal = true;
+                        }
+                        InternalPlace::Outside => {}
+                    }
+                }
+            }
+        }
+        self.is_blocked_resolved(&current)
+    }
 }
 
 fn inside(root: &Path, path: &Path) -> bool {
@@ -140,25 +514,62 @@ fn resolve_read_target(
     cwd: &str,
     requested: &str,
     allow_missing: bool,
+    guard: &InternalGuard,
 ) -> Outcome<(String, Option<PathBuf>)> {
-    let host_path = if requested.starts_with("~/") || requested.starts_with("~\\") {
-        paths::expand_home(requested)
-    } else {
-        PathBuf::from(requested)
-    };
+    let mut host_path =
+        if requested == "~" || requested.starts_with("~/") || requested.starts_with("~\\") {
+            paths::expand_home(requested)
+        } else {
+            PathBuf::from(requested)
+        };
     // An absolute or ~/ path reads a host file in place (a report an agent wrote elsewhere), as v1.
-    // A network path still has to sit inside the workspace (Windows signs in to its host).
+    // A network/device path still has to sit inside the workspace (Windows signs in to its host).
     if host_path.is_absolute() {
+        let mut allowed_network_root: Option<PathBuf> = None;
         if is_network_path(&host_path) {
             let root = paths::normalize_root(cwd).map_err(|_| FileFailure::OperationFailed)?;
-            if !paths::lexical(&host_path).starts_with(&root) {
+            let normalized = paths::lexical(&host_path);
+            if !normalized.starts_with(&root) {
                 return Err(FileFailure::WorkspacePathOutsideRoot);
             }
+            // Match GOAT 1 WorkspaceFileSystem.ts:302-306: pass lexically resolved path for
+            // approved network targets so verbatim UNC paths never carry raw `..` segments.
+            host_path = normalized;
+            allowed_network_root = Some(root);
+        }
+        // Check host data folder and /dev/fd BEFORE canonicalize so absent/unreadable entries and
+        // symlink/.. or dangling-symlink probes never become existence or permission oracles.
+        if guard.hits_candidate(&host_path, allowed_network_root.as_deref()) {
+            return Err(FileFailure::WorkspacePathOutsideRoot);
         }
         return match fs::canonicalize(&host_path) {
-            Ok(real) => Ok((requested.to_owned(), Some(real))),
-            Err(e) if allow_missing && not_found(&e) => Ok((requested.to_owned(), None)),
-            Err(e) => failed(e),
+            Ok(real) => {
+                if guard.is_blocked_resolved(&real) {
+                    return Err(FileFailure::WorkspacePathOutsideRoot);
+                }
+                if is_network_path(&real) {
+                    let allowed = allowed_network_root
+                        .as_deref()
+                        .and_then(|r| fs::canonicalize(r).ok())
+                        .is_some_and(|real_root| inside(&real_root, &real));
+                    if !allowed {
+                        return Err(FileFailure::WorkspacePathOutsideRoot);
+                    }
+                }
+                Ok((requested.to_owned(), Some(real)))
+            }
+            Err(e) if allow_missing && not_found(&e) => {
+                if fs::symlink_metadata(&host_path).is_ok() {
+                    return failed(e);
+                }
+                Ok((requested.to_owned(), None))
+            }
+            Err(e) => {
+                if not_found(&e) && fs::symlink_metadata(&host_path).is_ok() {
+                    return failed(e);
+                }
+                io_failed(e)
+            }
         };
     }
     let root = match paths::normalize_root(cwd) {
@@ -179,7 +590,16 @@ fn resolve_read_target(
     };
     let (absolute, relative) = paths::resolve_within_root(&root, requested)
         .ok_or(FileFailure::WorkspacePathOutsideRoot)?;
-    let real_root = fs::canonicalize(&root).or_else(failed)?;
+    let allowed_network_root = is_network_path(&root).then_some(root.as_path());
+    if guard.hits_candidate(&root, allowed_network_root)
+        || guard.hits_candidate(&absolute, allowed_network_root)
+    {
+        return Err(FileFailure::WorkspacePathOutsideRoot);
+    }
+    let real_root = fs::canonicalize(&root).or_else(io_failed)?;
+    if guard.is_blocked_resolved(&real_root) {
+        return Err(FileFailure::WorkspacePathOutsideRoot);
+    }
     // Like writes, a missing read checks its nearest existing ancestor; an entry that exists but
     // cannot resolve is a dangling link, not an absence.
     let mut candidate = absolute.clone();
@@ -203,25 +623,70 @@ fn resolve_read_target(
                     _ => return failed(e),
                 }
             }
-            Err(e) => return failed(e),
+            Err(e) => {
+                if not_found(&e) && fs::symlink_metadata(&candidate).is_ok() {
+                    return failed(e);
+                }
+                return io_failed(e);
+            }
         }
     };
     if !inside(&real_root, &real_target) {
         return Err(FileFailure::ResolvedPathOutsideRoot);
     }
+    if guard.is_blocked_resolved(&real_target) {
+        return Err(FileFailure::WorkspacePathOutsideRoot);
+    }
     Ok((relative, exists.then_some(real_target)))
 }
 
+/// Pure Windows network/device namespace classifier (cross-platform testable): matches UNC
+/// (`\\server\share`, `//server/share`), verbatim UNC (`\\?\UNC\...`), verbatim device namespaces
+/// (`\\?\GLOBALROOT\Device\Mup\...`), and Win32 device paths (`\\.\pipe\...`), while excluding
+/// local verbatim drive paths (`\\?\C:\...`).
+#[cfg(any(windows, test))]
+pub(crate) fn is_windows_network_or_device_str(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 2 {
+        return false;
+    }
+    let starts_double_sep = matches!((bytes[0], bytes[1]), (b'\\', b'\\') | (b'/', b'/'));
+    if !starts_double_sep {
+        return false;
+    }
+    // Allow verbatim local disk paths `\\?\C:\...` (or `\\?\C:/...`).
+    if bytes.len() >= 7
+        && matches!(bytes[0], b'\\' | b'/')
+        && matches!(bytes[1], b'\\' | b'/')
+        && bytes[2] == b'?'
+        && matches!(bytes[3], b'\\' | b'/')
+        && bytes[4].is_ascii_alphabetic()
+        && bytes[5] == b':'
+        && matches!(bytes[6], b'\\' | b'/')
+    {
+        return false;
+    }
+    true
+}
+
 #[cfg(windows)]
-fn is_network_path(path: &Path) -> bool {
+pub(crate) fn is_network_path(path: &Path) -> bool {
     use std::path::Prefix;
-    matches!(
+    let prefix_blocked = matches!(
         path.components().next(),
-        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
-    )
+        Some(Component::Prefix(p))
+            if matches!(
+                p.kind(),
+                Prefix::UNC(..)
+                    | Prefix::VerbatimUNC(..)
+                    | Prefix::Verbatim(..)
+                    | Prefix::DeviceNS(..)
+            )
+    );
+    prefix_blocked || path.to_str().is_some_and(is_windows_network_or_device_str)
 }
 #[cfg(not(windows))]
-fn is_network_path(_: &Path) -> bool {
+pub(crate) fn is_network_path(_: &Path) -> bool {
     false
 }
 
@@ -309,9 +774,8 @@ pub fn resolve_asset_file(cwd: &str, requested: &str, internal: Option<&Path>) -
     {
         return Err(FileFailure::ResolvedPathOutsideRoot);
     }
-    if let Some(internal) = internal_dir(internal)?
-        && internal_hit(&internal, &target)
-    {
+    let guard = InternalGuard::new(internal)?;
+    if guard.is_blocked_resolved(&target) {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
     if !fs::metadata(&target).is_ok_and(|m| m.is_file()) {
@@ -362,19 +826,18 @@ pub fn read(
     internal: Option<&Path>,
     escaped_budget: usize,
 ) -> Outcome<WorkspaceFile> {
-    let (relative, target) = resolve_read_target(cwd, requested, allow_missing)?;
+    let guard = InternalGuard::new(internal)?;
+    let (relative, target) = resolve_read_target(cwd, requested, allow_missing, &guard)?;
     let Some(target) = target else {
         return Ok(absent(relative));
     };
-    if let Some(internal) = internal_dir(internal)?
-        && internal_hit(&internal, &target)
-    {
+    if guard.is_blocked_resolved(&target) {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
     let mut file = match open_read(&target) {
         Ok(file) => file,
         Err(e) if allow_missing && not_found(&e) => return Ok(absent(relative)),
-        Err(e) => return failed(e),
+        Err(e) => return io_failed(e),
     };
     let before = file.metadata().or_else(failed)?;
     if !before.is_file() {
@@ -414,7 +877,7 @@ pub fn read_anchored(
     {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
-    let internal = internal_dir(internal)?;
+    let guard = InternalGuard::new(internal)?;
     // Unix: the host data folder is refused by identity (device and inode), never by spelling: a
     // case- or normalization-insensitive volume opens it under another spelling of its name (review
     // on c9ac0aeee). Every folder opened on the way, the held root included, is compared with it.
@@ -423,30 +886,21 @@ pub fn read_anchored(
         use super::anchored::{hold_root, identity_of, open_dir_at, open_file_at};
         let refuse = |e: io::Error| match e.raw_os_error() {
             Some(libc::ENOENT) => FileFailure::DeletedOnDisk,
+            Some(libc::EACCES | libc::EPERM) => FileFailure::PermissionDenied,
             Some(libc::ELOOP | libc::ENOTDIR) => FileFailure::ResolvedPathOutsideRoot,
             _ => FileFailure::OperationFailed,
         };
-        let (real_root, held) = hold_root(root).map_err(|e| {
-            if not_found(&e) {
-                FileFailure::DeletedOnDisk
-            } else {
-                FileFailure::OperationFailed
-            }
+        let (real_root, held) = hold_root(root).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => FileFailure::DeletedOnDisk,
+            io::ErrorKind::PermissionDenied => FileFailure::PermissionDenied,
+            _ => FileFailure::OperationFailed,
         })?;
         // A root inside a managed worktree never passes through the data folder itself on a walk
         // down (no "..", no links), so only a root in the rest of the data folder is refused here.
-        let avoid = match &internal {
-            Some(internal) if internal_hit(internal, &real_root) => {
-                return Err(FileFailure::WorkspacePathOutsideRoot);
-            }
-            Some(internal) => {
-                use std::os::unix::fs::MetadataExt;
-                // Refuse rather than skip the check when the data folder cannot be identified.
-                let meta = fs::metadata(internal).or_else(failed)?;
-                Some((meta.dev(), meta.ino()))
-            }
-            None => None,
-        };
+        if guard.is_blocked_resolved(&real_root) {
+            return Err(FileFailure::WorkspacePathOutsideRoot);
+        }
+        let avoid = guard.data_id();
         if avoid.is_some() && identity_of(&held).ok() == avoid {
             return Err(FileFailure::WorkspacePathOutsideRoot);
         }
@@ -462,31 +916,33 @@ pub fn read_anchored(
     };
     #[cfg(not(unix))]
     let mut file = {
-        let real_root = fs::canonicalize(root).or_else(|e| {
-            if not_found(&e) {
-                Err(FileFailure::DeletedOnDisk)
-            } else {
-                failed(e)
-            }
-        })?;
-        let real = fs::canonicalize(real_root.join(Path::new(relative))).map_err(|e| {
-            if not_found(&e) {
-                FileFailure::DeletedOnDisk
-            } else {
+        let real_root = fs::canonicalize(root).or_else(io_failed)?;
+        if guard.is_blocked_resolved(&real_root) {
+            return Err(FileFailure::WorkspacePathOutsideRoot);
+        }
+        let joined = real_root.join(Path::new(relative));
+        let real = fs::canonicalize(&joined).map_err(|e| {
+            if not_found(&e) && fs::symlink_metadata(&joined).is_ok() {
                 FileFailure::OperationFailed
+            } else {
+                match e.kind() {
+                    io::ErrorKind::NotFound => FileFailure::DeletedOnDisk,
+                    io::ErrorKind::PermissionDenied => FileFailure::PermissionDenied,
+                    _ => FileFailure::OperationFailed,
+                }
             }
         })?;
         if !inside(&real_root, &real) || in_git_folder(&real) {
             return Err(FileFailure::ResolvedPathOutsideRoot);
         }
-        // Windows canonical paths carry the names' real case, so this compares like for like.
-        if internal
-            .as_ref()
-            .is_some_and(|internal| internal_hit(internal, &real))
+        // Refuse both direct internal targets and a root above the data folder stepping through it.
+        if guard.is_blocked_resolved(&real)
+            || (matches!(guard.place(&real_root), InternalPlace::Outside)
+                && !matches!(guard.place(&real), InternalPlace::Outside))
         {
             return Err(FileFailure::WorkspacePathOutsideRoot);
         }
-        open_read(&real).or_else(failed)?
+        open_read(&real).or_else(io_failed)?
     };
     let before = file.metadata().or_else(failed)?;
     if !before.is_file() {
@@ -768,7 +1224,7 @@ fn read_page(
 
 /// v1 `isGitMetadataName` (WorkspaceFileSystem.ts:73-76): NTFS reaches `.git` through trailing dots
 /// or spaces, stream suffixes and `GIT~1`.
-fn is_git_metadata_name(segment: &str) -> bool {
+pub(crate) fn is_git_metadata_name(segment: &str) -> bool {
     let name = segment.split(':').next().unwrap_or("");
     let name = name.trim_end_matches(['.', ' ']).to_uppercase();
     name == ".GIT" || name == "GIT~1"

@@ -22,6 +22,25 @@ function withoutAdaptation(source: string): string {
     return s.replace(from, to);
   };
   let s = cut(source, "  useLayoutEffect,\n  useMemo,\n", "  useLayoutEffect,\n");
+  s = cut(s, "// Scroll position changes independently of the timeline rows and their contexts.\nfunction createMinimapPositionStore() {\n  let snapshot: { data: unknown; index: number | null; atEnd: boolean } = { data: null, index: null, atEnd: false };\n  const listeners = new Set<() => void>();\n  return {\n    getSnapshot: () => snapshot,\n    subscribe: (listener: () => void) => {\n      listeners.add(listener);\n      return () => { listeners.delete(listener); };\n    },\n    publish: (data: unknown, index: number | null, atEnd: boolean) => {\n      if (snapshot.data === data && snapshot.index === index && snapshot.atEnd === atEnd) return;\n      snapshot = { data, index, atEnd };\n      for (const listener of listeners) listener();\n    },\n  };\n}\n\n", "");
+  s = cut(s, "  const minimapPosition = useMemo(() => createMinimapPositionStore(), [listIdentityKey]);", "  const [minimapCurrentIndex, setMinimapCurrentIndex] = useState<number | null>(null);\n  const [minimapAtEnd, setMinimapAtEnd] = useState(false);");
+  s = cut(s, "    // The exact bottom, not the follow re-arm zone: Next can still scroll inside that zone.\n    minimapPosition.publish(\n      rows,\n      nextCurrentIndex,\n      viewport !== undefined &&\n        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,\n    );", "    setMinimapCurrentIndex((current) =>\n      current === nextCurrentIndex ? current : nextCurrentIndex,\n    );\n    // The exact bottom, not the follow re-arm zone: Next can still scroll inside that zone.\n    setMinimapAtEnd(\n      viewport !== undefined &&\n        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,\n    );");
+  s = cut(s, "              positionSource={minimapPosition}\n              positionData={rows}\n              currentIndex={null}\n              atEnd={false}\n", "");
+  s = cut(s, "              hitStripWidth={minimapHitStripWidth}\n", "              hitStripWidth={minimapHitStripWidth}\n              currentIndex={minimapCurrentIndex}\n              atEnd={minimapAtEnd}\n");
+  s = cut(s, "  // oxlint-disable-next-line goat/react-effect-budget -- replacement rows need a fresh position even when geometry does not change\n  useLayoutEffect(() => {\n    scheduleMinimapRefresh();\n  }, [rows, scheduleMinimapRefresh]);\n", "");
+  s = cut(s, `  // Row actions are invoked after commit; keep their identity while forwarding to
+  // the current render's implementation. Optional actions still control visibility.
+  const stableOpenPullRequest = useStableCallback(openPullRequest);
+  const stableRevertToTurnCount = useStableCallback(onRevertToTurnCount);
+  const stableForkFromRun = useStableCallback((...args: Parameters<NonNullable<typeof onForkFromRun>>) => onForkFromRun!(...args));
+  const stableRollbackCheckpoint = useStableCallback(onRollbackCheckpoint);
+  const stableRetryWorkspacePreparation = useStableCallback((...args: Parameters<NonNullable<typeof onRetryWorkspacePreparation>>) => onRetryWorkspacePreparation!(...args));
+`, "");
+  s = cut(s, "    onRevertToTurnCount: stableRevertToTurnCount,", "    onRevertToTurnCount,");
+  s = cut(s, "    openPullRequest: stableOpenPullRequest,", "    openPullRequest,");
+  s = cut(s, "    onForkFromRun: onForkFromRun ? stableForkFromRun : undefined,", "    onForkFromRun,");
+  s = cut(s, "    onRollbackCheckpoint: stableRollbackCheckpoint,", "    onRollbackCheckpoint,");
+  s = cut(s, "    onRetryWorkspacePreparation: onRetryWorkspacePreparation ? stableRetryWorkspacePreparation : null,", "    onRetryWorkspacePreparation: onRetryWorkspacePreparation ?? null,");
   s = cut(s, "  footer?: ReactNode;\n  /**\n   * GOAT 2 adaptation (P3-R for P3-A, recorded in scripts/v1-lift.d/timeline_render.txt): hides rows another GOAT 2\n   * surface already shows, after deriveMessagesTimelineRows and before row stabilization. Keep it a stable reference.\n   */\n  rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];\n", "  footer?: ReactNode;\n");
   s = cut(s, "  footer = null,\n  rowsFilter,\n", "  footer = null,\n");
   s = cut(s, "  const filteredRows = useMemo(() => (rowsFilter ? rowsFilter(rawRows) : rawRows), [rawRows, rowsFilter]);\n  const rows = useStableRows(filteredRows, listIdentityKey);\n", "  const rows = useStableRows(rawRows, listIdentityKey);\n");
@@ -60,6 +79,27 @@ function withoutAdaptation(source: string): string {
     }
 `, "");
   s = cut(s, '      memoryViewRef.current?.scheduler.endView();\n      memoryViewRef.current = null;\n', "");
+  s = cut(s, `    let scrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
+    const onPassiveTimelineScroll = () => {
+      if (!scrollNode) return;
+      if (scrollNode.dataset.timelineScrolling !== "true") {
+        scrollNode.dataset.timelineScrolling = "true";
+      }
+      if (scrollIdleTimer !== null) clearTimeout(scrollIdleTimer);
+      scrollIdleTimer = setTimeout(() => {
+        scrollIdleTimer = null;
+        delete scrollNode.dataset.timelineScrolling;
+      }, 120);
+    };
+    scrollNode?.addEventListener("scroll", onPassiveTimelineScroll, { passive: true });
+`, "");
+  s = cut(s, `      scrollNode?.removeEventListener("scroll", onPassiveTimelineScroll);
+      if (scrollIdleTimer !== null) {
+        clearTimeout(scrollIdleTimer);
+        scrollIdleTimer = null;
+      }
+      if (scrollNode) delete scrollNode.dataset.timelineScrolling;
+`, "");
   s = cut(s, `          <TurnMemoryViewContext value={memoryScheduler}>
             <AudioPreviewUnmountContext value={onAudioUnmount}>
               <TimelineRowContent row={item} />
@@ -69,6 +109,43 @@ function withoutAdaptation(source: string): string {
           </AudioPreviewUnmountContext>`);
   s = cut(s, '{row.kind === "message" && row.message.role === "user" ? <><UserMessageRow row={row} />{row.showMemoryWork ? <UserMessageTurnMemory row={row} /> : null}</> : null}', '{row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}');
   s = cut(s, '      {row.expanded && row.memoryUserRow ? <UserMessageTurnMemory row={row.memoryUserRow} /> : null}\n', "");
+  // GOAT 2 adaptation: bind useTimelineEndPin to TimelineViewport, guard initialScrollAtEnd with liveFollowEnabled,
+  // and expose data-timeline-ready once LegendList readiness settles.
+  s = cut(
+    s,
+    "  const [timelineViewport, setTimelineViewport] = useState<TimelineViewport | null>(null);",
+    "  const [timelineScrollNode, setTimelineScrollNode] = useState<HTMLElement | null>(null);",
+  );
+  s = cut(
+    s,
+    "    const scrollNode: HTMLElement | null = list?.getScrollableNode() ?? null;\n    registerTimeline?.(scrollNode);",
+    "    const scrollNode: HTMLElement | null = list?.getScrollableNode() ?? null;\n    setTimelineScrollNode(scrollNode);\n    registerTimeline?.(scrollNode);",
+  );
+  s = cut(
+    s,
+    "    viewportRef.current = viewport;\n    setTimelineViewport(viewport);\n",
+    "    viewportRef.current = viewport;\n",
+  );
+  s = cut(
+    s,
+    "      if (viewportRef.current === viewport) viewportRef.current = null;\n      setTimelineViewport((current) => (current === viewport ? null : current));\n",
+    "      if (viewportRef.current === viewport) viewportRef.current = null;\n",
+  );
+  s = cut(
+    s,
+    "    scrollNode: timelineViewport?.scrollNode ?? null,\n    viewport: timelineViewport,\n",
+    "    scrollNode: timelineScrollNode,\n",
+  );
+  s = cut(
+    s,
+    "                liveFollowEnabled &&\n                !findActive &&\n                citationRequest === null &&\n                rememberedPosition?.atEnd !== false",
+    "                !findActive && citationRequest === null && rememberedPosition?.atEnd !== false",
+  );
+  s = cut(
+    s,
+    '              data-workspace-focus-default\n              data-timeline-ready={findListReady ? "true" : undefined}\n',
+    "              data-workspace-focus-default\n",
+  );
   return s;
 }
 

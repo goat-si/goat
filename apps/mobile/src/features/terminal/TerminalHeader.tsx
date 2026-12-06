@@ -1,3 +1,4 @@
+import { useSafeGT } from "../../i18n/safeGT";
 import { Platform } from "react-native";
 import { AppBar } from "../../components/ui/AppBar";
 import {
@@ -23,20 +24,22 @@ export function TerminalHeader(props: {
   readonly onOpenNewTerminal: () => void;
   readonly onSelectTerminal: (terminalId: string) => void;
 }) {
+  const gt = useSafeGT();
+  const folderLabel = basename(props.workspaceRoot) ?? gt("this workspace");
   return (
     <AppBar
-      title="Terminal"
+      title={gt("Terminal")}
       subtitle={props.subtitle}
       onBack={props.onBack}
       backInSplitView={{
-        accessibilityLabel: "Back to chat",
+        accessibilityLabel: gt("Back to chat"),
         icon: "chevron.left",
       }}
       actions={
         Platform.OS === "android" && props.isEnvironmentReady
           ? [
               {
-                accessibilityLabel: "Close terminal",
+                accessibilityLabel: gt("Close terminal"),
                 icon: "trash",
                 // Tabler's trash is 18 units tall; the terminal glyph beside it is 16.
                 iconScale: 16 / 18,
@@ -51,13 +54,13 @@ export function TerminalHeader(props: {
         props.isEnvironmentReady
           ? [
               {
-                title: "Terminal options",
+                title: gt("Terminal options"),
                 icon: "terminal",
                 status: getTerminalStatusLabel(props.status),
                 items: [
                   {
                     id: "text-size",
-                    title: "Text size",
+                    title: gt("Text size"),
                     icon: "textformat.size",
                     inline: true,
                     items: [
@@ -94,9 +97,9 @@ export function TerminalHeader(props: {
                   {
                     id: "terminal-new",
                     disabled: !props.canOperateTerminal,
-                    title: "Open new terminal",
+                    title: gt("Open new terminal"),
                     icon: "plus",
-                    subtitle: `Start another shell in ${basename(props.workspaceRoot) ?? "this workspace"}`,
+                    subtitle: gt("Start another shell in {folder}", { folder: folderLabel }),
                     onPress: props.onOpenNewTerminal,
                   },
                   // Android shows Close as the trash button beside this menu; iPhone has only the menu.
@@ -107,9 +110,9 @@ export function TerminalHeader(props: {
                           id: "terminal-close",
                           disabled: !props.canOperateTerminal,
                           destructive: true,
-                          title: "Close terminal",
+                          title: gt("Close terminal"),
                           icon: "xmark",
-                          subtitle: "Stops its shell and clears its history",
+                          subtitle: gt("Stops its shell and clears its history"),
                           onPress: props.onCloseTerminal,
                         },
                       ]),

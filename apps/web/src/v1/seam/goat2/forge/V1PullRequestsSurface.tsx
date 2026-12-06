@@ -14,6 +14,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/to
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT, webT as translate, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 import {
   pullRequestKey,
   resolveThreadCurrentBranch,
@@ -56,6 +57,7 @@ function PullRequestRow({
   const t = useWebT();
   const checksPresentation = pr.checksState ? pullRequestChecksStatePresentation(pr.checksState) : null;
   const updated = formatShortRelativeTime(pr.updatedAt ?? pr.syncedAt);
+  const safePrUrl = safeHttpUrl(pr.url);
   return (
     <div
       data-pr-list-row={pr.number}
@@ -123,22 +125,24 @@ function PullRequestRow({
         </span>
       </button>
 
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <a
-              href={pr.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={t("pulls.openExternalAria", { number: pr.number, host: pr.host })}
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity group-hover/pr-row:opacity-100 focus-visible:opacity-100 hover:bg-accent hover:text-foreground"
-            />
-          }
-        >
-          <ArrowUpRightIcon aria-hidden className="size-3.5" />
-        </TooltipTrigger>
-        <TooltipPopup>{t("threadPr.openOnHost", { host: pr.host })}</TooltipPopup>
-      </Tooltip>
+      {safePrUrl ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <a
+                href={safePrUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={t("pulls.openExternalAria", { number: pr.number, host: pr.host })}
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity group-hover/pr-row:opacity-100 focus-visible:opacity-100 hover:bg-accent hover:text-foreground"
+              />
+            }
+          >
+            <ArrowUpRightIcon aria-hidden className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipPopup>{t("threadPr.openOnHost", { host: pr.host })}</TooltipPopup>
+        </Tooltip>
+      ) : null}
     </div>
   );
 }

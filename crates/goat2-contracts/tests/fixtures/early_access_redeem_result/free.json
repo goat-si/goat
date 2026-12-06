@@ -1,0 +1,11 @@
+{
+  "status": "earlyAccess",
+  "relayAllowed": true,
+  "tier": "free",
+  "maxHosts": 3,
+  "maxPhones": 2,
+  "allowProxy": false,
+  "monthlyCapBytes": 214748364800,
+  "redeemedAt": "2026-12-06T12:00:00Z",
+  "message": "Early access unlocked (status: earlyAccess, tier: free, up to 3 hosts, 2 phones, 200 GiB/mo)."
+}

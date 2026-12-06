@@ -84,7 +84,7 @@ import { MemoryAdministration } from "./MemorySharingSettings";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { removeGoat2MemoryWithUndo, undoGoat2MemoryRemove, watchGoat2MemorySnapshots, withGoat2MemoryHistory } from "./Goat2Memory";
 import type { MemoryV2Actions, MemoryV2Snapshot } from "./MemoryV2Screen";
-import { useGT } from "../../i18n/I18nProvider";
+import { useFormattingLocale, useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { SettingsRow } from "./components/SettingsRow";
 import {
   Action,
@@ -107,12 +107,12 @@ import {
 } from "./SettingsMemoryRouteScreen.logic";
 
 const PAGE_SIZE = 30;
-function formatMemoryTime(value: string | null) {
-  if (!value) return "Unavailable";
+function formatMemoryTime(value: string | null, gt: SafeGTFn, locale: string) {
+  if (!value) return gt("Unavailable");
   const date = new Date(value);
   return Number.isNaN(date.getTime())
-    ? "Unavailable"
-    : date.toLocaleString([], {
+    ? gt("Unavailable")
+    : date.toLocaleString(locale, {
         month: "short",
         day: "numeric",
         hour: "numeric",
@@ -147,7 +147,7 @@ export function MemoryEnvironmentEntry({
 }: {
   readonly environmentId: EnvironmentId;
 }) {
-  const gt = useGT();
+  const gt = useSafeGT();
   const { visible, open } = useMemoryNavigation(environmentId);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const deviceLabel = savedConnectionsById[environmentId]?.environmentLabel ?? gt("Unknown device");
@@ -161,7 +161,7 @@ export function MemoryEnvironmentEntry({
 }
 
 export function MemoryReportLink({ reference }: { readonly reference: MemoryReportReference }) {
-  const gt = useGT();
+  const gt = useSafeGT();
   const target = memoryReportTarget(reference);
   const { visible, open } = useMemoryNavigation(target.environmentId, target);
   const allowed = useAtomValue(memory.syncStatus.permissionAtom(target.environmentId));
@@ -179,7 +179,7 @@ export function MemoryReportLink({ reference }: { readonly reference: MemoryRepo
 export function SettingsMemoryRouteScreen({
   route,
 }: StaticScreenProps<MemoryScreenParams | undefined>) {
-  const gt = useGT();
+  const gt = useSafeGT();
   const params = route.params;
   if (!validateMemoryDestination(params))
     return (
@@ -201,7 +201,7 @@ export function SettingsMemoryRouteScreen({
   );
 }
 function MemoryChooser() {
-  const gt = useGT();
+  const gt = useSafeGT();
   const { savedConnectionsById } = useSavedRemoteConnections();
   return (
     <FlatList
@@ -220,7 +220,7 @@ function MemoryEnvironment({
 }: {
   readonly params: MemoryScreenParams & { environmentId: EnvironmentId };
 }) {
-  const gt = useGT();
+  const gt = useSafeGT();
   const { environmentId } = params;
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const session = useAtomValue(environmentSession.preparedConnectionValueAtom(environmentId));
@@ -262,7 +262,7 @@ function MemoryEnvironment({
 }
 
 function OfflineMemoryConnectionHelp({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  const gt = useGT();
+  const gt = useSafeGT();
   const { queued } = useSyncExternalStore(subscribeMemoryUndo, memoryUndoSnapshot, memoryUndoSnapshot);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -299,7 +299,7 @@ function memoryErrorMessage(error: unknown): string {
 }
 
 function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environmentId: EnvironmentId; readonly connected: boolean }) {
-  const gt = useGT();
+  const gt = useSafeGT();
   const rpcSession = useAtomValue(environmentSession.transportSessionValueAtom(environmentId));
   const { savedConnectionsById } = useSavedRemoteConnections();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
@@ -428,7 +428,7 @@ function MemoryConnectionHelp({
   readonly environmentId: EnvironmentId;
   readonly message: string;
 }) {
-  const gt = useGT();
+  const gt = useSafeGT();
   const navigation = useNavigation();
   return (
     <>
@@ -454,6 +454,7 @@ function MemoryConnected({
   readonly params: MemoryScreenParams & { environmentId: EnvironmentId };
   readonly readAllowed: boolean;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const { environmentId } = params;
   const sync = useAtomCommand(memory.syncStatus);
@@ -537,7 +538,7 @@ function MemoryConnected({
           onChange={load}
         />
       ) : null}
-      {error ? <Copy>Could not load memory status.</Copy> : null}
+      {error ? <Copy>{gt("Could not load memory status.")}</Copy> : null}
       {space && readAllowed ? (
         <MemoryBrowser
           key={space}
@@ -557,16 +558,16 @@ function MemoryConnected({
             onSharingRefresh={() => void load()}
             sync={status}
           />
-          <SettingsSection title="Memories">
+          <SettingsSection title={gt("Memories")}>
             <Copy>
               {!readAllowed
-                ? "Memory read permission is required to view records."
+                ? gt("Memory read permission is required to view records.")
                 : status?.state === "disabled"
-                  ? "Turn on memory to see and save memories."
-                  : "Memory is getting ready."}
+                  ? gt("Turn on memory to see and save memories.")
+                  : gt("Memory is getting ready.")}
             </Copy>
           </SettingsSection>
-          {error ? <Action label="Retry memory status" onPress={() => void load()} /> : null}
+          {error ? <Action label={gt("Retry memory status")} onPress={() => void load()} /> : null}
         </ScreenScrollView>
       )}
     </View>
@@ -600,6 +601,7 @@ function MemoryBrowser({
   readonly memoryEnabled: boolean;
   readonly status: MemorySyncStatus | null;
 }) {
+  const gt = useSafeGT();
   const projects = useProjects().filter(
     (project) => project.environmentId === params.environmentId,
   );
@@ -623,7 +625,7 @@ function MemoryBrowser({
       await retireImport.current();
     } catch {
       if (generation.current === attempt)
-        setError("Could not clear the previous import. Reopen Settings before changing projects.");
+        setError(gt("Could not clear the previous import. Reopen Settings before changing projects."));
       return;
     }
     if (generation.current !== attempt) return;
@@ -652,29 +654,29 @@ function MemoryBrowser({
     });
     if (generation.current !== attempt) return;
     if (!AsyncResult.isSuccess(result)) {
-      setError("Could not load project memory scope. Choose the project again to retry.");
+      setError(gt("Could not load project memory scope. Choose the project again to retry."));
       return;
     }
     const next = thread
       ? memoryScopeForSelection("thread", params, result.value.projectKey)
       : memoryProjectScope(result.value, project?.repositoryIdentity);
     setScope(next ?? null);
-    if (!next) setError("This project needs a repository or an explicit shared memory key.");
+    if (!next) setError(gt("This project needs a repository or an explicit shared memory key."));
   }
   const selectedProjectMissing =
     selection.startsWith("project:") &&
     !projects.some((project) => `project:${project.id}` === selection);
   const scopePicker = (
-    <SettingsSection title="Memory scope">
+    <SettingsSection title={gt("Memory scope")}>
       <Menu
-        title="Memory scope"
+        title={gt("Memory scope")}
         actions={[
-          { id: "user", title: "User", state: selection === "user" ? "on" : "off" },
+          { id: "user", title: gt("User"), state: selection === "user" ? "on" : "off" },
           ...(params.thread
             ? [
                 {
                   id: "thread",
-                  title: "Thread",
+                  title: gt("Thread"),
                   state: selection === "thread" ? ("on" as const) : ("off" as const),
                   attributes: { disabled: Boolean(params.project) && !canGetBinding },
                 },
@@ -698,24 +700,24 @@ function MemoryBrowser({
       >
         <SettingsRow
           icon="brain"
-          label="Memory scope"
+          label={gt("Memory scope")}
           value={
             selection === "thread"
-              ? "Thread"
+              ? gt("Thread")
               : selection === "user"
-                ? "User"
+                ? gt("User")
                 : projects.find((project) => `project:${project.id}` === selection)?.title
           }
         />
       </Menu>
       {!canGetBinding && projects.length > 0 ? (
-        <Copy>Project scope requires memory write permission to look up its shared key.</Copy>
+        <Copy>{gt("Project scope requires memory write permission to look up its shared key.")}</Copy>
       ) : null}
       {error ? <Copy>{error}</Copy> : null}
       {selectedProjectMissing ? (
-        <Copy>Selected project is no longer available. Choose another scope.</Copy>
+        <Copy>{gt("Selected project is no longer available. Choose another scope.")}</Copy>
       ) : !scope && !error ? (
-        <Copy>Loading project memory scope</Copy>
+        <Copy>{gt("Loading project memory scope")}</Copy>
       ) : null}
     </SettingsSection>
   );
@@ -771,6 +773,7 @@ function ScopedMemoryBrowser({
   readonly scopePicker: React.ReactNode;
   readonly retireImport: React.RefObject<() => Promise<void>>;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const canWrite = useAtomValue(memory.upsert.permissionAtom(params.environmentId));
   const capabilities = useAtomValue(serverEnvironment.configValueAtom(params.environmentId))
@@ -827,17 +830,17 @@ function ScopedMemoryBrowser({
     ) {
       if (AsyncResult.isSuccess(result)) {
         if (result.value.outcome === "rejected") {
-          setNotice("Could not forget this memory. Review the record before trying again.");
+          setNotice(gt("Could not forget this memory. Review the record before trying again."));
         } else {
           setSelected((current) => (current === input.memoryId ? undefined : current));
           setNotice(
-            "Forgotten. Other devices remove it when they sync." +
+            gt("Forgotten. Other devices remove it when they sync.") +
               (imported ? ` ${MEMORY_FORGET_NOTICE}` : ""),
           );
           registry.refresh(atom);
         }
       } else if (AsyncResult.isFailure(result))
-        setNotice("Forget request failed. Try again to continue this request.");
+        setNotice(gt("Forget request failed. Try again to continue this request."));
     }
     return result;
   }
@@ -902,7 +905,7 @@ function ScopedMemoryBrowser({
         onClose={() => setSelected(undefined)}
         scopeMoves={capabilities?.scopeMoves === true}
         onMoved={() => {
-          setNotice("Memory moved.");
+          setNotice(gt("Memory moved."));
           setSelected(undefined);
           registry.refresh(atom);
         }}
@@ -946,12 +949,18 @@ function ScopedMemoryBrowser({
             onRefresh={onSyncRefresh}
           />
           {scopePicker}
-          <SettingsSection title="Import scope">
-            <Copy>Select a scope for imports. Existing memories keep their scope.</Copy>
+          <SettingsSection title={gt("Import scope")}>
+            <Copy>{gt("Select a scope for imports. Existing memories keep their scope.")}</Copy>
             {(["user", "project", "thread"] as const).map((kind) => (
               <SettingsSwitchRow
                 key={kind}
-                label={`Scope: ${kind}`}
+                label={
+                  kind === "user"
+                    ? gt("Scope: user")
+                    : kind === "project"
+                      ? gt("Scope: project")
+                      : gt("Scope: thread")
+                }
                 value={scopeKind === kind}
                 disabled={
                   kind === "project"
@@ -969,17 +978,17 @@ function ScopedMemoryBrowser({
             {projectRef ? (
               <Copy>
                 {projects.find((project) => project.id === projectRef.projectId)?.title ??
-                  "Selected project"}
+                  gt("Selected project")}
               </Copy>
             ) : (
               <Copy>
-                No project selected. User scope is available; select a project for project scope.
+                {gt("No project selected. User scope is available; select a project for project scope.")}
               </Copy>
             )}
             <MemoryProjectPicker
               environmentId={params.environmentId}
-              label="Choose project…"
-              candidateLabel="Select project: "
+              label={gt("Choose project…")}
+              candidateLabel={gt("Select project: ")}
               onSelect={(projectId) => {
                 void (async () => {
                   await retireImport.current();
@@ -988,14 +997,14 @@ function ScopedMemoryBrowser({
                   setProjectRef({ environmentId: params.environmentId, projectId });
                 })().catch(() =>
                   setNotice(
-                    "Could not clear the previous import. Reopen Settings before changing projects.",
+                    gt("Could not clear the previous import. Reopen Settings before changing projects."),
                   ),
                 );
               }}
             />
             {projectRef ? (
               <Action
-                label="Clear selected project"
+                label={gt("Clear selected project")}
                 onPress={() => {
                   void (async () => {
                     await retireImport.current();
@@ -1004,7 +1013,7 @@ function ScopedMemoryBrowser({
                     setScopeKind(null);
                   })().catch(() =>
                     setNotice(
-                      "Could not clear the previous import. Reopen Settings before changing projects.",
+                      gt("Could not clear the previous import. Reopen Settings before changing projects."),
                     ),
                   );
                 }}
@@ -1038,9 +1047,9 @@ function ScopedMemoryBrowser({
               onSaved={() => registry.refresh(atom)}
             />
           ) : null}
-          <SettingsSection title="Memories">
+          <SettingsSection title={gt("Memories")}>
             {!memoryEnabled ? (
-              <Copy>Saved memories stay. Turn on memory to save new memories.</Copy>
+              <Copy>{gt("Saved memories stay. Turn on memory to save new memories.")}</Copy>
             ) : null}
             {notice ? <Copy>{notice}</Copy> : null}
             {page && page.items.length > 0 && presentMemoryPage(page, Boolean(search)) ? (
@@ -1059,9 +1068,9 @@ function ScopedMemoryBrowser({
             />
           ) : null}
           {batch.controls}
-          <Field label="Search memory" value={query} onChange={setQuery} />
+          <Field label={gt("Search memory")} value={query} onChange={setQuery} />
           <Action
-            label="Search"
+            label={gt("Search")}
             onPress={() => {
               setSearch(query.trim());
               setCursor(undefined);
@@ -1069,7 +1078,7 @@ function ScopedMemoryBrowser({
           />
           {query || search ? (
             <Action
-              label="Clear"
+              label={gt("Clear")}
               onPress={() => {
                 setQuery("");
                 setSearch("");
@@ -1078,8 +1087,8 @@ function ScopedMemoryBrowser({
             />
           ) : null}
           <SettingsSwitchRow
-            label="Include quarantined"
-            subtitle={search ? "Quarantined memories are excluded from search." : undefined}
+            label={gt("Include quarantined")}
+            subtitle={search ? gt("Quarantined memories are excluded from search.") : undefined}
             value={search ? false : quarantine}
             disabled={Boolean(search)}
             onValueChange={(value) => {
@@ -1088,7 +1097,7 @@ function ScopedMemoryBrowser({
             }}
           />
           <Action
-            label="Remember something"
+            label={gt("Remember something")}
             onPress={() => setCreating(true)}
             disabled={!canWrite || !memoryEnabled || !scope}
           />
@@ -1100,7 +1109,14 @@ function ScopedMemoryBrowser({
         ) : (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`Open memory: ${item.status === "active" ? memoryPreview(item.payload.text) : item.status === "forgotten" ? "Forgotten memory" : "Conflicting memory"}`}
+            accessibilityLabel={gt("Open memory: {preview}", {
+              preview:
+                item.status === "active"
+                  ? memoryPreview(item.payload.text)
+                  : item.status === "forgotten"
+                    ? gt("Forgotten memory")
+                    : gt("Conflicting memory"),
+            })}
             onPress={() => {
               registry.refresh(
                 memory.read({
@@ -1118,10 +1134,10 @@ function ScopedMemoryBrowser({
               {item.status === "active"
                 ? memoryPreview(item.payload.text)
                 : item.status === "forgotten"
-                  ? "Forgotten memory"
-                  : "Conflicting memory"}
+                  ? gt("Forgotten memory")
+                  : gt("Conflicting memory")}
             </Text>
-            {item.status === "forgotten" ? <Copy>The memory body has been removed.</Copy> : null}
+            {item.status === "forgotten" ? <Copy>{gt("The memory body has been removed.")}</Copy> : null}
             <Text className="text-sm text-foreground-muted">
               {presentMemoryItem(item).label}
               {presentMemoryItem(item).syncLabel ? ` · ${presentMemoryItem(item).syncLabel}` : ""}
@@ -1133,26 +1149,26 @@ function ScopedMemoryBrowser({
       ListEmptyComponent={
         <Copy>
           {AsyncResult.isFailure(result)
-            ? "Could not load memory. Refresh to try again."
+            ? gt("Could not load memory. Refresh to try again.")
             : page
               ? presentMemoryPage(page, Boolean(search))
-              : "Waiting for memory access or fresh data. Refresh to try again."}
+              : gt("Waiting for memory access or fresh data. Refresh to try again.")}
         </Copy>
       }
       ListFooterComponent={
         <>
           {batch.hiddenRows}
           {!page || AsyncResult.isFailure(result) ? (
-            <Action label="Refresh memories" onPress={() => registry.refresh(atom)} />
+            <Action label={gt("Refresh memories")} onPress={() => registry.refresh(atom)} />
           ) : null}
           {page?.nextCursor ? (
             <Action
-              label="Next page"
+              label={gt("Next page")}
               disabled={!page?.nextCursor}
               onPress={() => setCursor(page?.nextCursor ?? undefined)}
             />
           ) : null}
-          {cursor ? <Action label="First page" onPress={() => setCursor(undefined)} /> : null}
+          {cursor ? <Action label={gt("First page")} onPress={() => setCursor(undefined)} /> : null}
         </>
       }
     />
@@ -1187,10 +1203,12 @@ function MemoryDetails({
   ) => Promise<AsyncResult.AsyncResult<import("@goat/contracts").MemoryMutationReceipt, unknown>>;
   readonly onClose: () => void;
 }) {
+  const gt = useSafeGT();
+  const formattingLocale = useFormattingLocale();
   const registry = useContext(RegistryContext);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const deviceName = (id: EnvironmentId) =>
-    savedConnectionsById[id]?.environmentLabel ?? "Unknown device";
+    savedConnectionsById[id]?.environmentLabel ?? gt("Unknown device");
   const target = { environmentId: params.environmentId, input: { memorySpaceId, memoryId } };
   const readAtom = memory.read({
     ...target,
@@ -1279,7 +1297,7 @@ function MemoryDetails({
         if (result.value.outcome === "rejected") {
           intent.current = null;
           setRetry(false);
-          setNotice("Could not forget this memory. Review the record before trying again.");
+          setNotice(gt("Could not forget this memory. Review the record before trying again."));
           return;
         }
         intent.current = null;
@@ -1288,7 +1306,7 @@ function MemoryDetails({
         registry.refresh(historyAtom);
       } else if (AsyncResult.isFailure(result)) {
         setRetry(true);
-        setNotice(`${failureMessage(result)} Retry uses the same request.`);
+        setNotice(gt("{message} Retry uses the same request.", { message: failureMessage(result) }));
       }
     } finally {
       busy.current = false;
@@ -1313,7 +1331,7 @@ function MemoryDetails({
     );
   return (
     <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
-      <Action label="Close details" onPress={onClose} />
+      <Action label={gt("Close details")} onPress={onClose} />
       {notice ? <Copy>{notice}</Copy> : null}
       {session.notice ? <Copy>{session.notice}</Copy> : null}
       <MemoryEditRecovery session={session} item={item} canWrite={canWrite && memoryEnabled} />
@@ -1331,11 +1349,13 @@ function MemoryDetails({
             <>
               <Copy>{item.payload.text}</Copy>
               <Copy>
-                Source: {item.revision.provenance.provider ?? "User"} ·{" "}
-                {deviceName(item.revision.provenance.environmentId)}
+                {gt("Source: {provider} · {device}", {
+                  provider: item.revision.provenance.provider ?? gt("User"),
+                  device: deviceName(item.revision.provenance.environmentId),
+                })}
               </Copy>
               <Action
-                label="Edit"
+                label={gt("Edit")}
                 disabled={!canWrite || !memoryEnabled || pending || session.needsReview}
                 onPress={() => session.begin(item)}
               />
@@ -1343,7 +1363,9 @@ function MemoryDetails({
                 evidence.sourceThread && evidence.messageIds.length > 0 ? (
                   <Action
                     key={JSON.stringify(evidence)}
-                    label={`Read original on ${deviceName(evidence.sourceThread.environmentId)}`}
+                    label={gt("Read original on {device}", {
+                      device: deviceName(evidence.sourceThread.environmentId),
+                    })}
                     disabled={!canReadOriginal}
                     onPress={() =>
                       setSource({
@@ -1365,15 +1387,15 @@ function MemoryDetails({
           {AsyncResult.isFailure(result) || !gapNotice ? (
             <Copy>
               {AsyncResult.isFailure(result)
-                ? "Could not load this memory."
-                : "Memory unavailable or awaiting fresh access."}
+                ? gt("Could not load this memory.")
+                : gt("Memory unavailable or awaiting fresh access.")}
             </Copy>
           ) : gapNotice.line ? (
             <Copy>{gapNotice.line}</Copy>
           ) : null}
-          {gapNotice?.showAgain ? <Action label="Show again" onPress={session.showAgain} /> : null}
+          {gapNotice?.showAgain ? <Action label={gt("Show again")} onPress={session.showAgain} /> : null}
           {canMove && session.gap === "unchanged" ? (
-            <Copy>Show the memory again to move it.</Copy>
+            <Copy>{gt("Show the memory again to move it.")}</Copy>
           ) : null}
         </>
       )}
@@ -1398,29 +1420,29 @@ function MemoryDetails({
       ) : null}
       {item && !retry ? (
         <Action
-          label="Forget"
+          label={gt("Forget")}
           disabled={!canForget || !presentMemoryItem(item).canForget || pending}
           onPress={() => setConfirmForget(true)}
         />
       ) : null}
-      {pending ? <Copy>Forget request pending.</Copy> : null}
+      {pending ? <Copy>{gt("Forget request pending.")}</Copy> : null}
       {retry ? (
         <Action
-          label="Retry forget request"
+          label={gt("Retry forget request")}
           disabled={!canForget || pending}
           onPress={() => void performForget()}
         />
       ) : null}
       {confirmForget ? (
         <MemoryConfirmation
-          title="Forget this memory?"
+          title={gt("Forget this memory?")}
           message={
-            "Forget this memory and its derived content?" +
+            gt("Forget this memory and its derived content?") +
             (item?.status === "active" && item.payload.evidence.some((e) => e.origin === "import")
               ? ` ${MEMORY_FORGET_NOTICE}`
               : "")
           }
-          label="Confirm forget"
+          label={gt("Confirm forget")}
           onClose={() => setConfirmForget(false)}
           onConfirm={() => {
             setConfirmForget(false);
@@ -1429,7 +1451,7 @@ function MemoryDetails({
         />
       ) : null}
       <Action
-        label="Refresh details"
+        label={gt("Refresh details")}
         onPress={() => {
           registry.refresh(readAtom);
           registry.refresh(historyAtom);
@@ -1443,40 +1465,44 @@ function MemoryDetails({
           onClose={() => setSource(null)}
         />
       ) : null}
-      <SettingsSection title="History">
+      <SettingsSection title={gt("History")}>
         {item ? (
           <>
-            {history?.revisions.map((pair) => (
-              <View key={pair.revision.revisionId}>
-                <Copy>
-                  {history.resolutions.some((r) =>
-                    r.resolution.inputRevisionIds.includes(pair.revision.revisionId),
-                  )
-                    ? "Original"
-                    : "Version"}{" "}
-                  {originalDisplay(history, pair.revision.revisionId).number} ·{" "}
-                  {formatMemoryTime(pair.revision.createdAtUtc)} ·{" "}
-                  {pair.revision.provenance.provider ?? "User"}
-                </Copy>
-                <Copy>{pair.payload?.text ?? "Original unavailable"}</Copy>
-              </View>
-            ))}
+            {history?.revisions.map((pair) => {
+              const num = originalDisplay(history, pair.revision.revisionId).number;
+              const time = formatMemoryTime(pair.revision.createdAtUtc, gt, formattingLocale);
+              const provider = pair.revision.provenance.provider ?? gt("User");
+              const isOriginal = history.resolutions.some((r) =>
+                r.resolution.inputRevisionIds.includes(pair.revision.revisionId),
+              );
+              return (
+                <View key={pair.revision.revisionId}>
+                  <Copy>
+                    {isOriginal
+                      ? gt("Original {number} · {time} · {provider}", { number: num, time, provider })
+                      : gt("Version {number} · {time} · {provider}", { number: num, time, provider })}
+                  </Copy>
+                  <Copy>{pair.payload?.text ?? gt("Original unavailable")}</Copy>
+                </View>
+              );
+            })}
             {history?.resolutions.map((entry) => {
               const view = presentMemoryResolution(entry);
+              const summary = `${view.label} · ${view.providerLabel} · ${view.effectiveModel} · ${deviceName(view.resolvingEnvironmentId)}`;
               return (
                 <View key={entry.resolution.resolutionId}>
                   <Copy>
                     {params.resolutionId === entry.resolution.resolutionId
-                      ? "Selected resolution · "
-                      : ""}
-                    {view.label} · {view.providerLabel} · {view.effectiveModel} ·{" "}
-                    {deviceName(view.resolvingEnvironmentId)}
+                      ? gt("Selected resolution · {summary}", { summary })
+                      : summary}
                   </Copy>
                   <Copy>
-                    Applied: {formatMemoryTime(view.appliedAtUtc)} · Revert deadline:{" "}
-                    {formatMemoryTime(view.revertDeadlineUtc)}
+                    {gt("Applied: {appliedAt} · Revert deadline: {deadline}", {
+                      appliedAt: formatMemoryTime(view.appliedAtUtc, gt, formattingLocale),
+                      deadline: formatMemoryTime(view.revertDeadlineUtc, gt, formattingLocale),
+                    })}
                   </Copy>
-                  <Copy>{entry.payload?.judgment ?? "Judgment unavailable"}</Copy>
+                  <Copy>{entry.payload?.judgment ?? gt("Judgment unavailable")}</Copy>
                   {item?.status === "active" &&
                   history &&
                   memoryEnabled &&
@@ -1520,14 +1546,14 @@ function MemoryDetails({
             memoryId={memoryId}
           />
         ) : null}
-        <Copy>History is live. Return to the first page to see new changes.</Copy>
+        <Copy>{gt("History is live. Return to the first page to see new changes.")}</Copy>
         <Action
-          label="Next history page"
+          label={gt("Next history page")}
           disabled={!history?.nextCursor}
           onPress={() => setCursor(history?.nextCursor ?? undefined)}
         />
         <Action
-          label="First history page"
+          label={gt("First history page")}
           disabled={!cursor}
           onPress={() => setCursor(undefined)}
         />
@@ -1553,6 +1579,8 @@ function MemoryRevertControl({
   readHistory: () => MemoryHistoryPage | null;
   onSettled: () => void;
 }) {
+  const gt = useSafeGT();
+  const formattingLocale = useFormattingLocale();
   const registry = useContext(RegistryContext);
   const liveDestination = useMemoryLifetime(environmentId);
   const allowed = useAtomValue(memory.revertResolution.permissionAtom(environmentId));
@@ -1672,7 +1700,7 @@ function MemoryRevertControl({
       const response = await revert({ environmentId, input });
       if (!active()) return;
       if (AsyncResult.isFailure(response)) {
-        setError("Revert request failed. Retry uses the same request.");
+        setError(gt("Revert request failed. Retry uses the same request."));
       } else if (AsyncResult.isSuccess(response)) {
         setResult(response.value);
         setIntent(null);
@@ -1691,11 +1719,11 @@ function MemoryRevertControl({
       {display.timeNotice ? <Copy>{display.timeNotice}</Copy> : null}
       {display.reason ? <Copy>{display.reason}</Copy> : null}
       {supportsInputs && AsyncResult.isFailure(originalsResult) ? (
-        <Copy>Could not load retained originals.</Copy>
+        <Copy>{gt("Could not load retained originals.")}</Copy>
       ) : null}
       {originalCursor ? (
         <Action
-          label="First originals page"
+          label={gt("First originals page")}
           disabled={pending}
           onPress={() => {
             setOriginalCursor(undefined);
@@ -1706,7 +1734,7 @@ function MemoryRevertControl({
       ) : null}
       {supportsInputs && originalPage?.nextCursor ? (
         <Action
-          label="Next originals page"
+          label={gt("Next originals page")}
           disabled={pending}
           onPress={() => {
             setOriginalCursor(originalPage.nextCursor!);
@@ -1716,40 +1744,44 @@ function MemoryRevertControl({
         />
       ) : null}
       {display.notice ? <Copy>{display.notice}</Copy> : null}
-      {!allowed ? <Copy>Memory write permission is required to revert.</Copy> : null}
+      {!allowed ? <Copy>{gt("Memory write permission is required to revert.")}</Copy> : null}
       {error ? <Copy>{error}</Copy> : null}
       {result ? <Copy>{presentMemoryRevertResult(result).label}</Copy> : null}
       {(!result || result.status === "refused") && available ? (
         <>
-          <Copy>Choose the retained original to restore.</Copy>
+          <Copy>{gt("Choose the retained original to restore.")}</Copy>
           {display.restorableRevisionIds.map((id) => {
             const { number, pair } = originalDisplay(revertHistory, id);
             return (
               <View key={id}>
                 <Action
-                  label={`${selected === id ? "Selected original" : "Restore original"} ${number}`}
+                  label={
+                    selected === id
+                      ? gt("Selected original {number}", { number })
+                      : gt("Restore original {number}", { number })
+                  }
                   disabled={pending || intent !== null}
                   onPress={() => setSelected(id)}
                 />
-                <Copy>{pair?.payload?.text ?? "Retained original is too large to preview."}</Copy>
+                <Copy>{pair?.payload?.text ?? gt("Retained original is too large to preview.")}</Copy>
                 {pair ? (
                   <Copy>
-                    {formatMemoryTime(pair.revision.createdAtUtc)} ·{" "}
-                    {pair.revision.provenance.provider ?? "User"} ·{" "}
+                    {formatMemoryTime(pair.revision.createdAtUtc, gt, formattingLocale)} ·{" "}
+                    {pair.revision.provenance.provider ?? gt("User")} ·{" "}
                     {savedConnectionsById[pair.revision.provenance.environmentId]
-                      ?.environmentLabel ?? "Unknown device"}
+                      ?.environmentLabel ?? gt("Unknown device")}
                   </Copy>
                 ) : null}
               </View>
             );
           })}
           <Action
-            label={intent ? "Retry revert request" : "Revert resolution"}
+            label={intent ? gt("Retry revert request") : gt("Revert resolution")}
             disabled={!selected || pending}
             onPress={() => void submit()}
           />
           <Action
-            label="Cancel revert"
+            label={gt("Cancel revert")}
             disabled={pending}
             onPress={() => {
               setSelected(null);
@@ -1772,6 +1804,7 @@ function MemorySource({
   readonly input: MemoryReadSourceInput;
   readonly onClose: () => void;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const [cursor, setCursor] = useState<string | undefined>();
   const atom = memory.readSource({
@@ -1781,16 +1814,16 @@ function MemorySource({
   const result = useAtomValue(atom);
   const page = AsyncResult.isSuccess(result) ? Option.getOrNull(result.value) : null;
   return (
-    <SettingsSection title="Original">
-      <Action label="Close original" onPress={onClose} />
+    <SettingsSection title={gt("Original")}>
+      <Action label={gt("Close original")} onPress={onClose} />
       <Copy>
         {page
           ? page.messages.map((message) => message.text).join("\n\n")
-          : "Original unavailable. Check source permissions and the owner's connection."}
+          : gt("Original unavailable. Check source permissions and the owner's connection.")}
       </Copy>
-      <Action label="Refresh original" onPress={() => registry.refresh(atom)} />
+      <Action label={gt("Refresh original")} onPress={() => registry.refresh(atom)} />
       <Action
-        label="Next original page"
+        label={gt("Next original page")}
         disabled={!page?.nextCursor}
         onPress={() => setCursor(page?.nextCursor ?? undefined)}
       />
@@ -1799,6 +1832,7 @@ function MemorySource({
 }
 
 function MemoryReport({ report }: { readonly report: Parameters<typeof presentMemoryReport>[0] }) {
+  const gt = useSafeGT();
   const view = presentMemoryReport(report);
   const selectDetail = useSelectWorkspaceDetail();
   const target = view.reportTarget;
@@ -1807,11 +1841,14 @@ function MemoryReport({ report }: { readonly report: Parameters<typeof presentMe
   return (
     <View>
       <Copy>
-        {view.label} · Automatic attempts: {view.automaticAttempts ?? "Unknown"}
+        {gt("{label} · Automatic attempts: {attempts}", {
+          label: view.label,
+          attempts: view.automaticAttempts ?? gt("Unknown"),
+        })}
       </Copy>
       {target ? (
         <Action
-          label="Open report"
+          label={gt("Open report")}
           disabled={!config || !allowed}
           onPress={() => {
             if (readEnvironmentScope(target.environmentId, AuthOrchestrationReadScope))
@@ -1830,10 +1867,11 @@ function MemoryReport({ report }: { readonly report: Parameters<typeof presentMe
 }
 
 function MemoryStatusRows({ status }: { status: MemorySyncStatus }) {
+  const gt = useSafeGT();
   const processing = presentMemoryProcessing(status.processing, status.generationHold);
   const storage = presentMemoryStorage(status.storage);
   return (
-    <SettingsSection title="Memory status">
+    <SettingsSection title={gt("Memory status")}>
       {[
         processing.coverage.label,
         storage.label,
@@ -1868,6 +1906,7 @@ function MemoryReportRetry({
   memorySpaceId: MemorySpaceId;
   memoryId: MemoryId;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const allowed = useAtomValue(memory.resetReportAttempts.permissionAtom(environmentId));
   const reset = useAtomCommand(memory.resetReportAttempts, { reportFailure: false });
@@ -1883,14 +1922,15 @@ function MemoryReportRetry({
     <>
       {candidates.length ? (
         <Copy>
-          Select up to 32 exhausted failed reports. Resetting attempts lets the delivery worker try
-          again; it does not generate a new report.
+          {gt(
+            "Select up to 32 exhausted failed reports. Resetting attempts lets the delivery worker try again; it does not generate a new report.",
+          )}
         </Copy>
       ) : null}
       {candidates.map((report, index) => (
         <SettingsSwitchRow
           key={report.reportId}
-          label={`Select exhausted report ${index + 1}`}
+          label={gt("Select exhausted report {number}", { number: index + 1 })}
           value={selected.has(report.reportId)}
           disabled={!allowed || busy || (!selected.has(report.reportId) && selected.size >= 32)}
           onValueChange={(value) =>
@@ -1905,7 +1945,7 @@ function MemoryReportRetry({
       ))}
       {candidates.length ? (
         <Action
-          label="Retry selected reports"
+          label={gt("Retry selected reports")}
           disabled={!selected.size || !allowed || busy}
           onPress={() => {
             if (
@@ -1934,7 +1974,7 @@ function MemoryReportRetry({
                   );
                 } else
                   setNotice(
-                    "Report retry was denied or could not be saved. Review the latest reports.",
+                    gt("Report retry was denied or could not be saved. Review the latest reports."),
                   );
               })
               .finally(() => {

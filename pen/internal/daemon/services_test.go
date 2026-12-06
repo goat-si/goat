@@ -120,7 +120,7 @@ func newProgram(t *testing.T, name string, key []byte) *program {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	p := &program{ln: ln, key: key, name: name, identities: make(chan []byte, 64), raw: make(chan []byte, 64)}
+	p := &program{ln: ln, key: key, name: name, identities: make(chan []byte, 512), raw: make(chan []byte, 512)}
 	return p
 }
 
@@ -583,12 +583,15 @@ func TestServiceRegisterRefusesBadInput(t *testing.T) {
 	}
 }
 
-func TestThe33rdConcurrentDeliveryGetsCLOSE4429AfterConfirmation(t *testing.T) {
+func TestConcurrentDeliveryPastMaxDeliveriesGetsCLOSE4429AfterConfirmation(t *testing.T) {
+	if maxDeliveries != 512 {
+		t.Fatalf("maxDeliveries = %d, want 512", maxDeliveries)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// The node caps 32 concurrent deliveries. The Go relay also caps 32 active sessions per node, and a mesh sync between
-	// the two nodes may hold one of them, so the 32 deliveries are split over both relays (16 each) and neither relay's
-	// cap is ever what refuses: only the node's, at the 33rd.
+	// The node caps maxDeliveries (512) concurrent deliveries. Split evenly across both relays
+	// (256 each, well under ActiveMax=512 and MaxSessions=512) so only the node's delivery cap
+	// refuses, on delivery maxDeliveries+1.
 	r1, r2 := relaytest.New(), relaytest.New()
 	defer r1.Close()
 	defer r2.Close()
@@ -613,12 +616,12 @@ func TestThe33rdConcurrentDeliveryGetsCLOSE4429AfterConfirmation(t *testing.T) {
 	b := joiner(t, ctx, r1, a.invite(t, time.Minute), "b")
 	key := newKey(t)
 	p := newProgram(t, "goat", key)
-	p.reached, p.hold = make(chan struct{}, 40), make(chan struct{})
+	p.reached, p.hold = make(chan struct{}, maxDeliveries+8), make(chan struct{})
 	p.serve()
 	defer close(p.hold)
 	register(t, a, "goat", p.port(), key)
 	am := memberNamed(t, b, "a")
-	for i := range 32 {
+	for i := range maxDeliveries {
 		via := r1.URL
 		if i%2 == 1 {
 			via = r2.URL
@@ -630,10 +633,103 @@ func TestThe33rdConcurrentDeliveryGetsCLOSE4429AfterConfirmation(t *testing.T) {
 	}
 	sec, err := openService(t, ctx, []string{r2.URL}, b, am, "goat")
 	if err != nil {
-		t.Fatalf("the 33rd handshake must complete; the cap applies after confirmation: %v", err)
+		t.Fatalf("delivery %d handshake must complete; the cap applies after confirmation: %v", maxDeliveries+1, err)
 	}
 	if _, err := sec.Recv(ctx); relay.CodeOf(err) != wire.CodeCaps {
 		t.Fatalf("got %v, want CLOSE 4429", err)
+	}
+}
+
+func Test200PlusConcurrentDeliveriesSucceedWithoutCLOSE4429(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const concurrent = 204
+	// Split evenly across both relays (102 each) so relay per-node caps stay well below 256
+	// while exercising >200 concurrent service deliveries on a 100-machine Hub daemon.
+	r1, r2 := relaytest.New(), relaytest.New()
+	defer r1.Close()
+	defer r2.Close()
+	defer setDeliveryTimeouts(time.Hour)()
+	st := shortDir(t)
+	id, _, err := st.EnsureIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := state.Config{Name: "a"}
+	cfg.SetRelays([]string{r1.URL, r2.URL})
+	if err := st.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mesh.Found(st, id, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := start(t, ctx, r1, st, nil)
+	if err := r2.WaitOnline(ctx, a.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	b := joiner(t, ctx, r1, a.invite(t, time.Minute), "b")
+	key := newKey(t)
+	p := newProgram(t, "goat", key)
+	p.reached, p.hold = make(chan struct{}, concurrent+8), make(chan struct{})
+	p.serve()
+	defer close(p.hold)
+	register(t, a, "goat", p.port(), key)
+	am := memberNamed(t, b, "a")
+	open := make([]*session.Secure, 0, concurrent)
+	for i := range concurrent {
+		via := r1.URL
+		if i%2 == 1 {
+			via = r2.URL
+		}
+		sec, err := openService(t, ctx, []string{via}, b, am, "goat")
+		if err != nil {
+			t.Fatalf("delivery %d failed to open: %v", i+1, err)
+		}
+		select {
+		case <-p.reached:
+			open = append(open, sec)
+		case <-time.After(5 * time.Second):
+			// If the daemon rejected the delivery with CLOSE 4429, Recv surfaces it immediately.
+			rctx, rcancel := context.WithTimeout(ctx, time.Second)
+			_, rerr := sec.Recv(rctx)
+			rcancel()
+			t.Fatalf("delivery %d did not reach program (recv err=%v, code=%d); want 200+ concurrent deliveries without CLOSE 4429", i+1, rerr, relay.CodeOf(rerr))
+		}
+	}
+	if len(open) != concurrent {
+		t.Fatalf("reached %d concurrent deliveries, want %d", len(open), concurrent)
+	}
+}
+
+func TestClampMaxDeliveriesAndCustomOption(t *testing.T) {
+	if got := clampMaxDeliveries(0); got != maxDeliveries {
+		t.Fatalf("clampMaxDeliveries(0) = %d, want %d", got, maxDeliveries)
+	}
+	if got := clampMaxDeliveries(-5); got != maxDeliveries {
+		t.Fatalf("clampMaxDeliveries(-5) = %d, want %d", got, maxDeliveries)
+	}
+	if got := clampMaxDeliveries(256); got != 256 {
+		t.Fatalf("clampMaxDeliveries(256) = %d, want 256", got)
+	}
+	if got := clampMaxDeliveries(maxDeliveriesCap + 500); got != maxDeliveriesCap {
+		t.Fatalf("clampMaxDeliveries(over) = %d, want %d", got, maxDeliveriesCap)
+	}
+	var b serviceBook
+	if b.deliveryLimit() != maxDeliveries {
+		t.Fatalf("zero serviceBook.deliveryLimit() = %d, want %d", b.deliveryLimit(), maxDeliveries)
+	}
+	b.maxDeliveries = 3
+	for range 3 {
+		if !b.acquire() {
+			t.Fatal("expected acquire within custom limit")
+		}
+	}
+	if b.acquire() {
+		t.Fatal("expected acquire past custom limit to fail")
+	}
+	b.release()
+	if !b.acquire() {
+		t.Fatal("expected acquire after release to succeed")
 	}
 }
 

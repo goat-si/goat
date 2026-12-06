@@ -77,10 +77,13 @@ pub fn validate_menu_input(
                     .all(|v| v.as_str().is_some_and(|s| !js_trim(s).is_empty()))
         })
         .ok_or_else(|| {
-            Box::new(fail(
+            let mut err = fail(
                 "invalid_argument",
                 "Name the menu path, such as ['File', 'Open…'].",
-            ))
+            );
+            err.detail = Some("menu_path_invalid".into());
+            err.public_message = Some("Name the menu path, such as ['File', 'Open…'].");
+            Box::new(err)
         })?;
     let path: Vec<String> = path
         .iter()
@@ -479,6 +482,7 @@ fn build_forwarded_input(
     }
     if method == "bring_to_front" {
         forwarded.remove("delivery_mode");
+        forwarded.remove("target");
         forwarded.insert("pid".into(), json!(bound.pid));
         forwarded.insert("window_id".into(), json!(bound.window_id));
     }
@@ -489,7 +493,7 @@ fn build_forwarded_input(
     }
     if method == "set_value" || method == "right_click" {
         forwarded.remove("target");
-        if method == "set_value" {
+        if method == "set_value" && !requests_foreground_delivery(args) {
             forwarded.remove("delivery_mode");
         }
         forwarded.insert("pid".into(), json!(bound.pid));
@@ -498,6 +502,20 @@ fn build_forwarded_input(
         }
     }
     forwarded
+}
+
+/// Validates opt-in `return_compact_summary` for batch tools (`run_steps` / `run_script`).
+pub fn validate_return_compact_summary(
+    args: &Map<String, Value>,
+) -> Result<Option<bool>, Box<ScreenRunError>> {
+    match args.get("return_compact_summary") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(v)) => Ok(Some(*v)),
+        Some(_) => Err(Box::new(fail(
+            "invalid_argument",
+            "return_compact_summary must be a boolean.",
+        ))),
+    }
 }
 
 /// Whether the caller explicitly requested foreground delivery for this input.
@@ -516,7 +534,7 @@ pub fn apply_foreground_delivery(
     if foreground_granted
         && INPUT_METHODS.contains(&method)
         && method != "move_cursor"
-        && forwarded.contains_key("delivery_mode")
+        && (forwarded.contains_key("delivery_mode") || method == "set_value")
         && args.get("send") != Some(&Value::Bool(true))
         && requests_foreground_delivery(args)
     {
@@ -644,6 +662,28 @@ pub fn prepare_desktop_input(
         return Err(Box::new(fail(
             "invalid_argument",
             "modifiers must contain only cmd, shift, alt or ctrl.",
+        )));
+    }
+    if method == "type_text"
+        && let Some(budget) = args.get("type_budget_ms")
+        && !budget.is_null()
+    {
+        let valid = budget.as_u64().is_some_and(|ms| ms >= 1);
+        if !valid {
+            return Err(Box::new(fail(
+                "invalid_argument",
+                "type_budget_ms must be a positive integer (>= 1).",
+            )));
+        }
+    }
+    if matches!(method, "press_key" | "type_text")
+        && let Some(guard) = args.get("guard_affirmative_submit")
+        && !guard.is_null()
+        && !guard.is_boolean()
+    {
+        return Err(Box::new(fail(
+            "invalid_argument",
+            "guard_affirmative_submit must be a boolean.",
         )));
     }
     if method == "press_key"
@@ -1027,5 +1067,42 @@ mod settle_planning_tests {
         assert_eq!(f["delivery_mode"], "background");
         apply_foreground_delivery("click", &mut f, args.as_object().unwrap(), true);
         assert_eq!(f["delivery_mode"], "foreground");
+    }
+
+    #[test]
+    fn bring_to_front_omits_target_and_set_value_preserves_foreground_delivery_mode() {
+        let bound = BoundWindow::new(json!({}), 42, 7, "com.apple.TextEdit".into());
+        let front = build_forwarded_input("bring_to_front", &Map::new(), &bound, None, None);
+        assert!(
+            !front.contains_key("target"),
+            "bring_to_front must omit target: {front:?}"
+        );
+        assert!(!front.contains_key("delivery_mode"));
+        assert_eq!(front["pid"], 42);
+        assert_eq!(front["window_id"], 7);
+
+        // set_value without foreground keeps delivery_mode absent (respects driver schema)
+        let plain_args = json!({"value": "hello"});
+        let plain_sv = build_forwarded_input(
+            "set_value",
+            plain_args.as_object().unwrap(),
+            &bound,
+            Some("tok-1"),
+            None,
+        );
+        assert!(!plain_sv.contains_key("target"));
+        assert!(!plain_sv.contains_key("delivery_mode"));
+
+        // set_value with foreground: true preserves delivery_mode: "foreground" once granted (DF-207)
+        let fg_args = json!({"value": "hello", "foreground": true});
+        let mut fg_sv = build_forwarded_input(
+            "set_value",
+            fg_args.as_object().unwrap(),
+            &bound,
+            Some("tok-1"),
+            None,
+        );
+        apply_foreground_delivery("set_value", &mut fg_sv, fg_args.as_object().unwrap(), true);
+        assert_eq!(fg_sv["delivery_mode"], "foreground");
     }
 }

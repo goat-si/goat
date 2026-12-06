@@ -1,3 +1,4 @@
+import { useSafeGT } from "../../i18n/safeGT";
 import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { goatBotAlertChoices } from "@goat/client-runtime/goatBot";
 import type { BotProfile, EnvironmentId } from "@goat/contracts";
@@ -29,6 +30,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 /** The home belongs to the cluster, independent of the Settings environment filter. */
 export function SettingsGoatBotRouteScreen() {
+  const gt = useSafeGT();
   const { supported, resolution, targets, environments, writableIds, busy, error, changeHome } =
     useMobileGoatBotHomeSettings();
   const claim = resolution.state === "claimed" ? resolution.claim : null;
@@ -36,16 +38,16 @@ export function SettingsGoatBotRouteScreen() {
     environments.find((entry) => entry.environmentId === environmentId)?.label ?? environmentId;
   const status =
     resolution.state === "unknown"
-      ? "Loading…"
+      ? gt("Loading…")
       : claim === null
-        ? "Not chosen yet"
+        ? gt("Not chosen yet")
         : resolution.state === "claimed" && !resolution.homeKnown
-          ? `Not connected (${claim.environmentId.slice(0, 8)})`
+          ? gt("Not connected ({id})", { id: claim.environmentId.slice(0, 8) })
           : resolution.state === "claimed" && !resolution.homeConnected
-            ? `Waiting for ${label(claim.environmentId)}`
+            ? gt("Waiting for {computer}", { computer: label(claim.environmentId) })
             : label(claim.environmentId);
   return (
-    <SettingsScreen title="GOAT Bot">
+    <SettingsScreen title={gt("GOAT Bot")}>
       <ScreenScrollView
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-4 px-5 pt-4 pb-8"
@@ -53,8 +55,8 @@ export function SettingsGoatBotRouteScreen() {
         {!supported ? (
           <Text className="text-foreground-muted">
             {environments.length === 0
-              ? "Pair a machine to choose where GOAT Bot runs."
-              : "Update GOAT on your computer to choose where GOAT Bot runs."}
+              ? gt("Pair a machine to choose where GOAT Bot runs.")
+              : gt("Update GOAT on your computer to choose where GOAT Bot runs.")}
           </Text>
         ) : (
           <>
@@ -66,10 +68,10 @@ export function SettingsGoatBotRouteScreen() {
               />
             ) : null}
             <Text className="text-foreground-muted">
-              The computer where GOAT Bot answers and receives work.
+              {gt("The computer where GOAT Bot answers and receives work.")}
             </Text>
             <Text accessibilityLiveRegion="polite" className="text-foreground">
-              {busy ? "Saving…" : status}
+              {busy ? gt("Saving…") : status}
             </Text>
             {error ? (
               <Text accessibilityRole="alert" className="text-danger-foreground">
@@ -77,7 +79,7 @@ export function SettingsGoatBotRouteScreen() {
               </Text>
             ) : null}
             <MobileBotAlertSettings writableIds={writableIds} />
-            <SettingsSection title="Computers">
+            <SettingsSection title={gt("Computers")}>
               {targets
                 .filter((target) => target.supportsHome && target.supportsBot)
                 .map((target) => (
@@ -87,11 +89,11 @@ export function SettingsGoatBotRouteScreen() {
                     label={label(target.environmentId)}
                     value={
                       target.environmentId === claim?.environmentId
-                        ? "Current home"
+                        ? gt("Current home")
                         : !target.connected
-                          ? "Offline"
+                          ? gt("Offline")
                           : !writableIds.has(target.environmentId)
-                            ? "Permission required"
+                            ? gt("Permission required")
                             : undefined
                     }
                     disabled={
@@ -127,14 +129,17 @@ export function SettingsGoatBotRouteScreen() {
  * when none can run GOAT Bot.
  */
 function GoatBotThreadsVisibilitySection() {
+  const gt = useSafeGT();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
   return (
-    <SettingsSection title="Visibility">
+    <SettingsSection title={gt("Visibility")}>
       <SettingsSwitchRow
         icon="bubble.left.and.bubble.right"
-        label="Show GOAT Bot threads"
-        subtitle="List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device."
+        label={gt("Show GOAT Bot threads")}
+        subtitle={gt(
+          "List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device.",
+        )}
         value={AsyncResult.isSuccess(preferences) && preferences.value.showGoatBotThreads === true}
         onValueChange={(value) => savePreferences({ showGoatBotThreads: value })}
       />
@@ -172,10 +177,11 @@ function MobileBotAlertSettingsRows({
   readonly label: string;
   readonly canWrite: boolean;
 }) {
+  const gt = useSafeGT();
   const model = useMobileGoatBotModel(environmentId, canWrite);
   if (!model) return null;
   return (
-    <SettingsSection title={`Bot alerts on ${label}`}>
+    <SettingsSection title={gt("Bot alerts on {label}", { label })}>
       {goatBotAlertChoices.map(({ value, label: choice }) => (
         <SettingsChoiceRow
           key={value}
@@ -209,6 +215,7 @@ function GoatBotProfileSection({
   readonly environmentId: EnvironmentId;
   readonly connected: boolean;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const { presentationById } = useEnvironments();
   const capabilities = presentationById.get(environmentId)?.serverConfig?.environment.capabilities;
@@ -260,12 +267,12 @@ function GoatBotProfileSection({
   };
   const onPressArchive = (bot: BotProfile) => {
     Alert.alert(
-      `Archive ${bot.name}?`,
-      "It stops answering. Its conversation is kept and you can restore it from Archived.",
+      gt("Archive {name}?", { name: bot.name }),
+      gt("It stops answering. Its conversation is kept and you can restore it from Archived."),
       [
-        { text: "Cancel", style: "cancel" },
+        { text: gt("Cancel"), style: "cancel" },
         {
-          text: "Archive",
+          text: gt("Archive"),
           style: "destructive",
           onPress: () => {
             void runMemberLifecycle(bot, "archive");
@@ -277,31 +284,31 @@ function GoatBotProfileSection({
   const memberValue = (bot: BotProfile, idle: string) =>
     busyBotId === bot.botId
       ? bot.state === "deleted"
-        ? "Restoring…"
-        : "Archiving…"
+        ? gt("Restoring…")
+        : gt("Archiving…")
       : !connected
-        ? "Offline"
+        ? gt("Offline")
         : !manage.mayManage
-          ? "Permission required"
+          ? gt("Permission required")
           : idle;
   return (
     <>
-      <SettingsSection title="Profile">
+      <SettingsSection title={gt("Profile")}>
         <SettingsRow
           icon="person.crop.circle"
           label={main === undefined ? "GOAT Bot" : [main.avatar, main.name].filter(Boolean).join(" ")}
           value={
             loadFailed
-              ? "Couldn't load"
+              ? gt("Couldn't load")
               : !connected
-                ? "Offline"
+                ? gt("Offline")
                 : main === undefined
                   ? listed == null
-                    ? "Loading…"
-                    : "Not started yet"
+                    ? gt("Loading…")
+                    : gt("Not started yet")
                   : mayEdit
-                    ? "Edit"
-                    : "Permission required"
+                    ? gt("Edit")
+                    : gt("Permission required")
           }
           disabled={main === undefined || !manage.canEdit}
           onPress={() => setEditing(main ?? null)}
@@ -343,13 +350,13 @@ function GoatBotProfileSection({
         />
       ) : null}
       {activeMembers.length > 0 ? (
-        <SettingsSection title="Member bots">
+        <SettingsSection title={gt("Member bots")}>
           {activeMembers.map((bot) => (
             <SettingsRow
               key={bot.botId}
               icon="archivebox"
               label={botLabel(bot)}
-              value={memberValue(bot, "Archive")}
+              value={memberValue(bot, gt("Archive"))}
               disabled={busyBotId !== null || !manage.canManage}
               onPress={() => onPressArchive(bot)}
             />
@@ -358,11 +365,11 @@ function GoatBotProfileSection({
       ) : null}
       {archivedMembers.length > 0 ? (
         // Folded by default so bots that no longer answer stay out of the way.
-        <SettingsSection title="Archived bots">
+        <SettingsSection title={gt("Archived bots")}>
           <SettingsRow
             icon={archivedOpen ? "chevron.down" : "chevron.right"}
-            label={`Archived (${archivedMembers.length})`}
-            value={archivedOpen ? "Hide" : "Show"}
+            label={gt("Archived ({count})", { count: archivedMembers.length })}
+            value={archivedOpen ? gt("Hide") : gt("Show")}
             onPress={() => setArchivedOpen((open) => !open)}
           />
           {archivedOpen ? (
@@ -372,14 +379,15 @@ function GoatBotProfileSection({
                   key={bot.botId}
                   icon="arrow.uturn.backward"
                   label={botLabel(bot)}
-                  value={memberValue(bot, "Restore")}
+                  value={memberValue(bot, gt("Restore"))}
                   disabled={busyBotId !== null || !manage.canManage}
                   onPress={() => void runMemberLifecycle(bot, "restore")}
                 />
               ))}
               <Text className="px-4 py-2 text-foreground-muted">
-                Archived bots keep their conversation until restored or permanently deleted. To
-                delete a bot permanently, use GOAT on its host computer.
+                {gt(
+                  "Archived bots keep their conversation until restored or permanently deleted. To delete a bot permanently, use GOAT on its host computer.",
+                )}
               </Text>
             </>
           ) : null}
@@ -416,6 +424,7 @@ function BotMemoryIsolationSection({
   readonly canEdit: boolean;
   readonly onChange: (bot: BotProfile, excluded: boolean) => Promise<string | null>;
 }) {
+  const gt = useSafeGT();
   const [saving, setSaving] = useState<{ readonly botId: string; readonly value: boolean } | null>(
     null,
   );
@@ -457,12 +466,14 @@ function BotMemoryIsolationSection({
   };
   return (
     <>
-      <SettingsSection title="Memory">
+      <SettingsSection title={gt("Memory")}>
         {bots.map((bot) => (
           <SettingsSwitchRow
             key={bot.botId}
-            label={`Keep ${bot.name}'s memory separate`}
-            subtitle="It won't read USER.md or the shared MEMORY.md. Takes effect with its next message."
+            label={gt("Keep {name}'s memory separate", { name: bot.name })}
+            subtitle={gt(
+              "It won't read USER.md or the shared MEMORY.md. Takes effect with its next message.",
+            )}
             value={valueOf(bot)}
             disabled={!canEdit || saving !== null}
             onValueChange={(value) => void change(bot, value)}
@@ -470,10 +481,12 @@ function BotMemoryIsolationSection({
         ))}
       </SettingsSection>
       {!connected ? (
-        <Text className="text-foreground-muted">Changing memory needs the computer connected.</Text>
+        <Text className="text-foreground-muted">
+          {gt("Changing memory needs the computer connected.")}
+        </Text>
       ) : !mayEdit ? (
         <Text className="text-foreground-muted">
-          This device doesn't have permission to change bot memory.
+          {gt("This device doesn't have permission to change bot memory.")}
         </Text>
       ) : null}
       {error ? (
@@ -502,6 +515,7 @@ function GoatBotModelSection({
   readonly connected: boolean;
   readonly canWrite: boolean;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const readable = useComputerReadable(environmentId);
   const startingOver = useComputerStartingOver(environmentId);
@@ -530,12 +544,12 @@ function GoatBotModelSection({
       <>
         <Text className="text-foreground-muted">
           {!pending
-            ? `Couldn't load these settings from ${computer}.`
+            ? gt("Couldn't load these settings from {computer}.", { computer })
             : connected
-              ? "Loading…"
-              : `Shown when ${computer} connects.`}
+              ? gt("Loading…")
+              : gt("Shown when {computer} connects.", { computer })}
         </Text>
-        {["Messages", "Workers", "Model"].map((title) => (
+        {[gt("Messages"), gt("Workers"), gt("Model")].map((title) => (
           <SettingsSection key={title} title={title}>
             {null}
           </SettingsSection>
@@ -557,13 +571,17 @@ function GoatBotModelSection({
     <>
       {connected ? null : (
         <Text className="text-foreground-muted">
-          {`Last read from ${computer}, so these may be out of date. Changes need it connected.`}
+          {gt("Last read from {computer}, so these may be out of date. Changes need it connected.", {
+            computer,
+          })}
         </Text>
       )}
-      <SettingsSection title="Messages">
+      <SettingsSection title={gt("Messages")}>
         <SettingsSwitchRow
-          label="Answer with the bot session"
-          subtitle="Use the bot session to understand and answer messages. Turn off to use reception first."
+          label={gt("Answer with the bot session")}
+          subtitle={gt(
+            "Use the bot session to understand and answer messages. Turn off to use reception first.",
+          )}
           value={settings.goatBotSessionRouting === "session"}
           disabled={!allowed}
           onValueChange={(value) =>
@@ -571,20 +589,22 @@ function GoatBotModelSection({
           }
         />
       </SettingsSection>
-      <SettingsSection title="Workers">
+      <SettingsSection title={gt("Workers")}>
         <SettingsSwitchRow
-          label="Automatically choose a worker computer"
-          subtitle="Use connected SSH computers with the same repository and model, based on quota and active work. Instructions, notes and named skills go to the selected computer."
+          label={gt("Automatically choose a worker computer")}
+          subtitle={gt(
+            "Use connected SSH computers with the same repository and model, based on quota and active work. Instructions, notes and named skills go to the selected computer.",
+          )}
           value={settings.channelAutoPlacement}
           disabled={!allowed}
           onValueChange={(value) => save({ channelAutoPlacement: value })}
         />
       </SettingsSection>
-      <SettingsSection title="Model">
+      <SettingsSection title={gt("Model")}>
         <SettingsRow
           icon="cube"
-          label="GOAT Bot model"
-          value={saving ? "Saving…" : modelState.summaryLabel}
+          label={gt("GOAT Bot model")}
+          value={saving ? gt("Saving…") : modelState.summaryLabel}
           disabled={!modelAllowed}
           onPress={() => setPickerOpen((open) => !open)}
         />
@@ -618,7 +638,7 @@ function GoatBotModelSection({
         ) : null}
       </SettingsSection>
       <Text className="text-foreground-muted">
-        The model GOAT Bot uses when it looks into something itself.
+        {gt("The model GOAT Bot uses when it looks into something itself.")}
       </Text>
       {mainBot ? (
         <MobileBackupModelsSection

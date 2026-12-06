@@ -10,7 +10,7 @@ use goat2_contracts::{
 };
 use goat2_host_api::{
     ErrorCode, OriginReportStatus, ReportDeliveryMode, SurfaceResult, ThreadListArgs,
-    ThreadReadArgs,
+    ThreadReadArgs, ThreadWaitArgs,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -41,6 +41,37 @@ pub enum OriginReportSource {
 pub struct PeerRpcRequest {
     pub req_id: String,
     pub body: PeerRpcBody,
+    /// The Pool brain fence of the sending machine, on an agent-origin write from the Pool's main
+    /// bot (`GOAT2_POOL=1`). Sent only to a peer with
+    /// [crate::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE]; the receiver checks it again before
+    /// the write runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brain_fence: Option<PeerBrainFence>,
+}
+
+impl PeerRpcRequest {
+    /// A request without a brain fence.
+    pub fn new(req_id: impl Into<String>, body: PeerRpcBody) -> Self {
+        Self {
+            req_id: req_id.into(),
+            body,
+            brain_fence: None,
+        }
+    }
+}
+
+/// The brain lease a dispatch from the Pool's main bot went out under: `machine` held the Pool's
+/// brain with `fence` when it sent the request. Every field is required: a fence without its
+/// machine or number is refused as a bad frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PeerBrainFence {
+    /// The sending bot's id on its machine (for the refusal text and logs; the lease is the Pool's).
+    pub bot_id: String,
+    /// The sending machine's id in the Pool record (its device id): must be the Pen-proved peer.
+    pub machine: String,
+    /// The brain lease's fence token (goat2-control `PoolBrainLease::fence`).
+    pub fence: u64,
 }
 
 /// Peer RPC operation variants.
@@ -64,6 +95,8 @@ pub enum PeerRpcBody {
     UiThreadControl {
         #[serde(deserialize_with = "deserialize_ui_thread_control")]
         frame: goat2_contracts::ClientFrame,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_phone: bool,
     },
     UiThreadPanel {
         #[serde(deserialize_with = "crate::ws::remote_panel::deserialize_ui_thread_panel")]
@@ -202,11 +235,34 @@ pub enum PeerRpcBody {
         caller_thread_id: ThreadId,
         thread_id: ThreadId,
     },
+    /// Agent- or outside-client-origin reply wait on a thread of this peer
+    /// ([crate::peer::MESH_CAP_REMOTE_WAIT_REPLY]); `args` carries no `host`. Answered with a
+    /// `ThreadReplyWait` value.
+    WaitThread {
+        caller_thread_id: ThreadId,
+        args: ThreadWaitArgs,
+    },
     /// Agent-origin `thread.stop` of a thread the caller launched on this peer
     /// (`MESH_CAP_REMOTE_STOP`): stops its current run and sends it nothing.
     StopThread {
         caller_thread_id: ThreadId,
         thread_id: ThreadId,
+    },
+    /// The launcher's cancel of a thread it launched on this peer (`MESH_CAP_REMOTE_CANCEL`): a
+    /// running run ends interrupted with `reason` and `stoppedBy`, a start under way does not
+    /// happen, queued input stays held, and so for the threads it started on this peer. The
+    /// thread is named by `threadId`, or by the launch's `correlationId` when the launcher never
+    /// got the launch's answer. Sent only to a peer that advertises the capability.
+    CancelThread {
+        caller_thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        correlation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped_by: Option<goat2_contracts::StoppedBy>,
     },
     /// Agent-origin `thread.interrupt` of one run of a thread the caller launched on this peer
     /// (`MESH_CAP_REMOTE_STOP`); another run, or none, is left alone.
@@ -220,6 +276,26 @@ pub enum PeerRpcBody {
         /// thread's actor) when the thread's current mode is above it, as the local interrupt does.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ceiling: Option<RuntimeMode>,
+    },
+    /// Agent-origin `thread.organize` with `host` ([crate::peer::MESH_CAP_REMOTE_ORGANIZE]): the
+    /// peer runs `input` (its `threadId` and `clientRequestId` set, `host` cleared) on its own
+    /// thread, for the thread's launcher or, on a full peer, any caller, never above
+    /// `callerRuntimeMode`.
+    OrganizeThread {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        input: goat2_contracts::ThreadOrganizeInput,
+    },
+    /// Agent-origin `thread.resend` with `host` ([crate::peer::MESH_CAP_REMOTE_RESEND]): the
+    /// peer answers the thread's pending "The engine could not start. Retry or drop?" with
+    /// `choice`, for the thread's launcher or, on a full peer, any caller, never above
+    /// `callerRuntimeMode`; one `clientRequestId` applies once.
+    ResendThread {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        thread_id: ThreadId,
+        choice: goat2_host_api::ResendChoice,
+        client_request_id: String,
     },
     /// Agent-origin `decision.list` of the threads the caller launched on this peer
     /// ([crate::peer::MESH_CAP_REMOTE_DECISIONS]): their open items, or with `status` their
@@ -264,6 +340,51 @@ pub enum PeerRpcBody {
         #[serde(default)]
         idempotency_key: Option<String>,
     },
+}
+
+impl PeerRpcBody {
+    /// An agent-origin operation that changes something on the receiving machine (starts, sends
+    /// to, stops or interrupts a thread, answers a decision, delivers a report). From the Pool's
+    /// main bot such a request carries [PeerRpcRequest::brain_fence] and the receiver checks it
+    /// before running it. Reads, and the person-origin and host-origin operations, are not agent
+    /// writes. The match names every variant: a new one must be classified here.
+    pub fn is_agent_write(&self) -> bool {
+        match self {
+            Self::LaunchThread { .. }
+            | Self::SendThread { .. }
+            | Self::StopThread { .. }
+            | Self::InterruptThread { .. }
+            // task.cancel of a thread the caller launched on the peer: a write.
+            | Self::CancelThread { .. }
+            // thread.resend: resends or drops the thread's held input on the peer: a write.
+            | Self::ResendThread { .. }
+            // A thread.organize on a thread of the peer (settle, pin, snooze, rename...): a write.
+            | Self::OrganizeThread { .. }
+            | Self::DecisionAnswer { .. }
+            | Self::DeliverOriginReport { .. } => true,
+            Self::ReadThread { .. }
+            | Self::ReadThreadOptions { .. }
+            | Self::ListThreads { .. }
+            | Self::StatusThread { .. }
+            // A reply wait only waits and reads the thread (Host::reply_wait_on): no write.
+            | Self::WaitThread { .. }
+            | Self::DecisionList { .. }
+            | Self::DecisionRead { .. } => false,
+            // Person-origin (another machine's UI) and host-origin operations: never a bot's.
+            Self::UiNewThreadOptions {}
+            | Self::UiListRefs { .. }
+            | Self::UiStartThread { .. }
+            | Self::UiThreadControl { .. }
+            | Self::UiThreadPanel { .. }
+            | Self::UiSettings { .. }
+            | Self::UiPatchProviderInstance { .. }
+            | Self::OpencodexChildSync { .. }
+            | Self::UiAttachmentOffer { .. }
+            | Self::UiAttachmentChunk { .. }
+            | Self::UiAssetOpen { .. }
+            | Self::UiAssetRead { .. } => false,
+        }
+    }
 }
 
 /// Closed person-origin ref listing payload (remote new-worktree base picker).
@@ -321,6 +442,48 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "workspaceStrategy",
         ],
         Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("merge_back") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "targetThreadId",
+            "runId",
+        ],
+        Some("memory_turn_receipt") => &["type", "reqId", "clientRequestId", "threadId", "turnId"],
+        Some("get_thread_workspace_status") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("restore_thread_workspace") => {
+            &["type", "reqId", "clientRequestId", "threadId", "mode"]
+        }
+        Some("change_thread_workspace") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "workspaceStrategy",
+            "expectedWorktreePath",
+            "expectedBranch",
+        ],
+        Some("handoff_worktree") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "branch",
+            "baseRef",
+            "startFromOrigin",
+            "runSetupScript",
+            "continuationPrompt",
+        ],
+        Some("remove_worktree") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "force",
+            "deleteBranch",
+            "deleteUnsavedBranch",
+        ],
         Some("mark_read") => &["type", "reqId", "clientRequestId", "threadId", "seq"],
         Some("delete_thread") => &["type", "reqId", "clientRequestId", "threadId"],
         Some("archive_thread") => &["type", "reqId", "clientRequestId", "threadId", "archived"],
@@ -449,6 +612,11 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(D::Error::custom("unknown UI command field"));
+    }
+    if object.get("type").and_then(Value::as_str) == Some("remove_worktree")
+        && !object.get("threadId").is_some_and(Value::is_string)
+    {
+        return Err(D::Error::custom("remove_worktree requires threadId"));
     }
     if object.get("type").and_then(Value::as_str) == Some("start_thread")
         && (object.get("kind").and_then(Value::as_str) != Some("user")
@@ -706,6 +874,86 @@ pub trait PeerDialer: Send + Sync + 'static {
 mod tests {
     use super::*;
 
+    /// C4: `brainFence` rides on the request envelope only when set (an older peer decodes it with
+    /// `deny_unknown_fields`, so it is sent only to a peer advertising
+    /// remote_dispatch.brain_fence/1); a fence missing its machine, fence or bot id is a bad frame;
+    /// only agent-origin writes are checked against it.
+    #[test]
+    fn brain_fence_is_optional_complete_advertised_and_scoped_to_agent_writes() {
+        let stop = json!({"op":"stop_thread", "callerThreadId":"thr_a", "threadId":"thr_b"});
+        let plain: PeerRpcRequest =
+            serde_json::from_value(json!({"reqId":"r", "body": stop.clone()})).unwrap();
+        assert_eq!(plain.brain_fence, None);
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("brainFence")
+                .is_none()
+        );
+        let fence = json!({"botId":"goat", "machine":"m-a", "fence": 7});
+        let fenced: PeerRpcRequest =
+            serde_json::from_value(json!({"reqId":"r", "body": stop.clone(), "brainFence": fence}))
+                .unwrap();
+        assert_eq!(
+            fenced.brain_fence,
+            Some(PeerBrainFence {
+                bot_id: "goat".into(),
+                machine: "m-a".into(),
+                fence: 7,
+            })
+        );
+        assert_eq!(serde_json::to_value(&fenced).unwrap()["brainFence"], fence);
+        for missing in ["botId", "machine", "fence"] {
+            let mut partial = fence.clone();
+            partial.as_object_mut().unwrap().remove(missing);
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(
+                    json!({"reqId":"r", "body": stop.clone(), "brainFence": partial})
+                )
+                .is_err(),
+                "{missing}"
+            );
+        }
+        let mut extra = fence.clone();
+        extra["leaseSeq"] = json!(1);
+        assert!(
+            serde_json::from_value::<PeerRpcRequest>(
+                json!({"reqId":"r", "body": stop.clone(), "brainFence": extra})
+            )
+            .is_err()
+        );
+        assert!(
+            crate::peer::MESH_CAPABILITIES
+                .contains(&crate::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE)
+        );
+        let body = |v: Value| serde_json::from_value::<PeerRpcBody>(v).unwrap();
+        for write in [
+            stop,
+            json!({"op":"send_thread", "callerThreadId":"a", "threadId":"b", "text":"t"}),
+            json!({"op":"interrupt_thread", "callerThreadId":"a", "threadId":"b", "runId":"r"}),
+            json!({"op":"launch_thread", "callerThreadId":"a", "callerRuntimeMode":"auto",
+                "correlationId":"c", "workKind":"task", "title":"w"}),
+            json!({"op":"deliver_origin_report", "correlationId":"c", "remoteThreadId":"t",
+                "status":"completed", "summary":"s", "source":"agent"}),
+            json!({"op":"organize_thread", "callerThreadId":"a", "callerRuntimeMode":"auto",
+                "input": {"threadId":"b", "action":"settle", "clientRequestId":"k"}}),
+            json!({"op":"cancel_thread", "callerThreadId":"a", "threadId":"b"}),
+            json!({"op":"resend_thread", "callerThreadId":"a", "callerRuntimeMode":"auto",
+                "threadId":"b", "choice":"resend", "clientRequestId":"k"}),
+        ] {
+            assert!(body(write.clone()).is_agent_write(), "{write}");
+        }
+        for read in [
+            json!({"op":"read_thread", "callerThreadId":"a", "threadId":"b"}),
+            json!({"op":"status_thread", "callerThreadId":"a", "threadId":"b"}),
+            json!({"op":"wait_thread", "callerThreadId":"a", "args": {"threadId":"b", "returnReply": true}}),
+            json!({"op":"ui_new_thread_options"}),
+            json!({"op":"opencodex_child_sync", "linkId":"l"}),
+        ] {
+            assert!(!body(read.clone()).is_agent_write(), "{read}");
+        }
+    }
+
     /// S1b: `launch_thread` carries `botWorkKind` only when set (an older peer decodes the frame
     /// with `deny_unknown_fields`), reads a frame without it, refuses an unknown kind, and
     /// this host advertises the capability the sender checks.
@@ -749,6 +997,37 @@ mod tests {
             crate::peer::MESH_CAPABILITIES
                 .contains(&crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND)
         );
+    }
+
+    /// S1 reply wait: `wait_thread` round-trips with the reply arguments, refuses unknown fields,
+    /// and is advertised under its own capability (older peers never receive it).
+    #[test]
+    fn wait_thread_wire_round_trips_and_is_gated_by_its_capability() {
+        let frame = json!({
+            "reqId": "r1",
+            "body": {
+                "op": "wait_thread",
+                "callerThreadId": "caller",
+                "args": {"threadId": "t1", "timeoutMs": 5000, "afterSeq": 41, "inputId": "in_1", "returnReply": true}
+            }
+        });
+        let parsed: PeerRpcRequest = serde_json::from_value(frame.clone()).unwrap();
+        let PeerRpcBody::WaitThread {
+            caller_thread_id,
+            args,
+        } = &parsed.body
+        else {
+            panic!("wait_thread body");
+        };
+        assert_eq!(caller_thread_id.as_str(), "caller");
+        assert_eq!(args.after_seq, Some(41));
+        assert_eq!(args.input_id.as_ref().map(|i| i.as_str()), Some("in_1"));
+        assert!(args.reply_mode());
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), frame);
+        let mut unknown = frame.clone();
+        unknown["body"]["args"]["sinceSeq"] = json!(1);
+        assert!(serde_json::from_value::<PeerRpcRequest>(unknown).is_err());
+        assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_REMOTE_WAIT_REPLY));
     }
 
     #[test]
@@ -832,6 +1111,72 @@ mod tests {
     }
 
     #[test]
+    fn workspace_controls_accept_only_their_closed_owner_fields() {
+        for frame in [
+            json!({"type":"get_thread_workspace_status", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
+            json!({"type":"restore_thread_workspace", "reqId":"r", "clientRequestId":"c", "threadId":"t", "mode":"restore"}),
+            json!({"type":"change_thread_workspace", "reqId":"r", "clientRequestId":"c", "threadId":"t", "workspaceStrategy":{"type":"root"}}),
+            json!({"type":"handoff_worktree", "reqId":"r", "clientRequestId":"c", "threadId":"t", "branch":"topic"}),
+        ] {
+            let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":frame}});
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok(),
+                "{valid}"
+            );
+            for field in ["machine", "unexpected"] {
+                let mut invalid = valid.clone();
+                invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
+                assert!(
+                    serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
+                    "{field} on {valid}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn remote_remove_worktree_accepts_only_thread_target() {
+        assert_eq!(
+            crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOVE_WORKTREE),
+            cfg!(unix)
+        );
+        let request = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"remove_worktree","reqId":"r","clientRequestId":"c","threadId":"t","force":true}}});
+        let parsed: PeerRpcRequest = serde_json::from_value(request.clone()).unwrap();
+        let wire = serde_json::to_value(parsed).unwrap();
+        assert!(
+            serde_json::from_value::<PeerRpcRequest>(wire.clone()).is_ok(),
+            "{wire}"
+        );
+        for (key, value) in [
+            ("path", json!("/outside")),
+            ("machine", json!({"nodeId":"x","name":"X"})),
+            ("surprise", json!(true)),
+        ] {
+            let mut forged = request.clone();
+            forged["body"]["frame"][key] = value;
+            assert!(serde_json::from_value::<PeerRpcRequest>(forged).is_err());
+        }
+        let mut missing = request;
+        missing["body"]["frame"]
+            .as_object_mut()
+            .unwrap()
+            .remove("threadId");
+        assert!(serde_json::from_value::<PeerRpcRequest>(missing).is_err());
+    }
+
+    #[test]
+    fn phone_origin_is_optional_closed_peer_metadata() {
+        let mut request = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"get_thread_workspace_status","reqId":"r","clientRequestId":"c","threadId":"t"}}});
+        let old: PeerRpcRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(old).unwrap(), request);
+        request["body"]["fromPhone"] = json!(true);
+        let phone: PeerRpcRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(phone).unwrap(), request);
+        request["body"]["unexpected"] = json!(true);
+        assert!(serde_json::from_value::<PeerRpcRequest>(request).is_err());
+    }
+
+    #[test]
     fn ui_thread_commands_are_accepted_for_this_host_s_own_thread_only() {
         // ui_thread_control.commands/1: the sending host cleared `machine`; each type keeps its own fields.
         for frame in [
@@ -861,14 +1206,21 @@ mod tests {
                 );
             }
         }
-        // Still closed: merge back is not forwarded by this surface (delete and archive are, under
-        // ui_thread_control.delete_archive/1; a secret answer under ui_thread_control.secret_answers/1;
-        // side chat starts and forks under ui_thread_control.side_chat_fork/1).
-        let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": "merge_back", "reqId":"r", "clientRequestId":"c", "threadId":"t", "targetThreadId":"u"}}});
-        assert!(
-            serde_json::from_value::<PeerRpcRequest>(frame).is_err(),
-            "merge_back"
-        );
+        for frame in [
+            json!({"type":"merge_back","reqId":"r","clientRequestId":"c","threadId":"t","targetThreadId":"u","runId":"run"}),
+            json!({"type":"memory_turn_receipt","reqId":"r","clientRequestId":"c","threadId":"t","turnId":"run"}),
+        ] {
+            let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":frame}});
+            assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
+            for field in ["machine", "caller", "unexpected"] {
+                let mut invalid = valid.clone();
+                invalid["body"]["frame"][field] = json!("injected");
+                assert!(
+                    serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
+                    "{field}"
+                );
+            }
+        }
     }
 
     #[test]

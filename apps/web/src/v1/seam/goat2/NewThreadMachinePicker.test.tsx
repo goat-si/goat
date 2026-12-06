@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, ServerProviderEntry } from "@goat2/contracts-rs";
-import { ProjectId } from "@goat/contracts";
+import { EnvironmentId, ProjectId } from "@goat/contracts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
 import { NewThreadHero, useNewThreadTarget } from "./NewThreadHero";
 import { NewThreadToolbar } from "./NewThreadToolbar";
@@ -73,9 +73,11 @@ describe("remote new-thread machine options", () => {
     let palette: ReturnType<typeof useHandleNewThread> | undefined;
     function Probe() { target = useNewThreadTarget(); palette = useHandleNewThread(); return null; }
     await act(async () => root.render(<><NewThreadHero /><Probe /></>));
-    act(() => { const select = container.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!; select.value = "git"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(container.querySelector('select[aria-label="Project"]')).toBeNull();
+    act(() => targetNewThread({ environmentId: EnvironmentId.make("remote"), projectId: ProjectId.make("git") }));
     act(() => chooseNewThreadEnvMode("worktree"));
     await act(async () => root.render(<><NewThreadHero /><NewThreadToolbar /><Probe /></>));
+    expect(container.querySelector('button[aria-label="Workspace"]')?.textContent).toContain("New worktree");
     expect(target).toMatchObject({ machine: { nodeId: "remote" }, projectId: "git", cwd: "/remote/git", modelSelection: { instanceId: "remote-provider", model: "remote-model", options: [{ id: "effort", value: "high" }] }, workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: true } });
     expect(container.textContent).toContain("From current branch");
     expect(container.textContent).not.toContain("From current branch (remote)");
@@ -144,16 +146,12 @@ describe("remote new-thread machine options", () => {
     let target: ReturnType<typeof useNewThreadTarget> | undefined;
     function Probe() { target = useNewThreadTarget(); return null; }
     await act(async () => root.render(<><NewThreadHero /><NewThreadToolbar /><Probe /></>));
-    await act(async () => {
-      const select = container.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!;
-      select.value = "git";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await act(async () => targetNewThread({ environmentId: EnvironmentId.make("remote"), projectId: ProjectId.make("git") }));
     await act(async () => {
       chooseNewThreadEnvMode("worktree");
     });
     await vi.waitFor(() => {
-      expect(container.querySelector<HTMLElement>('[role="combobox"]')?.getAttribute("aria-label")).toBe("Branch: From main (remote)");
+      expect(container.querySelector<HTMLElement>('[data-new-thread-toolbar] [role="combobox"]')?.getAttribute("aria-label")).toBe("Branch: From main (remote)");
     });
 
     // list_refs went out with the remote machine and remote project cwd; no local git_status ran.
@@ -164,7 +162,7 @@ describe("remote new-thread machine options", () => {
     expect(gitStatus).not.toHaveBeenCalled();
 
     // v1 resolveDefaultWorktreeBaseBranch prefers isDefault ("main") over current ("feature/remote").
-    const combobox = container.querySelector<HTMLElement>('[role="combobox"]');
+    const combobox = container.querySelector<HTMLElement>('[data-new-thread-toolbar] [role="combobox"]');
     expect(combobox?.getAttribute("aria-label")).toBe("Branch: From main (remote)");
     expect(target?.workspaceStrategy).toEqual({ type: "worktree", baseRef: "main", startFromOrigin: true });
     expect(newThreadWorkspaceStrategy()).toEqual({ type: "worktree", baseRef: "main", startFromOrigin: true });
@@ -204,11 +202,7 @@ describe("remote new-thread machine options", () => {
     let target: ReturnType<typeof useNewThreadTarget> | undefined;
     function Probe() { target = useNewThreadTarget(); return null; }
     await act(async () => root.render(<><NewThreadHero /><NewThreadToolbar /><Probe /></>));
-    await act(async () => {
-      const select = container.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!;
-      select.value = "git";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await act(async () => targetNewThread({ environmentId: EnvironmentId.make("remote"), projectId: ProjectId.make("git") }));
     await act(async () => chooseNewThreadEnvMode("worktree"));
     await vi.waitFor(() => {
       expect(listRefs).toHaveBeenCalledWith(expect.objectContaining({
@@ -216,7 +210,7 @@ describe("remote new-thread machine options", () => {
         machine: { nodeId: "remote", name: "Studio" },
       }));
     });
-    const combobox = container.querySelector<HTMLElement>('[role="combobox"]');
+    const combobox = container.querySelector<HTMLElement>('[data-new-thread-toolbar] [role="combobox"]');
     expect(combobox?.getAttribute("aria-label")).toBe("Branch: From current branch");
     expect(target?.workspaceStrategy).toEqual({ type: "worktree", baseRef: "HEAD", startFromOrigin: true });
     expect(newThreadWorkspaceStrategy()).toEqual({ type: "worktree", baseRef: "HEAD", startFromOrigin: true });

@@ -117,6 +117,13 @@ pub struct ThreadSendArgs {
     pub mode: Option<goat2_contracts::InputMode>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+    /// Wait for the reply after sending: the result adds `reply` (a [goat2_contracts::ThreadReplyWait]
+    /// for this input) or `replyUnavailable`. The send is never undone by the wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_reply: Option<bool>,
+    /// With `waitForReply`: how long to wait, at most 60 000 ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_timeout_ms: Option<u64>,
 }
 
 /// `thread.send` `mode`: one of the known [goat2_contracts::InputMode] values. The error names no
@@ -374,6 +381,36 @@ pub struct ThreadWaitArgs {
     pub run_id: Option<RunId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_delegated_work_settled: Option<bool>,
+    /// Reply mode (with `inputId` or `returnReply`): resolve on the first run end, or open
+    /// request, after this log sequence (`thread.send`'s `baselineSeq`, or an earlier
+    /// `nextAfterSeq`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<u64>,
+    /// Reply mode: only the run that carries this input counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<goat2_contracts::InputId>,
+    /// Reply mode: include the run's final assistant message as `replyText`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_reply: Option<bool>,
+}
+
+/// `thread.replies_inbox` (lane goat2_mcp_reply_delivery S3): an outside MCP client's replies after its cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadRepliesInboxArgs {
+    /// Return deliveries after this one (the last `nextAfterDeliveryId`); absent from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_delivery_id: Option<String>,
+    /// At most this many (1 to 100, default 50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+impl ThreadWaitArgs {
+    /// Whether the caller asked for the reply shape ([goat2_contracts::ThreadReplyWait]).
+    pub fn reply_mode(&self) -> bool {
+        self.after_seq.is_some() || self.input_id.is_some() || self.return_reply.is_some()
+    }
 }
 
 /// [crate::core::Host::interrupt_thread]: interrupt one run of a thread (stop_agents; P5-M's
@@ -450,6 +487,39 @@ pub struct ThreadStopArgs {
     /// omit (or name this machine) for a local thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+}
+
+/// What `thread.resend` answers a thread's "The engine could not start. Retry or drop?" with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResendChoice {
+    /// Send the held messages again (nothing reached the engine).
+    Resend,
+    /// Discard the held messages.
+    Drop,
+}
+
+impl ResendChoice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Resend => "resend",
+            Self::Drop => "drop",
+        }
+    }
+}
+
+/// `thread.resend`: answer a thread's pending engine-start Retry or drop, on this machine or,
+/// with `host`, on the machine that owns the thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadResendArgs {
+    pub thread_id: ThreadId,
+    /// The machine that owns the thread (a peer's node id or name); omit (or name this machine)
+    /// for a local thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub choice: ResendChoice,
+    pub client_request_id: String,
 }
 
 /// `thread.report_result` (worker threads; becomes the parent's `child.reported`).
@@ -621,6 +691,27 @@ pub struct BotNotesReadArgs {
     /// Words to match older notes against (the newest notes always show).
     #[serde(default)]
     pub query: Option<String>,
+}
+
+/// `bot.propose` / `goat_bot_propose`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotProposeArgs {
+    pub name: String,
+    #[serde(default)]
+    pub face: Option<goat2_contracts::BotFace>,
+    pub purpose: String,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    pub reason: String,
+    pub client_request_id: String,
+}
+
+/// `bot.proposals`: reconcile the calling bot's proposal request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotProposalsArgs {
+    pub client_request_id: String,
 }
 
 /// \`bot.notes_change\` / \`goat_bot_notes_change\`.

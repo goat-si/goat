@@ -63,14 +63,9 @@ fn open_append_handles_stay_under_the_cap_and_logs_stay_whole() {
 /// store; the thread is quarantined like one a read found replaced, and the file is left as is.
 #[test]
 fn a_reopened_handle_refuses_a_log_changed_outside_the_store() {
-    // A same-length file swapped in is caught by its inode, which only unix has; on Windows the
-    // reopen checks the length alone.
-    let cases: &[&str] = if cfg!(unix) {
-        &["replaced", "truncated", "grown"]
-    } else {
-        &["truncated", "grown"]
-    };
-    for &case in cases {
+    // A same-length file swapped in is caught by its identity: device and inode on unix, volume
+    // serial number and file id on Windows.
+    for case in ["replaced", "truncated", "grown"] {
         let dir = tempfile::tempdir().unwrap();
         let store = open_capped(dir.path(), 1);
         let (t, u) = (tid("t"), tid("u"));

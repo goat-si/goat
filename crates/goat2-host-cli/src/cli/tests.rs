@@ -1009,6 +1009,32 @@ fn parses_all_connect_subcommands_and_flags() {
             compromised: true,
         })
     );
+    assert_eq!(
+        parse_slice(&["connect", "redeem", "goat-ab12-cd34"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Redeem {
+            code: "GOAT-AB12-CD34".into(),
+            login_url: None,
+        })
+    );
+    assert_eq!(
+        parse_slice(&[
+            "connect",
+            "redeem",
+            "GOAT-9999-AAAA",
+            "--login-url",
+            "https://auth.trygoat.ai"
+        ])
+        .unwrap()
+        .command,
+        CliCommand::Connect(ConnectCommand::Redeem {
+            code: "GOAT-9999-AAAA".into(),
+            login_url: Some("https://auth.trygoat.ai".into()),
+        })
+    );
+    assert!(parse_slice(&["connect", "redeem"]).is_err());
+    assert!(parse_slice(&["connect", "redeem", "BAD-CODE"]).is_err());
 }
 
 #[test]

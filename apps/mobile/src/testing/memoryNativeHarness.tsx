@@ -169,6 +169,7 @@ vi.mock("../persistence/namespaced-secure-store", () => ({
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => globalThis.crypto.randomUUID() }));
 vi.mock("@react-navigation/native", async () => ({
+  useIsFocused: () => true,
   useFocusEffect: (callback: () => void | (() => void)) => {
     const { useEffect } = React;
     useEffect(() => {
@@ -233,7 +234,10 @@ vi.mock("@goat/client-runtime/state/session", () => ({
 }));
 vi.mock("../state/entities", () => ({
   useThreadShell: () => null,
+  useQuietThreadShell: () => null,
   useThreadShells: () => [],
+  useQuietThreadShells: () => [],
+  useAssistantMessageText: () => null,
   useProject: () => null,
   useProjects: () => {
     React.useSyncExternalStore(

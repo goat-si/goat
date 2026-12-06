@@ -24,8 +24,9 @@
 // (input operations carry the cell's remaining budget to the browser broker). No Electron imports: runs under
 // node --test.
 import { cancelRelayRequest, deadlineClock, settleRelayRequest, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
+import { diffObservations, scopeObservation, type Observation } from "../preview/automation/Observation.ts";
 import { EFFECTING_OPS, KNOWN_OPS, serveExtendedTabOp, serveTablessOp, type ScreenTabOutcome } from "./ScreenTabOps.ts";
-import { attachVerification, captureActionSnapshot, classifyBrowserActionOutcome } from "./ScreenTabVerify.ts";
+import { attachVerification, captureActionSnapshot, capturePostActionSnapshot, classifyBrowserActionOutcome } from "./ScreenTabVerify.ts";
 
 const LOG_TIMESTAMP_THRESHOLD_MS = 1_000_000_000_000;
 const ISO_8601_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
@@ -137,6 +138,30 @@ const isTabRef = (value: unknown): value is AgentTabRef =>
   typeof (value as AgentTabRef).tabId === "string" &&
   Number.isSafeInteger((value as AgentTabRef).generation);
 
+/** Per-port cache of the last finalized observation per tab, powering observe({ diff: true }). */
+const lastObservedByPort = new WeakMap<AutomationPort, Map<string, Observation>>();
+
+function observedCacheKey(tabRef: AgentTabRef): string {
+  return `${tabRef.threadId}\u0000${tabRef.tabId}\u0000${tabRef.generation}`;
+}
+
+function getLastObserved(port: AutomationPort, tabRef: AgentTabRef): Observation | null {
+  return lastObservedByPort.get(port)?.get(observedCacheKey(tabRef)) ?? null;
+}
+
+function setLastObserved(port: AutomationPort, tabRef: AgentTabRef, obs: Observation): void {
+  let byTab = lastObservedByPort.get(port);
+  if (!byTab) {
+    byTab = new Map();
+    lastObservedByPort.set(port, byTab);
+  }
+  byTab.set(observedCacheKey(tabRef), obs);
+}
+
+function clearLastObserved(port: AutomationPort, tabRef: AgentTabRef): void {
+  lastObservedByPort.get(port)?.delete(observedCacheKey(tabRef));
+}
+
 /** A read's value without the port's delivery bookkeeping, or null when it does not fit a reply. */
 function readValue(result: Record<string, unknown>): Record<string, unknown> | null {
   const { delivery: _delivery, ...value } = result;
@@ -191,7 +216,12 @@ export async function serveRequest(
         if (typeof url !== "string") return refused("params_not_allowed");
         const opened = await port.openAgentTab({ requestId: id, url, deadlineAt: deadline });
         if (isRefusal(opened)) return refused(opened.reason);
-        if (isTabRef(opened)) return { kind: "ok", tabRef: { threadId: opened.threadId, tabId: opened.tabId, generation: opened.generation } };
+        if (isTabRef(opened)) {
+          return attachVerification(
+            { kind: "ok", tabRef: { threadId: opened.threadId, tabId: opened.tabId, generation: opened.generation } },
+            { verdict: "confirmed", evidence: ["observed:tab_opened"] },
+          );
+        }
         return receiptOutcome(opened);
       }
       case "receipt": {
@@ -207,15 +237,19 @@ export async function serveRequest(
     }
     if (!isTabRef(tabRef)) return refused("params_not_allowed");
     switch (op) {
-      case "close":
-        return receiptOutcome(await port.closeAgentTab(id, tabRef, { deadlineAt: deadline }));
+      case "close": {
+        const outcome = receiptOutcome(await port.closeAgentTab(id, tabRef, { deadlineAt: deadline }));
+        if (outcome.kind !== "ok") return outcome;
+        clearLastObserved(port, tabRef);
+        return attachVerification(outcome, { verdict: "confirmed", evidence: ["observed:tab_closed"] });
+      }
       case "navigate": {
         if (typeof url !== "string") return refused("params_not_allowed");
         const canVerify = typeof port.actionProbe === "function" || typeof port.tabStatus === "function";
         const before = canVerify ? await captureActionSnapshot(port, tabRef, { deadline, now }) : null;
         const outcome = receiptOutcome(await port.navigate(id, tabRef, url, { deadlineAt: deadline }));
         if (outcome.kind !== "ok" || !before) return outcome;
-        const after = await captureActionSnapshot(port, tabRef, { deadline, now });
+        const after = await capturePostActionSnapshot(port, tabRef, { deadline, now });
         return attachVerification(outcome, classifyBrowserActionOutcome("navigate", before, after));
       }
       case "history": {
@@ -225,7 +259,7 @@ export async function serveRequest(
         const before = canVerify ? await captureActionSnapshot(port, tabRef, { deadline, now }) : null;
         const outcome = receiptOutcome(await port.history(id, tabRef, direction, { deadlineAt: deadline }));
         if (outcome.kind !== "ok" || !before) return outcome;
-        const after = await captureActionSnapshot(port, tabRef, { deadline, now });
+        const after = await capturePostActionSnapshot(port, tabRef, { deadline, now });
         return attachVerification(outcome, classifyBrowserActionOutcome("history", before, after));
       }
       case "observe": {
@@ -233,13 +267,20 @@ export async function serveRequest(
         const interactiveOnly = request["interactiveOnly"];
         const fullPage = request["fullPage"];
         const scope = request["scope"];
+        const selector = request["selector"];
+        const rootRef = request["rootRef"];
+        const diff = request["diff"];
         if (
           (interactiveOnly !== undefined && typeof interactiveOnly !== "boolean") ||
           (fullPage !== undefined && typeof fullPage !== "boolean") ||
-          (scope !== undefined && (typeof scope !== "string" || scope.length === 0 || scope.length > 2_048))
+          (scope !== undefined && (typeof scope !== "string" || scope.length === 0 || scope.length > 2_048)) ||
+          (selector !== undefined && (typeof selector !== "string" || selector.length === 0 || selector.length > 2_048)) ||
+          (rootRef !== undefined && (!Number.isSafeInteger(rootRef) || (rootRef as number) <= 0)) ||
+          (diff !== undefined && typeof diff !== "boolean")
         ) {
           return refused("params_not_allowed");
         }
+        const effectiveScope = typeof scope === "string" ? scope : typeof selector === "string" ? selector : undefined;
         const lowered = {
           ...(Number.isSafeInteger(limits.elements) ? { maxElements: limits.elements as number } : {}),
           ...(Number.isSafeInteger(limits.totalChars) ? { maxTextChars: limits.totalChars as number } : {}),
@@ -248,12 +289,70 @@ export async function serveRequest(
           ...(Object.keys(lowered).length ? { limits: lowered } : {}),
           ...(interactiveOnly !== undefined ? { interactiveOnly } : {}),
           ...(fullPage !== undefined ? { fullPage } : {}),
-          ...(scope !== undefined ? { scope } : {}),
+          ...(effectiveScope !== undefined ? { scope: effectiveScope } : {}),
         };
         const observed = await port.observe(tabRef, Object.keys(observeOptions).length ? observeOptions : undefined);
         if (isRefusal(observed)) return refused(observed.reason);
-        const value = readValue(observed as unknown as Record<string, unknown>);
-        return value === null ? refused("unavailable") : { kind: "ok", value };
+        let value = readValue(observed as unknown as Record<string, unknown>);
+        if (value === null) return refused("unavailable");
+        const isStructuredObs =
+          Array.isArray(value["elements"]) &&
+          Array.isArray(value["frames"]) &&
+          typeof value["surfaceGeneration"] === "number";
+        if (isStructuredObs) {
+          let current = value as unknown as Observation;
+          if (typeof rootRef === "number") {
+            current = scopeObservation(current, { rootBackendNodeId: rootRef });
+            value = current as unknown as Record<string, unknown>;
+          }
+          const previous = getLastObserved(port, tabRef);
+          setLastObserved(port, tabRef, current);
+          if (diff === true) {
+            const delta = diffObservations(previous, current);
+            const diffPayload: Record<string, unknown> = {
+              ...value,
+              elements: [...delta.addedElements, ...delta.changedElements],
+              diff: {
+                full: delta.full,
+                baseSurfaceGeneration: delta.baseSurfaceGeneration,
+                urlChanged: delta.urlChanged,
+                titleChanged: delta.titleChanged,
+                unchangedCount: delta.unchangedCount,
+                removedBackendNodeIds: delta.removedBackendNodeIds,
+                lines: delta.lines,
+              },
+            };
+            if (Buffer.byteLength(JSON.stringify(diffPayload), "utf8") <= SCREEN_RELAY_VALUE_MAX_BYTES) {
+              value = diffPayload;
+            }
+          }
+        }
+        return { kind: "ok", value };
+      }
+      case "evaluate": {
+        const canVerify = typeof port.actionProbe === "function" || typeof port.tabStatus === "function";
+        const before = canVerify ? await captureActionSnapshot(port, tabRef, { deadline, now }) : null;
+        const outcome = await serveExtendedTabOp({
+          port,
+          op,
+          id,
+          tabRef,
+          request,
+          deadline,
+          now,
+          maxReplyBytes: SCREEN_RELAY_VALUE_MAX_BYTES,
+        });
+        if (outcome.kind !== "ok" || !before) return outcome;
+        const after = await capturePostActionSnapshot(port, tabRef, { deadline, now });
+        const verified = attachVerification(outcome, classifyBrowserActionOutcome("evaluate", before, after));
+        if (
+          verified.kind === "ok" &&
+          verified.value !== undefined &&
+          Buffer.byteLength(JSON.stringify(verified.value), "utf8") > SCREEN_RELAY_VALUE_MAX_BYTES
+        ) {
+          return outcome;
+        }
+        return verified;
       }
       case "logs": {
         const parsedSince = parseLogsSince(request);

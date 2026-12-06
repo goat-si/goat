@@ -35,6 +35,78 @@ const COMMAND_LINE_TRUNCATED: &str = "\n\n[Command truncated]";
 const QUESTION_LABEL_LIMIT: usize = 512;
 const SECURITY_WARNING_META_KEY: &str = "agy.security.warning";
 const WARNING_TEXT_LIMIT: usize = 512;
+const AUTO_REVIEW_FIELD_LIMIT: usize = 256;
+
+/// `agy 1.5.25+` `_meta.antigravity.autoReview` payload attached to `tool_call`,
+/// `tool_call_update`, and `session/request_permission` messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AntigravityAutoReview {
+    pub decision: String,
+    pub mode: Option<String>,
+    pub trigger: Option<String>,
+}
+
+impl AntigravityAutoReview {
+    pub fn to_meta_value(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("decision".into(), Value::String(self.decision.clone()));
+        if let Some(mode) = &self.mode {
+            map.insert("mode".into(), Value::String(mode.clone()));
+        }
+        if let Some(trigger) = &self.trigger {
+            map.insert("trigger".into(), Value::String(trigger.clone()));
+        }
+        Value::Object(map)
+    }
+}
+
+fn bounded_auto_review_field(value: &Value, key: &str) -> Option<String> {
+    let text = str_at(value, key)?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(if char_len(text) > AUTO_REVIEW_FIELD_LIMIT {
+        format!("{}...", head(text, AUTO_REVIEW_FIELD_LIMIT - 3))
+    } else {
+        text.to_owned()
+    })
+}
+
+/// Extract `_meta.antigravity.autoReview` from a `session/update` envelope, a `tool_call` /
+/// `tool_call_update` object, a `session/request_permission` request (top-level `_meta` or
+/// `toolCall._meta`), or a raw `_meta` object.
+pub fn parse_auto_review(value: &Value) -> Option<AntigravityAutoReview> {
+    let raw = value
+        .pointer("/_meta/antigravity/autoReview")
+        .or_else(|| value.pointer("/update/_meta/antigravity/autoReview"))
+        .or_else(|| value.pointer("/toolCall/_meta/antigravity/autoReview"))
+        .or_else(|| value.pointer("/antigravity/autoReview"))?;
+    let decision = bounded_auto_review_field(raw, "decision")?;
+    let mode = bounded_auto_review_field(raw, "mode");
+    let trigger = bounded_auto_review_field(raw, "trigger");
+    Some(AntigravityAutoReview {
+        decision,
+        mode,
+        trigger,
+    })
+}
+
+fn inject_auto_review_meta(meta: Option<Value>, review: &AntigravityAutoReview) -> Value {
+    let mut root = match meta {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    let agy = root
+        .entry("antigravity".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !agy.is_object() {
+        *agy = Value::Object(Map::new());
+    }
+    if let Some(agy_map) = agy.as_object_mut() {
+        agy_map.insert("autoReview".into(), review.to_meta_value());
+    }
+    Value::Object(root)
+}
 
 fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
@@ -812,8 +884,13 @@ pub fn normalize_session_update(mut params: Value) -> Value {
         update.insert("content".into(), Value::Array(out));
     }
     if let Some(meta) = update.get("_meta").cloned() {
+        let auto_review = parse_auto_review(&meta);
         let sanitized = sanitize_tool_payload(&meta).filter(Value::is_object);
-        update.insert("_meta".into(), sanitized.unwrap_or(Value::Null));
+        let final_meta = match auto_review {
+            Some(review) => inject_auto_review_meta(sanitized, &review),
+            None => sanitized.unwrap_or(Value::Null),
+        };
+        update.insert("_meta".into(), final_meta);
     }
     params
 }
@@ -1007,25 +1084,30 @@ pub fn normalize_tool_command(mut params: Value) -> Value {
     ) {
         return params;
     }
-    let Some(input) = update.get_mut("rawInput").and_then(Value::as_object_mut) else {
-        return params;
-    };
-    let native = ["CommandLine", "command_line", "commandLine", "command"]
-        .iter()
-        .find_map(|key| input.get(*key).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-        .map(|c| bound_command_line(c, TOOL_TEXT_LIMIT));
-    let Some(command) = native else {
-        return params;
-    };
-    if !input.get("command").is_some_and(Value::is_string) {
-        input.insert("command".into(), Value::String(command));
+    if let Some(input) = update.get_mut("rawInput").and_then(Value::as_object_mut) {
+        let native = ["CommandLine", "command_line", "commandLine", "command"]
+            .iter()
+            .find_map(|key| input.get(*key).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(|c| bound_command_line(c, TOOL_TEXT_LIMIT));
+        if let Some(command) = native {
+            if !input.get("command").is_some_and(Value::is_string) {
+                input.insert("command".into(), Value::String(command));
+            }
+            if update.get("sessionUpdate").and_then(Value::as_str) == Some("tool_call")
+                && update.get("kind").is_none_or(Value::is_null)
+            {
+                update.insert("kind".into(), json!("execute"));
+            }
+        }
     }
-    if update.get("sessionUpdate").and_then(Value::as_str) == Some("tool_call")
-        && update.get("kind").is_none_or(Value::is_null)
+    // T3Code #48973: agy reports `run_command` as `completed` even when the shell exits non-zero.
+    if update.get("kind").and_then(Value::as_str) == Some("execute")
+        && update.get("status").and_then(Value::as_str) == Some("completed")
+        && crate::items::command_exit_code(update.get("rawOutput")).is_some_and(|code| code != 0)
     {
-        update.insert("kind".into(), json!("execute"));
+        update.insert("status".into(), json!("failed"));
     }
     params
 }
@@ -2010,5 +2092,129 @@ mod tests {
             .is_empty()
         );
         assert!(finished_background_command_task_ids("Some unrelated user text").is_empty());
+    }
+
+    #[test]
+    fn normalize_session_update_preserves_auto_review_under_meta_budget_pressure() {
+        let filler: Vec<Value> = (0..600).map(|i| json!(format!("item-{i}"))).collect();
+        let normalized = normalize_session_update(json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c-ar",
+                "title": "Run ls",
+                "kind": "execute",
+                "_meta": {
+                    "aaa_huge_filler": filler,
+                    "antigravity": {
+                        "autoReview": {
+                            "decision": "escalate",
+                            "mode": "auto",
+                            "trigger": "policy_guardian"
+                        }
+                    }
+                }
+            }
+        }));
+        assert_eq!(
+            normalized["update"]["_meta"]["antigravity"]["autoReview"],
+            json!({
+                "decision": "escalate",
+                "mode": "auto",
+                "trigger": "policy_guardian"
+            })
+        );
+    }
+
+    #[test]
+    fn normalize_tool_command_marks_nonzero_exit_code_as_failed() {
+        let normalized = normalize_tool_command(json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "cmd-fail",
+                "kind": "execute",
+                "status": "completed",
+                "rawInput": {"CommandLine": "false"},
+                "rawOutput": {"exitCode": 1, "combinedOutput": "failed"}
+            }
+        }));
+        assert_eq!(normalized["update"]["status"], "failed");
+
+        // Zero exit code remains completed.
+        let ok = normalize_tool_command(json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "cmd-ok",
+                "kind": "execute",
+                "status": "completed",
+                "rawInput": {"CommandLine": "true"},
+                "rawOutput": {"exitCode": 0, "combinedOutput": "ok"}
+            }
+        }));
+        assert_eq!(ok["update"]["status"], "completed");
+    }
+
+    #[test]
+    fn parse_auto_review_reads_tool_call_and_permission_shapes() {
+        let from_update = parse_auto_review(&json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c1",
+                "_meta": {
+                    "antigravity": {
+                        "autoReview": {
+                            "decision": "auto_approve",
+                            "mode": "auto"
+                        }
+                    }
+                }
+            }
+        }))
+        .expect("update autoReview");
+        assert_eq!(
+            from_update,
+            AntigravityAutoReview {
+                decision: "auto_approve".into(),
+                mode: Some("auto".into()),
+                trigger: None,
+            }
+        );
+
+        let from_permission = parse_auto_review(&json!({
+            "sessionId": "s",
+            "toolCall": {
+                "toolCallId": "c2",
+                "_meta": {
+                    "antigravity": {
+                        "autoReview": {
+                            "decision": "escalate",
+                            "mode": "accept-edits",
+                            "trigger": "needs_confirmation"
+                        }
+                    }
+                }
+            },
+            "options": []
+        }))
+        .expect("permission toolCall autoReview");
+        assert_eq!(
+            from_permission,
+            AntigravityAutoReview {
+                decision: "escalate".into(),
+                mode: Some("accept-edits".into()),
+                trigger: Some("needs_confirmation".into()),
+            }
+        );
+
+        // Missing or blank decision returns None without panicking or erroring.
+        assert_eq!(
+            parse_auto_review(&json!({
+                "_meta": {"antigravity": {"autoReview": {"decision": "   ", "mode": "auto"}}}
+            })),
+            None
+        );
     }
 }

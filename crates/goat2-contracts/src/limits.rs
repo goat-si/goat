@@ -36,6 +36,8 @@ pub const BOT_INSTRUCTIONS_MAX_CHARS: usize = 16384;
 /// v1 `BotInstructions` also caps UTF-8 bytes. JSON Schema cannot express a byte limit, so the
 /// contract does not carry it; the host's bot store enforces it when it writes `bots/<botId>.json`.
 pub const BOT_INSTRUCTIONS_MAX_BYTES: usize = 16384;
+/// `BotProfile.approvedFallbacks`: at most this many backup models per bot (S5c-C1b).
+pub const BOT_APPROVED_FALLBACKS_MAX: usize = 4;
 /// `RequestOpened.context`, in characters (lane P2-E; v1 decision context has no cap).
 pub const REQUEST_CONTEXT_MAX_CHARS: usize = 4000;
 
@@ -97,6 +99,8 @@ pub const CARD_TITLE_MAX_CHARS: usize = 200;
 pub const NEEDS_YOU_SUMMARY_MAX_CHARS: usize = 200;
 /// `ThreadCard.lastExcerpt`, in characters.
 pub const CARD_EXCERPT_MAX_CHARS: usize = 280;
+/// `ThreadCard.latestRunReason`, in characters.
+pub const LATEST_RUN_REASON_MAX_CHARS: usize = 280;
 /// Maximum wire-only linked pull requests projected on one `ThreadCard`.
 pub const CARD_PULL_REQUESTS_MAX: usize = 32;
 /// `child.reported.summary`, in UTF-8 bytes (8 KB).
@@ -321,7 +325,11 @@ pub const MEMORY_BOT_L1_MAX_CHARS: usize = 2_000;
 /// Live desktop computer-use preview frame bounds (v1 `PREVIEW_SESSION_FRAME_LIMITS` @ `916b5ccc1b2`).
 pub const PREVIEW_FRAME_MIN_WIDTH: u32 = 16;
 pub const PREVIEW_FRAME_MAX_WIDTH: u32 = 480;
+/// Live browser preview frame width cap (interactive phone/web viewer; byte cap stays 256 KiB).
+pub const PREVIEW_FRAME_BROWSER_MAX_WIDTH: u32 = 960;
 pub const PREVIEW_FRAME_MIN_INTERVAL_MS: u32 = 500;
+/// Live browser preview frame minimum interval (ms) — caps capture at 10 fps while desktop CUA stays >= 500 ms.
+pub const PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS: u32 = 100;
 pub const PREVIEW_FRAME_MAX_BYTES: usize = 256 * 1024;
 pub const PREVIEW_FRAME_STALE_MS: u32 = 3_000;
 pub const MEMORY_RECALL_MAX_HITS: usize = 5;

@@ -49,6 +49,7 @@ import { currentWorkspaceRestorePort, restoreWorkspace, workspaceStatusAtom } fr
 import type { ThreadWorkspaceRestoreInput, ThreadWorkspaceRestoreResult, ThreadWorkspaceStatusInput } from "@goat/contracts";
 import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
+import { safeHttpUrl } from "../goat2/safeHttpUrl";
 import {
   getKeybindingsConfigPath,
   getResolvedKeybindings,
@@ -639,7 +640,17 @@ export const serverEnvironment = {
   searchAcpRegistry: query<AcpRegistrySearchInput, AcpRegistrySearchResult>(
     "environment-data:server:acp-registry:search",
     "server.searchAcpRegistry",
-    decoder(AcpRegistrySearchResult),
+    (value) => {
+      const decoded = decoder(AcpRegistrySearchResult)(value);
+      return {
+        ...decoded,
+        agents: decoded.agents.map((agent) => ({
+          ...agent,
+          website: safeHttpUrl(agent.website),
+          repository: safeHttpUrl(agent.repository),
+        })),
+      };
+    },
   ),
   prepareAcpRegistryAgent: command<AcpRegistryPrepareInput, AcpRegistryPrepareResult>(
     "environment-data:server:acp-registry:prepare",

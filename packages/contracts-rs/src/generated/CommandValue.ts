@@ -5,8 +5,13 @@ import type { AssetUrl } from "./AssetUrl.ts";
 import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
+import type { BotProposal } from "./BotProposal.ts";
+import type { BotWorkRow } from "./BotWorkRow.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
+import type { CodeJoinAnswer } from "./CodeJoinAnswer.ts";
+import type { CodeJoinResult } from "./CodeJoinResult.ts";
+import type { CodeJoinStarted } from "./CodeJoinStarted.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUseControlState } from "./ComputerUseControlState.ts";
 import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
@@ -27,6 +32,8 @@ import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { InputId } from "./InputId.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
+import type { LiveViewControlState } from "./LiveViewControlState.ts";
+import type { LiveViewInputAck } from "./LiveViewInputAck.ts";
 import type { MachineIdentity } from "./MachineIdentity.ts";
 import type { MachineNewThreadOptions } from "./MachineNewThreadOptions.ts";
 import type { ManagedSecretEntry } from "./ManagedSecretEntry.ts";
@@ -50,6 +57,7 @@ import type { MemoryRevertResult } from "./MemoryRevertResult.ts";
 import type { MemorySearchResult } from "./MemorySearchResult.ts";
 import type { MemorySemanticStatus } from "./MemorySemanticStatus.ts";
 import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
+import type { ModelSelection } from "./ModelSelection.ts";
 import type { OpenCodexSyncResult } from "./OpenCodexSyncResult.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { Project } from "./Project.ts";
@@ -85,7 +93,9 @@ import type { SshHostPrepareResult } from "./SshHostPrepareResult.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { StopHeldTurnOutcome } from "./StopHeldTurnOutcome.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
+import type { StorageMeasurement } from "./StorageMeasurement.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
+import type { TailnetPeerList } from "./TailnetPeerList.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadDeleteReceipt } from "./ThreadDeleteReceipt.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -106,7 +116,7 @@ import type { WorktreeInventory } from "./WorktreeInventory.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
 
-export type CommandValue = { threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
+export type CommandValue = { storageMeasurement?: StorageMeasurement, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
 /**
  * Result of revert_checkpoint.
  */
@@ -114,11 +124,15 @@ checkpointRevert?: CheckpointRevertResult,
 /**
  * Result of handoff_worktree.
  */
-worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult, turnItem?: TurnItem,
+worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult,
+/**
+ * Result of `list_bot_work`.
+ */
+botWork?: Array<BotWorkRow>, turnItem?: TurnItem,
 /**
  * Reply-only get_turn_item detail; absent unless a subagent transcript can be read. Never logged or live.
  */
-subagentActivity?: SubagentActivity, bot?: BotProfile,
+subagentActivity?: SubagentActivity, bot?: BotProfile, botProposals?: Array<BotProposal>,
 /**
  * Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only.
  */
@@ -367,6 +381,10 @@ memoryEffectivePrompt?: MemoryEffectivePromptPreview,
  */
 usageLedger?: UsageLedgerSnapshot,
 /**
+ * Local client preferences, returned flat for client_settings_get/update.
+ */
+onboardingStartedAt?: string, onboardingCompletedAt?: string, defaultModelSelection?: ModelSelection, mainBotModelChosenByPerson?: boolean,
+/**
  * Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,
  * in file order. Absent-only; null is invalid.
  */
@@ -413,6 +431,22 @@ slackChannel?: SlackChannelResult,
  */
 sshHostPrepare?: SshHostPrepareResult,
 /**
+ * Result of `code_join_start`.
+ */
+codeJoinStarted?: CodeJoinStarted,
+/**
+ * Result of `code_join_finish`.
+ */
+codeJoinResult?: CodeJoinResult,
+/**
+ * Result of `code_join_answer`.
+ */
+codeJoinAnswer?: CodeJoinAnswer,
+/**
+ * Result of `tailnet_peers_list`.
+ */
+tailnetPeers?: TailnetPeerList,
+/**
  * Result of `ssh_hosts_list`.
  */
 sshHosts?: SshHostList,
@@ -455,4 +489,12 @@ purgedDeleteReceiptId?: string,
 /**
  * Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only.
  */
-devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads, };
+devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
+/**
+ * Result of `live_view_take_control` and `live_view_release_control`.
+ */
+liveViewControl?: LiveViewControlState,
+/**
+ * Result of `live_view_input` (carries `editable` for `probe` events).
+ */
+liveViewInput?: LiveViewInputAck, };

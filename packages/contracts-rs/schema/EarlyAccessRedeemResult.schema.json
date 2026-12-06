@@ -1,0 +1,90 @@
+{
+  "$defs": {
+    "EarlyAccessState": {
+      "description": "Early-access eligibility state of a signed-in account.",
+      "enum": [
+        "waitlist",
+        "earlyAccess",
+        "active"
+      ],
+      "type": "string"
+    },
+    "EntitlementTier": {
+      "description": "Service plan tier reflected by an [`EntitlementSnapshot`] or [`EarlyAccessRedeemResult`].",
+      "enum": [
+        "anonymous",
+        "free",
+        "pro",
+        "ultra",
+        "team",
+        "enterprise"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Outcome of redeeming an early-access invite code via CLI, daemon, or UI.\n\nSplit device slots follow the owner tier matrix:\n- `free`: 3 hosts, 2 phones, 200 GiB/mo, `allow_proxy = false`\n- `pro`: 15 hosts, 5 phones, 1000 GiB/mo, `allow_proxy = false`\n- `ultra`: 100 hosts, unlimited phones (`None`), unlimited monthly cap (`None`), `allow_proxy = false`",
+  "properties": {
+    "allowProxy": {
+      "default": false,
+      "type": "boolean"
+    },
+    "maxHosts": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "maxPhones": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "message": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "monthlyCapBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "redeemedAt": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "relayAllowed": {
+      "type": "boolean"
+    },
+    "status": {
+      "$ref": "#/$defs/EarlyAccessState"
+    },
+    "tier": {
+      "$ref": "#/$defs/EntitlementTier"
+    }
+  },
+  "required": [
+    "status",
+    "relayAllowed",
+    "tier",
+    "message"
+  ],
+  "title": "EarlyAccessRedeemResult",
+  "type": "object"
+}

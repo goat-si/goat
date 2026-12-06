@@ -28,6 +28,7 @@ import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { machineForNode, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { useWebT, webT as translate, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { PullRequestTitleEditor } from "../../../components/pullRequest/PullRequestTitleEditor";
 import { PullRequestComposer } from "../../../components/pullRequest/PullRequestComposer";
@@ -73,6 +74,7 @@ import {
 } from "./pullRequestPresentation.tsx";
 
 export interface V1PullRequestDetailSurfaceProps {
+  readonly surfaceId?: string | undefined;
   readonly threadId: string | null;
   readonly cwd: string | null;
   readonly reference: PullRequestRef;
@@ -96,6 +98,7 @@ function supportsAtVersion(port: ForgePort, version: number, method: PrActionMet
 }
 
 export function V1PullRequestDetailSurface({
+  surfaceId,
   threadId,
   cwd,
   reference,
@@ -237,7 +240,7 @@ export function V1PullRequestDetailSurface({
   const available = (method: PrActionMethod) => supportsAtVersion(port, version, method) && !discussion.unavailable.includes(method);
   const reviewerAllowed = available("pull_request_reviewer_candidates") && available("pull_request_request_reviewers") && !!port.getPrReviewerCandidates && !!port.requestPrReviewers && capabilities?.reviewers.request === true && capabilities.reviewers.listCandidates === true && viewer?.requestReviewers === true;
   const labelAllowed = available("pull_request_label_candidates") && available("pull_request_set_labels") && !!port.getPrLabelCandidates && !!port.setPrLabels && capabilities?.labels === true && viewer?.labels === true;
-  const peopleControls: PullRequestPeopleControls = { ...people, reviewerAllowed, reviewerSearchable: capabilities?.reviewers.searchCandidates === true, reviewerDisabledReason: people.reviewerError ?? people.searchError ?? (!available("pull_request_reviewer_candidates") || !available("pull_request_request_reviewers") ? "Reviewer requests are unavailable on this host." : "Asking someone to review needs write access on this repository"), labelAllowed, labelDisabledReason: people.labelError ?? (!available("pull_request_label_candidates") || !available("pull_request_set_labels") ? "Label changes are unavailable on this host." : "Changing labels needs triage access on this repository"), version, scopeKey: actionScopeKey, pending: discussion.pending || prActions.pending, blocked: discussion.uncertain };
+  const peopleControls: PullRequestPeopleControls = { ...people, reviewerAllowed, reviewerSearchable: capabilities?.reviewers.searchCandidates === true, reviewerDisabledReason: people.reviewerError ?? people.searchError ?? (!available("pull_request_reviewer_candidates") || !available("pull_request_request_reviewers") ? webT("pullRequestPanel.reviewersUnavailable") : webT("pullRequestPanel.reviewersNeedWriteAccess")), labelAllowed, labelDisabledReason: people.labelError ?? (!available("pull_request_label_candidates") || !available("pull_request_set_labels") ? webT("pullRequestPanel.labelsUnavailable") : webT("pullRequestPanel.labelsNeedTriageAccess")), version, scopeKey: actionScopeKey, pending: discussion.pending || prActions.pending, blocked: discussion.uncertain };
   // ratchet-allow react-effect-hooks -- v1 refreshes labels with detail; GOAT 2 reads applied state from candidate results.
   useEffect(() => { if (enabled && visible && summary && cwd && labelAllowed && !people.labelUnavailable && !people.uncertain) void people.loadLabels(); }, [enabled, visible, actionScopeKey, version, labelAllowed, !!summary]);
   const controls: PullRequestDiscussionControls = {
@@ -256,6 +259,8 @@ export function V1PullRequestDetailSurface({
     resolve: (threadId, resolved) => discussion.resolve({ threadId, resolved }),
   };
 
+  const safeSummaryUrl = summary ? safeHttpUrl(summary.url) : null;
+
   return (
     <PullRequestDiscussionContext value={controls}>
     <PullRequestReviewContext value={review}>
@@ -263,7 +268,7 @@ export function V1PullRequestDetailSurface({
     <div
       data-right-panel="pull-request"
       data-pr-number={reference.number}
-      className="relative flex min-h-0 flex-1 flex-col bg-background text-foreground"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground"
     >
       {/* Header */}
       <div className="space-y-2 border-b border-border/60 px-3 py-2.5">
@@ -292,9 +297,9 @@ export function V1PullRequestDetailSurface({
           <div className="flex shrink-0 items-center gap-1">
             {summary ? <Tooltip><TooltipTrigger render={<Button size="xs" variant="outline" aria-label={webT("pullRequestPanel.checkout")} disabled={!available("git_prepare_pull_request_thread") || !cwd || !threadId || !canWriteSource || !checkout.canStart} onClick={() => setCheckoutScope(actionScopeKey)} />}><GitBranchIcon aria-hidden className="size-3.5" /><span>{webT("pullRequestPanel.checkout")}</span></TooltipTrigger><TooltipPopup>{!available("git_prepare_pull_request_thread") ? webT("pullRequestPanel.checkoutUnavailable") : !checkout.canStart ? webT("pullRequestPanel.modelUnavailable") : webT("pullRequestPanel.checkoutPr")}</TooltipPopup></Tooltip> : null}
             {activeDetail ? <PrMergeBox key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} setSelected={(method) => setMergeSelection({ scope: actionScopeKey, method })} /> : null}
-            {summary ? (
+            {summary && safeSummaryUrl ? (
               <a
-                href={summary.url}
+                href={safeSummaryUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label={webT("pulls.openExternalAria", { number: reference.number, host: reference.host })}
@@ -350,18 +355,20 @@ export function V1PullRequestDetailSurface({
 
             <V1PullRequestDetailMeta summary={summary} />
 
-            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-              <a
-                href={summary.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-pr-detail-open-external=""
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <ExternalLinkIcon aria-hidden className="size-3" />
-                <span>{webT("threadPr.openOnHost", { host: summary.host })}</span>
-              </a>
-            </div>
+            {safeSummaryUrl ? (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <a
+                  href={safeSummaryUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-pr-detail-open-external=""
+                  className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <ExternalLinkIcon aria-hidden className="size-3" />
+                  <span>{webT("threadPr.openOnHost", { host: summary.host })}</span>
+                </a>
+              </div>
+            ) : null}
           </>
         ) : null}
 
@@ -406,7 +413,7 @@ export function V1PullRequestDetailSurface({
       {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && port.supportsPullRequestDiff?.() && port.getPullRequestDiff ? (
         <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /></Suspense></PullRequestMarkdownContext>
       ) : <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-4 p-3 text-sm">
+        <div className="min-w-0 space-y-4 p-3 text-sm">
           {error ? (
             <div className="flex flex-col items-center gap-2 py-6 text-center">
               <p className="text-destructive text-xs">{localizeHostError(error)}</p>
@@ -462,7 +469,7 @@ export function V1PullRequestDetailSurface({
               {activeDetail.reviewers || (capabilities?.reviewers.request && capabilities.reviewers.listCandidates) ? <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} picker={capabilities?.reviewers.request && capabilities.reviewers.listCandidates ? <PullRequestReviewerPicker /> : undefined} /> : null}
               {capabilities?.labels === true ? <div className="grid min-h-7 min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-center gap-2 text-xs sm:min-h-6"><span className="flex items-center gap-1.5 text-muted-foreground"><TagIcon className="size-3.5" />{webT("pullRequestPanel.labels")}</span><span className="flex min-w-0 flex-wrap items-center gap-1">{people.labels ? people.labels.candidates.filter((entry) => people.overlays[entry.name] ?? entry.isApplied).map((entry) => <span key={entry.name} className="rounded-full border border-border/70 px-2 py-0.5 text-xs">{entry.name}{people.uncertain && people.overlays[entry.name] !== undefined ? ` ${webT("pullRequestPanel.outcomeUncertain")}` : ""}</span>) : <span className="text-muted-foreground">{webT("settings.voice.statusUnavailable")}</span>}{people.labels && !people.labels.candidates.some((entry) => people.overlays[entry.name] ?? entry.isApplied) ? <span className="text-muted-foreground">{people.labels.truncated ? webT("pullRequestPanel.labelsPartial") : webT("providers.details.none")}</span> : null}<PullRequestLabelPicker /></span></div> : null}
 
-              <section className="space-y-1.5">
+              <section className="min-w-0 space-y-1.5">
                 <h4 className="font-medium text-xs text-muted-foreground">{webT("pullRequest.description")}</h4>
                 {activeDetail.body && activeDetail.body.trim().length > 0 ? (
                   <div data-pr-detail-body="">
@@ -474,6 +481,7 @@ export function V1PullRequestDetailSurface({
                       lineBreaks
                       headingLevelOffset={3}
                       className="text-xs leading-relaxed"
+                      visualScopeKey={`pr:${surfaceId ?? "main"}:${actionScopeKey}`}
                     />
                   </div>
                 ) : (

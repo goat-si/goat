@@ -4,6 +4,7 @@ import type { PairingView } from "../../connection/penPairing";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 
 export type PenIdentityState = "idle" | "identifying" | "completed" | "pending" | "refused";
@@ -26,12 +27,39 @@ export interface PairedPenMachinesSectionProps {
   readonly onRetryIdentity?: () => void;
 }
 
-const KNOWN_REFUSAL_COPY: Readonly<Record<string, string>> = {
-  mismatch: "Verification codes did not match.",
-  declined: "Pairing was declined on the machine.",
-  expired: "This pairing code expired. Show a new QR on your machine.",
-  full: "This machine already has the maximum number of paired phones.",
-};
+function formatRefusalReason(reason: string, gt: SafeGTFn): string {
+  switch (reason) {
+    case "mismatch":
+      return gt("Verification codes did not match.");
+    case "declined":
+      return gt("Pairing was declined on the machine.");
+    case "expired":
+      return gt("This pairing code expired. Show a new QR on your machine.");
+    case "full":
+      return gt("This machine already has the maximum number of paired phones.");
+    default:
+      return reason;
+  }
+}
+
+function formatIdentityStatus(
+  identityState: PenIdentityState | undefined,
+  gt: SafeGTFn,
+): string | null {
+  switch (identityState) {
+    case "identifying":
+      return gt("Finishing machine setup…");
+    case "completed":
+      return gt("Ready to connect");
+    case "pending":
+      return gt("Paired. Will finish naming on next connection.");
+    case "refused":
+      return gt("Machine refused this key. Scan the QR code again.");
+    case "idle":
+    case undefined:
+      return null;
+  }
+}
 
 export function formatPairingCode(code: string): string {
   const compact = code.replace(/\s+/g, "");
@@ -39,26 +67,6 @@ export function formatPairingCode(code: string): string {
     return `${compact.slice(0, 3)} ${compact.slice(3)}`;
   }
   return code.trim();
-}
-
-function formatRefusalReason(reason: string): string {
-  return KNOWN_REFUSAL_COPY[reason] ?? reason;
-}
-
-function formatIdentityStatus(identityState: PenIdentityState | undefined): string | null {
-  switch (identityState) {
-    case "identifying":
-      return "Finishing machine setup…";
-    case "completed":
-      return "Ready to connect";
-    case "pending":
-      return "Paired. Will finish naming on next connection.";
-    case "refused":
-      return "Machine refused this key. Scan the QR code again.";
-    case "idle":
-    case undefined:
-      return null;
-  }
 }
 
 function ActionButton(props: {
@@ -93,6 +101,7 @@ function ActionButton(props: {
 }
 
 export function PairingViewCard(props: PairingViewCardProps) {
+  const gt = useSafeGT();
   const { view, error, identityState, codeInput, onChangeCodeInput, onScanAgain, onDone } = props;
 
   if (view?.tag === "superseded") {
@@ -115,11 +124,11 @@ export function PairingViewCard(props: PairingViewCardProps) {
             type="monochrome"
           />
           <View collapsable={false} className="min-w-0 flex-1 gap-1">
-            <Text className="text-base font-goat-medium text-foreground">Pairing failed</Text>
+            <Text className="text-base font-goat-medium text-foreground">{gt("Pairing failed")}</Text>
             <Text className="text-sm leading-normal text-danger-foreground">{error}</Text>
           </View>
         </View>
-        {onScanAgain ? <ActionButton label="Scan again" onPress={onScanAgain} /> : null}
+        {onScanAgain ? <ActionButton label={gt("Scan again")} onPress={onScanAgain} /> : null}
       </View>
     );
   }
@@ -131,7 +140,7 @@ export function PairingViewCard(props: PairingViewCardProps) {
         <View collapsable={false} className="flex-row items-center gap-3">
           <AppActivityIndicator />
           <Text className="min-w-0 flex-1 text-base text-foreground">
-            {view.replacing ? "Replacing existing phone key…" : "Connecting to machine…"}
+            {view.replacing ? gt("Replacing existing phone key…") : gt("Connecting to machine…")}
           </Text>
         </View>
       );
@@ -142,7 +151,7 @@ export function PairingViewCard(props: PairingViewCardProps) {
         <View collapsable={false} className="flex-row items-center gap-3">
           <AppActivityIndicator />
           <Text className="min-w-0 flex-1 text-base text-foreground">
-            Sending pairing request…
+            {gt("Sending pairing request…")}
           </Text>
         </View>
       );
@@ -158,24 +167,24 @@ export function PairingViewCard(props: PairingViewCardProps) {
         <View collapsable={false} className="gap-3">
           <View collapsable={false} className="gap-1">
             <Text className="text-xs font-goat-medium text-foreground-muted">
-              Verification code
+              {gt("Verification code")}
             </Text>
             <Text
               selectable
-              accessibilityLabel={`Verification code ${formattedCode}`}
+              accessibilityLabel={gt("Verification code {code}", { code: formattedCode })}
               className="font-mono text-3xl font-goat-semibold tracking-widest text-foreground"
             >
               {formattedCode}
             </Text>
             <Text className="text-sm leading-normal text-foreground-muted">
-              Confirm this 6-digit code matches GOAT Desktop, then approve on your computer.
+              {gt("Confirm this 6-digit code matches GOAT Desktop, then approve on your computer.")}
             </Text>
           </View>
           {onChangeCodeInput ? (
             <View collapsable={false} className="gap-2">
               <AppTextInput
-                accessibilityLabel="Enter 6-digit code to verify"
-                placeholder="Enter 6-digit code to verify"
+                accessibilityLabel={gt("Enter 6-digit code to verify")}
+                placeholder={gt("Enter 6-digit code to verify")}
                 keyboardType="number-pad"
                 maxLength={6}
                 value={codeInput ?? ""}
@@ -198,8 +207,8 @@ export function PairingViewCard(props: PairingViewCardProps) {
                     )}
                   >
                     {codesMatch
-                      ? "Codes match. Approve on GOAT Desktop."
-                      : "Code does not match. Decline on GOAT Desktop."}
+                      ? gt("Codes match. Approve on GOAT Desktop.")
+                      : gt("Code does not match. Decline on GOAT Desktop.")}
                   </Text>
                 </View>
               ) : null}
@@ -215,19 +224,20 @@ export function PairingViewCard(props: PairingViewCardProps) {
           <View collapsable={false} className="flex-row items-center gap-3">
             <AppActivityIndicator />
             <Text className="min-w-0 flex-1 text-base font-goat-medium text-foreground">
-              Checking pairing status…
+              {gt("Checking pairing status…")}
             </Text>
           </View>
           <Text className="text-sm leading-normal text-foreground-muted">
-            Verifying approval from GOAT Desktop. Keep your machine online while confirmation
-            completes.
+            {gt(
+              "Verifying approval from GOAT Desktop. Keep your machine online while confirmation completes.",
+            )}
           </Text>
         </View>
       );
       break;
     }
     case "paired": {
-      const statusCopy = formatIdentityStatus(identityState);
+      const statusCopy = formatIdentityStatus(identityState, gt);
       content = (
         <View collapsable={false} className="gap-3">
           <View collapsable={false} className="flex-row items-start gap-3">
@@ -238,7 +248,9 @@ export function PairingViewCard(props: PairingViewCardProps) {
               type="monochrome"
             />
             <View collapsable={false} className="min-w-0 flex-1 gap-1">
-              <Text className="text-base font-goat-medium text-foreground">Machine paired</Text>
+              <Text className="text-base font-goat-medium text-foreground">
+                {gt("Machine paired")}
+              </Text>
               {statusCopy ? (
                 <Text
                   className={cn(
@@ -254,9 +266,9 @@ export function PairingViewCard(props: PairingViewCardProps) {
             </View>
           </View>
           <View collapsable={false} className="flex-row items-center gap-2">
-            {onDone ? <ActionButton label="Done" onPress={onDone} tone="primary" /> : null}
+            {onDone ? <ActionButton label={gt("Done")} onPress={onDone} tone="primary" /> : null}
             {identityState === "refused" && onScanAgain ? (
-              <ActionButton label="Scan again" onPress={onScanAgain} />
+              <ActionButton label={gt("Scan again")} onPress={onScanAgain} />
             ) : null}
           </View>
         </View>
@@ -274,13 +286,15 @@ export function PairingViewCard(props: PairingViewCardProps) {
               type="monochrome"
             />
             <View collapsable={false} className="min-w-0 flex-1 gap-1">
-              <Text className="text-base font-goat-medium text-foreground">Pairing refused</Text>
+              <Text className="text-base font-goat-medium text-foreground">
+                {gt("Pairing refused")}
+              </Text>
               <Text className="text-sm leading-normal text-foreground-muted">
-                {formatRefusalReason(view.reason)}
+                {formatRefusalReason(view.reason, gt)}
               </Text>
             </View>
           </View>
-          {onScanAgain ? <ActionButton label="Scan again" onPress={onScanAgain} /> : null}
+          {onScanAgain ? <ActionButton label={gt("Scan again")} onPress={onScanAgain} /> : null}
         </View>
       );
       break;
@@ -296,11 +310,11 @@ export function PairingViewCard(props: PairingViewCardProps) {
               type="monochrome"
             />
             <View collapsable={false} className="min-w-0 flex-1 gap-1">
-              <Text className="text-base font-goat-medium text-foreground">Not paired</Text>
+              <Text className="text-base font-goat-medium text-foreground">{gt("Not paired")}</Text>
               <Text className="text-sm leading-normal text-foreground-muted">{view.reason}</Text>
             </View>
           </View>
-          {onScanAgain ? <ActionButton label="Scan again" onPress={onScanAgain} /> : null}
+          {onScanAgain ? <ActionButton label={gt("Scan again")} onPress={onScanAgain} /> : null}
         </View>
       );
       break;
@@ -317,14 +331,14 @@ export function PairingViewCard(props: PairingViewCardProps) {
             />
             <View collapsable={false} className="min-w-0 flex-1 gap-1">
               <Text className="text-base font-goat-medium text-foreground">
-                Pairing not confirmed
+                {gt("Pairing not confirmed")}
               </Text>
               <Text className="text-sm leading-normal text-foreground-muted">
-                Pairing was not confirmed in time.
+                {gt("Pairing was not confirmed in time.")}
               </Text>
             </View>
           </View>
-          {onScanAgain ? <ActionButton label="Scan again" onPress={onScanAgain} /> : null}
+          {onScanAgain ? <ActionButton label={gt("Scan again")} onPress={onScanAgain} /> : null}
         </View>
       );
       break;
@@ -339,7 +353,7 @@ export function PairingViewCard(props: PairingViewCardProps) {
             type="monochrome"
           />
           <Text className="min-w-0 flex-1 text-sm leading-normal text-foreground-muted">
-            Open a connection to this machine once before pairing again.
+            {gt("Open a connection to this machine once before pairing again.")}
           </Text>
         </View>
       );
@@ -355,7 +369,7 @@ export function PairingViewCard(props: PairingViewCardProps) {
             type="monochrome"
           />
           <Text className="min-w-0 flex-1 text-sm leading-normal text-foreground-muted">
-            An earlier pairing attempt is still pending for this machine.
+            {gt("An earlier pairing attempt is still pending for this machine.")}
           </Text>
         </View>
       );
@@ -371,7 +385,7 @@ export function PairingViewCard(props: PairingViewCardProps) {
             type="monochrome"
           />
           <Text className="min-w-0 flex-1 text-sm leading-normal text-foreground-muted">
-            Connect once with your new phone key before replacing it again.
+            {gt("Connect once with your new phone key before replacing it again.")}
           </Text>
         </View>
       );
@@ -388,10 +402,10 @@ export function PairingViewCard(props: PairingViewCardProps) {
               type="monochrome"
             />
             <Text className="min-w-0 flex-1 text-sm leading-normal text-foreground-muted">
-              Pairing attempt was cancelled.
+              {gt("Pairing attempt was cancelled.")}
             </Text>
           </View>
-          {onScanAgain ? <ActionButton label="Scan again" onPress={onScanAgain} /> : null}
+          {onScanAgain ? <ActionButton label={gt("Scan again")} onPress={onScanAgain} /> : null}
         </View>
       );
       break;
@@ -416,21 +430,24 @@ export function PairingViewCard(props: PairingViewCardProps) {
   );
 }
 
-function formatMachineSubtitle(machine: PenMachine): {
+function formatMachineSubtitle(
+  machine: PenMachine,
+  gt: SafeGTFn,
+): {
   readonly text: string;
   readonly needsIdentityRetry: boolean;
   readonly isRefused: boolean;
 } {
   if (machine.refusedAt !== undefined) {
     return {
-      text: "Removed on machine · scan QR to pair again",
+      text: gt("Removed on machine · scan QR to pair again"),
       needsIdentityRetry: false,
       isRefused: true,
     };
   }
   if (!machine.environmentId || !machine.label) {
     return {
-      text: "Completing setup…",
+      text: gt("Completing setup…"),
       needsIdentityRetry: true,
       isRefused: false,
     };
@@ -438,18 +455,19 @@ function formatMachineSubtitle(machine: PenMachine): {
   // A machine paired from a QR with no relay (no GOAT account) is dialled on its direct addresses only.
   const relaySuffix =
     machine.relays.length === 0
-      ? "Tailscale or same network"
+      ? gt("Tailscale or same network")
       : machine.relays.length === 1
-        ? "1 relay"
-        : `${machine.relays.length} relays`;
+        ? gt("1 relay")
+        : gt("{count} relays", { count: machine.relays.length });
   return {
-    text: `Paired · ${relaySuffix}`,
+    text: gt("Paired · {relay}", { relay: relaySuffix }),
     needsIdentityRetry: false,
     isRefused: false,
   };
 }
 
 export function PairedPenMachinesSection(props: PairedPenMachinesSectionProps) {
+  const gt = useSafeGT();
   const { machines, loading = false, error = null, retrying = false, onRetryIdentity } = props;
 
   if (!loading && !error && machines.length === 0) {
@@ -459,7 +477,7 @@ export function PairedPenMachinesSection(props: PairedPenMachinesSectionProps) {
   return (
     <View collapsable={false} className="gap-2">
       <Text className="px-4 text-sm font-goat-medium text-foreground-muted">
-        Paired machines
+        {gt("Paired machines")}
       </Text>
       {loading && machines.length === 0 ? (
         <View
@@ -467,7 +485,7 @@ export function PairedPenMachinesSection(props: PairedPenMachinesSectionProps) {
           className="flex-row items-center gap-3 rounded-[26px] border-continuous bg-grouped-card px-4 py-3.5"
         >
           <AppActivityIndicator />
-          <Text className="text-sm text-foreground-muted">Loading paired machines…</Text>
+          <Text className="text-sm text-foreground-muted">{gt("Loading paired machines…")}</Text>
         </View>
       ) : null}
       {machines.length > 0 ? (
@@ -476,7 +494,7 @@ export function PairedPenMachinesSection(props: PairedPenMachinesSectionProps) {
           className="overflow-hidden rounded-[26px] border-continuous bg-grouped-card"
         >
           {machines.map((machine, index) => {
-            const status = formatMachineSubtitle(machine);
+            const status = formatMachineSubtitle(machine, gt);
             return (
               <View key={machine.nodeId} collapsable={false}>
                 {index > 0 ? <View className="ml-4 border-t border-border-subtle" /> : null}
@@ -511,7 +529,7 @@ export function PairedPenMachinesSection(props: PairedPenMachinesSectionProps) {
                   </View>
                   {status.needsIdentityRetry && onRetryIdentity ? (
                     <ActionButton
-                      label={retrying ? "Retrying…" : "Retry"}
+                      label={retrying ? gt("Retrying…") : gt("Retry")}
                       disabled={retrying}
                       onPress={onRetryIdentity}
                     />

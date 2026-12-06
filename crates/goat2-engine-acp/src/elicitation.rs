@@ -90,9 +90,54 @@ fn enum_options(entries: Option<&Value>) -> Option<Vec<UserInputOption>> {
 
 fn titled_option(entry: &Value) -> Option<UserInputOption> {
     let value = entry.get("const")?.as_str()?;
-    let label = text(entry.get("title")).or_else(|| text(entry.get("const")))?;
+    let label = text(entry.get("title"))
+        .or_else(|| text(entry.get("const")))
+        .unwrap_or_else(|| serde_json::to_string(value).unwrap_or_default());
     let description = text(entry.get("description")).unwrap_or_else(|| label.clone());
     Some(option(label, description, value.to_owned()))
+}
+
+fn has_distinct_labels(options: &[UserInputOption]) -> bool {
+    let labels: BTreeSet<&str> = options.iter().map(|o| o.label.as_str()).collect();
+    labels.len() == options.len()
+}
+
+fn quoted_option(mut option: UserInputOption) -> UserInputOption {
+    let label =
+        serde_json::to_string(option.value.as_deref().unwrap_or(&option.label)).unwrap_or_default();
+    if option.description == option.label {
+        option.description = label.clone();
+    }
+    option.label = label;
+    option
+}
+
+/// T3Code #48427: colliding labels show their quoted values; quote every value if those still
+/// collide.
+fn distinct_labels(options: Vec<UserInputOption>) -> Vec<UserInputOption> {
+    if has_distinct_labels(&options) {
+        return options;
+    }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for entry in &options {
+        *counts.entry(entry.label.clone()).or_default() += 1;
+    }
+    let relabeled: Vec<UserInputOption> = options
+        .iter()
+        .cloned()
+        .map(|entry| {
+            if counts.get(&entry.label) == Some(&1) {
+                entry
+            } else {
+                quoted_option(entry)
+            }
+        })
+        .collect();
+    if has_distinct_labels(&relabeled) {
+        relabeled
+    } else {
+        options.into_iter().map(quoted_option).collect()
+    }
 }
 
 fn choice_options(entries: Option<&Value>) -> Option<Vec<UserInputOption>> {
@@ -100,7 +145,8 @@ fn choice_options(entries: Option<&Value>) -> Option<Vec<UserInputOption>> {
     if entries.is_empty() {
         return None;
     }
-    entries.iter().map(titled_option).collect()
+    let options: Vec<UserInputOption> = entries.iter().map(titled_option).collect::<Option<_>>()?;
+    Some(distinct_labels(options))
 }
 
 fn option_value(option: &UserInputOption) -> String {
@@ -450,5 +496,35 @@ mod tests {
         assert_eq!(content(json!(u64::MAX)), Some(json!(u64::MAX)));
         assert_eq!(content(json!("-12")), Some(json!(-12)));
         assert_eq!(content(json!("1.5")), None);
+    }
+
+    /// T3Code #48427: `oneOf` / `anyOf` choices with colliding titles get distinct quoted labels.
+    #[test]
+    fn choice_options_disambiguate_colliding_titles() {
+        let form = parse_elicitation_form(
+            &json!({
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "title": "Target",
+                        "oneOf": [
+                            {"const": "dev-a", "title": "Default"},
+                            {"const": "dev-b", "title": "Default"},
+                            {"const": "prod", "title": "Production"}
+                        ]
+                    }
+                },
+                "required": ["target"]
+            }),
+            "Pick",
+            false,
+        )
+        .unwrap();
+        let labels: Vec<&str> = form.questions[0]
+            .options
+            .iter()
+            .map(|o| o.label.as_str())
+            .collect();
+        assert_eq!(labels, vec!["\"dev-a\"", "\"dev-b\"", "Production"]);
     }
 }

@@ -92,6 +92,7 @@ fn queued(id: &str, source: InputSource) -> QueuedInput {
         mode: InputMode::Followup,
         source,
         attachments: Vec::new(),
+        model_override: None,
     }
 }
 
@@ -2019,6 +2020,7 @@ mod promote_and_delete_receipt_tests {
                     client_request_id: "after-promote-1".into(),
                     caller_run: None,
                     target_boundary: None,
+                    model_override: None,
                 },
                 tx,
             )
@@ -2104,6 +2106,66 @@ mod promote_and_delete_receipt_tests {
         assert_eq!(restored.title, "Soft-deleted by default");
         assert!(host.store().card(&tid).is_some());
 
+        host.shutdown().await;
+    }
+
+    /// #39 / #40 (goat2_win_store_write_gate): on an unsupported volume (or a read-only store) a
+    /// restore refuses before it stages anything: no .restore-staging-* folder, no published thread,
+    /// and the receipt stays restorable. At 682014fef59 the snapshot was copied into threads/ first.
+    #[tokio::test]
+    async fn restore_refuses_before_staging_on_an_unsupported_volume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let root = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+        let store = Arc::new(store);
+        let host = crate::core::Host::open(
+            crate::core::HostOptions::new(
+                data.to_path_buf(),
+                1,
+                "t".into(),
+                root.display().to_string(),
+            ),
+            store.clone(),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let tid = create_worktree_thread(&host, "thr-volume", &root, &wt, "feat/volume");
+        host.delete_thread(&tid).await.unwrap();
+        let receipt = host.list_delete_receipts().unwrap().remove(0);
+        store.set_faults(crate::store::StoreFaults {
+            fake_unsupported_volume: true,
+            ..Default::default()
+        });
+        let err = host
+            .restore_deleted_thread(&receipt.receipt_id)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:?}").contains("exFAT"), "{err:?}");
+        let threads = data.join("threads");
+        let staged: Vec<_> = std::fs::read_dir(&threads)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(".restore-staging-") || n == tid.as_str())
+            })
+            .collect();
+        assert!(staged.is_empty(), "staged or published: {staged:?}");
+        assert!(host.store().card(&tid).is_none());
+        store.set_faults(crate::store::StoreFaults::default());
+        let restored = host
+            .restore_deleted_thread(&receipt.receipt_id)
+            .await
+            .unwrap();
+        assert_eq!(restored.id, tid);
         host.shutdown().await;
     }
 

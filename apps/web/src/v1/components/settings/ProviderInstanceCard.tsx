@@ -1,4 +1,5 @@
 import { useGT } from "gt-react";
+import { safeHttpUrl } from "../../seam/goat2/safeHttpUrl";
 import { readProviderCustomModels, writeProviderCustomModels } from "./ProviderAcpCustomModels";
 import { useCustomModelSaves } from "./useCustomModelSaves";
 import {
@@ -1170,14 +1171,14 @@ export function ProviderInstanceCard({
           {restartNotice}
         </p>
       ) : null}
-      {urlAuthAction && onAcceptUrlAuth ? (
+      {urlAuthAction && onAcceptUrlAuth && safeHttpUrl(urlAuthAction.url) ? (
         <div className="grid max-w-xl gap-1.5 pt-1 text-xs">
           <p>{urlAuthAction.message}</p>
-          <code className="break-all text-2xs">{urlAuthAction.url}</code>
+          <code className="break-all text-2xs">{safeHttpUrl(urlAuthAction.url)}</code>
           <Button
             render={
               <a
-                href={urlAuthAction.url}
+                href={safeHttpUrl(urlAuthAction.url) ?? undefined}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => onAcceptUrlAuth(urlAuthAction)}

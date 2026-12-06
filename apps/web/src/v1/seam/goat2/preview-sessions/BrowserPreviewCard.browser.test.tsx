@@ -182,12 +182,14 @@ it("shows the card after a host owner replay without a cursor action", async () 
   await expect.poll(middleOfPicture).toBe(frame);
 });
 
-/** What is on top at the middle of the card's picture. */
+/** What live surface is visible at the middle of the card's picture (under the transparent BD-212 shield). */
 function middleOfPicture() {
   const well = picture();
   if (!well) return null;
   const rect = well.getBoundingClientRect();
-  return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  return document
+    .elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+    .find((el) => !el.hasAttribute("data-agent-card-shield")) ?? null;
 }
 
 function onScreen(rect: DOMRect) {
@@ -203,9 +205,10 @@ it("shows the agent's live browser tab in the card beside Details, with the righ
   const details = document.querySelector<HTMLElement>("[data-thread-details-card]")!.getBoundingClientRect();
   const box = article()!.getBoundingClientRect();
   expect(box.bottom <= details.top || box.top >= details.bottom || box.right <= details.left || box.left >= details.right).toBe(true);
-  // What is on top at the middle of the card's picture is the hosted tab itself.
-  const middle = () => { const rect = well.getBoundingClientRect(); return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2); };
-  await expect.poll(middle).toBe(frame);
+  // The transparent BD-212 shield intercepts pointer/wheel events over the hosted tab while the live canvas stays directly beneath it.
+  await expect.poll(middleOfPicture).toBe(frame);
+  const wellRect = well.getBoundingClientRect();
+  expect(document.elementFromPoint(wellRect.left + wellRect.width / 2, wellRect.top + wellRect.height / 2)?.hasAttribute("data-agent-card-shield")).toBe(true);
   paint([220, 30, 30]);
   await expect.poll(() => pixelAtCenter(well).then((rgb) => near(rgb, [220, 30, 30]))).toBe(true);
   paint([30, 60, 220]);
@@ -230,7 +233,7 @@ it("steps aside while the right panel is open and shows the live tab again when 
   toggleThreadRightPanel(id);
   await expect.poll(() => stack()?.hidden).toBe(false);
   const well = picture()!;
-  await expect.poll(() => { const rect = well.getBoundingClientRect(); return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2); }).toBe(frame);
+  await expect.poll(middleOfPicture).toBe(frame);
   await expect.poll(() => pixelAtCenter(well).then((rgb) => near(rgb, [40, 180, 60]))).toBe(true);
 });
 
@@ -245,7 +248,7 @@ it("keeps the card visible and bounded when a tall Details card leaves no room u
   const box = article()!.getBoundingClientRect();
   expect(onScreen(box)).toBe(true);
   expect(box.bottom <= details().top || box.top >= details().bottom || box.right <= details().left || box.left >= details().right).toBe(true);
-  await expect.poll(() => { const rect = well.getBoundingClientRect(); return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2); }).toBe(frame);
+  await expect.poll(middleOfPicture).toBe(frame);
   paint([200, 160, 20]);
   await expect.poll(() => pixelAtCenter(well).then((rgb) => near(rgb, [200, 160, 20]))).toBe(true);
   await page.screenshot({ path: "../../../../../../.vitest/browser-preview-card-tall-details.png" });

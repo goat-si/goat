@@ -3,6 +3,8 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NewBotDialog } from "./NewBot.tsx";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import koCatalog from "../i18n/translations/ko.json";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
@@ -105,6 +107,7 @@ function makeClient(commandImpl = vi.fn().mockResolvedValue({ ok: true, value: {
   return {
     client: {
       command: commandImpl,
+      clientSettingsCommand: vi.fn().mockResolvedValue({ ok: true, value: {} }),
       getSnapshot: () => ({ state: { cards: {}, bots: {} }, connection: "open" }),
       subscribe: () => () => {},
       setDocumentHidden: vi.fn(),
@@ -138,6 +141,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup?.();
   cleanup = null;
+  setWebLocaleForTest(null);
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
   window.matchMedia = origMatchMedia;
   globalThis.ResizeObserver = origRO;
@@ -164,7 +168,7 @@ describe("NewBotDialog multi-provider model picker", () => {
     expect(upload?.hasAttribute("aria-disabled")).toBe(false);
   });
 
-  it("renders ModelChip with the default model and updates when providerEntries arrives after mount", () => {
+  it("leaves the model empty when providerEntries arrives after mount", () => {
     const entries = multiProviderEntries().map((e) =>
       e.instanceId === "codex"
         ? {
@@ -193,14 +197,14 @@ describe("NewBotDialog multi-provider model picker", () => {
 
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
     expect(trigger).not.toBeNull();
-    expect(trigger?.getAttribute("aria-label")).toBe("New bot model: gpt-6.1-sol");
+    expect(trigger?.getAttribute("aria-label")).toBe("New bot model: Choose a model");
 
-    // Once providerEntries arrives while the user has not picked yet, selection follows catalog default.
+    // Catalog arrival alone is not a model choice.
     act(() => {
       push(entries);
     });
-    expect(trigger?.getAttribute("aria-label")).toBe("New bot model: gpt-6.2-astra");
-    expect(trigger?.textContent).toContain("6.2 Astra");
+    expect(trigger?.getAttribute("aria-label")).toBe("New bot model: Choose a model");
+    expect(trigger?.textContent).toContain("Choose a model");
   });
 
   it("allows picking any enabled non-Codex provider/model (Claude, Antigravity, Grok) and submits it in create_bot", async () => {
@@ -370,7 +374,7 @@ describe("NewBotDialog one-step creation (S2e)", () => {
     const host = render(
       <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
         <ProvidersProvider port={port}>
-          <NewBotDialog onClose={vi.fn()} onCreated={onCreated} />
+          <NewBotDialog onClose={vi.fn()} onCreated={onCreated} initial={{ modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } }} />
         </ProvidersProvider>
       </HostProvider>,
     );
@@ -421,5 +425,29 @@ describe("NewBotDialog one-step creation (S2e)", () => {
       name.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true }));
     });
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("renders NewBotDialog labels, placeholders, and validation errors in Korean", async () => {
+    await loadWebLocale("ko");
+    setWebLocaleForTest("ko");
+    const { port } = makePort(multiProviderEntries());
+    const { client } = makeClient();
+    const host = render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <ProvidersProvider port={port}>
+          <NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />
+        </ProvidersProvider>
+      </HostProvider>,
+    );
+
+    const dialog = host.querySelector('[role="dialog"]');
+    expect(dialog?.getAttribute("aria-label")).toBe(koCatalog["nav.newBot"]);
+    expect(host.textContent).toContain(koCatalog["settings.bot.identity.shuffle"]);
+    expect(host.textContent).toContain(koCatalog["newBot.moreOptions"]);
+    expect(host.textContent).toContain(koCatalog["newBot.create"]);
+
+    const createBtn = host.querySelector<HTMLElement>(`[aria-label="${koCatalog["newBot.create"]}"]`)!;
+    act(() => createBtn.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(koCatalog["settings.bot.identity.nameMissing"]);
   });
 });

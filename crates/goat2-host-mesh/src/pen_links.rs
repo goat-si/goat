@@ -21,20 +21,24 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    ClientFrame, FleetAlert, FleetAlertKind, FleetAlertTone, FleetMachine, HostFrame,
-    MachineInterest, MachinePath, MachineRef, MachineState, MachineStatus, MeshBinding, MeshCache,
+    ClientFrame, DirectRoute, FleetAlert, FleetAlertKind, FleetAlertTone, FleetMachine, HostFrame,
+    MachineInterest, MachineLinkPhase, MachineLinkStatus, MachinePath, MachineRef, MachineState,
+    MachineStatus, MeshBinding, MeshCache,
 };
 use goat2_fleet::admission::DrainState;
 use goat2_fleet::{FleetMachineTelemetry, RelayTrafficCounters};
-use goat2_mesh::connect::DialRank;
+use goat2_mesh::connect::{DialRank, slots_for_mesh_size};
 use goat2_mesh::link::{CardConn, CardSource, LinkError, SourceFrame};
-use goat2_mesh::pen::{PenChannel, PenNode, ServiceTarget, SnapshotMember, open_service};
+use goat2_mesh::pen::{
+    DirectClass, PathWatch, PenChannel, PenNode, PenPath, ServiceTarget, SnapshotMember,
+    open_service,
+};
 use goat2_mesh::remote::AttachError;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
@@ -110,6 +114,10 @@ pub struct PenLinksConfig {
     /// when a UI, thread or host hold wants them).
     pub max_work_links: usize,
     pub idle_evict_after: Duration,
+    /// Client-Gated Star (P0-2): when `true` (default), a headless host with zero active local
+    /// UI/phone subscribers and no explicit machine interest/holds skips periodic unlinked probes
+    /// and F1 work-driven auto-linking so idle workers never form an N*(N-1)*2 full mesh.
+    pub client_gated: bool,
 }
 
 impl Default for PenLinksConfig {
@@ -119,6 +127,7 @@ impl Default for PenLinksConfig {
             max_child_links: DEFAULT_MAX_CHILD_LINKS,
             max_work_links: DEFAULT_MAX_WORK_LINKS,
             idle_evict_after: DEFAULT_IDLE_EVICT_AFTER,
+            client_gated: true,
         }
     }
 }
@@ -251,6 +260,44 @@ impl Bindings {
             .iter()
             .find(|b| b.pen_node_id == node)
             .map(|b| b.device_id.clone())
+    }
+
+    fn machine_enabled(&self, device: &str) -> Option<bool> {
+        self.lock()
+            .bindings
+            .iter()
+            .find(|b| b.device_id == device)
+            .map(|b| b.extra.get("enabled") != Some(&serde_json::Value::Bool(false)))
+    }
+
+    fn set_enabled(
+        &self,
+        device: &str,
+        enabled: bool,
+    ) -> Result<(String, bool), MachineEnableError> {
+        let mut c = self.lock();
+        let at = c
+            .bindings
+            .iter()
+            .position(|b| b.device_id == device)
+            .ok_or(MachineEnableError::NotFound)?;
+        let current = c.bindings[at].extra.get("enabled") != Some(&serde_json::Value::Bool(false));
+        if current == enabled {
+            return Ok((c.bindings[at].pen_node_id.clone(), false));
+        }
+        let old = c.bindings[at].extra.clone();
+        if enabled {
+            c.bindings[at].extra.remove("enabled");
+        } else {
+            c.bindings[at]
+                .extra
+                .insert("enabled".into(), serde_json::Value::Bool(false));
+        }
+        if let Err(e) = self.save(&c) {
+            c.bindings[at].extra = old;
+            return Err(MachineEnableError::Persist(e));
+        }
+        Ok((c.bindings[at].pen_node_id.clone(), true))
     }
 
     /// Every bound device id.
@@ -598,8 +645,27 @@ fn home_dir() -> Option<PathBuf> {
 /// Production uses [PenServiceTransport] (`goat2-pen pipe`); tests inject an in-process duplex/loopback peer.
 pub type TransportFuture = Pin<Box<dyn Future<Output = Result<PeerIo, LinkError>> + Send>>;
 
+/// A stream with the path its session won, when the transport can tell (`goat2-pen pipe` from Pen 1.9 on).
+pub type PathTransportFuture =
+    Pin<Box<dyn Future<Output = Result<(PeerIo, Option<PathWatch>), LinkError>> + Send>>;
+
 pub trait PeerTransport: Send + Sync + 'static {
     fn open(&self, target: ServiceTarget) -> TransportFuture;
+
+    /// As [PeerTransport::open], with the path the stream's session won. A transport that cannot tell answers
+    /// `None`, and the link's path stays unknown (never "direct").
+    fn open_with_path(&self, target: ServiceTarget) -> PathTransportFuture {
+        let open = self.open(target);
+        Box::pin(async move { open.await.map(|io| (io, None)) })
+    }
+}
+
+/// `open` with a path known as soon as the stream is (a transport that is not a pipe, or a test's).
+pub fn with_path(open: TransportFuture, path: PenPath) -> PathTransportFuture {
+    Box::pin(async move {
+        let (_, known) = watch::channel(Some(path));
+        Ok((open.await?, Some(known)))
+    })
 }
 
 /// Production Pen 2 service transport (`goat2-pen pipe ... @goat2`).
@@ -616,19 +682,140 @@ impl PenServiceTransport {
 
 impl PeerTransport for PenServiceTransport {
     fn open(&self, target: ServiceTarget) -> TransportFuture {
+        let open = self.open_with_path(target);
+        Box::pin(async move { open.await.map(|(io, _)| io) })
+    }
+
+    fn open_with_path(&self, target: ServiceTarget) -> PathTransportFuture {
         let node = self.node.clone();
         let binary = self.binary.clone();
         Box::pin(async move {
             let stream = open_service(&node, &binary, &target, crate::pen_service::SERVICE)
                 .await
                 .map_err(|_| LinkError::Unreachable)?;
-            Ok(Box::pin(stream) as PeerIo)
+            let path = stream.path();
+            Ok((Box::pin(stream) as PeerIo, Some(path)))
         })
     }
 }
 
 /// Wake callback called whenever fleet-visible state (members, links, alerts, status) changes.
 pub type ChangeHook = Arc<dyn Fn() + Send + Sync>;
+
+/// Optional predicate reporting whether a non-card UI/phone client (e.g. active paired phone) is
+/// currently attached to this host.
+pub type ActiveClientCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Reference-counted tracker for active paired-phone streams wrapped in [`PeerIo`]; wakes
+/// [`PenLinks`] whenever a phone connects or disconnects so Client-Gated Star stays responsive.
+#[derive(Default)]
+pub struct ActiveClientStreams {
+    count: AtomicUsize,
+    links: Mutex<Option<Weak<PenLinks>>>,
+}
+
+impl ActiveClientStreams {
+    pub fn attach(self: &Arc<Self>, links: &Arc<PenLinks>) {
+        *self.links.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::downgrade(links));
+        let counter = Arc::clone(self);
+        links.set_active_client_check(Some(Arc::new(move || {
+            counter.count.load(Ordering::Relaxed) > 0
+        })));
+        if self.count.load(Ordering::Relaxed) > 0 {
+            links.notify_observer_change();
+        }
+    }
+
+    pub fn track(self: &Arc<Self>, inner: PeerIo) -> PeerIo {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.notify();
+        Box::pin(TrackedClientIo {
+            inner,
+            tracker: Arc::clone(self),
+        })
+    }
+
+    fn notify(&self) {
+        if let Some(links) = self
+            .links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(Weak::upgrade)
+        {
+            links.notify_observer_change();
+        }
+    }
+}
+
+/// RAII observer guard returned by [`PenLinks::acquire_observer`]; keeps Client-Gated Star active
+/// while held (e.g. during a UI `subscribe_fleet*` feed) and wakes idle reconciliation on drop.
+pub struct PenObserverGuard {
+    links: Weak<PenLinks>,
+    count: Arc<AtomicUsize>,
+}
+
+impl Drop for PenObserverGuard {
+    fn drop(&mut self) {
+        self.count.fetch_sub(1, Ordering::Relaxed);
+        if let Some(links) = self.links.upgrade() {
+            links.notify_observer_change();
+        }
+    }
+}
+
+struct TrackedClientIo {
+    inner: PeerIo,
+    tracker: Arc<ActiveClientStreams>,
+}
+
+impl Drop for TrackedClientIo {
+    fn drop(&mut self) {
+        self.tracker.count.fetch_sub(1, Ordering::Relaxed);
+        self.tracker.notify();
+    }
+}
+
+impl tokio::io::AsyncRead for TrackedClientIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.inner.as_mut().poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for TrackedClientIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.inner.as_mut().poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.inner.as_mut().poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.inner.as_mut().poll_shutdown(cx)
+    }
+}
+
+/// Failure to change a saved machine's enabled state.
+#[derive(Debug)]
+pub enum MachineEnableError {
+    NotFound,
+    Persist(std::io::Error),
+}
 
 /// Why `open_machine` or `set_machine_interest` failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -643,6 +830,14 @@ pub enum MachineOpError {
     VersionMismatch,
     /// Remote peer could not be reached within the bounded connect wait.
     Unreachable,
+}
+
+fn idle_link_status() -> MachineLinkStatus {
+    MachineLinkStatus {
+        phase: MachineLinkPhase::Idle,
+        retry_at: None,
+        reason: None,
+    }
 }
 
 /// Why a Pen 2 `host.status` peer RPC failed.
@@ -672,10 +867,15 @@ pub struct PenCardConn {
     pen_node_id: String,
     link_gen: u64,
     conn_gen: u64,
+    /// Records the session's path once the pipe's path line is read; ends with the connection.
+    path_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Drop for PenCardConn {
     fn drop(&mut self) {
+        if let Some(task) = self.path_task.take() {
+            task.abort();
+        }
         if let Some(links) = self.pen_links.upgrade() {
             links.on_link_disconnected(&self.pen_node_id, self.link_gen, self.conn_gen);
         }
@@ -691,19 +891,50 @@ impl CardConn for PenCardConn {
 impl CardSource for PenCardSource {
     type Conn = PenCardConn;
 
+    fn link_status_changed(&self, status: MachineLinkStatus) {
+        if let Some(links) = self.pen_links.upgrade() {
+            let changed = {
+                let mut members = links.members.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(m) = members.get_mut(&self.target.node_id) {
+                    if m.link_gen == self.link_gen
+                        && links.bindings.node_of(&self.device).as_deref()
+                            == Some(&self.target.node_id)
+                        && links.machine_enabled(&self.device) == Some(true)
+                        && m.link_status.as_ref() != Some(&status)
+                    {
+                        m.link_status = Some(status);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if changed {
+                links.notify_change();
+            }
+        }
+    }
+
     async fn open(
         &mut self,
         after: Option<(goat2_contracts::Epoch, u64)>,
     ) -> Result<Self::Conn, LinkError> {
-        let mut socket = match dial_path(&self.transport, &self.target, PEER_CARDS_PATH).await {
-            Ok(s) => s,
-            Err(err) => {
-                if let Some(links) = self.pen_links.upgrade() {
-                    links.on_card_unreachable(&self.target.node_id, &self.device, self.link_gen);
+        let (mut socket, path) =
+            match dial_path_with(&self.transport, &self.target, PEER_CARDS_PATH).await {
+                Ok(s) => s,
+                Err(err) => {
+                    if let Some(links) = self.pen_links.upgrade() {
+                        links.on_card_unreachable(
+                            &self.target.node_id,
+                            &self.device,
+                            self.link_gen,
+                        );
+                    }
+                    return Err(err);
                 }
-                return Err(err);
-            }
-        };
+            };
         let check = HelloCheck {
             expect_device: Some(self.device.clone()),
         };
@@ -733,12 +964,29 @@ impl CardSource for PenCardSource {
                 ) else {
                     return Err(LinkError::Refused);
                 };
+                let path_task = path.map(|mut path| {
+                    let weak = self.pen_links.clone();
+                    let node = self.target.node_id.clone();
+                    let link_gen = self.link_gen;
+                    tokio::spawn(async move {
+                        let Ok(seen) = path.wait_for(Option::is_some).await else {
+                            return; // no path line (Pen older than 1.9): the path stays unknown
+                        };
+                        let Some(seen) = seen.clone() else {
+                            return;
+                        };
+                        if let Some(links) = weak.upgrade() {
+                            links.on_link_path(&node, link_gen, conn_gen, &seen);
+                        }
+                    })
+                });
                 Ok(PenCardConn {
                     inner: conn,
                     pen_links: self.pen_links.clone(),
                     pen_node_id: self.target.node_id.clone(),
                     link_gen: self.link_gen,
                     conn_gen,
+                    path_task,
                 })
             }
             Err(HelloError::Identity) => {
@@ -777,6 +1025,29 @@ async fn dial_path(
     path: &str,
 ) -> Result<tokio_tungstenite::WebSocketStream<PeerIo>, LinkError> {
     let stream = transport.open(target.clone()).await?;
+    upgrade(stream, path).await
+}
+
+/// As [dial_path], with the path the stream's session won when the transport can tell.
+async fn dial_path_with(
+    transport: &Arc<dyn PeerTransport>,
+    target: &ServiceTarget,
+    path: &str,
+) -> Result<
+    (
+        tokio_tungstenite::WebSocketStream<PeerIo>,
+        Option<PathWatch>,
+    ),
+    LinkError,
+> {
+    let (stream, session_path) = transport.open_with_path(target.clone()).await?;
+    Ok((upgrade(stream, path).await?, session_path))
+}
+
+async fn upgrade(
+    stream: PeerIo,
+    path: &str,
+) -> Result<tokio_tungstenite::WebSocketStream<PeerIo>, LinkError> {
     tokio_tungstenite::client_async_with_config(
         format!("ws://goat2{path}"),
         stream,
@@ -839,6 +1110,13 @@ fn status_busy(status: &PeerHostStatus) -> bool {
 }
 
 impl InterestState {
+    fn has_any_interest(&self) -> bool {
+        !self.by_conn.is_empty()
+            || !self.opened_by_conn.is_empty()
+            || !self.host_holds.is_empty()
+            || !self.child_machines.is_empty()
+    }
+
     /// Record an `open_machine` call for `conn_id` on `device_id`.
     fn record_open(&mut self, conn_id: u64, device_id: &str) {
         let opened = self.opened_by_conn.entry(conn_id).or_default();
@@ -968,7 +1246,12 @@ struct PeerRelayState {
     bytes_in: u64,
     bytes_out: u64,
     active_path: Option<MachinePath>,
+    /// Most recently observed local path (direct vs relay), preserved across disconnects as a
+    /// `DialRank` hint for subsequent reconnects/probes without affecting active link telemetry.
+    last_known_path: Option<MachinePath>,
     active_relay_url: Option<String>,
+    /// The address class of a direct active path, when Pen named one.
+    active_direct_route: Option<DirectRoute>,
     reported_relay_url: Option<String>,
 }
 
@@ -1254,6 +1537,9 @@ pub struct PenLinks {
     members: Mutex<HashMap<String, Member>>,
     /// Per-Pen-node relay and direct transport telemetry state.
     relay_counters: Mutex<BTreeMap<String, PeerRelayState>>,
+    /// Last successful local Pen traffic report, keyed by Pen node, never by a peer RPC.
+    relay_day_bytes: Mutex<Option<BTreeMap<String, u64>>>,
+    relay_sample_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Per-device drain states observed from peer status or updated locally.
     drain_states: Mutex<BTreeMap<String, DrainState>>,
     mux_pool: Mutex<MuxPoolState>,
@@ -1262,15 +1548,23 @@ pub struct PenLinks {
     lru_evictions: AtomicU64,
     /// Live Pen peer capability access table for fail-closed outbound `/mesh/memory` gating.
     peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
+    /// Optional predicates for additional active local UI/phone clients (e.g. paired phone streams,
+    /// active `subscribe_fleet*` UI feeds).
+    active_client_checks: Mutex<Vec<ActiveClientCheck>>,
+    /// Reference-counted active observer guards acquired via [`PenLinks::acquire_observer`].
+    observer_count: Arc<AtomicUsize>,
     reaper_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     unlinked_probe_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pending_rechecks: Mutex<HashMap<String, String>>,
+    active_rechecks: Mutex<HashMap<String, u64>>,
     probe_wake: Arc<tokio::sync::Notify>,
     /// Serializes link lifecycle transitions (`sync`, `reconcile_links`, `evict_idle_links`,
     /// `forget`, `trust`, `stop`) so `has_link` checks, `wanted_tx` updates, detaches, and
     /// `attach_link` calls never race across concurrent UI / phone / snapshot tasks.
     /// Wakes the reaper when a status starts or stops showing running or waiting threads (fleet scale F1).
     work_wake: Arc<tokio::sync::Notify>,
+    /// Bumped whenever an external observer (such as a paired phone) attaches or detaches.
+    observer_tx: watch::Sender<u64>,
     /// The working machines (device ids) the last reconcile linked for; a change re-runs reconcile.
     last_working: Mutex<HashSet<String>>,
     reconcile_lock: Mutex<()>,
@@ -1288,6 +1582,7 @@ struct Member {
     /// Monotonic attachment generation allocated from `PenLinks::next_gen` on every attach/detach/
     /// forget/trust so an aborted `PenCardSource` task can never clobber a newer link's state.
     link_gen: u64,
+    link_status: Option<MachineLinkStatus>,
     conn_gen: u64,
     last_hello: Option<PeerHello>,
     last_seen_at: Option<String>,
@@ -1343,14 +1638,22 @@ impl PenLinks {
         alerts: Arc<IdentityAlerts>,
         on_change: Option<ChangeHook>,
     ) -> Arc<Self> {
-        Self::with_transport(
-            Arc::new(PenServiceTransport::new(node, binary)),
+        let links = Self::with_transport(
+            Arc::new(PenServiceTransport::new(node.clone(), binary)),
             self_id,
             links,
             bindings,
             alerts,
             on_change,
-        )
+        );
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let task = handle.spawn(relay_sample_loop(Arc::downgrade(&links), node));
+            *links
+                .relay_sample_task
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(task);
+        }
+        links
     }
 
     pub fn with_transport(
@@ -1396,17 +1699,23 @@ impl PenLinks {
             state_tx: watch::channel(0u64).0,
             members: Mutex::new(HashMap::new()),
             relay_counters: Mutex::new(BTreeMap::new()),
+            relay_day_bytes: Mutex::new(None),
+            relay_sample_task: Mutex::new(None),
             drain_states: Mutex::new(BTreeMap::new()),
             mux_pool: Mutex::new(MuxPoolState::default()),
             mux_dials: AtomicU64::new(0),
             mux_reuses: AtomicU64::new(0),
             lru_evictions: AtomicU64::new(0),
             peer_access: Mutex::new(None),
+            active_client_checks: Mutex::new(Vec::new()),
+            observer_count: Arc::new(AtomicUsize::new(0)),
             reaper_task: Mutex::new(None),
             unlinked_probe_task: Mutex::new(None),
             pending_rechecks: Mutex::new(HashMap::new()),
+            active_rechecks: Mutex::new(HashMap::new()),
             probe_wake: Arc::new(tokio::sync::Notify::new()),
             work_wake: Arc::new(tokio::sync::Notify::new()),
+            observer_tx: watch::channel(0u64).0,
             last_working: Mutex::new(HashSet::new()),
             reconcile_lock: Mutex::new(()),
             stopped: AtomicBool::new(false),
@@ -1416,7 +1725,13 @@ impl PenLinks {
                 .idle_evict_after
                 .clamp(Duration::from_millis(25), Duration::from_secs(30));
             let weak = Arc::downgrade(&this);
-            let task = handle.spawn(idle_reaper(weak, interval, Arc::clone(&this.work_wake)));
+            let task = handle.spawn(idle_reaper(
+                weak,
+                interval,
+                Arc::clone(&this.work_wake),
+                this.links.hub().watch_subscribers(),
+                this.observer_tx.subscribe(),
+            ));
             *this.reaper_task.lock().unwrap_or_else(|p| p.into_inner()) = Some(task);
 
             let probe_weak = Arc::downgrade(&this);
@@ -1425,6 +1740,7 @@ impl PenLinks {
                 probe_weak,
                 DEFAULT_UNLINKED_PROBE_INTERVAL,
                 probe_wake,
+                this.links.hub().watch_subscribers(),
             ));
             *this
                 .unlinked_probe_task
@@ -1449,8 +1765,88 @@ impl PenLinks {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let weak = Arc::downgrade(self);
             let wake = Arc::clone(&self.probe_wake);
-            *slot = Some(handle.spawn(unlinked_probe_loop(weak, interval, wake)));
+            *slot = Some(handle.spawn(unlinked_probe_loop(
+                weak,
+                interval,
+                wake,
+                self.links.hub().watch_subscribers(),
+            )));
         }
+    }
+
+    /// Replace the optional predicate list for additional active local UI/phone clients.
+    pub fn set_active_client_check(&self, check: Option<ActiveClientCheck>) {
+        let mut checks = self
+            .active_client_checks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        checks.clear();
+        if let Some(check) = check {
+            checks.push(check);
+        }
+    }
+
+    /// Add an additional predicate reporting an active local UI/phone client without replacing
+    /// previously registered predicates (e.g. paired phones + WS `subscribe_fleet*` observers).
+    pub fn add_active_client_check(&self, check: ActiveClientCheck) {
+        let active = check();
+        self.active_client_checks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(check);
+        if active {
+            self.notify_observer_change();
+        }
+    }
+
+    /// Acquire a RAII observer guard (e.g. while a UI `subscribe_fleet*` feed is open) so
+    /// Client-Gated Star wakes immediately and returns to idle when the last observer drops.
+    pub fn acquire_observer(self: &Arc<Self>) -> PenObserverGuard {
+        self.observer_count.fetch_add(1, Ordering::Relaxed);
+        self.notify_observer_change();
+        PenObserverGuard {
+            links: Arc::downgrade(self),
+            count: Arc::clone(&self.observer_count),
+        }
+    }
+
+    /// Wake client-gated probing and work-link reconciliation after an external client attaches
+    /// or detaches.
+    pub fn notify_observer_change(&self) {
+        self.observer_tx.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    fn has_active_client_predicate(&self) -> bool {
+        if self.observer_count.load(Ordering::Relaxed) > 0 {
+            return true;
+        }
+        self.active_client_checks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|check| check())
+    }
+
+    fn has_active_observer_with_interest_flag(&self, has_interest: bool) -> bool {
+        if !self.config.client_gated || has_interest || self.links.hub().subscriber_count() > 0 {
+            return true;
+        }
+        self.has_active_client_predicate()
+    }
+
+    /// Whether this host currently has an active UI/phone subscriber or explicit machine
+    /// interest/hold (Client-Gated Star: returns `false` on idle headless workers).
+    pub fn has_active_observer(&self) -> bool {
+        if !self.config.client_gated || self.links.hub().subscriber_count() > 0 {
+            return true;
+        }
+        if self.has_active_client_predicate() {
+            return true;
+        }
+        self.interests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .has_any_interest()
     }
 
     /// Telemetry for persistent multiplexed Pen 2 stream reuse and R5 LRU evictions.
@@ -1539,6 +1935,7 @@ impl PenLinks {
             && entry.active_path != Some(MachinePath::Direct)
         {
             entry.active_path = Some(MachinePath::Relay);
+            entry.last_known_path = Some(MachinePath::Relay);
             entry.active_relay_url = Some(url);
         }
     }
@@ -1559,10 +1956,83 @@ impl PenLinks {
         let entry = map.entry(pen_node_id.to_owned()).or_default();
         if relayed {
             entry.active_path = Some(MachinePath::Relay);
+            entry.last_known_path = Some(MachinePath::Relay);
             entry.active_relay_url = relay_url.filter(|u| !u.trim().is_empty());
         } else {
             entry.active_path = Some(MachinePath::Direct);
+            entry.last_known_path = Some(MachinePath::Direct);
             entry.active_relay_url = None;
+        }
+        entry.active_direct_route = None;
+    }
+
+    /// Record the path a Pen node's card link session won, as its pipe's path line named it (CONTRACT "Exact dial
+    /// and the ready line"): a relay with its URL, or direct with its address class (`lan` / `tailscale`; `other`
+    /// leaves the route unset).
+    pub fn record_link_path(&self, pen_node_id: &str, path: &PenPath) {
+        let mut map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let entry = map.entry(pen_node_id.to_owned()).or_default();
+        match path {
+            PenPath::Relay(url) => {
+                entry.active_path = Some(MachinePath::Relay);
+                entry.last_known_path = Some(MachinePath::Relay);
+                entry.active_relay_url = url.clone().filter(|u| !u.trim().is_empty());
+                entry.active_direct_route = None;
+            }
+            PenPath::Direct(class) => {
+                entry.active_path = Some(MachinePath::Direct);
+                entry.last_known_path = Some(MachinePath::Direct);
+                entry.active_relay_url = None;
+                entry.active_direct_route = match class {
+                    DirectClass::Lan => Some(DirectRoute::Lan),
+                    DirectClass::Tailscale => Some(DirectRoute::Tailscale),
+                    DirectClass::Other => None,
+                };
+            }
+        }
+    }
+
+    /// Record a probe-observed path hint for `DialRank` prioritization without mutating active
+    /// link telemetry counters.
+    fn record_observed_path_hint(&self, pen_node_id: &str, path: &PenPath) {
+        let mut map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let entry = map.entry(pen_node_id.to_owned()).or_default();
+        entry.last_known_path = Some(match path {
+            PenPath::Relay(_) => MachinePath::Relay,
+            PenPath::Direct(_) => MachinePath::Direct,
+        });
+    }
+
+    /// Dial priority for a Pen node: known-relayed peers yield to direct/unknown peers behind the
+    /// shared [`DialGate`] so LAN/Tailscale peers are not starved behind slower relayed setups.
+    pub fn dial_rank_for_node(&self, pen_node_id: &str) -> DialRank {
+        let map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = map.get(pen_node_id) else {
+            return DialRank::Direct;
+        };
+        match entry
+            .active_path
+            .as_ref()
+            .or(entry.last_known_path.as_ref())
+        {
+            Some(MachinePath::Relay) => DialRank::Relayed,
+            Some(MachinePath::Direct) => DialRank::Direct,
+            Some(MachinePath::Unknown(_)) | None => {
+                if entry.reported_relay_url.is_some() {
+                    DialRank::Relayed
+                } else {
+                    DialRank::Direct
+                }
+            }
         }
     }
 
@@ -1576,6 +2046,7 @@ impl PenLinks {
         if let Some(entry) = map.get_mut(pen_node_id) {
             entry.active_path = None;
             entry.active_relay_url = None;
+            entry.active_direct_route = None;
         }
     }
 
@@ -1597,6 +2068,24 @@ impl PenLinks {
             .unwrap_or_else(|p| p.into_inner())
             .get(pen_node_id)
             .and_then(|entry| entry.active_path.clone())
+    }
+
+    /// The active path and, for a direct one, its route; both `None` while the path is unknown.
+    pub fn active_route_for_node(
+        &self,
+        pen_node_id: &str,
+    ) -> (Option<MachinePath>, Option<DirectRoute>) {
+        self.relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(pen_node_id)
+            .map(|entry| {
+                let route = (entry.active_path == Some(MachinePath::Direct))
+                    .then(|| entry.active_direct_route.clone())
+                    .flatten();
+                (entry.active_path.clone(), route)
+            })
+            .unwrap_or((None, None))
     }
 
     /// Return the last unverified relay URL self-reported by `pen_node_id`, if any.
@@ -1696,16 +2185,19 @@ impl PenLinks {
     }
 
     /// Observe the current folded interest level for a device id (defaults to `Summary`; a working machine,
-    /// fleet scale F1, reads `Visible`).
+    /// fleet scale F1, reads `Visible` while this host has an active observer).
     pub fn interest_level(&self, device_id: &str) -> MachineInterest {
-        let folded = self
-            .interests
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .folded();
+        let (folded, has_interest) = {
+            let interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
+            (interests.folded(), interests.has_any_interest())
+        };
         match folded.get(device_id) {
             Some(level) => level.clone(),
-            None if self.device_working(device_id) => MachineInterest::Visible,
+            None if self.has_active_observer_with_interest_flag(has_interest)
+                && self.device_working(device_id) =>
+            {
+                MachineInterest::Visible
+            }
             None => MachineInterest::Summary,
         }
     }
@@ -1730,12 +2222,14 @@ impl PenLinks {
     /// Re-run reconcile when the set of working machines changed since the last one (a status started or stopped
     /// showing running or waiting threads, or a machine's [WORK_GRACE] ran out). Fleet scale F1.
     pub fn reconcile_working(self: &Arc<Self>) {
-        let working: HashSet<String> = {
+        let working: HashSet<String> = if self.has_active_observer() {
             let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             held.iter()
                 .filter(|(_, m)| self.member_working(m))
                 .filter_map(|(node_id, _)| self.bindings.device_of(node_id))
                 .collect()
+        } else {
+            HashSet::new()
         };
         let changed = *self.last_working.lock().unwrap_or_else(|p| p.into_inner()) != working;
         if changed {
@@ -1818,6 +2312,61 @@ impl PenLinks {
         self.bindings.node_of(device_id).is_some()
     }
 
+    /// The persisted switch state, or None for an unknown device.
+    pub fn machine_enabled(&self, device_id: &str) -> Option<bool> {
+        self.bindings.machine_enabled(device_id)
+    }
+
+    /// Persist the switch before publishing it and reconcile all links immediately.
+    pub fn set_machine_enabled(
+        self: &Arc<Self>,
+        device_id: &str,
+        enabled: bool,
+    ) -> Result<(), MachineEnableError> {
+        {
+            let _guard = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return Err(MachineEnableError::NotFound);
+            }
+            let (node, changed) = self.bindings.set_enabled(device_id, enabled)?;
+            if !changed {
+                return Ok(());
+            }
+            if enabled {
+                self.pending_rechecks
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(node.clone(), device_id.to_owned());
+            }
+            if !enabled {
+                self.links.remove(device_id);
+                self.close_mux_peer(&node);
+                {
+                    let mut members = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(m) = members.get_mut(&node) {
+                        m.link_gen = self.next_gen();
+                        m.link_status = None;
+                        m.connected = false;
+                        if let Some(task) = m.status_task.take() {
+                            task.abort();
+                        }
+                    }
+                }
+                self.record_connection_disconnected(&node);
+                self.restart_members(&[&node]);
+            }
+            self.reconcile_links_locked();
+        }
+        if enabled {
+            self.probe_wake.notify_one();
+        }
+        self.notify_change();
+        Ok(())
+    }
+
     /// The device ids this host's mesh is bound to, sorted, at most `limit`.
     pub fn bound_devices(&self, limit: usize) -> Vec<String> {
         let mut devices = self.bindings.devices();
@@ -1838,6 +2387,16 @@ impl PenLinks {
             if self.stopped.load(Ordering::SeqCst) {
                 return;
             }
+            let peer_count = {
+                let mut unique = HashSet::with_capacity(members.len());
+                for m in members {
+                    if m.node_id != self.self_id {
+                        unique.insert(m.node_id.as_str());
+                    }
+                }
+                unique.len()
+            };
+            self.links.gate().resize(slots_for_mesh_size(peer_count));
             let (gone, rotated, current_nodes) = {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
                 let now: HashMap<&str, &SnapshotMember> = members
@@ -1871,6 +2430,7 @@ impl PenLinks {
                         if key_changed {
                             existing.member_gen = self.next_gen();
                             existing.link_gen = self.next_gen();
+                            existing.link_status = None;
                             existing.connected = false;
                             existing.host_unreachable = false;
                             existing.reachability_seq = self.next_gen();
@@ -1879,6 +2439,7 @@ impl PenLinks {
                                 Arc::downgrade(self),
                                 info.clone(),
                                 existing.member_gen,
+                                peer_count,
                             ));
                             if let Some(device) = self.bindings.device_of(node) {
                                 self.links.remove(&device);
@@ -1896,8 +2457,12 @@ impl PenLinks {
                         let seq = self.next_activity_seq();
                         let member_gen = self.next_gen();
                         let link_gen = self.next_gen();
-                        let task =
-                            tokio::spawn(member(Arc::downgrade(self), info.clone(), member_gen));
+                        let task = tokio::spawn(member(
+                            Arc::downgrade(self),
+                            info.clone(),
+                            member_gen,
+                            peer_count,
+                        ));
                         held.insert(
                             node.to_owned(),
                             Member {
@@ -1906,6 +2471,7 @@ impl PenLinks {
                                 connected: false,
                                 member_gen,
                                 link_gen,
+                                link_status: None,
                                 conn_gen: 0,
                                 last_hello: None,
                                 last_seen_at: None,
@@ -1960,7 +2526,7 @@ impl PenLinks {
         // queue a coalesced recheck through `unlinked_probe_loop` (capped at 4 concurrent probes,
         // deduplicated per node across rapid flaps); if GOAT has not finished starting yet,
         // periodic sweeps continue retrying automatically.
-        if !recheck_nodes.is_empty() {
+        if !recheck_nodes.is_empty() && self.has_active_observer() {
             {
                 let mut pending = self
                     .pending_rechecks
@@ -2040,7 +2606,7 @@ impl PenLinks {
             if self.is_version_mismatch(&pen_node_id) {
                 return Err(MachineOpError::VersionMismatch);
             }
-            if !self.has_member(&pen_node_id) {
+            if self.machine_enabled(device_id) != Some(true) || !self.has_member(&pen_node_id) {
                 return Err(MachineOpError::NotFound);
             }
             match tokio::time::timeout_at(deadline, state_rx.changed()).await {
@@ -2053,6 +2619,39 @@ impl PenLinks {
                 }
             }
         }
+    }
+
+    /// Retry the current backoff or schedule one bounded probe without admitting a card link.
+    pub fn retry_machine(self: &Arc<Self>, device: &str) -> Result<(), MachineOpError> {
+        let _guard = self
+            .reconcile_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (node, _) = self
+            .resolve_authorized_member(device)
+            .ok_or(MachineOpError::NotFound)?;
+        if self.alerts.claimed(&node).is_some() {
+            return Err(MachineOpError::IdentityMismatch);
+        }
+        if self.is_version_mismatch(&node) {
+            return Err(MachineOpError::VersionMismatch);
+        }
+        if self.links.has_link(device) {
+            self.links.request_retry(device);
+        } else {
+            let active = self
+                .active_rechecks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if !active.contains_key(&node) {
+                self.pending_rechecks
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(node, device.to_owned());
+                self.probe_wake.notify_one();
+            }
+        }
+        Ok(())
     }
 
     /// `set_machine_interest`: validate `level` and `device_id`, fold interest across UI connections,
@@ -2224,6 +2823,7 @@ impl PenLinks {
             )
         };
         if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+            || self.machine_enabled(device_id) != Some(true)
             || self.alerts.claimed(pen_node_id).is_some()
         {
             return Err(PeerStatusError::NotFound);
@@ -2276,7 +2876,12 @@ impl PenLinks {
         // admission, OR when the remote itself failed to answer for at least
         // `MIN_REMOTE_TIMEOUT_OBSERVATION` after gate admission. Local DialGate/dial_lock delays,
         // retries, or legacy fallbacks that leave inadequate remote budget never poison a healthy peer.
-        let (result, should_mark_unreachable) = match tokio::time::timeout_at(deadline, run).await {
+        let (result, should_mark_unreachable) = match tokio::time::timeout_at(
+            deadline,
+            self.guard_peer_rpc(pen_node_id, device_id, member_gen, run),
+        )
+        .await
+        {
             Ok(Ok(status)) => (Ok(status), false),
             Ok(Err(err)) => {
                 let mark = matches!(err, PeerStatusError::Unreachable(_))
@@ -2316,6 +2921,7 @@ impl PenLinks {
     async fn probe_unlinked_host_status(self: &Arc<Self>, pen_node_id: &str, device_id: &str) {
         if self.stopped.load(Ordering::SeqCst)
             || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+            || self.machine_enabled(device_id) != Some(true)
             || self.alerts.claimed(pen_node_id).is_some()
             || self.links.has_link(device_id)
         {
@@ -2331,17 +2937,18 @@ impl PenLinks {
         };
         if self.stopped.load(Ordering::SeqCst)
             || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+            || self.machine_enabled(device_id) != Some(true)
             || self.alerts.claimed(pen_node_id).is_some()
             || self.links.has_link(device_id)
         {
             return;
         }
-        let (target, member_gen) = {
+        let (target, member_gen, link_gen) = {
             let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             let Some(m) = held.get(pen_node_id) else {
                 return;
             };
-            if !m.info.online || m.connected {
+            if m.connected {
                 return;
             }
             (
@@ -2350,19 +2957,36 @@ impl PenLinks {
                     noise_pub: m.info.noise_pub.clone(),
                 },
                 m.member_gen,
+                m.link_gen,
             )
         };
+        self.set_probe_link_status(
+            pen_node_id,
+            device_id,
+            member_gen,
+            link_gen,
+            MachineLinkStatus {
+                phase: MachineLinkPhase::Connecting,
+                retry_at: None,
+                reason: None,
+            },
+        );
         let obs_seq = self.next_gen();
         let result = tokio::time::timeout(
             HOST_STATUS_RPC_TIMEOUT,
-            self.fetch_host_status_legacy_admitted(
+            self.guard_peer_rpc(
                 pen_node_id,
                 device_id,
                 member_gen,
-                obs_seq,
-                &target,
-                false,
-                slot,
+                self.fetch_host_status_legacy_admitted(
+                    pen_node_id,
+                    device_id,
+                    member_gen,
+                    obs_seq,
+                    &target,
+                    false,
+                    slot,
+                ),
             ),
         )
         .await
@@ -2373,6 +2997,49 @@ impl PenLinks {
         });
         if matches!(result, Err(PeerStatusError::Unreachable(_))) {
             self.on_rpc_unreachable(pen_node_id, device_id, member_gen, obs_seq);
+        }
+        self.set_probe_link_status(
+            pen_node_id,
+            device_id,
+            member_gen,
+            link_gen,
+            MachineLinkStatus {
+                phase: MachineLinkPhase::Idle,
+                retry_at: None,
+                reason: matches!(result, Err(PeerStatusError::Unreachable(_)))
+                    .then_some(goat2_contracts::MachineLinkReason::Unreachable),
+            },
+        );
+    }
+
+    fn set_probe_link_status(
+        &self,
+        node: &str,
+        device: &str,
+        member_gen: u64,
+        link_gen: u64,
+        status: MachineLinkStatus,
+    ) {
+        let changed = {
+            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(m) = held.get_mut(node) {
+                if m.member_gen == member_gen
+                    && m.link_gen == link_gen
+                    && self.bindings.node_of(device).as_deref() == Some(node)
+                    && self.machine_enabled(device) == Some(true)
+                    && m.link_status.as_ref() != Some(&status)
+                {
+                    m.link_status = Some(status);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.notify_change();
         }
     }
 
@@ -2402,6 +3069,7 @@ impl PenLinks {
             if pool.stopped
                 || pool.active_members.get(pen_node_id).copied() != Some(member_gen)
                 || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+                || self.machine_enabled(device_id) != Some(true)
                 || self.alerts.claimed(pen_node_id).is_some()
             {
                 return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
@@ -2442,6 +3110,7 @@ impl PenLinks {
             if pool.stopped
                 || pool.active_members.get(pen_node_id).copied() != Some(member_gen)
                 || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+                || self.machine_enabled(device_id) != Some(true)
                 || self.alerts.claimed(pen_node_id).is_some()
             {
                 return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
@@ -2469,6 +3138,9 @@ impl PenLinks {
         };
 
         let _slot = self.links.gate().admit(DialRank::Direct).await;
+        if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+            return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+        }
         if let Some(tracker) = tracker {
             tracker.mark_started();
         }
@@ -2526,6 +3198,7 @@ impl PenLinks {
                 || pool.active_members.get(pen_node_id).copied() != Some(member_gen)
                 || pool.peer_gen.get(pen_node_id).copied().unwrap_or(0) != gen_before
                 || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+                || self.machine_enabled(device_id) != Some(true)
                 || self.alerts.claimed(pen_node_id).is_some()
             {
                 drop(pool);
@@ -2701,6 +3374,9 @@ impl PenLinks {
         count_as_activity: bool,
     ) -> Result<PeerHostStatus, PeerStatusError> {
         let slot = self.links.gate().admit(DialRank::Direct).await;
+        if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+            return Err(PeerStatusError::NotFound);
+        }
         tracker.mark_started();
         self.fetch_host_status_legacy_admitted(
             pen_node_id,
@@ -2725,6 +3401,9 @@ impl PenLinks {
         count_as_activity: bool,
         _slot: goat2_mesh::connect::DialSlot,
     ) -> Result<PeerHostStatus, PeerStatusError> {
+        if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+            return Err(PeerStatusError::NotFound);
+        }
         let mut socket = dial_path(&self.transport, target, PEER_HOST_STATUS_PATH)
             .await
             .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
@@ -2796,6 +3475,38 @@ impl PenLinks {
         Ok(status)
     }
 
+    // Fence the entire outbound future, including time queued on the shared dial gate.
+    async fn guard_peer_rpc<T>(
+        &self,
+        node: &str,
+        device: &str,
+        generation: u64,
+        future: impl Future<Output = Result<T, PeerStatusError>>,
+    ) -> Result<T, PeerStatusError> {
+        let mut changed = self.state_tx.subscribe();
+        if !self.is_valid_rpc_incarnation(node, device, generation) {
+            return Err(PeerStatusError::NotFound);
+        }
+        tokio::pin!(future);
+        loop {
+            tokio::select! {
+                biased;
+                result = changed.changed() => {
+                    if result.is_err() || !self.is_valid_rpc_incarnation(node, device, generation) { return Err(PeerStatusError::NotFound); }
+                }
+                result = &mut future => {
+                    let _guard = self.reconcile_lock.lock().unwrap_or_else(|p| p.into_inner());
+                    let current = self.is_current_rpc_incarnation_locked(node, device, generation);
+                    // The request itself can raise an identity alert. Preserve that refusal only
+                    // while the same enabled binding and member incarnation still exist.
+                    let allowed = current && (matches!(&result, Err(PeerStatusError::IdentityMismatch))
+                        || self.alerts.claimed(node).is_none());
+                    return if allowed { result } else { Err(PeerStatusError::NotFound) };
+                },
+            }
+        }
+    }
+
     /// Caller must hold `self.reconcile_lock`.
     fn is_valid_rpc_incarnation_locked(
         &self,
@@ -2803,9 +3514,20 @@ impl PenLinks {
         device_id: &str,
         member_gen: u64,
     ) -> bool {
+        self.is_current_rpc_incarnation_locked(pen_node_id, device_id, member_gen)
+            && self.alerts.claimed(pen_node_id).is_none()
+    }
+
+    /// Caller must hold `self.reconcile_lock`; identity alerts do not change membership.
+    fn is_current_rpc_incarnation_locked(
+        &self,
+        pen_node_id: &str,
+        device_id: &str,
+        member_gen: u64,
+    ) -> bool {
         !self.stopped.load(Ordering::SeqCst)
             && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
-            && self.alerts.claimed(pen_node_id).is_none()
+            && self.machine_enabled(device_id) == Some(true)
             && self
                 .members
                 .lock()
@@ -2865,7 +3587,10 @@ impl PenLinks {
                 if status_busy(status) {
                     m.last_busy_at = Some(std::time::Instant::now());
                 }
-                if m.working() != was_working && self.config.max_work_links > 0 {
+                if m.working() != was_working
+                    && self.config.max_work_links > 0
+                    && self.has_active_observer()
+                {
                     self.work_wake.notify_one();
                 }
                 m.last_status = Some(status.clone());
@@ -2948,6 +3673,7 @@ impl PenLinks {
             )
         };
         if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+            || self.machine_enabled(device_id) != Some(true)
             || self.alerts.claimed(pen_node_id).is_some()
         {
             return Err(PeerStatusError::NotFound);
@@ -2955,6 +3681,9 @@ impl PenLinks {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
         let run = async {
             let _slot = self.links.gate().admit(DialRank::Direct).await;
+            if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+                return Err(PeerStatusError::NotFound);
+            }
             let mut socket = dial_path(&self.transport, &target, peer_usage_path(refresh))
                 .await
                 .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
@@ -3017,13 +3746,16 @@ impl PenLinks {
             }
             Ok(usage)
         };
-        tokio::time::timeout_at(deadline, run)
-            .await
-            .unwrap_or_else(|_| {
-                Err(PeerStatusError::Unreachable(
-                    "remote host usage request timed out".into(),
-                ))
-            })
+        tokio::time::timeout_at(
+            deadline,
+            self.guard_peer_rpc(pen_node_id, device_id, member_gen, run),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(PeerStatusError::Unreachable(
+                "remote host usage request timed out".into(),
+            ))
+        })
     }
 
     /// Attaches the live [`crate::ws::peer::PeerAccess`] table so outbound `/mesh/memory`
@@ -3065,39 +3797,58 @@ impl PenLinks {
                 "outbound memory sync refused: peer is not a trusted memory sync member".to_owned(),
             );
         }
-        let target = {
+        let mut state_rx = self.state_tx.subscribe();
+        let (target, member_gen) = {
             let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             let Some(m) = held.get(pen_node_id) else {
                 return crate::memory::links::PeerSyncOutcome::Failed(
                     "peer is not in the mesh".to_owned(),
                 );
             };
-            ServiceTarget {
-                node_id: m.info.node_id.clone(),
-                noise_pub: m.info.noise_pub.clone(),
-            }
+            (
+                ServiceTarget {
+                    node_id: m.info.node_id.clone(),
+                    noise_pub: m.info.noise_pub.clone(),
+                },
+                m.member_gen,
+            )
         };
-        if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id) {
-            return crate::memory::links::PeerSyncOutcome::Failed(
-                "peer device binding mismatch".to_owned(),
-            );
+        let refused = || {
+            crate::memory::links::PeerSyncOutcome::Failed(
+                "peer is no longer enabled or bound".to_owned(),
+            )
+        };
+        if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+            return refused();
         }
-        let _slot = self.links.gate().admit(DialRank::Direct).await;
-        let socket = match dial_path(&self.transport, &target, PEER_MEMORY_PATH).await {
-            Ok(s) => s,
-            Err(err) => {
-                return crate::memory::links::PeerSyncOutcome::Failed(err.to_string());
+        let run = async {
+            let _slot = self.links.gate().admit(DialRank::Direct).await;
+            if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+                return refused();
             }
+            let socket = match dial_path(&self.transport, &target, PEER_MEMORY_PATH).await {
+                Ok(s) => s,
+                Err(err) => return crate::memory::links::PeerSyncOutcome::Failed(err.to_string()),
+            };
+            crate::memory::links::run_client_sync_round_trusted(
+                socket,
+                memory,
+                &access,
+                pen_node_id,
+                device_id,
+                peer_name,
+            )
+            .await
         };
-        crate::memory::links::run_client_sync_round_trusted(
-            socket,
-            memory,
-            &access,
-            pen_node_id,
-            device_id,
-            peer_name,
-        )
-        .await
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                result = &mut run => return if self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) { result } else { refused() },
+                changed = state_rx.changed() => {
+                    if changed.is_err() || !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) { return refused(); }
+                }
+            }
+        }
     }
 
     /// Syncs memory with every bound mesh member (or one specific `target_device_id`).
@@ -3123,6 +3874,29 @@ impl PenLinks {
     }
 
     /// Project all bound current mesh members into [FleetMachine] entries for `FleetSnapshot`.
+    /// The local Pen report is filtered against current members and bindings on every read.
+    pub fn fleet_relay_usage(&self) -> Option<goat2_contracts::FleetRelayUsage> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return None;
+        }
+        let members = self.members.lock().unwrap_or_else(|p| p.into_inner());
+        let report = self
+            .relay_day_bytes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let by_device = report
+            .as_ref()?
+            .iter()
+            .filter_map(|(node, bytes)| {
+                if !members.contains_key(node) || self.alerts.claimed(node).is_some() {
+                    return None;
+                }
+                self.bindings.device_of(node).map(|device| (device, *bytes))
+            })
+            .collect();
+        goat2_fleet::fleet_relay_usage(by_device)
+    }
+
     pub fn fleet_machines(&self) -> Vec<FleetMachine> {
         let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
         let mut machines = Vec::new();
@@ -3171,16 +3945,25 @@ impl PenLinks {
             let sample = m.last_status.as_ref().and_then(|s| s.sample.clone());
             let work = m.last_status.as_ref().and_then(|s| s.work.clone());
             let cached = (!connected && (sample.is_some() || work.is_some())).then_some(true);
-            let path = connected.then(|| {
-                self.active_path_for_node(node_id)
-                    .unwrap_or(MachinePath::Direct)
-            });
+            // Only a path Pen named counts: a link whose pipe wrote no path line (Pen older than 1.9) shows no path,
+            // never "direct" (GOAT 1 said "route not confirmed", HubLinkLines.tsx:26 @ 916b5ccc1b2).
+            let (path, direct_route) = if connected {
+                self.active_route_for_node(node_id)
+            } else {
+                (None, None)
+            };
             machines.push(FleetMachine {
                 status: MachineStatus {
+                    link: Some(if self.machine_enabled(&device_id) == Some(true) {
+                        m.link_status.clone().unwrap_or_else(idle_link_status)
+                    } else {
+                        idle_link_status()
+                    }),
+                    enabled: self.machine_enabled(&device_id),
                     machine,
                     state,
                     path,
-                    direct_route: None,
+                    direct_route,
                     last_seen_at: m.last_seen_at.clone(),
                     version,
                 },
@@ -3255,6 +4038,7 @@ impl PenLinks {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(m) = held.get_mut(&node) {
                     m.link_gen = self.next_gen();
+                    m.link_status = None;
                     m.connected = false;
                     m.last_hello = None;
                     m.last_status = None;
@@ -3304,6 +4088,7 @@ impl PenLinks {
                     for id in [pen_node, former] {
                         if let Some(m) = held.get_mut(id) {
                             m.link_gen = self.next_gen();
+                            m.link_status = None;
                             m.connected = false;
                             m.last_status = None;
                             m.version_mismatch = false;
@@ -3353,14 +4138,16 @@ impl PenLinks {
         if self.stopped.load(Ordering::SeqCst) {
             return;
         }
-        let (mut folded_by_device, mut priorities, child_ranks) = {
+        let (mut folded_by_device, mut priorities, child_ranks, has_interest) = {
             let interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
             (
                 interests.folded(),
                 interests.priorities(),
                 interests.child_ranks(),
+                interests.has_any_interest(),
             )
         };
+        let observer_active = self.has_active_observer_with_interest_flag(has_interest);
         let mut wanted_by_node: BTreeMap<String, MachineInterest> = BTreeMap::new();
         let mut to_attach: Vec<(String, SnapshotMember, u64)> = Vec::new();
         let mut to_detach: Vec<String> = Vec::new();
@@ -3370,12 +4157,16 @@ impl PenLinks {
             let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
 
             // Working machines (a status with running or waiting threads within WORK_GRACE) are wanted like a host
-            // hold even when no UI or thread asks for them, ranked above idle holds (fleet scale F1).
-            let working: HashSet<String> = held
-                .iter()
-                .filter(|(_, m)| self.member_working(m))
-                .filter_map(|(node_id, _)| self.bindings.device_of(node_id))
-                .collect();
+            // hold while this host has an active UI/phone subscriber or explicit interest/hold (fleet scale F1 +
+            // P0-2 Client-Gated Star: headless workers with zero observers open zero background links).
+            let working: HashSet<String> = if observer_active {
+                held.iter()
+                    .filter(|(_, m)| self.member_working(m))
+                    .filter_map(|(node_id, _)| self.bindings.device_of(node_id))
+                    .collect()
+            } else {
+                HashSet::new()
+            };
             for device in &working {
                 folded_by_device
                     .entry(device.clone())
@@ -3406,6 +4197,9 @@ impl PenLinks {
                 let Some(device_id) = self.bindings.device_of(node_id) else {
                     continue;
                 };
+                if self.machine_enabled(&device_id) != Some(true) {
+                    continue;
+                }
                 if let Some(level) = folded_by_device.get(&device_id)
                     && matches!(level, MachineInterest::Focus | MachineInterest::Visible)
                 {
@@ -3478,6 +4272,7 @@ impl PenLinks {
                     }
                     if !self.links.has_link(&device_id) {
                         m.link_gen = self.next_gen();
+                        m.link_status = None;
                         to_attach.push((device_id.clone(), m.info.clone(), m.link_gen));
                     }
                     if m.status_task.is_none() {
@@ -3494,6 +4289,7 @@ impl PenLinks {
                     let had_link = self.links.has_link(&device_id);
                     if had_link {
                         m.link_gen = self.next_gen();
+                        m.link_status = None;
                         to_detach.push(device_id);
                     }
                     if m.connected {
@@ -3547,11 +4343,11 @@ impl PenLinks {
             if self.stopped.load(Ordering::SeqCst) {
                 return 0;
             }
-            let folded_by_device = self
-                .interests
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .folded();
+            let (folded_by_device, has_interest) = {
+                let interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
+                (interests.folded(), interests.has_any_interest())
+            };
+            let observer_active = self.has_active_observer_with_interest_flag(has_interest);
             let wanted_devices: HashSet<String> = folded_by_device
                 .iter()
                 .filter(|(_, level)| {
@@ -3574,7 +4370,9 @@ impl PenLinks {
                     let Some(device_id) = self.bindings.device_of(node_id) else {
                         continue;
                     };
-                    if wanted_devices.contains(&device_id) || self.member_working(m) {
+                    if wanted_devices.contains(&device_id)
+                        || (observer_active && self.member_working(m))
+                    {
                         continue;
                     }
                     if m.last_activity_at.elapsed() < self.config.idle_evict_after {
@@ -3583,6 +4381,7 @@ impl PenLinks {
                     let had_active = self.links.has_link(&device_id) || m.status_task.is_some();
                     if had_active {
                         m.link_gen = self.next_gen();
+                        m.link_status = None;
                         if let Some(st) = m.status_task.take() {
                             st.abort();
                         }
@@ -3665,7 +4464,8 @@ impl PenLinks {
             link_gen,
             pen_links: Arc::downgrade(self),
         };
-        if let Err(err) = self.links.add(machine, source, DialRank::Direct) {
+        let rank = self.dial_rank_for_node(&info.node_id);
+        if let Err(err) = self.links.add(machine, source, rank) {
             match err {
                 AttachError::Attached => tracing::warn!(
                     node = %info.node_id,
@@ -3679,18 +4479,6 @@ impl PenLinks {
                     "remote card link refused: host reached its remote machine link cap"
                 ),
             }
-        }
-    }
-
-    fn record_direct_if_not_relayed(&self, pen_node_id: &str) {
-        let mut map = self
-            .relay_counters
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let entry = map.entry(pen_node_id.to_owned()).or_default();
-        if entry.active_path != Some(MachinePath::Relay) {
-            entry.active_path = Some(MachinePath::Direct);
-            entry.active_relay_url = None;
         }
     }
 
@@ -3715,6 +4503,7 @@ impl PenLinks {
             let m = held.get_mut(pen_node_id)?;
             if m.link_gen != link_gen
                 || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+                || self.machine_enabled(device_id) != Some(true)
             {
                 return None;
             }
@@ -3729,7 +4518,8 @@ impl PenLinks {
             m.last_activity_at = std::time::Instant::now();
             m.last_activity_seq = seq;
             drop(held);
-            self.record_direct_if_not_relayed(pen_node_id);
+            // A new session: its path is unknown until its pipe's path line is read (on_link_path).
+            self.record_connection_disconnected(pen_node_id);
             conn_gen
         };
         self.notify_change();
@@ -3777,6 +4567,31 @@ impl PenLinks {
         if changed {
             self.notify_change();
         }
+    }
+
+    /// The card link `(link_gen, conn_gen)` of `pen_node_id` learned the path its session won: recorded and published
+    /// while that connection is the current one; a late line from an older connection changes nothing.
+    fn on_link_path(&self, pen_node_id: &str, link_gen: u64, conn_gen: u64, path: &PenPath) {
+        {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let current = self
+                .members
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(pen_node_id)
+                .is_some_and(|m| m.link_gen == link_gen && m.conn_gen == conn_gen && m.connected);
+            if !current {
+                return;
+            }
+            self.record_link_path(pen_node_id, path);
+        }
+        self.notify_change();
     }
 
     fn on_card_unreachable(&self, pen_node_id: &str, device_id: &str, link_gen: u64) {
@@ -4012,6 +4827,9 @@ impl PenLinks {
     }
 
     fn resolve_authorized_member(&self, device_id: &str) -> Option<(String, SnapshotMember)> {
+        if self.machine_enabled(device_id) != Some(true) {
+            return None;
+        }
         let node_id = self.bindings.node_of(device_id)?;
         let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
         let info = held.get(&node_id)?.info.clone();
@@ -4025,7 +4843,8 @@ impl PenLinks {
             .contains_key(pen_node_id)
     }
 
-    fn is_member_connected(&self, pen_node_id: &str) -> bool {
+    /// Whether `pen_node_id`'s card link is connected now (its path may still be unknown).
+    pub fn is_member_connected(&self, pen_node_id: &str) -> bool {
         self.members
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -4065,7 +4884,12 @@ impl PenLinks {
             for (node_id, m) in held.iter_mut().filter(|(n, _)| nodes.contains(&n.as_str())) {
                 m.member_gen = self.next_gen();
                 m.task.abort();
-                m.task = tokio::spawn(member(Arc::downgrade(self), m.info.clone(), m.member_gen));
+                m.task = tokio::spawn(member(
+                    Arc::downgrade(self),
+                    m.info.clone(),
+                    m.member_gen,
+                    nodes.len(),
+                ));
                 updated.push((node_id.clone(), m.member_gen));
             }
         }
@@ -4099,6 +4923,18 @@ impl PenLinks {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             self.stopped.store(true, Ordering::SeqCst);
+            if let Some(task) = self
+                .relay_sample_task
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                task.abort();
+            }
+            *self
+                .relay_day_bytes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
             if let Some(reaper) = self
                 .reaper_task
                 .lock()
@@ -4154,11 +4990,18 @@ impl PenLinks {
         self.alerts.list()
     }
 
+    /// Membership and trust for inbound authorization, independent of the outbound switch.
+    pub fn is_authorized_bound_peer(&self, node_id: &str) -> bool {
+        self.has_member(node_id)
+            && self.bindings.device_of(node_id).is_some()
+            && self.alerts.claimed(node_id).is_none()
+    }
+
     /// Resolve a remote peer by Pen `node_id`, bound `device_id`, or member `name` for Pen 2 RPC.
     ///
     /// Refuses any Pen node with an active identity alert or without an established TOFU device
     /// binding, so RPC dispatch never bypasses device-identity verification.
-    pub fn resolve_peer(&self, host: &str) -> Option<ResolvedPenPeer> {
+    pub fn resolve_peer(self: &Arc<Self>, host: &str) -> Option<ResolvedPenPeer> {
         let needle = host.trim();
         if needle.is_empty() {
             return None;
@@ -4196,8 +5039,17 @@ impl PenLinks {
             return None;
         }
         let device = self.bindings.device_of(&matched.info.node_id)?;
+        if self.machine_enabled(&device) != Some(true) {
+            return None;
+        }
         Some(ResolvedPenPeer {
-            transport: self.transport.clone(),
+            transport: Arc::new(EnabledPeerTransport {
+                links: Arc::downgrade(self),
+                inner: self.transport.clone(),
+                device: device.clone(),
+                node: matched.info.node_id.clone(),
+                member_gen: matched.member_gen,
+            }),
             target: ServiceTarget {
                 node_id: matched.info.node_id.clone(),
                 noise_pub: matched.info.noise_pub.clone(),
@@ -4208,6 +5060,56 @@ impl PenLinks {
             } else {
                 matched.info.name.clone()
             },
+        })
+    }
+}
+
+// A resolved peer may be retained by callers. Fence both future opens and already-open
+// outbound streams against disable, forget, membership replacement, and session stop.
+struct EnabledPeerTransport {
+    links: Weak<PenLinks>,
+    inner: Arc<dyn PeerTransport>,
+    device: String,
+    node: String,
+    member_gen: u64,
+}
+impl PeerTransport for EnabledPeerTransport {
+    fn open(&self, target: ServiceTarget) -> TransportFuture {
+        let weak = self.links.clone();
+        let inner = self.inner.clone();
+        let device = self.device.clone();
+        let node = self.node.clone();
+        let generation = self.member_gen;
+        Box::pin(async move {
+            let links = weak.upgrade().ok_or(LinkError::Refused)?;
+            let mut changed = links.state_tx.subscribe();
+            if target.node_id != node || !links.is_valid_rpc_incarnation(&node, &device, generation)
+            {
+                return Err(LinkError::Refused);
+            }
+            let opening = inner.open(target);
+            tokio::pin!(opening);
+            let mut stream = loop {
+                tokio::select! {
+                    result = &mut opening => break result?,
+                    result = changed.changed() => if result.is_err() || !links.is_valid_rpc_incarnation(&node, &device, generation) { return Err(LinkError::Refused); },
+                }
+            };
+            if !links.is_valid_rpc_incarnation(&node, &device, generation) {
+                return Err(LinkError::Refused);
+            }
+            let (client, mut bridge) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move {
+                let copy = tokio::io::copy_bidirectional(&mut bridge, &mut stream);
+                tokio::pin!(copy);
+                loop {
+                    tokio::select! {
+                        _ = &mut copy => break,
+                        result = changed.changed() => if result.is_err() || !links.is_valid_rpc_incarnation(&node, &device, generation) { break; },
+                    }
+                }
+            });
+            Ok(Box::pin(client) as PeerIo)
         })
     }
 }
@@ -4238,6 +5140,40 @@ impl Drop for PenLinks {
     }
 }
 
+/// Pen reports traffic every two minutes; sample once per session, immediately and thereafter.
+async fn relay_sample_loop(links: Weak<PenLinks>, node: PenNode) {
+    let mut tick = tokio::time::interval(Duration::from_secs(120));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let report = tokio::time::timeout(
+            Duration::from_secs(5),
+            goat2_mesh::pen::relay_bytes_24h(&node),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok);
+        let Some(links) = links.upgrade() else { return };
+        if links.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let before = links.fleet_relay_usage();
+        {
+            let mut cached = links
+                .relay_day_bytes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if links.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            *cached = report;
+        }
+        if before != links.fleet_relay_usage() {
+            links.notify_change();
+        }
+    }
+}
+
 /// Periodically reaps idle non-`Focus` links and pooled multiplexed streams (R5).
 /// Holds only a [Weak] reference so it never prevents [PenLinks] from dropping when a session ends.
 ///
@@ -4247,6 +5183,8 @@ async fn idle_reaper(
     links: Weak<PenLinks>,
     interval: Duration,
     work_wake: Arc<tokio::sync::Notify>,
+    mut subscriber_rx: watch::Receiver<u64>,
+    mut observer_rx: watch::Receiver<u64>,
 ) {
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -4254,6 +5192,18 @@ async fn idle_reaper(
         let ticked = tokio::select! {
             _ = tick.tick() => true,
             _ = work_wake.notified() => false,
+            res = subscriber_rx.changed() => {
+                if res.is_err() {
+                    return;
+                }
+                false
+            }
+            res = observer_rx.changed() => {
+                if res.is_err() {
+                    return;
+                }
+                false
+            }
         };
         let Some(links) = links.upgrade() else {
             return;
@@ -4283,6 +5233,25 @@ async fn status_monitor(links: Weak<PenLinks>, pen_node_id: String, device_id: S
     }
 }
 
+// A sweep can be aborted while its queued probes have not started. Only remove
+// reservations owned by this sweep, including when its future is dropped.
+struct ProbeReservations {
+    links: Weak<PenLinks>,
+    generation: u64,
+}
+
+impl Drop for ProbeReservations {
+    fn drop(&mut self) {
+        if let Some(links) = self.links.upgrade() {
+            links
+                .active_rechecks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain(|_, owner| *owner != self.generation);
+        }
+    }
+}
+
 /// Periodically probes bound, Pen-online, unlinked peers via one-shot `/mesh/host_status` so:
 /// 1. A Summary or LRU-evicted peer whose GOAT host is down (at startup or later) flips to `GoatOff`
 ///    automatically without waiting for an explicit status query.
@@ -4296,6 +5265,7 @@ async fn unlinked_probe_loop(
     links: Weak<PenLinks>,
     interval: Duration,
     wake: Arc<tokio::sync::Notify>,
+    mut subscriber_rx: watch::Receiver<u64>,
 ) {
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -4303,6 +5273,12 @@ async fn unlinked_probe_loop(
         let full_sweep = tokio::select! {
             _ = tick.tick() => true,
             _ = wake.notified() => false,
+            res = subscriber_rx.changed() => {
+                if res.is_err() {
+                    return;
+                }
+                true
+            }
         };
         let Some(links) = links.upgrade() else {
             return;
@@ -4310,55 +5286,169 @@ async fn unlinked_probe_loop(
         if links.stopped.load(Ordering::SeqCst) {
             return;
         }
-        let targets: Vec<(String, String)> = if full_sweep {
-            links
-                .pending_rechecks
+        // Client-Gated Star (P0-2): headless hosts with zero UI/phone subscribers and no
+        // explicit interest/holds skip periodic full-mesh status probes completely.
+        if full_sweep && !links.has_active_observer() {
+            continue;
+        }
+        let reservation_gen = links.next_gen();
+        let targets: Vec<(String, String)> = {
+            let mut active = links
+                .active_rechecks
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clear();
-            let held = links.members.lock().unwrap_or_else(|p| p.into_inner());
-            held.iter()
-                .filter_map(|(node_id, m)| {
+                .unwrap_or_else(|p| p.into_inner());
+            let targets: Vec<(String, String)> = if full_sweep {
+                let mut pending: HashMap<String, String> = links
+                    .pending_rechecks
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .drain()
+                    .collect();
+                let held = links.members.lock().unwrap_or_else(|p| p.into_inner());
+                for (node_id, m) in held.iter() {
                     if !m.info.online || m.connected || links.alerts.claimed(node_id).is_some() {
-                        return None;
+                        continue;
                     }
-                    let device_id = links.bindings.device_of(node_id)?;
+                    let Some(device_id) = links.bindings.device_of(node_id) else {
+                        continue;
+                    };
                     if links.links.has_link(&device_id) {
-                        return None;
+                        continue;
                     }
-                    Some((node_id.clone(), device_id))
+                    pending.insert(node_id.clone(), device_id);
+                }
+                pending.into_iter().collect()
+            } else {
+                links
+                    .pending_rechecks
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .drain()
+                    .collect()
+            };
+            targets
+                .into_iter()
+                .filter(|(node, _)| {
+                    if active.contains_key(node) {
+                        false
+                    } else {
+                        active.insert(node.clone(), reservation_gen);
+                        true
+                    }
                 })
-                .collect()
-        } else {
-            links
-                .pending_rechecks
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .drain()
                 .collect()
         };
         if targets.is_empty() {
             continue;
         }
+        let _reservations = ProbeReservations {
+            links: Arc::downgrade(&links),
+            generation: reservation_gen,
+        };
         futures_util::stream::iter(targets)
             .for_each_concurrent(4, |(nid, did)| {
                 let links = links.clone();
                 async move {
-                    links.probe_unlinked_host_status(&nid, &did).await;
+                    let mut changed = links.state_tx.subscribe();
+                    let generation = links.members.lock().unwrap_or_else(|p| p.into_inner()).get(&nid).map(|m| (m.member_gen, m.link_gen));
+                    if let Some((generation, link_gen)) = generation
+                        && links.is_valid_rpc_incarnation(&nid, &did, generation)
+                    {
+                        let probe = links.probe_unlinked_host_status(&nid, &did);
+                        tokio::pin!(probe);
+                        loop {
+                            tokio::select! {
+                                _ = &mut probe => break,
+                                result = changed.changed() => if result.is_err() || !links.is_valid_rpc_incarnation(&nid, &did, generation) { break; },
+                            }
+                        }
+                        if links.alerts.claimed(&nid).is_some() {
+                            links.set_probe_link_status(&nid, &did, generation, link_gen, idle_link_status());
+                        }
+                    }
+                    let mut active = links.active_rechecks.lock().unwrap_or_else(|p| p.into_inner());
+                    if active.get(&nid) == Some(&reservation_gen) { active.remove(&nid); }
                 }
             })
             .await;
     }
 }
 
+/// Upper bound on an unbound `member()` probe's randomized initial jitter.
+///
+/// Small meshes (`peers < 4`) return `Duration::ZERO` so interactive single-peer pairing stays
+/// immediate; larger fleets spread simultaneous probes over `0..=FIRST_DIAL_JITTER * min(peers/4, 16)`
+/// (up to 4 s at 64+ peers) to avoid stampeding `DialGate`.
+fn member_probe_initial_jitter_max(peer_count: usize) -> Duration {
+    let scale = (peer_count / 4).min(16) as u32;
+    goat2_mesh::link::FIRST_DIAL_JITTER.saturating_mul(scale)
+}
+
+fn member_probe_initial_jitter(peer_count: usize, random: f64) -> Duration {
+    let max = member_probe_initial_jitter_max(peer_count);
+    if max.is_zero() {
+        return Duration::ZERO;
+    }
+    let r = if random.is_nan() {
+        0.0
+    } else {
+        random.clamp(0.0, 1.0)
+    };
+    max.mul_f64(r)
+}
+
 /// One member: learn and check its machine (a probe dial through the gate, unless its binding is known);
 /// once bound, reconcile against UI interest (a refused member is tried again later and stays refused until forgotten).
 /// Holds only a [Weak] reference across sleeps so it never prevents [PenLinks] from dropping.
-async fn member(weak: Weak<PenLinks>, info: SnapshotMember, member_gen: u64) {
+async fn member(weak: Weak<PenLinks>, info: SnapshotMember, member_gen: u64, peer_count: usize) {
     let target = ServiceTarget {
         node_id: info.node_id.clone(),
         noise_pub: info.noise_pub.clone(),
     };
+    let initial_wait = weak.upgrade().and_then(|links| {
+        if links.stopped.load(Ordering::SeqCst) || links.bindings.device_of(&info.node_id).is_some()
+        {
+            return None;
+        }
+        let jitter = member_probe_initial_jitter(peer_count, rand::random());
+        if jitter.is_zero() {
+            None
+        } else {
+            Some((jitter, links.state_tx.subscribe()))
+        }
+    });
+    if let Some((jitter, mut changed)) = initial_wait {
+        let sleep = tokio::time::sleep(jitter);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                _ = &mut sleep => break,
+                res = changed.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                    let Some(links) = weak.upgrade() else {
+                        return;
+                    };
+                    if links.stopped.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let still_current = links
+                        .members
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get(&info.node_id)
+                        .is_some_and(|m| m.member_gen == member_gen);
+                    if !still_current {
+                        return;
+                    }
+                    if links.bindings.device_of(&info.node_id).is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
     let mut failures = 0u32;
     loop {
         let sleep_for = {
@@ -4374,11 +5464,23 @@ async fn member(weak: Weak<PenLinks>, info: SnapshotMember, member_gen: u64) {
                 return;
             }
             let probe = async {
-                let _slot = links.links.gate().admit(DialRank::Direct).await;
-                let mut socket = dial_path(&links.transport, &target, PEER_CARDS_PATH)
-                    .await
-                    .ok()?;
-                read_hello(&mut socket, &HelloCheck::default()).await.ok()
+                let rank = links.dial_rank_for_node(&info.node_id);
+                let _slot = links.links.gate().admit(rank).await;
+                tokio::time::timeout(OPEN_MACHINE_TIMEOUT, async {
+                    let (mut socket, session_path) =
+                        dial_path_with(&links.transport, &target, PEER_CARDS_PATH)
+                            .await
+                            .ok()?;
+                    if let Some(path_watch) = session_path
+                        && let Some(seen) = path_watch.borrow().clone()
+                    {
+                        links.record_observed_path_hint(&info.node_id, &seen);
+                    }
+                    read_hello(&mut socket, &HelloCheck::default()).await.ok()
+                })
+                .await
+                .ok()
+                .flatten()
             };
             match probe.await {
                 Some(hello) => {

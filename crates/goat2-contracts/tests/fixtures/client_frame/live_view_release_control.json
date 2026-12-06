@@ -1,0 +1,8 @@
+{
+  "clientRequestId": "lvc-rel-1",
+  "reqId": "req-rel-1",
+  "surface": "browser",
+  "tabId": "tab-7",
+  "threadId": "t-1",
+  "type": "live_view_release_control"
+}

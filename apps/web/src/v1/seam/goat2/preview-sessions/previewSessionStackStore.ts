@@ -1,25 +1,94 @@
-// Adapted from GOAT 1 previewSessionStackStore.ts @916b5ccc1b2: per-thread display and dismissed sessions.
+// Adapted from GOAT 1 previewSessionStackStore.ts @916b5ccc1b2: per-thread display, pins, and dismissed sessions.
 import { create } from "zustand";
+import type { PreviewCard } from "./PreviewSessionStack.tsx";
 
 type State = {
   shown: Readonly<Record<string, boolean>>;
   hidden: Readonly<Record<string, readonly string[]>>;
   expanded: Readonly<Record<string, string | null>>;
+  pinned: Readonly<Record<string, Readonly<Record<string, PreviewCard>>>>;
+  narrow: boolean;
   setShown: (thread: string, shown: boolean) => void;
+  setNarrow: (narrow: boolean) => void;
   dismiss: (thread: string, id: string) => void;
   expand: (thread: string, id: string | null) => void;
+  togglePin: (thread: string, card: PreviewCard) => void;
+  unpin: (thread: string, id: string) => void;
+  syncPinned: (thread: string, cards: readonly PreviewCard[]) => void;
 };
 const key = "goat2:agent-screen-cards:shown";
 function loadShown(): Record<string, boolean> {
   try { const raw = sessionStorage.getItem(key); return raw ? JSON.parse(raw) as Record<string, boolean> : {}; } catch { return {}; }
 }
+
+/** Whether the preview stack should be visible for `thread` given explicit preference and viewport narrowness. */
+export function isPreviewStackShown(
+  state: Pick<State, "shown" | "narrow">,
+  thread?: string,
+): boolean {
+  if (thread) {
+    const pref = state.shown[thread];
+    if (pref === false) return false;
+    if (pref === true) return true;
+  }
+  return !state.narrow;
+}
+
 export const usePreviewSessionStack = create<State>()((set) => ({
-  shown: loadShown(), hidden: {}, expanded: {},
+  shown: loadShown(),
+  hidden: {},
+  expanded: {},
+  pinned: {},
+  narrow: false,
   setShown: (thread, shown) => set((state) => {
     const next = { ...state.shown, [thread]: shown };
     try { sessionStorage.setItem(key, JSON.stringify(next)); } catch { /* Storage is optional. */ }
     return { shown: next, hidden: shown ? { ...state.hidden, [thread]: [] } : state.hidden };
   }),
-  dismiss: (thread, id) => set((state) => ({ hidden: { ...state.hidden, [thread]: [...new Set([...(state.hidden[thread] ?? []), id])] }, expanded: { ...state.expanded, [thread]: null } })),
+  setNarrow: (narrow) => set((state) => (state.narrow === narrow ? state : { narrow })),
+  dismiss: (thread, id) => set((state) => {
+    const threadPinned = state.pinned[thread];
+    let nextPinned = state.pinned;
+    if (threadPinned && id in threadPinned) {
+      const copy = { ...threadPinned };
+      delete copy[id];
+      nextPinned = { ...state.pinned, [thread]: copy };
+    }
+    return {
+      hidden: { ...state.hidden, [thread]: [...new Set([...(state.hidden[thread] ?? []), id])] },
+      expanded: { ...state.expanded, [thread]: state.expanded[thread] === id ? null : state.expanded[thread] ?? null },
+      pinned: nextPinned,
+    };
+  }),
   expand: (thread, id) => set((state) => ({ expanded: { ...state.expanded, [thread]: id } })),
+  togglePin: (thread, card) => set((state) => {
+    const current = state.pinned[thread] ?? {};
+    const nextThread = { ...current };
+    if (card.id in nextThread) {
+      delete nextThread[card.id];
+    } else {
+      nextThread[card.id] = card;
+    }
+    return { pinned: { ...state.pinned, [thread]: nextThread } };
+  }),
+  unpin: (thread, id) => set((state) => {
+    const current = state.pinned[thread];
+    if (!current || !(id in current)) return state;
+    const nextThread = { ...current };
+    delete nextThread[id];
+    return { pinned: { ...state.pinned, [thread]: nextThread } };
+  }),
+  syncPinned: (thread, cards) => set((state) => {
+    const current = state.pinned[thread];
+    if (!current) return state;
+    let changed = false;
+    const nextThread: Record<string, PreviewCard> = { ...current };
+    for (const card of cards) {
+      if (card.id in current && JSON.stringify(current[card.id]) !== JSON.stringify(card)) {
+        nextThread[card.id] = card;
+        changed = true;
+      }
+    }
+    return changed ? { pinned: { ...state.pinned, [thread]: nextThread } } : state;
+  }),
 }));

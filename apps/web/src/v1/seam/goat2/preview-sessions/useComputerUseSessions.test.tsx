@@ -6,10 +6,140 @@ import { HostProvider, type HostContextValue } from "../../../../host/HostProvid
 import { emptyState, emptyThread } from "../../../../host/store.ts";
 import { item, line } from "../../../../host/fakeHost.ts";
 import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
-import { useComputerUseSessions } from "./useComputerUseSessions.ts";
+import { collectComputerUseSessions, createActiveProjection, displayBrowserTarget, hasActiveDesktopControl, normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
+import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
+import { publishCardRevision } from "../../../../host/cardRevisions.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+it("matches a full ordered active-card rebuild across direct, skipped and reset publications", () => {
+  const project = createActiveProjection();
+  let state = emptyState();
+  for (let i = 0; i < 40; i++) state.cards[`t${i}`] = { ...thread_card__example, id: `t${i}`, activeRunId: null, archivedAt: null, fenced: null, machine: null } as never;
+  state.cards[threadKey("t0", { nodeId: "remote" })] = { ...thread_card__example, id: "t0", activeRunId: "remote-run", archivedAt: null, fenced: null, machine: { nodeId: "remote" } } as never;
+  let seed = 123456;
+  const random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed; };
+  for (let step = 0; step < 400; step++) {
+    const key = `t${random() % 40}`;
+    const previous = state.cards;
+    const card = previous[key]!;
+    const changed = { ...card, activeRunId: random() % 3 ? `r${random() % 5}` : null, archivedAt: random() % 7 ? null : "2026-01-01", fenced: random() % 9 ? null : true, title: `Title ${random() % 7}` };
+    const cards = { ...previous, [key]: changed } as typeof previous;
+    if (step % 13 !== 0) publishCardRevision(previous, cards, new Set([key]));
+    state = { ...state, cards };
+    if (step % 17 === 0) continue; // The subscriber missed a generation.
+    const actual = project({ state });
+    const expected = Object.values(cards).filter((entry) => entry.activeRunId && entry.archivedAt === null && !entry.fenced && !entry.machine);
+    expect(actual.cards).toEqual(expected);
+    expect(actual.ids).toBe(expected.map((entry) => entry.id).sort().join("\0"));
+    expect(actual.runs).toBe(expected.map((entry) => JSON.stringify([entry.id, entry.activeRunId])).sort().join("\0"));
+  }
+});
+
+it("preserves preview and desktop-control results over mixed card, view, cursor and expiry changes", () => {
+  const project = createActiveProjection();
+  const at = "2026-12-03T00:00:00.000Z";
+  const machine = { nodeId: "peer", name: "Peer" };
+  const twin = threadKey("t0", machine);
+  let state = emptyState();
+  const base = { ...thread_card__example, title: "local", status: "running", archivedAt: null, fenced: null, machine: null };
+  for (let i = 0; i < 8; i++) state.cards["t" + i] = { ...base, id: "t" + i, activeRunId: "r0" } as never;
+  state.cards[twin] = { ...base, id: "t0", activeRunId: "r0", machine } as never;
+  let seed = 17;
+  const next = (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return (seed >>> 8) % n; };
+  for (let step = 0; step < 240; step++) {
+    const id = "t" + next(8);
+    const run = "r" + next(4);
+    if (step % 3 !== 0) {
+      const old = state.cards;
+      const key = step % 9 === 1 ? twin : id;
+      const cards = { ...old };
+      if (step % 23 === 0) delete cards[key];
+      else cards[key] = { ...base, id: key === twin ? "t0" : id, activeRunId: next(4) === 0 ? null : run,
+        machine: key === twin ? machine : null, archivedAt: next(7) === 0 ? at : null } as never;
+      if (old[key] && cards[key] && step % 11 !== 0) publishCardRevision(old, cards, new Set([key]));
+      state = { ...state, cards };
+    }
+    const isTab = next(2) === 0;
+    const call = item(id, run, "call", at, { type: "dynamic_tool", toolName: "goat_screen_run",
+      outputMeta: { screenRun: { targets: [{ kind: isTab ? "tab" : "app", label: isTab ? "example.com" : "Notes" }] } } });
+    state = { ...state, threads: { ...state.threads, [id]: { ...emptyThread(id, null),
+      lines: [line(1, at, { type: "item.completed", runId: run, engineLocator: null, item: call })],
+      running: next(2) ? { call } : {} } } };
+    if (step % 19 === 0) continue;
+    const cursor = { threadId: id, runId: run, targetId: isTab ? "tab:1" : "app:Notes",
+      phase: ["hidden", "resting", "acting", "moving", "thinking"][next(5)]!, needsYou: next(4) === 0 };
+    const now = Date.parse(at) + [1, 60_000, 60_001][next(3)]!;
+    const stopped = next(5) === 0;
+    const active = project({ state, computerUseState: { emergencyStopped: stopped } });
+    expect(collectComputerUseSessions(active.state, [cursor], now)).toEqual(collectComputerUseSessions(state, [cursor], now));
+    expect(hasActiveDesktopControl(active.state, [cursor])).toBe(hasActiveDesktopControl(state, [cursor]));
+  }
+});
+
+it("does not enumerate unchanged cards on a direct card publication", async () => {
+  const state = emptyState();
+  for (let i = 0; i < 1000; i++) state.cards[`t${i}`] = { ...thread_card__example, id: `t${i}`, activeRunId: null, archivedAt: null, fenced: null, machine: null } as never;
+  let enumerations = 0;
+  const nextCards = new Proxy({ ...state.cards, t0: { ...state.cards.t0!, title: "changed" } }, {
+    ownKeys(target) { enumerations++; return Reflect.ownKeys(target); },
+  });
+  publishCardRevision(state.cards, nextCards, new Set(["t0"]));
+  let snapshot = { state, connection: "open" };
+  const listeners = new Set<() => void>();
+  const client = {
+    setDocumentHidden: () => {}, getSnapshot: () => snapshot,
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+    watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {},
+  };
+  const root = createRoot(document.createElement("div"));
+  function Probe() { useComputerUseSessions(); return null; }
+  try {
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><Probe /></HostProvider>));
+    snapshot = { ...snapshot, state: { ...state, cards: nextCards } };
+    await act(async () => { for (const listener of listeners) listener(); });
+    expect(enumerations).toBe(0);
+    snapshot = { ...snapshot, state: { ...snapshot.state, threads: { ...snapshot.state.threads, t0: emptyThread("t0", null) } } };
+    await act(async () => { for (const listener of listeners) listener(); });
+    expect(enumerations, "a thread-only publication with the same immutable card map").toBe(0);
+  } finally { await act(async () => root.unmount()); }
+});
+
+it("keeps the emergency stop subscriber quiet for active-thread text while responding to cursors", async () => {
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", activeRunId: "r", archivedAt: null, fenced: null, machine: null } as never;
+  state.threads.t = emptyThread("t", null);
+  let snapshot = { state, connection: "open" };
+  const listeners = new Set<() => void>();
+  let onCursor: ((event: { threadId: string; snapshot: { identity: { targetId: string; runId: string }; phase: string } }) => void) | undefined;
+  const client = {
+    setDocumentHidden: () => {}, getSnapshot: () => snapshot,
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+    watchThread: () => () => {},
+    subscribeAgentCursor: (fn: typeof onCursor) => { onCursor = fn; return () => { onCursor = undefined; }; },
+    subscribeAgentCursorReset: () => () => {},
+  };
+  const root = createRoot(document.createElement("div"));
+  let renders = 0;
+  let desktopActive = false;
+  function Probe() { renders++; desktopActive = useComputerUseSessions({ trackPreviewExpiry: false }).desktopActive; return null; }
+  try {
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><Probe /></HostProvider>));
+    const before = renders;
+    const view = state.threads.t;
+    if (!view) throw new Error("missing view");
+    snapshot = { ...snapshot, state: { ...state, threads: { ...state.threads, t: { ...view, lines: [...view.lines] } } } };
+    await act(async () => { for (const listener of listeners) listener(); });
+    expect(renders).toBe(before);
+    await act(async () => onCursor?.({ threadId: "t", snapshot: { identity: { targetId: "app:Notes", runId: "r" }, phase: "acting" } }));
+    expect(desktopActive).toBe(true);
+    await act(async () => onCursor?.({ threadId: "t", snapshot: { identity: { targetId: "app:Notes", runId: "r" }, phase: "hidden" } }));
+    expect(desktopActive).toBe(false);
+  } finally { await act(async () => root.unmount()); }
+});
 
 it("uses one exact expiry timer only for recent completed targets and prunes cursors", async () => {
   vi.useFakeTimers();
@@ -72,4 +202,226 @@ it("uses one exact expiry timer only for recent completed targets and prunes cur
     expect(vi.getTimerCount()).toBe(0);
     expect(watchThread).toHaveBeenCalledTimes(1);
   } finally { await act(async () => root.unmount()); }
+});
+
+it("classifies 4-tuple runtimeTabId cursors as browser tabs without arming desktop control and extracts tabId for deduplication", () => {
+  const at = "2026-12-03T00:00:00.000Z";
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Web task", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const browserCall = item("t", "r", "call", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "example.com" }] } },
+  });
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: browserCall })],
+    running: {},
+  };
+  const runtimeTabId = JSON.stringify(["goat2-local", "t", null, "12345678-1234-1234-1234-123456789abc"]);
+  const cursors = [{ threadId: "t", runId: "r", targetId: runtimeTabId, label: "GOAT · example.com · acting", phase: "acting" }];
+
+  expect(hasActiveDesktopControl(state, cursors)).toBe(false);
+  const sessions = collectComputerUseSessions(state, cursors, Date.parse(at) + 1_000);
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0]?.kind).toBe("browser");
+  expect(sessions[0]?.tabId).toBe("12345678-1234-1234-1234-123456789abc");
+});
+
+it("suppresses unresolved fallback cards when a resolved card exists and merges desktop cards when bundleId arrives later", () => {
+  const at = "2026-12-03T00:00:00.000Z";
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Calc task", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const img = { attachmentId: "img-1", mimeType: "image/png", width: 100, height: 100, byteLen: 10 };
+  const call1 = item("t", "r", "call-1", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "app", label: "Calculator" }] } },
+  });
+  const cell1 = item("t", "r", "cell-1", at, {
+    type: "screen_cell",
+    cellStatus: "completed",
+    action: "observe",
+    durationMs: 1,
+    images: [img],
+  });
+  const runningUnresolved = item("t", "r", "call-2", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+  });
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [
+      line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: call1 }),
+      line(2, at, { type: "item.completed", runId: "r", engineLocator: null, item: cell1 }),
+    ],
+    running: { "call-2": runningUnresolved },
+  };
+
+  // Unresolved running call must not emit a duplicate "Screen activity" card when Calculator is already resolved.
+  const whileRunning = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  expect(whileRunning).toHaveLength(1);
+  expect(whileRunning[0]?.kind).toBe("desktop");
+  expect(whileRunning[0]?.target).toBe("Calculator");
+
+  // Later cell arrives with bundleId for the same Calculator label -> merged into 1 desktop card preserving imageRef.
+  const at2 = "2026-12-03T00:00:01.000Z";
+  const call2WithBundle = item("t", "r", "call-2", at2, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "app", label: "Calculator", bundleId: "com.apple.calculator" }] } },
+  });
+  state.threads.t = {
+    ...state.threads.t,
+    lines: [
+      ...state.threads.t.lines,
+      line(3, at2, { type: "item.completed", runId: "r", engineLocator: null, item: call2WithBundle }),
+    ],
+    running: {},
+  };
+  const afterBundle = collectComputerUseSessions(state, [], Date.parse(at) + 2_000);
+  expect(afterBundle).toHaveLength(1);
+  expect(afterBundle[0]?.bundleId).toBe("com.apple.calculator");
+  expect(afterBundle[0]?.imageRef?.attachmentId).toBe("img-1");
+  // Completed cell with no active running tool call or cursor must not falsely report "working" (DF-506).
+  expect(afterBundle[0]?.status).toBe("stopped");
+});
+
+it("marks completed-only screen cells as stopped, running cells as working, and surfaces waiting handoffReason (DF-506, DF-509)", () => {
+  const at = "2026-12-03T00:00:00.000Z";
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Notes task", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const completedCall = item("t", "r", "call-1", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "app", label: "Notes", bundleId: "com.apple.Notes" }] } },
+  });
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: completedCall })],
+    running: {},
+  };
+
+  // Completed cell with no running call -> stopped (dimmed post-step state).
+  const completedOnly = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  expect(completedOnly).toHaveLength(1);
+  expect(completedOnly[0]?.status).toBe("stopped");
+
+  // Running call on the same target -> working.
+  state.threads.t = { ...state.threads.t, running: { "call-2": { ...completedCall, id: "call-2" } } };
+  const whileRunning = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  expect(whileRunning[0]?.status).toBe("working");
+
+  // Open handoff request -> waiting + handoffReason attached.
+  state.threads.t = {
+    ...state.threads.t,
+    lines: [
+      ...state.threads.t.lines,
+      line(2, at, {
+        type: "request.opened",
+        runId: "r",
+        requestId: "req-h1",
+        kind: "handoff",
+        summary: "Finish 2FA sign-in",
+        handoff: {
+          title: "Complete 2FA in Notes",
+          reason: "auth",
+        },
+      } as never),
+    ],
+  };
+  const waiting = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  expect(waiting[0]?.status).toBe("waiting");
+  expect(waiting[0]?.handoffReason).toBe("Complete 2FA in Notes");
+});
+
+it("deduplicates a single tab across domain navigations by tabId, updates its live header, and evicts immediately on close (BD-211)", async () => {
+  expect(displayBrowserTarget("https://www.naver.com/search?q=goat")).toBe("naver.com");
+  expect(normalizeBrowserDomain("https://www.naver.com/")).toBe("naver.com");
+  expect(normalizeBrowserDomain("naver.com")).toBe("naver.com");
+  expect(normalizeBrowserDomain("https://m.news.naver.com/")).toBe("naver.com");
+
+  const at = "2026-12-06T00:00:00.000Z";
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(at));
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Browse task", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const openCall = item("t", "r", "call-open", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "example.com", tabId: "tab-1" }] } },
+  });
+  const navCall = item("t", "r", "call-nav", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "naver.com", tabId: "tab-1" }] } },
+  });
+  // Legacy domain-only screen_run target on the same domain should also collapse cleanly into the 1 live session.
+  const legacyCall = item("t", "r", "call-legacy", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "naver.com" }] } },
+  });
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [
+      line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: openCall }),
+      line(2, at, { type: "item.completed", runId: "r", engineLocator: null, item: navCall }),
+      line(3, at, { type: "item.completed", runId: "r", engineLocator: null, item: legacyCall }),
+    ],
+    running: {},
+  };
+
+  // Pure collector collapses openCall + navCall + legacyCall into 1 browser card carrying tabId="tab-1" and latest label "naver.com".
+  const collected = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  expect(collected).toHaveLength(1);
+  expect(collected[0]).toMatchObject({ kind: "browser", target: "naver.com", tabId: "tab-1" });
+
+  // Mount hook with a live hosted browser session; navigate live URL -> header updates immediately, 1 card total.
+  const runtimeTabId = JSON.stringify([GOAT2_ENVIRONMENT_ID, "t", null, "tab-1"]);
+  const snapshot = { state, connection: "open" };
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    watchThread: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+  };
+  const root = createRoot(document.createElement("div"));
+  let latest: ReturnType<typeof useComputerUseSessions> | undefined;
+  function Probe() { latest = useComputerUseSessions(); return null; }
+  try {
+    useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
+    await act(async () => {
+      useAgentBrowserSessions.getState().open({
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        threadId: "t",
+        tabId: "tab-1",
+        runtimeTabId,
+        url: "https://example.com/",
+      });
+      root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><Probe /></HostProvider>);
+    });
+    expect(latest?.cards).toHaveLength(1);
+    expect(latest?.cards[0]).toMatchObject({ kind: "browser", tabId: "tab-1", target: "example.com", status: "working" });
+
+    // Live tab navigates to www.naver.com -> header updates immediately to naver.com (still 1 card, no locked duplicate).
+    await act(async () => {
+      useAgentBrowserSessions.getState().updateUrl(runtimeTabId, "https://www.naver.com/");
+    });
+    expect(latest?.cards).toHaveLength(1);
+    expect(latest?.cards[0]).toMatchObject({ kind: "browser", tabId: "tab-1", target: "naver.com", status: "working" });
+
+    // Agent closes tab -> evicted immediately (0 zombie cards even though screen_run completed < 60s ago).
+    await act(async () => {
+      useAgentBrowserSessions.getState().close(runtimeTabId);
+    });
+    expect(latest?.cards).toHaveLength(0);
+  } finally {
+    await act(async () => {
+      root.unmount();
+      useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
+    });
+  }
 });

@@ -245,6 +245,166 @@ pub const BROWSER_SITES_REFERENCE_MD: &str = include_str!("references/sites.md")
 /// Embedded reference: `references/apps.md` (`ComputerUseGuide` per-app runtime notes & OS behavior).
 pub const COMPUTER_USE_APPS_REFERENCE_MD: &str = include_str!("references/apps.md");
 
+/// Embedded L3 playbook: multi-window macOS AppKit apps (KakaoTalk, Window menu, focus handoff).
+pub const PLAYBOOK_MULTI_WINDOW_APPKIT_MD: &str =
+    include_str!("references/playbooks/multi-window-appkit.md");
+
+/// Embedded L3 playbook: Electron & embedded WebView apps (0-char readback, WebArea, click-focus).
+pub const PLAYBOOK_ELECTRON_WEBVIEW_MD: &str =
+    include_str!("references/playbooks/electron-webview.md");
+
+/// Embedded L3 playbook: XPC sheets, Open/Save panels, and modal dialogs.
+pub const PLAYBOOK_XPC_SHEETS_DIALOGS_MD: &str =
+    include_str!("references/playbooks/xpc-sheets-dialogs.md");
+
+/// Embedded L3 playbook: Large native accessibility trees (`depth`/`within`/`after`/`query`).
+pub const PLAYBOOK_LARGE_NATIVE_TREES_MD: &str =
+    include_str!("references/playbooks/large-native-trees.md");
+
+/// Embedded L3 playbook: Chat & messaging apps (composer `{ id }`, no-auto-send, CJK/IME readback).
+pub const PLAYBOOK_CHAT_MESSAGING_MD: &str = include_str!("references/playbooks/chat-messaging.md");
+
+/// Canonical table of all L3 app-class playbooks materialized under `references/playbooks/`.
+pub const CUA_PLAYBOOK_FILES: &[(&str, &str)] = &[
+    (
+        "references/playbooks/multi-window-appkit.md",
+        PLAYBOOK_MULTI_WINDOW_APPKIT_MD,
+    ),
+    (
+        "references/playbooks/electron-webview.md",
+        PLAYBOOK_ELECTRON_WEBVIEW_MD,
+    ),
+    (
+        "references/playbooks/xpc-sheets-dialogs.md",
+        PLAYBOOK_XPC_SHEETS_DIALOGS_MD,
+    ),
+    (
+        "references/playbooks/large-native-trees.md",
+        PLAYBOOK_LARGE_NATIVE_TREES_MD,
+    ),
+    (
+        "references/playbooks/chat-messaging.md",
+        PLAYBOOK_CHAT_MESSAGING_MD,
+    ),
+];
+
+/// Host OS and display-server profile used for OS-conditional L0/L2/L3 skill injection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostOsProfile {
+    MacOs,
+    Windows,
+    LinuxX11,
+    LinuxWayland,
+}
+
+impl HostOsProfile {
+    /// All supported host OS / display-server profiles (useful for matrix tests).
+    pub const ALL: [Self; 4] = [
+        Self::MacOs,
+        Self::Windows,
+        Self::LinuxX11,
+        Self::LinuxWayland,
+    ];
+
+    /// Detects the Linux display server from environment variables (`XDG_SESSION_TYPE` /
+    /// `WAYLAND_DISPLAY`). Explicit `XDG_SESSION_TYPE=wayland` or `x11` takes precedence over a
+    /// stale `WAYLAND_DISPLAY`; otherwise a non-empty `WAYLAND_DISPLAY` selects Wayland,
+    /// defaulting to X11.
+    pub fn detect_linux(wayland_display: Option<&str>, xdg_session_type: Option<&str>) -> Self {
+        let session = xdg_session_type.map(|v| v.trim().to_ascii_lowercase());
+        match session.as_deref() {
+            Some("wayland") => Self::LinuxWayland,
+            Some("x11") => Self::LinuxX11,
+            _ => {
+                if wayland_display.is_some_and(|v| !v.trim().is_empty()) {
+                    Self::LinuxWayland
+                } else {
+                    Self::LinuxX11
+                }
+            }
+        }
+    }
+
+    /// Returns the active host OS and display-server profile.
+    pub fn current() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::MacOs
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Self::Windows
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let wayland = std::env::var("WAYLAND_DISPLAY").ok();
+            let session = std::env::var("XDG_SESSION_TYPE").ok();
+            Self::detect_linux(wayland.as_deref(), session.as_deref())
+        }
+    }
+
+    /// Human-readable OS + display-server context tag embedded in L0 `<computer_use>`.
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::MacOs => "macOS",
+            Self::Windows => "Windows",
+            Self::LinuxX11 => "Linux X11",
+            Self::LinuxWayland => "Linux Wayland",
+        }
+    }
+
+    const fn os_marker(self) -> &'static str {
+        match self {
+            Self::MacOs => "macos",
+            Self::Windows => "windows",
+            Self::LinuxX11 | Self::LinuxWayland => "linux",
+        }
+    }
+}
+
+/// Filters `COMPUTER_USE_APPS_REFERENCE_MD` to the given host OS profile so macOS-only
+/// Finder/TextEdit/Preview/AX notes are never materialized on Windows or Linux.
+pub fn computer_use_apps_reference_for_os(profile: HostOsProfile) -> String {
+    let active = profile.os_marker();
+    let mut out = String::with_capacity(COMPUTER_USE_APPS_REFERENCE_MD.len());
+    let mut skipping: Option<&str> = None;
+    let mut blank_run = 0usize;
+    for line in COMPUTER_USE_APPS_REFERENCE_MD.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("<!-- os:")
+            .and_then(|s| s.strip_suffix(" -->"))
+        {
+            if let Some(os) = rest.strip_suffix(":start") {
+                if os != active {
+                    skipping = Some(os);
+                }
+                continue;
+            }
+            if let Some(os) = rest.strip_suffix(":end") {
+                if skipping == Some(os) {
+                    skipping = None;
+                }
+                continue;
+            }
+        }
+        if skipping.is_some() {
+            continue;
+        }
+        if trimmed.is_empty() {
+            blank_run += 1;
+            if blank_run > 1 {
+                continue;
+            }
+        } else {
+            blank_run = 0;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 /// Short resident pointer for `screen-code` (v1 `SCREEN_CODE_SKILL_CORE`, `screenCode.ts`).
 /// Holds the shared `screen.tab()` / `screen.app()` and cell-batching rules once so `<browser>`
 /// and `<computer_use>` do not repeat them.
@@ -362,11 +522,42 @@ Use `goat_screen_run` (`screen.tab()`/`screen.openTab()`) for web pages (prefer 
         .to_owned()
 }
 
-/// Compact resident computer-use guidance (adapted from v1 `computerUse.ts`, < 4,000 bytes).
+/// Compact OS-neutral resident L0 computer-use core (`<= 1,200 bytes`).
+/// Prefer [computer_use_skill_core] / [computer_use_skill_core_for_current_os] for OS-tagged L0.
 pub const COMPUTER_USE_SKILL_CORE: &str = "<computer_use>\n\
 ## GOAT computer use\n\
-Operate admitted native apps via `goat_screen_run` (`screen.app()`, background delivery by default). Observe (`app.observe()`/`app.screenshot()`) before acting; state app and purpose in one sentence before the first action. Stop on user pause/stop or locked screen. Ask before sending/posting, buying, deleting, or changing permissions/accounts/system settings. Never read/type passwords, OTP, payment, or passkey fields; hand to user.\n\
+Priority: shell/API > `screen.tab()` (web) > `screen.app()` (native, bg). State app+purpose; observe first.\n\
+- Tier 1 Hard-Block (STOP, ask human): accessibility_denied, screen_recording_denied, automation_denied, user_in_control/Esc, app_excluded/private/secret, confirm/plan guard (send/buy/delete/perms/sys), Windows UAC/UIPI/Session 0, Wayland portal, lock screen.\n\
+- Tier 2 Operational & unknown refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, unmapped): DO NOT STOP; RefusedResult pass-through -> re-observe & adapt (click+type, setValue, menu/key, foreground: true).\n\
+- Readback Honesty: `verdict: \"unverifiable\"` is NEVER confirmation; verify via `observe()`/`waitFor()`/readback.\n\
 </computer_use>";
+
+/// Renders the compact L0 `<computer_use>` core (`<= 1,200 bytes`, keeping composed Codex
+/// instruction entries under 4,000 B across all OS profiles) tailored to `profile` (OS +
+/// display-server context tag, modifier keys, 2-tier refusal pass-through rule, and readback
+/// honesty).
+pub fn computer_use_skill_core(profile: HostOsProfile) -> String {
+    let (tag, os_ctx, tier1_os) = match profile {
+        HostOsProfile::MacOs => ("macOS", "cmd/option", ""),
+        HostOsProfile::Windows => ("Windows", "ctrl/alt; UIA", "UAC/UIPI/Session 0, "),
+        HostOsProfile::LinuxX11 => ("Linux X11", "ctrl/alt; AT-SPI", ""),
+        HostOsProfile::LinuxWayland => ("Linux Wayland", "ctrl/alt; AT-SPI", "Wayland portal, "),
+    };
+    format!(
+        "<computer_use>\n\
+## GOAT computer use [{tag}]\n\
+Priority: shell/API > `screen.tab()` (web) > `screen.app()` (native, bg; {os_ctx}). State app+purpose; observe first.\n\
+- Tier 1 Hard-Block (STOP, ask human): accessibility_denied, screen_recording_denied, automation_denied, user_in_control/Esc, app_excluded/private/secret, confirm/plan guard (send/buy/delete/perms/sys), {tier1_os}lock screen.\n\
+- Tier 2 Operational & unknown refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, unmapped): DO NOT STOP; RefusedResult pass-through -> re-observe & adapt (click+type, setValue, menu/key, foreground: true).\n\
+- Readback Honesty: `verdict: \"unverifiable\"` is NEVER confirmation; verify via `observe()`/`waitFor()`/readback.\n\
+</computer_use>"
+    )
+}
+
+/// Renders the L0 `<computer_use>` core for the current host OS and display server.
+pub fn computer_use_skill_core_for_current_os() -> String {
+    computer_use_skill_core(HostOsProfile::current())
+}
 
 /// Full `screen-code/SKILL.md` written to `<dataDir>/builtin-skills/screen-code/SKILL.md`.
 pub const SCREEN_CODE_SKILL_MD: &str = r#"---
@@ -388,7 +579,7 @@ The computer-use and browser skills installed next to this one describe target-s
 ## Choosing screen.tab() or screen.app()
 
 - Web pages and web apps, in any browser the person names (Chrome, Safari, Edge, Brave, Arc, Firefox, Chromium): `screen.tab()` or `screen.openTab({url})`, which reach GOAT's browser. Reuse a matching tab from `screen.discover()` before opening one. Never bind a browser with `screen.app()` to type an address, enter Korean/CJK text or click page elements: its background accessibility input can drop IME composition and the Return that loads an address, and GOAT refuses web targets with `browser_surface_required`.
-- Native apps (Finder, KakaoTalk, System Settings, TextEdit, Preview) and a browser's own native windows and dialogs, such as a permission prompt: `screen.app({bundle_id, window_id})`.
+- Native desktop apps (admitted windows listed by `screen.discover()`) and a browser's own native OS windows and dialogs, such as a permission prompt or native save sheet: `screen.app({bundle_id, window_id})` (or `{name, window_id}`). Never target excluded apps (such as OS settings/security panels, password managers, or GOAT itself).
 - With the Computer capability attached, use `goat_screen_run` first; use another computer-use tool only when the person names one.
 
 Call `goat_describe` with `{path:"screen.run",detail:"full"}` (or pass `topic:"tab"|"app"|"errors"`) when you need detailed input/result schemas or error recovery. A cell receives the host-provided `screen` API. `await screen.discover()` lists apps, windows and tabs plus unavailable surfaces. `await screen.tab({mentionId})` binds one referenced tab, `await screen.tab({tabId})` binds one live tab by id, and `await screen.app({bundle_id, window_id})` binds an admitted app window; without `window_id`, `screen.app({bundle_id})` binds a running app's only on-screen window, or launches a closed app in the background and binds its first window in the same call (a running app with no window fails with `target_missing`). `await screen.launch({bundle_id})` only starts an app, and `await screen.menuBarExtras()` lists menu bar extras. An available tab surface with no tab listed yet starts with `await screen.openTab({url})`; `no_host` means no browser here can open one. Then use `await target.observe()`, which returns text without a screenshot, and await each target action; pass `{screenshot:true}` only when the text cannot answer. The host checks browser and desktop authority on each effect; a visible mention does not authorize either surface.
@@ -417,9 +608,9 @@ For an app window, `await app.observe()` reads its accessibility tree and `await
 - App and tab clicks accept `{modifiers: ["cmd", "shift", "alt", "ctrl"]}` and `{count}`. App clicks also accept `{action}` advertised by the latest observe.
 - App `press(key, target, {holdMs})` accepts `0..30000` ms when the driver supports held keys; tabs refuse it unsent.
 - Steps you have already decided in one app window (`click`, `right_click`, `type`, `setValue`, `press`, `scroll`, `drag`, `menu`, `selectText`) form one GOAT-side group when started together and awaited once; GOAT preflights the group and sends individual driver calls in order: `await Promise.all(["7", "+", "2", "="].map((k) => app.click(k)))`. Awaiting each one, as in a `for` loop, sends each alone; use that only when a step depends on the one before. Read every result; with strict input guards on, later group members are not run after a failed step.
-- An app verdict says `confirmed` when the effect is proven and `unverifiable` when the input was sent and no proof of its effect was found, which is the usual answer and a success: go on with the next step, observe when you need to see the result, and never resend the input. Nothing reads the window after an input unless you pass `{verify: true}` on an app (it reads the window list before and after the input, and the acted element only when a unique label with text or selection names it, so use it only when that one input's effect must be proven) or the input opens a Go to Folder sheet. The first app diff after input can show an effect line describing a change or no change in that window; this is evidence, not proof of the intended effect, which may be elsewhere. Read `warnings`; if the verdict is `suspected_noop`, observe before retrying and never blindly resend. Set `screen.debug = true` for input diagnostics for the cell; `verify: true` includes them for that call; on tabs it adds no reads. The evidence under `result.debug` is not a verdict: only a window it proves opened or closed makes the verdict `confirmed`; `windowsOpened` on the cell outcome lists windows newly opened for that app.
-- To check a result, use `await app.waitFor({role: "AXStaticText", value: "702"})`, `await app.waitFor({value: "702"})`, `await app.waitFor({name, value})`, `await app.waitFor({window: "hidden"})`, or `await app.waitFor({window: "gone"})`, or pass `app.click(t, {action})` for a listed action.
-- Pass `{send: true}` only on the final action that sends a chat message after the person confirmed (never on draft typing or search `Enter`). In a chat app, name the message field by the id its observation lists (`app.type(text, {id})`, then check it, then `app.press("Enter", {id}, {send: true})`): element numbers shift as messages arrive and the field's name changes as you type. Never read or paste the person's system clipboard (`cmd+v`) unless this cell copied that content itself.
+- An app verdict says `confirmed` when the effect is proven and `unverifiable` when the input was sent and no proof of its effect was found — **never** treat `verdict: "unverifiable"` as confirmation that text or an action landed; verify via `observe()`, `waitFor()`, or readback before claiming success, and never resend blindly. On Tier 2 operational or unknown/unmapped driver refusals (`driver_refused`, `not_editable`, `window_not_key`, `input_busy`, `control_unsupported`, or unfamiliar codes), do not stop — inspect the returned `RefusedResult`, re-observe, and adapt with fallback strategies (pass `{throwOnRefusal: true}` only if you want Tier 2 refusals to throw). Nothing reads the window after an input unless you pass `{verify: true}` on an app (it reads the window list before and after the input, and the acted element only when a unique label with text or selection names it, so use it only when that one input's effect must be proven). The first app diff after input can show an effect line describing a change or no change in that window; this is evidence, not proof of the intended effect, which may be elsewhere. Read `warnings`; if the verdict is `suspected_noop`, observe before retrying and never blindly resend. Set `screen.debug = true` for input diagnostics for the cell; `verify: true` includes them for that call; on tabs it adds no reads. The evidence under `result.debug` is not a verdict: only a window it proves opened or closed makes the verdict `confirmed`; `windowsOpened` on the cell outcome lists windows newly opened for that app.
+- To check a result, use `await app.waitFor({value: "702"})`, `await app.waitFor({name, value})`, `await app.waitFor({role, value})`, `await app.waitFor({window: "hidden"})`, or `await app.waitFor({window: "gone"})`, or pass `app.click(t, {action})` for a listed action.
+- Pass `{send: true}` only on the final action that sends a chat message after the person confirmed (never on draft typing or search `Enter`). In a chat app, name the message field by the id its observation lists (`app.type(text, {id})`, then verify the draft via readback, then `app.press("Enter", {id}, {send: true})`): element numbers shift as messages arrive and the field's name changes as you type. Never read or paste the person's system clipboard unless this cell copied that content itself.
 
 ## Desktop beside the person
 
@@ -463,54 +654,99 @@ See references/workflows.md for common screen-code workflows.\n\n\
     )
 }
 
-/// Platform-specific host notes for `computer-use/SKILL.md` (ported from v1 `computerUse.ts`).
-fn computer_use_platform_notes() -> &'static str {
-    #[cfg(target_os = "macos")]
-    {
-        "<computer_use_host os=\"macOS\">\n\
-- Computer use requires Accessibility and Screen Recording permissions on this Mac. If a permission refusal occurs, tell the user which permission is missing and stop; AppleScript or shell commands are no substitute.\n\
-- Only the user can answer macOS Automation prompts (`automation_not_allowed` / `automation_pending`); name the app and wait for them before retrying.\n\
+/// Platform-specific host notes for `computer-use/SKILL.md` (restores GOAT 1 macOS, Windows, and
+/// Linux X11/Wayland platform guidance via OS-conditional injection).
+pub fn computer_use_platform_notes_for_os(profile: HostOsProfile) -> &'static str {
+    match profile {
+        HostOsProfile::MacOs => {
+            "<computer_use_host os=\"macOS\">\n\
+- Modifiers: `cmd` / `command` is Command and `alt` / `option` is Option.\n\
+- Tier 1 permissions: Accessibility and Screen Recording must be granted by the person at the Mac. If a permission refusal occurs (`accessibility_denied`, `screen_recording_denied`), tell the user which permission is missing and stop; AppleScript or shell commands are no substitute.\n\
+- Only the user can answer macOS Automation prompts (`automation_denied` / `automation_not_allowed` / `automation_pending`); name the app and wait for them before retrying.\n\
 - Minimized windows and windows on another Space may be unavailable or stale (Chromium windows on another Space show stale trees and pixels until shown); ask before moving them.\n\
-- Close apps you opened normally (menu or Command+Q) before asking for help with an unresponsive app.\n\
+- Close apps you opened normally (`app.menu(...)` or `cmd+q`) before asking for help with an unresponsive app.\n\
 </computer_use_host>"
-    }
-    #[cfg(target_os = "windows")]
-    {
-        "<computer_use_host os=\"Windows\">\n\
-- Computer use requires a signed-in desktop session (Session 0 over SSH/service has no screen).\n\
-- Elevated windows, UAC prompts, and the secure desktop are out of reach; ask the user to handle them and never attempt to elevate.\n\
-- Background typing can ignore the caret or selection, so observe the field value after typing.\n\
+        }
+        HostOsProfile::Windows => {
+            "<computer_use_host os=\"Windows\">\n\
+- Modifiers: `ctrl` is Control and `alt` is Alt (never use `cmd` or `option`).\n\
+- UIA & coordinates: pixel clicks take screenshot `[x, y]` only when window geometry is proven; moving, resizing, or DPI-rescaling invalidates coordinates (`stale_basis` / `stale_reference` — take a fresh `app.screenshot()`).\n\
+- Tier 1 boundaries: requires a signed-in interactive desktop session; Session 0 (SSH/service), elevated (Administrator) windows, UAC prompts, UIPI boundaries, and the secure desktop are unavailable. Stop and ask the user; never attempt to elevate.\n\
+- Background typing can ignore the caret or selection, so always observe the field value after typing. `app.waitFor({ gone: true })` returns `incomplete_read` on Windows; use a fresh `app.observe()`.\n\
 </computer_use_host>"
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        "<computer_use_host os=\"Linux\">\n\
-- X11 sessions work best; on Wayland the user must approve desktop portal capture and input.\n\
-- Without AT-SPI, only screenshots, pointer, and keyboard actions are available. Report missing permissions instead of trying to bypass them.\n\
+        }
+        HostOsProfile::LinuxX11 => {
+            "<computer_use_host os=\"Linux\" display=\"X11\">\n\
+- Modifiers: `ctrl` is Control and `alt` is Alt (never use `cmd` or `option`).\n\
+- X11 & AT-SPI: X11 supports direct capture and input; without AT-SPI2 only screenshots, pixel clicks (`[x, y]` with proven window geometry), and keyboard actions can run.\n\
+- Window binding: if an app runs under an interpreter, bind by `window_id` from `screen.discover()`.\n\
+- If a toolkit returns `background_unavailable`, treat it as a Tier 2 refusal: adapt with foreground delivery (`app.bringToFront()` / `delivery_mode: \"foreground\"`, releasing with `app.endForeground()`) when permitted.\n\
 </computer_use_host>"
+        }
+        HostOsProfile::LinuxWayland => {
+            "<computer_use_host os=\"Linux\" display=\"Wayland\">\n\
+- Modifiers: `ctrl` is Control and `alt` is Alt (never use `cmd` or `option`).\n\
+- Tier 1 Wayland portal: the user must approve desktop portal capture and input (`xdg-desktop-portal` ScreenCast / RemoteDesktop); report missing portal consent and never try to bypass it.\n\
+- AT-SPI: without AT-SPI2, only screenshots, pixel clicks, and keyboard actions can run.\n\
+- `background_unavailable`: many Wayland compositors refuse background delivery; treat it as a Tier 2 refusal and adapt with foreground delivery (`app.bringToFront()` / `delivery_mode: \"foreground\"`, releasing with `app.endForeground()`) when permitted, or request `foreground: true` via `computer_use.request` if strict guards require it.\n\
+</computer_use_host>"
+        }
     }
 }
 
-/// Full `computer-use/SKILL.md` written to `<dataDir>/builtin-skills/computer-use/SKILL.md`.
-pub fn computer_use_skill_md() -> String {
+/// Full `computer-use/SKILL.md` tailored to `profile` (zero macOS-only clutter on Win/Linux,
+/// never recommends excluded apps such as System Settings).
+pub fn computer_use_skill_md_for_os(profile: HostOsProfile) -> String {
+    let core = computer_use_skill_core(profile);
+    let platform_notes = computer_use_platform_notes_for_os(profile);
+    let (playbook_links, per_app_line) = match profile {
+        HostOsProfile::MacOs => (
+            "See references/playbooks/multi-window-appkit.md for multi-window AppKit / KakaoTalk focus handoff.\n\
+See references/playbooks/electron-webview.md for Electron / WebView 0-char readback and click-focus.\n\
+See references/playbooks/xpc-sheets-dialogs.md for XPC sheets, Open/Save panels, and TextEdit scratch cleanup.\n\
+See references/playbooks/large-native-trees.md for `depth`/`within`/`after`/`query` tree slicing.\n\
+See references/playbooks/chat-messaging.md for composer `{ id }`, no-auto-send safety, and CJK/IME readback.",
+            "- Per-app runtime notes (`ComputerUseGuide`): inspect `app.note` on bound app targets and read `references/apps.md` before acting in KakaoTalk (double-click rows, read receipts, `AXTextArea` `{ id }`, `{ send: true }` confirmation), Finder (`action: \"open\"`, Go to Folder sheets), TextEdit (`DontSaveButton`), Preview (zoom shortcuts, PDF screenshots), Slack/Discord/Messages, or Terminal/IDEs. Never target excluded apps (System Settings, credential managers, or GOAT itself).",
+        ),
+        HostOsProfile::Windows => (
+            "See references/playbooks/electron-webview.md for Electron / WebView 0-char readback and click-focus.\n\
+See references/playbooks/xpc-sheets-dialogs.md for native Open/Save panels and modal dialogs.\n\
+See references/playbooks/large-native-trees.md for `depth`/`within`/`after`/`query` tree slicing.\n\
+See references/playbooks/chat-messaging.md for composer `{ id }`, no-auto-send safety, and CJK/IME readback.",
+            "- Per-app runtime notes (`ComputerUseGuide`): inspect `app.note` on bound app targets and read `references/apps.md` before acting in File Explorer (`ctrl+l`), Notepad (`ctrl+s`/`ctrl+w`, readback after background typing), Slack/Discord/KakaoTalk/Teams, or Terminal/IDEs. Never target excluded apps (credential managers, UAC/elevated prompts, or GOAT itself).",
+        ),
+        HostOsProfile::LinuxX11 | HostOsProfile::LinuxWayland => (
+            "See references/playbooks/electron-webview.md for Electron / WebView 0-char readback and click-focus.\n\
+See references/playbooks/xpc-sheets-dialogs.md for native Open/Save panels and modal dialogs.\n\
+See references/playbooks/large-native-trees.md for `depth`/`within`/`after`/`query` tree slicing.\n\
+See references/playbooks/chat-messaging.md for composer `{ id }`, no-auto-send safety, and CJK/IME readback.",
+            "- Per-app runtime notes (`ComputerUseGuide`): inspect `app.note` on bound app targets and read `references/apps.md` before acting in Files/Nautilus/Dolphin (`ctrl+l`), native editors (`ctrl+s`/`ctrl+w`), Slack/Discord, or Terminal/IDEs. Never target excluded apps (credential managers, system security dialogs, or GOAT itself).",
+        ),
+    };
     format!(
         "---\n\
 name: computer-use\n\
 description: Operate admitted desktop app windows on the GOAT host via goat_screen_run (`screen.app()`). Read before the first desktop action.\n\
 ---\n\n\
-{COMPUTER_USE_SKILL_CORE}\n\n\
+{core}\n\n\
 See references/apps.md for per-app runtime notes and OS behavior (ComputerUseGuide).\n\
-See references/errors.md for screen error codes, receipts, read evidence, and recovery.\n\
-See references/workflows.md for large windows, sheets, handles, batching, and cursor workflows.\n\n\
+See references/errors.md for screen error codes, 2-tier refusals, receipts, read evidence, and recovery.\n\
+See references/workflows.md for large windows, sheets, handles, batching, and cursor workflows.\n\
+{playbook_links}\n\n\
 ## Workflow and per-app guidance\n\
-- Discover and bind: call `await screen.discover()` to inspect running apps and `window_id` values, then bind with `await screen.app({{ bundle_id, window_id }})` (or `await screen.launch({{ bundle_id }})` to launch without binding). Use `screen.app()` only for native apps and a browser's own OS chrome/dialogs — never for web pages or browser address bars (`browser_surface_required`).\n\
-- Per-app runtime notes (`ComputerUseGuide`): inspect `app.note` on bound app targets and read `references/apps.md` before acting in KakaoTalk (double-click rows, read receipts, `AXTextArea` `{{ id }}`, `{{ send: true }}` confirmation), Finder (`action: \"open\"`, Go to Folder sheets), TextEdit (`DontSaveButton`), Preview (zoom shortcuts, PDF screenshots), System Settings (lazy panes, `cmd+[`), Slack/Discord/Messages, or Terminal/IDEs.\n\
+- Discover and bind: call `await screen.discover()` to inspect running apps and `window_id` values, then bind with `await screen.app({{ bundle_id, window_id }})` or `await screen.app({{ name, window_id }})` (or `await screen.launch({{ bundle_id }})` to launch without binding). Use `screen.app()` only for native apps and a browser's own OS chrome/dialogs — never for web pages or browser address bars (`browser_surface_required`).\n\
+{per_app_line}\n\
 - Observe large windows: use `app.observe({{ depth: 3 }})`, `app.observe({{ within: n }})`, `app.observe({{ after: n }})`, `app.observe({{ query: {{ role, name, text, id }} }})`, `app.observe({{ interactiveOnly: true }})`, or `app.observe({{ diff: false }})`; hold targets across awaits with `obs.ref(n)`.\n\
-- Batch and verify: group already-decided steps on one window with `Promise.all(...)`; inspect `verdict` (`confirmed`, `unverifiable`, `suspected_noop`, `refused`), use `await app.waitFor(...)` over sleep loops, pass `{{ verify: true }}` only when one input must prove its effect, and toggle GOAT's agent cursor via `screen.cursor.state()` / `screen.cursor.setEnabled(bool)`.\n\
-- Background delivery and confirmation: keep default background delivery unless input does not land (then use foreground with notice, requesting via `computer_use.request` with `foreground: true` when strict input guards require it). Pass `{{ send: true }}` only on the final chat send after the person confirms. Never read or paste the person's system clipboard unless this cell copied it. Close windows you opened, and call an action done only after a later observation proves it.\n\n\
-{}\n",
-        computer_use_platform_notes()
+- Batch, adapt, and verify: group already-decided steps on one window with `Promise.all(...)`; inspect `verdict` (`confirmed`, `unverifiable`, `suspected_noop`, `refused`), adapt on Tier 2 `RefusedResult` without stopping (opt in with `{{ throwOnRefusal: true }}` only when desired), use `await app.waitFor(...)` over sleep loops, pass `{{ verify: true }}` only when one input must prove its effect, and toggle GOAT's agent cursor via `screen.cursor.state()` / `screen.cursor.setEnabled(bool)`.\n\
+- Background delivery and confirmation: keep default background delivery unless input does not land (then use `app.bringToFront()` / `delivery_mode: \"foreground\"` and release with `app.endForeground()`, requesting via `computer_use.request` with `foreground: true` when strict input guards require it). Pass `{{ send: true }}` only on the final chat send after the person confirms. Never read or paste the person's system clipboard unless this cell copied it. Close windows you opened, and call an action done only after a later observation proves it.\n\n\
+{platform_notes}\n"
     )
+}
+
+/// Full `computer-use/SKILL.md` written to `<dataDir>/builtin-skills/computer-use/SKILL.md`
+/// for the current host OS and display server.
+pub fn computer_use_skill_md() -> String {
+    computer_use_skill_md_for_os(HostOsProfile::current())
 }
 
 /// Returns the rendered body for a named built-in skill (`goat-discipline`, `goat-docs`).
@@ -553,6 +789,35 @@ fn install_file_if_changed(dir: &Path, relative: &str, content: &str) -> Option<
     Some(target)
 }
 
+/// Single canonical materializer for shared skill references and L3 playbooks (zero drift across
+/// `screen-code/`, `browser/`, `computer-use/`, and mid-session capability deltas).
+fn materialize_skill_references(
+    dir: &Path,
+    profile: HostOsProfile,
+    include_sites: bool,
+    include_apps: bool,
+    include_playbooks: bool,
+) {
+    let _ = install_file_if_changed(dir, "references/errors.md", SCREEN_ERRORS_REFERENCE_MD);
+    let _ = install_file_if_changed(
+        dir,
+        "references/workflows.md",
+        SCREEN_WORKFLOWS_REFERENCE_MD,
+    );
+    if include_sites {
+        let _ = install_file_if_changed(dir, "references/sites.md", BROWSER_SITES_REFERENCE_MD);
+    }
+    if include_apps {
+        let apps_md = computer_use_apps_reference_for_os(profile);
+        let _ = install_file_if_changed(dir, "references/apps.md", &apps_md);
+    }
+    if include_playbooks {
+        for &(rel, body) in CUA_PLAYBOOK_FILES {
+            let _ = install_file_if_changed(dir, rel, body);
+        }
+    }
+}
+
 /// Materializes active built-in capability skill files under `<dataDir>/builtin-skills/<name>/`
 /// and constructs the session's [SessionSkills] with allowlisted `GOAT_*` runtime env flags.
 ///
@@ -572,6 +837,7 @@ pub fn build_session_skills(
         .map(String::as_str)
         .collect();
     let builtin_root = data_dir.join(BUILTIN_SKILLS_DIR_NAME);
+    let os_profile = HostOsProfile::current();
 
     let mut out = SessionSkills::default();
     let has_screen_code = active.contains(&BuiltInSkillName::ScreenCode);
@@ -590,14 +856,7 @@ pub fn build_session_skills(
 
     if has_screen_code {
         let dir = builtin_root.join("screen-code");
-        let _ = install_file_if_changed(&dir, "references/errors.md", SCREEN_ERRORS_REFERENCE_MD);
-        let _ = install_file_if_changed(
-            &dir,
-            "references/workflows.md",
-            SCREEN_WORKFLOWS_REFERENCE_MD,
-        );
-        let _ = install_file_if_changed(&dir, "references/sites.md", BROWSER_SITES_REFERENCE_MD);
-        let _ = install_file_if_changed(&dir, "references/apps.md", COMPUTER_USE_APPS_REFERENCE_MD);
+        materialize_skill_references(&dir, os_profile, true, true, true);
         if let Some(path) = install_file_if_changed(&dir, "SKILL.md", SCREEN_CODE_SKILL_MD) {
             out.set_safe_env("GOAT_SCREEN_CODE_SKILL_PATH", path.to_string_lossy());
             out.screen_code_skill_path = Some(path);
@@ -605,13 +864,7 @@ pub fn build_session_skills(
     }
     if has_browser {
         let dir = builtin_root.join("browser");
-        let _ = install_file_if_changed(&dir, "references/sites.md", BROWSER_SITES_REFERENCE_MD);
-        let _ = install_file_if_changed(&dir, "references/errors.md", SCREEN_ERRORS_REFERENCE_MD);
-        let _ = install_file_if_changed(
-            &dir,
-            "references/workflows.md",
-            SCREEN_WORKFLOWS_REFERENCE_MD,
-        );
+        materialize_skill_references(&dir, os_profile, true, false, false);
         let md = browser_skill_md(&listed);
         if let Some(path) = install_file_if_changed(&dir, "SKILL.md", &md) {
             out.set_safe_env("GOAT_BROWSER_SKILL_PATH", path.to_string_lossy());
@@ -620,14 +873,8 @@ pub fn build_session_skills(
     }
     if has_cua {
         let dir = builtin_root.join("computer-use");
-        let _ = install_file_if_changed(&dir, "references/apps.md", COMPUTER_USE_APPS_REFERENCE_MD);
-        let _ = install_file_if_changed(&dir, "references/errors.md", SCREEN_ERRORS_REFERENCE_MD);
-        let _ = install_file_if_changed(
-            &dir,
-            "references/workflows.md",
-            SCREEN_WORKFLOWS_REFERENCE_MD,
-        );
-        let md = computer_use_skill_md();
+        materialize_skill_references(&dir, os_profile, false, true, true);
+        let md = computer_use_skill_md_for_os(os_profile);
         if let Some(path) = install_file_if_changed(&dir, "SKILL.md", &md) {
             out.set_safe_env("GOAT_CUA_SKILL_PATH", path.to_string_lossy());
             out.computer_use_skill_path = Some(path);
@@ -702,6 +949,7 @@ pub fn materialize_capability_delta(
     }
 
     let builtin_root = data_dir.join(BUILTIN_SKILLS_DIR_NAME);
+    let os_profile = HostOsProfile::current();
 
     let mut enabled_names: Vec<&'static str> = Vec::new();
     if added_cua {
@@ -724,8 +972,9 @@ pub fn materialize_capability_delta(
 
     if added_cua {
         let dir = builtin_root.join("computer-use");
-        let md = computer_use_skill_md();
-        let mut section = COMPUTER_USE_SKILL_CORE.to_owned();
+        materialize_skill_references(&dir, os_profile, false, true, true);
+        let md = computer_use_skill_md_for_os(os_profile);
+        let mut section = computer_use_skill_core(os_profile);
         if let Some(path) = install_file_if_changed(&dir, "SKILL.md", &md) {
             let clean_path = crate::skills::compress_path_for_prompt(&path);
             if !clean_path.is_empty() {
@@ -739,6 +988,7 @@ pub fn materialize_capability_delta(
 
     if added_browser {
         let dir = builtin_root.join("browser");
+        materialize_skill_references(&dir, os_profile, true, false, false);
         let md = browser_skill_md(&listed);
         let mut section = browser_skill_core(&listed);
         if let Some(path) = install_file_if_changed(&dir, "SKILL.md", &md) {
@@ -754,6 +1004,7 @@ pub fn materialize_capability_delta(
 
     if added_cua || added_browser || added_screen {
         let dir = builtin_root.join("screen-code");
+        materialize_skill_references(&dir, os_profile, true, true, true);
         let mut section = SCREEN_CODE_SKILL_CORE.to_owned();
         if let Some(path) = install_file_if_changed(&dir, "SKILL.md", SCREEN_CODE_SKILL_MD) {
             let clean_path = crate::skills::compress_path_for_prompt(&path);
@@ -1426,5 +1677,257 @@ mod tests {
                 builtin_root.join("screen-code"),
             ]
         );
+    }
+
+    #[test]
+    fn computer_use_l0_core_fits_1200_byte_budget_and_enforces_2_tier_refusal_policy() {
+        assert!(
+            COMPUTER_USE_SKILL_CORE.len() <= 1_200,
+            "COMPUTER_USE_SKILL_CORE exceeded 1,200 B cap: {} B",
+            COMPUTER_USE_SKILL_CORE.len()
+        );
+        for profile in HostOsProfile::ALL {
+            let core = computer_use_skill_core(profile);
+            assert!(
+                core.len() <= 1_200,
+                "L0 <computer_use> for {:?} exceeded 1,200 B cap: {} B\n{core}",
+                profile,
+                core.len()
+            );
+            assert!(core.starts_with("<computer_use>\n"));
+            assert!(core.ends_with("\n</computer_use>"));
+            assert!(
+                core.contains(&format!("[{}]", profile.tag())),
+                "L0 core missing OS tag [{}] for {profile:?}",
+                profile.tag()
+            );
+            for required in [
+                "screen.tab()",
+                "screen.app()",
+                "Tier 1 Hard-Block",
+                "accessibility_denied",
+                "screen_recording_denied",
+                "automation_denied",
+                "user_in_control",
+                "app_excluded",
+                "Tier 2",
+                "driver_refused",
+                "not_editable",
+                "window_not_key",
+                "input_busy",
+                "control_unsupported",
+                "DO NOT STOP",
+                "RefusedResult",
+                "verdict: \"unverifiable\"",
+                "NEVER confirmation",
+            ] {
+                assert!(
+                    core.contains(required),
+                    "L0 core for {profile:?} missing required token `{required}`:\n{core}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn computer_use_windows_and_linux_profiles_never_leak_macos_clutter() {
+        assert_eq!(
+            HostOsProfile::detect_linux(None, Some("x11")),
+            HostOsProfile::LinuxX11
+        );
+        // Explicit XDG_SESSION_TYPE=x11 overrides a stale WAYLAND_DISPLAY (matching desktop & permissions).
+        assert_eq!(
+            HostOsProfile::detect_linux(Some("wayland-0"), Some("x11")),
+            HostOsProfile::LinuxX11
+        );
+        assert_eq!(
+            HostOsProfile::detect_linux(Some("wayland-0"), None),
+            HostOsProfile::LinuxWayland
+        );
+        assert_eq!(
+            HostOsProfile::detect_linux(Some("wayland-0"), Some("tty")),
+            HostOsProfile::LinuxWayland
+        );
+        assert_eq!(
+            HostOsProfile::detect_linux(None, Some("wayland")),
+            HostOsProfile::LinuxWayland
+        );
+
+        let macos_only_tokens = [
+            "Finder",
+            "TextEdit",
+            "Preview",
+            "AXTextArea",
+            "AXStaticText",
+            "AXOpen",
+            "AXWebArea",
+            "AppleScript",
+            "DontSaveButton",
+            "com.apple.",
+            "cmd+",
+        ];
+
+        for profile in [
+            HostOsProfile::Windows,
+            HostOsProfile::LinuxX11,
+            HostOsProfile::LinuxWayland,
+        ] {
+            let core = computer_use_skill_core(profile);
+            let skill_md = computer_use_skill_md_for_os(profile);
+            let apps_md = computer_use_apps_reference_for_os(profile);
+            for (surface, text) in [
+                ("core", core.as_str()),
+                ("SKILL.md", skill_md.as_str()),
+                ("apps.md", apps_md.as_str()),
+            ] {
+                for leak in macos_only_tokens {
+                    assert!(
+                        !text.contains(leak),
+                        "{profile:?} {surface} leaked macOS-only token `{leak}`"
+                    );
+                }
+            }
+        }
+
+        // Verify restored Windows guidance.
+        let win_md = computer_use_skill_md_for_os(HostOsProfile::Windows);
+        let win_apps = computer_use_apps_reference_for_os(HostOsProfile::Windows);
+        for token in [
+            "ctrl",
+            "alt",
+            "UIA",
+            "stale_basis",
+            "UAC",
+            "UIPI",
+            "Session 0",
+        ] {
+            assert!(
+                win_md.contains(token) && win_apps.contains(token),
+                "Windows profile missing `{token}`"
+            );
+        }
+
+        // Verify restored Linux X11 & Wayland guidance.
+        let x11_md = computer_use_skill_md_for_os(HostOsProfile::LinuxX11);
+        for token in ["ctrl", "alt", "X11", "AT-SPI", "background_unavailable"] {
+            assert!(
+                x11_md.contains(token),
+                "Linux X11 SKILL.md missing `{token}`"
+            );
+        }
+        let wayland_md = computer_use_skill_md_for_os(HostOsProfile::LinuxWayland);
+        for token in [
+            "ctrl",
+            "alt",
+            "Wayland",
+            "AT-SPI",
+            "portal",
+            "background_unavailable",
+        ] {
+            assert!(
+                wayland_md.contains(token),
+                "Linux Wayland SKILL.md missing `{token}`"
+            );
+        }
+        let linux_apps = computer_use_apps_reference_for_os(HostOsProfile::LinuxWayland);
+        for token in [
+            "ctrl",
+            "alt",
+            "X11",
+            "Wayland",
+            "AT-SPI",
+            "portal",
+            "background_unavailable",
+        ] {
+            assert!(
+                linux_apps.contains(token),
+                "Linux apps.md missing `{token}`"
+            );
+        }
+    }
+
+    #[test]
+    fn excluded_apps_are_never_recommended_as_cua_targets_and_playbooks_materialize() {
+        // Excluded apps must never appear as recommended target tutorials or examples.
+        let forbidden_target_patterns = [
+            "### System Settings",
+            "System Settings (lazy panes",
+            "System Settings, TextEdit",
+            "com.apple.systempreferences",
+        ];
+        let surfaces: Vec<(String, String)> = [
+            (
+                "COMPUTER_USE_SKILL_CORE".to_owned(),
+                COMPUTER_USE_SKILL_CORE.to_owned(),
+            ),
+            (
+                "SCREEN_CODE_SKILL_MD".to_owned(),
+                SCREEN_CODE_SKILL_MD.to_owned(),
+            ),
+            (
+                "COMPUTER_USE_APPS_REFERENCE_MD".to_owned(),
+                COMPUTER_USE_APPS_REFERENCE_MD.to_owned(),
+            ),
+        ]
+        .into_iter()
+        .chain(HostOsProfile::ALL.into_iter().flat_map(|p| {
+            [
+                (format!("core({p:?})"), computer_use_skill_core(p)),
+                (format!("skill_md({p:?})"), computer_use_skill_md_for_os(p)),
+                (
+                    format!("apps_md({p:?})"),
+                    computer_use_apps_reference_for_os(p),
+                ),
+            ]
+        }))
+        .chain(
+            CUA_PLAYBOOK_FILES
+                .iter()
+                .map(|&(name, body)| (name.to_owned(), body.to_owned())),
+        )
+        .collect();
+
+        for (label, text) in &surfaces {
+            for pat in forbidden_target_patterns {
+                assert!(
+                    !text.contains(pat),
+                    "DF-603 regression: `{label}` must not recommend excluded app pattern `{pat}`"
+                );
+            }
+        }
+
+        // All 5 L3 playbooks materialize cleanly under computer-use/ and screen-code/.
+        let tmp = tempfile::tempdir().unwrap();
+        let caps = BuiltInSkillCapabilities {
+            screen_capable: true,
+            browser_available: true,
+            computer_use_available: true,
+            code_mode_available: false,
+        };
+        let skills = build_session_skills(tmp.path(), &caps, &[], Vec::new(), |_| true);
+        let cua_dir = skills
+            .computer_use_skill_path
+            .as_ref()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let sc_dir = skills
+            .screen_code_skill_path
+            .as_ref()
+            .unwrap()
+            .parent()
+            .unwrap();
+        assert_eq!(CUA_PLAYBOOK_FILES.len(), 5);
+        for &(rel, _) in CUA_PLAYBOOK_FILES {
+            for dir in [cua_dir, sc_dir] {
+                let p = dir.join(rel);
+                assert!(p.is_file(), "missing materialized playbook {}", p.display());
+                assert!(
+                    !fs::read_to_string(&p).unwrap().trim().is_empty(),
+                    "empty playbook {}",
+                    p.display()
+                );
+            }
+        }
     }
 }

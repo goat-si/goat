@@ -28,6 +28,10 @@ pub trait RemoteThreadView: Send + Sync {
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
+    /// Host-owned root for local storage measurement.
+    fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Restore and expire origin-owned remote card subscriptions for this Pen session.
     fn reconcile_remote_card_holds(&self, _links: &Arc<crate::pen_links::PenLinks>) {}
     /// The UI bearer token (`GOAT2_HOST_TOKEN` or generated).
@@ -36,11 +40,22 @@ pub trait WsHost: Send + Sync + 'static {
     fn store(&self) -> Arc<dyn ThreadStore>;
     /// Current bot profiles.
     fn bots(&self) -> Vec<BotProfile>;
+    /// The bot's work rows (S5, `bot_work_changed`): sent with every cards answer too, so a
+    /// subscription that lagged or reset gets the rows it may have missed. Empty by default.
+    fn bot_work_rows(&self, _bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
+        Vec::new()
+    }
     /// A card as clients see it: the stored card with host-derived state overlaid (`unread`, and
     /// `fenced` from the host's memory). Every card a cards subscription hands out goes through this.
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {
         card
     }
+    /// Serve an initial answer without reading historical logs. The flag requests a later refresh.
+    fn serve_snapshot_card(&self, card: ThreadCard) -> (ThreadCard, bool) {
+        (self.serve_card(card), false)
+    }
+    /// Resolve snapshot cards whose historical unread state was not cached.
+    fn refresh_snapshot_cards(&self, _threads: Vec<ThreadId>) {}
     /// Threads whose card carries host-only state now (fenced threads): a resumed cards
     /// subscription sends them even when their cardSeq is at or below its cursor.
     fn overlaid_threads(&self) -> Vec<ThreadId> {
@@ -197,6 +212,26 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         None
     }
+    fn read_client_preferences(
+        &self,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "client settings unavailable",
+        )))
+    }
+    fn update_client_preferences(
+        &self,
+        _patch: goat2_contracts::ClientPreferencesPatch,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "client settings unavailable",
+        )))
+    }
+    fn main_bot_model_chosen_by_person(&self) -> Option<bool> {
+        None
+    }
     /// This machine's custom keyboard shortcuts (`<dataDir>/keybindings.json`), current rules and every
     /// saved change; None = this host keeps no keybindings (`host_status.keybindings` false).
     fn watch_keybindings(
@@ -284,6 +319,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn soft_delete_receipts(&self) -> Option<bool> {
         None
     }
+    /// Whether this host runs the bot model policy: sent as `host_status.botModelPolicy` and
+    /// advertised in the mesh hello ([goat2_contracts::BOT_MODEL_POLICY_CAPABILITY]).
+    fn bot_model_policy(&self) -> bool {
+        false
+    }
     /// The latest storage cleanup report, now and on every change (C5-37); None = this host has
     /// no storage cleanup (the feed answers not_available).
     #[allow(clippy::type_complexity)]
@@ -299,6 +339,15 @@ pub trait WsHost: Send + Sync + 'static {
     /// Wakes whenever [WsHost::host_status] may have changed.
     fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
+    }
+    /// Acquires a RAII guard while a UI/phone client subscribes to fleet feeds (`subscribe_fleet`,
+    /// `subscribe_fleet_summary`, `subscribe_fleet_usage`) so Client-Gated Star wakes immediately.
+    fn register_fleet_observer(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        None
+    }
+    /// Whether any UI/phone client currently holds a fleet feed subscription on this host.
+    fn has_fleet_observers(&self) -> bool {
+        false
     }
     /// The host's markdown-first memory service (Lane MS-H); None = memory not wired.
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
@@ -453,6 +502,13 @@ pub trait WsHost: Send + Sync + 'static {
     fn preview_frames(&self) -> Option<Arc<crate::cua::live_frames::LiveFramesHub>> {
         None
     }
+    /// Live GOAT browser preview frames hub (`subscribe_preview_frames` with `surface: "browser"`);
+    /// `None` when live browser frame capture is not wired on this host.
+    fn browser_preview_frames(
+        &self,
+    ) -> Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>> {
+        None
+    }
     /// The host's terminals (lane P3-T); `None` = this host serves no terminal frames.
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         None
@@ -493,9 +549,40 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_bot_stall_alerts(&self) -> bool {
         false
     }
+    /// Run-fenced Stop is available on watchdog notices.
+    fn serves_bot_stall_stop(&self) -> bool {
+        false
+    }
+    /// The bot work ledger runs and its rows are served (S5): sent as `host_status.botWorkLedger`.
+    fn serves_bot_work_ledger(&self) -> bool {
+        false
+    }
     /// This host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH): sent as
     /// `host_status.sshConnect`.
     fn serves_ssh_connect(&self) -> bool {
+        false
+    }
+    /// This host supports bot proposal review commands.
+    fn serves_bot_proposals(&self) -> bool {
+        false
+    }
+    /// This host answers `code_join_start`, `code_join_finish` and `code_join_answer`: sent as
+    /// `host_status.codeJoin`.
+    fn serves_code_join(&self) -> bool {
+        false
+    }
+    /// Machines waiting to join through this one with a code: sent as `host_status.codeJoins` (the host wakes the
+    /// status feed when the list changes).
+    fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
+        Vec::new()
+    }
+    /// This host answers `tailnet_peers_list`: sent as `host_status.tailnetPeers`.
+    fn serves_tailnet_peers(&self) -> bool {
+        false
+    }
+    /// This host keeps `update_bot.tools` (lane goat2_p7_host_events S1): sent as
+    /// `host_status.botTools`.
+    fn serves_bot_tools(&self) -> bool {
         false
     }
     /// This host answers `identity_read` and `identity_set` (owner and machine name, first run): sent as
@@ -650,6 +737,10 @@ pub struct HostDiagnosticsArgs {
 /// effects. Every method returns the v1 three-shape envelope.
 #[async_trait]
 pub trait McpHost: Send + Sync + 'static {
+    /// Whether bot proposal tools are enabled on this host.
+    fn bot_proposals_enabled(&self) -> bool {
+        false
+    }
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).
     fn grant(&self, token: &str) -> Option<McpGrant>;
     /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None
@@ -685,6 +776,30 @@ pub trait McpHost: Send + Sync + 'static {
     /// Whether the calling thread is currently in read-only Plan mode.
     async fn caller_in_plan_mode(&self, _caller: &Caller) -> bool {
         false
+    }
+    /// The Pool brain fence of one non-read call (`GOAT2_POOL=1`): the MCP router asks it for every
+    /// tool whose registry `effect` is not `read` (the `code.run` and `surface.call` containers
+    /// excepted: each call inside them comes back through the router), after the Plan guard and
+    /// before any authorization, key reservation or effect. A refusal is returned as is and
+    /// nothing runs. The host refuses the Pool's main bot unless this machine holds the Pool's
+    /// brain under a quorum-confirmed fence; every other caller, and every caller with the Pool
+    /// off, passes.
+    #[allow(clippy::result_large_err)]
+    async fn brain_fence(&self, caller: &Caller, path: &str) -> Result<(), SurfaceResult> {
+        let _ = (caller, path);
+        Ok(())
+    }
+    /// The end of the brain permit the last [McpHost::brain_fence] of this caller confirmed, when
+    /// the call is gated: the router runs the handler inside
+    /// [crate::brain_deadline::CALL_BRAIN_DEADLINE] so a mutation after a wait is checked against
+    /// it. None when not gated; refused when the permit is already gone.
+    #[allow(clippy::result_large_err)]
+    fn brain_deadline(
+        &self,
+        caller: &Caller,
+    ) -> Result<Option<crate::brain_deadline::BrainDeadline>, SurfaceResult> {
+        let _ = caller;
+        Ok(None)
     }
     /// Admit one screen request from the active caller.
     async fn screen_run(
@@ -792,6 +907,52 @@ pub trait McpHost: Send + Sync + 'static {
     async fn thread_turn_diff(&self, caller: &Caller, args: ThreadTurnDiffArgs) -> SurfaceResult;
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
+    /// `thread.replies_inbox` (lane goat2_mcp_reply_delivery S3): the outside MCP client's replies after
+    /// its cursor.
+    async fn thread_replies_inbox(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::ThreadRepliesInboxArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "the reply inbox is not available on this host",
+            false,
+        )
+    }
+    /// S3: an outside MCP client's keyed `thread.send` answer as the edge hands it out, a replayed one
+    /// included (a retry after a lost answer or a host restart never reaches `thread_send`): watches the
+    /// message for the client's reply inbox again when nothing does and sets `inbox` to where its
+    /// reply stands. Hosts without an inbox return the answer as it is.
+    async fn refresh_send_inbox(&self, _caller: &Caller, result: SurfaceResult) -> SurfaceResult {
+        result
+    }
+    /// `resources/read goat://threads/<id>/replies` (lane goat2_mcp_reply_delivery S2): the thread's
+    /// [goat2_contracts::ThreadRepliesSnapshot], under `thread.read`'s authorization.
+    async fn thread_replies_read(&self, _caller: &Caller, _thread_id: ThreadId) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "thread replies are not available on this host",
+            false,
+        )
+    }
+    /// `subscriptions/listen` on a thread's replies resource: a receiver that yields once per change
+    /// (a run start or end, a request opened or answered; a burst coalesces into one), until the receiver is dropped.
+    /// Same authorization as [McpHost::thread_replies_read].
+    fn thread_replies_watch(
+        &self,
+        _caller: &Caller,
+        _thread_id: &ThreadId,
+    ) -> Result<tokio::sync::mpsc::Receiver<()>, Box<SurfaceError>> {
+        Err(Box::new(SurfaceError::new(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "thread replies are not available on this host",
+            false,
+        )))
+    }
     async fn thread_stop(&self, caller: &Caller, args: ThreadStopArgs) -> SurfaceResult;
     async fn authorize_thread_interrupt(
         &self,
@@ -799,6 +960,15 @@ pub trait McpHost: Send + Sync + 'static {
         args: &ThreadInterruptArgs,
     ) -> Result<(), SurfaceError>;
     async fn thread_interrupt(&self, caller: &Caller, args: ThreadInterruptArgs) -> SurfaceResult;
+    /// Refuses a `thread.resend` the caller may not make before its key is reserved, with the
+    /// same error the execution would give.
+    async fn authorize_thread_resend(
+        &self,
+        caller: &Caller,
+        args: &ThreadResendArgs,
+    ) -> Result<(), SurfaceError>;
+    /// `thread.resend`: answer a thread's pending "The engine could not start. Retry or drop?".
+    async fn thread_resend(&self, caller: &Caller, args: ThreadResendArgs) -> SurfaceResult;
     async fn report_result(&self, caller: &Caller, args: ReportResultArgs) -> SurfaceResult;
     async fn user_send(&self, caller: &Caller, args: UserSendArgs) -> SurfaceResult;
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;
@@ -901,6 +1071,26 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "no bot notes here",
+            false,
+        )
+    }
+    /// A bot reads pending proposals.
+    async fn bot_proposals(&self, caller: &Caller, args: BotProposalsArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot proposals here",
+            false,
+        )
+    }
+    /// A bot proposes a member bot for review.
+    async fn bot_propose(&self, caller: &Caller, args: BotProposeArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot proposals here",
             false,
         )
     }

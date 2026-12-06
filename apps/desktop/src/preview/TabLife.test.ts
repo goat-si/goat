@@ -80,3 +80,191 @@ it("releases the session when the last incognito guest is destroyed", async () =
   await cleared;
   assert.equal(sessions.listPartitions().length, 0);
 });
+
+it("DF-502: detaches download listener via captured session and runs detachDestroyedWebContents when wc.session throws on destroy", async () => {
+  const { manager, setFromId } = makeTestManager();
+  const guest = makeListenedWebContents(77);
+  let destroyed = false;
+  const off = mock.fn();
+  const capturedSession = {
+    on: mock.fn(),
+    off,
+  };
+  Object.defineProperty(guest.webContents, "isDestroyed", {
+    configurable: true,
+    value: () => destroyed,
+  });
+  Object.defineProperty(guest.webContents, "session", {
+    configurable: true,
+    get() {
+      if (destroyed) throw new Error("Object has been destroyed");
+      return capturedSession;
+    },
+  });
+  setFromId((id) => (id === 77 ? guest.webContents : null));
+
+  let latestWebContentsId: number | null | undefined;
+  manager.subscribeStateChanges((tabId, state) => {
+    if (tabId === "tab-df502") latestWebContentsId = state.webContentsId;
+  });
+  await manager.createTab("tab-df502");
+  await manager.prepareWebview(guest.webContents as never);
+  await manager.registerWebview("tab-df502", 77);
+  assert.equal(latestWebContentsId, 77);
+
+  destroyed = true;
+  assert.doesNotThrow(() => {
+    guest.listeners.get("destroyed")?.();
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(off.mock.callCount(), 1, "should detach will-download from captured session without reading wc.session");
+  assert.equal(
+    latestWebContentsId,
+    null,
+    "detachDestroyedWebContents must still clear webContentsId after destroy",
+  );
+});
+
+it("DF-502: PopupLifecycle dispose still destroys popups when owner.off throws Object has been destroyed", async () => {
+  const { createPreviewPopupLifecycle } = await import("./PopupLifecycle.ts");
+  const ownerListeners = new Map<string, (...args: unknown[]) => void>();
+  let ownerDestroyed = false;
+  const owner = {
+    isDestroyed: () => ownerDestroyed,
+    getURL: () => "https://example.com/",
+    session: { id: "sess" },
+    on: (event: string, fn: (...args: unknown[]) => void) => {
+      ownerListeners.set(event, fn);
+    },
+    off: () => {
+      if (ownerDestroyed) throw new Error("Object has been destroyed");
+    },
+    setWindowOpenHandler: mock.fn(),
+  };
+  const lifecycle = createPreviewPopupLifecycle(owner as never, () => undefined);
+  const openRes = lifecycle.open({ url: "https://example.com/auth", disposition: "new-window" } as never);
+  assert.equal(openRes.action, "allow");
+
+  let popupDestroyed = false;
+  const destroyPopup = mock.fn(() => {
+    popupDestroyed = true;
+  });
+  const popupWindow = {
+    isDestroyed: () => popupDestroyed,
+    destroy: destroyPopup,
+    once: mock.fn(),
+    off: () => {
+      throw new Error("Object has been destroyed");
+    },
+    webContents: {
+      isDestroyed: () => true,
+      setIgnoreMenuShortcuts: mock.fn(),
+      setWindowOpenHandler: mock.fn(),
+      on: mock.fn(),
+      off: () => {
+        throw new Error("Object has been destroyed");
+      },
+    },
+  };
+  ownerListeners.get("did-create-window")?.(popupWindow);
+
+  ownerDestroyed = true;
+  assert.doesNotThrow(() => {
+    ownerListeners.get("destroyed")?.();
+  });
+  assert.equal(destroyPopup.mock.callCount(), 1, "popup window must still be destroyed even if listener detach throws");
+});
+
+it("BD-209: TabLife removes Electron's default -run-dialog OS sheet, auto-accepts alert, holds confirm/prompt, and auto-accepts beforeunload on close", async () => {
+  const { createTabLife, createTabStore } = await import("./TabLife.ts");
+  const { makeTestPort } = await import("../test-fixtures/previewTestkit.ts");
+  const kit = makeTestPort();
+  const store = createTabStore(kit.port);
+  const guest = makeListenedWebContents(88);
+  const removedEvents: string[] = [];
+  const rawListeners = new Map<string, (...args: unknown[]) => void>();
+  const origOn = guest.webContents.on;
+  const origOff = guest.webContents.off;
+  Object.assign(guest.webContents, {
+    removeAllListeners: mock.fn((event: string) => {
+      removedEvents.push(event);
+      rawListeners.delete(event);
+    }),
+    on: (event: string, fn: (...args: unknown[]) => void) => {
+      rawListeners.set(event, fn);
+      return origOn.call(guest.webContents, event, fn);
+    },
+    off: (event: string, fn: (...args: unknown[]) => void) => {
+      if (rawListeners.get(event) === fn) rawListeners.delete(event);
+      return origOff.call(guest.webContents, event, fn);
+    },
+  });
+  kit.setFromId(() => guest.webContents);
+  const control = {
+    attachGuestLifecycle: () => () => {},
+    restoreControlSession: async () => {},
+    detachControlSession: async () => {},
+    ensureControlSession: async () => ({}),
+  };
+  const life = createTabLife({
+    port: kit.port,
+    store,
+    control: control as never,
+    input: { attach: () => () => {} } as never,
+    screencast: { keepFrameCaptureWebContentsUnthrottled: async () => {} } as never,
+    mainWindow: () => undefined,
+  });
+
+  await life.createTab("tab-dialog");
+  await life.registerWebview("tab-dialog", 88);
+  assert.ok(removedEvents.includes("-run-dialog"), "Electron's default -run-dialog OS sheet listener must be removed");
+
+  const runDialog = rawListeners.get("-run-dialog");
+  assert.ok(runDialog, "custom -run-dialog handler must be installed");
+
+  // 1. alert is auto-accepted immediately without blocking and recorded for ObservedDialog.
+  const alertReply: Array<[boolean, string]> = [];
+  runDialog(
+    { dialogType: "alert", messageText: "게시물이 삭제되었습니다.", defaultPromptText: "", frame: { origin: "https://blog.naver.com" } },
+    (ok: boolean, text: string) => alertReply.push([ok, text]),
+  );
+  assert.deepEqual(alertReply, [[true, ""]]);
+  assert.equal(life.hasOpenDialog("tab-dialog"), false);
+  assert.deepEqual(life.observedDialog("tab-dialog"), { type: "alert", message: "게시물이 삭제되었습니다." });
+
+  // 2. prompt is held open for tab.dialog(), second concurrent dialog is dismissed, and answerJavaScriptDialog resolves it.
+  const promptReply: Array<[boolean, string]> = [];
+  runDialog(
+    { dialogType: "prompt", messageText: "Enter code", defaultPromptText: "123", frame: { origin: "https://example.com" } },
+    (ok: boolean, text: string) => promptReply.push([ok, text]),
+  );
+  assert.equal(life.hasOpenDialog("tab-dialog"), true);
+  assert.deepEqual(life.observedDialog("tab-dialog"), { type: "prompt", message: "Enter code" });
+
+  const concurrentReply: Array<[boolean, string]> = [];
+  runDialog(
+    { dialogType: "confirm", messageText: "second", defaultPromptText: "" },
+    (ok: boolean, text: string) => concurrentReply.push([ok, text]),
+  );
+  assert.deepEqual(concurrentReply, [[false, ""]]);
+
+  assert.equal(life.answerJavaScriptDialog("tab-dialog", { accept: true, promptText: "456" }), true);
+  assert.deepEqual(promptReply, [[true, "456"]]);
+  assert.equal(life.hasOpenDialog("tab-dialog"), false);
+
+  // 3. will-prevent-unload prevents native OS unload modal; held beforeunload is auto-accepted on tab close.
+  const preventDefault = mock.fn();
+  rawListeners.get("will-prevent-unload")?.({ preventDefault });
+  assert.equal(preventDefault.mock.callCount(), 1);
+
+  const unloadReply: Array<[boolean, string]> = [];
+  runDialog(
+    { dialogType: "beforeunload", messageText: "Leave page?", defaultPromptText: "" },
+    (ok: boolean, text: string) => unloadReply.push([ok, text]),
+  );
+  assert.equal(life.hasOpenDialog("tab-dialog"), true);
+  await life.closeTab("tab-dialog");
+  assert.deepEqual(unloadReply, [[true, ""]], "beforeunload must be auto-accepted on tab close");
+});

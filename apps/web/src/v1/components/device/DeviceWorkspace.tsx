@@ -1,10 +1,20 @@
-import type { DeviceHostSummary, DeviceSummary, EnvironmentId } from "@goat/contracts";
+import { AuthSettingsWriteScope, type DeviceHostSummary, type DeviceSummary, type EnvironmentId } from "@goat/contracts";
 import { useRef, useState } from "react";
 import {
   captureDeviceScreenshot,
   DeviceScreenshotError,
 } from "@goat/client-runtime/device/screenshot";
-import { refreshDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
+import { Button } from "~/components/ui/button";
+import { useWebT } from "~/seam/goat2/device/webI18n";
+import {
+  deviceEnvironment,
+  readDevicePhysicalMeta,
+  refreshDeviceHubAccess,
+  useDeviceHubAccess,
+} from "~/state/device";
+import { formatEnvironmentQueryError } from "~/state/query";
+import { useEnvironmentScope } from "~/state/session";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceStreamView } from "./DeviceStreamView";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";
@@ -12,6 +22,17 @@ import { useDeviceControls } from "./useDeviceControls";
 import { useDocumentVisible } from "./useDocumentVisible";
 
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
+
+function physicalIosScreenshotUrl(httpBase: string, wsTicket: string | undefined, deviceId: string): string {
+  let origin: string;
+  try {
+    origin = new URL(httpBase).origin;
+  } catch {
+    origin = httpBase.replace(/\/api\/device-hub\/?$/u, "").replace(/\/+$/u, "");
+  }
+  const query = wsTicket ? `?wsTicket=${encodeURIComponent(wsTicket)}` : "";
+  return `${origin}/api/device/physical-ios/${encodeURIComponent(deviceId)}/screenshot${query}`;
+}
 
 export function DeviceWorkspace(props: {
   environmentId: EnvironmentId;
@@ -24,31 +45,73 @@ export function DeviceWorkspace(props: {
   onPowerOff: () => void;
   onOpenSettings?: () => void;
 }) {
+  const t = useWebT();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [axOverlay, setAxOverlay] = useState(false);
   const [screenshotPending, setScreenshotPending] = useState(false);
   const [screenshotError, setScreenshotError] = useState<string | null>(null);
+  const [physicalPending, setPhysicalPending] = useState<"pause" | "resume" | "takeover" | null>(null);
+  const [physicalError, setPhysicalError] = useState<string | null>(null);
   // A capture always finishes, even if the panel hides or closes meanwhile; the user asked for it.
   const capturing = useRef(false);
   const access = useDeviceHubAccess(props.environmentId, props.device.hostId);
+  const canConfigure = useEnvironmentScope(props.environmentId, AuthSettingsWriteScope);
+  const pausePhysical = useAtomCommand(deviceEnvironment.physicalPause, { reportFailure: false });
+  const resumePhysical = useAtomCommand(deviceEnvironment.physicalResume, { reportFailure: false });
+  const controlModePhysical = useAtomCommand(deviceEnvironment.physicalControlMode, {
+    reportFailure: false,
+  });
   const documentVisible = useDocumentVisible();
   const activeVisible = props.visible && documentVisible;
   const runsHostCommands = props.hostKind === "local" || props.hostKind === "ssh";
+  const physicalMeta = props.device.physical ? readDevicePhysicalMeta(props.device) : null;
+  const isPhysicalIos = props.device.physical === true && props.device.platform === "ios";
   const controls = useDeviceControls({
     ...props,
     access,
     visible: activeVisible && runsHostCommands,
   });
+  const runPhysicalControl = async (action: "pause" | "resume" | "takeover") => {
+    if (!canConfigure || physicalPending !== null) return;
+    setPhysicalPending(action);
+    setPhysicalError(null);
+    try {
+      const result =
+        action === "pause"
+          ? await pausePhysical({ environmentId: props.environmentId, input: { udid: props.device.id } })
+          : action === "resume"
+            ? await resumePhysical({ environmentId: props.environmentId, input: { udid: props.device.id } })
+            : await controlModePhysical({
+                environmentId: props.environmentId,
+                input: { udid: props.device.id, allowControl: false },
+              });
+      if (result._tag === "Failure") {
+        setPhysicalError(formatEnvironmentQueryError(result.cause));
+      }
+    } finally {
+      setPhysicalPending(null);
+    }
+  };
   const saveScreenshot = () => {
     if (!access || capturing.current || !props.visible) return;
     capturing.current = true;
     setScreenshotPending(true);
     setScreenshotError(null);
-    return captureDeviceScreenshot(
-      { access, platform: props.device.platform, deviceId: props.device.id },
-      // Never aborted: see `capturing` above.
-      new AbortController().signal,
-    )
+    const capturePromise = isPhysicalIos
+      ? fetch(physicalIosScreenshotUrl(access.httpBase, access.query.wsTicket, props.device.id), {
+          credentials: access.credentials ? "include" : "omit",
+        }).then(async (response) => {
+          if (!response.ok) {
+            throw new DeviceScreenshotError(response.status);
+          }
+          return response.blob();
+        })
+      : captureDeviceScreenshot(
+          { access, platform: props.device.platform, deviceId: props.device.id },
+          // Never aborted: see `capturing` above.
+          new AbortController().signal,
+        );
+    return capturePromise
       .then((image) => {
         const url = URL.createObjectURL(image);
         const link = document.createElement("a");
@@ -75,9 +138,66 @@ export function DeviceWorkspace(props: {
   return (
     <>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {screenshotError || (controls.error && !toolsOpen) ? (
+        {isPhysicalIos ? (
+          <div
+            data-physical-control-bar=""
+            className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background px-3 text-xs"
+          >
+            <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
+              <span className="truncate font-medium text-foreground">
+                {physicalMeta?.paused === true
+                  ? t("settings.deviceSettings.devicePaused")
+                  : physicalMeta?.allowControl === true
+                    ? t("settings.deviceSettings.deviceControlAllowed")
+                    : t("settings.deviceSettings.deviceReadOnly")}
+              </span>
+              {physicalMeta?.transport ? (
+                <span className="shrink-0">
+                  ·{" "}
+                  {physicalMeta.transport === "usb"
+                    ? t("settings.deviceSettings.transportUsb")
+                    : t("settings.deviceSettings.transportWifi")}
+                </span>
+              ) : null}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {physicalMeta?.paused === true ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={!canConfigure || physicalPending !== null}
+                  onClick={() => void runPhysicalControl("resume")}
+                >
+                  {t("deviceUi.resume")}
+                </Button>
+              ) : (
+                <>
+                  {physicalMeta?.allowControl === true ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={!canConfigure || physicalPending !== null}
+                      onClick={() => void runPhysicalControl("takeover")}
+                    >
+                      {t("deviceAuth.takeover")}
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={!canConfigure || physicalPending !== null}
+                    onClick={() => void runPhysicalControl("pause")}
+                  >
+                    {t("deviceUi.pause")}
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+        ) : null}
+        {screenshotError || physicalError || (controls.error && !toolsOpen) ? (
           <p role="alert" className="px-3 py-2 text-xs text-destructive">
-            {screenshotError ?? controls.error}
+            {screenshotError ?? physicalError ?? controls.error}
           </p>
         ) : null}
         <div className="min-h-0 flex-1">
@@ -87,6 +207,7 @@ export function DeviceWorkspace(props: {
             deviceName={props.device.name}
             deviceDescription={`${props.hostLabel} · ${props.device.version}`}
             deviceId={props.device.id}
+            physical={props.device.physical}
             hostId={props.device.hostId}
             visible={props.visible}
             axOverlay={axOverlay}

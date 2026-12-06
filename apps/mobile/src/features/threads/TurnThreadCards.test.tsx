@@ -6,11 +6,17 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { buildThreadFeed } from "../../lib/threadActivity";
 import { assistantMessage, projected, userMessage } from "../../lib/threadActivity.testkit";
-import { collectFeedTurnThreadTargets, lookupMobileTurnThread, placeFeedTurnThread } from "./turnThreadCards.logic";
+import {
+  collectFeedTurnThreadTargets,
+  createTurnThreadTargetsCache,
+  lookupMobileTurnThread,
+  placeFeedTurnThread,
+} from "./turnThreadCards.logic";
 
 const mocks = vi.hoisted(() => ({
   shells: new Map<string, unknown>(),
   listeners: new Set<() => void>(),
+  fleetSubscribes: 0,
   kept: null as unknown,
   holds: [] as unknown[][],
   released: 0,
@@ -52,7 +58,10 @@ vi.mock("../../state/queries", () => ({
 }));
 vi.mock("@goat/client-runtime/goat2/fleet-interest", () => ({
   getMobileFleetSnapshots: () => SNAPSHOTS,
-  subscribeMobileFleetSnapshots: () => () => {},
+  subscribeMobileFleetSnapshots: () => {
+    mocks.fleetSubscribes += 1;
+    return () => {};
+  },
   holdMobileMachineInterest: (...args: unknown[]) => {
     mocks.holds.push(args);
     return () => void (mocks.released += 1);
@@ -165,5 +174,38 @@ describe("mobile turn thread cards", () => {
     await act(async () => root.unmount());
     container.remove();
     expect(mocks.released).toBeGreaterThan(0);
+  });
+
+  it("keeps TurnThreadTargets map identity stable across unrelated feed updates and skips fleet subscription when empty", async () => {
+    const cache = createTurnThreadTargetsCache();
+    const feed1 = storedFeed();
+    const map1 = cache(feed1);
+    const feed2 = [
+      ...feed1,
+      ...buildThreadFeed([projected(assistantMessage("2026-12-05T08:01:00.000Z"), 4)]),
+    ];
+    const map2 = cache(feed2);
+    expect(map2).toBe(map1);
+
+    mocks.fleetSubscribes = 0;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    try {
+      await act(async () =>
+        root.render(
+          <TurnThreadTargetsContext value={map1}>
+            <TurnThreadCards
+              runId={"run-without-targets" as never}
+              environmentId={"env-hub" as never}
+              threadId={"thread-1" as never}
+            />
+          </TurnThreadTargetsContext>,
+        ),
+      );
+      expect(mocks.fleetSubscribes).toBe(0);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 });

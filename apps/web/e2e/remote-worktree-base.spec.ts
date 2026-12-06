@@ -75,8 +75,10 @@ test("remote machine New worktree draft fetches remote refs, defaults per v1, an
   const toolbar = page.locator("[data-new-thread-toolbar]");
   await toolbar.getByLabel("Run on").click();
   await page.locator('[data-machine-row="studio-node"]').click();
-  await page.getByLabel("Project").selectOption("remote-api");
-  await toolbar.getByLabel("Workspace").selectOption("worktree");
+  await page.locator("[data-draft-project-trigger]").click();
+  await page.getByRole("option", { name: "remote-api" }).click();
+  await toolbar.getByRole("button", { name: "Workspace" }).click();
+  await page.getByRole("menuitemradio", { name: "New worktree" }).click();
 
   // Defaults to the remote repository's default branch ("main"), not checked-out "feature/remote-dev".
   const picker = toolbar.getByRole("combobox", { name: /^Branch:/ });
@@ -191,8 +193,10 @@ test("remote machine New worktree draft falls back to From current branch and HE
   const toolbar = page.locator("[data-new-thread-toolbar]");
   await toolbar.getByLabel("Run on").click();
   await page.locator('[data-machine-row="legacy-node"]').click();
-  await page.getByLabel("Project").selectOption("legacy-repo");
-  await toolbar.getByLabel("Workspace").selectOption("worktree");
+  await page.locator("[data-draft-project-trigger]").click();
+  await page.getByRole("option", { name: "legacy-repo" }).click();
+  await toolbar.getByRole("button", { name: "Workspace" }).click();
+  await page.getByRole("menuitemradio", { name: "New worktree" }).click();
 
   const picker = toolbar.getByRole("combobox", { name: /^Branch:/ });
   await expect(picker).toHaveAccessibleName("Branch: From current branch");

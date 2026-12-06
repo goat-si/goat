@@ -176,3 +176,29 @@ func TestARevokedMemberKeepsItsTrafficInLs(t *testing.T) {
 		t.Fatalf("dashboard state %s has no revoked24h with b's bytes", bs)
 	}
 }
+
+func TestLsAdvertisesTrafficReadingEvenWhenEmptyAndAfterExpiry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := founder(t, ctx, rs, "a", nil)
+	now := time.Now()
+	a.d.traffic = newTrafficWindow(func() time.Time { return now })
+	check := func() {
+		t.Helper()
+		h := rawControl(t, a, `{"op":"ls"}`)
+		if h.reply["trafficReading"] != float64(1) {
+			t.Fatalf("missing traffic reading capability: %v", h.reply["trafficReading"])
+		}
+	}
+	check()
+	if err := a.d.traffic.Add(a.d.NodeID(), rs.URL, 5, 6); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(25 * time.Hour)
+	if len(a.d.traffic.Totals()) != 0 {
+		t.Fatal("traffic did not expire")
+	}
+	check()
+}

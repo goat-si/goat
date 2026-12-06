@@ -1,3 +1,4 @@
+import { HostMachineConnection } from "../fleet/MachineConnection.tsx";
 import { localizeHostError } from "../i18n/hostErrors";
 // Settings › Machines: fleet machine list, Home & Relay summary rows with breadcrumb detail subpages,
 // host-wired machine controls, capability-gated device pairing, and live diagnostics disclosure.
@@ -5,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import { ProviderUpdatesAction, V1Boundary } from "@v1/surfaces";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
+import { readHostRelayMetadata, shouldShowDeviceRelayWarning, formatRelayBytes } from "../fleet/fleetControlMeta.ts";
 import {
   commandMessage,
   forgetKey,
@@ -220,6 +222,7 @@ function Detail({
 }) {
   const webT = useWebT();
   const sample = machine.sample ?? null;
+  const relay = readHostRelayMetadata(snapshot);
   const held = heldAlerts(alerts, machine.status.machine.nodeId);
   const dot = held.length > 0 ? SECURITY_RED : dotOf(machine, live);
   const loadPercent = sample?.loadPerCore == null ? null : Math.round(sample.loadPerCore * 100);
@@ -227,7 +230,7 @@ function Detail({
   const totalGiB = sample === null ? null : Math.round(sample.memoryTotalBytes / GIB);
   const waitingOnYou = machine.work === undefined ? "—" : String(machine.work.attention);
   const showPeerConnect =
-    !current && machine.status.state === "online" && (machine.sample == null || machine.cached === true);
+    !current && live && machine.status.enabled !== false && machine.status.state === "online" && (machine.sample == null || machine.cached === true);
   const openState = useMachineOpenState(current ? null : machine.status.machine.nodeId);
   const openError =
     !current && openState.status === "error"
@@ -237,6 +240,7 @@ function Detail({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22, marginInline: "auto", maxWidth: 1180, width: "100%" }}>
       <FleetTopologySummaryCard snapshot={snapshot} live={live} onOpenSubpage={onOpenSubpage} />
+      {relay?.deviceWarningBytes != null && shouldShowDeviceRelayWarning(relay, machine.status.machine.nodeId) ? <div data-machine-relay-warning="">{webT("relay.deviceWarning", { threshold: formatRelayBytes(relay.deviceWarningBytes) })}</div> : null}
 
       <div style={{ alignItems: "center", display: "flex", gap: 14 }}>
         <div
@@ -264,6 +268,7 @@ function Detail({
             </div>
           </div>
         </div>
+        {!current && live && !alerts.some((alert) => alert.machine.nodeId === machine.status.machine.nodeId) ? <HostMachineConnection key={machine.status.machine.nodeId} status={machine.status} live={live} /> : null}
         {showPeerConnect ? <PeerConnectButton key={machine.status.machine.nodeId} machine={machine} /> : null}
       </div>
 
@@ -411,6 +416,7 @@ function MachineList(props: {
   const matches = (m: FleetMachine) => q === "" || m.status.machine.name.toLowerCase().includes(q);
   const current = all[0] !== undefined && matches(all[0]) ? all[0] : null;
   const others = all.slice(1).filter(matches);
+  const relay = readHostRelayMetadata(props.snapshot);
 
   const row = (machine: FleetMachine, line: string) => {
     const id = machine.status.machine.nodeId;
@@ -481,7 +487,7 @@ function MachineList(props: {
               whiteSpace: "pre",
             }}
           >
-            {shown}
+            {shown}{relay?.deviceWarningBytes != null && shouldShowDeviceRelayWarning(relay, id) ? ` · ${webT("relay.deviceWarning", { threshold: formatRelayBytes(relay.deviceWarningBytes) })}` : ""}
           </div>
         </div>
       </button>
@@ -492,7 +498,8 @@ function MachineList(props: {
     if (m.status.state !== "online") return machineStateText(m, false, true, webT);
     const counts = formatOnlineCounts(m, webT);
     if (counts !== null) return counts;
-    if (m.status.path != null && m.sample != null) {
+    // A remote machine whose route Pen has not named yet has no path; its live sample still counts.
+    if (m.sample != null) {
       return webT("settings.machines.runningCount", { count: m.sample.admission.running });
     }
     return webT("settings.machines.status.online");
@@ -741,7 +748,7 @@ export function MachinesSettingsMain({
     ? null
     : alerts.find((a) => a.machine.nodeId === machineId) ?? null;
   const picked = machines.find((m) => m.status.machine.nodeId === machineId) ?? machines[0] ?? null;
-  const pickedRemoteMachine = pickedAlert === null && picked !== null && picked !== machines[0] ? picked.status.machine : null;
+  const pickedRemoteMachine = pickedAlert === null && picked !== null && picked !== machines[0] && picked.status.enabled !== false && !alerts.some((alert) => alert.machine.nodeId === picked.status.machine.nodeId) ? picked.status.machine : null;
   useMachineInterest(pickedRemoteMachine, "focus", { open: true });
 
   return (

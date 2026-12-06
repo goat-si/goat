@@ -89,6 +89,7 @@ import {
   type GoatMcpToolPresentation,
 } from "@goat/shared/goatMcpToolPresentation";
 import { compactDynamicToolOutput } from "@goat/shared/toolOutput";
+import { turnItemOutputImages } from "@goat/client-runtime/work-log/item-detail";
 import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@goat/shared/htmlRender";
 import { mcpAppReferencesEqual, type McpAppReference } from "@goat/shared/mcpApp";
 import { dynamicToolTitle } from "@goat/shared/toolActivity";
@@ -424,11 +425,12 @@ type MessagesTimelineRowContent =
       lineCounts?: WorkLogLineCounts;
     }
   | {
-      /** Images the agent opened in the tool group above, kept visible while the group is collapsed. */
+      /** Images the agent opened or generated in the tool group above, kept visible while collapsed. */
       kind: "viewed-images";
       id: string;
       createdAt: string;
       paths: ReadonlyArray<string>;
+      toolImages?: ReadonlyArray<InlineToolOutputImageRef>;
     }
   | {
       kind: "turn-fold";
@@ -476,6 +478,7 @@ type MessagesTimelineRowContent =
       suppressEmptyResponse?: boolean;
       showAssistantCopyButton: boolean;
       assistantCopyStreaming: boolean;
+      assistantCopyText?: string | undefined;
       assistantTurnDiffSummary?: TurnDiffSummary | undefined;
       revertTurnCount?: number | undefined;
     }
@@ -494,6 +497,7 @@ type MessagesTimelineRowContent =
       message: ChatMessage;
       showAssistantCopyButton: boolean;
       assistantCopyStreaming: boolean;
+      assistantCopyText?: string | undefined;
     }
   | {
       kind: "event";
@@ -571,15 +575,93 @@ function expandedWorkGroupRow(
   };
 }
 
+export interface InlineToolOutputImageRef {
+  readonly threadId: ThreadId;
+  readonly itemId: TurnItemId;
+  readonly index: number;
+  readonly label: string;
+}
+
+function isGeneratedImageTool(toolName: string): boolean {
+  const normalized = toolName.trim().toLowerCase();
+  return (
+    normalized === "image_gen.imagegen" ||
+    normalized === "imagegen" ||
+    normalized === "generate_image" ||
+    normalized === "image_generator"
+  );
+}
+
+function isInlinePromotedImageTool(toolName: string): boolean {
+  const normalized = toolName.trim().toLowerCase();
+  return (
+    isGeneratedImageTool(normalized) ||
+    normalized === "view_image" ||
+    normalized === "tools.view_image"
+  );
+}
+
+function workEntriesInlineToolImages(
+  groupedEntries: ReadonlyArray<WorkLogEntry>,
+  viewedPaths: ReadonlySet<string>,
+  options: { readonly generatedOnly?: boolean } = {},
+): ReadonlyArray<InlineToolOutputImageRef> {
+  const refs: InlineToolOutputImageRef[] = [];
+  for (const entry of groupedEntries) {
+    const projected = entry.projectedItem;
+    const item = projected?.item;
+    if (!projected || !item || item.type !== "dynamic_tool" || item.status !== "completed") {
+      continue;
+    }
+    const toolName = item.toolName;
+    if (!toolName) continue;
+    const matches = options.generatedOnly
+      ? isGeneratedImageTool(toolName)
+      : isInlinePromotedImageTool(toolName);
+    if (!matches) continue;
+    // Avoid duplicating an image already promoted via viewedImagePath.
+    if (entry.viewedImagePath && viewedPaths.has(entry.viewedImagePath)) continue;
+    const label = item.title?.trim() || (toolName.includes("view") ? "Viewed image" : "Generated image");
+    const inlineImages = turnItemOutputImages(item);
+    if (inlineImages.length > 0) {
+      for (const img of inlineImages) {
+        refs.push({
+          threadId: projected.sourceThreadId,
+          itemId: projected.sourceItemId,
+          index: img.index,
+          label,
+        });
+      }
+    } else if (item.outputOmitted === true) {
+      refs.push({
+        threadId: projected.sourceThreadId,
+        itemId: projected.sourceItemId,
+        index: 0,
+        label,
+      });
+    }
+  }
+  return refs;
+}
+
 function viewedImagesRows(
   groupId: string,
   createdAt: string,
   groupedEntries: ReadonlyArray<WorkLogEntry>,
 ): Array<Extract<MessagesTimelineRow, { kind: "viewed-images" }>> {
   const paths = workEntriesViewedImagePaths(groupedEntries);
-  return paths.length === 0
+  const toolImages = workEntriesInlineToolImages(groupedEntries, new Set(paths));
+  return paths.length === 0 && toolImages.length === 0
     ? []
-    : [{ kind: "viewed-images", id: `${groupId}:viewed-images`, createdAt, paths }];
+    : [
+        {
+          kind: "viewed-images",
+          id: `${groupId}:viewed-images`,
+          createdAt,
+          paths,
+          ...(toolImages.length > 0 ? { toolImages } : {}),
+        },
+      ];
 }
 
 export type TurnFoldStatus = "worked" | "stopped" | "continued";
@@ -1076,6 +1158,7 @@ function attachTrailingToolGroupsToAssistant(
       message: row.message,
       showAssistantCopyButton: row.showAssistantCopyButton,
       assistantCopyStreaming: row.assistantCopyStreaming,
+      ...(row.assistantCopyText === undefined ? {} : { assistantCopyText: row.assistantCopyText }),
     });
   }
 
@@ -1524,6 +1607,7 @@ export function deriveMessagesTimelineRows(input: {
           ? [String(entry.entry.projectedItem.sourceItemId)]
           : [];
       });
+      const turnFoldExpanded = input.expandedRunIds?.has(turnFold.runId) ?? false;
       nextRows.push({
         kind: "turn-fold",
         id: `turn-fold:${turnFold.runId}`,
@@ -1532,8 +1616,26 @@ export function deriveMessagesTimelineRows(input: {
         runId: turnFold.runId,
         status: turnFold.status,
         duration: turnFold.duration,
-        expanded: input.expandedRunIds?.has(turnFold.runId) ?? false,
+        expanded: turnFoldExpanded,
       });
+      if (!turnFoldExpanded) {
+        const foldedWorkEntries = [...turnFold.hiddenEntryIds].flatMap((entryId) => {
+          const entry = timelineEntryById.get(entryId);
+          return entry?.kind === "work" ? [entry.entry] : [];
+        });
+        const generatedImages = workEntriesInlineToolImages(foldedWorkEntries, new Set(), {
+          generatedOnly: true,
+        });
+        if (generatedImages.length > 0) {
+          nextRows.push({
+            kind: "viewed-images",
+            id: `turn-fold:${turnFold.runId}:generated-images`,
+            createdAt: turnFold.createdAt,
+            paths: [],
+            toolImages: generatedImages,
+          });
+        }
+      }
     }
 
     if (collapsedEntryIds.has(timelineEntry.id)) {
@@ -1988,6 +2090,31 @@ export function deriveMessagesTimelineRows(input: {
     }
   }
 
+  const visibleAssistantTextsByRunId = new Map<RunId, string[]>();
+  for (const row of nextRows) {
+    if (row.kind !== "message" || row.message.role !== "assistant" || !row.message.runId) {
+      continue;
+    }
+    const text = row.message.text?.trim();
+    if (!text) continue;
+    const bucket = visibleAssistantTextsByRunId.get(row.message.runId);
+    if (bucket) {
+      bucket.push(text);
+    } else {
+      visibleAssistantTextsByRunId.set(row.message.runId, [text]);
+    }
+  }
+  for (let i = 0; i < nextRows.length; i++) {
+    const row = nextRows[i];
+    if (!row || row.kind !== "message" || !row.showAssistantCopyButton || !row.message.runId) {
+      continue;
+    }
+    const segments = visibleAssistantTextsByRunId.get(row.message.runId);
+    if (segments && segments.length > 1) {
+      nextRows[i] = { ...row, assistantCopyText: segments.join("\n\n") };
+    }
+  }
+
   const result = placeCloudRunCard(
     attachTrailingToolGroupsToAssistant(
       attachTurnThreadCards(nextRows, timelineEntries, collapsedFoldMemberIds),
@@ -2189,7 +2316,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.projectedItem === bm.projectedItem &&
         a.message === bm.message &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
-        a.assistantCopyStreaming === bm.assistantCopyStreaming
+        a.assistantCopyStreaming === bm.assistantCopyStreaming &&
+        a.assistantCopyText === bm.assistantCopyText
       );
     }
 
@@ -2226,10 +2354,20 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "viewed-images": {
       const bv = b as typeof a;
+      const aTool = a.toolImages ?? [];
+      const bTool = bv.toolImages ?? [];
       return (
         a.createdAt === bv.createdAt &&
         a.paths.length === bv.paths.length &&
-        a.paths.every((path, index) => path === bv.paths[index])
+        a.paths.every((path, index) => path === bv.paths[index]) &&
+        aTool.length === bTool.length &&
+        aTool.every(
+          (img, index) =>
+            img.threadId === bTool[index]?.threadId &&
+            img.itemId === bTool[index]?.itemId &&
+            img.index === bTool[index]?.index &&
+            img.label === bTool[index]?.label,
+        )
       );
     }
 
@@ -2312,6 +2450,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.suppressEmptyResponse === bm.suppressEmptyResponse &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
         a.assistantCopyStreaming === bm.assistantCopyStreaming &&
+        a.assistantCopyText === bm.assistantCopyText &&
         a.assistantTurnDiffSummary === bm.assistantTurnDiffSummary &&
         a.revertTurnCount === bm.revertTurnCount
       );

@@ -12,6 +12,7 @@ pub mod host_diagnostics;
 pub mod host_log;
 pub mod mcp_telemetry;
 pub mod storage;
+pub mod storage_measure;
 pub mod strays;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -20,8 +21,8 @@ pub mod test_support;
 mod tests;
 
 pub use host_diagnostics::{
-    HostDiagnostics, HostDiagnosticsOptions, HostDiagnosticsSnapshot, MemoryWithdrawalCounts,
-    StallSummary,
+    DataDirVolumeProblem, HostDiagnostics, HostDiagnosticsOptions, HostDiagnosticsSnapshot,
+    MemoryWithdrawalCounts, StallSummary,
 };
 pub use host_log::{
     DEFAULT_RING_CAPACITY, HOST_LOG_MAX_BYTES, HOST_LOG_MAX_FILES, HostLogEntry, HostLogLayer,

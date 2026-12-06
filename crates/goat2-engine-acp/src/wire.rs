@@ -56,8 +56,13 @@ pub struct InitializeInfo {
     /// `agentCapabilities.auth.logout`: the agent supports ACP `logout`.
     pub auth_logout: bool,
     pub auth_methods: Vec<AuthMethodInfo>,
-    /// `agentCapabilities._meta` (Antigravity advertises `antigravity.systemPrompt.append` here).
+    /// `agentCapabilities._meta` (Antigravity advertises `antigravity.systemPrompt.append` and
+    /// `antigravity.autoReview` here).
     pub capabilities_meta: Option<Value>,
+    /// `agentCapabilities._meta.antigravity.autoReview` (`agy 1.5.25+`): whether the agent
+    /// attaches `_meta.antigravity.autoReview` decisions to `tool_call` and
+    /// `session/request_permission` payloads.
+    pub antigravity_auto_review: bool,
     /// Layer-1 runtime capability probe: native Code Mode flag extracted from
     /// `agentCapabilities._meta` or `agentCapabilities` (`D-2026-12-01-R` §9.5 #4).
     pub native_code_mode: Option<bool>,
@@ -156,6 +161,11 @@ impl InitializeInfo {
             auth_logout: present(caps.get("auth").and_then(|a| a.get("logout"))),
             auth_methods,
             capabilities_meta: caps.get("_meta").filter(|v| !v.is_null()).cloned(),
+            antigravity_auto_review: caps
+                .get("_meta")
+                .and_then(|meta| meta.pointer("/antigravity/autoReview"))
+                .and_then(Value::as_bool)
+                == Some(true),
             native_code_mode: extract_acp_native_code_mode(value),
             raw: value.clone(),
         }
@@ -481,5 +491,41 @@ mod tests {
             })),
             None
         );
+    }
+
+    #[test]
+    fn reads_antigravity_auto_review_capability() {
+        let enabled = InitializeInfo::from_value(&json!({
+            "protocolVersion": 2,
+            "agentInfo": {"name": "antigravity-acp", "version": "1.5.25"},
+            "agentCapabilities": {
+                "_meta": {
+                    "antigravity": {
+                        "systemPrompt": {"append": true},
+                        "autoReview": true
+                    }
+                }
+            }
+        }));
+        assert!(enabled.antigravity_auto_review);
+        assert_eq!(enabled.protocol_version, 2);
+
+        let disabled = InitializeInfo::from_value(&json!({
+            "protocolVersion": 2,
+            "agentCapabilities": {
+                "_meta": {
+                    "antigravity": {
+                        "autoReview": false
+                    }
+                }
+            }
+        }));
+        assert!(!disabled.antigravity_auto_review);
+
+        let absent = InitializeInfo::from_value(&json!({
+            "protocolVersion": 2,
+            "agentCapabilities": {}
+        }));
+        assert!(!absent.antigravity_auto_review);
     }
 }

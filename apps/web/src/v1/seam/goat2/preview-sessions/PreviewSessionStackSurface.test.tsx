@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
+import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -80,5 +81,59 @@ describe("PreviewSessionStackSurface portaled Details placement after resize", (
     });
 
     expect(Number.parseFloat(stack().style.top)).toBeGreaterThanOrEqual(140 + 160 + 11);
+  });
+
+  it("auto-hides on narrow viewports where the card gutter does not fit and restores when widened (DF-506)", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 900 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanup = () => {
+      act(() => root.unmount());
+      host.remove();
+      usePreviewSessionStack.setState({ narrow: false });
+    };
+
+    let paneWidth = 900;
+    await act(async () => {
+      root.render(
+        <div data-chat-column="">
+          <header data-chat-header="">Thread</header>
+          <PreviewSessionStackSurface anchorKey="narrow-test">
+            <aside style={{ width: 240, height: 100 }}>Card</aside>
+          </PreviewSessionStackSurface>
+        </div>,
+      );
+    });
+
+    const header = host.querySelector<HTMLElement>("[data-chat-header]")!;
+    header.getBoundingClientRect = () => new DOMRect(0, 0, paneWidth, 40);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("resize"));
+    });
+
+    const stack = () => host.querySelector<HTMLElement>("[data-agent-screen-stack-position]")!;
+    expect(stack().hidden).toBe(true);
+    expect(stack().getAttribute("data-agent-screen-stack-narrow")).toBe("true");
+    expect(usePreviewSessionStack.getState().narrow).toBe(true);
+
+    // Widening pane restores stack visibility.
+    paneWidth = 1500;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1500 });
+    await act(async () => {
+      window.dispatchEvent(new Event("resize"));
+    });
+
+    expect(stack().hidden).toBe(false);
+    expect(stack().getAttribute("data-agent-screen-stack-narrow")).toBeNull();
+    expect(usePreviewSessionStack.getState().narrow).toBe(false);
   });
 });

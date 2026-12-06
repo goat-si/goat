@@ -46,17 +46,22 @@ let fake: FakeHost
 let client: HostClient
 let root: Root
 let host: HTMLDivElement
+let ui: UiStore
 
 beforeAll(async () => {
   await page.viewport(1440, 900)
   fake = new FakeHost(withPerfThreads(demoWorld()))
   client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: 'integration' })
-  const ui = new UiStore({ mode: 'threads', threadId: 'perf-thread-40', sidebarOpen: true }, null)
+  ui = new UiStore({ mode: 'threads', threadId: 'perf-thread-40', sidebarOpen: true }, null)
   host = document.createElement('div'); host.style.cssText = 'width:1440px;height:900px'; document.body.append(host)
   root = createRoot(host)
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1I18n><App ui={ui} scene={null} /></V1I18n></HostProvider>)
   await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="sidebar-row-card"]').length).toBeGreaterThan(5), { timeout: 20000 })
   await vi.waitFor(() => expect(document.querySelector('[data-timeline="perf-thread-40"]')).not.toBeNull(), { timeout: 20000 })
+  // Move pointer away from sidebar TooltipTriggers and let any Base UI Tooltip delay timer settle
+  // before enabling render diagnosis, preventing spurious c2 TooltipRoot commits on Linux CI.
+  document.body.dispatchEvent(new PointerEvent('pointermove', { clientX: 1439, clientY: 899, bubbles: true }))
+  await quiet(700)
   setRenderDiagnosis(true, ['SortableThreadRow', 'SidebarThreadRow', 'SidebarThreadHoverPreview', 'Goat2SidebarLaunchGroup', 'ThreadSidebarList'])
 }, 60000)
 
@@ -70,9 +75,8 @@ it('loads the profiled world: 140 cards, 11 running, with folded launches', () =
   expect(document.querySelector('[data-sidebar-row="' + perfLaunchedId(0, 0) + '"]')).toBeNull()
 })
 
-// Where an update may start: the sidebar's own cards subscription, and the workspace's effect-only card sync (renders
-// nothing). Everything else (the workspace, the thread screen, the timeline, app-root coordinators) must not wake.
-const ALLOWED_ORIGINS = new Set(['ThreadSidebarCards', 'WorkspaceCardSync'])
+// A changed visible row wakes the sidebar. Read synchronization observes the host without a React render.
+const ALLOWED_ORIGINS = new Set(['ThreadSidebarCards'])
 const THREAD_SCREEN = ['Workspace', 'ThreadMode', 'ThreadColumn', 'UserMessageRow', 'AssistantMessageTimelineRow', 'MarkdownParagraph']
 const ROWS = ['SidebarRowItem', 'SidebarThreadHoverPreview', 'SortableThreadRow', 'SidebarThreadRow']
 const rendered = (counts: RenderCounts, names: ReadonlyArray<string>) => names.reduce((n, name) => n + (counts.byName.get(name) ?? 0), 0)
@@ -120,4 +124,22 @@ it('measures the open settled shelf', async () => {
   await quiet()
   console.log('SHELF ALL rows=' + rows() + ' elements=' + document.querySelectorAll('body *').length + ' willChange=' + willChange() + ' (open: ' + openWillChange + ')')
   console.log('SHELF rows closed=' + closed + ' open=' + rows() + ' showMore=' + more + ' elements=' + document.querySelectorAll('body *').length + ' openRenders=' + opened.total + ' changeRenders=' + change.total)
+})
+
+it('keeps the new-thread draft quiet while the sidebar updates and can open a thread', async () => {
+  ui.set({ threadId: null })
+  await quiet()
+  const rowFor = (id: string) => document.querySelector<HTMLElement>(`[data-sidebar-row$=":${id}"]`)
+  const running = Object.values(client.getSnapshot().state.cards).find((c) => c.status === 'running' && rowFor(c.id))!
+  expect(running).toBeDefined()
+  const counts = await measure('new draft unrelated card change', () => fake.setCardContextUsage(running.id, { usedTokens: 8765 }))
+  expect(client.getSnapshot().state.cards[running.id]?.contextUsage?.usedTokens).toBe(8765)
+  expect(counts.byName.get('ThreadMode') ?? 0, topRenders(counts, 30)).toBe(0)
+  expect(counts.byName.get('ThreadColumn') ?? 0, topRenders(counts, 30)).toBe(0)
+  expect(counts.byName.get('SidebarThreadRow') ?? 0).toBeGreaterThan(0)
+  const row = rowFor(running.id)
+  expect(row).not.toBeNull()
+  row!.click()
+  await vi.waitFor(() => expect(ui.get().threadId).toBe(running.id))
+  await vi.waitFor(() => expect(document.querySelector(`[data-timeline="${running.id}"]`)).not.toBeNull())
 })

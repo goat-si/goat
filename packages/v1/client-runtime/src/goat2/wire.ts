@@ -1,6 +1,6 @@
 import { Cause, Data, Effect, Queue, Stream } from "effect";
 import type * as Socket from "effect/socket/Socket";
-import { HOST_FRAME_MAX_BYTES, type UsageLedgerSnapshot } from "@goat2/contracts-rs";
+import { HOST_FRAME_MAX_BYTES, type MachineRef, type UsageLedgerSnapshot } from "@goat2/contracts-rs";
 import { decodePhoneHello } from "./frames.ts";
 import { ConnectionTransientError } from "../connection/model.ts";
 import { utf8ByteLength } from "./utf8.ts";
@@ -34,7 +34,9 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   appearance_updated: true,
   attention: true,
   bot_changed: true,
+  bot_proposal_changed: true,
   bot_removed: true,
+  bot_work_changed: true,
   card_changed: true,
   card_removed: true,
   cards_caught_up: true,
@@ -55,6 +57,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   item_started: true,
   keybindings_updated: true,
   launch_fold: true,
+  live_view_control_changed: true,
   memory_status: true,
   mesh_hello: true,
   page: true,
@@ -83,6 +86,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   thread_usage: true,
   usage: true,
   vcs_branch_changed: true,
+  vcs_commits: true,
   vcs_diff: true,
   vcs_diff_file_contents: true,
   vcs_patch: true,
@@ -110,7 +114,11 @@ const uuid = () => {
 // 3x (90s) before dropping a silent peer; match that 90s ceiling here so cellular handovers do
 // not tear down healthy Pen sockets (unanswered requests still trigger the 2.5s watchdog).
 export const HOST_SILENCE_TIMEOUT_MS = 90_000;
-export const exceedsHostFrameLimit = (data: string) => data.length > HOST_FRAME_MAX_BYTES || utf8ByteLength(data, HOST_FRAME_MAX_BYTES) > HOST_FRAME_MAX_BYTES;
+// Every UTF-16 code unit encodes to at most 3 UTF-8 bytes, so data.length * 3 <= limit
+// proves the frame fits in O(1) without scanning every character on Hermes.
+export const exceedsHostFrameLimit = (data: string) =>
+  data.length * 3 > HOST_FRAME_MAX_BYTES &&
+  (data.length > HOST_FRAME_MAX_BYTES || utf8ByteLength(data, HOST_FRAME_MAX_BYTES) > HOST_FRAME_MAX_BYTES);
 export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly newId?: () => string; readonly silenceTimeoutMs?: number; readonly hostNodeId?: string } = {}) => Effect.acquireRelease(Effect.sync(() => {
   // This wire, once built: remote machine names are remembered per wire (remoteThreadIdentity.ts rememberRemoteMachine).
   let self: object | null = null;
@@ -129,6 +137,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   let receivedHostStatus = false;
   /** Host status remoteThreadCommands: the paired host forwards change_thread, queue edits, rename, settle... */
   let remoteThreadCommandsSupported: boolean | null = null;
+  /** Host status remoteThreadWorkspace: the paired host forwards workspace operations. */
+  let remoteThreadWorkspaceSupported: boolean | null = null;
+  let remoteMergeAndReceiptsSupported: boolean | null = null;
+  let remoteRemoveWorktreeSupported: boolean | null = null;
   let remoteDeleteArchiveSupported: boolean | null = null;
   let remotePanelsSupported: boolean | null = null;
   let softDeleteReceipts: boolean | null = null;
@@ -140,6 +152,8 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   let remoteSkillsSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply model overrides and approved fallbacks; null before a status. */
   let botModelPolicySupported: boolean | null = null;
+  /** host_status.slackChannel: the host runs Slack (its phone socket serves it only with the slack_channel capability). */
+  let slackChannelSupported: boolean | null = null;
   let closedError: Goat2WireClosedError | undefined;
   let firstError: Goat2WireError | undefined;
   let count = 0;
@@ -174,6 +188,9 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     for (const waiter of statusWaiters) waiter();
     statusWaiters.clear();
     remoteThreadCommandsSupported = null;
+    remoteThreadWorkspaceSupported = null;
+    remoteMergeAndReceiptsSupported = null;
+    remoteRemoveWorktreeSupported = null;
     remoteDeleteArchiveSupported = null;
     remotePanelsSupported = null;
     softDeleteReceipts = null;
@@ -182,6 +199,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     remoteAssetsSupported = null;
     remoteSkillsSupported = null;
     botModelPolicySupported = null;
+    slackChannelSupported = null;
     for (const cb of helloWaiters) cb(firstError ?? error);
     for (const cb of closeWaiters) cb(error);
     for (const p of requests.values()) p.close(error);
@@ -198,7 +216,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (closedError) return closedError;
     let data: string;
     try { data = JSON.stringify(frame); } catch { return new Goat2WireError({ message: "Cannot serialize frame" }); }
-    if (utf8ByteLength(data, CLIENT_FRAME_MAX_BYTES) > CLIENT_FRAME_MAX_BYTES) return new Goat2WireError({ message: "Outbound frame exceeds 8 MiB" });
+    if (
+      data.length * 3 > CLIENT_FRAME_MAX_BYTES &&
+      (data.length > CLIENT_FRAME_MAX_BYTES || utf8ByteLength(data, CLIENT_FRAME_MAX_BYTES) > CLIENT_FRAME_MAX_BYTES)
+    ) return new Goat2WireError({ message: "Outbound frame exceeds 8 MiB" });
     if (socket.readyState !== 1) return new Goat2WireError({ message: "Socket is not open" });
     try { socket.send(data); } catch { return new Goat2WireError({ message: "Socket send failed" }); }
   };
@@ -229,6 +250,9 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       for (const waiter of statusWaiters) waiter();
       statusWaiters.clear();
       remoteThreadCommandsSupported = frame.remoteThreadCommands === true;
+      remoteThreadWorkspaceSupported = frame.remoteThreadWorkspace === true;
+      remoteMergeAndReceiptsSupported = frame.remoteMergeAndReceipts === true;
+      remoteRemoveWorktreeSupported = frame.remoteRemoveWorktree === true;
       remoteDeleteArchiveSupported = frame.remoteDeleteArchive === true;
       remotePanelsSupported = frame.remotePanels === true;
       softDeleteReceipts = typeof frame.softDeleteReceipts === "boolean" ? frame.softDeleteReceipts : null;
@@ -237,6 +261,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       remoteAssetsSupported = frame.remoteAssets === true;
       remoteSkillsSupported = frame.remoteSkills === true;
       botModelPolicySupported = hostStatusBotModelPolicy(frame);
+      slackChannelSupported = frame.slackChannel === true;
     }
     if (frame.type === "ping") { const error = sendNow({ type: "pong", at: frame.at }); if (error) fail("Could not send pong"); return; }
     if (frame.type === "computer_use_state") {
@@ -357,7 +382,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     const subId = newId();
     yield* Effect.acquireRelease(Effect.sync(() => {
       subscriptions.set(subId, { receive: frame => {
-        if (frame.type === "error") { subscriptions.delete(subId); Queue.failCauseUnsafe(queue, Cause.fail(new Goat2SubscriptionError({ code: frame.code, message: frame.message }))); }
+        if (frame.type === "error" && !(body.type === "subscribe_thread" && frame.code === "owner_stream_lagged")) { subscriptions.delete(subId); Queue.failCauseUnsafe(queue, Cause.fail(new Goat2SubscriptionError({ code: frame.code, message: frame.message }))); }
         else Queue.offerUnsafe(queue, frame);
       }, close: e => { Queue.failCauseUnsafe(queue, Cause.fail(e)); } });
     }), () => Effect.sync(() => { pendingSubscriptions.delete(subId); subscriptions.delete(subId); if (!closedError) sendNow({ type: "unsubscribe", subId }); }));
@@ -429,7 +454,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     statusWaiters.add(finishWait);
     return Effect.sync(() => { clearTimeout(deadline); statusWaiters.delete(finishWait); });
   });
-  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, botModelPolicy: () => botModelPolicySupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteThreadWorkspace: () => remoteThreadWorkspaceSupported, remoteRemoveWorktree: () => remoteRemoveWorktreeSupported, remoteMergeAndReceipts: () => remoteMergeAndReceiptsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
@@ -447,7 +472,7 @@ const REMOTE_PANEL_TYPES = new Set([
   "workspace_list_entries", "workspace_read_file", "workspace_write_file", "workspace_git_status",
   "workspace_search_entries", "workspace_search_contents", "subscribe_workspace", "terminal_open",
   "terminal_list", "terminal_close", "terminal_clear", "terminal_restart", "terminal_input", "terminal_resize",
-  "subscribe_terminal", "vcs_diff", "vcs_patch", "list_refs", "git_status", "git_run_action", "git_pull",
+  "subscribe_terminal", "vcs_commits", "vcs_diff", "vcs_patch", "list_refs", "git_status", "git_run_action", "git_pull",
   "git_create_branch", "git_checkout_branch", "git_delete_branch", "forge_providers", "pull_request_list",
   "pull_request_run_action",
   "pull_request_update",
@@ -466,14 +491,30 @@ const REMOTE_PANEL_TYPES = new Set([
 ]);
 
 export function scopeRemoteThreadCommand<T extends { readonly type: string }>(body: T, wire?: object): T | Goat2CommandError {
-  const threadId = (body as { readonly threadId?: unknown }).threadId;
-  if (typeof threadId !== "string" || decodeRemoteMachineThreadId(threadId) === null) return body;
-  const target = wireThread(threadId, wire);
+  const address = body as { readonly threadId?: string; readonly targetThreadId?: string; readonly machine?: MachineRef };
+  if (typeof address.threadId !== "string") return body;
+  const source = wireThread(address.threadId, wire);
+  const machine = address.machine ?? source.machine;
+  if (body.type === "memory_turn_receipt" && source.machine && source.machine.nodeId !== machine?.nodeId) {
+    return new Goat2CommandError({ code: "failed_precondition", reason: "conflicting_machine",
+      message: "The memory receipt must be read from its thread’s machine." });
+  }
+  if (body.type === "merge_back" && typeof address.targetThreadId === "string") {
+    const target = decodeRemoteMachineThreadId(address.targetThreadId);
+    if ((target && target.nodeId !== machine?.nodeId) ||
+        (source.machine && source.machine.nodeId !== machine?.nodeId)) {
+      return new Goat2CommandError({ code: "failed_precondition", reason: "cross_machine_merge",
+        message: "Merge-back requires the fork and its origin to be on the same machine." });
+    }
+    if (target) body = { ...body, targetThreadId: target.threadId };
+  }
+  if (!source.machine && !(machine && (body.type === "merge_back" || body.type === "memory_turn_receipt"))) return body;
+  const target = { threadId: source.threadId, machine };
   if (REMOTE_PANEL_TYPES.has(body.type) && (wire as { remotePanels?: () => boolean | null } | undefined)?.remotePanels?.() !== true) {
     return new Goat2CommandError({ code: "failed_precondition", reason: "remote_unsupported", message: `Update GOAT 2 on the paired host to use panels on ${target.machine?.name ?? "the remote machine"}.` });
   }
-  const flags = wire as { readonly remoteThreadCommands?: () => boolean | null; readonly remoteSecretAnswers?: () => boolean | null; readonly remoteAssets?: () => boolean | null; readonly remoteSkills?: () => boolean | null } | undefined;
-  const op = remoteThreadOp(body.type, { remoteThreadCommands: flags?.remoteThreadCommands?.() ?? null, remoteSecretAnswers: flags?.remoteSecretAnswers?.() ?? null, remoteAssets: flags?.remoteAssets?.() ?? null, remoteSkills: flags?.remoteSkills?.() ?? null });
+  const flags = wire as { readonly remoteThreadCommands?: () => boolean | null; readonly remoteThreadWorkspace?: () => boolean | null; readonly remoteRemoveWorktree?: () => boolean | null; readonly remoteMergeAndReceipts?: () => boolean | null; readonly remoteSecretAnswers?: () => boolean | null; readonly remoteAssets?: () => boolean | null; readonly remoteSkills?: () => boolean | null } | undefined;
+  const op = remoteThreadOp(body.type, { remoteThreadCommands: flags?.remoteThreadCommands?.() ?? null, remoteThreadWorkspace: flags?.remoteThreadWorkspace?.() ?? null, remoteRemoveWorktree: flags?.remoteRemoveWorktree?.() ?? null, remoteMergeAndReceipts: flags?.remoteMergeAndReceipts?.() ?? null, remoteSecretAnswers: flags?.remoteSecretAnswers?.() ?? null, remoteAssets: flags?.remoteAssets?.() ?? null, remoteSkills: flags?.remoteSkills?.() ?? null });
   if (op?.remote === "owner") {
     const explicit = (body as { readonly machine?: unknown }).machine;
     return { ...body, threadId: target.threadId, ...(explicit ? {} : { machine: target.machine }) } as T;

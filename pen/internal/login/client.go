@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -23,9 +25,38 @@ type Client struct {
 	After func(time.Duration) <-chan time.Time
 }
 
-// New is a client for the service at url.
-func New(url string) *Client {
-	return &Client{URL: strings.TrimRight(url, "/"), HTTP: &http.Client{Timeout: 30 * time.Second}}
+// New is a client for the service at url. Redirects are refused so Bearer tokens, Ed25519 proofs,
+// and invite codes are never forwarded to another origin or downgraded over plain HTTP.
+func New(rawURL string) *Client {
+	return &Client{
+		URL: strings.TrimRight(rawURL, "/"),
+		HTTP: &http.Client{
+			Timeout: 30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
+}
+
+func canSendBearerToHTTP(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return u.Hostname() != ""
+	case "http":
+		host := u.Hostname()
+		if strings.EqualFold(host, "localhost") {
+			return true
+		}
+		ip := net.ParseIP(host)
+		return ip != nil && ip.IsLoopback()
+	default:
+		return false
+	}
 }
 
 // Start is the device/start answer.
@@ -106,6 +137,12 @@ var (
 	ErrAccountNotFound = errors.New("account not found")
 	// ErrEmailConflict is a 409 when an email collides with another account during sign-in or linking.
 	ErrEmailConflict = errors.New("this email is already associated with another account")
+	// Early-access redemption errors (EA-M3.2).
+	ErrInvalidEarlyAccessCode   = errors.New("invalid early-access invite code")
+	ErrExpiredEarlyAccessCode   = errors.New("this early-access invite code has expired")
+	ErrExhaustedEarlyAccessCode = errors.New("this early-access invite code has already reached its usage limit")
+	ErrRevokedEarlyAccessCode   = errors.New("this early-access invite code has been revoked")
+	ErrAlreadyRedeemedEarly     = errors.New("this account has already redeemed early access")
 )
 
 // ConflictError is a structured HTTP 409 Conflict from the login service. It wraps its matching
@@ -178,6 +215,14 @@ func parseConflictError(body []byte, fallbackSentinel error) error {
 		sentinel = ErrAccountDeleting
 	case "email_conflict", "email_in_use":
 		sentinel = ErrEmailConflict
+	case "already_redeemed":
+		sentinel = ErrAlreadyRedeemedEarly
+	case "code_exhausted":
+		sentinel = ErrExhaustedEarlyAccessCode
+	case "code_revoked":
+		sentinel = ErrRevokedEarlyAccessCode
+	case "code_expired":
+		sentinel = ErrExpiredEarlyAccessCode
 	}
 	return &ConflictError{
 		Code:              code,
@@ -557,4 +602,159 @@ func (c *Client) Forget(ctx context.Context, id *ident.Identity, nodeID string, 
 		return &HTTPError{Status: code, Body: string(body)}
 	}
 	return nil
+}
+
+// EarlyAccessStatus is the outcome of POST /v1/early-access/redeem and GET /v1/early-access/status.
+// Matches goat-cloud/src/worker.ts canonical JSON fields. Nil MaxHosts/MaxPhones with RelayAllowed=true
+// (e.g. tier "ultra" phones) indicates unlimited slots; CapBytes == 0 with Unmetered/RelayAllowed=true
+// indicates an unmetered monthly relay quota.
+type EarlyAccessStatus struct {
+	Redeemed       bool   `json:"redeemed,omitempty"`
+	AccountID      string `json:"accountId,omitempty"`
+	Status         string `json:"status,omitempty"`
+	RelayAllowed   bool   `json:"relayAllowed"`
+	Tier           string `json:"tier,omitempty"`
+	CapGibPerMonth *int   `json:"capGibPerMonth,omitempty"`
+	CapBytes       uint64 `json:"capBytes,omitempty"`
+	Unmetered      bool   `json:"unmetered,omitempty"`
+	MaxHosts       *int   `json:"maxHosts,omitempty"`
+	MaxPhones      *int   `json:"maxPhones,omitempty"`
+	AllowProxy     bool   `json:"allowProxy,omitempty"`
+	MaxRateMibS    int    `json:"maxRateMibS,omitempty"`
+	ActiveHosts    int    `json:"activeHosts,omitempty"`
+	ActivePhones   int    `json:"activePhones,omitempty"`
+	RedeemedAt     int64  `json:"redeemedAt,omitempty"`
+	Entitlement    string `json:"entitlement,omitempty"`
+}
+
+func normalizeEarlyAccessStatus(out *EarlyAccessStatus) {
+	if !out.RelayAllowed || strings.EqualFold(out.Tier, "waitlist") {
+		out.Status = "waitlist"
+		return
+	}
+	if out.Status == "" {
+		out.Status = "early_access"
+	}
+}
+
+func (c *Client) sendJSONWithHeaders(ctx context.Context, method, path string, body any, headers http.Header) (int, []byte, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return 0, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.URL+path, bytes.NewReader(b))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, vals := range headers {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	return c.do(req)
+}
+
+// RedeemEarlyAccessCode redeems a GOAT-XXXX-XXXX invite code via POST /v1/early-access/redeem.
+// Authenticates with Authorization: Bearer <bearerToken> when provided (required for unregistered
+// waitlist accounts) and/or Ed25519 node PoP (accountId + RedeemEarlyAccessMessage(accountID, code, ts)).
+// If Bearer returns 401 (e.g. expired JWT) and valid node PoP credentials are available, it retries once with PoP.
+func (c *Client) RedeemEarlyAccessCode(ctx context.Context, id *ident.Identity, accountID, bearerToken, code string, now time.Time) (EarlyAccessStatus, error) {
+	normalized := NormalizeEarlyAccessCode(code)
+	if !ValidEarlyAccessCode(normalized) {
+		return EarlyAccessStatus{}, ErrInvalidEarlyAccessCode
+	}
+	bearer := strings.TrimSpace(bearerToken)
+	acctID := strings.TrimSpace(accountID)
+	hasPop := id != nil && ValidAccountID(acctID)
+	if bearer == "" && !hasPop {
+		return EarlyAccessStatus{}, errors.New("login: bearer entitlement token or signed-in node identity is required")
+	}
+	if bearer != "" && !canSendBearerToHTTP(c.URL) {
+		return EarlyAccessStatus{}, errors.New("login: bearer auth requires https (or loopback http)")
+	}
+	buildBody := func() map[string]any {
+		reqBody := map[string]any{"code": normalized}
+		if hasPop {
+			ts := uint64(now.UnixMilli())
+			proof := ed25519.Sign(id.SignPriv, RedeemEarlyAccessMessage(acctID, normalized, ts))
+			reqBody["accountId"] = acctID
+			reqBody["by"] = ident.B64.EncodeToString(id.SignPub)
+			reqBody["ts"] = ts
+			reqBody["proof"] = ident.B64.EncodeToString(proof)
+		}
+		return reqBody
+	}
+
+	var hdr http.Header
+	if bearer != "" {
+		hdr = http.Header{"Authorization": {"Bearer " + bearer}}
+	}
+	status, body, err := c.sendJSONWithHeaders(ctx, http.MethodPost, "/v1/early-access/redeem", buildBody(), hdr)
+	if err != nil {
+		return EarlyAccessStatus{}, err
+	}
+	if status == http.StatusUnauthorized && bearer != "" && hasPop {
+		status, body, err = c.sendJSONWithHeaders(ctx, http.MethodPost, "/v1/early-access/redeem", buildBody(), nil)
+		if err != nil {
+			return EarlyAccessStatus{}, err
+		}
+	}
+	switch status {
+	case http.StatusOK:
+		var out EarlyAccessStatus
+		if err := json.Unmarshal(body, &out); err != nil || (!out.Redeemed && out.Status == "" && out.Tier == "") {
+			return EarlyAccessStatus{}, fmt.Errorf("login: malformed early-access answer: %v", err)
+		}
+		normalizeEarlyAccessStatus(&out)
+		return out, nil
+	case http.StatusBadRequest, http.StatusNotFound:
+		return EarlyAccessStatus{}, ErrInvalidEarlyAccessCode
+	case http.StatusGone:
+		var raw struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &raw)
+		if raw.Error == "code_revoked" {
+			return EarlyAccessStatus{}, ErrRevokedEarlyAccessCode
+		}
+		return EarlyAccessStatus{}, ErrExpiredEarlyAccessCode
+	case http.StatusConflict:
+		return EarlyAccessStatus{}, parseConflictError(body, ErrAlreadyRedeemedEarly)
+	}
+	return EarlyAccessStatus{}, &HTTPError{Status: status, Body: string(body)}
+}
+
+// EarlyAccessStatus queries GET /v1/early-access/status authenticated via Authorization: Bearer <token>,
+// matching goat-cloud/src/worker.ts authenticateBearerAccount (never placing tokens in URL query params
+// and refusing cleartext non-loopback http:// URLs).
+func (c *Client) EarlyAccessStatus(ctx context.Context, bearerToken string) (EarlyAccessStatus, error) {
+	bearer := strings.TrimSpace(bearerToken)
+	if bearer == "" {
+		return EarlyAccessStatus{}, errors.New("login: bearer entitlement token is required")
+	}
+	if !canSendBearerToHTTP(c.URL) {
+		return EarlyAccessStatus{}, errors.New("login: bearer auth requires https (or loopback http)")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+"/v1/early-access/status", nil)
+	if err != nil {
+		return EarlyAccessStatus{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	status, body, err := c.do(req)
+	if err != nil {
+		return EarlyAccessStatus{}, err
+	}
+	switch status {
+	case http.StatusOK:
+		var out EarlyAccessStatus
+		if err := json.Unmarshal(body, &out); err != nil || (out.Status == "" && out.Tier == "") {
+			return EarlyAccessStatus{}, fmt.Errorf("login: malformed early-access status: %v", err)
+		}
+		normalizeEarlyAccessStatus(&out)
+		return out, nil
+	case http.StatusNotFound:
+		return EarlyAccessStatus{}, ErrAccountNotFound
+	}
+	return EarlyAccessStatus{}, &HTTPError{Status: status, Body: string(body)}
 }

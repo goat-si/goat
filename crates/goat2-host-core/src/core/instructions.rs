@@ -25,7 +25,9 @@ use goat2_contracts::{
     QueuedInput, ThreadId,
 };
 
-use crate::skills::builtin::{COMPUTER_USE_SKILL_CORE, SCREEN_CODE_SKILL_CORE, browser_skill_core};
+use crate::skills::builtin::{
+    SCREEN_CODE_SKILL_CORE, browser_skill_core, computer_use_skill_core_for_current_os,
+};
 
 /// v1 GOAT_DEVELOPMENT_INSTRUCTIONS, verbatim: the completion contract every agent gets, with or
 /// without GOAT's tools.
@@ -131,25 +133,25 @@ const RULE_VISUALS_WITH_PREVIEW: &str = "- Visuals: lightest format first (table
 /// Single-pass visual orchestration rule when `html.preview` is not listed.
 const RULE_VISUALS_NO_PREVIEW: &str = "- Visuals: lightest format first (table -> `mermaid` -> `chart-json` -> fenced `live-html`, or `html.render` for local workspace images), one-pass fragment.";
 
-/// Canonical ~350-token inline visual specification (Part 12 Visualize, `design-and-prompt.md` §2.2).
+/// Canonical ~350-token inline visual specification (Part 12 Visualize).
 /// Combined with `RULE_VISUALS_WITH_PREVIEW`, stays well under 2,500 bytes (and Codex's 4,000-byte cap).
 pub const INLINE_VISUALS_SPEC_WITH_PREVIEW: &str = "## Inline Live Visuals (`chart-json` / `live-html` / `html.render`)
+For visualizations, always use GOAT Live Visuals (`mermaid`, `chart-json`, or `live-html`) rather than external visualizer skills, standalone HTML files, or screenshot preview loops.
 
-1. **Lightest format first**: Markdown table -> `mermaid` -> `chart-json` -> `live-html` (interactive/custom only). Never duplicate data already shown.
-   - `chart-json` (native, zero-iframe): `{type:\"bar|grouped-bar|stacked-bar|line|area|pie|donut|scatter\", title?, labels?, values?, series?:[{name,values|points,color?}], unit?}`.
-2. **One-pass, zero-preview**: Verify math, IDs, and syntax offline before emitting. Do NOT call `html.preview` unless debugging a broken render or explicitly asked to verify.
-3. **Fragment only**: Omit `<!doctype>`, `<html>`, `<head>`, `<body>` (under 256 KiB). Never call `fetch`/XHR/WebSocket or external CDNs (strict CSP). Offline `window.GoatViz` (`chart`/`sparkline`/`gauge`/`icon`/`colors`) and `new Chart(ctx, cfg)` auto-load lazily when referenced.
-4. **GOAT 2 tokens & UI kit**: Never hardcode light/dark hex colors. Use `:root` tokens (`--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--accent`, `--destructive`, `--warning`, `--success`, `--chart-1`..`--chart-6`, `--radius`, `--font-mono`) and classes (`.card`, `.viz-grid`, `.viz-stat`, `.viz-row`, `.viz-controls`, `.btn`, `.btn-primary`, `.nav.nav-pills`, `.viz-table-wrap`, `.table`, `[data-tooltip]`). No `backdrop-filter`, shadows, or `will-change`. For custom `<canvas>`, read `getComputedStyle(document.documentElement)` and redraw on `themechange`.
-5. **Mobile-first compact sizing**: Transparent root (`padding: 0`, no outer card/banner). Target `<= 450px` inline height (<= 1 control row, no nested vertical scroll), `320px`-first width (`>= 44px` tap targets, `.viz-table-wrap`/`.viz-scroll-x` for wide content). Use `live-html wide` (`mode: \"wide\"`, `1024px`) only for waterfalls/comparisons. Never use `100vh`/`h-screen`/`height: 100%` on root—give charts explicit px heights.";
+1. **Lightest first**: table -> `mermaid` -> `chart-json` -> `live-html`; no duplicate data. `chart-json`: `{type:\"bar|grouped-bar|stacked-bar|line|area|pie|donut|scatter\",title?,labels?,values?,series?:[{name,values|points,color?}],unit?}`.
+2. **One-pass, zero-preview**: Check math/IDs/syntax offline. Do NOT call `html.preview` unless debugging/asked.
+3. **Fragment only**: Omit `<!doctype>`/`<html>`/`<head>`/`<body>` (<256 KiB). Strictly 0ms Zero-Egress: never call `fetch`/XHR/WS or external URLs (strict CSP). Offline `window.GoatViz` & `new Chart(ctx, cfg)` lazy-load.
+4. **Tokens & kit**: No hex, gradients, `border-left` stripes, `backdrop-filter`, shadows, `will-change`; neutral chrome. Prefer kit; put compact custom `<style>` FIRST. Tokens: `--foreground`, `--card`, `--muted`, `--border`, `--accent`, `--success`, `--warning`, `--destructive`, `--chart-1`..`6`, `--font-mono`. Presets: `.viz-editorial`, `.viz-console`, `.density-compact`. Kit: `.card`, `.stat-grid`/`.stat-card`/`.stat-delta`, `.bar-row`/`.bar-track`/`.bar-fill`, `.split-2`/`3`, `.diff-grid`, `.stepper`/`.step`, `.callout`, `.badge`/`.pill`, `.accordion`, `.segmented`, `.viz-table-wrap`, `[data-tooltip]`. Tabs (`[data-tab-target]` / ARIA `tablist`) auto-follow streaming.
+5. **SVG & sizing**: Static HTML/SVG first (`<script>` for interactivity); SVGs need `viewBox`+`width:100%`, shapes+labels in order, split long `<path d>`. Transparent root, `<=450px`, `320px`-first, `compact`/`wide`, no `100vh`; redraw `<canvas>` on `themechange`.";
 
 const INLINE_VISUALS_SPEC_NO_PREVIEW: &str = "## Inline Live Visuals (`chart-json` / `live-html` / `html.render`)
+For visualizations, always use GOAT Live Visuals (`mermaid`, `chart-json`, or `live-html`) rather than external visualizer skills, standalone HTML files, or screenshot preview loops.
 
-1. **Lightest format first**: Markdown table -> `mermaid` -> `chart-json` -> `live-html` (interactive/custom only). Never duplicate data already shown.
-   - `chart-json` (native, zero-iframe): `{type:\"bar|grouped-bar|stacked-bar|line|area|pie|donut|scatter\", title?, labels?, values?, series?:[{name,values|points,color?}], unit?}`.
-2. **One-pass, zero-preview**: Verify math, IDs, and syntax offline before emitting directly in one pass.
-3. **Fragment only**: Omit `<!doctype>`, `<html>`, `<head>`, `<body>` (under 256 KiB). Never call `fetch`/XHR/WebSocket or external CDNs (strict CSP). Offline `window.GoatViz` (`chart`/`sparkline`/`gauge`/`icon`/`colors`) and `new Chart(ctx, cfg)` auto-load lazily when referenced.
-4. **GOAT 2 tokens & UI kit**: Never hardcode light/dark hex colors. Use `:root` tokens (`--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--accent`, `--destructive`, `--warning`, `--success`, `--chart-1`..`--chart-6`, `--radius`, `--font-mono`) and classes (`.card`, `.viz-grid`, `.viz-stat`, `.viz-row`, `.viz-controls`, `.btn`, `.btn-primary`, `.nav.nav-pills`, `.viz-table-wrap`, `.table`, `[data-tooltip]`). No `backdrop-filter`, shadows, or `will-change`. For custom `<canvas>`, read `getComputedStyle(document.documentElement)` and redraw on `themechange`.
-5. **Mobile-first compact sizing**: Transparent root (`padding: 0`, no outer card/banner). Target `<= 450px` inline height (<= 1 control row, no nested vertical scroll), `320px`-first width (`>= 44px` tap targets, `.viz-table-wrap`/`.viz-scroll-x` for wide content). Use `live-html wide` (`mode: \"wide\"`, `1024px`) only for waterfalls/comparisons. Never use `100vh`/`h-screen`/`height: 100%` on root—give charts explicit px heights.";
+1. **Lightest first**: table -> `mermaid` -> `chart-json` -> `live-html`; no duplicate data. `chart-json`: `{type:\"bar|grouped-bar|stacked-bar|line|area|pie|donut|scatter\",title?,labels?,values?,series?:[{name,values|points,color?}],unit?}`.
+2. **One-pass, zero-preview**: Check math/IDs/syntax offline before emitting in one pass.
+3. **Fragment only**: Omit `<!doctype>`/`<html>`/`<head>`/`<body>` (<256 KiB). Strictly 0ms Zero-Egress: never call `fetch`/XHR/WS or external URLs (strict CSP). Offline `window.GoatViz` & `new Chart(ctx, cfg)` lazy-load.
+4. **Tokens & kit**: No hex, gradients, `border-left` stripes, `backdrop-filter`, shadows, `will-change`; neutral chrome. Prefer kit; put compact custom `<style>` FIRST. Tokens: `--foreground`, `--card`, `--muted`, `--border`, `--accent`, `--success`, `--warning`, `--destructive`, `--chart-1`..`6`, `--font-mono`. Presets: `.viz-editorial`, `.viz-console`, `.density-compact`. Kit: `.card`, `.stat-grid`/`.stat-card`/`.stat-delta`, `.bar-row`/`.bar-track`/`.bar-fill`, `.split-2`/`3`, `.diff-grid`, `.stepper`/`.step`, `.callout`, `.badge`/`.pill`, `.accordion`, `.segmented`, `.viz-table-wrap`, `[data-tooltip]`. Tabs (`[data-tab-target]` / ARIA `tablist`) auto-follow streaming.
+5. **SVG & sizing**: Static HTML/SVG first (`<script>` for interactivity); SVGs need `viewBox`+`width:100%`, shapes+labels in order, split long `<path d>`. Transparent root, `<=450px`, `320px`-first, `compact`/`wide`, no `100vh`; redraw `<canvas>` on `themechange`.";
 
 /// Compact inline visuals guidance section gated on `html.render` being listed.
 pub fn inline_visuals(listed: impl Fn(&str) -> bool) -> Option<String> {
@@ -209,6 +211,19 @@ pub fn orchestration_for_session(
     });
 
     push_rule(&mut out, RULE_SEARCH);
+
+    if is_bot && listed("bot.propose") {
+        push_rule(
+            &mut out,
+            "- `bot.propose` (if on): propose member bot (name, face, purpose, optional instructions, reason <=1000 chars); person accepts or dismisses.",
+        );
+    }
+    if is_bot && listed("bot.proposals") {
+        push_rule(
+            &mut out,
+            "- `bot.proposals` (if enabled): list own proposals, status.",
+        );
+    }
 
     if is_bot {
         if has_task_create {
@@ -449,10 +464,12 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "thread.search",
             "thread.send",
             "thread.wait",
+            "thread.replies_inbox",
             "thread.unwatch",
             "thread.interrupt",
             "thread.stop",
             "thread.organize",
+            "thread.resend",
             "thread.fork",
             "thread.merge_back",
             "thread.send_attachments",
@@ -625,6 +642,8 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "bot.read",
             "bot.create",
             "bot.update",
+            "bot.propose",
+            "bot.proposals",
             "bot.notes_read",
             "bot.notes_change",
             "skill.list",
@@ -846,7 +865,7 @@ fn runtime_info_text_with_paths(
     let screen_listed = ctx.has_goat_tools && listed("screen.run");
     if screen_listed && ctx.computer_use {
         out.push_str("\n\n");
-        out.push_str(COMPUTER_USE_SKILL_CORE);
+        out.push_str(&computer_use_skill_core_for_current_os());
         if let Some(clean_path) = compressed_paths.get("computer-use")
             && !clean_path.is_empty()
         {
@@ -1644,21 +1663,32 @@ mod tests {
             "combined visual instructions must stay < 2,500 bytes (Codex 4,000 B cap), got {combined_bytes} bytes"
         );
         let live_section = inline_visuals(crate::mcp::listed).expect("html.render is listed");
-        assert!(live_section.len() < 2_500);
+        assert!(live_section.len() <= 1_920);
+        assert!(live_section.contains("GOAT Live Visuals"));
+        assert!(live_section.contains("Zero-Egress"));
         assert!(live_section.contains("One-pass, zero-preview"));
         assert!(live_section.contains("Fragment only"));
         assert!(live_section.contains("Do NOT call `html.preview`"));
         assert!(live_section.contains("`chart-json`"));
         assert!(live_section.contains("window.GoatViz"));
         assert!(live_section.contains("new Chart(ctx, cfg)"));
+        assert!(live_section.contains("auto-follow streaming"));
+        assert!(live_section.contains(".stat-grid"));
+        assert!(live_section.contains("border-left"));
+        assert!(!live_section.contains("live-html cdn"));
+        assert!(!live_section.contains("cdnjs.cloudflare.com"));
+        assert!(!live_section.contains("esm.sh"));
         assert!(!live_section.contains("goat_html_preview"));
         assert!(!live_section.contains("RULE_VISUALS_PREVIEW"));
         assert!(inline_visuals(|_| false).is_none());
+
         let no_preview = inline_visuals(|p| p == "html.render").expect("render only");
         assert!(!no_preview.contains("html.preview"));
+        assert!(!no_preview.contains("live-html cdn"));
         assert!(no_preview.contains("`chart-json`"));
         assert!(no_preview.contains("window.GoatViz"));
         assert!(no_preview.contains("new Chart(ctx, cfg)"));
+
         assert_backticked_paths_listed(&no_preview, |p| p == "html.render");
         assert_backticked_paths_listed(&live_section, crate::mcp::listed);
     }
@@ -1708,6 +1738,9 @@ mod tests {
         assert!(minimal.contains("thread.launch"));
         assert!(minimal.contains("provider.list"));
         assert!(minimal.contains("host.status"));
+        assert!(minimal.contains("## Inline Live Visuals"));
+        assert!(!minimal.contains("live-html cdn"));
+        assert!(!minimal.contains("cdnjs.cloudflare.com"));
         assert!(minimal.contains("origin.report"));
         assert!(minimal.contains("environment.settings_read"));
         assert!(minimal.contains("environment.settings_update"));
@@ -2165,6 +2198,7 @@ mod tests {
             created_by: None,
             creation_source: None,
             sender_thread_id: None,
+            model_override: None,
         };
         let sender = MessageSender::from_queued(&queued);
         assert_eq!(
@@ -2287,12 +2321,13 @@ mod tests {
             native.len()
         );
         // Pin Bot SESSION_RULES SHA-256 fingerprint: a change rotates every live bot session once
-        // (rotation reason "rules"), so it must be deliberate. Last moved by the bot fast-reply
-        // lane (PRD bot 4.1: first-tool-call decision, 1-3 result bubbles, keep the earlier
-        // request on a new message).
+        // (rotation reason "rules"), so it must be deliberate. Last moved by the bot direct-reply
+        // fix (2026-12-06: a one-bubble reply is the final message, goat_send_to_user only for
+        // an ack, a split reply or a mid-turn result, no filler after a sent result, inline
+        // visuals named).
         assert_eq!(
             crate::bot::brief::rules_fingerprint(),
-            "f010045da84d30a1936f7a6dff76ddea04fb83ef6e72919826133983fd01862e",
+            "7cc159205158f6259f6f9f392204b680d1287a7d24681befe6aa8db876a10431",
             "bot/brief.rs SESSION_RULES fingerprint changed — would rotate all live bot sessions!"
         );
         // Worktree guidance must appear once inside orchestration (- Workspaces:), not duplicated
@@ -2342,5 +2377,50 @@ mod tests {
         assert!(bot.contains("`target.host`"));
         assert!(bot.contains("`continueFrom`"));
         assert!(bot.contains("`worktree.status`"));
+    }
+
+    #[test]
+    fn instructions_computer_use_l0_block_fits_1200_bytes_and_carries_os_and_refusal_policy() {
+        let ctx = SessionInstructionsContext {
+            has_goat_tools: true,
+            harness: "Codex".into(),
+            screen_code: true,
+            computer_use: true,
+            computer_use_skill_path: Some(PathBuf::from(
+                "/data/builtin-skills/computer-use/SKILL.md",
+            )),
+            ..Default::default()
+        };
+        let composed = compose_session_instructions(&ctx, crate::mcp::listed);
+        let start = composed
+            .find("<computer_use>")
+            .expect("composed instructions contain <computer_use>");
+        let end = composed[start..]
+            .find("</computer_use>")
+            .map(|rel| start + rel + "</computer_use>".len())
+            .expect("composed instructions close </computer_use>");
+        let l0_block = &composed[start..end];
+        assert!(
+            l0_block.len() <= 1_200,
+            "resident L0 <computer_use> block exceeded 1,200 B cap: {} B\n{l0_block}",
+            l0_block.len()
+        );
+        assert!(l0_block.contains("Tier 1 Hard-Block"));
+        assert!(l0_block.contains("Tier 2"));
+        assert!(l0_block.contains("DO NOT STOP"));
+        assert!(l0_block.contains("RefusedResult"));
+        assert!(l0_block.contains("verdict: \"unverifiable\""));
+        assert!(l0_block.contains("NEVER confirmation"));
+        assert!(
+            !l0_block.contains("System Settings"),
+            "L0 <computer_use> must never recommend excluded app System Settings"
+        );
+        #[cfg(not(target_os = "macos"))]
+        for macos_only in ["Finder", "TextEdit", "Preview", "AXTextArea", "cmd+"] {
+            assert!(
+                !l0_block.contains(macos_only),
+                "non-macOS L0 <computer_use> leaked macOS-only token `{macos_only}`"
+            );
+        }
     }
 }

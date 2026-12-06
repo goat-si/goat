@@ -19,6 +19,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "terminal_restart",
     "terminal_input",
     "terminal_resize",
+    "vcs_commits",
     "vcs_diff",
     "vcs_patch",
     "vcs_diff_file_contents",
@@ -30,7 +31,6 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "git_create_branch",
     "git_checkout_branch",
     "git_prepare_pull_request_thread",
-    "change_thread_workspace",
     "git_init",
     "publish_repository",
     "git_delete_branch",
@@ -144,6 +144,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::TerminalOpen { thread_id, .. }
         | ClientFrame::TerminalOpenTui { thread_id, .. }
         | ClientFrame::TerminalList { thread_id, .. }
+        | ClientFrame::VcsCommits { thread_id, .. }
         | ClientFrame::VcsDiff { thread_id, .. }
         | ClientFrame::VcsPatch { thread_id, .. }
         | ClientFrame::VcsDiffFileContents { thread_id, .. }
@@ -151,8 +152,10 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::LinkThreadPullRequest { thread_id, .. }
         | ClientFrame::UnlinkThreadPullRequest { thread_id, .. }
         | ClientFrame::WatchThreadPullRequest { thread_id, .. }
-        | ClientFrame::SubscribePreviewFrames { thread_id, .. } => Some(thread_id),
-        ClientFrame::ChangeThreadWorkspace { thread_id, .. } => Some(thread_id),
+        | ClientFrame::SubscribePreviewFrames { thread_id, .. }
+        | ClientFrame::LiveViewTakeControl { thread_id, .. }
+        | ClientFrame::LiveViewReleaseControl { thread_id, .. }
+        | ClientFrame::LiveViewInput { thread_id, .. } => Some(thread_id),
         _ => None,
     }
 }
@@ -176,6 +179,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::SubscribeTerminal { machine, .. }
         | ClientFrame::TerminalInput { machine, .. }
         | ClientFrame::TerminalResize { machine, .. }
+        | ClientFrame::VcsCommits { machine, .. }
         | ClientFrame::VcsDiff { machine, .. }
         | ClientFrame::VcsPatch { machine, .. }
         | ClientFrame::VcsDiffFileContents { machine, .. }
@@ -186,7 +190,6 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }
         | ClientFrame::GitPreparePullRequestThread { machine, .. }
-        | ClientFrame::ChangeThreadWorkspace { machine, .. }
         | ClientFrame::GitInit { machine, .. }
         | ClientFrame::PublishRepository { machine, .. }
         | ClientFrame::GitDeleteBranch { machine, .. }
@@ -219,7 +222,10 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::SubscribeVcsBranch { machine, .. }
         | ClientFrame::VcsRefreshUpstream { machine, .. }
         | ClientFrame::RescanGlobalSkills { machine, .. }
-        | ClientFrame::SubscribePreviewFrames { machine, .. } => machine.as_ref(),
+        | ClientFrame::SubscribePreviewFrames { machine, .. }
+        | ClientFrame::LiveViewTakeControl { machine, .. }
+        | ClientFrame::LiveViewReleaseControl { machine, .. }
+        | ClientFrame::LiveViewInput { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }

@@ -77,11 +77,50 @@ type quotaAccount struct {
 	key  string
 	refs int
 
-	mu       sync.Mutex
-	bytes    tokenBucket
-	frames   tokenBucket
-	sessions tokenBucket
-	stats    QuotaStats
+	mu          sync.Mutex
+	bytes       tokenBucket
+	frames      tokenBucket
+	sessions    tokenBucket
+	stats       QuotaStats
+	bytesPerSec float64
+	burstBytes  float64
+}
+
+func (a *quotaAccount) effectiveQuotaLocked(base Quota) Quota {
+	q := base
+	if a.bytesPerSec > 0 {
+		if q.BytesPerSec <= 0 || a.bytesPerSec < q.BytesPerSec {
+			q.BytesPerSec = a.bytesPerSec
+			q.BurstBytes = a.burstBytes
+		}
+	}
+	return q
+}
+
+func (a *quotaAccount) applyEntitlement(ent *Entitlement, now time.Time, base Quota) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ent == nil {
+		a.bytesPerSec = 0
+		a.burstBytes = 0
+		return
+	}
+	rate := ent.EffectiveRateBytesPerSec()
+	if rate <= 0 {
+		a.bytesPerSec = 0
+		a.burstBytes = 0
+		return
+	}
+	a.bytesPerSec = rate
+	a.burstBytes = max(2*rate, 1)
+	if !a.bytes.refilled.IsZero() {
+		q := a.effectiveQuotaLocked(base)
+		burst := effectiveBurst(q.BytesPerSec, q.BurstBytes, 1)
+		a.bytes.refill(now, q.BytesPerSec, burst)
+		if a.bytes.tokens > burst {
+			a.bytes.tokens = burst
+		}
+	}
 }
 
 func (s *Server) quotaEnabled() bool {
@@ -118,9 +157,10 @@ func effectiveBurst(rate, burst, floor float64) float64 {
 	return max(rate, floor)
 }
 
-func (a *quotaAccount) idle(now time.Time, q Quota) bool {
+func (a *quotaAccount) idle(now time.Time, base Quota) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	q := a.effectiveQuotaLocked(base)
 	if !a.bytes.full(now, q.BytesPerSec, effectiveBurst(q.BytesPerSec, q.BurstBytes, 1)) {
 		return false
 	}
@@ -139,13 +179,14 @@ func (a *quotaAccount) totalRejects() uint64 {
 	return a.stats.Total()
 }
 
-func (a *quotaAccount) allowSession(now time.Time, q Quota) bool {
+func (a *quotaAccount) allowSession(now time.Time, base Quota) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	q := a.effectiveQuotaLocked(base)
 	if q.SessionsPerSec <= 0 {
 		return true
 	}
 	burst := effectiveBurst(q.SessionsPerSec, q.BurstSessions, 1)
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.sessions.refill(now, q.SessionsPerSec, burst)
 	if a.sessions.tokens < 1 {
 		a.stats.SessionRejects++
@@ -155,14 +196,15 @@ func (a *quotaAccount) allowSession(now time.Time, q Quota) bool {
 	return true
 }
 
-func (a *quotaAccount) allowFrame(now time.Time, payloadBytes int, q Quota) bool {
+func (a *quotaAccount) allowFrame(now time.Time, payloadBytes int, base Quota) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	q := a.effectiveQuotaLocked(base)
 	checkFrames := q.FramesPerSec > 0
 	checkBytes := q.BytesPerSec > 0 && payloadBytes > 0
 	if !checkFrames && !checkBytes {
 		return true
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if checkFrames {
 		fBurst := effectiveBurst(q.FramesPerSec, q.BurstFrames, 1)
 		a.frames.refill(now, q.FramesPerSec, fBurst)
@@ -219,9 +261,11 @@ func (s *Server) acquireQuotaKeyLocked(key string) *quotaAccount {
 }
 
 // bindRoomQuotaLocked rebinds rm's quota bucket after rm.accountID changes (e.g. on entitlement
-// authentication or anonymous fallback reconnect). Caller holds rm.mu and s.mu.
-func (s *Server) bindRoomQuotaLocked(rm *room) {
-	if !s.quotaEnabled() {
+// authentication or anonymous fallback reconnect) and applies per-account JWT/tier rate shaping.
+// Caller holds rm.mu and s.mu.
+func (s *Server) bindRoomQuotaLocked(rm *room, ent *Entitlement) {
+	entRate := ent.EffectiveRateBytesPerSec()
+	if !s.quotaEnabled() && entRate <= 0 {
 		if rm.quota != nil {
 			s.releaseQuotaLocked(rm.quota)
 			rm.quota = nil
@@ -230,12 +274,14 @@ func (s *Server) bindRoomQuotaLocked(rm *room) {
 	}
 	newKey := s.quotaKeyForRoomLocked(rm)
 	if rm.quota != nil && rm.quota.key == newKey {
+		rm.quota.applyEntitlement(ent, s.traffic.clock(), s.Quota)
 		return
 	}
 	if rm.quota != nil {
 		s.releaseQuotaLocked(rm.quota)
 	}
 	rm.quota = s.acquireQuotaKeyLocked(newKey)
+	rm.quota.applyEntitlement(ent, s.traffic.clock(), s.Quota)
 }
 
 func (s *Server) pruneQuotasLocked(now time.Time) {
@@ -304,11 +350,11 @@ func (s *Server) QuotaRejects(account string) uint64 {
 // quotaAcct returns the room's quotaAccount, attaching it lazily if Quota was enabled after room creation.
 // rm.mu held.
 func (rm *room) quotaAcct() *quotaAccount {
-	if !rm.srv.quotaEnabled() {
-		return nil
-	}
 	if rm.quota != nil {
 		return rm.quota
+	}
+	if !rm.srv.quotaEnabled() {
+		return nil
 	}
 	rm.srv.mu.Lock()
 	rm.quota = rm.srv.acquireQuotaKeyLocked(rm.srv.quotaKeyForRoomLocked(rm))

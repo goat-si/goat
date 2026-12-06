@@ -13,8 +13,13 @@ import { HostProvider } from "../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../host/outbox.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../../../i18n/index.ts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
+import { NewThreadHero } from "./NewThreadHero";
+import { NewThreadToolbar } from "./NewThreadToolbar";
 import { ProjectId } from "@goat/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
+import { __resetKeybindingsForTests, upsertLocalKeybindingRule } from "./keybindingsStore";
+import { dispatchDailyShortcut } from "../../../ui-state/v1ShortcutsDispatch";
+import { DEFAULT_UI } from "../../../ui-state/uiState";
 import { __resetNewThreadDraftForTests, newThreadProject, readNewThreadDraft, setGoat2HostProjects, targetNewThread } from "./newThreadDraft";
 
 const cleanup: Array<() => void> = [];
@@ -23,7 +28,24 @@ afterEach(async () => {
   for (const close of cleanup.splice(0)) await act(async () => close());
   setWebLocaleForTest(null);
   __resetNewThreadDraftForTests();
+  __resetKeybindingsForTests();
   localStorage.clear();
+});
+
+it("cycles available machines with a user-assigned shortcut and wraps", async () => {
+  expect(upsertLocalKeybindingRule({ command: "composer.cycleHost", key: "mod+alt+h" }).ok).toBe(true);
+  await mount();
+  await expect.poll(() => trigger()?.textContent).toBe("This machine");
+  const onKey = (event: KeyboardEvent) => dispatchDailyShortcut(event, {
+    state: { ui: { ...DEFAULT_UI, mode: "threads", threadId: null }, rows: [], main: null, bot: null, cards: {}, projects: [] },
+    client: {} as never, setUi: () => {}, toggleSidebar: () => {}, platform: "Linux", confirmDialogActive: false,
+  });
+  window.addEventListener("keydown", onKey);
+  cleanup.push(() => window.removeEventListener("keydown", onKey));
+  for (const label of ["cc-01", "cc-07", "Mac mini", "Mac Studio", "This machine"]) {
+    await userEvent.keyboard("{Control>}{Alt>}h{/Alt}{/Control}");
+    await expect.poll(() => trigger()?.textContent).toBe(label);
+  }
 });
 
 async function mount() {
@@ -131,11 +153,19 @@ it("lists each machine's projects, finds a machine by project and keeps the proj
   // A machine that cannot take a thread is not asked and shows no project line.
   expect(projectsLine("lidge")).toBeNull();
 
+  // Machines without goat clearly indicate it before you click; machines with goat do not.
+  const absenceText = (key: string) => document.querySelector<HTMLElement>('[data-machine-row="' + key + '"] [data-machine-project-absence]')?.textContent ?? null;
+  await expect.poll(() => absenceText("mini-node")).toBe("Starts without goat");
+  await expect.poll(() => absenceText("cc-07")).toBe("Starts without goat");
+  expect(absenceText("studio-node")).toBeNull();
+  expect(absenceText("cc-01")).toBeNull();
+
   await userEvent.keyboard("remote-api");
   await expect.poll(() => rows().map((row) => row.dataset.machineRow)).toEqual(["studio-node"]);
 
   // cc-01 has the same goat repository in another folder: the new thread stays in goat there.
-  await userEvent.keyboard("{Control>}a{/Control}cc-01");
+  await userEvent.clear(document.activeElement as HTMLInputElement);
+  await userEvent.keyboard("cc-01");
   await expect.poll(() => rows().map((row) => row.dataset.machineRow)).toEqual(["cc-01"]);
   await userEvent.keyboard("{Enter}");
   await expect.poll(() => newThreadProject().workspaceRoot).toBe("/home/ubuntu/goat");
@@ -143,11 +173,66 @@ it("lists each machine's projects, finds a machine by project and keeps the proj
 
   // Mac mini has no goat: the draft there starts without a project; back on this machine it is goat again.
   await openList();
-  await userEvent.keyboard("mini{Enter}");
+  await userEvent.keyboard("mini");
+  await expect.poll(() => rows().map((row) => row.dataset.machineRow)).toEqual(["mini-node"]);
+  await userEvent.keyboard("{Enter}");
   await expect.poll(() => readNewThreadDraft().hostProjects.map((p) => p.id)).toEqual(["site"]);
   expect(newThreadProject().title).toBe("No project");
   await openList();
-  await userEvent.keyboard("This machine{Enter}");
+  await userEvent.keyboard("This machine");
+  await expect.poll(() => rows().map((row) => row.dataset.machineRow)).toEqual(["this-machine"]);
+  await userEvent.keyboard("{Enter}");
   await expect.poll(() => readNewThreadDraft().machine).toBeNull();
   expect(newThreadProject().workspaceRoot).toBe("/Users/jun/code/goat");
+});
+
+it("renders v1 DraftHeroHeadline and styled Workspace control across remote project and worktree switches in Chromium", async () => {
+  setGoat2HostProjects(demoLocalProjects());
+  targetNewThread({ environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make("goat") });
+  const host = new FakeHost(demoWorld(), { now: () => "2026-12-05T00:00:00.000Z" });
+  host.world.machineOptions = demoMachineOptions([]);
+  host.showFleetSnapshot(demoFleetSnapshot());
+  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "machine-picker" });
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  await act(async () => root.render(
+    <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+      <NewThreadHero />
+      <NewThreadToolbar />
+    </HostProvider>,
+  ));
+  cleanup.push(() => { root.unmount(); div.remove(); client.close(); });
+
+  await expect.poll(() => trigger()?.textContent).toBe("This machine");
+  await openList();
+  await userEvent.keyboard("studio");
+  await expect.poll(() => rows().map((row) => row.dataset.machineRow)).toEqual(["studio-node"]);
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => trigger()?.textContent).toBe("Mac Studio");
+  await expect.poll(() => document.querySelector<HTMLElement>("[data-draft-project-trigger]")?.textContent).toContain("goat");
+  expect(document.querySelector('select[aria-label="Project"]')).toBeNull();
+  expect(document.querySelector('select[aria-label="Workspace"]')).toBeNull();
+
+  // Open styled v1 Workspace menu on Mac Studio (goat is in worktreeProjectIds) and switch to New worktree.
+  await expect.poll(() => document.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]')?.textContent).toContain("Local");
+  const workspaceBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]')!;
+  await userEvent.click(workspaceBtn);
+  const findNewWorktreeItem = () =>
+    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((el) => el.textContent?.includes("New worktree")) ?? null;
+  await expect.poll(findNewWorktreeItem).not.toBeNull();
+  await userEvent.click(findNewWorktreeItem()!);
+  await expect.poll(() => workspaceBtn.textContent).toContain("New worktree");
+
+  // Switch project on Mac Studio to non-git remote-api through v1's styled DraftHeroHeadline combobox: stays on Mac Studio and hides Workspace.
+  await userEvent.click(document.querySelector<HTMLElement>("[data-draft-project-trigger]")!);
+  const remoteApiOption = await expect.poll(() =>
+    Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((el) => el.textContent?.includes("remote-api")) ?? null,
+  ).not.toBeNull().then(() =>
+    Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((el) => el.textContent?.includes("remote-api"))!,
+  );
+  await userEvent.click(remoteApiOption);
+  await expect.poll(() => document.querySelector<HTMLElement>("[data-draft-project-trigger]")?.textContent).toContain("remote-api");
+  expect(readNewThreadDraft().machine?.nodeId).toBe("studio-node");
+  await expect.poll(() => document.querySelector('button[aria-label="Workspace"]')).toBeNull();
 });

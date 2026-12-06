@@ -1,6 +1,7 @@
 // React Compiler on, as in v1 (vite.config.ts:408 react({ compiler: true }) with oxc-transform-react ~0.152.0): lifted v1
 // components allocate per render and rely on its memoization (PRD perf audit).
 import react from "@vitejs/plugin-react";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -41,8 +42,45 @@ async function thirdPartyLicenses(): Promise<Plugin> {
 // Workers build as their own graph: lifted v1 workers (P3-F large-file viewer, largeText.worker.ts) resolve v1 paths too.
 // P3-F PDF viewer, as v1 vite.config.ts:379 and :512-518: PDF.js wasm decoders are assets, kept under a fixed versioned
 // name because PDF.js resolves its decoder modules and ICC data relative to wasmUrl.
+/**
+ * Dev-only CSP helper: Vite's React Fast Refresh plugin injects an inline
+ * `<script type="module">` preamble during `vite` dev serve. Hashing only the
+ * dev-injected inline scripts keeps `script-src` free of `'unsafe-inline'` in
+ * dev while leaving production `dist/index.html` strictly external-script-only.
+ */
+function devCspInlineScriptHashesPlugin(): Plugin {
+  return {
+    name: "goat2-dev-csp-inline-script-hashes",
+    apply: "serve",
+    transformIndexHtml: {
+      order: "post",
+      handler(html) {
+        const hashes: string[] = [];
+        for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+          const attrs = match[1] ?? "";
+          const body = match[2] ?? "";
+          if (/\bsrc\s*=/i.test(attrs) || body.length === 0) continue;
+          const digest = createHash("sha256").update(body, "utf8").digest("base64");
+          hashes.push(`'sha256-${digest}'`);
+        }
+        if (hashes.length === 0) return html;
+        return html.replace(
+          /(<meta\b[^>]*http-equiv=["']Content-Security-Policy["'][^>]*content=["'][^"']*\bscript-src\b)([^;"']*)/i,
+          `$1$2 ${hashes.join(" ")}`,
+        );
+      },
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [v1Aliases(webRoot), chunkCycleGuardPlugin(), react({ compiler: true }), thirdPartyLicenses()],
+  plugins: [
+    v1Aliases(webRoot),
+    chunkCycleGuardPlugin(),
+    react({ compiler: true }),
+    devCspInlineScriptHashesPlugin(),
+    thirdPartyLicenses(),
+  ],
   worker: { format: "es", plugins: () => [v1Aliases(webRoot)] },
   assetsInclude: ["**/*.wasm", "**/*.glb"],
   build: {

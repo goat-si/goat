@@ -1,0 +1,17 @@
+{
+  "event": {
+    "action": "down",
+    "button": "left",
+    "buttons": 1,
+    "clickCount": 1,
+    "modifiers": 0,
+    "type": "mouse",
+    "x": 120,
+    "y": 240
+  },
+  "reqId": "req-in-1",
+  "surface": "browser",
+  "tabId": "tab-7",
+  "threadId": "t-1",
+  "type": "live_view_input"
+}

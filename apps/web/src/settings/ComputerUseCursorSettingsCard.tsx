@@ -14,7 +14,6 @@ import {
 } from "../host/computerUseViewModel.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
-import { updateAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { syncHostAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { useCuaCopy, type CuaLocale } from "../v1/seam/goat2/cua/cuaCopy.ts";
 import type { HostSettingsUpdatePatch, ScopedHostSettingsSaveOutcome } from "./scopedHostSettings.ts";
@@ -153,16 +152,12 @@ export function ComputerUseCursorSettingsCard({
   const effectiveNameLabel = pendingPatch?.cursorNameLabel ?? serverValues.cursorNameLabel;
   const effectiveWindowBorder = pendingPatch?.cursorWindowBorder ?? serverValues.cursorWindowBorder;
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Synchronizes resolved host cursor settings into local browser cursor overlay preferences.
+  // oxlint-disable-next-line goat/react-effect-budget -- Synchronizes resolved host cursor settings into unified local and HostClient cursor preferences.
   useEffect(() => {
     if (hostSettings === null || isRemoteScope) return;
-    updateAgentCursorSettings({
-      showAgentCursor: serverValues.showAgentCursor,
-      nameLabel: serverValues.cursorNameLabel,
-      windowBorder: serverValues.cursorWindowBorder,
-      reduceMotion: "system",
-    });
+    syncHostAgentCursorSettings(client, hostSettings);
   }, [
+    client,
     hostSettings,
     isRemoteScope,
     serverValues.showAgentCursor,
@@ -170,16 +165,12 @@ export function ComputerUseCursorSettingsCard({
     serverValues.cursorWindowBorder,
   ]);
 
-  const applyLocalCursorSettings = (values: {
-    readonly showAgentCursor?: boolean;
-    readonly cursorNameLabel?: CursorNameLabelMode;
-    readonly cursorWindowBorder?: boolean;
-  }) => {
-    updateAgentCursorSettings({
-      ...(values.showAgentCursor !== undefined ? { showAgentCursor: values.showAgentCursor } : {}),
-      ...(values.cursorNameLabel !== undefined ? { nameLabel: values.cursorNameLabel } : {}),
-      ...(values.cursorWindowBorder !== undefined ? { windowBorder: values.cursorWindowBorder } : {}),
-      reduceMotion: "system",
+  const applyLocalCursorSettings = (values: CursorSettingsPatch) => {
+    syncHostAgentCursorSettings(client, {
+      ...(hostSettings ?? {}),
+      showAgentCursor: values.showAgentCursor ?? serverValues.showAgentCursor,
+      cursorNameLabel: values.cursorNameLabel ?? serverValues.cursorNameLabel,
+      cursorWindowBorder: values.cursorWindowBorder ?? serverValues.cursorWindowBorder,
     });
   };
 

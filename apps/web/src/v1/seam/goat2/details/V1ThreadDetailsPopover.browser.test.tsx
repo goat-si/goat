@@ -394,9 +394,13 @@ it("shows live provider usage and hides it whenever the real feed is disconnecte
   await userEvent.click(button);
   const limits = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [aria-label="Usage limits"]');
   await expect.poll(limits).not.toBeNull();
-  expect(limits()?.textContent).toContain("5-hour");
-  expect(limits()?.textContent).toContain("58% left");
-  expect(limits()?.textContent).toContain("Weekly");
+  const quotaCapsule = () => limits()?.querySelector<HTMLElement>("[data-telemetry-quota]") ?? null;
+  expect(quotaCapsule()?.textContent).toContain("58%");
+  expect(quotaCapsule()?.textContent).toContain("5h");
+  await userEvent.hover(quotaCapsule()!);
+  await expect.poll(() => document.querySelector("[data-telemetry-quota-popover]")?.textContent ?? "").toContain("5-hour");
+  expect(document.querySelector("[data-telemetry-quota-popover]")?.textContent).toContain("58% left");
+  expect(document.querySelector("[data-telemetry-quota-popover]")?.textContent).toContain("Weekly");
   providers.publish("disconnected");
   await expect.poll(limits).toBeNull();
   providers.publish("refused");

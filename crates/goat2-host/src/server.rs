@@ -567,9 +567,10 @@ async fn start_inner(
         real_engine,
         use_keep_awake_setting.then_some(cfg.owner == HostOwner::Service),
     );
-    // P3-U: the real computer use engine behind screen.app on macOS (the driver beside
-    // goat2-host; approvals through the thread's needs-you requests). The fake engine's hosts
-    // (tests) keep none, so app calls there answer computer_use_unavailable as before.
+    // P3-U / WL-101 / WL-201: the real computer use engine behind screen.app on macOS, Windows,
+    // and Linux (the driver beside goat2-host or verified cache; approvals through the thread's
+    // needs-you requests). The fake engine's hosts (tests) keep none, so app calls there answer
+    // computer_use_unavailable as before.
     let cua_desk = std::sync::Arc::new(crate::cua::desk::HostDesk::default());
     let mut cua_engine = None;
     let mut fake_preview_cua_stop: Option<(
@@ -580,7 +581,7 @@ async fn start_inner(
         == Ok("1")
         && std::env::current_exe()
             .ok()
-            .is_some_and(|exe| crate::cua::driver::enclosing_bundle(&exe).is_none());
+            .is_some_and(|exe| !crate::cua::driver::is_packaged_executable(&exe));
     if fake_preview_enabled {
         let emergency_stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let private_mode = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(

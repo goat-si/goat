@@ -112,7 +112,18 @@ pub fn check(segments: Vec<Segment>, hot_first: u64) -> Result<Layout, String> {
     Ok(Layout::Tiled(tiled))
 }
 
+/// A new temporary name in `dir` for a file that will become `base`. It starts with `goat.` and ends
+/// with `.partial` (so [list] with `remove_partials` sweeps a leftover) and is unique per call, so a
+/// partial is always made with `create_new`: opening it never truncates or reuses an existing file,
+/// and the caller's identity check on the new handle runs before any byte is written.
+fn unique_partial(dir: &Path, base: &str) -> PathBuf {
+    dir.join(format!("{base}.{}{PARTIAL}", crate::fsutil::random_hex(8)))
+}
+
 /// Compress `src[start..end)` (whole lines) into the segment `first`-`last`. Durable on return.
+/// `check_new` runs on the new partial's handle before anything is written to it (the store reads
+/// its identity there); an error from it leaves nothing behind.
+#[allow(clippy::too_many_arguments)]
 pub fn write(
     dir: &Path,
     first: u64,
@@ -121,15 +132,16 @@ pub fn write(
     start: u64,
     end: u64,
     fsync: bool,
+    check_new: &mut dyn FnMut(&File, &Path) -> io::Result<()>,
 ) -> io::Result<Segment> {
     let path = dir.join(file_name(first, last));
-    let partial = dir.join(format!("{}{PARTIAL}", file_name(first, last)));
+    let partial = unique_partial(dir, &file_name(first, last));
     let result = (|| -> io::Result<()> {
         let out = OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .open(&partial)?;
+        check_new(&out, &partial)?;
         let mut encoder = zstd::stream::write::Encoder::new(out, LEVEL)?;
         encoder.include_checksum(true)?;
         let mut reader = src.try_clone()?;
@@ -139,6 +151,7 @@ pub fn write(
         if fsync {
             out.sync_all()?;
         }
+        drop(out);
         fs::rename(&partial, &path)?;
         if fsync {
             sync_dir(dir)?;
@@ -225,12 +238,24 @@ pub fn for_each_line_bounded<E: From<io::Error>>(
 }
 
 /// Rewrite `goat.jsonl` as its header (`[0, header_end)`) plus everything from `cut` (the start of
-/// the checkpoint line the compaction ends at). Durable on return. Returns the new length.
-pub fn rewrite_hot(dir: &Path, header_end: u64, cut: u64, fsync: bool) -> io::Result<u64> {
+/// the checkpoint line the compaction ends at), read from `src`: the handle the caller checked (its
+/// identity), never a new open of the path. Durable on return. Returns the new length.
+///
+/// `check_new` runs on the new partial's handle before anything is written to it, and
+/// `before_rename` immediately before the partial replaces `goat.jsonl` (the store's last identity
+/// check of the destination). An error from either leaves `goat.jsonl` untouched.
+pub fn rewrite_hot(
+    dir: &Path,
+    src: &File,
+    header_end: u64,
+    cut: u64,
+    fsync: bool,
+    check_new: &mut dyn FnMut(&File, &Path) -> io::Result<()>,
+    before_rename: &mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<u64> {
     let path = dir.join(LOG_FILE);
-    let partial = dir.join(format!("{LOG_FILE}{PARTIAL}"));
+    let partial = unique_partial(dir, LOG_FILE);
     let result = (|| -> io::Result<u64> {
-        let src = File::open(&path)?;
         let len = src.metadata()?.len();
         if cut < header_end || cut > len {
             return Err(io::Error::other(format!(
@@ -239,9 +264,9 @@ pub fn rewrite_hot(dir: &Path, header_end: u64, cut: u64, fsync: bool) -> io::Re
         }
         let mut out = OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .open(&partial)?;
+        check_new(&out, &partial)?;
         let mut reader = src.try_clone()?;
         reader.seek(SeekFrom::Start(0))?;
         io::copy(&mut (&mut reader).take(header_end), &mut out)?;
@@ -251,6 +276,8 @@ pub fn rewrite_hot(dir: &Path, header_end: u64, cut: u64, fsync: bool) -> io::Re
         if fsync {
             out.sync_all()?;
         }
+        drop(out);
+        before_rename()?;
         fs::rename(&partial, &path)?;
         if fsync {
             sync_dir(dir)?;
@@ -389,8 +416,17 @@ mod tests {
         let payload = b"first-line\nsecond-line\nthird-line\n";
         fs::write(&src_path, payload).unwrap();
         let src_file = File::open(&src_path).unwrap();
-        let normal_seg =
-            write(dir.path(), 1, 3, &src_file, 0, payload.len() as u64, false).unwrap();
+        let normal_seg = write(
+            dir.path(),
+            1,
+            3,
+            &src_file,
+            0,
+            payload.len() as u64,
+            false,
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
         let mut lines = Vec::new();
         for_each_line_bounded(
             &normal_seg,

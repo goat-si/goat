@@ -651,7 +651,7 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
     let real = cand.real.as_str();
     if runtime == "agy" && real.contains("/tools/antigravity-acp/") {
         return InstallKind::Refused(
-            "agy is not installed as a CLI here: Antigravity runs GOAT's own managed ACP runtime, which Settings > Providers > Antigravity updates.".into(),
+            "agy is not installed as a CLI here: Antigravity runs GOAT's own managed ACP runtime. Install the standalone agy CLI to update it directly.".into(),
         );
     }
     if let Some(package) = npm_package(runtime)

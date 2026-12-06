@@ -13,12 +13,15 @@ pub mod expiry;
 pub mod fast_tier;
 pub mod guards;
 pub mod mcp;
+pub mod model_policy;
 pub mod models;
 pub mod notes;
 pub mod pool;
 pub mod pool_brain;
+pub mod proposals;
 pub mod registry;
 pub mod routing;
+pub mod tools;
 pub mod watchdog;
 pub mod work_ledger;
 #[cfg(test)]
@@ -37,6 +40,7 @@ use crate::engine::EngineInput;
 /// Bot state the host keeps in memory.
 #[derive(Debug)]
 pub struct BotState {
+    pub(crate) proposals_lock: tokio::sync::Mutex<()>,
     pub(crate) briefed: Mutex<brief::Briefed>,
     pub(crate) guards: Mutex<guards::Guards>,
     pub(crate) routes: Mutex<routing::Routes>,
@@ -55,6 +59,8 @@ pub struct BotState {
     pub(crate) pool_join: tokio::sync::Mutex<()>,
     /// The Pool switch as host start read it ([pool::start_with]).
     pub(crate) pool_on: std::sync::atomic::AtomicBool,
+    /// The bot model policy switch, read once when the host is made ([model_policy::SWITCH_ENV]).
+    pub(crate) model_policy_on: std::sync::atomic::AtomicBool,
     /// The brain lease this machine holds ([pool_brain]).
     pub(crate) brain: Mutex<Option<pool_brain::HeldBrain>>,
     /// A pending takeover: the lapsed lease's fence and when (monotonic) the record first showed
@@ -65,11 +71,15 @@ pub struct BotState {
         Mutex<std::collections::HashMap<ThreadId, Option<pool_brain::BrainPermit>>>,
     /// What bots delegated ([work_ledger], [watchdog]).
     pub(crate) work: Mutex<work_ledger::Book>,
+    /// The work rows last sent per bot ([watchdog::publish_rows]).
+    pub(crate) work_rows_sent:
+        Mutex<std::collections::HashMap<goat2_contracts::BotId, Vec<goat2_contracts::BotWorkRow>>>,
 }
 
 impl Default for BotState {
     fn default() -> Self {
         Self {
+            proposals_lock: tokio::sync::Mutex::new(()),
             briefed: Mutex::default(),
             guards: Mutex::default(),
             routes: Mutex::default(),
@@ -82,11 +92,24 @@ impl Default for BotState {
             seen_batches: std::sync::atomic::AtomicU64::new(0),
             pool_join: tokio::sync::Mutex::new(()),
             pool_on: std::sync::atomic::AtomicBool::new(false),
+            model_policy_on: std::sync::atomic::AtomicBool::new(false),
             brain: Mutex::default(),
             brain_takeover: Mutex::default(),
             brain_permits: Mutex::default(),
             work: Mutex::default(),
+            work_rows_sent: Mutex::default(),
         }
+    }
+}
+
+impl BotState {
+    /// The default state with the bot model policy switch as given.
+    pub(crate) fn with_model_policy(on: bool) -> Self {
+        let state = Self::default();
+        state
+            .model_policy_on
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+        state
     }
 }
 
@@ -153,9 +176,9 @@ pub(crate) fn input_accepted(host: &Host, card: &ThreadCard, input: &InputId, fr
     }
 }
 
-/// Hook (the MCP write fence of a bot run): the Pool's main bot replies or dispatches only while
-/// this machine holds the Pool's brain under a fence a quorum confirmed ([pool_brain]). Always
-/// allowed with the Pool off or outside a Pool.
+/// Hook (the MCP router's brain fence for every non-read tool, and the write fence of a bot run):
+/// the Pool's main bot changes anything only while this machine holds the Pool's brain under a
+/// fence a quorum confirmed ([pool_brain]). Always allowed with the Pool off or outside a Pool.
 pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), String> {
     pool_brain::output_allowed(host, thread)
         .await

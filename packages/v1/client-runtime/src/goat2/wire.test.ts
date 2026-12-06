@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "@effect/vitest";
 import { Effect, Fiber, Stream } from "effect";
 import { makeHostDouble } from "./testing/hostDouble.ts";
-import { HOST_TYPES, makeGoat2Wire, Goat2WireError, Goat2ResultUnknownError, Goat2CommandError, Goat2ReadError, Goat2SubscriptionError, HOST_SILENCE_TIMEOUT_MS } from "./wire.ts";
+import { HOST_TYPES, makeGoat2Wire, scopeRemoteThreadCommand, Goat2WireError, Goat2ResultUnknownError, Goat2CommandError, Goat2ReadError, Goat2SubscriptionError, HOST_SILENCE_TIMEOUT_MS } from "./wire.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 const scoped = <A, E>(f: (host: ReturnType<typeof makeHostDouble>, wire: Effect.Success<ReturnType<typeof makeGoat2Wire>>) => Effect.Effect<A, E>, host = makeHostDouble()) => Effect.scoped(Effect.gen(function*() { const wire = yield* makeGoat2Wire(host.socket); return yield* f(host, wire); }));
@@ -68,6 +68,22 @@ describe("phone wire", () => {
     const host = makeHostDouble({ read: () => ({ type: "error", code: "no", message: "bad" }) });
     expect(await run(scoped((_h, w) => Effect.flip(w.read({ type: "read_page", threadId: "t", before: 3, limit: 2 })), host))).toBeInstanceOf(Goat2ReadError);
   });
+  it("correlates commit reads and reports host errors", async () => {
+    const list = { commits: [], truncated: false };
+    const host = makeHostDouble({ read: (frame) => frame.type === "vcs_commits"
+      ? { type: "vcs_commits", reqId: frame.reqId, threadId: frame.threadId, list }
+      : undefined });
+    const answer = await run(scoped((_h, w) => w.read({ type: "vcs_commits", threadId: "t", runId: "r" }), host));
+    expect(answer).toMatchObject({ type: "vcs_commits", threadId: "t", list });
+    expect(host.sent).toContainEqual(expect.objectContaining({ type: "vcs_commits", threadId: "t", runId: "r" }));
+    const rejected = makeHostDouble({ read: () => ({ type: "error", code: "unknown_frame", message: "unsupported" }) });
+    expect(await run(scoped((_h, w) => Effect.flip(w.read({ type: "vcs_commits", threadId: "t" })), rejected))).toMatchObject({ code: "unknown_frame" });
+  });
+  it("requires remote panel support and routes commit reads to the owning machine", () => {
+    const body = { type: "vcs_commits", threadId: "goat2-remote:node:thread", runId: "run" } as const;
+    expect(scopeRemoteThreadCommand(body)).toBeInstanceOf(Goat2CommandError);
+    expect(scopeRemoteThreadCommand(body, { remotePanels: () => true })).toMatchObject({ threadId: "thread", runId: "run", machine: { nodeId: "node" } });
+  });
   it("demultiplexes subscriptions, unsubscribes, and isolates errors", async () => {
     const result = await run(scoped((h, w) => Effect.gen(function*() {
       yield* w.hello;
@@ -85,6 +101,19 @@ describe("phone wire", () => {
     expect(Array.from(result.value)).toHaveLength(1);
     expect(result.error).toBeInstanceOf(Goat2SubscriptionError);
     expect(result.sent.filter(x => x.type === "unsubscribe").map(x => x.subId)).toEqual(expect.arrayContaining([result.a, result.b]));
+  });
+  it("keeps a thread subscription alive across an owner-stream fence and replay", async () => {
+    const frames = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const fiber = yield* Effect.forkChild(Stream.runCollect(w.subscribe({ type: "subscribe_thread", threadId: "t", after: null }).pipe(Stream.take(2))));
+      yield* Effect.yieldNow;
+      const sub = h.sent.find(x => x.type === "subscribe_thread");
+      if (!sub || !("subId" in sub)) throw new Error("missing thread subscription");
+      h.push({ type: "error", subId: sub.subId, code: "owner_stream_lagged", message: "owners need replay" });
+      h.push({ type: "browser_tab_owners_caught_up", subId: sub.subId, threadId: "t", ownerEpoch: "epoch" });
+      return Array.from(yield* Fiber.join(fiber));
+    })));
+    expect(frames.map(frame => frame.type)).toEqual(["error", "browser_tab_owners_caught_up"]);
   });
   it("delivers scripted subscription frames and fails active streams on close", async () => {
     const host = makeHostDouble({ subscriptions: { subscribe_cards: [{ type: "card_removed", threadId: "t", cardSeq: 1 }] } });
@@ -130,6 +159,22 @@ describe("phone wire", () => {
       type: "appearance_updated",
       appearance: { themeMode: "dark", customThemes: [] },
     });
+  });
+  it("delivers bot proposal changes to the card subscription", async () => {
+    expect(HOST_TYPES.has("bot_proposal_changed")).toBe(true);
+    const result = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const fiber = yield* Effect.forkChild(Stream.runCollect(w.subscribe({ type: "subscribe_cards", after: null }).pipe(Stream.take(1))));
+      yield* Effect.yieldNow;
+      const sub = h.sent.find(x => x.type === "subscribe_cards");
+      if (!sub || !("subId" in sub)) throw new Error("missing subscribe_cards");
+      h.push({ type: "bot_proposal_changed", subId: sub.subId, proposal: {
+        proposalId: "p1", name: "Helper", face: { shape: "squircle", color: "zinc", goat: false },
+        purpose: "Help", reason: "Useful", expiresAt: "2026-12-12T00:00:00Z", status: "pending",
+      } });
+      return Array.from(yield* Fiber.join(fiber));
+    })));
+    expect(result).toEqual([expect.objectContaining({ type: "bot_proposal_changed", proposal: expect.objectContaining({ proposalId: "p1" }) })]);
   });
   it("delivers project_clones frames to their subscription", async () => {
     const result = await run(scoped((h, w) => Effect.gen(function*() {

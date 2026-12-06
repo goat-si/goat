@@ -349,8 +349,9 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
     minmax(120px, 1.1fr)
     minmax(140px, 1.4fr)
     minmax(96px, 0.8fr)
-    minmax(112px, auto);
+    200px;
   padding-inline: 14px;
+  min-width: 1200px;
   width: 100%;
 }
 
@@ -482,4 +483,10 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-v1] [data-goat2-scrolling] > .goat-ghostty-input ~ [role="scrollbar"],
 [data-v1] .goat-ghostty-input ~ [role="scrollbar"]:focus-visible {
   opacity: 1;
+}
+
+/* Disable iframe pointer hit-testing during active timeline wheel/touch scroll so wheel events
+   never stall inside embedded live-visual iframes (zero React re-renders). */
+[data-timeline-scrolling="true"] [data-live-visual] iframe {
+  pointer-events: none;
 }

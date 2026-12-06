@@ -2,6 +2,15 @@
 
 For each error follow its `nextStep`. Delivery below concerns the failing call; an earlier call in the same cell may have landed even when this call sent nothing. Check `effectStarted`, `nothingSent`, `safety`, and every receipt before deciding. Never replay input that may have landed; observe in a new cell. Reads (`observe`, `waitFor`, `read`, `fetch`, `status`, `logs`, `list*`, `discover`) change nothing: a cut or failed read keeps `effectStarted: false` and `possibleCommit: false`, and may simply be read again.
 
+## 2-Tier Refusal Policy (`RefusedResult` vs `ScreenError`)
+
+- **Tier 1 Hard-Block (STOP & ask human; throws `ScreenError`)**:
+  - OS permissions & prompts: `accessibility_denied`, `screen_recording_denied`, `automation_denied`, `permission_denied`, Windows UAC/UIPI/Session 0 secure desktop, Linux Wayland desktop portal consent.
+  - Human control & safety surfaces: `user_in_control`, `user_intervened`, `stopped`, `stopped_by_person` (`Esc`), `screen_locked`, `app_excluded`, `private` (passwords, OTP, payment, passkey), or explicit confirmation / plan-mode guards.
+- **Tier 2 Operational & unknown/unmapped driver refusals (DO NOT STOP; pass-through `RefusedResult`)**:
+  - Codes such as `driver_refused`, `not_editable`, `window_not_key`, `input_busy`, `control_unsupported`, `background_unavailable`, `stale_basis`, or **any unfamiliar/unmapped driver refusal code** return `{ ok: false, verdict: "refused", code, refused?, detail?, nothingSent, nextStep? }` non-throwing by default (pass `{ throwOnRefusal: true }` to opt in to throwing `ScreenError`).
+  - Do NOT stop or escalate to the human: inspect the result, re-observe, and adapt with fallback strategies (click-then-type, `setValue`, `app.menu(...)` / shortcut, or foreground delivery if warranted).
+
 ## Error codes (`ScreenRunErrorCode`)
 
 - `invalid_argument`: invalid call, target shape, or options (for example an unknown option key, invalid modifier, or out-of-range `holdMs`/`amount`); nothing sent for preflight refusals; fix the argument and observe again.
@@ -45,7 +54,7 @@ A cell error may say `First failure: call N ... (nothing sent)` or `(may have la
 ## Receipt categories
 
 - `confirmed`: proves an effect (or a complete read).
-- `unverifiable`: input was sent without proof of its effect (the usual success for desktop inputs); continue when safe, or observe when the next step depends on the result, and never resend blindly.
+- `unverifiable`: input was sent without proof of its effect (common for desktop inputs). **Readback Honesty Rule**: `verdict: "unverifiable"` is NEVER confirmation that text or an action landed — always verify with `observe()`, `waitFor()`, or readback before claiming success, and never resend blindly.
 - `suspected_noop`: input was sent, but no effect was seen; later inputs still run, so observe before retrying and never blindly resend.
 - `refused`: that call was not sent (`effectStarted: false`, `nothingSent: true`).
 - `unknown_outcome`: an input may have landed (for a read, only the result is unknown and `possibleCommit` is `false`).

@@ -12,6 +12,7 @@ import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTE
 import { CodeModeSection } from "./CodeModeSection.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { getWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
+import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
 
@@ -374,6 +375,8 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
     body = <Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void acceptUrl()} disabled={act.busy !== null}>{tr("providers.auth.continue")}</Button>}>{tr("providers.auth.notSignedIn")}</Row>;
   } else if (a.status === "unauthenticated") {
     body = <Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button> : null}>{flow?.phase === "failed" ? (flow.message ?? tr("providers.auth.failed")) : tr("providers.auth.notSignedIn")}</Row>;
+  } else if (a.status === "unknown" && canAuth && e.driver === "antigravity" && e.enabled && e.probe.installed && e.probe.status !== "error" && e.probe.status !== "disabled") {
+    body = <Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button>}>{flow?.phase === "failed" ? (flow.message ?? tr("providers.auth.failed")) : (e.probe.message ?? tr("providers.auth.notSignedIn"))}</Row>;
   } else {
     const routed = routedVia(e);
     body = <Row label={tr("providers.auth.account")}>{routed ? tr("providers.auth.routedNoSignIn", { endpoint: routed }) : e.driver === "omo" ? tr("providers.auth.usesPi") : tr("providers.auth.usesOwn")}</Row>;
@@ -966,7 +969,8 @@ const HOME_KEYS: Readonly<Record<string, string>> = { codex: "homePath", claudeA
 /** Opens an http(s) sign-in or docs link in the system browser (the desktop shell's window-open handler). The wire's
  * SignInUrl scheme check is case-insensitive, so this one is too. */
 export function openUrl(url: string) {
-  if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener,noreferrer");
+  const safe = safeHttpUrl(url);
+  if (safe) window.open(safe, "_blank", "noopener,noreferrer");
 }
 
 function clockTime(iso: string) {

@@ -620,3 +620,9 @@ func TestAnUplinkRefusesAnOpenPastItsSessionCap4429AndTakesOneAgainWhenASessionE
 		t.Fatalf("waiting for next session after CLOSE: %v", ctx.Err())
 	}
 }
+
+func TestUplinkMaxSessionsIs512(t *testing.T) {
+	if relay.MaxSessions != 512 {
+		t.Fatalf("relay.MaxSessions = %d, want 512", relay.MaxSessions)
+	}
+}

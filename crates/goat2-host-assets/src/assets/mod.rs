@@ -17,6 +17,7 @@
 //! with the same CORS, published into the thread's blobs and this service's index.
 
 pub mod app_icons;
+mod dimensions;
 mod html_list;
 mod thread_media;
 pub use thread_media::is_absolute_media_path;
@@ -28,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use goat2_contracts::mcp_app::AssetUrl;
+use goat2_contracts::mcp_app::{AssetUrl, ImageDimensions};
 use goat2_contracts::{BlobRef, ThreadId};
 use serde::{Deserialize, Serialize};
 
@@ -440,6 +441,32 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+thread_local! {
+    /// The threads whose write gate this OS thread holds right now: a write nested in another
+    /// write of the same operation (an upload publish adopting its index entry) runs inside the
+    /// outer gate instead of taking the thread's lock again (it is not reentrant).
+    static GATED: std::cell::RefCell<Vec<ThreadId>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Why a write into a thread folder did not run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GateRefusal {
+    /// The thread is not in the store.
+    Missing,
+    /// The store's write gate refused (read-only data folder, unsupported volume, or the hot
+    /// log's identity could not be read or did not match).
+    Refused,
+}
+
+impl From<GateRefusal> for AssetError {
+    fn from(refusal: GateRefusal) -> Self {
+        match refusal {
+            GateRefusal::Missing => AssetError::NotFound,
+            GateRefusal::Refused => AssetError::Storage,
+        }
+    }
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes)
@@ -468,6 +495,42 @@ fn thread_folder(threads_dir: &Path, thread_id: &ThreadId) -> Option<PathBuf> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     plain.then(|| threads_dir.join(id))
+}
+
+/// Write a new file `name` under `<thread_dir>/blobs/`: the folder must be a real folder (made when
+/// missing), the file is created new (never replacing one), written and synced. Call it only under
+/// the thread's write gate ([AssetService::gated]).
+fn write_new_blob(thread_dir: &Path, name: &str, bytes: &[u8]) -> Result<BlobRef, AssetError> {
+    let blobs_dir = thread_dir.join("blobs");
+    match std::fs::symlink_metadata(&blobs_dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(AssetError::Storage),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(&blobs_dir).map_err(|_| AssetError::Storage)?;
+        }
+        Err(_) => return Err(AssetError::Storage),
+    }
+    let dest_path = blobs_dir.join(name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest_path)
+        .map_err(|_| AssetError::Storage)?;
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if written.is_err() {
+        let _ = std::fs::remove_file(&dest_path);
+        return Err(AssetError::Storage);
+    }
+    Ok(BlobRef {
+        path: format!("blobs/{name}"),
+        size_bytes: bytes.len() as u64,
+    })
 }
 
 fn extension_for(mime: &str) -> &'static str {
@@ -802,6 +865,54 @@ impl AssetService {
         Ok(())
     }
 
+    /// Why no thread write can succeed in this data folder now (the thread store's
+    /// [crate::store::ThreadStore::write_refusal]): checked before anything is staged.
+    pub(crate) fn write_refusal(&self) -> Option<String> {
+        self.store.write_refusal()
+    }
+
+    /// Run a write into `thread_id`'s folder under the store's write gate
+    /// ([crate::store::ThreadStore::with_thread_write_gate]): the thread's lock is held and the
+    /// hot log passed the append's identity check for the whole of `write`. Writes nested in an
+    /// outer gated write of the same thread (same OS thread) run inside it. The gate is always the
+    /// first lock taken (before the index lock and the uploads' locks), so lock order is fixed.
+    ///
+    /// Lock rule: `write` must not call the store for this thread (the store's lock is held).
+    pub(crate) fn gated<R>(
+        &self,
+        thread_id: &ThreadId,
+        write: impl FnOnce() -> R,
+    ) -> Result<R, GateRefusal> {
+        if GATED.with(|g| g.borrow().contains(thread_id)) {
+            return Ok(write());
+        }
+        struct Held;
+        impl Drop for Held {
+            fn drop(&mut self) {
+                GATED.with(|g| {
+                    g.borrow_mut().pop();
+                });
+            }
+        }
+        let mut write = Some(write);
+        let mut out = None;
+        let result = self.store.with_thread_write_gate(thread_id, &mut |_dir| {
+            GATED.with(|g| g.borrow_mut().push(thread_id.clone()));
+            let _held = Held;
+            if let Some(write) = write.take() {
+                out = Some(write());
+            }
+        });
+        match result {
+            Ok(()) => out.ok_or(GateRefusal::Refused),
+            Err(crate::store::StoreError::ThreadMissing(_)) => Err(GateRefusal::Missing),
+            Err(e) => {
+                tracing::warn!(thread = %thread_id, error = %e, "write into the thread folder refused by the store's write gate");
+                Err(GateRefusal::Refused)
+            }
+        }
+    }
+
     /// Keep a file with the thread under its attachment id. The same bytes again answer the same
     /// ref; other bytes under that id are a conflict.
     pub fn put_thread_blob(
@@ -825,6 +936,20 @@ impl AssetService {
         if bytes.len() > cap {
             return Err(AssetError::TooLarge);
         }
+        self.gated(thread_id, || {
+            self.put_thread_blob_gated(thread_id, attachment_id, &mime, bytes)
+        })?
+    }
+
+    /// [Self::put_thread_blob] under the write gate: the blob file is written here (never through
+    /// the store, whose lock the gate holds).
+    fn put_thread_blob_gated(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<BlobRef, AssetError> {
         let path = self.index_path(thread_id)?;
         let _guard = self.index_lock.lock().expect("asset index");
         let mut index = Self::read_index(&path)?;
@@ -836,24 +961,26 @@ impl AssetService {
                 Err(AssetError::Conflict)
             };
         }
-        let hint = format!("asset-{}", extension_for(&mime));
-        let blob = self
-            .store
-            .put_blob(thread_id, &hint, bytes)
-            .map_err(|e| match e {
-                crate::store::StoreError::ThreadMissing(_) => AssetError::NotFound,
-                _ => AssetError::Storage,
-            })?;
+        let thread_dir = path.parent().ok_or(AssetError::Storage)?;
+        let name = format!(
+            "asset-{}-{:08x}.txt",
+            extension_for(mime),
+            rand::random::<u32>()
+        );
+        let blob = write_new_blob(thread_dir, &name, bytes)?;
         index.v = 1;
         index.attachments.insert(
             attachment_id.to_string(),
             IndexEntry {
                 blob: blob.clone(),
-                mime,
+                mime: mime.to_string(),
                 sha256: digest,
             },
         );
-        Self::write_index(&path, &index)?;
+        if let Err(err) = Self::write_index(&path, &index) {
+            let _ = std::fs::remove_file(thread_dir.join(&blob.path));
+            return Err(err);
+        }
         Ok(blob)
     }
 
@@ -888,6 +1015,19 @@ impl AssetService {
         if !valid_blob_name(&blob_name) {
             return Err(AssetError::InvalidId);
         }
+        self.gated(thread_id, || {
+            self.put_tool_output_image_blob_gated(thread_id, attachment_id, mime, &blob_name, bytes)
+        })?
+    }
+
+    fn put_tool_output_image_blob_gated(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        mime: &'static str,
+        blob_name: &str,
+        bytes: &[u8],
+    ) -> Result<(&'static str, BlobRef), AssetError> {
         let thread_dir =
             thread_folder(&self.threads_dir, thread_id).ok_or(AssetError::InvalidId)?;
         if !std::fs::symlink_metadata(&thread_dir).is_ok_and(|m| m.is_dir()) {
@@ -904,36 +1044,8 @@ impl AssetService {
                 Err(AssetError::Conflict)
             };
         }
-        let blobs_dir = thread_dir.join("blobs");
-        match std::fs::symlink_metadata(&blobs_dir) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Err(AssetError::Storage),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir(&blobs_dir).map_err(|_| AssetError::Storage)?;
-            }
-            Err(_) => return Err(AssetError::Storage),
-        }
-        let dest_path = blobs_dir.join(&blob_name);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&dest_path)
-            .map_err(|_| AssetError::Storage)?;
-        let written = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            Ok(())
-        })();
-        drop(file);
-        if written.is_err() {
-            let _ = std::fs::remove_file(&dest_path);
-            return Err(AssetError::Storage);
-        }
-        let blob = BlobRef {
-            path: format!("blobs/{blob_name}"),
-            size_bytes: bytes.len() as u64,
-        };
+        let blob = write_new_blob(&thread_dir, blob_name, bytes)?;
+        let dest_path = thread_dir.join(&blob.path);
         index.v = 1;
         index.attachments.insert(
             attachment_id.to_string(),
@@ -950,22 +1062,25 @@ impl AssetService {
         Ok((mime, blob))
     }
 
-    /// The kept file's type from the index alone (minting reads no bytes; serving checks the file).
-    fn thread_blob_mime(
-        &self,
-        thread_id: &ThreadId,
-        attachment_id: &str,
-    ) -> Result<String, AssetError> {
-        if !valid_attachment_id(attachment_id) {
-            return Err(AssetError::InvalidId);
-        }
-        let path = self.index_path(thread_id)?;
-        let _guard = self.index_lock.lock().expect("asset index");
-        Self::read_index(&path)?
-            .attachments
-            .get(attachment_id)
-            .map(|e| e.mime.clone())
-            .ok_or(AssetError::NotFound)
+    fn inspect_opened_asset_metadata(
+        file: &mut std::fs::File,
+        mime: &str,
+    ) -> (Option<ImageDimensions>, Option<String>) {
+        let file_revision = file
+            .metadata()
+            .ok()
+            .and_then(|meta| strong_etag_from_metadata(&meta))
+            .map(|etag| etag.trim_matches('"').to_owned())
+            .filter(|rev| !rev.is_empty());
+        let image_dimensions = if matches!(
+            mime,
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/apng"
+        ) {
+            dimensions::sniff_image_dimensions_from_file(file)
+        } else {
+            None
+        };
+        (image_dimensions, file_revision)
     }
 
     /// An attachment upload's blob, already published into the thread's blobs (uploads.rs), kept
@@ -983,6 +1098,19 @@ impl AssetService {
         if !valid_attachment_id(attachment_id) {
             return Err(AssetError::InvalidId);
         }
+        self.gated(thread_id, || {
+            self.adopt_thread_blob_gated(thread_id, attachment_id, mime, blob, sha256)
+        })?
+    }
+
+    fn adopt_thread_blob_gated(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        mime: &str,
+        blob: &BlobRef,
+        sha256: &str,
+    ) -> Result<(), AssetError> {
         let mime = mime
             .split(';')
             .next()
@@ -1025,6 +1153,18 @@ impl AssetService {
     /// [`Self::forget_thread_blob`], reporting which step failed (a fixed kind, never a path)
     /// so a caller that must not leave a served blob behind can log it.
     pub(crate) fn try_forget_thread_blob(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        blob: &BlobRef,
+    ) -> Result<(), &'static str> {
+        self.gated(thread_id, || {
+            self.try_forget_thread_blob_gated(thread_id, attachment_id, blob)
+        })
+        .map_err(|_| "write_gate")?
+    }
+
+    fn try_forget_thread_blob_gated(
         &self,
         thread_id: &ThreadId,
         attachment_id: &str,
@@ -1073,45 +1213,57 @@ impl AssetService {
         Ok((bytes, mime))
     }
 
-    fn workspace_file(&self, cwd: &str, relative_path: &str) -> Result<PathBuf, AssetError> {
-        crate::files::file_io::resolve_asset_file(cwd, relative_path, self.internal_dir.as_deref())
-            .map_err(|_| AssetError::Outside)
-    }
-
     /// A URL for this source, valid for [TOKEN_TTL]. The source must exist now; it is checked
     /// again when served.
     pub fn mint(&self, source: AssetSource) -> Result<AssetUrl, AssetError> {
-        let name = match &source {
+        let (name, mut file, mime) = match &source {
             AssetSource::ThreadMediaFile { thread_id, path } => {
-                self.open_thread_media_file(thread_id, path)?;
-                Path::new(path)
+                let (file, mime) = self.open_thread_media_file(thread_id, path)?;
+                let name = Path::new(path)
                     .file_name()
                     .and_then(|s| s.to_str())
                     .ok_or(AssetError::Outside)?
-                    .to_owned()
+                    .to_owned();
+                (name, file, mime)
             }
             AssetSource::ThreadBlob {
                 thread_id,
                 attachment_id,
             } => {
-                let mime = self.thread_blob_mime(thread_id, attachment_id)?;
-                format!("{attachment_id}.{}", extension_for(&mime))
+                let (file, mime) = self.open_thread_blob_file(thread_id, attachment_id)?;
+                let name = format!("{attachment_id}.{}", extension_for(&mime));
+                (name, file, mime)
             }
             AssetSource::WorkspaceFile { cwd, relative_path } => {
-                let path = self.workspace_file(cwd, relative_path)?;
-                path.file_name()
+                let (file, path) = crate::files::file_io::open_asset_file(
+                    cwd,
+                    relative_path,
+                    self.internal_dir.as_deref(),
+                )
+                .map_err(|_| AssetError::Outside)?;
+                let mime = content_type_for_path(&path).to_string();
+                let name = path
+                    .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("file")
-                    .to_string()
+                    .to_string();
+                (name, file, mime)
             }
             AssetSource::NativeAppIcon { cache_filename } => {
                 if !app_icons::valid_icon_cache_filename(cache_filename) {
                     return Err(AssetError::InvalidId);
                 }
-                let _ = open_blob_no_follow(self.app_icons.cache_dir(), cache_filename)?;
-                "native-app-icon.png".to_string()
+                let file = open_blob_no_follow(self.app_icons.cache_dir(), cache_filename)?;
+                (
+                    "native-app-icon.png".to_string(),
+                    file,
+                    "image/png".to_string(),
+                )
             }
         };
+        let (image_dimensions, file_revision) =
+            Self::inspect_opened_asset_metadata(&mut file, &mime);
+        drop(file);
         let now = now_ms();
         let encoded_name = url::form_urlencoded::byte_serialize(name.as_bytes())
             .collect::<String>()
@@ -1128,6 +1280,8 @@ impl AssetService {
                 return Ok(AssetUrl {
                     relative_url: format!("{ROUTE_PREFIX}/{existing_token}/{encoded_name}"),
                     expires_at: existing_claim.expires_at_ms,
+                    image_dimensions,
+                    file_revision,
                 });
             }
         }
@@ -1158,6 +1312,8 @@ impl AssetService {
         Ok(AssetUrl {
             relative_url: format!("{ROUTE_PREFIX}/{token}/{encoded_name}"),
             expires_at: expires_at_ms,
+            image_dimensions,
+            file_revision,
         })
     }
 
@@ -2431,5 +2587,137 @@ mod tests {
             saw_error,
             "expected stream_file_range to abort when underlying file changed in place mid-transfer"
         );
+    }
+
+    #[test]
+    fn mint_populates_image_dimensions_and_file_revision_and_updates_on_edit() {
+        use crate::store::{LaneAStore, ThreadStore};
+        use goat2_contracts::{EngineConfig, FollowUpMode, ThreadCreated, ThreadKind};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let thread_id = ThreadId::new("thr-s3-meta");
+        let ws = tempfile::tempdir().unwrap();
+        let cwd = ws.path().to_str().unwrap().to_owned();
+        let engine: EngineConfig = serde_json::from_value(serde_json::json!({
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test"},
+            "runtimeMode": "full-access",
+            "cwd": cwd
+        }))
+        .unwrap();
+        store
+            .create(
+                &thread_id,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "s3".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
+                },
+            )
+            .unwrap();
+
+        let assets = AssetService::new(
+            dir.path().join("threads"),
+            store,
+            Some(dir.path().to_path_buf()),
+        );
+
+        let make_png = |w: u32, h: u32| -> Vec<u8> {
+            let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            out.extend_from_slice(&13u32.to_be_bytes());
+            out.extend_from_slice(b"IHDR");
+            out.extend_from_slice(&w.to_be_bytes());
+            out.extend_from_slice(&h.to_be_bytes());
+            out.extend_from_slice(&[8, 6, 0, 0, 0]);
+            out
+        };
+
+        // Workspace image gets dimensions + revision; editing updates both.
+        let shot = ws.path().join("shot.png");
+        std::fs::write(&shot, make_png(640, 360)).unwrap();
+        let first = assets
+            .mint(AssetSource::WorkspaceFile {
+                cwd: cwd.clone(),
+                relative_path: "shot.png".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            first.image_dimensions,
+            Some(ImageDimensions {
+                width: 640,
+                height: 360
+            })
+        );
+        assert!(
+            first
+                .file_revision
+                .as_deref()
+                .is_some_and(|r| !r.is_empty())
+        );
+
+        std::fs::write(&shot, [make_png(1280, 720), vec![0u8; 32]].concat()).unwrap();
+        let edited = assets
+            .mint(AssetSource::WorkspaceFile {
+                cwd: cwd.clone(),
+                relative_path: "shot.png".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            edited.image_dimensions,
+            Some(ImageDimensions {
+                width: 1280,
+                height: 720
+            })
+        );
+        assert_ne!(edited.file_revision, first.file_revision);
+
+        // Non-image workspace file omits image_dimensions but still carries file_revision.
+        std::fs::write(ws.path().join("clip.mp4"), b"0123456789").unwrap();
+        let video = assets
+            .mint(AssetSource::WorkspaceFile {
+                cwd: cwd.clone(),
+                relative_path: "clip.mp4".into(),
+            })
+            .unwrap();
+        assert_eq!(video.image_dimensions, None);
+        assert!(video.file_revision.is_some());
+
+        // ThreadBlob image also carries sniffed dimensions + file_revision.
+        assets
+            .put_thread_blob(&thread_id, "att-img", "image/png", &make_png(300, 200))
+            .unwrap();
+        let blob = assets
+            .mint(AssetSource::ThreadBlob {
+                thread_id: thread_id.clone(),
+                attachment_id: "att-img".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            blob.image_dimensions,
+            Some(ImageDimensions {
+                width: 300,
+                height: 200
+            })
+        );
+        assert!(blob.file_revision.is_some());
+
+        // mint_remote preserves image_dimensions and file_revision from the owner AssetUrl.
+        let relayed = assets.mint_remote("peer-node-1", &blob).unwrap();
+        assert_eq!(relayed.image_dimensions, blob.image_dimensions);
+        assert_eq!(relayed.file_revision, blob.file_revision);
     }
 }

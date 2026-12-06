@@ -6,6 +6,7 @@ import {
   type AssistantCitationSourceAnchor,
 } from "~/lib/assistantTextSelection";
 import { toastManager } from "../ui/toast";
+import { acquireHighlightStyle } from "./highlightStyleLease";
 import { observeResize } from "~/lib/observeResize";
 
 const CITATION_PULSE_DURATION_MS = 650;
@@ -27,8 +28,11 @@ export function observeAssistantCitationCommentSource({
   onUnavailable: () => void;
 }): () => void {
   const { source, range, viewport } = anchor;
-  const registry = typeof CSS !== "undefined" ? CSS.highlights : undefined;
+  const view = source.ownerDocument.defaultView;
+  const registry = view?.CSS?.highlights;
+  const HighlightConstructor = view?.Highlight;
   let highlight: Highlight | null = null;
+  let releaseStyle: (() => void) | null = null;
   let stopped = false;
   const observer = new MutationObserver((records) => {
     if (stopped) return;
@@ -39,6 +43,8 @@ export function observeAssistantCitationCommentSource({
     if (stopped) return;
     stopped = true;
     observer.disconnect();
+    releaseStyle?.();
+    releaseStyle = null;
     if (!highlight) return;
     highlight.delete(range);
     if (highlight.size === 0 && registry?.get(COMMENT_HIGHLIGHT_NAME) === highlight) {
@@ -73,9 +79,10 @@ export function observeAssistantCitationCommentSource({
   };
 
   if (!validate(false)) return dispose;
-  if (typeof Highlight !== "undefined" && registry) {
+  if (HighlightConstructor && registry) {
+    releaseStyle = acquireHighlightStyle(source, "citation");
     const existing = registry.get(COMMENT_HIGHLIGHT_NAME);
-    highlight = existing ?? new Highlight();
+    highlight = existing ?? new HighlightConstructor();
     highlight.add(range);
     if (!existing) registry.set(COMMENT_HIGHLIGHT_NAME, highlight);
   }
@@ -112,10 +119,14 @@ export function observeAssistantCitationSource({
 }) {
   const activation = request.activationRef.current;
   if (activation.dismissed) return;
+  const view = root.ownerDocument.defaultView;
   const scrollNode = list.getScrollableNode();
-  if (!(scrollNode instanceof HTMLElement)) return;
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!view || !(scrollNode instanceof view.HTMLElement)) return;
+  const registry = view?.CSS?.highlights;
+  const HighlightConstructor = view?.Highlight;
+  const reducedMotion = view.matchMedia("(prefers-reduced-motion: reduce)").matches;
   let highlighted: Highlight | null = null;
+  let releaseStyle: (() => void) | null = null;
   let ownedRange: Range | null = null;
   let selected: { range: Range; snapshot: Range } | null = null;
   let frame: number | null = null;
@@ -132,10 +143,12 @@ export function observeAssistantCitationSource({
     selected.range.endContainer === selected.snapshot.endContainer &&
     selected.range.endOffset === selected.snapshot.endOffset;
   const clear = () => {
-    if (highlighted && CSS.highlights.get("goat-assistant-citation") === highlighted) {
-      CSS.highlights.delete("goat-assistant-citation");
+    if (highlighted && registry?.get("goat-assistant-citation") === highlighted) {
+      registry.delete("goat-assistant-citation");
     }
     highlighted = null;
+    releaseStyle?.();
+    releaseStyle = null;
     ownedRange = null;
     const selection = selected ? root.ownerDocument.getSelection() : null;
     if (selected && ownsSelection(selection)) selection?.removeRange(selected.range);
@@ -207,7 +220,7 @@ export function observeAssistantCitationSource({
       // Screen readers follow focus, not scroll; leave someone already typing alone.
       const active = root.ownerDocument.activeElement;
       if (
-        !(active instanceof HTMLElement) ||
+        !(active instanceof view.HTMLElement) ||
         !(active.isContentEditable || active.matches("input, textarea, select"))
       ) {
         root.focus({ preventScroll: true });
@@ -224,9 +237,10 @@ export function observeAssistantCitationSource({
       finishHighlight();
       return;
     }
-    if (typeof Highlight !== "undefined" && typeof CSS !== "undefined" && CSS.highlights) {
-      highlighted = new Highlight(range);
-      CSS.highlights.set("goat-assistant-citation", highlighted);
+    if (HighlightConstructor && registry) {
+      releaseStyle ??= acquireHighlightStyle(root, "citation");
+      highlighted = new HighlightConstructor(range);
+      registry.set("goat-assistant-citation", highlighted);
       ownedRange = range;
       root.dataset.citationHighlighted = "true";
     } else {
@@ -279,8 +293,8 @@ export function observeAssistantCitationSource({
     }
   };
   const schedule = () => {
-    if (frame !== null) cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(highlight);
+    if (frame !== null) view.cancelAnimationFrame(frame);
+    frame = view.requestAnimationFrame(highlight);
   };
   const observer = new MutationObserver((records) => {
     const rangeMoved =
@@ -330,7 +344,7 @@ export function observeAssistantCitationSource({
     stopped = true;
     cancelScroll();
     pulseAnimation?.cancel();
-    if (frame !== null) cancelAnimationFrame(frame);
+    if (frame !== null) view.cancelAnimationFrame(frame);
     observer.disconnect();
     stopObservingResize();
     for (const stop of unsubscribe) stop();

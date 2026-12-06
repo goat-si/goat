@@ -1,3 +1,4 @@
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { Toolbar } from "../../components/ui/Toolbar";
 import {
@@ -25,19 +26,28 @@ import { shouldRestoreNativeSearch } from "./workspace-tabs-state";
 import { useCompactWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
 import { WorkspaceTabToolbarButtons } from "./WorkspaceSectionToolbar";
 
-const SEARCH_LABELS = {
-  bots: "Search bots",
-  threads: "Search threads",
-  inbox: "Search inbox",
-  library: "Search library",
-  pullRequests: "Search pull requests",
-  settings: "Search settings",
-} as const;
+function searchLabelForTab(tab: "bots" | "threads" | "inbox" | "library" | "pullRequests" | "settings", gt: SafeGTFn): string {
+  switch (tab) {
+    case "bots":
+      return gt("Search bots");
+    case "threads":
+      return gt("Search threads");
+    case "inbox":
+      return gt("Search inbox");
+    case "library":
+      return gt("Search library");
+    case "pullRequests":
+      return gt("Search pull requests");
+    case "settings":
+      return gt("Search settings");
+  }
+}
 
 export function WorkspaceToolbar(props: {
   readonly onNewTask: () => void;
   readonly sidebar?: boolean;
 }) {
+  const gt = useSafeGT();
   const workspace = useWorkspaceTabs()!;
   const activeNewTask = useActiveNewTask();
   const deviceType = useDeviceType();
@@ -60,7 +70,7 @@ export function WorkspaceToolbar(props: {
   // The Settings list takes the selected tab's place, so search follows it.
   const selectedTab = workspace.settingsOpen ? "settings" : workspace.state.selectedTab;
   const tab = workspace.state.tabs[selectedTab];
-  const searchLabel = SEARCH_LABELS[selectedTab];
+  const searchLabel = searchLabelForTab(selectedTab, gt);
   const { isTabActive: isListTabActive } = workspace;
   const isTabActive = useCallback(
     // A retained tab slot stays mounted while another is shown.
@@ -158,7 +168,7 @@ export function WorkspaceToolbar(props: {
   const composeButton = nativeToolbarCompose ? (
     <Toolbar.Button
       identifier="workspace-compose"
-      accessibilityLabel="New chat"
+      accessibilityLabel={gt("New chat")}
       icon="square.and.pencil"
       onPress={props.onNewTask}
       separateBackground
@@ -167,7 +177,7 @@ export function WorkspaceToolbar(props: {
   const searchButton = foldedSearch ? (
     <Toolbar.Button
       identifier="workspace-search"
-      accessibilityLabel={searchVisible ? "Close search" : searchLabel}
+      accessibilityLabel={searchVisible ? gt("Close search") : searchLabel}
       icon={searchVisible ? "xmark" : "magnifyingglass"}
       onPress={searchVisible ? () => searchRef.current?.cancelSearch() : focusSearch}
       separateBackground
@@ -232,7 +242,7 @@ export function WorkspaceToolbar(props: {
           sidebarTabs === "picker" ||
           compactTabs ? null : (
             <Toolbar.Button
-              accessibilityLabel="New chat"
+              accessibilityLabel={gt("New chat")}
               icon="square.and.pencil"
               onPress={props.onNewTask}
             />

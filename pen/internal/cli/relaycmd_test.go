@@ -53,6 +53,8 @@ func TestRelayServeFlagsAreValidatedWithoutACME(t *testing.T) {
 		"negative metered cap":    {"--plain", "--listen", "127.0.0.1:0", "--metered-cap-mib", "-1"},
 		"zero control rate":       {"--plain", "--listen", "127.0.0.1:0", "--control-rate-kib", "0"},
 		"zero control burst":      {"--plain", "--listen", "127.0.0.1:0", "--control-burst-mib", "0"},
+		"zero active per node":    {"--plain", "--listen", "127.0.0.1:0", "--max-active-per-node", "0"},
+		"zero pending per node":   {"--plain", "--listen", "127.0.0.1:0", "--max-pending-per-node", "0"},
 	}
 	for name, args := range bad {
 		if _, err := parseServe(args, &bytes.Buffer{}); err == nil {
@@ -64,6 +66,7 @@ func TestRelayServeFlagsAreValidatedWithoutACME(t *testing.T) {
 		{"--cert", "c.pem", "--key", "k.pem", "--listen", ":8443", "--public-origin", "wss://relay.example:8443"},
 		{"--plain", "--listen", ":8080", "--public-origin", "wss://relay.example"},
 		{"--plain", "--listen", "127.0.0.1:0"},
+		{"--plain", "--listen", "127.0.0.1:0", "--enable-v2-tunnel", "--max-active-per-node", "512", "--max-pending-per-node", "128"},
 	}
 	for _, args := range good {
 		if _, err := parseServe(args, &bytes.Buffer{}); err != nil {
@@ -632,8 +635,13 @@ func TestRelayServeIssuerRoomIsolation(t *testing.T) {
 	const roomA = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const roomB = "bbbbbbbbbbbbbbbbbbbbbbbbbb"
 	base := []string{"--plain", "--listen", "127.0.0.1:0", "--entitlement-key", "k=" + ident.B64.EncodeToString(pub), "--require-entitlement"}
-	if _, err := parseServe(base, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--entitlement-room") {
-		t.Fatalf("missing room should refuse startup with a clear error: %v", err)
+	// Multi-tenant mode: --require-entitlement without --entitlement-room is permitted.
+	mtCfg, err := parseServe(base, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("multi-tenant --require-entitlement without --entitlement-room should parse: %v", err)
+	}
+	if !mtCfg.requireEntitlement || mtCfg.entitlementRoom != "" {
+		t.Fatalf("unexpected multi-tenant config: require=%v room=%q", mtCfg.requireEntitlement, mtCfg.entitlementRoom)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -779,4 +787,95 @@ func TestRelayServeEntitlementFlagsWireVerifierAndEnforceUplinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.CloseNow()
+}
+
+func TestRelayServeWiresV2TunnelAndPerNodeCapFlags(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	c, err := parseServe([]string{
+		"--plain", "--listen", ln.Addr().String(),
+		"--enable-v2-tunnel",
+		"--max-active-per-node", "1",
+		"--max-pending-per-node", "2",
+	}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("parseServe: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	online := make(chan string, 2)
+	go serveOn(ctx, c, ln, nil, relayserver.Hooks{OnUplink: func(id string) { online <- id }})
+
+	id, _ := ident.Generate(rand.Reader)
+	up := relay.NewUplink("http://"+ln.Addr().String(), id)
+	go up.Run(ctx)
+	if got := <-online; got != id.NodeID() {
+		t.Fatalf("online %s", got)
+	}
+
+	// --enable-v2-tunnel opens /v2/tunnel/<nodeId>.
+	tun, _, err := websocket.Dial(ctx, "ws://"+ln.Addr().String()+"/v2/tunnel/"+id.NodeID(), nil)
+	if err != nil {
+		t.Fatalf("/v2/tunnel dial failed despite --enable-v2-tunnel: %v", err)
+	}
+	defer tun.CloseNow()
+
+	// --max-pending-per-node 2: opening 3 pending streams evicts stream 1 with CLOSE 4429.
+	for csid := uint32(1); csid <= 3; csid++ {
+		if err := tun.Write(ctx, websocket.MessageBinary, wire.Frame{Type: wire.FrameOpen, SID: csid}.Encode()); err != nil {
+			t.Fatalf("open %d: %v", csid, err)
+		}
+	}
+	_, raw, err := tun.Read(ctx)
+	if err != nil {
+		t.Fatalf("read eviction close: %v", err)
+	}
+	f, err := wire.DecodeFrame(raw)
+	if err != nil || f.Type != wire.FrameClose || f.SID != 1 || f.CloseCode() != wire.CodeCaps {
+		t.Fatalf("got frame %+v (err=%v), want CLOSE sid=1 code=4429 from --max-pending-per-node=2", f, err)
+	}
+
+	// --max-active-per-node 1: up.Accept preserves OPEN order (sid 1 evicted, sid 2 & 3 pending).
+	// Activate sid 2 and wait for tun to receive its DATA frame (proving activeCount == 1 on the
+	// relay), then answering sid 3 must fail promotion with CLOSE 4429 on both tun and uplink.
+	if _, err := up.Accept(ctx); err != nil { // sid 1 (evicted above)
+		t.Fatal(err)
+	}
+	c2, err := up.Accept(ctx) // sid 2
+	if err != nil {
+		t.Fatal(err)
+	}
+	c3, err := up.Accept(ctx) // sid 3
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c2.Send([]byte("hi")); err != nil {
+		t.Fatalf("activate sid 2: %v", err)
+	}
+	readCtx, readCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer readCancel()
+	_, raw, err = tun.Read(readCtx)
+	if err != nil {
+		t.Fatalf("read sid 2 activation data: %v", err)
+	}
+	if f, err := wire.DecodeFrame(raw); err != nil || f.Type != wire.FrameData || f.SID != 2 || string(f.Payload) != "hi" {
+		t.Fatalf("got frame %+v (err=%v), want DATA sid=2 payload=hi", f, err)
+	}
+	// sid 2 is now confirmed active (activeCount == 1); answering sid 3 must close 4429.
+	if err := c3.Send([]byte("overflow")); err != nil {
+		t.Fatalf("send sid 3 answer: %v", err)
+	}
+	_, raw, err = tun.Read(readCtx)
+	if err != nil {
+		t.Fatalf("read sid 3 promotion rejection: %v", err)
+	}
+	if f, err := wire.DecodeFrame(raw); err != nil || f.Type != wire.FrameClose || f.SID != 3 || f.CloseCode() != wire.CodeCaps {
+		t.Fatalf("got frame %+v (err=%v), want CLOSE sid=3 code=4429 from --max-active-per-node=1", f, err)
+	}
+	if _, err := c3.Recv(readCtx); relay.CodeOf(err) != wire.CodeCaps {
+		t.Fatalf("uplink sid 3 recv err=%v (code=%d), want 4429", err, relay.CodeOf(err))
+	}
 }

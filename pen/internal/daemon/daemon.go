@@ -27,8 +27,12 @@ import (
 
 // Options configure a daemon. Zero values pick the production defaults.
 type Options struct {
-	Store *state.Store
-	Logf  func(format string, args ...any)
+	// CodeJoinTTL bounds a pending code join; zero uses ten minutes.
+	CodeJoinTTL time.Duration
+	// CodeJoinHelloTimeout bounds the wait for a code joiner's initial hello frame; zero uses five seconds.
+	CodeJoinHelloTimeout time.Duration
+	Store                *state.Store
+	Logf                 func(format string, args ...any)
 	// HostKeyGlob finds the local sshd public keys; "none" disables host key records.
 	HostKeyGlob string
 	// KnownHosts is the known_hosts file written from the view; "none" disables it.
@@ -38,6 +42,8 @@ type Options struct {
 	SyncEvery time.Duration
 	// PushConcurrency caps concurrent member pushes (DefaultPushConcurrency when <= 0).
 	PushConcurrency int
+	// MaxDeliveries caps concurrent in-flight service deliveries (default 512, clamped to [1, 1024]).
+	MaxDeliveries int
 	// PushTimeout bounds one push to a member (30 s); a push that runs out of it marks the member
 	// offline.
 	PushTimeout time.Duration
@@ -175,7 +181,16 @@ type Daemon struct {
 	logoutMu sync.Mutex
 	cfg      state.Config
 
-	direct directState
+	direct    directState
+	codeJoins codeJoinBook
+	// joiningOut is 1 while this node runs an outgoing join (invite or code, beginOutgoingJoin): it admits nobody,
+	// binds no account and adopts no other mesh meanwhile, so the one-member mesh it is about to replace stays as it is.
+	joiningOut atomic.Int32
+	// admitMu is held by every invite and code admission while it runs, by bindings and adoptions while they commit,
+	// and by an outgoing join only around its own (local) adoption and once, empty, to wait out admissions under way.
+	admitMu sync.Mutex
+	// accountAdmissions counts account sessions and approvals under way, which an outgoing join waits out at its start.
+	accountAdmissions atomic.Int32
 
 	mdnsMu sync.Mutex
 	mdns   *mdnsState
@@ -225,7 +240,11 @@ type Daemon struct {
 	boundCreated func(id string)
 	// pushFunc, when set, replaces d.push inside pushWithin (tests).
 	pushFunc func(context.Context, mesh.Member, time.Duration) string
-	lastView *mesh.View
+	// allowLoopbackCodeJoin permits loopback join.code targets in package daemon tests only.
+	allowLoopbackCodeJoin bool
+	// codeJoinDial, when set by package daemon tests, replaces the TCP dialer used for /v1/node discovery.
+	codeJoinDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	lastView     *mesh.View
 	// saveErr is the last mesh save's error (nil once a save succeeds), shown by goat2-pen ls.
 	saveErr error
 	// hostKeysErr names the sshd key files the last host key check could not read, shown by goat2-pen ls.
@@ -413,6 +432,7 @@ func New(opt Options) (*Daemon, error) {
 		versions: versions, inviteWait: map[string]chan joinOutcome{}, stopCh: make(chan struct{}), reach: make(chan struct{}, 1),
 	}
 	d.svc.onPhones = opt.PhoneSlots
+	d.svc.maxDeliveries = clampMaxDeliveries(opt.MaxDeliveries)
 	switch opt.SSHUser {
 	case "":
 		d.sshUser = LoginUser()
@@ -423,7 +443,7 @@ func New(opt Options) (*Daemon, error) {
 		}
 		d.sshUser = opt.SSHUser
 	}
-	d.accept = make(chan relay.Conn, 64)
+	d.accept = make(chan relay.Conn, relay.MaxSessions)
 	d.traffic = newTrafficWindow(d.now)
 	d.revocations = NewRevocationCache(opt.RevocationMaxEntries, opt.RevocationDefaultTTL, d.now)
 	d.ownerGuard = NewOwnerLineageGuard(d.now)

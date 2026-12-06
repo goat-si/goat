@@ -43,7 +43,11 @@ pinnedAt?: string | null,
 /**
  * Client-created pin sort key; null clears it (v1 orchestrationV2.ts:2063).
  */
-pinOrderKey?: string | null, workspace?: ThreadWorkspace | null, snoozedUntil?: string | null, snoozedAt?: string | null,
+pinOrderKey?: string | null, workspace?: ThreadWorkspace | null,
+/**
+ * Durable correlation for the handoff that wrote this workspace, absent on ordinary changes.
+ */
+workspaceHandoffId?: string, snoozedUntil?: string | null, snoozedAt?: string | null,
 /**
  * Last snooze wake timestamp; null clears it.
  */

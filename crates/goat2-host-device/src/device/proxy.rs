@@ -433,6 +433,11 @@ pub fn router(service: Arc<DeviceService>, http_guard: HttpGuard) -> Router {
 
 pub(crate) fn router_with_state(state: ProxyState) -> Router {
     revoke_tickets_when_media_stops(&state);
+    let physical_ios_state = crate::physical_ios::PhysicalIosProxyState::from_device_service(
+        state.service.clone(),
+        state.http_guard.clone(),
+        state.tickets.clone(),
+    );
     Router::new()
         .route("/api/device/state", get(get_state).options(preflight_get))
         .route("/api/device/events", get(sse_events).options(preflight_get))
@@ -486,6 +491,7 @@ pub(crate) fn router_with_state(state: ProxyState) -> Router {
         )
         .route("/api/device-hub/{*path}", any(proxy_device_hub))
         .with_state(state)
+        .merge(crate::physical_ios::router(physical_ios_state))
 }
 
 pub(crate) fn attach_origin_cors(guard: &HttpGuard, headers: &HeaderMap, response: &mut Response) {

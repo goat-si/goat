@@ -100,6 +100,28 @@ fn status_wire_shape_and_validation() {
 }
 
 #[test]
+fn machine_enabled_is_optional_but_never_null() {
+    use goat2_contracts::MachineStatus;
+    let schema = codegen::schema_value::<MachineStatus>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let base = json!({"machine":{"nodeId":"n1","name":"Mac"},"state":"offline"});
+    assert!(validator.is_valid(&base));
+    let old: MachineStatus = serde_json::from_value(base.clone()).unwrap();
+    assert!(serde_json::to_value(old).unwrap().get("enabled").is_none());
+    for enabled in [true, false] {
+        let mut value = base.clone();
+        value["enabled"] = json!(enabled);
+        assert!(validator.is_valid(&value));
+        let status: MachineStatus = serde_json::from_value(value).unwrap();
+        assert_eq!(serde_json::to_value(status).unwrap()["enabled"], enabled);
+    }
+    let mut invalid = base;
+    invalid["enabled"] = serde_json::Value::Null;
+    assert!(!validator.is_valid(&invalid));
+    assert!(serde_json::from_value::<MachineStatus>(invalid).is_err());
+}
+
+#[test]
 fn hello_text_schema_rejects_invalid_values() {
     let schema = codegen::schema_value::<MeshHello>();
     let validator = jsonschema::validator_for(&schema).unwrap();
@@ -151,6 +173,51 @@ fn hello_errors_do_not_echo_and_versions_are_checked() {
     hello.capabilities = vec!["bad\n".into()];
     assert_eq!(
         serde_json::to_value(&hello).unwrap_err().to_string(),
+        "invalid mesh hello"
+    );
+}
+
+#[test]
+fn mesh_hello_allows_up_to_256_capabilities() {
+    let schema = codegen::schema_value::<MeshHello>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for count in [65usize, 256usize] {
+        let caps: Vec<String> = (0..count).map(|i| format!("cap.{i}/1")).collect();
+        let value = json!({
+            "protocolVersion": 1,
+            "minProtocolVersion": 1,
+            "capabilities": caps,
+            "hostVersion": "0.1.0",
+        });
+        assert!(
+            validator.is_valid(&value),
+            "schema must accept {count} capabilities"
+        );
+        let parsed: MeshHello = serde_json::from_value(value.clone())
+            .unwrap_or_else(|e| panic!("deserialize must accept {count} capabilities: {e}"));
+        assert_eq!(parsed.capabilities.len(), count);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), value);
+    }
+    let too_many: Vec<String> = (0..257).map(|i| format!("cap.{i}/1")).collect();
+    let over = json!({
+        "protocolVersion": 1,
+        "minProtocolVersion": 1,
+        "capabilities": too_many,
+        "hostVersion": "0.1.0",
+    });
+    assert!(
+        !validator.is_valid(&over),
+        "schema must reject 257 capabilities"
+    );
+    assert!(serde_json::from_value::<MeshHello>(over).is_err());
+    let constructed = MeshHello {
+        protocol_version: 1,
+        min_protocol_version: 1,
+        capabilities: (0..257).map(|i| format!("cap.{i}/1")).collect(),
+        host_version: "0.1.0".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&constructed).unwrap_err().to_string(),
         "invalid mesh hello"
     );
 }

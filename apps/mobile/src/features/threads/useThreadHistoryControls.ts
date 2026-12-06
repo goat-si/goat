@@ -6,10 +6,10 @@ import { AccessibilityInfo, Platform } from "react-native";
 import { commandFailureText } from "../../lib/commandFailureText";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import type { useSelectedThreadDetailState } from "../../state/use-thread-detail";
+import type { ThreadDetailMeta } from "../../state/use-thread-detail";
 import type { ThreadFeedHistoryControls } from "./ThreadFeed";
 
-type ThreadHistory = ReturnType<typeof useSelectedThreadDetailState>["history"];
+type ThreadHistory = ThreadDetailMeta["history"];
 
 function decrementLoadingCount(
   current: Readonly<Record<string, number>>,

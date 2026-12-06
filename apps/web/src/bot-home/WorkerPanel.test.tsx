@@ -8,7 +8,8 @@ import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
-import { setWebLocaleForTest } from "../i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import koCatalog from "../i18n/translations/ko.json";
 import { threadKey } from "../host/threadIdentity.ts";
 import { WorkerPanel } from "./WorkerPanel.tsx";
 
@@ -274,6 +275,19 @@ describe("WorkerPanel Work Peek", () => {
     expect(failedHost.querySelector("[data-worker-result]")?.textContent).toContain("Open the thread to see what went wrong.");
   });
 
+  it("says a task stopped because the bot's tools changed, with the host's reason (PRD part7/index done-condition 2)", () => {
+    setWebLocaleForTest("en");
+    const { transport, client, cardsSub } = setup();
+    const stopped = makeWorkerCard("t-tools", { status: "idle", latestRunOutcome: "tools_changed", latestRunReason: "Stopped: Scout's tools changed", latestAnswerExcerpt: "Half of the release notes." });
+    delete stopped.activeRunStartedAt;
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: stopped });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const host = mountPanel(client, "t-tools");
+    expect(host.querySelector("button[data-worker-stop]")).toBeNull();
+    expect(host.querySelector("[data-worker-result-outcome]")?.textContent).toBe("Stopped: tools changed");
+    expect(host.querySelector("[data-worker-result]")?.textContent).toContain("Stopped: Scout's tools changed");
+  });
+
   it("tells loading, a missing task and a failed load apart, with a way out of each", () => {
     setWebLocaleForTest("en");
     const { transport, client, cardsSub, threadSub } = setup();
@@ -373,6 +387,27 @@ describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
     // Back on A: its own answer is still there.
     show("t-a");
     expect(host.querySelector("[data-worker-stop-error]")?.textContent).toBe("Couldn't stop: A refused");
+  });
+
+  it("localizes header Back to Overview and Close thread aria-labels in Korean", async () => {
+    await loadWebLocale("ko");
+    setWebLocaleForTest("ko");
+    const transport = new TestTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, desktop: false, build: null, now: () => new Date() }}>
+          <WorkerPanel threadId="t-missing" onBack={vi.fn()} onOpen={vi.fn()} />
+        </HostProvider>,
+      );
+    });
+    cleanup = () => { act(() => root.unmount()); host.remove(); client.close(); };
+
+    expect(host.querySelector(`button[aria-label="${koCatalog["botHome.peekBack"]}"]`)).not.toBeNull();
+    expect(host.querySelector(`button[aria-label="${koCatalog["botHome.peekCloseThread"]}"]`)).not.toBeNull();
   });
 });
 

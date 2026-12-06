@@ -2543,6 +2543,15 @@ impl Host {
             ));
         }
 
+        // V (goat2_win_store_write_gate #39/#40): on a read-only store or an unsupported volume
+        // nothing is staged (no folder, no copy, no intent); the refusal names the move hint.
+        if let Some(message) = self.inner.store.write_refusal() {
+            return Err(Refusal::new(
+                Reason::Internal,
+                format!("Could not restore thread {}: {message}", receipt.thread_id),
+            ));
+        }
+
         // Persist durable restore intent BEFORE publishing into the thread store so a crash
         // between index commit and receipt update reconciles cleanly on startup or retry.
         receipts[pos].restore_in_progress = true;

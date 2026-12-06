@@ -77,7 +77,7 @@ it("keeps git text out of the thread header", async () => {
     useRightPanelStore.getState().close(rightPanelThreadRef("t-billing"));
     await vi.waitFor(() => expect(document.querySelector('[data-right-panel="diff"]')).toBeNull());
     // The card shows GOAT 1's PR rows (lane goat2_pr_presentation_parity S6); the PR's row opens its panel tab.
-    if (!document.querySelector('[data-thread-pr-row="7712"]')) await userEvent.click(toggle());
+    if (toggle().getAttribute("aria-expanded") !== "true") await userEvent.click(toggle());
     await vi.waitFor(() => expect(document.querySelector('[data-thread-pr-row="7712"]')).not.toBeNull());
     await userEvent.click(document.querySelector<HTMLButtonElement>('[data-thread-pr-row="7712"]')!);
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("t-billing")).surfaces.some((surface) => surface.kind === "pull-request")).toBe(true);

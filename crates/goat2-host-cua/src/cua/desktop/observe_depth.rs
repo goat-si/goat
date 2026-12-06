@@ -4,9 +4,11 @@
 //! node and its nesting before display folds text rows together. Maps and sets keep JavaScript's
 //! insertion order (Vecs). Proven against v1 by golden_tests.rs.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde_json::{Map, Value};
 
 use super::tree_text::{JS_S, Listed, number, parse_tree, repeated_indexes, spans_lines};
 use crate::cua::js::{is_js_space, js_trim, utf16_len};
@@ -204,4 +206,273 @@ pub fn with_child_counts(shown: &str, counts: &[(usize, usize)], or_more: bool) 
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredDepthCut {
+    pub text: String,
+    pub counts: Vec<(usize, usize)>,
+    pub kept_indices: Vec<usize>,
+    pub dropped: bool,
+}
+
+fn entry_natural(value: Option<&Value>) -> Option<usize> {
+    let n = value?.as_f64()?;
+    (n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&n)).then_some(n as usize)
+}
+
+fn entry_str(value: Option<&Value>) -> Option<&str> {
+    value.and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+fn entry_parent(entry: &Map<String, Value>) -> Option<usize> {
+    entry_natural(entry.get("parent_index").or_else(|| entry.get("parent")))
+}
+
+fn format_structured_line(entry: &Map<String, Value>, level: usize) -> String {
+    let index = entry_natural(entry.get("element_index"));
+    let label = entry_str(entry.get("label"));
+    let value = entry_str(entry.get("value"));
+    let quote = |t: &str| serde_json::to_string(t).expect("string serializes");
+    format!(
+        "{}- {}{}{}{}",
+        "  ".repeat(level.min(64)),
+        index.map(|i| format!("[{i}] ")).unwrap_or_default(),
+        entry_str(entry.get("role")).unwrap_or("unknown"),
+        label.map(|l| format!(" {}", quote(l))).unwrap_or_default(),
+        value
+            .filter(|v| Some(*v) != label)
+            .map(|v| format!(" = {}", quote(v)))
+            .unwrap_or_default(),
+    )
+}
+
+/// Computes each structured element's nesting depth from `parent_index`/`parent` or `depth`
+/// metadata. Returns `None` when element numbers repeat, a parent cycle exists, or no usable
+/// nesting metadata is present (`DF-304`).
+fn structured_levels(elements: &[Map<String, Value>]) -> Option<Vec<usize>> {
+    if elements.is_empty() {
+        return None;
+    }
+    let mut by_index: HashMap<usize, usize> = HashMap::new();
+    let mut has_parent_meta = false;
+    let mut has_depth_meta = false;
+    for (pos, entry) in elements.iter().enumerate() {
+        if let Some(idx) = entry_natural(entry.get("element_index"))
+            && by_index.insert(idx, pos).is_some()
+        {
+            return None;
+        }
+        if entry_parent(entry).is_some() {
+            has_parent_meta = true;
+        }
+        if entry_natural(entry.get("depth")).is_some() {
+            has_depth_meta = true;
+        }
+    }
+    if !has_parent_meta && !has_depth_meta && elements.len() > 1 {
+        return None;
+    }
+    let mut levels = Vec::with_capacity(elements.len());
+    for entry in elements {
+        if let Some(d) = entry_natural(entry.get("depth"))
+            && !has_parent_meta
+        {
+            levels.push(d.min(64));
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut cursor = entry_parent(entry);
+        let mut seen = HashSet::new();
+        if let Some(self_idx) = entry_natural(entry.get("element_index")) {
+            seen.insert(self_idx);
+        }
+        let mut broken = false;
+        while let Some(parent_idx) = cursor {
+            if depth >= 64 || !seen.insert(parent_idx) {
+                return None;
+            }
+            depth += 1;
+            if let Some(&parent_pos) = by_index.get(&parent_idx) {
+                cursor = entry_parent(&elements[parent_pos]);
+            } else {
+                broken = true;
+                break;
+            }
+        }
+        if broken {
+            if let Some(d) = entry_natural(entry.get("depth")) {
+                depth = d.min(64);
+            } else {
+                return None;
+            }
+        } else if depth == 0
+            && entry_parent(entry).is_none()
+            && let Some(d) = entry_natural(entry.get("depth"))
+        {
+            depth = d.min(64);
+        }
+        levels.push(depth);
+    }
+    Some(levels)
+}
+
+/// Whether `elements[]` carries consistent `depth`/`parent` metadata suitable for multiline-safe
+/// structured slicing (`DF-304`).
+pub fn can_slice_structured(elements: &[Map<String, Value>]) -> bool {
+    structured_levels(elements).is_some()
+}
+
+/// Slices structured `elements[]` to `depth` below root, escaping multiline values safely so
+/// windows whose text spans lines still support `observe({ depth })` (`DF-304`).
+pub fn structured_tree_to_depth(
+    elements: &[Map<String, Value>],
+    depth: usize,
+) -> Option<StructuredDepthCut> {
+    let levels = structured_levels(elements)?;
+    let mut kept_lines: Vec<String> = Vec::new();
+    let mut kept_indices: Vec<usize> = Vec::new();
+    let mut kept_set: HashSet<usize> = HashSet::new();
+    let mut counts: Vec<(usize, usize)> = Vec::new();
+    let mut parents: Vec<Option<usize>> = Vec::new();
+    let mut by_index: HashMap<usize, usize> = HashMap::new();
+    for (pos, entry) in elements.iter().enumerate() {
+        if let Some(idx) = entry_natural(entry.get("element_index")) {
+            by_index.insert(idx, pos);
+        }
+    }
+    for (pos, entry) in elements.iter().enumerate() {
+        let here = levels[pos];
+        parents.resize(here, None);
+        let idx = entry_natural(entry.get("element_index"));
+        if here <= depth {
+            kept_lines.push(format_structured_line(entry, here));
+            if let Some(i) = idx {
+                kept_indices.push(i);
+                kept_set.insert(i);
+            }
+        } else if here == depth + 1 {
+            // Walk parent_index to the nearest kept numbered ancestor if available, else stack.
+            let mut ancestor = entry_parent(entry);
+            let mut found = None;
+            let mut hops = 0;
+            while let Some(p) = ancestor {
+                if kept_set.contains(&p) {
+                    found = Some(p);
+                    break;
+                }
+                hops += 1;
+                if hops > 64 {
+                    break;
+                }
+                ancestor = by_index.get(&p).and_then(|&pp| entry_parent(&elements[pp]));
+            }
+            let parent = found.or_else(|| parents.iter().rev().find_map(|i| *i));
+            if let Some(parent) = parent {
+                match counts.iter_mut().find(|(i, _)| *i == parent) {
+                    Some((_, count)) => *count += 1,
+                    None => counts.push((parent, 1)),
+                }
+            }
+        }
+        parents.push(idx);
+    }
+    Some(StructuredDepthCut {
+        text: kept_lines.join("\n"),
+        counts,
+        kept_indices,
+        dropped: kept_lines.len() < elements.len(),
+    })
+}
+
+/// Slices one element's subtree (with its ancestor chain as context) directly from structured
+/// `elements[]` `depth`/`parent` metadata, escaping multiline text safely (`DF-304`).
+pub fn structured_tree_within(
+    elements: &[Map<String, Value>],
+    index: usize,
+) -> Option<(String, Vec<usize>)> {
+    let levels = structured_levels(elements)?;
+    let at = elements
+        .iter()
+        .position(|e| entry_natural(e.get("element_index")) == Some(index))?;
+    if elements[at + 1..]
+        .iter()
+        .any(|e| entry_natural(e.get("element_index")) == Some(index))
+    {
+        return None;
+    }
+    let has_parent_meta = elements.iter().any(|e| entry_parent(e).is_some());
+    let mut by_index: HashMap<usize, usize> = HashMap::new();
+    for (pos, entry) in elements.iter().enumerate() {
+        if let Some(idx) = entry_natural(entry.get("element_index")) {
+            by_index.insert(idx, pos);
+        }
+    }
+    let mut selected_positions: Vec<usize> = Vec::new();
+    if has_parent_meta && (entry_parent(&elements[at]).is_some() || levels[at] == 0) {
+        let mut ancestors = Vec::new();
+        let mut cursor = entry_parent(&elements[at]);
+        let mut seen = HashSet::from([index]);
+        while let Some(p) = cursor {
+            if !seen.insert(p) {
+                break;
+            }
+            if let Some(&pos) = by_index.get(&p) {
+                ancestors.push(pos);
+                cursor = entry_parent(&elements[pos]);
+            } else {
+                break;
+            }
+        }
+        ancestors.reverse();
+        selected_positions.extend(ancestors);
+        selected_positions.push(at);
+        // Any element whose parent_index chain reaches `index` is a descendant.
+        for (pos, entry) in elements.iter().enumerate() {
+            if pos == at {
+                continue;
+            }
+            let mut cursor = entry_parent(entry);
+            let mut visited = HashSet::new();
+            while let Some(p) = cursor {
+                if p == index {
+                    selected_positions.push(pos);
+                    break;
+                }
+                if !visited.insert(p) {
+                    break;
+                }
+                cursor = by_index.get(&p).and_then(|&pp| entry_parent(&elements[pp]));
+            }
+        }
+    } else {
+        let own = levels[at];
+        let mut ancestors: Vec<usize> = Vec::new();
+        let mut need = own;
+        let mut pos = at;
+        while pos > 0 && need > 0 {
+            pos -= 1;
+            if levels[pos] < need {
+                ancestors.insert(0, pos);
+                need = levels[pos];
+            }
+        }
+        selected_positions.extend(ancestors);
+        let mut end = at + 1;
+        while end < elements.len() && levels[end] > own {
+            end += 1;
+        }
+        selected_positions.extend(at..end);
+    }
+    let mut lines = Vec::with_capacity(selected_positions.len());
+    let mut indices = Vec::new();
+    for pos in selected_positions {
+        lines.push(format_structured_line(&elements[pos], levels[pos]));
+        if let Some(idx) = entry_natural(elements[pos].get("element_index"))
+            && !indices.contains(&idx)
+        {
+            indices.push(idx);
+        }
+    }
+    Some((lines.join("\n"), indices))
 }

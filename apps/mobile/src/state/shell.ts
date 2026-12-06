@@ -219,7 +219,7 @@ export function mapHotShellCardToThreadShell(card: HotShellCardSummary): Environ
     pendingRuntimeRequest: null,
     latestVisibleMessage,
     latestUserMessageAt: updatedAt,
-    hasActionableProposedPlan: card.status === "waiting",
+    hasActionableProposedPlan: false,
     itemCount: 0,
     visibleItemCount: 0,
     createdAt: updatedAt,

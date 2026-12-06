@@ -2,6 +2,7 @@ import { createCanvasFrameSink, type DeviceFrameSink } from "@goat/client-runtim
 import type { DuoControlState } from "@goat/client-runtime/device/duo-control";
 import {
   createDeviceStreamClient,
+  type DeviceHardwareButton,
   type DeviceScreenSize,
   type DeviceStreamClient,
   type DeviceStreamStatus,
@@ -10,7 +11,12 @@ import type { DeviceHubAccess } from "@goat/client-runtime/state/deviceHubAccess
 import type { DevicePlatform, EnvironmentId } from "@goat/contracts";
 import { Atom } from "effect/reactivity";
 
-import { refreshDeviceHubAccess } from "~/state/device";
+import { createHevcStreamClient } from "~/seam/goat2/device/hevcStreamClient";
+import {
+  devicePhysicalAct,
+  refreshDeviceHubAccess,
+  type PhysicalIosInputCommand,
+} from "~/state/device";
 
 export interface DeviceStreamState {
   readonly status: DeviceStreamStatus;
@@ -44,9 +50,210 @@ export interface DeviceStreamKey {
   readonly hostId: string;
   readonly platform: DevicePlatform;
   readonly deviceId: string;
+  readonly physical?: boolean;
   readonly access: DeviceHubAccess;
   /** Each mounted view owns its own client: one canvas cannot be in two places. */
   readonly viewId: string;
+}
+
+const PHYSICAL_TAP_THRESHOLD = 0.015;
+const PHYSICAL_SWIPE_MIN_MS = 80;
+const PHYSICAL_SWIPE_MAX_MS = 1200;
+
+function physicalIosWsOrigin(wsBase: string): string {
+  try {
+    return new URL(wsBase).origin;
+  } catch {
+    return wsBase.replace(/\/api\/device-hub\/?$/u, "").replace(/\/+$/u, "");
+  }
+}
+
+export function buildPhysicalIosHevcUrl(access: DeviceHubAccess, deviceId: string): string {
+  const origin = physicalIosWsOrigin(access.wsBase);
+  const params = new URLSearchParams({ format: "annexb" });
+  const wsTicket = access.query.wsTicket;
+  if (wsTicket) params.set("wsTicket", wsTicket);
+  return `${origin}/api/device/physical-ios/${encodeURIComponent(deviceId)}/stream.hevc?${params.toString()}`;
+}
+
+function mapPhysicalIosKey(event: KeyboardEvent): PhysicalIosInputCommand | null {
+  const modifiers: string[] = [];
+  if (event.metaKey) modifiers.push("meta");
+  if (event.ctrlKey) modifiers.push("ctrl");
+  if (event.altKey) modifiers.push("alt");
+  if (event.shiftKey) modifiers.push("shift");
+  if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    return { type: "typeText", text: event.key };
+  }
+  const specialKeys = new Set([
+    "Enter",
+    "Backspace",
+    "Tab",
+    "Escape",
+    "Delete",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+  ]);
+  if (event.key === " ") return { type: "keyPress", key: "Space", modifiers };
+  if (specialKeys.has(event.key) || (event.key.length === 1 && modifiers.length > 0)) {
+    return { type: "keyPress", key: event.key, modifiers };
+  }
+  return null;
+}
+
+function createPhysicalIosStreamClient(
+  key: DeviceStreamKey,
+  frameSink: DeviceFrameSink,
+  callbacks: {
+    readonly onStatus: (status: DeviceStreamStatus, detail?: string) => void;
+    readonly onScreen: (screen: DeviceScreenSize) => void;
+    readonly onUnauthorized: () => void;
+    readonly onInputConnected: (connected: boolean, detail?: string) => void;
+  },
+): DeviceStreamClient {
+  let stopped = true;
+  let streaming = false;
+  let refreshedTicket = false;
+  let lastSize: { width: number; height: number } | null = null;
+  let activeTouch: { startX: number; startY: number; curX: number; curY: number; startedAt: number } | null =
+    null;
+
+  const trackedSink: DeviceFrameSink = {
+    present(source, width, height) {
+      const ok = frameSink.present(source, width, height);
+      if (ok && width > 0 && height > 0) {
+        if (!lastSize || lastSize.width !== width || lastSize.height !== height) {
+          lastSize = { width, height };
+          callbacks.onScreen({
+            width,
+            height,
+            orientation: width > height ? "landscape_left" : "portrait",
+          });
+        }
+        if (!streaming) {
+          streaming = true;
+          callbacks.onStatus("streaming");
+        }
+      }
+      return ok;
+    },
+  };
+
+  const hevc = createHevcStreamClient({
+    url: buildPhysicalIosHevcUrl(key.access, key.deviceId),
+    sink: trackedSink,
+    framing: "annexb",
+    onFallback(reason, detail) {
+      if (stopped) return;
+      const hadFrame = streaming;
+      streaming = false;
+      if (reason === "decoder-error" && !hadFrame && key.access.query.wsTicket && !refreshedTicket) {
+        refreshedTicket = true;
+        callbacks.onUnauthorized();
+      }
+      const message =
+        reason === "unsupported"
+          ? "HEVC hardware video decoding is not supported in this browser."
+          : detail instanceof Error && detail.message
+            ? detail.message
+            : "Physical iOS video stream disconnected.";
+      callbacks.onStatus("error", message);
+    },
+  });
+
+  const dispatchCommand = (command: PhysicalIosInputCommand) => {
+    if (stopped) return;
+    void devicePhysicalAct({ udid: key.deviceId, command })
+      .then(() => {
+        if (!stopped) callbacks.onInputConnected(true);
+      })
+      .catch((cause: unknown) => {
+        if (stopped) return;
+        const message = cause instanceof Error ? cause.message : "Physical device input failed.";
+        if (/\b401\b|unauthorized/iu.test(message)) {
+          callbacks.onUnauthorized();
+        }
+        callbacks.onInputConnected(false, message);
+      });
+  };
+
+  return {
+    start() {
+      stopped = false;
+      streaming = false;
+      lastSize = null;
+      callbacks.onStatus("connecting");
+      callbacks.onInputConnected(true);
+      hevc.start();
+    },
+    stop() {
+      stopped = true;
+      streaming = false;
+      activeTouch = null;
+      hevc.stop();
+    },
+    setMjpegImage() {},
+    sendTouch(phase, x, y) {
+      if (phase === "begin") {
+        activeTouch = { startX: x, startY: y, curX: x, curY: y, startedAt: Date.now() };
+        return;
+      }
+      if (phase === "move") {
+        if (activeTouch) {
+          activeTouch.curX = x;
+          activeTouch.curY = y;
+        }
+        return;
+      }
+      const touch = activeTouch;
+      activeTouch = null;
+      if (!touch) {
+        dispatchCommand({ type: "tap", x, y });
+        return;
+      }
+      const dist = Math.hypot(x - touch.startX, y - touch.startY);
+      if (dist < PHYSICAL_TAP_THRESHOLD) {
+        dispatchCommand({ type: "tap", x, y });
+      } else {
+        const durationMs = Math.min(
+          PHYSICAL_SWIPE_MAX_MS,
+          Math.max(PHYSICAL_SWIPE_MIN_MS, Date.now() - touch.startedAt),
+        );
+        dispatchCommand({
+          type: "swipe",
+          x1: touch.startX,
+          y1: touch.startY,
+          x2: x,
+          y2: y,
+          durationMs,
+        });
+      }
+    },
+    sendKey(event, phase) {
+      if (phase !== "down") return;
+      const command = mapPhysicalIosKey(event);
+      if (command) dispatchCommand(command);
+    },
+    sendText(text) {
+      if (!text) return;
+      dispatchCommand({ type: "typeText", text });
+    },
+    pressButton(button: DeviceHardwareButton) {
+      const name = button === "home" ? "home" : button === "power" ? "lock" : null;
+      if (name) dispatchCommand({ type: "button", name });
+    },
+    rotate() {},
+    setOrientation() {},
+    controlDuo() {},
+    setDuoPanels() {},
+    sendRawTouch() {},
+  };
 }
 
 export const IDLE_DEVICE_STREAM_STATE: DeviceStreamState = {
@@ -98,30 +305,43 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
       session = { ...session, state };
       get.setSelf(session);
     };
-    const client = createDeviceStreamClient(
-      { platform: key.platform, deviceId: key.deviceId, access: key.access },
-      frameSink,
-      {
-        onDuoControl: (duoControl) => {
-          if (duoControl.error && duoControl.error !== state.duoControl.error)
-            controlRejectedListener?.();
-          update({ duoControl });
-        },
-        onDuoUnavailable: () => update({ phoneUnavailable: true }),
-        onStatus: (status, detail) =>
-          update({ status, detail, ...(status === "streaming" ? { hasFrame: true } : {}) }),
-        onScreen: (screen) => {
-          get.set(screenAtom, screen);
-          update({ screen });
-        },
-        onUnauthorized: () => refreshDeviceHubAccess(key.environmentId),
-        onMjpegFallback: (mjpegUrl) =>
-          update({ mjpegUrl, mjpegGeneration: state.mjpegGeneration + 1 }),
-        onCanvasVideo: () => update({ mjpegUrl: null }),
-        onInputConnected: (connected, detail) =>
-          update({ input: { connected, ...(detail ? { detail } : {}) } }),
-      },
-    );
+    const client =
+      key.physical && key.platform === "ios"
+        ? createPhysicalIosStreamClient(key, frameSink, {
+            onStatus: (status, detail) =>
+              update({ status, detail, ...(status === "streaming" ? { hasFrame: true } : {}) }),
+            onScreen: (screen) => {
+              get.set(screenAtom, screen);
+              update({ screen });
+            },
+            onUnauthorized: () => refreshDeviceHubAccess(key.environmentId),
+            onInputConnected: (connected, detail) =>
+              update({ input: { connected, ...(detail ? { detail } : {}) } }),
+          })
+        : createDeviceStreamClient(
+            { platform: key.platform, deviceId: key.deviceId, access: key.access },
+            frameSink,
+            {
+              onDuoControl: (duoControl) => {
+                if (duoControl.error && duoControl.error !== state.duoControl.error)
+                  controlRejectedListener?.();
+                update({ duoControl });
+              },
+              onDuoUnavailable: () => update({ phoneUnavailable: true }),
+              onStatus: (status, detail) =>
+                update({ status, detail, ...(status === "streaming" ? { hasFrame: true } : {}) }),
+              onScreen: (screen) => {
+                get.set(screenAtom, screen);
+                update({ screen });
+              },
+              onUnauthorized: () => refreshDeviceHubAccess(key.environmentId),
+              onMjpegFallback: (mjpegUrl) =>
+                update({ mjpegUrl, mjpegGeneration: state.mjpegGeneration + 1 }),
+              onCanvasVideo: () => update({ mjpegUrl: null }),
+              onInputConnected: (connected, detail) =>
+                update({ input: { connected, ...(detail ? { detail } : {}) } }),
+            },
+          );
     session = {
       stream: client,
       canvas,
@@ -138,12 +358,16 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
       reconnect: () => {
         client.stop();
         update({ phoneUnavailable: false });
+        if (key.physical && key.platform === "ios") {
+          refreshDeviceHubAccess(key.environmentId);
+        }
         client.start();
       },
       state,
     };
     get.addFinalizer(() => {
       client.stop();
+      canvasSink.dispose?.();
       frameListener = null;
       directFrameSink = null;
       controlRejectedListener = null;

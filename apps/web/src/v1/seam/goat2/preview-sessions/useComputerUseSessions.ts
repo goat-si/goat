@@ -1,44 +1,181 @@
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from "@goat2/contracts-rs";
-import { isBrowserTabCursorTargetId } from "../../../../host/agentCursor.ts";
+import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isBrowserTabCursorTargetId } from "../../../../host/agentCursor.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { emptyState, type HostState } from "../../../../host/store.ts";
+import { deriveThread, emptyState, type HostState } from "../../../../host/store.ts";
+import { changedCardKeys, isPublishedReplacement } from "../../../../host/cardRevisions.ts";
 import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { screenCellImagesByToolItem } from "../timeline/screenCellThumbnails.tsx";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
-import { type AgentBrowserSession, useAgentBrowserSessions } from "./agentBrowserSessions.ts";
+import {
+  type AgentBrowserSession,
+  isAgentBrowserTabClosed,
+  useAgentBrowserSessions,
+} from "./agentBrowserSessions.ts";
 
 const SCREEN_TOOL = /(?:^|__)goat_screen_run$/i;
 const RECENT_MS = 60_000;
 const EMPTY_SNAPSHOT = { state: emptyState(), connection: "closed" as const, fromCache: false, outbox: [], demo: null };
 const EMPTY_SESSIONS: Readonly<Record<string, AgentBrowserSession>> = {};
+const EMPTY_CLOSED_TABS: Readonly<Record<string, true>> = {};
+const REGISTRABLE_TLDS = new Set([
+  "com", "org", "net", "io", "dev", "app", "ai", "co", "me", "xyz",
+  "info", "edu", "gov", "de", "fr", "nl", "ch", "se", "no", "fi", "dk",
+  "it", "es", "pl", "cz", "ca", "us", "eu",
+]);
+
+/** Extracts a concise display hostname for a live browser tab URL (stripping leading `www.`). */
+export function displayBrowserTarget(rawUrl: string | null): string {
+  if (!rawUrl) return "Browser";
+  try {
+    const host = new URL(rawUrl).hostname.replace(/\.$/, "").toLowerCase();
+    if (!host) return rawUrl;
+    if (host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "::1" || host === "[::1]") {
+      return "localhost";
+    }
+    return host.replace(/^www\./, "") || host;
+  } catch {
+    return rawUrl;
+  }
+}
+
+/** Normalizes a URL or domain label to a comparable registrable domain (matching host `note_tab_url`). */
+export function normalizeBrowserDomain(labelOrUrl: string | null | undefined): string | null {
+  if (!labelOrUrl) return null;
+  const trimmed = labelOrUrl.trim();
+  if (!trimmed) return null;
+  let host = trimmed;
+  try {
+    host = new URL(trimmed).hostname || trimmed;
+  } catch {
+    /* Already a bare hostname/domain label. */
+  }
+  const clean = host.replace(/\.$/, "").toLowerCase().replace(/^www\./, "");
+  if (clean === "localhost" || clean.endsWith(".localhost") || clean === "127.0.0.1" || clean === "::1" || clean === "[::1]") {
+    return "localhost";
+  }
+  const parts = clean.split(".").filter(Boolean);
+  const tld = parts.at(-1);
+  if (parts.length >= 2 && tld && REGISTRABLE_TLDS.has(tld)) {
+    return `${parts[parts.length - 2]}.${tld}`;
+  }
+  return clean;
+}
 const noopSubscribe = () => () => {};
 const readEmptySnapshot = () => EMPTY_SNAPSHOT;
 
 type HostSnapshotLike = { readonly state: HostState; readonly computerUseState?: { readonly emergencyStopped?: boolean } | undefined };
 
-/** Each local thread with an active run: its card, its thread view, and the view's running items and lines (what
- * collectComputerUseSessions reads), in card order. */
-function activeRunInputs(snapshot: HostSnapshotLike): unknown[] {
-  const out: unknown[] = [];
-  for (const card of Object.values(snapshot.state.cards)) {
-    if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
-    const view = snapshot.state.threads[card.id];
-    out.push(card, view, view?.running, view?.lines);
-  }
-  return out;
+type Card = HostState["cards"][string];
+type SessionState = Pick<HostState, "cards" | "threads">;
+
+function eligible(card: Card | undefined): card is Card {
+  return !!card?.activeRunId && card.archivedAt === null && !card.fenced && !card.machine;
 }
 
-/** The local threads with an active run, as one stable string (equal strings keep the subscriber quiet). */
-function activeRunThreadIds(state: HostState): string {
-  return Object.values(state.cards).filter((card) => card.activeRunId && card.archivedAt === null && !card.fenced && !card.machine).map((card) => card.id).sort().join("\0");
+interface ActiveProjection {
+  readonly cards: readonly Card[];
+  readonly state: SessionState;
+  readonly ids: string;
+  readonly runs: string;
+}
+
+const NO_ACTIVE: ActiveProjection = { cards: [], state: { cards: {}, threads: {} }, ids: "", runs: "" };
+const readNoActive = () => NO_ACTIVE;
+
+/** A mounted session consumer indexes local keys in store order. Its results hold only active local cards and views. */
+export function createActiveProjection() {
+  let lastSnapshot: WeakRef<HostSnapshotLike> | undefined;
+  let lastCards: HostState["cards"] | undefined;
+  let inputs: unknown[] = [];
+  let result = NO_ACTIVE;
+  const localOrder = new Map<string, number>();
+  const activeOrder = new Map<string, number>();
+  let keys: string[] = [];
+
+  function rebuild(cards: HostState["cards"]) {
+    localOrder.clear();
+    activeOrder.clear();
+    for (const key of Object.keys(cards)) {
+      const card = cards[key];
+      if (!card || card.machine) continue;
+      const order = localOrder.size;
+      localOrder.set(key, order);
+      if (eligible(card)) activeOrder.set(key, order);
+    }
+    keys = [...activeOrder.keys()];
+  }
+
+  function replace(cards: HostState["cards"], changes: readonly string[]) {
+    let membershipChanged = false;
+    for (const key of changes) {
+      const card = cards[key];
+      const order = localOrder.get(key);
+      const wasLocal = order !== undefined;
+      const isLocal = card?.machine == null;
+      if (!card || wasLocal !== isLocal) {
+        rebuild(cards);
+        return;
+      }
+      if (eligible(card)) {
+        if (!activeOrder.has(key) && order !== undefined) {
+          activeOrder.set(key, order);
+          membershipChanged = true;
+        }
+      } else if (activeOrder.delete(key)) {
+        membershipChanged = true;
+      }
+    }
+    if (membershipChanged) keys = [...activeOrder].sort((a, b) => a[1] - b[1]).map(([key]) => key);
+  }
+
+  return (snapshot: HostSnapshotLike): ActiveProjection => {
+    if (lastSnapshot?.deref() === snapshot) return result;
+    const cards = snapshot.state.cards;
+    if (cards !== lastCards) {
+      const changes = lastCards && changedCardKeys(lastCards, cards);
+      if (changes) replace(cards, changes);
+      else rebuild(cards);
+    } else if (!isPublishedReplacement(cards)) {
+      // Standalone stores may mutate an unversioned map when publishing a new snapshot.
+      rebuild(cards);
+    }
+    lastCards = cards;
+    lastSnapshot = new WeakRef(snapshot);
+
+    const nextInputs: unknown[] = [];
+    for (const key of keys) {
+      const card = cards[key];
+      if (!card) continue;
+      const view = snapshot.state.threads[card.id];
+      nextInputs.push(key, card, card.id, card.activeRunId, card.title, view, view?.running, view?.lines);
+    }
+    if (inputs.length === nextInputs.length && nextInputs.every((value, i) => value === inputs[i])) return result;
+    inputs = nextInputs;
+    const active: Card[] = [];
+    const state: SessionState = { cards: {}, threads: {} };
+    for (const key of keys) {
+      const card = cards[key];
+      if (!card) continue;
+      active.push(card);
+      state.cards[key] = card;
+      const view = snapshot.state.threads[card.id];
+      if (view) state.threads[card.id] = view;
+    }
+    result = {
+      cards: active, state,
+      ids: active.map((card) => card.id).sort().join("\0"),
+      runs: active.map((card) => JSON.stringify([card.id, card.activeRunId])).sort().join("\0"),
+    };
+    return result;
+  };
 }
 
 type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string; readonly needsYou?: boolean };
 
 /** A running call remains visible even before target metadata is available. */
-export function collectComputerUseSessions(state: HostState, cursors: readonly Cursor[], now: number): PreviewCard[] {
+export function collectComputerUseSessions(state: SessionState, cursors: readonly Cursor[], now: number): PreviewCard[] {
   const result = new Map<string, PreviewCard>();
   for (const card of Object.values(state.cards)) {
     if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
@@ -47,11 +184,106 @@ export function collectComputerUseSessions(state: HostState, cursors: readonly C
     if (!view) continue;
     const images = screenCellImagesByToolItem(view.lines);
     const latestImages = new Map<string, ScreenCellImageRef>();
-    const add = (target: ScreenTargetLabel, image?: ScreenCellImageRef, tabId?: string) => {
+    const openHandoff = deriveThread(view).openRequests.find((req) => req.kind === "handoff");
+    const handoffReason = openHandoff
+      ? (openHandoff.handoff?.title.trim() || openHandoff.summary.trim() || undefined)
+      : undefined;
+    const add = (
+      target: ScreenTargetLabel,
+      image?: ScreenCellImageRef,
+      tabId?: string,
+      status: PreviewCard["status"] = "working",
+    ) => {
       if ((target.kind !== "app" && target.kind !== "tab") || !target.label) return;
-      const id = JSON.stringify([card.id, card.activeRunId, target.kind, target.bundleId ?? target.label, tabId ?? ""]);
-      const previous = result.get(id);
-      result.set(id, { id, threadId: card.id, target: target.label, thread: card.title, status: "working", kind: target.kind === "tab" ? "browser" : "desktop", runId, ...(target.bundleId ? { bundleId: target.bundleId } : {}), ...(image ? { imageRef: image } : previous?.imageRef ? { imageRef: previous.imageRef } : {}), ...(tabId ? { tabId } : {}) });
+      let resolvedBundleId = target.bundleId;
+      const rawTabId = tabId ?? target.tabId;
+      let resolvedTabId =
+        target.kind === "tab" && rawTabId
+          ? (extractRuntimeTabId(rawTabId) ?? rawTabId)
+          : undefined;
+      let mergedPrevious: PreviewCard | undefined;
+      if (target.kind === "app") {
+        const labelOnlyId = JSON.stringify([card.id, card.activeRunId, "app", target.label, ""]);
+        if (resolvedBundleId) {
+          const withoutBundle = result.get(labelOnlyId);
+          if (withoutBundle && !withoutBundle.bundleId) {
+            mergedPrevious = withoutBundle;
+            result.delete(labelOnlyId);
+          }
+        } else {
+          const existingWithBundle = [...result.values()].find(
+            (entry) =>
+              entry.threadId === card.id &&
+              entry.runId === runId &&
+              entry.kind === "desktop" &&
+              entry.target === target.label &&
+              entry.bundleId !== undefined,
+          );
+          if (existingWithBundle) {
+            resolvedBundleId = existingWithBundle.bundleId;
+            mergedPrevious = existingWithBundle;
+          }
+        }
+      } else {
+        const normalizedDomain = normalizeBrowserDomain(target.label);
+        if (resolvedTabId) {
+          const domainOnlyMatches = [...result.values()].filter(
+            (entry) =>
+              entry.threadId === card.id &&
+              entry.runId === runId &&
+              entry.kind === "browser" &&
+              !entry.tabId &&
+              normalizedDomain !== null &&
+              normalizeBrowserDomain(entry.target) === normalizedDomain,
+          );
+          if (domainOnlyMatches.length === 1 && domainOnlyMatches[0]) {
+            mergedPrevious = domainOnlyMatches[0];
+            result.delete(domainOnlyMatches[0].id);
+          }
+        } else if (normalizedDomain !== null) {
+          const existingWithTabId = [...result.values()].filter(
+            (entry) =>
+              entry.threadId === card.id &&
+              entry.runId === runId &&
+              entry.kind === "browser" &&
+              entry.tabId !== undefined &&
+              normalizeBrowserDomain(entry.target) === normalizedDomain,
+          );
+          if (existingWithTabId.length === 1 && existingWithTabId[0]) {
+            resolvedTabId = existingWithTabId[0].tabId;
+            mergedPrevious = existingWithTabId[0];
+          }
+        }
+      }
+      const id =
+        target.kind === "tab" && resolvedTabId
+          ? JSON.stringify([card.id, card.activeRunId, "tab", resolvedTabId])
+          : JSON.stringify([card.id, card.activeRunId, target.kind, resolvedBundleId ?? target.label, resolvedTabId ?? ""]);
+      const previous = result.get(id) ?? mergedPrevious;
+      const fallbackImage =
+        image ??
+        previous?.imageRef ??
+        (resolvedTabId ? latestImages.get(JSON.stringify(["tab-id", resolvedTabId])) : undefined) ??
+        latestImages.get(JSON.stringify([target.kind, resolvedBundleId ?? target.label])) ??
+        latestImages.get(JSON.stringify([target.kind, target.label]));
+      const effectiveStatus: PreviewCard["status"] = openHandoff
+        ? "waiting"
+        : status === "working" || previous?.status === "working"
+          ? "working"
+          : status;
+      result.set(id, {
+        id,
+        threadId: card.id,
+        target: target.label,
+        thread: card.title,
+        status: effectiveStatus,
+        kind: target.kind === "tab" ? "browser" : "desktop",
+        runId,
+        ...(resolvedBundleId ? { bundleId: resolvedBundleId } : {}),
+        ...(fallbackImage ? { imageRef: fallbackImage } : {}),
+        ...(resolvedTabId ? { tabId: resolvedTabId } : previous?.tabId ? { tabId: previous.tabId } : {}),
+        ...(handoffReason ? { handoffReason } : {}),
+      });
     };
     for (const line of view.lines) {
       if (line.type !== "item.completed" || line.runId !== card.activeRunId || !isKnownTurnItem(line.item)) continue;
@@ -62,32 +294,100 @@ export function collectComputerUseSessions(state: HostState, cursors: readonly C
       // A cell containing several targets does not say which target an image shows.
       const image = targetList.length === 1 ? images.get(item.id)?.images.at(-1) : undefined;
       for (const target of targetList) {
-        const key = JSON.stringify([target.kind, target.bundleId ?? target.label]);
-        if (image) latestImages.set(key, image);
-        if (Number.isFinite(age) && age >= 0 && age <= RECENT_MS) add(target, image);
+        if (image) {
+          if (target.kind === "tab" && target.tabId) {
+            const normTab = extractRuntimeTabId(target.tabId) ?? target.tabId;
+            latestImages.set(JSON.stringify(["tab-id", normTab]), image);
+          }
+          latestImages.set(JSON.stringify([target.kind, target.bundleId ?? target.label]), image);
+          latestImages.set(JSON.stringify([target.kind, target.label]), image);
+        }
+        // Completed cells retain a dimmed post-step preview ("stopped" unless waiting on handoff)
+        // rather than falsely claiming the agent is still "working" on that surface.
+        if (Number.isFinite(age) && age >= 0 && age <= RECENT_MS) add(target, image, target.tabId, "stopped");
       }
     }
+    const unresolvedRunningIds: string[] = [];
     for (const item of Object.values(view.running)) {
       if (!isKnownTurnItem(item) || item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
       const running = item.outputMeta?.screenRun?.targets ?? [];
       const identified = running.filter((target) => (target.kind === "app" || target.kind === "tab") && target.label);
-      for (const target of identified) add(target, latestImages.get(JSON.stringify([target.kind, target.bundleId ?? target.label])));
-      if (!identified.length) {
-        const id = JSON.stringify([card.id, card.activeRunId, "unresolved", item.id]);
-        result.set(id, { id, threadId: card.id, target: "", thread: card.title, status: "working", kind: "unresolved" });
+      for (const target of identified) {
+        add(
+          target,
+          (target.kind === "tab" && target.tabId
+            ? latestImages.get(JSON.stringify(["tab-id", extractRuntimeTabId(target.tabId) ?? target.tabId]))
+            : undefined) ??
+            latestImages.get(JSON.stringify([target.kind, target.bundleId ?? target.label])) ??
+            latestImages.get(JSON.stringify([target.kind, target.label])),
+          target.tabId,
+          "working",
+        );
       }
+      if (!identified.length) unresolvedRunningIds.push(item.id);
+    }
+    // DF-501: suppress "unresolved" fallback card whenever this thread & run already has a resolved
+    // desktop or browser card, and emit at most one unresolved placeholder when no target is known yet.
+    const hasResolvedForRun = [...result.values()].some(
+      (entry) =>
+        entry.threadId === card.id &&
+        entry.runId === runId &&
+        (entry.kind === "desktop" || entry.kind === "browser"),
+    );
+    const firstUnresolvedId = unresolvedRunningIds[0];
+    if (!hasResolvedForRun && firstUnresolvedId !== undefined) {
+      const id = JSON.stringify([card.id, card.activeRunId, "unresolved", firstUnresolvedId]);
+      result.set(id, {
+        id,
+        threadId: card.id,
+        target: "",
+        thread: card.title,
+        status: openHandoff ? "waiting" : "working",
+        kind: "unresolved",
+        runId,
+        ...(handoffReason ? { handoffReason } : {}),
+      });
     }
     // Cursor target IDs do not carry an authoritative kind or call identity. Only
-    // enrich an already identified browser card; never resolve a running call from it.
+    // enrich an already identified browser card or update live status; never resolve a running call from it.
     for (const cursor of cursors) {
-      if (cursor.threadId !== card.id || cursor.runId !== card.activeRunId || cursor.phase === "hidden" || cursor.phase === "resting" || !isBrowserTabCursorTargetId(cursor.targetId)) continue;
-      const tabId = cursor.targetId.replace(/^(?:tab|browser|page|webview)[:_-]/i, "");
+      if (cursor.threadId !== card.id || cursor.runId !== card.activeRunId || cursor.phase === "hidden" || cursor.phase === "resting") continue;
+      if (!isBrowserTabCursorTargetId(cursor.targetId)) {
+        const nextStatus: PreviewCard["status"] =
+          openHandoff || cursor.needsYou ? "waiting" : "working";
+        for (const entry of result.values()) {
+          if (entry.threadId === card.id && entry.runId === runId && entry.kind === "desktop") {
+            result.set(entry.id, { ...entry, status: nextStatus });
+          }
+        }
+        continue;
+      }
+      const tabId = extractBrowserTabIdFromCursorTargetId(cursor.targetId);
+      if (!tabId) continue;
       const parts = cursor.label?.replace(/^GOAT\s*[·—-]\s*/i, "").split(/\s*·\s*/);
       const label = parts && parts.length > 1 ? parts[0] : undefined;
-      const existing = [...result.values()].filter((entry) => entry.threadId === card.id && entry.kind === "browser" && label && entry.target === label);
-      if (existing.length === 1) {
-        const found = existing[0]!;
-        result.set(found.id, { ...found, tabId });
+      const normalizedCursorLabel = normalizeBrowserDomain(label);
+      const browserCards = [...result.values()].filter((entry) => entry.threadId === card.id && entry.kind === "browser");
+      const byTabId = browserCards.filter((entry) => entry.tabId === tabId);
+      const byLabel = normalizedCursorLabel
+        ? browserCards.filter((entry) => !entry.tabId && normalizeBrowserDomain(entry.target) === normalizedCursorLabel)
+        : [];
+      const singleBrowserCard = browserCards.length === 1 ? browserCards[0] : undefined;
+      const matched =
+        byTabId.length === 1
+          ? byTabId
+          : byLabel.length === 1
+            ? byLabel
+            : singleBrowserCard && !singleBrowserCard.tabId && (!label || !label.includes("."))
+              ? [singleBrowserCard]
+              : [];
+      const found = matched.length === 1 ? matched[0] : undefined;
+      if (found) {
+        result.set(found.id, {
+          ...found,
+          tabId,
+          status: openHandoff || cursor.needsYou ? "waiting" : "working",
+        });
       }
     }
   }
@@ -100,7 +400,7 @@ export function collectComputerUseSessions(state: HostState, cursors: readonly C
  * `goat_screen_run` tool call targets an app. Completed desktop cards retained for preview
  * display during `RECENT_MS` do not count as active control.
  */
-export function hasActiveDesktopControl(state: HostState, cursors: readonly Cursor[]): boolean {
+export function hasActiveDesktopControl(state: SessionState, cursors: readonly Cursor[]): boolean {
   for (const cursor of cursors) {
     const card = state.cards[cursor.threadId];
     if (
@@ -135,31 +435,25 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   const read: () => HostSnapshotLike = client?.getSnapshot ?? readEmptySnapshot;
   // PERF-P0-05: the app-root emergency stop coordinator (trackPreviewExpiry false) reads only the active run ids, the
   // stop state and whether desktop control is live, so it re-renders when one of those changes, not on every host
-  // change (card changes, streamed text). The preview stack reads the whole snapshot.
-  const lastActive = useRef<{ snapshot: HostSnapshotLike; active: unknown[] } | null>(null);
-  // The preview stack draws the local threads with an active run and their thread views: a snapshot whose active cards
-  // and views are the same objects keeps the previous one (other card frames, other threads' streamed text).
-  const readActive = () => {
-    const snapshot = read();
-    const active = activeRunInputs(snapshot);
-    const prev = lastActive.current;
-    if (prev && prev.snapshot.computerUseState === snapshot.computerUseState && prev.active.length === active.length && prev.active.every((item, i) => item === active[i])) return prev.snapshot;
-    lastActive.current = { snapshot, active };
-    return snapshot;
-  };
-  const snapshot = useSyncExternalStore<HostSnapshotLike>(subscribe, trackPreviewExpiry ? readActive : readEmptySnapshot);
+  // change (card changes, streamed text). The preview stack observes active local cards and their views.
+  const projection = useRef<ReturnType<typeof createActiveProjection> | null>(null);
+  if (!projection.current) projection.current = createActiveProjection();
+  const project = projection.current;
+  const readActive = () => project(read());
+  const active = useSyncExternalStore(subscribe, trackPreviewExpiry ? readActive : readNoActive);
   const [cursors, setCursors] = useState<readonly Cursor[]>([]);
   const sessions = useAgentBrowserSessions((state) => (trackPreviewExpiry ? state.sessions : EMPTY_SESSIONS));
+  const closedTabs = useAgentBrowserSessions((state) => (trackPreviewExpiry ? state.closedTabs : EMPTY_CLOSED_TABS));
   const [, tick] = useReducer((n: number) => n + 1, 0);
-  const activeIds = useSyncExternalStore(subscribe, () => activeRunThreadIds(read().state));
-  const activeRuns = useSyncExternalStore(subscribe, () => Object.values(read().state.cards).filter((card) => card.activeRunId && card.archivedAt === null && !card.fenced && !card.machine).map((card) => JSON.stringify([card.id, card.activeRunId])).sort().join("\0"));
+  const activeIds = useSyncExternalStore(subscribe, () => readActive().ids);
+  const activeRuns = useSyncExternalStore(subscribe, () => readActive().runs);
   const stopped = useSyncExternalStore(subscribe, () => read().computerUseState?.emergencyStopped === true);
-  const desktopControl = useSyncExternalStore(subscribe, () => hasActiveDesktopControl(read().state, cursors));
+  const desktopControl = useSyncExternalStore(subscribe, () => hasActiveDesktopControl(readActive().state, cursors));
   const now = Date.now();
   let expiry = Infinity;
-  if (trackPreviewExpiry) for (const card of Object.values(snapshot.state.cards)) {
+  if (trackPreviewExpiry) for (const card of active.cards) {
     if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
-    for (const line of snapshot.state.threads[card.id]?.lines ?? []) {
+    for (const line of active.state.threads[card.id]?.lines ?? []) {
       if (line.type !== "item.completed" || line.runId !== card.activeRunId || !isKnownTurnItem(line.item)) continue;
       const item = line.item;
       if (item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
@@ -197,27 +491,50 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
     const timer = Number.isFinite(expiry) ? window.setTimeout(tick, Math.max(1, expiry - Date.now())) : null;
     return () => { if (timer !== null) window.clearTimeout(timer); };
   }, [client, activeRuns, expiry]);
-  const cards = trackPreviewExpiry ? collectComputerUseSessions(snapshot.state, cursors, now) : [];
+  const cards = trackPreviewExpiry
+    ? collectComputerUseSessions(active.state, cursors, now).filter(
+        (card) => !(card.kind === "browser" && card.tabId && isAgentBrowserTabClosed(closedTabs, card.threadId, card.tabId)),
+      )
+    : [];
   if (trackPreviewExpiry) {
+    const eligibleSessions: Array<{ readonly session: AgentBrowserSession; readonly thread: Card; readonly target: string; readonly domain: string | null }> = [];
     for (const session of Object.values(sessions)) {
       if (session.environmentId !== GOAT2_ENVIRONMENT_ID || threadKeyParts(session.threadId)) continue;
-      const thread = snapshot.state.cards[session.threadId];
+      const thread = active.state.cards[session.threadId];
       if (!thread?.activeRunId || thread.archivedAt !== null || thread.fenced || thread.machine) continue;
-      let target = session.url || "Browser";
-      try {
-        target = new URL(target).hostname || target;
-      } catch {
-        /* Keep the supplied label. */
-      }
-      const existing = cards.find(
+      const target = displayBrowserTarget(session.url);
+      eligibleSessions.push({ session, thread, target, domain: normalizeBrowserDomain(session.url ?? target) });
+    }
+    for (const { session, thread, target, domain } of eligibleSessions) {
+      const sameDomainCount =
+        domain === null
+          ? 0
+          : eligibleSessions.filter((entry) => entry.session.threadId === session.threadId && entry.domain === domain).length;
+      const existingByTabId = cards.find(
         (card) =>
           card.threadId === session.threadId &&
           card.kind === "browser" &&
           (card.tabId === session.tabId || card.tabId === session.runtimeTabId),
       );
+      const existingByUniqueDomain =
+        !existingByTabId && domain !== null && sameDomainCount === 1
+          ? cards.find(
+              (card) =>
+                card.threadId === session.threadId &&
+                card.kind === "browser" &&
+                !card.tabId &&
+                normalizeBrowserDomain(card.target) === domain,
+            )
+          : undefined;
+      const existing = existingByTabId ?? existingByUniqueDomain;
       if (existing) {
         const index = cards.indexOf(existing);
-        cards[index] = { ...existing, tabId: session.tabId };
+        cards[index] = {
+          ...existing,
+          target: session.url ? target : existing.target,
+          tabId: session.tabId,
+          status: existing.status === "waiting" ? "waiting" : "working",
+        };
       } else {
         cards.push({
           id: JSON.stringify([session.threadId, "tab", session.runtimeTabId]),
@@ -228,6 +545,25 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
           kind: "browser",
           tabId: session.tabId,
         });
+      }
+      // Suppress redundant domain-only screen_run browser cards matching an unambiguous live tab,
+      // and suppress any unresolved fallback placeholder once a live browser session exists.
+      for (let i = cards.length - 1; i >= 0; i -= 1) {
+        const candidate = cards[i];
+        if (!candidate || candidate.threadId !== session.threadId) continue;
+        if (candidate.kind === "unresolved") {
+          cards.splice(i, 1);
+          continue;
+        }
+        if (
+          candidate.kind === "browser" &&
+          !candidate.tabId &&
+          domain !== null &&
+          sameDomainCount === 1 &&
+          normalizeBrowserDomain(candidate.target) === domain
+        ) {
+          cards.splice(i, 1);
+        }
       }
     }
   }

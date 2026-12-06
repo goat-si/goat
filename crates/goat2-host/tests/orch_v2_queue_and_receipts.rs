@@ -233,6 +233,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -347,6 +348,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
         attachments: None,
         context_records: None,
         workspace_strategy: None,
+        model_override: None,
     })
     .await
     .unwrap();
@@ -456,6 +458,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -471,6 +474,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
 
         let merged = host
             .command(ClientFrame::MergeBack {
+                machine: None,
                 req_id: "m1".into(),
                 client_request_id: "b6-merge-present".into(),
                 thread_id: fork_id.clone(),
@@ -559,6 +563,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
     // 1. Present-in-log receipt reconciles to Accepted replay without appending a duplicate input.
     let replayed = host
         .command(ClientFrame::MergeBack {
+            machine: None,
             req_id: "m2".into(),
             client_request_id: "b6-merge-present".into(),
             thread_id: fork_id.clone(),
@@ -572,6 +577,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
     // 2. Absent-from-log receipt is released (not wedged in Unknown) so retry admits cleanly.
     let recovered = host
         .command(ClientFrame::MergeBack {
+            machine: None,
             req_id: "m3".into(),
             client_request_id: "b6-merge-absent".into(),
             thread_id: fork_id.clone(),
@@ -664,6 +670,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
@@ -680,6 +687,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
@@ -696,6 +704,37 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     .await;
     assert!(fake.finish_turn(&child_1, "child one done"));
     assert!(fake.finish_turn(&child_2, "child two done"));
+
+    // Child wakes always steer into a steerable active turn; cancel those steers on the fake
+    // engine so they fall back to the tail of `queued_inputs` as Followup ([h1, h2, c1, c2]) and
+    // we can exercise queued child-wake coalescing, mutation guards, and concurrent human steer.
+    eventually("both child wakes steered into parent", || {
+        host.store()
+            .fold(&parent_id)
+            .is_some_and(|f| f.steered_inputs.len() == 2)
+    })
+    .await;
+    let turn_1 = fake.active_turn(&parent_id).unwrap();
+    let steered_wakes: Vec<_> = host
+        .store()
+        .fold(&parent_id)
+        .unwrap()
+        .steered_inputs
+        .into_iter()
+        .map(|q| q.input_id)
+        .collect();
+    for wake_id in steered_wakes {
+        fake.emit(
+            &parent_id,
+            goat2_host::engine::EngineEvent::SteerUpdated {
+                turn_id: turn_1.clone(),
+                input_ids: vec![wake_id],
+                status: goat2_host::engine::SteerStatus::Cancelled {
+                    reason: "turn busy; deferring child wake".into(),
+                },
+            },
+        );
+    }
 
     eventually("parent has 2 human + 2 child queued inputs", || {
         let q = &host.store().fold(&parent_id).unwrap().queued_inputs;
@@ -860,6 +899,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
@@ -868,6 +908,15 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     assert!(fake.calls().iter().any(|call| {
         matches!(call, FakeCall::Steer { thread_id, input_ids, .. } if thread_id == &parent_id && input_ids == &vec![steer_id.to_string()])
     }));
+    let turn_id = fake.active_turn(&parent_id).unwrap();
+    fake.emit(
+        &parent_id,
+        goat2_host::engine::EngineEvent::SteerUpdated {
+            turn_id,
+            input_ids: vec![steer_id.clone()],
+            status: goat2_host::engine::SteerStatus::Completed,
+        },
+    );
 
     // Finish turn 1 -> turn 2 MUST coalesce BOTH child wakes into 1 wake run ahead of human_2.
     assert!(fake.finish_turn(&parent_id, "parent turn 1 done"));
@@ -916,6 +965,34 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     let child_3 = spawn_delegated_child(&host, &parent_caller_3, "do child 3").await;
     eventually("child 3 active", || fake.active_turn(&child_3).is_some()).await;
     assert!(fake.finish_turn(&child_3, "child three done"));
+    eventually("child 3 wake steered into parent", || {
+        host.store().fold(&parent_id).is_some_and(|f| {
+            f.steered_inputs.iter().any(
+                |q| matches!(&q.source, InputSource::Child { thread_id } if thread_id == &child_3),
+            )
+        })
+    })
+    .await;
+    let turn_3 = fake.active_turn(&parent_id).unwrap();
+    let steered_wake_3 = host
+        .store()
+        .fold(&parent_id)
+        .unwrap()
+        .steered_inputs
+        .into_iter()
+        .find(|q| matches!(&q.source, InputSource::Child { thread_id } if thread_id == &child_3))
+        .unwrap()
+        .input_id;
+    fake.emit(
+        &parent_id,
+        goat2_host::engine::EngineEvent::SteerUpdated {
+            turn_id: turn_3,
+            input_ids: vec![steered_wake_3],
+            status: goat2_host::engine::SteerStatus::Cancelled {
+                reason: "turn busy; deferring child 3 wake".into(),
+            },
+        },
+    );
     eventually("child 3 wake queued on parent", || {
         host.store()
             .fold(&parent_id)
@@ -947,6 +1024,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
@@ -1051,6 +1129,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()
@@ -1162,6 +1241,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap()

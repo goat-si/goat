@@ -95,8 +95,52 @@ export function subscribePowerMonitorEvent(
   }
 }
 
+export interface PowerMonitorLockCapabilities {
+  readonly platform: NodeJS.Platform;
+  readonly lockScreenEvents: boolean;
+  readonly sessionSwitchEvents: boolean;
+  readonly idleStatePollingFallback: boolean;
+}
+
+export function resolvePowerMonitorLockCapabilities(
+  platform: NodeJS.Platform = process.platform,
+): PowerMonitorLockCapabilities {
+  if (platform === "darwin") {
+    return {
+      platform,
+      lockScreenEvents: true,
+      sessionSwitchEvents: true,
+      idleStatePollingFallback: false,
+    };
+  }
+  return {
+    platform,
+    lockScreenEvents: platform === "win32" || platform === "linux",
+    sessionSwitchEvents: false,
+    idleStatePollingFallback: platform === "win32" || platform === "linux",
+  };
+}
+
+export function formatSessionLockSummary(snapshot: SessionLockSnapshot): string {
+  if (!snapshot.locked || snapshot.reasons.length === 0) return "Unlocked";
+  const labels = snapshot.reasons.map((reason) => {
+    switch (reason) {
+      case "screen_locked":
+        return "Screen locked";
+      case "screensaver_active":
+        return "Screensaver active";
+      case "session_deactivated":
+        return "Session inactive";
+      case "system_suspended":
+        return "System suspended";
+    }
+  });
+  return labels.join(", ");
+}
+
 export interface SessionLockPollFacts {
   readonly screenLocked?: boolean | undefined;
+  readonly idleState?: "active" | "idle" | "locked" | "unknown" | string | undefined;
   readonly screensaverActive?: boolean | undefined;
   readonly sessionActive?: boolean | undefined;
   readonly systemSuspended?: boolean | undefined;
@@ -106,12 +150,19 @@ export interface SessionLockPollFacts {
   readonly blockers?: ReadonlyArray<string> | undefined;
 }
 
+export interface AttachPowerMonitorOptions {
+  readonly platform?: NodeJS.Platform | undefined;
+}
+
 export interface SessionLockGuard {
   readonly snapshot: () => SessionLockSnapshot;
   readonly setWatching: (watching: boolean) => SessionLockSnapshot;
   readonly reportReason: (reason: SessionLockReason, active: boolean) => SessionLockSnapshot;
   readonly reportPoll: (facts: SessionLockPollFacts) => SessionLockSnapshot;
-  readonly attachPowerMonitor: (emitter: PowerMonitorLike) => () => void;
+  readonly attachPowerMonitor: (
+    emitter: PowerMonitorLike,
+    options?: AttachPowerMonitorOptions,
+  ) => () => void;
   readonly reset: () => SessionLockSnapshot;
 }
 
@@ -203,8 +254,15 @@ export function makeSessionLockGuard(
       };
 
       const blockers = facts.blockers ? new Set(facts.blockers) : undefined;
+      const idleStateLocked =
+        facts.idleState === "locked"
+          ? true
+          : facts.idleState === "active" || facts.idleState === "idle"
+            ? false
+            : undefined;
       const screenLocked =
         facts.screenLocked ??
+        idleStateLocked ??
         (facts.inputDesktop !== undefined
           ? facts.inputDesktop !== "Default"
           : blockers !== undefined
@@ -262,8 +320,14 @@ export function makeSessionLockGuard(
     },
     reportReason,
     reportPoll,
-    attachPowerMonitor: (emitter: PowerMonitorLike): (() => void) => {
-      const bindings: ReadonlyArray<readonly [PowerMonitorSessionEvent, () => void]> = [
+    attachPowerMonitor: (
+      emitter: PowerMonitorLike,
+      options?: AttachPowerMonitorOptions,
+    ): (() => void) => {
+      const includeSessionSwitch =
+        options?.platform === undefined ||
+        resolvePowerMonitorLockCapabilities(options.platform).sessionSwitchEvents;
+      const bindings: Array<readonly [PowerMonitorSessionEvent, () => void]> = [
         ["lock-screen", () => void reportReason("screen_locked", true)],
         [
           "unlock-screen",
@@ -277,18 +341,22 @@ export function makeSessionLockGuard(
         ],
         ["suspend", () => void reportReason("system_suspended", true)],
         ["resume", () => void reportReason("system_suspended", false)],
-        ["user-did-resign-active", () => void reportReason("session_deactivated", true)],
-        [
-          "user-did-become-active",
-          () => {
-            void applyReasonMutation(() => {
-              const c1 = toggleReason("session_deactivated", false);
-              const c2 = toggleReason("screensaver_active", false);
-              return c1 ?? c2;
-            });
-          },
-        ],
       ];
+      if (includeSessionSwitch) {
+        bindings.push(
+          ["user-did-resign-active", () => void reportReason("session_deactivated", true)],
+          [
+            "user-did-become-active",
+            () => {
+              void applyReasonMutation(() => {
+                const c1 = toggleReason("session_deactivated", false);
+                const c2 = toggleReason("screensaver_active", false);
+                return c1 ?? c2;
+              });
+            },
+          ],
+        );
+      }
       const unsubscribes = bindings.map(([event, handler]) =>
         subscribePowerMonitorEvent(emitter, event, handler),
       );

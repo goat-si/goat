@@ -18,6 +18,30 @@ pub struct StaleTargets {
 }
 
 impl StaleTargets {
+    pub fn record_dropped(
+        &mut self,
+        target_id: &str,
+        bundle_id: Option<String>,
+        window_id: u64,
+        reason: &str,
+    ) {
+        if self.dropped.len() >= 4096
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.dropped.remove(&oldest);
+        }
+        if !self.dropped.contains_key(target_id) {
+            self.order.push_back(target_id.to_owned());
+        }
+        self.dropped.insert(
+            target_id.to_owned(),
+            Dropped {
+                bundle_id,
+                window_id,
+                reason: reason.to_owned(),
+            },
+        );
+    }
     pub fn drop_target(
         &mut self,
         targets: &mut HashMap<String, BoundWindow>,
@@ -26,33 +50,17 @@ impl StaleTargets {
         reason: &str,
     ) {
         if let Some(bound) = targets.get(target_id) {
-            if self.dropped.len() >= 4096
-                && let Some(oldest) = self.order.pop_front()
-            {
-                self.dropped.remove(&oldest);
-            }
-            if !self.dropped.contains_key(target_id) {
-                self.order.push_back(target_id.to_owned());
-            }
-            self.dropped.insert(
-                target_id.to_owned(),
-                Dropped {
-                    bundle_id: bound.bundle_id.clone(),
-                    window_id: bound.window_id,
-                    reason: reason.to_owned(),
-                },
-            );
+            self.record_dropped(target_id, bound.bundle_id.clone(), bound.window_id, reason);
         }
         observations.evict_target(target_id);
         targets.remove(target_id);
     }
-    pub fn stale_target_step(
+    pub fn stale_target_step_for(
         &self,
-        targets: &HashMap<String, BoundWindow>,
+        bound: Option<&BoundWindow>,
         target_id: &str,
         override_reason: Option<&str>,
     ) -> Option<String> {
-        let bound = targets.get(target_id);
         let fallback = bound.map(|b| Dropped {
             bundle_id: b.bundle_id.clone(),
             window_id: b.window_id,
@@ -86,17 +94,32 @@ impl StaleTargets {
         }
         Some(format!("{reason} {rebind}"))
     }
-    pub fn stale_target(
+    pub fn stale_target_step(
         &self,
         targets: &HashMap<String, BoundWindow>,
+        target_id: &str,
+        override_reason: Option<&str>,
+    ) -> Option<String> {
+        self.stale_target_step_for(targets.get(target_id), target_id, override_reason)
+    }
+    pub fn stale_target_for(
+        &self,
+        bound: Option<&BoundWindow>,
         target_id: Option<&str>,
     ) -> ScreenRunError {
         fail(
             "stale_reference",
             target_id
-                .and_then(|id| self.stale_target_step(targets, id, None))
+                .and_then(|id| self.stale_target_step_for(bound, id, None))
                 .unwrap_or_else(|| OBSERVE_AND_RETRY.to_owned()),
         )
+    }
+    pub fn stale_target(
+        &self,
+        targets: &HashMap<String, BoundWindow>,
+        target_id: Option<&str>,
+    ) -> ScreenRunError {
+        self.stale_target_for(target_id.and_then(|id| targets.get(id)), target_id)
     }
 }
 

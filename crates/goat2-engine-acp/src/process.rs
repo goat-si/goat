@@ -613,6 +613,12 @@ impl ChildProcess {
         }
     }
 
+    /// Reap the leader if it has already exited and return its exit status without blocking.
+    pub fn try_exit_status(&mut self) -> Option<ExitStatus> {
+        self.try_reap();
+        self.reaped()
+    }
+
     /// Wait for the leader to exit (and reap it), at most until `until`. Cancellation-safe: on
     /// unix nothing is reaped outside the state lock, so a dropped wait leaves nothing pending.
     async fn wait_leader(

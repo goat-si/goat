@@ -134,4 +134,80 @@ describe('HEVC stream client', () => {
     const blob = new Blob(); blob.arrayBuffer = () => new Promise(r => { resolve = r; });
     t.socket.send(blob); t.client.stop(); resolve(au(vps,sps,pps,key)); await tick(); expect(t.fallback).not.toHaveBeenCalled();
   });
+
+  it('suspends on visibility hidden and automatically resumes when visible again until explicitly stopped (PD-215)', async () => {
+    const sockets: FakeSocket[] = [];
+    const decoders: FakeDecoder[] = [];
+    const fallback = vi.fn();
+    let visibilityState: DocumentVisibilityState = 'visible';
+    const listeners = new Set<() => void>();
+    const originalDocument = globalThis.document;
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        get visibilityState() { return visibilityState; },
+        addEventListener: (_type: string, fn: () => void) => listeners.add(fn),
+        removeEventListener: (_type: string, fn: () => void) => listeners.delete(fn),
+      },
+    });
+
+    class FakeSocket {
+      binaryType = ''; onmessage: ((e: { data: unknown }) => void) | null = null; onerror = null; onclose = null; onopen = null; close = vi.fn();
+      constructor() { sockets.push(this); }
+      send(data: ArrayBuffer | Blob) { this.onmessage?.({ data }); }
+    }
+    class FakeDecoder {
+      static isConfigSupported = vi.fn(async (config: VideoDecoderConfig) => ({ supported: true, config }));
+      state = 'unconfigured'; decodeQueueSize = 0; configure = vi.fn(() => { this.state = 'configured'; });
+      decode = vi.fn(); close = vi.fn(() => { this.state = 'closed'; });
+      constructor(public init: VideoDecoderInit) { decoders.push(this); }
+    }
+    class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+
+    try {
+      const client = createHevcStreamClient({
+        url: 'ws://test/stream.hevc',
+        sink: { present: () => true },
+        onFallback: fallback,
+        WebSocket: FakeSocket as unknown as typeof WebSocket,
+        VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
+        EncodedVideoChunk: FakeChunk as unknown as typeof EncodedVideoChunk,
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+      });
+      client.start();
+      expect(sockets).toHaveLength(1);
+      sockets[0]!.send(au(vps, sps, pps, key));
+      await tick();
+      expect(decoders).toHaveLength(1);
+
+      // Tab goes hidden: tears down socket & decoder, keeps listener attached, does NOT trigger fallback.
+      visibilityState = 'hidden';
+      for (const fn of [...listeners]) fn();
+      expect(sockets[0]!.close).toHaveBeenCalledOnce();
+      expect(decoders[0]!.close).toHaveBeenCalledOnce();
+      expect(fallback).not.toHaveBeenCalled();
+      expect(listeners.size).toBe(1);
+
+      // Tab becomes visible again: automatically opens a fresh socket and decodes.
+      visibilityState = 'visible';
+      for (const fn of [...listeners]) fn();
+      expect(sockets).toHaveLength(2);
+      sockets[1]!.send(au(vps, sps, pps, key));
+      await tick();
+      expect(decoders).toHaveLength(2);
+      expect(decoders[1]!.decode).toHaveBeenCalledTimes(1);
+
+      // Explicit stop removes listener; subsequent visibility visible does NOT reconnect.
+      client.stop();
+      expect(listeners.size).toBe(0);
+      visibilityState = 'hidden';
+      for (const fn of [...listeners]) fn();
+      visibilityState = 'visible';
+      for (const fn of [...listeners]) fn();
+      expect(sockets).toHaveLength(2);
+    } finally {
+      Object.defineProperty(globalThis, 'document', { configurable: true, value: originalDocument });
+    }
+  });
 });

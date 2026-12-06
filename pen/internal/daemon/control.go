@@ -22,6 +22,9 @@ import (
 // Request is one control request line.
 type Request struct {
 	Op          string `json:"op"`
+	Address     string `json:"address,omitempty"`
+	ID          string `json:"id,omitempty"`
+	Accept      bool   `json:"accept,omitempty"`
 	TTLMs       int64  `json:"ttlMs,omitempty"`
 	Wait        bool   `json:"wait,omitempty"`
 	Subject     string `json:"subject,omitempty"`
@@ -38,9 +41,10 @@ type Request struct {
 	// Port and Key are a service.register's loopback port and base64url key.
 	Port int    `json:"port,omitempty"`
 	Key  string `json:"key,omitempty"`
-	// Provider and LoginURL configure op "account.login" and "account.login.complete".
+	// Provider and LoginURL configure op "account.login", "account.login.complete", and "account.early_access.redeem".
 	Provider        string `json:"provider,omitempty"`
 	LoginURL        string `json:"loginUrl,omitempty"`
+	Code            string `json:"code,omitempty"`
 	DeviceCode      string `json:"deviceCode,omitempty"`
 	UserCode        string `json:"userCode,omitempty"`
 	VerificationURI string `json:"verificationUri,omitempty"`
@@ -103,6 +107,8 @@ type LsReply struct {
 	// TrafficSince (ms) is where those totals start. Both are absent while nothing was counted.
 	Relays24h    []RelayTraffic `json:"relays24h,omitempty"`
 	TrafficSince int64          `json:"trafficSince,omitempty"`
+	// TrafficReading advertises that this daemon counts accepted named-service sessions too.
+	TrafficReading int `json:"trafficReading,omitempty"`
 	// StateDir is this machine's state folder, filled in by the command line for its advice.
 	StateDir string `json:"-"`
 }
@@ -248,6 +254,12 @@ func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
 		return
 	}
 	switch req.Op {
+	case "join.code.watch":
+		d.watchCodeJoins(ctx, c, fail)
+		return
+	case "join.code":
+		d.controlJoinCode(ctx, c, r, req, reply, fail)
+		return
 	case "watch":
 		d.controlWatch(ctx, c)
 		return
@@ -290,6 +302,8 @@ func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
 // do runs one non-streaming control op; the control socket and the dashboard both call it.
 func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	switch req.Op {
+	case "join.code.answer":
+		return d.answerCodeJoin(req.ID, req.Accept), nil
 	case "status":
 		s := d.status()
 		s.Features = Features
@@ -425,6 +439,8 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	case "entitlement.set":
 		d.SetEntitlementToken(req.Token)
 		return d.AccountStatus(), nil
+	case "account.early_access.redeem":
+		return d.AccountRedeemEarlyAccessCode(ctx, req.Code, req.LoginURL)
 	case "account.delete":
 		var opts DeleteAccountOptions
 		if req.DeleteAccount != nil {
@@ -509,7 +525,7 @@ func (d *Daemon) ls() LsReply {
 	v := d.view()
 	s := d.uplinkState()
 	out := LsReply{Self: d.nodeID, MeshID: v.MeshID, Relay: d.relayURL(), Uplink: s,
-		Account: v.Account, Locked: v.Locked, Pending: len(d.pending.all(d.now())), Records: d.mesh().Len()}
+		Account: v.Account, Locked: v.Locked, Pending: len(d.pending.all(d.now())), Records: d.mesh().Len(), TrafficReading: 1}
 	d.mu.Lock()
 	if d.saveErr != nil {
 		out.SaveError = d.saveErr.Error()

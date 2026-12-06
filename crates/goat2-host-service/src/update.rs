@@ -301,6 +301,7 @@ fn stage_archive_verified(
     let expected = validate_sha256_hex(expected)?;
     fs::create_dir_all(versions).map_err(|e| e.to_string())?;
     let root = versions.join(format!(".update.{}", uuid::Uuid::new_v4().simple()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut mkdir = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -772,7 +773,16 @@ pub fn switch_launchers(prefix: &Path, bin: &Path, target: &Path) -> Result<(), 
     for name in ["goat2-host", "goat2"] {
         check(&bin.join(name))?;
     }
-    for name in ["goat2-host", "goat2"] {
+    let mut names = vec!["goat2-host", "goat2"];
+    // Atomically sync bundled `goat2-pen` launcher when shipped in the version dir and the slot is
+    // absent or already managed under `<prefix>/versions` (never clobbering an unmanaged install).
+    let bundled_pen = target.join("goat2-pen");
+    if fs::symlink_metadata(&bundled_pen).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+        && check(&bin.join("goat2-pen")).is_ok()
+    {
+        names.push("goat2-pen");
+    }
+    for name in names {
         let path = bin.join(name);
         let staged = bin.join(format!(".goat2-link.{}", uuid::Uuid::new_v4().simple()));
         symlink(target.join(name), &staged).map_err(|e| e.to_string())?;
@@ -786,7 +796,9 @@ pub fn switch_launchers(prefix: &Path, bin: &Path, target: &Path) -> Result<(), 
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn windows_launcher_target(launcher_name: &str, has_cli_exe: bool) -> &'static str {
-    if launcher_name == "goat2" && has_cli_exe {
+    if launcher_name == "goat2-pen" {
+        "goat2-pen.exe"
+    } else if launcher_name == "goat2" && has_cli_exe {
         "goat2.exe"
     } else {
         "goat2-host.exe"
@@ -835,7 +847,13 @@ pub fn switch_launchers(prefix: &Path, _bin: &Path, target: &Path) -> Result<(),
     for name in ["goat2-host", "goat2"] {
         check(&bin.join(format!("{name}.cmd")))?;
     }
-    for name in ["goat2-host", "goat2"] {
+    let mut names = vec!["goat2-host", "goat2"];
+    let has_pen_exe = fs::symlink_metadata(target.join("goat2-pen.exe"))
+        .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0);
+    if has_pen_exe && check(&bin.join("goat2-pen.cmd")).is_ok() {
+        names.push("goat2-pen");
+    }
+    for name in names {
         let path = bin.join(format!("{name}.cmd"));
         let tmp = bin.join(format!(".goat2-link.{}.cmd", uuid::Uuid::new_v4().simple()));
         let mut f = fs::OpenOptions::new()
@@ -1195,6 +1213,7 @@ struct DownloadedRelease {
 fn download_stage(versions: &Path) -> Result<Stage, String> {
     fs::create_dir_all(versions).map_err(|e| e.to_string())?;
     let root = versions.join(format!(".update.{}", uuid::Uuid::new_v4().simple()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut mkdir = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -1266,6 +1285,35 @@ fn release_tag_download_base(base_url: &url::Url) -> Result<url::Url, String> {
         download_base.set_path(&format!("{prefix}/releases/download/"));
     }
     validate_release_base_url(download_base.as_str())
+}
+
+/// Normalizes a release base URL for remote installer scripts (`install-goat2-server.{sh,ps1}`).
+///
+/// Nightly builds use `https://raw.githubusercontent.com/<owner>/<repo>/<ref>/feeds/host-nightly.json`
+/// as `release_base_url`. Passing that `.json` feed URL into directory-style `<base>/<version>/<asset>`
+/// resolution yields HTTP 404; rewrite GitHub raw host-feed URLs to the concrete GitHub Releases
+/// download base (`https://github.com/<owner>/<repo>/releases/download`). Other URLs (including
+/// custom mirrors and loopback test feeds) are preserved cleanly without trailing slash.
+pub(crate) fn resolve_installer_base_url(raw: &str) -> Result<String, String> {
+    let parsed = validate_release_base_url(raw)?;
+    if release_source::is_host_feed(&parsed)
+        && parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("raw.githubusercontent.com"))
+    {
+        let segs: Vec<&str> = parsed
+            .path_segments()
+            .map(|it| it.filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
+        if segs.len() >= 4 {
+            let owner = segs[0];
+            let repo = segs[1];
+            let rewritten = format!("https://github.com/{owner}/{repo}/releases/download");
+            let validated = validate_release_base_url(&rewritten)?;
+            return Ok(validated.as_str().trim_end_matches('/').to_owned());
+        }
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
 fn download(options: &Options, versions: &Path) -> Result<DownloadedRelease, String> {
@@ -1692,6 +1740,169 @@ fn refuse_past_deadline(not_after_ms: Option<u64>, now_ms: u64) -> Result<(), St
 /// How long a restarted server without a service manager has to answer on its new version.
 pub const UNMANAGED_COME_BACK: std::time::Duration = std::time::Duration::from_secs(90);
 
+/// What restarting a service-owned server that no service manager runs needs; tests fake it.
+pub trait UnmanagedHost {
+    /// Threads with work on the running server, from its own authenticated lifecycle answer.
+    fn busy_threads(&self) -> Result<u64, String>;
+    /// Stops the server this data dir records as `pid`, through its authenticated stop path.
+    fn stop(&self, pid: u32) -> Result<(), String>;
+    /// Starts `exe serve` for this data dir, detached from this process.
+    fn start(&self, exe: &Path) -> Result<(), String>;
+    /// The version of the service-owned server answering for this data dir now, if one does.
+    fn running_version(&self) -> Option<String>;
+    fn pause(&self, wait: std::time::Duration);
+}
+
+/// Stops the running server and starts `exe` (already published at `version`) in its place, then
+/// waits until a server answers on `version`. The server is stopped only while it reports no
+/// working thread (the automatic round also holds admission until this updater ends; GOAT 1
+/// rechecks idle under its drain, sshRuntimeAutoUpdate.ts:667-700). A keepalive loop that starts
+/// the switched launcher first is fine: one server holds a data dir, and the other start exits. A
+/// new version that cannot start or never answers gets the previous binary started again, so the
+/// machine is not left without a server.
+pub fn restart_unmanaged(
+    host: &dyn UnmanagedHost,
+    pid: u32,
+    exe: &Path,
+    previous: Option<&Path>,
+    version: &str,
+    wait: std::time::Duration,
+) -> Result<(), String> {
+    let on = |host: &dyn UnmanagedHost, version: &str| {
+        host.running_version().as_deref().map(str::trim) == Some(version.trim())
+    };
+    let wait_for = |host: &dyn UnmanagedHost, version: &str, wait: std::time::Duration| {
+        let step = std::time::Duration::from_millis(500);
+        let mut waited = std::time::Duration::ZERO;
+        loop {
+            if on(host, version) {
+                return true;
+            }
+            if waited >= wait {
+                return false;
+            }
+            host.pause(step);
+            waited += step;
+        }
+    };
+    match host.busy_threads() {
+        Ok(0) => {}
+        Ok(n) => {
+            return Err(format!(
+                "Not restarting the running server: {n} thread{} working.",
+                if n == 1 { " is" } else { "s are" }
+            ));
+        }
+        Err(e) => return Err(format!("Not restarting the running server: {e}.")),
+    }
+    host.stop(pid)
+        .map_err(|e| format!("Could not stop the running server: {e}"))?;
+    let started = if on(host, version) {
+        Ok(())
+    } else {
+        host.start(exe)
+    };
+    if started.is_ok() && wait_for(host, version, wait) {
+        return Ok(());
+    }
+    let why = match started {
+        Err(e) => format!("could not start {version}: {e}"),
+        Ok(()) => format!(
+            "the server did not answer on {version} within {} s",
+            wait.as_secs()
+        ),
+    };
+    let fallback = match previous {
+        Some(previous) if host.running_version().is_none() => match host.start(previous) {
+            Ok(()) => {
+                let step = std::time::Duration::from_millis(500);
+                let mut waited = std::time::Duration::ZERO;
+                while host.running_version().is_none() && waited < wait {
+                    host.pause(step);
+                    waited += step;
+                }
+                if host.running_version().is_some() {
+                    " The previous binary was started again."
+                } else {
+                    " The previous binary was started again but does not answer either."
+                }
+            }
+            Err(_) => " Starting the previous binary failed too.",
+        },
+        _ => "",
+    };
+    Err(format!("Stopped the old server but {why}.{fallback}"))
+}
+
+struct LiveUnmanaged {
+    data_dir: PathBuf,
+    port: Option<u16>,
+}
+
+impl UnmanagedHost for LiveUnmanaged {
+    fn busy_threads(&self) -> Result<u64, String> {
+        crate::host_process::service_busy_threads(&self.data_dir)
+    }
+
+    fn stop(&self, pid: u32) -> Result<(), String> {
+        crate::host_process::request_stop_expecting(
+            &self.data_dir,
+            pid,
+            std::time::Duration::from_secs(30),
+        )
+        .map(|_| ())
+    }
+
+    fn start(&self, exe: &Path) -> Result<(), String> {
+        use std::process::{Command, Stdio};
+        let log = self.data_dir.join("service.log");
+        let out = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
+        let err = out.try_clone().map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(exe);
+        cmd.arg("serve").arg("--data-dir").arg(&self.data_dir);
+        if let Some(port) = self.port {
+            cmd.arg("--port").arg(port.to_string());
+        }
+        cmd.stdin(Stdio::null()).stdout(out).stderr(err);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Its own session: it outlives this updater and any group the old server left behind.
+            cmd.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+            cmd.creation_flags(
+                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
+            );
+        }
+        // Only the spawn runs under the spawn lock (goat2_engine_api::spawn_guard).
+        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .map(|_| ())
+            .map_err(|e| format!("could not start {}: {e}", exe.display()))
+    }
+
+    fn running_version(&self) -> Option<String> {
+        let host =
+            crate::host_process::service_host(&self.data_dir, std::time::Duration::from_secs(2));
+        (host["running"] == true && host["owner"] == "service")
+            .then(|| host["version"].as_str().map(str::to_owned))
+            .flatten()
+    }
+
+    fn pause(&self, wait: std::time::Duration) {
+        std::thread::sleep(wait);
+    }
+}
+
 #[cfg(test)]
 mod unmanaged_tests {
     use super::*;
@@ -1906,169 +2117,6 @@ mod unmanaged_tests {
         ])
         .unwrap();
         assert_eq!(parsed.not_after_ms, Some(1_796_452_286_577));
-    }
-}
-
-/// What restarting a service-owned server that no service manager runs needs; tests fake it.
-pub trait UnmanagedHost {
-    /// Threads with work on the running server, from its own authenticated lifecycle answer.
-    fn busy_threads(&self) -> Result<u64, String>;
-    /// Stops the server this data dir records as `pid`, through its authenticated stop path.
-    fn stop(&self, pid: u32) -> Result<(), String>;
-    /// Starts `exe serve` for this data dir, detached from this process.
-    fn start(&self, exe: &Path) -> Result<(), String>;
-    /// The version of the service-owned server answering for this data dir now, if one does.
-    fn running_version(&self) -> Option<String>;
-    fn pause(&self, wait: std::time::Duration);
-}
-
-/// Stops the running server and starts `exe` (already published at `version`) in its place, then
-/// waits until a server answers on `version`. The server is stopped only while it reports no
-/// working thread (the automatic round also holds admission until this updater ends; GOAT 1
-/// rechecks idle under its drain, sshRuntimeAutoUpdate.ts:667-700). A keepalive loop that starts
-/// the switched launcher first is fine: one server holds a data dir, and the other start exits. A
-/// new version that cannot start or never answers gets the previous binary started again, so the
-/// machine is not left without a server.
-pub fn restart_unmanaged(
-    host: &dyn UnmanagedHost,
-    pid: u32,
-    exe: &Path,
-    previous: Option<&Path>,
-    version: &str,
-    wait: std::time::Duration,
-) -> Result<(), String> {
-    let on = |host: &dyn UnmanagedHost, version: &str| {
-        host.running_version().as_deref().map(str::trim) == Some(version.trim())
-    };
-    let wait_for = |host: &dyn UnmanagedHost, version: &str, wait: std::time::Duration| {
-        let step = std::time::Duration::from_millis(500);
-        let mut waited = std::time::Duration::ZERO;
-        loop {
-            if on(host, version) {
-                return true;
-            }
-            if waited >= wait {
-                return false;
-            }
-            host.pause(step);
-            waited += step;
-        }
-    };
-    match host.busy_threads() {
-        Ok(0) => {}
-        Ok(n) => {
-            return Err(format!(
-                "Not restarting the running server: {n} thread{} working.",
-                if n == 1 { " is" } else { "s are" }
-            ));
-        }
-        Err(e) => return Err(format!("Not restarting the running server: {e}.")),
-    }
-    host.stop(pid)
-        .map_err(|e| format!("Could not stop the running server: {e}"))?;
-    let started = if on(host, version) {
-        Ok(())
-    } else {
-        host.start(exe)
-    };
-    if started.is_ok() && wait_for(host, version, wait) {
-        return Ok(());
-    }
-    let why = match started {
-        Err(e) => format!("could not start {version}: {e}"),
-        Ok(()) => format!(
-            "the server did not answer on {version} within {} s",
-            wait.as_secs()
-        ),
-    };
-    let fallback = match previous {
-        Some(previous) if host.running_version().is_none() => match host.start(previous) {
-            Ok(()) => {
-                let step = std::time::Duration::from_millis(500);
-                let mut waited = std::time::Duration::ZERO;
-                while host.running_version().is_none() && waited < wait {
-                    host.pause(step);
-                    waited += step;
-                }
-                if host.running_version().is_some() {
-                    " The previous binary was started again."
-                } else {
-                    " The previous binary was started again but does not answer either."
-                }
-            }
-            Err(_) => " Starting the previous binary failed too.",
-        },
-        _ => "",
-    };
-    Err(format!("Stopped the old server but {why}.{fallback}"))
-}
-
-struct LiveUnmanaged {
-    data_dir: PathBuf,
-    port: Option<u16>,
-}
-
-impl UnmanagedHost for LiveUnmanaged {
-    fn busy_threads(&self) -> Result<u64, String> {
-        crate::host_process::service_busy_threads(&self.data_dir)
-    }
-
-    fn stop(&self, pid: u32) -> Result<(), String> {
-        crate::host_process::request_stop_expecting(
-            &self.data_dir,
-            pid,
-            std::time::Duration::from_secs(30),
-        )
-        .map(|_| ())
-    }
-
-    fn start(&self, exe: &Path) -> Result<(), String> {
-        use std::process::{Command, Stdio};
-        let log = self.data_dir.join("service.log");
-        let out = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log)
-            .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
-        let err = out.try_clone().map_err(|e| e.to_string())?;
-        let mut cmd = Command::new(exe);
-        cmd.arg("serve").arg("--data-dir").arg(&self.data_dir);
-        if let Some(port) = self.port {
-            cmd.arg("--port").arg(port.to_string());
-        }
-        cmd.stdin(Stdio::null()).stdout(out).stderr(err);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            // Its own session: it outlives this updater and any group the old server left behind.
-            cmd.process_group(0);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-            cmd.creation_flags(
-                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
-            );
-        }
-        // Only the spawn runs under the spawn lock (goat2_engine_api::spawn_guard).
-        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-            .map(|_| ())
-            .map_err(|e| format!("could not start {}: {e}", exe.display()))
-    }
-
-    fn running_version(&self) -> Option<String> {
-        let host =
-            crate::host_process::service_host(&self.data_dir, std::time::Duration::from_secs(2));
-        (host["running"] == true && host["owner"] == "service")
-            .then(|| host["version"].as_str().map(str::to_owned))
-            .flatten()
-    }
-
-    fn pause(&self, wait: std::time::Duration) {
-        std::thread::sleep(wait);
     }
 }
 
@@ -3356,6 +3404,71 @@ mod tests {
         assert_eq!(
             windows_launcher_target("goat2-host", false),
             "goat2-host.exe"
+        );
+        assert_eq!(windows_launcher_target("goat2-pen", true), "goat2-pen.exe");
+    }
+
+    #[test]
+    fn resolve_installer_base_url_rewrites_raw_github_host_feed_to_releases_download() {
+        assert_eq!(
+            resolve_installer_base_url(
+                "https://raw.githubusercontent.com/goat-si/goat2-releases/main/feeds/host-nightly.json"
+            )
+            .unwrap(),
+            "https://github.com/goat-si/goat2-releases/releases/download"
+        );
+        assert_eq!(
+            resolve_installer_base_url(
+                "https://github.com/goat-si/goat2-releases/releases/latest/download/"
+            )
+            .unwrap(),
+            "https://github.com/goat-si/goat2-releases/releases/latest/download"
+        );
+        assert_eq!(
+            resolve_installer_base_url("http://127.0.0.1:9999/feeds/host-nightly.json").unwrap(),
+            "http://127.0.0.1:9999/feeds/host-nightly.json"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn switch_launchers_atomically_syncs_bundled_goat2_pen_without_clobbering_unmanaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("prefix");
+        let bin = dir.path().join("bin");
+        let v1 = prefix.join("versions/v1");
+        let v2 = prefix.join("versions/v2");
+        fs::create_dir_all(&v1).unwrap();
+        fs::create_dir_all(&v2).unwrap();
+        for (dir, label) in [(&v1, "v1"), (&v2, "v2")] {
+            fs::write(dir.join("goat2-host"), label).unwrap();
+            fs::write(dir.join("goat2"), label).unwrap();
+            fs::write(dir.join("goat2-pen"), format!("pen-{label}")).unwrap();
+        }
+
+        // Absent goat2-pen -> created pointing to v1, then atomically switched to v2.
+        switch_launchers(&prefix, &bin, &v1).unwrap();
+        assert_eq!(
+            fs::canonicalize(bin.join("goat2-pen")).unwrap(),
+            fs::canonicalize(v1.join("goat2-pen")).unwrap()
+        );
+        switch_launchers(&prefix, &bin, &v2).unwrap();
+        assert_eq!(
+            fs::canonicalize(bin.join("goat2-pen")).unwrap(),
+            fs::canonicalize(v2.join("goat2-pen")).unwrap()
+        );
+
+        // Unmanaged external goat2-pen binary in bin/ is preserved without failing host switch.
+        fs::remove_file(bin.join("goat2-pen")).unwrap();
+        fs::write(bin.join("goat2-pen"), "standalone-pen").unwrap();
+        switch_launchers(&prefix, &bin, &v1).unwrap();
+        assert_eq!(
+            fs::read_to_string(bin.join("goat2-pen")).unwrap(),
+            "standalone-pen"
+        );
+        assert_eq!(
+            fs::canonicalize(bin.join("goat2-host")).unwrap(),
+            fs::canonicalize(v1.join("goat2-host")).unwrap()
         );
     }
 

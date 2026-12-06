@@ -511,6 +511,17 @@ describe("G12 streaming cleanup, offset-0 replay guard, and queue sync", () => {
     expect(deriveThread(s.threads.t).queued.map((q) => q.inputId)).toEqual(["q2"]);
     s = run(s, ev(line(10, "2026-11-30T01:00:06Z", { type: "input.delivered", inputId: "q3", runId: "r1", as: "steer", outcome: "declined" })));
     expect(deriveThread(s.threads.t).queued.map((q) => [q.inputId, q.mode])).toEqual([["q2", "followup"], ["q3", "followup"]]);
+
+    // input.steer_read retires an accepted steer so a later declined does not requeue it.
+    s = run(
+      s,
+      ev(accepted(11, "q4", "read steer", "steer")),
+      ev(line(12, "2026-11-30T01:00:07Z", { type: "input.steering", inputId: "q4", runId: "r1" })),
+      ev(line(13, "2026-11-30T01:00:08Z", { type: "input.delivered", inputId: "q4", runId: "r1", as: "steer", outcome: "accepted" })),
+      ev(line(14, "2026-11-30T01:00:09Z", { type: "input.steer_read", inputId: "q4", runId: "r1" })),
+      ev(line(15, "2026-11-30T01:00:10Z", { type: "input.delivered", inputId: "q4", runId: "r1", as: "steer", outcome: "declined" })),
+    );
+    expect(deriveThread(s.threads.t).queued.map((q) => [q.inputId, q.mode])).toEqual([["q2", "followup"], ["q3", "followup"]]);
   });
 
   it("reconciles held inputs on unknown delivery and request.resolved resend vs dropped", () => {
@@ -744,5 +755,20 @@ describe("finished tool output is kept until the log holds it", () => {
       { type: "text_append", subId: "s1", threadId: "t", itemId: C, offset: 0, text: "r2 out\n", streamKind: "command_output" });
     expect(live(s)?.text).toBe("r2 out\n");
     expect(live(s)?.finishedRunId).toBeUndefined();
+  });
+});
+
+describe("bot work rows (goat2_p7_host_events S5)", () => {
+  const row = (threadId: string, state: string) => ({ workKey: threadId, threadId, title: "Work " + threadId, state, since: "2026-12-05T10:00:00Z" });
+  it("keeps the latest bot_work_changed rows per bot, drops them with the bot and on a full cards reset", () => {
+    let s = run(withSub(), { type: "bot_work_changed", subId: "c1", botId: "b", rows: [row("w1", "working")] } as HostFrame);
+    expect(s.botWork?.["b"]?.map((r) => r.state)).toEqual(["working"]);
+    s = run(s, { type: "bot_work_changed", subId: "c1", botId: "b", rows: [row("w1", "no_progress"), row("w2", "queued")] } as HostFrame);
+    expect(s.botWork?.["b"]?.map((r) => r.state)).toEqual(["no_progress", "queued"]);
+    expect(run(s, { type: "bot_work_changed", subId: "other", botId: "b", rows: [] } as HostFrame).botWork?.["b"]).toHaveLength(2);
+    s = run(s, { type: "bot_changed", subId: "c1", bot: { botId: "b" } } as unknown as HostFrame, { type: "bot_removed", subId: "c1", botId: "b" } as HostFrame);
+    expect(s.botWork?.["b"]).toBeUndefined();
+    s = run(s, { type: "bot_work_changed", subId: "c1", botId: "c", rows: [row("w3", "done")] } as HostFrame, { type: "cards_reset", subId: "c1" } as HostFrame);
+    expect(s.botWork).toEqual({});
   });
 });

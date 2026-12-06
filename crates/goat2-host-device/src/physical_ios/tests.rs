@@ -674,19 +674,21 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         PhysicalIosError::DeviceLocked
     );
 
+    // Real iOS 27 axAuditDaemon yields caption + platform_identifier without bundleId:
+    // an explicitly unlocked device with no incoming call and bundle_id=None is permitted.
     backend.set_foreground(ForegroundState {
         bundle_id: None,
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
     });
-    assert_eq!(
+    assert!(
         service
             .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
             .await
-            .unwrap_err(),
-        PhysicalIosError::ForegroundUnknown
+            .is_ok()
     );
+    backend.clear_calls();
 
     // call_guard aborts safely on incoming call even if caller requests call_guard=false!
     backend.set_foreground(ForegroundState {
@@ -743,6 +745,10 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         "com.chase.sig.android",
         "com.coinbase.iphone",
         "com.viva.republica.toss",
+        "viva.republica.toss",
+        "com.kakaobank.channel",
+        "com.kbcard.cxh.appcard",
+        "com.nhbank.allonebank",
         "COM.APPLE.WALLET.pay",
     ] {
         assert_eq!(
@@ -834,7 +840,8 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
     assert!(pos_swipe < pos_tap);
     assert!(pos_tap < pos_stable);
 
-    // IME-safe Korean/CJK text selects PasteboardCmdV, ASCII selects AsciiHid
+    // IME-safe PasteboardCmdV is default for both Korean/CJK and ASCII text;
+    // explicit AsciiHid override still routes through ASCII HID.
     backend.clear_calls();
     let ko = service
         .send_input(
@@ -859,7 +866,22 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         )
         .await
         .unwrap();
-    assert_eq!(ascii.text_strategy, Some(TextInputStrategy::AsciiHid));
+    assert_eq!(ascii.text_strategy, Some(TextInputStrategy::PasteboardCmdV));
+    let explicit_ascii = service
+        .send_input(
+            UDID,
+            "agent",
+            PhysicalInputCommand::TypeText {
+                text: "hello world".into(),
+                strategy: Some(TextInputStrategy::AsciiHid),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        explicit_ascii.text_strategy,
+        Some(TextInputStrategy::AsciiHid)
+    );
 
     // Installed apps annotate blocked banking/wallet bundles
     let apps = service.list_apps(UDID).await.unwrap();
@@ -1340,4 +1362,766 @@ async fn live_sidecar_spawn_health_blocked_launch_and_clean_shutdown() {
 
     // Clean shutdown terminates child and removes token file
     backend.stop_sidecar().await.unwrap();
+}
+
+async fn find_python310_for_test() -> Option<&'static str> {
+    for candidate in ["python3", "python"] {
+        let mut cmd = tokio::process::Command::new(candidate);
+        cmd.args([
+            "-c",
+            "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+        if goat2_engine_api::spawn_guard::tokio_status(&mut cmd)
+            .await
+            .is_ok_and(|s| s.success())
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn bridge_script_supports_pmd3_11_69_async_apis_and_sync_mocks() {
+    let Some(python) = find_python310_for_test().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("bridge_script.py");
+    std::fs::write(&script_path, EMBEDDED_BRIDGE_SCRIPT).unwrap();
+
+    // Exercises ALL 8 real-hardware pymobiledevice3==11.69.1 + pmd-pytcp API paths:
+    //   1. Rootless userspace tunnels: PreferredRsdTunnel (USB) + UserspaceRsdTunnel/USE_USERSPACE_TUNNEL (Wi-Fi)
+    //   2. Live video RTP via open_media_receiver (no raw loop.create_datagram_endpoint)
+    //   3. Touch/swipe via UniversalHIDServiceService + touch_session + send_touchscreen(194/2, 0..65535)
+    //   4. Text via PasteboardService.set([text_item], GENERAL_PASTEBOARD) + Cmd+V (default even for ASCII) + ASCII fallback
+    //   5. Screenshot via ScreenCaptureService.capture_screenshot(requested_format="png")
+    //   6. App list via AppServiceService.list_apps()
+    //   7. Wi-Fi pairing via set_enable_wifi_connections(True) + RemotePairingLockdownService
+    //   8. Lock state via DeviceInfoService.get_lockstate() + unlocked bundleId=None iOS 27 guard + Korean bank blocklist
+    // AND verifies synchronous legacy mocks remain backwards compatible.
+    let harness = r#"
+import ast
+import asyncio
+import contextlib
+import importlib.util
+import struct
+import sys
+import types
+
+script_path = sys.argv[1]
+source = open(script_path, "r", encoding="utf-8").read()
+ast.parse(source)
+assert "create_datagram_endpoint" not in source, "raw host UDP socket must be replaced by open_media_receiver"
+
+spec = importlib.util.spec_from_file_location("bridge_script_under_test", script_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+
+def make_rtp_packet(seq, ts, ssrc, nal, marker=True):
+    b0 = 0x80
+    b1 = (0x80 if marker else 0x00) | 96
+    return struct.pack("!BBHII", b0, b1, seq, ts, ssrc) + nal
+
+
+def install_fake_pmd3(async_mode: bool):
+    for key in [k for k in list(sys.modules) if k == "pymobiledevice3" or k.startswith("pymobiledevice3.")]:
+        del sys.modules[key]
+
+    events = []
+    state = {"lockstate": {"deviceLocked": False}, "pb_fail": False, "stream_9022": False}
+    udid = "00008140-001A2B3C4D5E6F7A"
+
+    class FakeMux:
+        def __init__(self):
+            self.serial = udid
+            self.is_network = False
+
+    class FakeLockdown:
+        def __init__(self, serial):
+            self.serial = serial
+            self.udid = serial
+            self.all_values = {
+                "DeviceName": "Owner iPhone 15 Pro Max",
+                "ProductType": "iPhone16,2",
+                "ProductVersion": "27.3",
+                "PasswordProtected": False,
+                "EnableWifiConnections": True,
+            }
+            self.closed = False
+            self.wifi_enabled = False
+
+        if async_mode:
+            async def get_value(self, domain=None, key=None):
+                if key == "LockState":
+                    return "Unlocked"
+                return self.all_values
+
+            async def set_enable_wifi_connections(self, value):
+                self.wifi_enabled = bool(value)
+                events.append(("set_enable_wifi", bool(value)))
+
+            async def close(self):
+                self.closed = True
+                events.append(("lockdown_close", self.serial))
+        else:
+            def get_value(self, domain=None, key=None):
+                if key == "LockState":
+                    return "Unlocked"
+                return self.all_values
+
+            def close(self):
+                self.closed = True
+                events.append(("lockdown_close", self.serial))
+
+    class FakeTunnelResult:
+        def __init__(self):
+            self.address = "fd00::1"
+            self.port = 54321
+            self.client_address = "fd00::2"
+
+    class FakeTunnelProxy:
+        def __init__(self, service, remote_identifier=None):
+            self.service = service
+            self.remote_identifier = remote_identifier
+
+        @contextlib.asynccontextmanager
+        async def start_tunnel(self):
+            events.append(("tunnel_legacy_enter", None))
+            try:
+                yield FakeTunnelResult()
+            finally:
+                events.append(("tunnel_legacy_exit", None))
+
+    class FakeRsdService:
+        def __init__(self, addr):
+            self.address = addr
+
+    class FakeRsd:
+        def __init__(self, addr):
+            self.addr = addr
+            self.service = FakeRsdService(addr)
+            self.connected = False
+            self.closed = False
+
+        async def connect(self):
+            self.connected = True
+            events.append(("rsd_connect", self.addr))
+
+        async def close(self):
+            self.closed = True
+            events.append(("rsd_close", self.addr))
+
+    class FakePreferredRsdTunnel:
+        def __init__(self, serial=None, autopair=True, prefer_native=False):
+            self.serial = serial
+            self.autopair = autopair
+            self.rsd = None
+
+        async def aopen(self):
+            events.append(("preferred_tunnel_open", self.serial, self.autopair))
+            self.rsd = FakeRsd(("fd00::1", 54321))
+            return self.rsd
+
+        async def aclose(self):
+            events.append(("preferred_tunnel_close", self.serial))
+
+    class FakeTunnelProvider:
+        def __init__(self, service, lockdown=None):
+            self.service = service
+            self.lockdown = lockdown
+
+    class FakeUserspaceRsdTunnel:
+        def __init__(self, serial=None, autopair=True, provider_factory=None, **kw):
+            self.serial = serial
+            self.autopair = autopair
+            self.provider_factory = provider_factory
+
+        async def aopen(self):
+            provider = await self.provider_factory()
+            events.append(("userspace_wifi_open", self.serial, getattr(provider.service, "hostname", None)))
+            return FakeRsd(("fd00::10", 54322))
+
+        async def aclose(self):
+            events.append(("userspace_wifi_close", self.serial))
+
+    class FakeRemotePairingCompletedError(Exception):
+        pass
+
+    class FakeRemotePairingLockdownService:
+        def __init__(self, ld):
+            self.ld = ld
+
+        @classmethod
+        async def create(cls, ld):
+            events.append(("rp_lockdown_create", ld.serial))
+            return cls(ld)
+
+        async def connect(self, autopair=True):
+            events.append(("rp_lockdown_connect", autopair))
+            raise FakeRemotePairingCompletedError("already paired")
+
+        async def close(self):
+            events.append(("rp_lockdown_close", self.ld.serial))
+
+    class FakeRemotePairingTunnelSvc:
+        def __init__(self, hostname):
+            self.hostname = hostname
+
+        async def close(self):
+            events.append(("rp_tunnel_svc_close", self.hostname))
+
+    class FakeDeviceInfoService:
+        def __init__(self, rsd):
+            self.entered = False
+
+        async def __aenter__(self):
+            self.entered = True
+            return self
+
+        async def __aexit__(self, *args):
+            events.append(("device_info_exit", self.entered))
+
+        async def get_lockstate(self):
+            assert self.entered
+            events.append(("get_lockstate", dict(state["lockstate"])))
+            return dict(state["lockstate"])
+
+    class FakeAxElem:
+        def __init__(self):
+            self.caption = "Search"
+            self.spoken_description = "Search button"
+            self.platform_identifier = "search_btn"
+            self.value = "Search"
+            self.type = "button"
+            if not async_mode:
+                self.bundle_id = "com.apple.mobilesafari"
+                self.label = "Search"
+
+    class FakeAccessibilityAudit:
+        def __init__(self, rsd):
+            self.rsd = rsd
+            self.entered = False
+
+        if async_mode:
+            async def __aenter__(self):
+                self.entered = True
+                return self
+
+            async def __aexit__(self, *args):
+                events.append(("ax_exit", self.entered))
+
+            async def set_show_visuals(self, value):
+                assert self.entered
+                events.append(("ax_visuals", value))
+
+            async def iter_elements(self):
+                assert self.entered
+                yield FakeAxElem()
+        else:
+            def set_show_visuals(self, value):
+                events.append(("ax_visuals", value))
+
+            def iter_elements(self):
+                return [FakeAxElem()]
+
+    class FakeScreenCaptureService:
+        def __init__(self, rsd):
+            self.entered = False
+
+        async def __aenter__(self):
+            self.entered = True
+            return self
+
+        async def __aexit__(self, *args):
+            events.append(("screen_capture_exit", self.entered))
+
+        async def capture_screenshot(self, display_unique_id=None, requested_format="png"):
+            assert self.entered
+            events.append(("capture_screenshot", requested_format))
+            return {"image": b"\x89PNG\r\n\x1a\ncoredevice", "imageFormat": requested_format}
+
+    class FakeScreenshotService:
+        def __init__(self, rsd):
+            pass
+
+        def take_screenshot(self):
+            return b"\x89PNG\r\n\x1a\nlegacy"
+
+    class FakeInstallationProxyService:
+        def __init__(self, ld):
+            pass
+
+        def get_apps(self):
+            return {
+                "com.apple.mobilesafari": {
+                    "CFBundleDisplayName": "Safari",
+                    "CFBundleShortVersionString": "27.3",
+                }
+            }
+
+    class FakeSpringBoardService:
+        def __init__(self, ld):
+            self.entered = False
+
+        if async_mode:
+            async def __aenter__(self):
+                self.entered = True
+                return self
+
+            async def __aexit__(self, *args):
+                events.append(("springboard_exit", self.entered))
+
+            async def get_icon_state(self):
+                assert self.entered
+                return [["com.apple.mobilephone"], ["com.apple.mobilesafari"]]
+        else:
+            def get_icon_state(self):
+                return [["com.apple.mobilephone"], ["com.apple.mobilesafari"]]
+
+    class FakeIndigoHid:
+        def __init__(self, rsd):
+            self.entered = False
+
+        async def __aenter__(self):
+            self.entered = True
+            return self
+
+        async def __aexit__(self, *args):
+            events.append(("indigo_exit", self.entered))
+
+        if not async_mode:
+            async def send_touch(self, x, y):
+                events.append(("hid_send_touch", round(x, 2), round(y, 2)))
+
+            async def send_swipe(self, x1, y1, x2, y2, duration=0.25):
+                events.append(("hid_send_swipe", round(x1, 2), round(y2, 2)))
+
+            async def send_text(self, text):
+                events.append(("hid_send_text", text))
+
+            async def send_key(self, key, modifiers=()):
+                events.append(("hid_send_key", key, list(modifiers)))
+
+        async def send_button(self, page, code, state_val):
+            assert self.entered
+            events.append(("hid_button", page, code, state_val))
+
+    class FakeUniversalHid:
+        def __init__(self, rsd):
+            self.entered = False
+
+        async def __aenter__(self):
+            self.entered = True
+            return self
+
+        async def __aexit__(self, *args):
+            events.append(("uhid_exit", self.entered))
+
+        async def active_touchscreen_service_id(self):
+            assert self.entered
+            return 257
+
+        async def send_touchscreen(self, state_val, x, y, service_id=257):
+            assert self.entered
+            assert 0 <= x <= 65535 and 0 <= y <= 65535
+            events.append(("uhid_touch", state_val, x, y, service_id))
+
+        async def create_keyboard_service(self):
+            assert self.entered
+            events.append(("uhid_create_kbd", 1))
+            return 42
+
+        async def send_keyboard(self, service_id, usage_codes=()):
+            assert self.entered
+            events.append(("uhid_kbd", service_id, list(usage_codes)))
+
+    @contextlib.asynccontextmanager
+    async def fake_touch_session(rsd, *, display_id=1):
+        events.append(("touch_session_enter", display_id))
+        async with FakeUniversalHid(rsd) as uhid:
+            try:
+                yield uhid
+            finally:
+                events.append(("touch_session_exit", display_id))
+
+    class FakePasteboard:
+        def __init__(self, rsd):
+            self.entered = False
+
+        async def __aenter__(self):
+            self.entered = True
+            return self
+
+        async def __aexit__(self, *args):
+            events.append(("pb_exit", self.entered))
+
+        if async_mode:
+            async def set(self, items, pasteboard_name="general"):
+                assert self.entered
+                if state["pb_fail"]:
+                    raise RuntimeError("pasteboard temporarily unavailable")
+                events.append(("pb_set", items, pasteboard_name))
+                return {"ok": True}
+        else:
+            async def set_pasteboard(self, content):
+                events.append(("pb_set_pasteboard", content))
+
+    class FakeAppService:
+        def __init__(self, rsd):
+            self.entered = False
+
+        async def __aenter__(self):
+            self.entered = True
+            return self
+
+        async def __aexit__(self, *args):
+            events.append(("app_exit", self.entered))
+
+        if async_mode:
+            async def launch_application(self, bundle_id, kill_existing=True):
+                assert self.entered
+                events.append(("launch_app", bundle_id, kill_existing))
+
+            async def list_apps(self):
+                assert self.entered
+                events.append(("app_list_coredevice", True))
+                return [
+                    {"bundleIdentifier": "com.apple.mobilesafari", "name": "Safari", "bundleVersion": "27.3"},
+                    {"bundleIdentifier": "viva.republica.toss", "name": "Toss", "bundleVersion": "5.0"},
+                    {"bundleIdentifier": "com.kakaobank.channel", "name": "KakaoBank", "bundleVersion": "3.1"},
+                ]
+        else:
+            async def launch_application(self, bundle_id):
+                assert self.entered
+                events.append(("launch_app", bundle_id))
+
+    class FakeDisplayService:
+        def __init__(self, rsd):
+            self.entered = False
+
+        async def __aenter__(self):
+            self.entered = True
+            return self
+
+        async def __aexit__(self, *args):
+            events.append(("display_exit", self.entered))
+
+        async def start_video_stream(self, receiver_ip, receiver_port, sender_ip, ltrp_enabled=False):
+            assert self.entered
+            if state["stream_9022"]:
+                raise RuntimeError("CoreDevice error 9022: media sensor in use")
+            events.append(("start_video_stream", receiver_ip, receiver_port, sender_ip, ltrp_enabled))
+            return {"connection": {"streamConfig": {"SourcePort": 50000, "LocalSSRC": 111, "RemoteSSRC": 222}}}
+
+        async def stop_media_stream(self, stop_all=True):
+            events.append(("stop_media", stop_all))
+
+        @staticmethod
+        async def stop_all_streams(rsd):
+            events.append(("stop_all_streams", True))
+
+    class FakeUdpTransport:
+        def __init__(self):
+            self.local_ip = "fd00::2"
+            self.port = 55555
+            # Valid single non-IRAP HEVC NAL unit (type 1, layer=0, tid=1 -> 0x02, 0x01)
+            self._packets = [make_rtp_packet(1, 90000, 111, b"\x02\x01\xaa\xbb", marker=True), b""]
+
+        async def recv(self, bufsize=65535):
+            return self._packets.pop(0) if self._packets else b""
+
+        async def sendto(self, data, ip, port):
+            events.append(("udp_sendto", ip, port, len(data)))
+
+        def close(self):
+            events.append(("udp_close", self.port))
+
+    def mk_mod(name):
+        m = types.ModuleType(name)
+        m.__spec__ = importlib.util.spec_from_loader(name, loader=None)
+        sys.modules[name] = m
+        return m
+
+    mk_mod("pymobiledevice3")
+    usbmux = mk_mod("pymobiledevice3.usbmux")
+    if async_mode:
+        async def list_devices():
+            return [FakeMux()]
+    else:
+        def list_devices():
+            return [FakeMux()]
+    usbmux.list_devices = list_devices
+
+    lockdown_mod = mk_mod("pymobiledevice3.lockdown")
+    if async_mode:
+        async def create_using_usbmux(serial=None, autopair=True):
+            events.append(("create_using_usbmux", serial, autopair))
+            return FakeLockdown(serial)
+    else:
+        def create_using_usbmux(serial=None):
+            events.append(("create_using_usbmux", serial, None))
+            return FakeLockdown(serial)
+    lockdown_mod.create_using_usbmux = create_using_usbmux
+
+    mk_mod("pymobiledevice3.remote")
+    rsd_mod = mk_mod("pymobiledevice3.remote.remote_service_discovery")
+    rsd_mod.RemoteServiceDiscoveryService = FakeRsd
+    tunnel_mod = mk_mod("pymobiledevice3.remote.tunnel_service")
+    tunnel_mod.USE_USERSPACE_TUNNEL = False
+    tunnel_mod.CoreDeviceTunnelProxy = FakeTunnelProxy
+    async def create_rp(remote_identifier, hostname, port, autopair=True, connect_timeout=None):
+        return FakeRemotePairingTunnelSvc(hostname)
+    async def get_rp_services(udid=None):
+        return [FakeRemotePairingTunnelSvc("192.168.1.42")]
+    tunnel_mod.create_core_device_tunnel_service_using_remotepairing = create_rp
+    tunnel_mod.get_remote_pairing_tunnel_services = get_rp_services
+    if async_mode:
+        tunnel_mod.RemotePairingLockdownService = FakeRemotePairingLockdownService
+        tunnel_mod.RemotePairingCompletedError = FakeRemotePairingCompletedError
+        rsd_tunnel_mod = mk_mod("pymobiledevice3.remote.rsd_tunnel")
+        rsd_tunnel_mod.PreferredRsdTunnel = FakePreferredRsdTunnel
+        userspace_mod = mk_mod("pymobiledevice3.remote.userspace_tunnel")
+        userspace_mod.UserspaceRsdTunnel = FakeUserspaceRsdTunnel
+        userspace_mod.TunnelProvider = FakeTunnelProvider
+
+    mk_mod("pymobiledevice3.services")
+    ax_mod = mk_mod("pymobiledevice3.services.accessibilityaudit")
+    ax_mod.AccessibilityAudit = FakeAccessibilityAudit
+    shot_mod = mk_mod("pymobiledevice3.services.screenshot")
+    shot_mod.ScreenshotService = FakeScreenshotService
+    inst_mod = mk_mod("pymobiledevice3.services.installation_proxy")
+    inst_mod.InstallationProxyService = FakeInstallationProxyService
+    sb_mod = mk_mod("pymobiledevice3.services.springboard")
+    sb_mod.SpringBoardServicesService = FakeSpringBoardService
+
+    mk_mod("pymobiledevice3.remote.core_device")
+    hid_mod = mk_mod("pymobiledevice3.remote.core_device.hid_service")
+    hid_mod.HID_BUTTON_STATE_DOWN = 1
+    hid_mod.HID_BUTTON_STATE_UP = 0
+    hid_mod.IndigoHIDService = FakeIndigoHid
+    if async_mode:
+        hid_mod.UniversalHIDServiceService = FakeUniversalHid
+        hid_mod.touch_session = fake_touch_session
+        hid_mod.TOUCHSCREEN_STATE_CONTACT = 194
+        hid_mod.TOUCHSCREEN_STATE_RELEASE = 2
+        hid_mod.KEYBOARD_ATTACH_SETTLE_SECONDS = 0.0
+    hid_mod.ASCII_TO_HID = {"a": (4, False), "A": (4, True), "b": (5, False), "v": (25, False)}
+    hid_mod.KEY_LEFT_SHIFT = 225
+    hid_mod.KEY_LEFT_CTRL = 224
+    hid_mod.KEY_LEFT_ALT = 226
+    hid_mod.KEY_LEFT_GUI = 227
+    hid_mod.KEY_ENTER = 40
+    hid_mod.KEY_ESC = 41
+    hid_mod.KEY_BACKSPACE = 42
+    hid_mod.KEY_TAB = 43
+    hid_mod.KEY_SPACE = 44
+    hid_mod.KEY_V = 25
+
+    pb_mod = mk_mod("pymobiledevice3.remote.core_device.pasteboard_service")
+    pb_mod.PasteboardService = FakePasteboard
+    pb_mod.PasteboardContent = lambda items: items
+    pb_mod.data_item = lambda uti, data: (uti, data)
+    if async_mode:
+        pb_mod.GENERAL_PASTEBOARD = "general"
+        pb_mod.text_item = lambda text: {"text": text}
+
+    app_mod = mk_mod("pymobiledevice3.remote.core_device.app_service")
+    app_mod.AppServiceService = FakeAppService
+
+    disp_mod = mk_mod("pymobiledevice3.remote.core_device.display_service")
+    disp_mod.DisplayService = FakeDisplayService
+    disp_mod.require_video_stream_support = lambda rsd: None
+    disp_mod.is_media_in_use_error = lambda exc: "9022" in str(exc)
+
+    if async_mode:
+        cap_mod = mk_mod("pymobiledevice3.remote.core_device.screen_capture_service")
+        cap_mod.ScreenCaptureService = FakeScreenCaptureService
+        info_mod = mk_mod("pymobiledevice3.remote.core_device.device_info")
+        info_mod.DeviceInfoService = FakeDeviceInfoService
+        stream_mod = mk_mod("pymobiledevice3.remote.core_device.screen_stream")
+        def fake_open_media_receiver(svc, rcvbuf_sizes, bind_port=0):
+            events.append(("open_media_receiver", rcvbuf_sizes))
+            t = FakeUdpTransport()
+            return t, t.local_ip
+        stream_mod.open_media_receiver = fake_open_media_receiver
+
+    return events, state, udid, tunnel_mod
+
+
+async def exercise(async_mode: bool):
+    events, state, udid, tunnel_mod = install_fake_pmd3(async_mode)
+    adapter = mod.CoreDeviceTransportAdapter()
+    mgr = mod.DeviceBridgeManager(transport_adapter=adapter)
+
+    devices = await adapter.list_devices()
+    assert len(devices) == 1 and devices[0]["udid"] == udid, devices
+    if async_mode:
+        assert ("create_using_usbmux", udid, False) in events, events
+
+    fg = await adapter.foreground_state(udid)
+    assert fg["locked"] is False, fg
+    if async_mode:
+        # iOS 27 axAuditDaemon yields caption + platform_identifier without bundleId
+        assert fg["bundleId"] is None, fg
+        # Unlocked device with bundleId=None MUST pass sidecar guard (no deadlock!)
+        await mgr._enforce_sidecar_foreground_guard(udid)
+        # Locked state from DeviceInfoService.get_lockstate() MUST still fail closed!
+        state["lockstate"] = {"deviceLocked": True}
+        try:
+            await mgr._enforce_sidecar_foreground_guard(udid)
+            raise AssertionError("expected device_locked")
+        except mod.BridgeError as exc:
+            assert exc.code == "device_locked", exc.code
+        state["lockstate"] = {"deviceLocked": False}
+    else:
+        assert fg["bundleId"] == "com.apple.mobilesafari", fg
+
+    png = await adapter.screenshot_png(udid)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n"), png
+
+    elems = await adapter.ax_elements(udid, ax_include_frames=True)
+    assert len(elems) == 1 and elems[0]["label"] == "Search", elems
+
+    apps = await adapter.list_apps(udid)
+    assert any(a["bundleId"] == "com.apple.mobilesafari" and not a["blocked"] for a in apps), apps
+    if async_mode:
+        assert any(a["bundleId"] == "viva.republica.toss" and a["blocked"] for a in apps), apps
+        assert any(a["bundleId"] == "com.kakaobank.channel" and a["blocked"] for a in apps), apps
+
+    icons = await adapter.springboard_icons(udid)
+    assert icons["dock"] == ["com.apple.mobilephone"], icons
+
+    paired = await adapter.pair_wifi(udid, wifi_host="192.168.1.42")
+    assert paired["paired"] is True, paired
+    if async_mode:
+        assert ("set_enable_wifi", True) in events, events
+        assert ("rp_lockdown_create", udid) in events, events
+        assert ("rp_lockdown_connect", True) in events, events
+        assert ("rp_lockdown_close", udid) in events, events
+        # Exercise Wi-Fi UserspaceRsdTunnel path with USE_USERSPACE_TUNNEL = True!
+        wifi_fg = await adapter.foreground_state(udid)
+        assert wifi_fg["locked"] is False, wifi_fg
+        assert tunnel_mod.USE_USERSPACE_TUNNEL is True
+        assert ("userspace_wifi_open", udid, "192.168.1.42") in events, events
+
+    # Switch back to USB for HID + video stream tests
+    adapter._wifi_hosts.pop(udid, None)
+    await adapter.send_input(udid, {"type": "tap", "x": 0.5, "y": 0.5})
+    await adapter.send_input(udid, {"type": "swipe", "x1": 0.2, "y1": 0.8, "x2": 0.2, "y2": 0.2, "durationMs": 80})
+    await adapter.send_input(udid, {"type": "typeText", "text": "Ab"})
+    await adapter.send_input(udid, {"type": "typeText", "text": "안녕"})
+    if async_mode:
+        # Verify ASCII fallback when PasteboardService temporarily fails
+        state["pb_fail"] = True
+        await adapter.send_input(udid, {"type": "typeText", "text": "Ab"})
+        state["pb_fail"] = False
+        # Verify live video streaming via open_media_receiver (NOT host UDP socket)
+        frames = [f async for f in mgr.iter_stream_frames(udid, stream_fmt="hvcc")]
+        assert len(frames) == 1 and frames[0].startswith(b"GHEV"), frames
+        # Verify CoreDevice 9022 raised by svc.start_video_stream maps cleanly to BridgeError(409, sensor_conflict_9022)
+        # AND emits a structured JSON WebSocket error frame (never raw HTTP/1.1 502 bytes on upgraded WS!)
+        state["stream_9022"] = True
+        try:
+            async for _ in mgr.iter_stream_frames(udid, stream_fmt="hvcc"):
+                pass
+            raise AssertionError("expected sensor_conflict_9022 BridgeError")
+        except mod.BridgeError as exc:
+            assert exc.status == 409 and exc.code == "sensor_conflict_9022", (exc.status, exc.code)
+        srv = mod.BridgeServer("test-token", "nonce-1", manager=mgr)
+        with contextlib.redirect_stdout(mod.io.StringIO()):
+            port = await srv.start()
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            req = (
+                f"GET /devices/{udid}/stream.hevc?format=hvcc HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "Authorization: Bearer test-token\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode("ascii")
+            writer.write(req)
+            await writer.drain()
+            resp_head = await reader.readuntil(b"\r\n\r\n")
+            assert resp_head.startswith(b"HTTP/1.1 101 Switching Protocols"), resp_head
+            frame_head = await reader.readexactly(2)
+            assert (frame_head[0] & 0x0F) == 0x01, f"expected WS text frame, got {frame_head!r}"
+            plen = frame_head[1] & 0x7F
+            if plen == 126:
+                plen = struct.unpack("!H", await reader.readexactly(2))[0]
+            ws_json = await reader.readexactly(plen)
+            assert not ws_json.startswith(b"HTTP/"), ws_json
+            err_obj = mod.json.loads(ws_json.decode("utf-8"))
+            assert err_obj.get("ok") is False and err_obj.get("code") == "sensor_conflict_9022", err_obj
+            close_head = await reader.readexactly(2)
+            assert (close_head[0] & 0x0F) == 0x08, close_head
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            srv.server.close()
+            await srv.server.wait_closed()
+        state["stream_9022"] = False
+    else:
+        await adapter.send_input(udid, {"type": "typeText", "text": "Ab", "strategy": "ascii_hid"})
+
+    await adapter.send_input(udid, {"type": "keyPress", "key": "enter"})
+    await adapter.send_input(udid, {"type": "button", "name": "home"})
+    await adapter.launch_app(udid, "com.apple.mobilesafari")
+    await adapter.stop_media_stream(udid, stop_all=True)
+    await adapter.close_tunnel(udid)
+
+    if async_mode:
+        assert ("launch_app", "com.apple.mobilesafari", False) in events, events
+        assert ("preferred_tunnel_open", udid, True) in events
+        assert ("preferred_tunnel_close", udid) in events
+        assert ("userspace_wifi_close", udid) in events
+        assert ("capture_screenshot", "png") in events
+        assert ("app_list_coredevice", True) in events
+        assert ("get_lockstate", {"deviceLocked": False}) in events
+        assert ("touch_session_enter", 1) in events
+        assert ("touch_session_exit", 1) in events
+        assert ("uhid_touch", 194, 32768, 32768, 257) in events
+        assert ("uhid_touch", 2, 32768, 32768, 257) in events
+        assert ("pb_set", [{"text": "Ab"}], "general") in events
+        assert ("pb_set", [{"text": "안녕"}], "general") in events
+        assert ("uhid_kbd", 42, [227, 25]) in events
+        # Fallback ASCII typing sent Shift+'a' = [225, 4] and 'b' = [5]
+        assert ("uhid_kbd", 42, [225, 4]) in events
+        assert ("uhid_kbd", 42, [5]) in events
+        assert ("open_media_receiver", (4 * 1024 * 1024, 1 * 1024 * 1024)) in events
+        assert ("start_video_stream", "fd00::2", 55555, "fd00::1", False) in events
+        assert ("udp_close", 55555) in events
+    else:
+        assert ("hid_send_touch", 0.5, 0.5) in events
+        assert ("hid_send_swipe", 0.2, 0.2) in events
+        assert ("hid_send_text", "Ab") in events
+
+
+async def main():
+    await exercise(async_mode=True)
+    await exercise(async_mode=False)
+    print("OK")
+
+asyncio.run(main())
+"#;
+
+    let mut cmd = tokio::process::Command::new(python);
+    cmd.args(["-c", harness, script_path.to_str().unwrap()])
+        .stdin(std::process::Stdio::null());
+    let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
+        .await
+        .expect("run python bridge_script async contract test");
+    assert!(
+        output.status.success(),
+        "bridge_script async contract test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
 }

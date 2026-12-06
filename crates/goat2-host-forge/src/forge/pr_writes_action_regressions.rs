@@ -89,7 +89,7 @@ async fn expected_head_is_refused_for_non_merge_actions_without_writes() {
         };
         let result = host
             .pull_request_run_action(
-                "/repo".into(),
+                abs("repo"),
                 pr,
                 json!({"action":action,"headSha":"abcdef123"}),
             )

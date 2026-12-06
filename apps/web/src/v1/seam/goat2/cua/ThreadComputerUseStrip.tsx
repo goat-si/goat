@@ -1,12 +1,13 @@
-// Self-contained thread status strip for live Computer Use state, Esc emergency stop banner,
-// and active-session Escape listener. Renders null when idle so non-CUA threads stay uncluttered.
+// Self-contained thread status strip for live Computer Use state and Esc emergency stop banner.
+// Keyboard Escape emergency-stop listening is owned solely by the app-root ComputerUseEmergencyStopCoordinator.
+// Renders null when idle so non-CUA threads stay uncluttered.
 import { useRef, useState } from "react";
 import type { AgentCursorPhase, AgentCursorSnapshot } from "@goat2/contracts-rs";
 import {
   isBrowserTabCursorTargetId,
   isDesktopComputerUseCursor,
 } from "../../../../host/agentCursor.ts";
-import { ComputerUseEscStopNotice, useEscEmergencyStop } from "./ComputerUseEscStopNotice.tsx";
+import { ComputerUseEscStopNotice } from "./ComputerUseEscStopNotice.tsx";
 import { ComputerUseStatusPill } from "./ComputerUseStatusPill.tsx";
 import type { ComputerUseSessionStatus, CuaLocale } from "./cuaCopy.ts";
 
@@ -182,18 +183,6 @@ export function ThreadComputerUseStrip({
         }
       });
   };
-
-  // Arm host-wide Escape emergency stop only while desktop computer use is actively controlling.
-  const escActive = !emergencyStopped && derived.status === "agent_controlling";
-
-  useEscEmergencyStop({
-    active: escActive,
-    onEmergencyStop: (source) => {
-      if (source === "keyboard") {
-        handleStop(DEFAULT_ESC_STOP_REASON);
-      }
-    },
-  });
 
   if (derived.status === null) {
     return null;

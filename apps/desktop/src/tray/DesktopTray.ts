@@ -3,7 +3,7 @@ import { desktopText, desktopPluralId } from "../i18n/desktopText.ts";
 import type { NativeImage, MenuItemConstructorOptions } from 'electron';
 import { createTrayMenuGate, menuUpdatesWhileOpen } from './trayMenuGate.ts';
 import { trayMenuTemplate, type TrayMenuActions } from './trayMenu.ts';
-import type { TrayMenuPayload } from './trayMenuPayload.ts';
+import type { TrayComputerUse, TrayMenuPayload } from './trayMenuPayload.ts';
 import * as assets from './trayAssets.ts';
 
 export interface TrayPort {
@@ -45,10 +45,14 @@ export function installDesktopTray(deps: TrayDependencies) {
     tray.setToolTip(desktopText(desktopPluralId("trayRunning", menu.running), { name: deps.appName, count: menu.running }));
     gate.update(menu);
   };
+  const updateComputerUse = (computerUse: TrayComputerUse | null) => {
+    latest = { ...latest, computerUse };
+    gate.update(latest);
+  };
   update(empty);
   const refresh = () => {
     tray.setToolTip(desktopText(desktopPluralId("trayRunning", latest.running), { name: deps.appName, count: latest.running }));
     gate.reapply();
   };
-  return { update, refresh, destroy: () => tray.destroy() };
+  return { update, updateComputerUse, refresh, destroy: () => tray.destroy() };
 }

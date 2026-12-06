@@ -78,7 +78,7 @@ full peers; phones and voters never).
   checkThreadOperations); side chat update notice and the toast in the 9-language catalog.
 - S6 (test-only): a remote thread's held Codex turn is stopped on its machine (two-host test), READY at Desk B.
 
-## Next-wave queue (not started; owner wind-down 2026-12-05)
+## Next-wave queue (owner wind-down 2026-12-05)
 
 Each is its own slice through the same peer forwarding path and authorization (`thread_commands.rs` kind + closed
 allowlist in `rpc.rs` + a peer cap + a host status flag + `REMOTE_THREAD_OPS` owner entry), with a two-host host test and a
@@ -99,3 +99,54 @@ screen test, full review for the Rust/contract part.
 6. **Fix-forward P2s noted in review, not yet done:** an owner reopen test for the side chat start receipt (S2 R2 P2: the
    test shows the persisted peer-scoped receipt, not an in-process owner restart); a pinned drag that passes the check but
    meets an offline owner midway still stops after earlier writes (S4 P2, partial-write recovery).
+
+## Wave 2 delivery roadmap
+
+Land each row through Desk B on `goat2_remote_actions_parity_w2_s<N>`, in order.
+
+| Slice | Owner-side work | Acceptance evidence |
+|---|---|---|
+| S1 | Route workspace status, restore, change and worktree handoff through thread control. Move change off the panel refusal while preserving phone workspace restrictions. Share the MCP worktree handoff implementation with the person command and keep the agent's full-access and live-run checks. | Start with the failing person handoff. Exercise all four controls with two hosts and a screen, including a stale workspace and an older owner receiving zero commands. |
+| S2 | Forward removal by thread ID. Require ManageThreads before owner execution and verify the managed record against the actual worktree at removal. Preserve local path removal. | Test trusted removal, worker refusal, unowned or replaced directories, old peers, and the screen action. |
+| S3 | Give a fork a person control to merge into its origin. Forward merge and memory receipts to the thread owner. Check origin identity and incarnation before accepting a merge. Preserve request-key replay and read freshness. | Exercise the person control and receipt calls, including colliding local IDs, failed lineage checks and older peers. |
+| S4 | Reopen the side-chat owner from its persisted data and retry the peer request. Reconcile partly applied pinned reorders against authoritative card state and provide a retry for remaining writes. | Two-host restart/replay with the same and conflicting keys. Screen drag with one successful write followed by an offline or uncertain owner, then reconnect and recover. |
+
+S1–S3 each need a closed per-operation RPC field list, negotiated peer capability, host flag and client owner entry. Each slice needs GOAT 1 file and line references, red-first tests and independent review on the head integrated with current goat2.
+
+GOAT 1 at `916b5ccc1b2` looks up and restores the thread’s workspace in its own environment
+(`apps/server/src/orchestration-v2/goat/ThreadWorkspaceService.ts:192–236,394–446`).
+Workspace changes carry the expected branch and path (`packages/contracts/src/orchestrationV2.ts:3032–3041`).
+Handoff accepts a branch and optional setup and continuation inputs (`packages/contracts/src/worktreeMcp.ts:7–31`).
+The owner records the workspace and continuation, then reports setup and continuation outcomes
+(`apps/server/src/mcp/WorktreeMcpService.ts:281–318,337–392`).
+
+**Open item (coordinator decision, 2026-12-05).** Browser/desktop owners P3-B/P3-U own `handoff_take_over`. The host validates a screen handoff request and returns `not_available` until the screen owner is wired. Wave 2 S2 covers worktree removal only.
+
+**Open item (P3-R).** Wave 2 defers `mcp_app_request`. In the production Rust host at `99a6882cc93`, `core/commands.rs` classifies the frame, and host-ws has no handler for its tool, resource or context operations. Remote app views depend on that local backend.
+
+**Open item (handoff setup output).** GOAT 1 returns a live terminal ID for a started setup script (`packages/contracts/src/worktreeMcp.ts:34–38`). Wave 2 uses the GOAT 2 approved setup runner and reports completion with exit status and a short output tail, or a background start. Attaching that output to a terminal view is deferred.
+
+
+GOAT 1 resolves a removal by thread ID to that thread’s worktree, refuses unmanaged checkouts, and rereads repository facts while holding removal leases
+(`apps/server/src/mcp/WorktreeInventoryService.ts:756–773,795–799,642–673` at `916b5ccc1b2`).
+For a remote removal, GOAT 2 also requires ManageThreads on the owner and checks its managed record against the checkout identity. Only owners with Unix managed-record identity support advertise the removal capability. A Windows client can forward a request to a capable owner.
+
+**S1 review follow-ups.** Preserve the person’s handoff request key and recovery feedback if its reply is lost after binding. Extend managed-record recovery at lease acquisition to MCP-initiated handoffs. The person’s handoff has the durable recovery path from S1.
+
+**Open item (remote branch deletion).** Remote removal can remove a verified GOAT-managed checkout while keeping its branch. Requests setting `deleteBranch` or `deleteUnsavedBranch` to true are refused before mutation with `remote_branch_delete_unsupported`. A later change needs a way to protect a branch against both an advancing ref and a concurrent checkout in another Git process. Local branch removal retains its existing behavior.
+
+GOAT 1’s thread relationships control sends the source, target, and eligible run in the thread’s environment (`apps/web/src/components/chat/ThreadRelationshipsControl.tsx:542–559` at `916b5ccc1b2`). The owner refuses a target other than the fork’s parent (`apps/server/src/orchestration-v2/Orchestrator.ts:3991–4042`). Turn memory receipts are authorized, then read by thread, run, and memory space (`apps/server/src/memory/TurnMemoryReceipts.ts:68–81`).
+
+## Night handoff
+
+Desk B has S2 carrying S1, followed by S3. The verified implementation heads are `goat2_remote_actions_parity_w2_s1@46f33f044275`, `goat2_remote_actions_parity_w2_s2@28f432ab69c4` and `goat2_remote_actions_parity_w2_s3@7b297ec06acf`. Squash SHAs were pending at handoff. The separate Slack phone-seam correction landed at `f28b4e846cd`.
+
+### Open after S3
+
+- **S4 — side-chat receipt recovery.** Reopen the owning host on the same scratch data directory after releasing its streams, store and router. Retry the same peer request and verify the same side chat and card count. Changed arguments must conflict; another peer must retain its own key namespace.
+- **S4 — partial pinned reorder.** A multi-row drag can apply an earlier assignment before another owner goes offline. The baseline component test reproduced the partial write and absence of a recovery action. Preserve the intended order and uncertain assignments through reconnect, recheck current owner state before retrying, and leave concurrent edits intact. GOAT 1 checks permissions before the drag and stops sequential writes on failure (`apps/web/src/components/Sidebar.tsx:678–688,1834–1842,1921–1936` at `916b5ccc1b2`).
+- **Projected fork-history fixture.** Exercise the real history projection with machine-qualified source rows and colliding local IDs while displaying the owner’s memory receipt. S3’s screen tests use constructed projected rows.
+- **Paired-phone memory receipts.** The client-runtime understands the new owner capability, but the current phone socket still denies `MemoryTurnReceipt`. Enabling it needs an explicit phone-scope decision and a phone admission test.
+- **S2 verification follow-ups.** Exercise cancellation during the pending-receipt write and enter removal through the containing thread details screen. The current browser test drives the removal control directly. Non-Unix owners still need a supported managed-record identity before they can advertise removal.
+
+The coordinator deferred S4 at wind-down. S4 has baseline evidence only. The S1 recovery follow-ups and deferred branch deletion, screen takeover, MCP app backend and terminal attachment remain as recorded above.

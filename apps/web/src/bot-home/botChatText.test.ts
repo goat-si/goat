@@ -1,15 +1,13 @@
 // @vitest-environment jsdom
-// W3-Chat S2g: the pure parts of the bot chat polish (table TSV, reply quote, document outline, answers from the log).
+// W3-Chat S2g: the pure parts of the bot chat polish (table TSV, reply quote, long-bubble fold, answers from the log).
 import { describe, expect, it } from "vitest";
 import { blankCard, item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import {
   answerFor,
   botAnswers,
-  documentOutline,
   isLongBotBubble,
   latestReadUserMessageId,
   replyExcerpt,
-  shareableHtml,
   tableToTsv,
   withReplyQuote,
 } from "./botChatText.ts";
@@ -51,6 +49,20 @@ describe("botAnswers", () => {
     expect(answerFor(answers, "m-2")?.key).toBe("m-2");
     expect(answerFor(answers, "nope")).toBeUndefined();
   });
+
+  it("leaves out the run's turn-closing chatter after its delivered result, and keeps replies to a steer", () => {
+    const at = (seq: number) => "2026-11-30T00:00:0" + seq + ".000Z";
+    const answer = (seq: number, id: string, text: string) =>
+      makeLine(seq, at(seq), { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false }) });
+    const answers = botAnswers([
+      makeLine(0, at(0), { type: "run.started", runId: "r", inputIds: ["i-1"], generation: 1, engineRef: null }),
+      makeLine(1, at(1), { type: "user.notified", runId: "r", kind: "result", source: "session", text: "안녕하세요! GOAT입니다." }),
+      answer(2, "a-1", "전송했습니다."),
+      makeLine(3, at(3), { type: "input.delivered", inputId: "i-2", runId: "r", as: "steer", outcome: "accepted" }),
+      answer(4, "a-2", "Reply to the steer."),
+    ]);
+    expect(answers.map((a) => a.text)).toEqual(["안녕하세요! GOAT입니다.", "Reply to the steer."]);
+  });
 });
 
 describe("reply quote", () => {
@@ -75,41 +87,26 @@ describe("reply quote", () => {
   });
 });
 
-describe("documentOutline", () => {
-  it("copies a rendered document as plain HTML without controls or app styling", () => {
-    const host = document.createElement("div");
-    host.innerHTML = '<div class="chat-markdown"><h2 id="x" class="a">Plan</h2><p style="color:red">Go <a href="https://e.com" class="l">here</a></p><div class="t"><table><tr><td colspan="2">c</td></tr></table><span data-bot-slot="table"><button>Copy table</button></span><svg></svg></div></div>';
-    expect(shareableHtml(host)).toBe('<meta charset="utf-8"><div><h2>Plan</h2><p>Go <a href="https://e.com">here</a></p><div><table><tbody><tr><td colspan="2">c</td></tr></tbody></table></div></div>');
-  });
-
-  const section = (title: string) => "## " + title + "\n\n" + "This section explains the finding in detail. ".repeat(6) + "\n\n";
-  it("treats a long answer with a title and sections as a document", () => {
-    const doc = "# Quarterly report\n\n" + section("Summary") + "| Name | Count |\n| --- | ---: |\n| a | 1 |\n\n" + section("Next steps");
-    expect(documentOutline(doc)).toEqual({ title: "Quarterly report", sections: 2, tables: 1 });
-  });
-
-  it("ignores short answers, answers without headings, and headings inside code fences", () => {
-    expect(documentOutline("# Hi\n\n## A\n\nshort")).toBeNull();
-    expect(documentOutline("plain text ".repeat(200))).toBeNull();
-    expect(documentOutline("```md\n# not a title\n## nor a section\n```\n" + "text ".repeat(200))).toBeNull();
-  });
-
-  it("uses the first heading as the title when no single top heading exists", () => {
-    const doc = section("**Findings**") + section("[Fixes](https://example.com)") + "Closing notes. ".repeat(4);
-    expect(documentOutline(doc)).toEqual({ title: "Findings", sections: 2, tables: 0 });
-  });
-});
-
 describe("isLongBotBubble", () => {
-  it("folds plain prose longer than 500 chars or 12 lines while skipping short messages and structured documents", () => {
+  it("folds prose longer than 500 chars or 12 lines, headings included, while skipping short messages", () => {
     expect(isLongBotBubble("Short conversational bubble.")).toBe(false);
     expect(isLongBotBubble("a".repeat(500))).toBe(false);
     expect(isLongBotBubble("a".repeat(501))).toBe(true);
     expect(isLongBotBubble(Array.from({ length: 12 }, (_, i) => `Line ${i + 1}`).join("\n"))).toBe(false);
     expect(isLongBotBubble(Array.from({ length: 13 }, (_, i) => `Line ${i + 1}`).join("\n"))).toBe(true);
+    // A long answer with headings folds too: no document card stands in for it.
     const structuredDoc = "# Title\n\n## One\n\n" + "Detail text here. ".repeat(20) + "\n\n## Two\n\n" + "More detail here. ".repeat(20);
-    expect(documentOutline(structuredDoc)).not.toBeNull();
-    expect(isLongBotBubble(structuredDoc)).toBe(false);
+    expect(isLongBotBubble(structuredDoc)).toBe(true);
+    expect(isLongBotBubble("# Note\n\n## A\n\nShort.")).toBe(false);
+  });
+
+  it("never folds a bubble holding a live visual (live-html or chart-json), long or not", () => {
+    const notes = Array.from({ length: 16 }, (_, i) => `Line ${i + 1}`).join("\n");
+    expect(isLongBotBubble(["```live-html", "<div>chart</div>", "```", notes].join("\n"))).toBe(false);
+    expect(isLongBotBubble(["```chart-json title=\"Orders\"", "{}", "```", notes].join("\n"))).toBe(false);
+    expect(isLongBotBubble(["```html", "<div>chart</div>", "```", notes].join("\n"))).toBe(true);
+    // A visual quoted inside another fence is code, not a visual.
+    expect(isLongBotBubble(["````md", "```live-html", "<b>x</b>", "```", "````", notes].join("\n"))).toBe(true);
   });
 });
 
@@ -192,5 +189,11 @@ describe("latestReadUserMessageId", () => {
         makeLine(2, at(2), { type: "run.started", runId: "r-1", inputIds: ["in-sys"], generation: 1, engineRef: null }),
       ]),
     ).toBeNull();
+  });
+  it("a watchdog or routine notice is not a reply: it marks nothing read and is no bot answer (S2/S3)", () => {
+    const notice = (seq: number, source: string) => makeLine(seq, at(seq), { type: "user.notified", runId: null, kind: "notice", text: "Missed 9:00 run (GOAT was off).", source } as never);
+    expect(latestReadUserMessageId([accepted(1, "in-1", "cr-1"), notice(2, "routine")])).toBeNull();
+    expect(latestReadUserMessageId([accepted(1, "in-1", "cr-1"), notice(2, "watchdog")])).toBeNull();
+    expect(botAnswers([notice(1, "routine"), notice(2, "watchdog")])).toEqual([]);
   });
 });

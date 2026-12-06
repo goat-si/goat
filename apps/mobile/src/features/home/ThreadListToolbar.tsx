@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import type { MenuAction } from "@react-native-menu/menu";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { AndroidHeaderIconButton } from "../../components/ui/AndroidScreenHeader";
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { Menu } from "../../components/ui/Menu";
@@ -34,6 +35,7 @@ export function ThreadListToolbar(props: {
   readonly onLayout?: (event: LayoutChangeEvent) => void;
   readonly onRequestVisibility?: () => void;
 }) {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   const workspace = useWorkspaceTabs();
   const isTabActive = workspace?.isTabActive;
@@ -84,9 +86,9 @@ export function ThreadListToolbar(props: {
   const searchField = (
     <SearchField
       inputRef={searchRef}
-      accessibilityLabel="Search threads"
-      clearAccessibilityLabel="Clear search"
-      placeholder="Search"
+      accessibilityLabel={gt("Search threads")}
+      clearAccessibilityLabel={gt("Clear search")}
+      placeholder={gt("Search")}
       value={props.searchQuery}
       onChangeText={onSearchQueryChange}
     />
@@ -95,7 +97,7 @@ export function ThreadListToolbar(props: {
     <AndroidAnchoredMenu actions={props.filterActions} onPressAction={props.onFilterAction}>
       {(open) => (
         <AndroidHeaderIconButton
-          accessibilityLabel="Filter threads"
+          accessibilityLabel={gt("Filter threads")}
           icon={filterIcon}
           onPress={open}
         />
@@ -106,7 +108,7 @@ export function ThreadListToolbar(props: {
   const goatControls = (
     <>
       <AndroidHeaderIconButton
-        accessibilityLabel="Open notes"
+        accessibilityLabel={gt("Open notes")}
         icon="doc.text"
         onPress={() => navigation.navigate("Notes")}
       />
@@ -124,8 +126,8 @@ export function ThreadListToolbar(props: {
         searchField={searchField}
         onCloseSearch={closeSearch}
         onOpenSearch={openSearch}
-        searchAccessibilityLabel="Search threads"
-        titleAccessibilityLabel="GOAT, Threads"
+        searchAccessibilityLabel={gt("Search threads")}
+        titleAccessibilityLabel={gt("GOAT, Threads")}
         onOpenEnvironments={props.onOpenEnvironments}
         filter={
           <>

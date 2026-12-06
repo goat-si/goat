@@ -5,11 +5,11 @@
 //!
 //! Every GOAT 2 host updates only itself, so the update runs where the files are, on macOS,
 //! Linux and Windows alike, and never over another machine's running work. A machine updates
-//! only while it has no busy thread. An OpenCodex Child follows its Home for OpenCodex and the
-//! provider CLIs: it takes the Home's runtime switch and moves OpenCodex only to the version the
-//! Home already runs. The GOAT 2 server is not an OpenCodex matter: like GOAT 1's server loop
-//! (autoUpdate.ts:104-216, which reads only `automaticServerUpdates`), it follows this machine's
-//! own server switch whatever its OpenCodex role, and a failing runtime never holds it back.
+//! only while it has no busy thread. An OpenCodex Child follows its Home for OpenCodex, the
+//! provider CLIs (switches), and its GOAT 2 server: it never moves OpenCodex or its GOAT 2
+//! server ahead of the version its Home/Hub already runs (fail-closed when Home is unreachable
+//! or older). A failing runtime still backs off on its own without holding back the server once
+//! Home is current.
 //!
 //! Pure: no clock, no I/O. The host feeds it what it observed and executes what it returns.
 
@@ -244,19 +244,106 @@ pub fn plan_round(
     plan
 }
 
-/// A Child moves OpenCodex only to the version its Home already runs.
+/// A Child moves OpenCodex and its GOAT 2 server only once its Home/Hub already runs at least
+/// that version (fail-closed when Home is unreachable or its version is unknown).
 fn home_runs(home: Option<&HomeView>, candidate: &Candidate) -> bool {
     let home_version = match candidate.kind {
-        // The server is not ordered by OpenCodex roles (module docs).
-        ItemKind::ProviderCli | ItemKind::Server => return true,
+        ItemKind::ProviderCli => return true,
         ItemKind::OpenCodex => home.and_then(|h| h.opencodex_version.as_deref()),
+        ItemKind::Server => home.and_then(|h| h.server_version.as_deref()),
     };
-    home_version.is_some_and(|v| same_version(v, &candidate.to_version))
+    home_version.is_some_and(|v| version_at_least(v, &candidate.to_version))
 }
 
-fn same_version(a: &str, b: &str) -> bool {
-    let trim = |v: &str| v.trim().trim_start_matches('v').to_owned();
-    trim(a) == trim(b)
+fn normalize_version(v: &str) -> &str {
+    let trimmed = v.trim();
+    let trimmed = trimmed
+        .strip_prefix("goat2-")
+        .or_else(|| trimmed.strip_prefix("pen "))
+        .unwrap_or(trimmed);
+    trimmed.strip_prefix('v').unwrap_or(trimmed)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PreId<'a> {
+    Num(u64),
+    Alpha(&'a str),
+}
+
+impl Ord for PreId<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Num(a), Self::Num(b)) => a.cmp(b),
+            (Self::Num(_), Self::Alpha(_)) => std::cmp::Ordering::Less,
+            (Self::Alpha(_), Self::Num(_)) => std::cmp::Ordering::Greater,
+            (Self::Alpha(a), Self::Alpha(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreId<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_semver(raw: &str) -> Option<(u64, u64, u64, Vec<PreId<'_>>)> {
+    let clean = normalize_version(raw);
+    let clean = clean.split_once('+').map_or(clean, |(before, _)| before);
+    let (core, pre) = match clean.split_once('-') {
+        Some((core, pre)) if !pre.is_empty() => (core, Some(pre)),
+        Some(_) => return None,
+        None => (clean, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let mut pre_ids = Vec::new();
+    if let Some(pre) = pre {
+        for seg in pre.split('.') {
+            if seg.is_empty() {
+                return None;
+            }
+            if seg.bytes().all(|b| b.is_ascii_digit()) {
+                pre_ids.push(PreId::Num(seg.parse::<u64>().ok()?));
+            } else {
+                pre_ids.push(PreId::Alpha(seg));
+            }
+        }
+    }
+    Some((major, minor, patch, pre_ids))
+}
+
+/// Compare two version strings under SemVer 2.0.0 after stripping optional `goat2-` / `pen ` / `v`
+/// prefixes. Returns `None` if either version is not valid SemVer.
+#[must_use]
+pub fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let (amaj, amin, apat, apre) = parse_semver(a)?;
+    let (bmaj, bmin, bpat, bpre) = parse_semver(b)?;
+    let core = (amaj, amin, apat).cmp(&(bmaj, bmin, bpat));
+    if core != std::cmp::Ordering::Equal {
+        return Some(core);
+    }
+    Some(match (apre.is_empty(), bpre.is_empty()) {
+        (true, true) => std::cmp::Ordering::Equal,
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        (false, false) => apre.cmp(&bpre),
+    })
+}
+
+/// True when `current` is at least `target` (handles `goat2-v...` vs plain Desktop App semver).
+/// Falls back to normalized equality when versions are not SemVer.
+#[must_use]
+pub fn version_at_least(current: &str, target: &str) -> bool {
+    if normalize_version(current) == normalize_version(target) {
+        return true;
+    }
+    compare_versions(current, target).is_some_and(|ord| ord != std::cmp::Ordering::Less)
 }
 
 /// Wait before the next attempt after `attempts` consecutive failures: the activation

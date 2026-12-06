@@ -40,7 +40,9 @@ pub mod part5_ops;
 pub(crate) use goat2_host_ports::mcp::workspace_path;
 use goat2_host_ports::mcp::{remote_dispatch, schedule};
 
+#[cfg(test)]
 use describe::describe;
+use describe::describe_with_proposals;
 // `invalid` and `signature` live in goat2-host-ports (the router and the host halves both answer with them).
 use goat2_host_ports::mcp::{invalid, invalid_args, signature};
 #[cfg(test)]
@@ -241,6 +243,24 @@ fn outcome_unknown() -> SurfaceResult {
 pub(crate) const OUTSIDE_CLIENT_THREAD_REQUIRED_REASON: &str =
     "Needs an agent running inside a GOAT thread.";
 
+/// The longest a reply-mode `thread.wait` waits in the host (the host's `max_wait`).
+const REPLY_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The MCP edge's outer guard on `thread.wait`. The host bounds every wait itself; a reply-mode
+/// wait promises `still_running` with its cursor at its timeout, so its guard leaves room past
+/// the wait: the caller's run slot resume (local), or the Pen handshake (up to 30 s) and GOAT 1's
+/// 60 s answer margin (remote, HostThreadsMcpService.ts:760 @916b5ccc1b2). A plain wait keeps 60 s.
+fn thread_wait_guard(a: &api::ThreadWaitArgs) -> std::time::Duration {
+    if !a.reply_mode() {
+        return std::time::Duration::from_secs(60);
+    }
+    let wait = a.timeout_ms.map_or(REPLY_WAIT_MAX, |ms| {
+        std::time::Duration::from_millis(ms).min(REPLY_WAIT_MAX)
+    });
+    let margin = if a.host.is_some() { 95 } else { 15 };
+    wait + std::time::Duration::from_secs(margin)
+}
+
 fn outside_client_thread_required(path: &str) -> api::SurfaceError {
     api::SurfaceError::new(
         ErrorCode::Unauthenticated,
@@ -269,7 +289,7 @@ pub(crate) fn check_outside_client_policy(
     client: &crate::auth::ClientTokenGrant,
     path: &str,
     entry: &Value,
-    _args: Option<&Value>,
+    args: Option<&Value>,
 ) -> Result<(), api::SurfaceError> {
     use crate::auth::{
         ClientTokenMode, SCOPE_DIAGNOSTICS_READ, SCOPE_ENVIRONMENT_MAINTAIN, SCOPE_FILESYSTEM_READ,
@@ -288,7 +308,6 @@ pub(crate) fn check_outside_client_policy(
             | "task.read"
             | "task.cancel"
             | "thread.start"
-            | "thread.wait"
             | "thread.stop"
             | "thread.unwatch"
             | "thread.fork"
@@ -315,6 +334,8 @@ pub(crate) fn check_outside_client_policy(
             | "html.render"
             | "bot.notes_read"
             | "bot.notes_change"
+            | "bot.propose"
+            | "bot.proposals"
             | "review_findings.record"
             | "review_findings.export"
             | "pull_request.watch"
@@ -349,6 +370,24 @@ pub(crate) fn check_outside_client_policy(
     // 2. Meta tools are always callable by any authenticated outside client.
     if matches!(path, "surface.describe" | "surface.call") {
         return Ok(());
+    }
+
+    // An outside client waits only for a reply (lane goat2_mcp_reply_delivery S1): a plain wait on
+    // a child registers as the waiter of its run, and that run's result belongs to the thread that
+    // owns it (GOAT 1 keeps thread.wait thread-only, toolAvailability.ts:94-95 @916b5ccc1b2).
+    if path == "thread.wait"
+        && args.is_some_and(|a| {
+            !["afterSeq", "inputId", "returnReply"]
+                .iter()
+                .any(|k| a.get(*k).is_some_and(|v| !v.is_null()))
+        })
+    {
+        return Err(api::SurfaceError::new(
+            ErrorCode::Unauthenticated,
+            "thread_credential_required",
+            "thread.wait from outside a GOAT thread waits only for a reply: pass afterSeq (goat_thread_send's baselineSeq), inputId or returnReply.",
+            false,
+        ));
     }
 
     // 3. SSH-reaching calls are always refused for read-only clients (v1 `McpToolAccess.ts:121-123`).
@@ -407,12 +446,13 @@ pub(crate) fn check_outside_client_policy(
 
     // 5. Explicitly allowed outside-client tools: enforce read-only cap and scope requirements.
     let required_scope = match path {
-        "thread.send" | "thread.launch" | "thread.interrupt" | "thread.organize" => {
-            SCOPE_ORCHESTRATION_OPERATE
-        }
+        "thread.send" | "thread.launch" | "thread.interrupt" | "thread.organize"
+        | "thread.resend" => SCOPE_ORCHESTRATION_OPERATE,
         "thread.list"
         | "thread.read"
         | "thread.status"
+        | "thread.wait"
+        | "thread.replies_inbox"
         | "thread.search"
         | "thread.turn_diff"
         | "project.list"
@@ -648,6 +688,8 @@ pub(crate) fn circuit_key_for_call(
             | "thread.unwatch"
             | "thread.interrupt"
             | "thread.stop"
+            | "thread.organize"
+            | "thread.resend"
             | "task.create"
             | "task.read"
             | "task.cancel"
@@ -1000,7 +1042,64 @@ const PLAN_MODE_ASK_REPORT_PATHS: &[&str] = &[
     "user.send",
 ];
 
+/// Whether the router asks [api::McpHost::brain_fence] before `path`: every registry entry whose
+/// `effect` is not `read` (`write` and `destructive`, and an entry with no effect at all), except
+/// the two containers whose inner calls each come back through the router (`code.run`,
+/// `surface.call`).
+pub fn brain_fenced_path(path: &str, entry: &Value) -> bool {
+    !matches!(path, "code.run" | "surface.call") && entry["effect"].as_str() != Some("read")
+}
+
+/// Runs one handler: the brain fence again right before it (after authorization, which may wait
+/// on a person, and key reservation), and a gated handler inside its brain deadline.
 async fn dispatch(
+    service: &Service,
+    caller: &api::Caller,
+    screen_capable: bool,
+    code_mode_exposed: bool,
+    path: &str,
+    args: Value,
+    e: &Value,
+) -> SurfaceResult {
+    let host = service.host.as_ref();
+    if brain_fenced_path(path, e) {
+        if let Err(refused) = host.brain_fence(caller, path).await {
+            return refused;
+        }
+        match host.brain_deadline(caller) {
+            Err(refused) => return refused,
+            Ok(None) => {}
+            Ok(Some(deadline)) => {
+                return goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+                    .scope(
+                        deadline,
+                        run_handler(
+                            service,
+                            caller,
+                            screen_capable,
+                            code_mode_exposed,
+                            path,
+                            args,
+                            e,
+                        ),
+                    )
+                    .await;
+            }
+        }
+    }
+    run_handler(
+        service,
+        caller,
+        screen_capable,
+        code_mode_exposed,
+        path,
+        args,
+        e,
+    )
+    .await
+}
+
+async fn run_handler(
     service: &Service,
     caller: &api::Caller,
     screen_capable: bool,
@@ -1139,6 +1238,10 @@ async fn dispatch(
             )
             .await
         }
+        "thread.resend" => {
+            host.thread_resend(caller, decode!(args, e, api::ThreadResendArgs))
+                .await
+        }
         "thread.send" => {
             host.thread_send(caller, decode!(args, e, api::ThreadSendArgs))
                 .await
@@ -1271,22 +1374,22 @@ async fn dispatch(
             let _permit = service.history_reads.acquire().await.ok();
             host.thread_list(caller, decoded).await
         }
+        "thread.replies_inbox" => {
+            host.thread_replies_inbox(caller, decode!(args, e, api::ThreadRepliesInboxArgs))
+                .await
+        }
         "thread.wait" => {
             let a = decode!(args, e, api::ThreadWaitArgs);
             if a.timeout_ms.is_some_and(|n| n > 60000) {
                 return invalid(e, "timeoutMs exceeds 60000".into());
             }
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(60),
-                host.thread_wait(caller, a),
-            )
-            .await
-            {
+            let guard = thread_wait_guard(&a);
+            match tokio::time::timeout(guard, host.thread_wait(caller, a)).await {
                 Ok(result) => result,
                 Err(_) => SurfaceResult::err(
                     ErrorCode::Timeout,
                     "wait_timeout",
-                    "Thread wait exceeded 60 seconds",
+                    "Thread wait exceeded its time limit",
                     true,
                 ),
             }
@@ -1341,7 +1444,13 @@ async fn dispatch(
             )
             .await
         }
-        "surface.describe" => describe(&args, caller, screen_capable, code_mode_exposed),
+        "surface.describe" => describe_with_proposals(
+            &args,
+            caller,
+            screen_capable,
+            code_mode_exposed,
+            host.bot_proposals_enabled(),
+        ),
         "html.list" => {
             host.html_list(caller, decode!(args, e, api::HtmlListArgs))
                 .await
@@ -1352,6 +1461,14 @@ async fn dispatch(
         }
         "bot.notes_read" => {
             host.bot_notes_read(caller, decode!(args, e, api::BotNotesReadArgs))
+                .await
+        }
+        "bot.propose" => {
+            host.bot_propose(caller, decode!(args, e, api::BotProposeArgs))
+                .await
+        }
+        "bot.proposals" => {
+            host.bot_proposals(caller, decode!(args, e, api::BotProposalsArgs))
                 .await
         }
         "bot.notes_change" => {
@@ -1711,6 +1828,9 @@ impl Service {
                 serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(args.clone())
                     .map(|_| ())
             }
+            "thread.resend" => {
+                serde_json::from_value::<api::ThreadResendArgs>(args.clone()).map(|_| ())
+            }
             "thread.send" => {
                 serde_json::from_value::<api::ThreadSendArgs>(args.clone()).map(|_| ())
             }
@@ -1820,6 +1940,9 @@ impl Service {
             }
             "thread.wait" => {
                 serde_json::from_value::<api::ThreadWaitArgs>(args.clone()).map(|_| ())
+            }
+            "thread.replies_inbox" => {
+                serde_json::from_value::<api::ThreadRepliesInboxArgs>(args.clone()).map(|_| ())
             }
             "thread.stop" => {
                 serde_json::from_value::<api::ThreadStopArgs>(args.clone()).map(|_| ())
@@ -2078,7 +2201,10 @@ impl Service {
                 return invalid(e, "clientRequestId is required".into());
             }
         }
-        if (path == "thread.organize" || path == "project.create" || path == "project.update")
+        if (path == "thread.organize"
+            || path == "thread.resend"
+            || path == "project.create"
+            || path == "project.update")
             && args
                 .get("clientRequestId")
                 .and_then(Value::as_str)
@@ -2616,6 +2742,13 @@ impl Service {
                 false,
             );
         }
+        // The Pool's main bot changes nothing unless this machine holds the Pool's brain: one
+        // chokepoint for every non-read tool, so a new write tool is fenced without its own call.
+        if brain_fenced_path(path, e)
+            && let Err(refused) = self.host.brain_fence(&caller, path).await
+        {
+            return refused;
+        }
         if path == "code.run" {
             if let Some(reason) = self.host.sandbox_gate_reason() {
                 return SurfaceResult::err(
@@ -2905,6 +3038,12 @@ impl Service {
                 return error.into();
             }
         }
+        if path == "thread.resend" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self.host.authorize_thread_resend(&caller, &decoded).await {
+                return error.into();
+            }
+        }
         if path == "worktree.cleanup" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self
@@ -3032,6 +3171,15 @@ impl Service {
         {
             return invalid(e, "timeoutMs exceeds 60000".into());
         }
+        // thread.send {waitForReply} waits at most 60 s too (lane goat2_mcp_reply_delivery S1).
+        if path == "thread.send"
+            && args
+                .get("waitTimeoutMs")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 60000)
+        {
+            return invalid(e, "waitTimeoutMs exceeds 60000".into());
+        }
         if path == "request.ask"
             && args.get("kind") == Some(&json!("decision"))
             && args
@@ -3068,19 +3216,202 @@ impl Service {
         if e["idempotency"] == "key"
             && let Some(id) = args.get("clientRequestId").and_then(Value::as_str)
         {
+            // S3: every answer to a keyed send, a replayed one included, passes the reply inbox (a
+            // replay never reaches thread_send, so the watch a restart dropped is made again there).
+            let inbox_caller = (path == "thread.send").then(|| caller.clone());
             let key = keys::key_for(caller.thread_id.as_str(), path, id);
-            let mut map = self.reservations.lock().await;
-            if let Some((old, rx)) = map.get(&key) {
-                if old != &args {
-                    return SurfaceResult::err(
-                        ErrorCode::Conflict,
-                        "idempotency_mismatch",
-                        "Key already used with different arguments",
-                        false,
-                    );
+            let result: SurfaceResult = async {
+                let mut map = self.reservations.lock().await;
+                if let Some((old, rx)) = map.get(&key) {
+                    if old != &args {
+                        return SurfaceResult::err(
+                            ErrorCode::Conflict,
+                            "idempotency_mismatch",
+                            "Key already used with different arguments",
+                            false,
+                        );
+                    }
+                    let mut rx = rx.clone();
+                    drop(map);
+                    loop {
+                        if let Some(result) = rx.borrow().clone() {
+                            return result;
+                        }
+                        if rx.changed().await.is_err() {
+                            return SurfaceResult::err(
+                                ErrorCode::UnknownOutcome,
+                                "outcome_unknown",
+                                "The original call did not complete",
+                                false,
+                            );
+                        }
+                    }
                 }
-                let mut rx = rx.clone();
+                // Not running in this start. The map entry goes in first (callers with this key now
+                // wait on it); the store lookup, the reservation, the call and its settlement all run
+                // in one detached task, so a caller that goes away can never leave a reserved key
+                // behind without its call (review r3 P2).
+                let (tx, mut rx) = watch::channel(None);
+                map.insert(key.clone(), (args.clone(), rx.clone()));
                 drop(map);
+                let svc = self.clone();
+                let breaker = breaker.clone();
+                let path = path.to_owned();
+                let active_code_cell = code_run::current_active_code_cell();
+                let run_keyed = async move {
+                    // An earlier start may have kept this key's outcome.
+                    // One store for the whole call: the reservation and the settlement.
+                    let keys = svc.keys();
+                    let early = match &keys {
+                        Keys::Memory => None,
+                        Keys::Unavailable => Some(storage_failed()),
+                        Keys::Durable(store) => {
+                            let (reserve_store, k, a) = (store.clone(), key.clone(), args.clone());
+                            match tokio::task::spawn_blocking(move || {
+                                reserve_store.reserve(&k, &a, now_ms())
+                            })
+                            .await
+                            {
+                                Ok(Ok(keys::Found::Reserved)) => None,
+                                Ok(Ok(keys::Found::Replay(result))) => Some(*result),
+                                Ok(Ok(keys::Found::Mismatch)) => Some(idempotency_mismatch()),
+                                Ok(Ok(keys::Found::Unknown)) => Some(outcome_unknown()),
+                                // v1 storage_failed: the key could not be recorded, so nothing ran.
+                                Ok(Err(_)) | Err(_) => Some(storage_failed()),
+                            }
+                        }
+                    };
+                    if let Some(answer) = early {
+                        // Nothing ran in this start: the answer is the store's (or a refusal).
+                        svc.reservations.lock().await.remove(&key);
+                        tx.send_replace(Some(answer));
+                        return;
+                    }
+                    let held_args = args.clone();
+                    let settled = Arc::new(tokio::sync::Notify::new());
+                    let (mut result, operation) = svc
+                        .execute(
+                            &breaker,
+                            caller,
+                            screen_capable,
+                            code_mode_exposed,
+                            &path,
+                            args,
+                            e,
+                            Some(settled.clone()),
+                        )
+                        .await;
+                    redact_surface_result_client_tokens(&mut result);
+                    let settle = if let Some(mut operation) = operation {
+                        // Publish the accepted handle immediately; keep the durable reservation and
+                        // the in-process replay until the work supplies a final observation.
+                        tx.send_replace(Some(result.clone()));
+                        loop {
+                            if let Some(settle) = operation.borrow_and_update().settle {
+                                break settle;
+                            }
+                            if operation.changed().await.is_err() {
+                                break Settle::Unknown;
+                            }
+                        }
+                    } else {
+                        if path == "worktree.remove"
+                            && matches!(&result, SurfaceResult::Error { error } if matches!(error.reason.as_str(), "busy" | "main_checkout" | "project_folder" | "unsaved_work" | "default_branch" | "in_use" | "not_a_worktree" | "not_available" | "no_active_run" | "not_allowed" | "thread_not_found"))
+                        {
+                            Settle::Release
+                        } else {
+                            settlement(&result)
+                        }
+                    };
+                    let release = settle == Settle::Release;
+                    // A domain that settles its own key does so in its own transaction with its
+                    // record: it admitted its accepted answer (replayed by the store while this start
+                    // runs), completed, released or marked it unknown. The router writes nothing and
+                    // keeps nothing in memory: a retry reads the store, so a later settlement is never
+                    // shadowed by an answer held here (P5-M review).
+                    if let (true, Keys::Durable(store)) = (svc.host.settles_own_key(&path), &keys) {
+                        // A call refused before the domain took the key (bad arguments, an early
+                        // error) leaves this start's row running: the router settles that one as
+                        // any other call; a row the domain admitted or settled is left alone
+                        // (review P2).
+                        let (store, k, r) = (store.clone(), key.clone(), result.clone());
+                        let written = tokio::task::spawn_blocking(move || {
+                            store.with_db(|db| {
+                                let tx = db.transaction()?;
+                                let untouched = store
+                                    .state_in(&tx, &k)?
+                                    .is_some_and(|row| row.this_boot && row.state == "running");
+                                if untouched {
+                                    match settle {
+                                        Settle::Release => store.release_in(&tx, &k)?,
+                                        Settle::Complete => store.complete_in(&tx, &k, &r, now_ms())?,
+                                        Settle::Unknown => store.unknown_in(&tx, &k)?,
+                                    }
+                                }
+                                tx.commit()
+                            })
+                        })
+                        .await;
+                        // Unconfirmed (the store could not be read or written): nobody hears an
+                        // answer the store may not back, every waiter gets outcome_unknown, and the
+                        // key keeps whatever row it has, so nothing reruns (P5-M review).
+                        let answer = if matches!(written, Ok(Ok(()))) {
+                            result
+                        } else {
+                            tracing::warn!(%path, "a keyed MCP outcome could not be confirmed");
+                            outcome_unknown()
+                        };
+                        svc.reservations.lock().await.remove(&key);
+                        tx.send_replace(Some(answer));
+                        return;
+                    }
+                    // Settled durably before anyone hears the outcome, so a retry after a restart
+                    // replays what this call did. If that write fails, the caller still gets the
+                    // outcome (as v1, ToolAdmission.ts settle: logged, receipt abandoned) and the
+                    // row stays running, which a later start reads as outcome_unknown.
+                    let kept = match &keys {
+                        Keys::Durable(store) => {
+                            let (store, k, r) = (store.clone(), key.clone(), result.clone());
+                            let written = tokio::task::spawn_blocking(move || match settle {
+                                Settle::Release => store.release(&k),
+                                Settle::Complete => store.complete(&k, &r, now_ms()),
+                                Settle::Unknown => store.unknown(&k),
+                            })
+                            .await;
+                            let written = matches!(written, Ok(Ok(())));
+                            if !written {
+                                tracing::warn!(%path, "a keyed MCP outcome was not recorded");
+                            }
+                            written
+                        }
+                        Keys::Memory | Keys::Unavailable => false,
+                    };
+                    // Released keys go; a kept outcome is served by the store from now on (memory
+                    // stays bounded); otherwise the map keeps replaying it for this start.
+                    if release || kept {
+                        svc.reservations.lock().await.remove(&key);
+                    } else if settle == Settle::Unknown {
+                        // Not kept durably (memory-only, or the write failed): later retries in this
+                        // start read outcome_unknown as a durable store would answer, while the
+                        // callers waiting now hear the outcome (review P2).
+                        let (_, unknown) = watch::channel(Some(outcome_unknown()));
+                        svc.reservations
+                            .lock()
+                            .await
+                            .insert(key.clone(), (held_args, unknown));
+                    }
+                    settled.notify_one();
+                    if tx.borrow().is_none() {
+                        tx.send_replace(Some(result));
+                    }
+                };
+                let outside_client = crate::auth::active_outside_client();
+                let run_keyed = crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_client, run_keyed);
+                if let Some(ctx) = active_code_cell {
+                    tokio::spawn(code_run::ACTIVE_CODE_CELL_CALL.scope(ctx, run_keyed));
+                } else {
+                    tokio::spawn(run_keyed);
+                }
                 loop {
                     if let Some(result) = rx.borrow().clone() {
                         return result;
@@ -3095,184 +3426,11 @@ impl Service {
                     }
                 }
             }
-            // Not running in this start. The map entry goes in first (callers with this key now
-            // wait on it); the store lookup, the reservation, the call and its settlement all run
-            // in one detached task, so a caller that goes away can never leave a reserved key
-            // behind without its call (review r3 P2).
-            let (tx, mut rx) = watch::channel(None);
-            map.insert(key.clone(), (args.clone(), rx.clone()));
-            drop(map);
-            let svc = self.clone();
-            let breaker = breaker.clone();
-            let path = path.to_owned();
-            let active_code_cell = code_run::current_active_code_cell();
-            let run_keyed = async move {
-                // An earlier start may have kept this key's outcome.
-                // One store for the whole call: the reservation and the settlement.
-                let keys = svc.keys();
-                let early = match &keys {
-                    Keys::Memory => None,
-                    Keys::Unavailable => Some(storage_failed()),
-                    Keys::Durable(store) => {
-                        let (reserve_store, k, a) = (store.clone(), key.clone(), args.clone());
-                        match tokio::task::spawn_blocking(move || {
-                            reserve_store.reserve(&k, &a, now_ms())
-                        })
-                        .await
-                        {
-                            Ok(Ok(keys::Found::Reserved)) => None,
-                            Ok(Ok(keys::Found::Replay(result))) => Some(*result),
-                            Ok(Ok(keys::Found::Mismatch)) => Some(idempotency_mismatch()),
-                            Ok(Ok(keys::Found::Unknown)) => Some(outcome_unknown()),
-                            // v1 storage_failed: the key could not be recorded, so nothing ran.
-                            Ok(Err(_)) | Err(_) => Some(storage_failed()),
-                        }
-                    }
-                };
-                if let Some(answer) = early {
-                    // Nothing ran in this start: the answer is the store's (or a refusal).
-                    svc.reservations.lock().await.remove(&key);
-                    tx.send_replace(Some(answer));
-                    return;
-                }
-                let held_args = args.clone();
-                let settled = Arc::new(tokio::sync::Notify::new());
-                let (mut result, operation) = svc
-                    .execute(
-                        &breaker,
-                        caller,
-                        screen_capable,
-                        code_mode_exposed,
-                        &path,
-                        args,
-                        e,
-                        Some(settled.clone()),
-                    )
-                    .await;
-                redact_surface_result_client_tokens(&mut result);
-                let settle = if let Some(mut operation) = operation {
-                    // Publish the accepted handle immediately; keep the durable reservation and
-                    // the in-process replay until the work supplies a final observation.
-                    tx.send_replace(Some(result.clone()));
-                    loop {
-                        if let Some(settle) = operation.borrow_and_update().settle {
-                            break settle;
-                        }
-                        if operation.changed().await.is_err() {
-                            break Settle::Unknown;
-                        }
-                    }
-                } else {
-                    if path == "worktree.remove"
-                        && matches!(&result, SurfaceResult::Error { error } if matches!(error.reason.as_str(), "busy" | "main_checkout" | "project_folder" | "unsaved_work" | "default_branch" | "in_use" | "not_a_worktree" | "not_available" | "no_active_run" | "not_allowed" | "thread_not_found"))
-                    {
-                        Settle::Release
-                    } else {
-                        settlement(&result)
-                    }
-                };
-                let release = settle == Settle::Release;
-                // A domain that settles its own key does so in its own transaction with its
-                // record: it admitted its accepted answer (replayed by the store while this start
-                // runs), completed, released or marked it unknown. The router writes nothing and
-                // keeps nothing in memory: a retry reads the store, so a later settlement is never
-                // shadowed by an answer held here (P5-M review).
-                if let (true, Keys::Durable(store)) = (svc.host.settles_own_key(&path), &keys) {
-                    // A call refused before the domain took the key (bad arguments, an early
-                    // error) leaves this start's row running: the router settles that one as
-                    // any other call; a row the domain admitted or settled is left alone
-                    // (review P2).
-                    let (store, k, r) = (store.clone(), key.clone(), result.clone());
-                    let written = tokio::task::spawn_blocking(move || {
-                        store.with_db(|db| {
-                            let tx = db.transaction()?;
-                            let untouched = store
-                                .state_in(&tx, &k)?
-                                .is_some_and(|row| row.this_boot && row.state == "running");
-                            if untouched {
-                                match settle {
-                                    Settle::Release => store.release_in(&tx, &k)?,
-                                    Settle::Complete => store.complete_in(&tx, &k, &r, now_ms())?,
-                                    Settle::Unknown => store.unknown_in(&tx, &k)?,
-                                }
-                            }
-                            tx.commit()
-                        })
-                    })
-                    .await;
-                    // Unconfirmed (the store could not be read or written): nobody hears an
-                    // answer the store may not back, every waiter gets outcome_unknown, and the
-                    // key keeps whatever row it has, so nothing reruns (P5-M review).
-                    let answer = if matches!(written, Ok(Ok(()))) {
-                        result
-                    } else {
-                        tracing::warn!(%path, "a keyed MCP outcome could not be confirmed");
-                        outcome_unknown()
-                    };
-                    svc.reservations.lock().await.remove(&key);
-                    tx.send_replace(Some(answer));
-                    return;
-                }
-                // Settled durably before anyone hears the outcome, so a retry after a restart
-                // replays what this call did. If that write fails, the caller still gets the
-                // outcome (as v1, ToolAdmission.ts settle: logged, receipt abandoned) and the
-                // row stays running, which a later start reads as outcome_unknown.
-                let kept = match &keys {
-                    Keys::Durable(store) => {
-                        let (store, k, r) = (store.clone(), key.clone(), result.clone());
-                        let written = tokio::task::spawn_blocking(move || match settle {
-                            Settle::Release => store.release(&k),
-                            Settle::Complete => store.complete(&k, &r, now_ms()),
-                            Settle::Unknown => store.unknown(&k),
-                        })
-                        .await;
-                        let written = matches!(written, Ok(Ok(())));
-                        if !written {
-                            tracing::warn!(%path, "a keyed MCP outcome was not recorded");
-                        }
-                        written
-                    }
-                    Keys::Memory | Keys::Unavailable => false,
-                };
-                // Released keys go; a kept outcome is served by the store from now on (memory
-                // stays bounded); otherwise the map keeps replaying it for this start.
-                if release || kept {
-                    svc.reservations.lock().await.remove(&key);
-                } else if settle == Settle::Unknown {
-                    // Not kept durably (memory-only, or the write failed): later retries in this
-                    // start read outcome_unknown as a durable store would answer, while the
-                    // callers waiting now hear the outcome (review P2).
-                    let (_, unknown) = watch::channel(Some(outcome_unknown()));
-                    svc.reservations
-                        .lock()
-                        .await
-                        .insert(key.clone(), (held_args, unknown));
-                }
-                settled.notify_one();
-                if tx.borrow().is_none() {
-                    tx.send_replace(Some(result));
-                }
+            .await;
+            return match inbox_caller {
+                Some(caller) => self.host.refresh_send_inbox(&caller, result).await,
+                None => result,
             };
-            let outside_client = crate::auth::active_outside_client();
-            let run_keyed = crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_client, run_keyed);
-            if let Some(ctx) = active_code_cell {
-                tokio::spawn(code_run::ACTIVE_CODE_CELL_CALL.scope(ctx, run_keyed));
-            } else {
-                tokio::spawn(run_keyed);
-            }
-            loop {
-                if let Some(result) = rx.borrow().clone() {
-                    return result;
-                }
-                if rx.changed().await.is_err() {
-                    return SurfaceResult::err(
-                        ErrorCode::UnknownOutcome,
-                        "outcome_unknown",
-                        "The original call did not complete",
-                        false,
-                    );
-                }
-            }
         }
         self.execute(
             breaker,
@@ -3359,11 +3517,64 @@ fn core_signatures(entries: &[Value]) -> Vec<String> {
         .map(|e| compact_signature(e, 3))
         .collect()
 }
+/// Replies resource subscriptions one `subscriptions/listen` may hold.
+const MAX_REPLY_SUBSCRIPTIONS: usize = 32;
+
+const REPLIES_RESOURCE_DESCRIPTION: &str = "Where a GOAT thread's replies stand: the latest run end with its final answer (replyText), whether a run is going, and an open request that needs an answer. Subscribe with subscriptions/listen {resourceSubscriptions:[uri]} to get notifications/resources/updated once when the listen starts and whenever a run starts or ends or a request opens or is answered; thread.wait with afterSeq and inputId waits for the reply to one message.";
+
+/// The thread of a replies resource uri, or the MCP error for any other uri.
+fn replies_thread(uri: &str) -> Result<goat2_contracts::ThreadId, ErrorData> {
+    goat2_contracts::parse_thread_replies_uri(uri).ok_or_else(|| {
+        ErrorData::resource_not_found(
+            "unknown resource: expected goat://threads/<threadId>/replies",
+            None,
+        )
+    })
+}
+
+/// The request's grant, with a client token's `orchestration:read` scope checked (the scope
+/// `thread.read` needs).
+fn replies_grant(ctx: &RequestContext<RoleServer>) -> Result<McpGrant, ErrorData> {
+    let grant = ctx
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|p| p.extensions.get::<McpGrant>())
+        .cloned()
+        .ok_or_else(|| ErrorData::invalid_request("no MCP credential on this request", None))?;
+    if let Some(client) = &grant.client
+        && !client.has_scope(crate::auth::SCOPE_ORCHESTRATION_READ)
+    {
+        return Err(ErrorData::invalid_request(
+            format!(
+                "This MCP client token does not have the required '{}' scope for thread replies.",
+                crate::auth::SCOPE_ORCHESTRATION_READ
+            ),
+            None,
+        ));
+    }
+    Ok(grant)
+}
+
+fn surface_to_mcp(error: api::SurfaceError) -> ErrorData {
+    match error.code {
+        ErrorCode::NotFound => ErrorData::resource_not_found(error.message, None),
+        ErrorCode::InvalidRequest => ErrorData::invalid_params(error.message, None),
+        ErrorCode::Internal => ErrorData::internal_error(error.message, None),
+        _ => ErrorData::invalid_request(error.message, None),
+    }
+}
+
 impl ServerHandler for CircuitGuardedService {
     fn get_info(&self) -> ServerConfig {
         {
             let mut info = ServerConfig::default();
-            info.capabilities = ServerCapabilities::builder().enable_tools().build();
+            // Resources: a thread's replies (goat://threads/{threadId}/replies), read and
+            // subscriptions/listen (lane goat2_mcp_reply_delivery S2).
+            info.capabilities = ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_resources_subscribe()
+                .build();
             info
         }
     }
@@ -3384,6 +3595,143 @@ impl ServerHandler for CircuitGuardedService {
         }
         ctx.peer.set_peer_info(request.clone());
         self.negotiate_initialize(&request)
+    }
+    async fn list_resource_templates(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourceTemplatesResult, ErrorData> {
+        Ok(rmcp::model::ListResourceTemplatesResult::with_all_items(
+            vec![
+                rmcp::model::ResourceTemplate::new(
+                    goat2_contracts::THREAD_REPLIES_URI_TEMPLATE,
+                    "thread_replies",
+                )
+                .with_description(REPLIES_RESOURCE_DESCRIPTION)
+                .with_mime_type("application/json"),
+            ],
+        ))
+    }
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, ErrorData> {
+        let thread = replies_thread(&request.uri)?;
+        let grant = replies_grant(&ctx)?;
+        let host = self.inner.host.clone();
+        let outside = grant.client.clone();
+        let result = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(outside, async move {
+                let caller = host.caller(&grant).await.map_err(surface_to_mcp)?;
+                match host.thread_replies_read(&caller, thread).await {
+                    SurfaceResult::Ok { value, .. } => Ok(value),
+                    SurfaceResult::Error { error } => Err(surface_to_mcp(error)),
+                    SurfaceResult::NeedsHuman { .. } => Err(ErrorData::internal_error(
+                        "the replies read needs a person",
+                        None,
+                    )),
+                }
+            })
+            .await?;
+        let mut contents = rmcp::model::ResourceContents::text(result.to_string(), request.uri);
+        if let rmcp::model::ResourceContents::TextResourceContents { mime_type, .. } = &mut contents
+        {
+            *mime_type = Some("application/json".into());
+        }
+        Ok(rmcp::model::ReadResourceResponse::Complete(
+            rmcp::model::ReadResourceResult::new(vec![contents]),
+        ))
+    }
+    /// MCP 2026-07-28 `subscriptions/listen`: only replies resource uris (at most
+    /// [MAX_REPLY_SUBSCRIPTIONS]); who may read them is checked in [Self::listen], which has the caller.
+    fn accepted_subscription_filter(
+        &self,
+        requested: &rmcp::model::SubscriptionFilter,
+    ) -> Option<rmcp::model::SubscriptionFilter> {
+        let uris: Vec<String> = requested
+            .resource_subscriptions
+            .iter()
+            .flatten()
+            .filter(|uri| goat2_contracts::parse_thread_replies_uri(uri).is_some())
+            .take(MAX_REPLY_SUBSCRIPTIONS)
+            .cloned()
+            .collect();
+        let mut accepted = rmcp::model::SubscriptionFilter::new();
+        accepted.resource_subscriptions = (!uris.is_empty()).then_some(uris);
+        Some(accepted)
+    }
+    /// Sends `notifications/resources/updated` for each accepted replies uri when its thread's run
+    /// ends or a request opens, until the client cancels. A uri the caller may not read ends the
+    /// subscription with that error before anything is sent.
+    async fn listen(&self, context: rmcp::service::SubscriptionContext) -> Result<(), ErrorData> {
+        let grant = replies_grant(context.request_context())?;
+        let host = self.inner.host.clone();
+        let uris = context
+            .accepted()
+            .resource_subscriptions
+            .clone()
+            .unwrap_or_default();
+        let outside = grant.client.clone();
+        let watches = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(outside, async move {
+                let caller = host.caller(&grant).await.map_err(surface_to_mcp)?;
+                let mut watches = Vec::new();
+                for uri in uris {
+                    let thread = replies_thread(&uri)?;
+                    let rx = host
+                        .thread_replies_watch(&caller, &thread)
+                        .map_err(|e| surface_to_mcp(*e))?;
+                    watches.push((uri, rx));
+                }
+                Ok::<_, ErrorData>(watches)
+            })
+            .await?;
+        // rmcp sends the acknowledgment before this runs, so a change between the two would
+        // be lost: with every watch in place, invalidate each uri once and the client rereads.
+        for (uri, _) in &watches {
+            if context
+                .sink()
+                .notify_resource_updated(uri.clone())
+                .await
+                .is_err()
+            {
+                return Ok(());
+            }
+        }
+        let (tx, mut changed) = tokio::sync::mpsc::channel::<String>(MAX_REPLY_SUBSCRIPTIONS);
+        let forwarders: Vec<_> = watches
+            .into_iter()
+            .map(|(uri, mut rx)| {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    while rx.recv().await.is_some() {
+                        if tx.send(uri.clone()).await.is_err() {
+                            return;
+                        }
+                    }
+                })
+            })
+            .collect();
+        drop(tx);
+        let result = loop {
+            tokio::select! {
+                _ = context.cancelled() => break Ok(()),
+                uri = changed.recv() => match uri {
+                    Some(uri) => {
+                        if context.sink().notify_resource_updated(uri).await.is_err() {
+                            break Ok(());
+                        }
+                    }
+                    // Every watched thread is gone (deleted).
+                    None => break Ok(()),
+                },
+            }
+        };
+        for forwarder in forwarders {
+            forwarder.abort();
+        }
+        result
     }
     async fn list_tools(
         &self,
@@ -3505,7 +3853,13 @@ impl ServerHandler for CircuitGuardedService {
                             Ok(caller) => {
                                 let code_mode_exposed =
                                     self.inner.host.resolve_code_mode_exposed(&grant).await;
-                                describe(&args, &caller, grant.screen_capable, code_mode_exposed)
+                                describe_with_proposals(
+                                    &args,
+                                    &caller,
+                                    grant.screen_capable,
+                                    code_mode_exposed,
+                                    self.inner.host.bot_proposals_enabled(),
+                                )
                             }
                             Err(e) => e.into(),
                         },
@@ -3832,6 +4186,28 @@ mod circuit_breaker_wiring_tests {
         );
     }
 
+    /// Review round 1 P1: a reply-mode wait that runs its whole (default or maximum) time must
+    /// end in the host's `still_running` answer, so the edge guard outlasts the host's 60 s bound
+    /// plus the resume; a remote one outlasts GOAT 1's 60 s answer margin too.
+    #[test]
+    fn reply_waits_outlast_the_host_bound_at_the_edge() {
+        let wait = |extra: serde_json::Value| {
+            let mut args = json!({"threadId": "t", "returnReply": true});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            thread_wait_guard(&serde_json::from_value::<api::ThreadWaitArgs>(args).unwrap())
+        };
+        let host_max = Duration::from_secs(60);
+        for local in [wait(json!({})), wait(json!({"timeoutMs": 60000}))] {
+            assert!(local >= host_max + Duration::from_secs(10), "{local:?}");
+        }
+        assert!(wait(json!({"timeoutMs": 1000})) >= Duration::from_secs(11));
+        assert!(wait(json!({"host": "peer-b"})) >= host_max + Duration::from_secs(90));
+        let plain: api::ThreadWaitArgs = serde_json::from_value(json!({"threadId": "t"})).unwrap();
+        assert_eq!(thread_wait_guard(&plain), host_max);
+    }
+
     #[test]
     fn circuit_key_for_call_covers_environment_usage_and_remote_update() {
         // `environment.usage`: remote host is guarded; local, omitted, and fleet rollup are not.
@@ -4014,6 +4390,7 @@ mod core_signature_tests {
             "thread.interrupt",
             "thread.stop",
             "thread.organize",
+            "thread.resend",
             "pull_request.link",
             "html.render",
             "bot.notes_change",

@@ -61,6 +61,8 @@ GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/brow
 echo "==> pinned Node and herdr-core"
 node scripts/release/fetch-server-runtime.ts --platform linux --arch "$ARCH" --out "$RUNTIME" --cache-dir "$DOWNLOADS"
 
+# No pinned cua-driver on Linux until a glibc 2.28 build exists (CUA_DRIVER_BUNDLE_PLATFORMS in
+# scripts/release/server-archive-layout.ts).
 echo "==> server core archive"
 node scripts/release/package-platform-release.ts --host-only \
   --platform linux --arch "$ARCH" --channel "$CHANNEL" --version "$VERSION" --sha "$SHA" \

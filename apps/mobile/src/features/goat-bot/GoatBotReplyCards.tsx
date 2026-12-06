@@ -4,6 +4,7 @@ import { View } from "react-native";
 
 import { goatBotChangeRequestContext } from "./goatBotChangeRequestText";
 import { GoatBotCollapsibleBubble } from "./GoatBotCollapsibleBubble";
+import { hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
 import { GoatBotCard } from "./GoatBotMessageParts";
 import { GoatBotTableCard } from "./GoatBotTableCard";
 import {
@@ -33,7 +34,6 @@ export function GoatBotReplyCards(props: {
   /** Fold very long non-streaming replies in-place with a Show more toggle. */
   readonly collapsible?: boolean;
   readonly streaming?: boolean;
-  readonly hasDocumentCard?: boolean;
 }) {
   const parts = useMemo(() => splitGoatBotReply(props.text), [props.text]);
   const keys = useMemo(() => goatBotReplyPartKeys(props.text, parts), [parts, props.text]);
@@ -47,12 +47,11 @@ export function GoatBotReplyCards(props: {
     );
     if (props.bare) return <View>{content}</View>;
     return (
-      <GoatBotCard groupPosition={props.groupPosition}>
+      <GoatBotCard groupPosition={props.groupPosition} wide={hasGoatBotLiveVisual(props.text)}>
         {props.collapsible ? (
           <GoatBotCollapsibleBubble
             text={props.text}
             streaming={props.streaming}
-            hasDocumentCard={props.hasDocumentCard}
             fadeSurface="bubble"
           >
             {content}
@@ -87,7 +86,11 @@ export function GoatBotReplyCards(props: {
         return props.bare ? (
           <View key={keys[index]}>{prose}</View>
         ) : (
-          <GoatBotCard key={keys[index]} groupPosition={props.groupPosition}>
+          <GoatBotCard
+            key={keys[index]}
+            groupPosition={props.groupPosition}
+            wide={hasGoatBotLiveVisual(goatBotReplyPartSource(part))}
+          >
             {prose}
           </GoatBotCard>
         );
@@ -106,7 +109,6 @@ export function GoatBotReplyCards(props: {
     <GoatBotCollapsibleBubble
       text={props.text}
       streaming={props.streaming}
-      hasDocumentCard={props.hasDocumentCard}
       fadeSurface="screen"
     >
       {body}

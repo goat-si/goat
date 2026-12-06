@@ -84,6 +84,7 @@ async fn setup_slow_expiry() -> T {
 
 fn options(path: std::path::PathBuf, generation: u64) -> HostOptions {
     HostOptions {
+        bot_proposals_enabled: true,
         idle_stop: Duration::from_secs(30),
         bot_guards: guards(),
         ..HostOptions::new(path, generation, "ui-token".into(), "/tmp".into())
@@ -195,6 +196,7 @@ async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            model_override: None,
         })
         .await
         .unwrap();
@@ -219,6 +221,7 @@ async fn say_default(t: &T, id: &ThreadId, key: &str, text: &str) {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        model_override: None,
     });
     t.host.command(frame).await.unwrap();
 }
@@ -296,7 +299,7 @@ async fn update_bot_checks_the_byte_cap_saves_and_moves_the_bot_thread_model() {
         &std::fs::read(t.dir.path().join("bots").join(format!("{}.json", b.bot_id))).unwrap(),
     )
     .unwrap();
-    assert_eq!(saved, bot2);
+    assert_eq!(saved, *bot2);
     assert_eq!(
         t.host
             .store()
@@ -552,6 +555,409 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
     let file = std::fs::read_to_string(notes::notes_path(t.dir.path(), b.bot_id.as_str())).unwrap();
     assert!(file.starts_with(notes::NOTES_HEADER));
     assert_eq!(file.lines().filter(|l| l.starts_with("- ")).count(), 2);
+}
+
+#[tokio::test]
+async fn bot_proposal_retry_accept_and_dismiss() {
+    let t = setup_quiet().await;
+    assert!(WsHost::serves_bot_proposals(&t.host));
+    assert!(McpHost::bot_proposals_enabled(&t.host));
+    let (_, thread) = bot(&t);
+    say(&t, &thread, "proposal-start", "propose a helper").await;
+    let me = caller(&t, &thread).await;
+    let args = goat2_host::api::BotProposeArgs {
+        name: "Helper".into(),
+        face: None,
+        purpose: "Help".into(),
+        instructions: Some("Be helpful".into()),
+        reason: "Need help".into(),
+        client_request_id: "proposal-one".into(),
+    };
+    let mut outsider = me.clone();
+    outsider.kind = goat2_contracts::ThreadKind::User;
+    let refused = t.host.bot_propose(&outsider, args.clone()).await;
+    assert!(matches!(refused, SurfaceResult::Error { ref error } if error.reason == "not_a_bot"));
+    let first = t.host.bot_propose(&me, args.clone()).await;
+    let SurfaceResult::Ok { value, .. } = first else {
+        panic!("{first:?}")
+    };
+    let proposal_id = value["proposalId"].as_str().unwrap().to_owned();
+    let reconciled = t
+        .host
+        .bot_proposals(
+            &me,
+            goat2_host::api::BotProposalsArgs {
+                client_request_id: "proposal-one".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(reconciled, SurfaceResult::Ok { value, .. } if value["botProposals"][0]["proposalId"] == proposal_id)
+    );
+    let again = t.host.bot_propose(&me, args.clone()).await;
+    assert!(matches!(again, SurfaceResult::Ok { value, .. } if value["proposalId"] == proposal_id));
+    let mut changed = args.clone();
+    changed.name = "Different".into();
+    let conflict = t.host.bot_propose(&me, changed).await;
+    assert!(
+        matches!(conflict, SurfaceResult::Error { ref error } if error.reason == "idempotency_conflict")
+    );
+    let listed = command(
+        &t,
+        serde_json::json!({"type":"list_bot_proposals", "reqId":"l", "clientRequestId":"list"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed.bot_proposals.unwrap()[0].proposal_id, proposal_id);
+    let mut changes = t.host.watch_cards();
+    let resolve = |key: &str, accept: bool| serde_json::json!({"type":"resolve_bot_proposal", "reqId":key, "clientRequestId":key, "proposalId":proposal_id, "accept":accept});
+    let accepted = command(&t, resolve("accept", true)).await.unwrap();
+    let reconciled = t
+        .host
+        .bot_proposals(
+            &me,
+            goat2_host::api::BotProposalsArgs {
+                client_request_id: "proposal-one".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(reconciled, SurfaceResult::Ok { value, .. } if value["botProposals"][0]["status"] == "accepted")
+    );
+    let profile = accepted.bot.as_ref().unwrap();
+    assert_eq!(profile.name, "Helper");
+    assert_eq!(profile.purpose, "Help");
+    assert_eq!(profile.instructions.as_deref(), Some("Be helpful"));
+    assert_eq!(profile.face.shape, "squircle");
+    assert_eq!(profile.role, BotRole::Member);
+    assert!(std::iter::from_fn(|| changes.try_recv().ok()).any(|event| matches!(event, goat2_host::api::CardUpdate::BotChanged(bot) if Some(&bot.bot_id) == accepted.bot_id.as_ref())));
+    let again = command(&t, resolve("accept-again", true)).await.unwrap();
+    assert_eq!(accepted.bot_id, again.bot_id);
+    assert!(
+        t.host
+            .bots()
+            .iter()
+            .any(|b| Some(&b.bot_id) == accepted.bot_id.as_ref())
+    );
+    let mut next = args;
+    next.client_request_id = "proposal-two".into();
+    let SurfaceResult::Ok { value, .. } = t.host.bot_propose(&me, next).await else {
+        panic!("second proposal refused")
+    };
+    let second = value["proposalId"].as_str().unwrap();
+    command(&t, serde_json::json!({"type":"resolve_bot_proposal", "reqId":"dismiss", "clientRequestId":"dismiss", "proposalId":second, "accept":false})).await.unwrap();
+    let error = command(&t, serde_json::json!({"type":"resolve_bot_proposal", "reqId":"after-dismiss", "clientRequestId":"after-dismiss", "proposalId":second, "accept":true})).await.unwrap_err();
+    assert_eq!(error.reason, "not_found");
+    let t = reopen(t).await;
+    let after_restart = command(&t, resolve("accept-after-restart", true))
+        .await
+        .unwrap();
+    assert_eq!(accepted.bot_id, after_restart.bot_id);
+}
+
+#[tokio::test]
+async fn bot_proposals_are_disabled_by_default() {
+    let t = setup_opts(|opts| {
+        quiet(opts);
+        opts.bot_proposals_enabled = false;
+    })
+    .await;
+    assert!(!WsHost::serves_bot_proposals(&t.host));
+    assert!(!McpHost::bot_proposals_enabled(&t.host));
+    let (_, thread) = bot(&t);
+    say(&t, &thread, "off-start", "propose a helper").await;
+    let me = caller(&t, &thread).await;
+    let result = t
+        .host
+        .bot_propose(
+            &me,
+            goat2_host::api::BotProposeArgs {
+                name: "Helper".into(),
+                face: None,
+                purpose: "Help".into(),
+                instructions: None,
+                reason: "Useful".into(),
+                client_request_id: "off".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(result, SurfaceResult::Error { ref error } if error.reason == "not_available")
+    );
+    let mut outsider = me.clone();
+    outsider.kind = goat2_contracts::ThreadKind::User;
+    let result = t
+        .host
+        .bot_proposals(
+            &outsider,
+            goat2_host::api::BotProposalsArgs {
+                client_request_id: "off".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(result, SurfaceResult::Error { ref error } if error.reason == "not_available")
+    );
+    assert_eq!(command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"off-list", "clientRequestId":"off-list"})).await.unwrap_err().reason, "not_available");
+    assert_eq!(command(&t, serde_json::json!({"type":"resolve_bot_proposal", "reqId":"off-resolve", "clientRequestId":"off-resolve", "proposalId":"p", "accept":true})).await.unwrap_err().reason, "not_available");
+    assert!(!t.dir.path().join("bots/proposals/store.json").exists());
+}
+
+#[tokio::test]
+async fn corrupt_proposal_store_does_not_prevent_host_start() {
+    let prepare = |path: &std::path::Path| {
+        std::fs::create_dir_all(path.join("bots/proposals")).unwrap();
+        std::fs::write(path.join("bots/proposals/store.json"), b"not json").unwrap();
+    };
+    let off = setup_prepared(prepare, |opts| {
+        quiet(opts);
+        opts.bot_proposals_enabled = false;
+    })
+    .await;
+    assert!(!WsHost::serves_bot_proposals(&off.host));
+    let on = setup_prepared(prepare, quiet).await;
+    let (_, thread) = bot(&on);
+    say(&on, &thread, "corrupt-start", "propose").await;
+    let me = caller(&on, &thread).await;
+    let result = on
+        .host
+        .bot_propose(
+            &me,
+            goat2_host::api::BotProposeArgs {
+                name: "Helper".into(),
+                face: None,
+                purpose: "Help".into(),
+                instructions: None,
+                reason: "Useful".into(),
+                client_request_id: "corrupt".into(),
+            },
+        )
+        .await;
+    assert!(matches!(result, SurfaceResult::Error { .. }));
+    assert!(command(&on, serde_json::json!({"type":"list_bot_proposals", "reqId":"corrupt-list", "clientRequestId":"corrupt-list"})).await.is_err());
+}
+
+#[tokio::test]
+async fn deleted_accepted_proposal_bot_is_not_recreated() {
+    let t = setup_quiet().await;
+    let (_, thread) = bot(&t);
+    say(&t, &thread, "deleted-start", "propose").await;
+    let me = caller(&t, &thread).await;
+    let args = goat2_host::api::BotProposeArgs {
+        name: "Delete me".into(),
+        face: None,
+        purpose: "Help".into(),
+        instructions: None,
+        reason: "Useful".into(),
+        client_request_id: "deleted".into(),
+    };
+    let SurfaceResult::Ok { value, .. } = t.host.bot_propose(&me, args.clone()).await else {
+        panic!("proposal refused")
+    };
+    let id = value["proposalId"].as_str().unwrap().to_owned();
+    let resolve = |key: &str| serde_json::json!({"type":"resolve_bot_proposal", "reqId":key, "clientRequestId":key, "proposalId":id, "accept":true});
+    let bot_id = command(&t, resolve("delete-accept"))
+        .await
+        .unwrap()
+        .bot_id
+        .unwrap();
+    command(&t, serde_json::json!({"type":"archive_bot", "reqId":"archive", "clientRequestId":"archive", "botId":bot_id})).await.unwrap();
+    command(&t, serde_json::json!({"type":"delete_bot", "reqId":"delete", "clientRequestId":"delete", "botId":bot_id})).await.unwrap();
+    command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"after-list", "clientRequestId":"after-list"})).await.unwrap();
+    assert!(matches!(
+        t.host.bot_propose(&me, args.clone()).await,
+        SurfaceResult::Ok { .. }
+    ));
+    assert_eq!(
+        command(&t, resolve("after-delete"))
+            .await
+            .unwrap_err()
+            .reason,
+        "not_found"
+    );
+    assert!(!t.host.bots().iter().any(|b| b.bot_id == bot_id));
+    let t = reopen(t).await;
+    assert!(!t.host.bots().iter().any(|b| b.bot_id == bot_id));
+    command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"restart-list", "clientRequestId":"restart-list"})).await.unwrap();
+    say(&t, &thread, "restart-propose", "propose").await;
+    eventually("new bot session", || {
+        t.fake
+            .calls()
+            .iter()
+            .filter(
+                |call| matches!(call, FakeCall::Start { thread_id, .. } if thread_id == &thread),
+            )
+            .count()
+            >= 2
+    })
+    .await;
+    let restarted = caller(&t, &thread).await;
+    assert!(matches!(
+        t.host.bot_propose(&restarted, args).await,
+        SurfaceResult::Ok { .. }
+    ));
+    assert_eq!(
+        command(&t, resolve("after-restart"))
+            .await
+            .unwrap_err()
+            .reason,
+        "not_found"
+    );
+    assert!(!t.host.bots().iter().any(|b| b.bot_id == bot_id));
+}
+
+#[tokio::test]
+async fn bot_proposals_expire_and_the_capacity_is_bounded() {
+    use chrono::TimeZone;
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+    struct ExpiryLogs(Arc<AtomicUsize>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ExpiryLogs {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() == "goat2_host_core::bot::proposals"
+                && *event.metadata().level() == tracing::Level::INFO
+            {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    let log_count = Arc::new(AtomicUsize::new(0));
+    let dispatch =
+        tracing::Dispatch::new(tracing_subscriber::registry().with(ExpiryLogs(log_count.clone())));
+    let seconds = Arc::new(AtomicI64::new(1_800_000_000));
+    let clock = seconds.clone();
+    let t = setup_opts(move |options| {
+        quiet(options);
+        options.bot_guards.expiry_tick = Duration::from_secs(3600);
+        options.proposal_clock = Arc::new(move || {
+            chrono::Utc
+                .timestamp_opt(clock.load(Ordering::SeqCst), 0)
+                .single()
+                .unwrap()
+        });
+    })
+    .await;
+    let (_, thread) = bot(&t);
+    say(&t, &thread, "proposals-start", "propose helpers").await;
+    let me = caller(&t, &thread).await;
+    let mut changes = t.host.watch_cards();
+    let mut first_proposal = String::new();
+    for i in 0..50 {
+        let result = t
+            .host
+            .bot_propose(
+                &me,
+                goat2_host::api::BotProposeArgs {
+                    name: format!("Helper {i}"),
+                    face: None,
+                    purpose: "Help".into(),
+                    instructions: None,
+                    reason: "Useful".into(),
+                    client_request_id: format!("proposal-{i}"),
+                },
+            )
+            .await;
+        let SurfaceResult::Ok { value, .. } = result else {
+            panic!("{result:?}")
+        };
+        if i == 0 {
+            first_proposal = value["proposalId"].as_str().unwrap().to_owned();
+        }
+    }
+    let full = t
+        .host
+        .bot_propose(
+            &me,
+            goat2_host::api::BotProposeArgs {
+                name: "Overflow".into(),
+                face: None,
+                purpose: "Help".into(),
+                instructions: None,
+                reason: "Useful".into(),
+                client_request_id: "overflow".into(),
+            },
+        )
+        .await;
+    assert!(matches!(full, SurfaceResult::Error { ref error } if error.reason == "bot_limit"));
+    seconds.fetch_add(7 * 24 * 3600, Ordering::SeqCst);
+    let listed = command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"expired", "clientRequestId":"expired"})).with_subscriber(dispatch.clone()).await.unwrap();
+    assert!(listed.bot_proposals.unwrap().is_empty());
+    let error = command(&t, serde_json::json!({"type":"resolve_bot_proposal", "reqId":"expired-resolve", "clientRequestId":"expired-resolve", "proposalId":first_proposal, "accept":true})).await.unwrap_err();
+    assert_eq!(error.reason, "not_found");
+    let expired = std::iter::from_fn(|| changes.try_recv().ok()).filter(|event| matches!(event, goat2_host::api::CardUpdate::BotProposalChanged(p) if p.status == goat2_contracts::BotProposalStatus::Expired)).count();
+    assert_eq!(expired, 50);
+    command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"again", "clientRequestId":"again"})).with_subscriber(dispatch).await.unwrap();
+    assert_eq!(log_count.load(Ordering::SeqCst), 50);
+    assert!(!std::iter::from_fn(|| changes.try_recv().ok()).any(|event| matches!(event, goat2_host::api::CardUpdate::BotProposalChanged(p) if p.status == goat2_contracts::BotProposalStatus::Expired)));
+    let fresh = t
+        .host
+        .bot_propose(
+            &me,
+            goat2_host::api::BotProposeArgs {
+                name: "Fresh".into(),
+                face: None,
+                purpose: "Help".into(),
+                instructions: None,
+                reason: "Useful".into(),
+                client_request_id: "fresh".into(),
+            },
+        )
+        .await;
+    assert!(matches!(fresh, SurfaceResult::Ok { .. }));
+    let persisted: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(t.dir.path().join("bots/proposals/store.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(persisted.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn bot_proposal_expiry_tick_broadcasts_without_a_list_request() {
+    use chrono::TimeZone;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let seconds = Arc::new(AtomicI64::new(1_800_000_000));
+    let clock = seconds.clone();
+    let t = setup_opts(move |options| {
+        quiet(options);
+        options.bot_guards.expiry_tick = Duration::from_millis(50);
+        options.proposal_clock = Arc::new(move || {
+            chrono::Utc
+                .timestamp_opt(clock.load(Ordering::SeqCst), 0)
+                .single()
+                .unwrap()
+        });
+    })
+    .await;
+    let (_, thread) = bot(&t);
+    say(&t, &thread, "tick-start", "propose a helper").await;
+    let me = caller(&t, &thread).await;
+    let mut changes = t.host.watch_cards();
+    let result = t
+        .host
+        .bot_propose(
+            &me,
+            goat2_host::api::BotProposeArgs {
+                name: "Tick helper".into(),
+                face: None,
+                purpose: "Help".into(),
+                instructions: None,
+                reason: "Useful".into(),
+                client_request_id: "tick-proposal".into(),
+            },
+        )
+        .await;
+    assert!(matches!(result, SurfaceResult::Ok { .. }));
+    seconds.fetch_add(7 * 24 * 3600, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(changes.recv().await.unwrap(), goat2_host::api::CardUpdate::BotProposalChanged(p) if p.status == goat2_contracts::BotProposalStatus::Expired) { break; }
+        }
+    }).await.expect("expiry tick did not broadcast");
 }
 
 #[tokio::test]
@@ -915,6 +1321,11 @@ async fn hello_gets_one_answer_and_the_first_turn_carries_the_brief() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].kind, NotifyKind::Result);
     assert_eq!(sent[0].text, "Hi! What can I do for you?");
+    assert_eq!(
+        sent[0].source,
+        Some(goat2_contracts::NotificationSource::Session)
+    );
+    assert!(sent[0].run_id.is_some(), "{sent:?}");
 }
 
 #[tokio::test]
@@ -948,6 +1359,11 @@ async fn ack_first_then_result_and_no_second_ack() {
     assert_eq!(sent[0].kind, NotifyKind::Ack);
     assert_eq!(sent[1].kind, NotifyKind::Result);
     assert_eq!(sent[1].text, "I'll report when it is done.");
+    // The final answer written as the last message goes out as the session's own result.
+    assert_eq!(
+        sent[1].source,
+        Some(goat2_contracts::NotificationSource::Session)
+    );
 }
 
 #[tokio::test]
@@ -4967,6 +5383,83 @@ async fn a_quick_message_carries_the_fast_tier_hint_and_the_model_stays() {
     );
 }
 
+/// Real-device repro 2026-12-06: "하이" and "ㅎㅇㅎㅇ" answered in the final message, with no
+/// tool call, reach the person as exactly one result each (source session, the run's id), and
+/// the quick one carries the hint that asks for that direct reply.
+#[tokio::test]
+async fn korean_greetings_answered_directly_get_exactly_one_session_result_each() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "kg-1", "하이").await;
+    eventually("first turn", || t.fake.turn_texts(&id).len() == 1).await;
+    t.fake
+        .finish_turn(&id, "안녕하세요! GOAT입니다. 😊 무엇을 도와드릴까요?");
+    settled(&t, &id).await;
+    say(&t, &id, "kg-2", "ㅎㅇㅎㅇ").await;
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    let quick = t.fake.turn_texts(&id)[1].clone();
+    assert_eq!(quick, with_hint("ㅎㅇㅎㅇ"));
+    assert!(quick.contains("do not call goat_send_to_user"), "{quick}");
+    t.fake
+        .finish_turn(&id, "ㅎㅇㅎㅇ! 안녕하세요, 무엇을 도와드릴까요?");
+    settled(&t, &id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let sent = notified(&t, &id);
+    let texts: Vec<_> = sent.iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "안녕하세요! GOAT입니다. 😊 무엇을 도와드릴까요?",
+            "ㅎㅇㅎㅇ! 안녕하세요, 무엇을 도와드릴까요?"
+        ],
+        "{sent:?}"
+    );
+    for n in &sent {
+        assert_eq!(n.kind, NotifyKind::Result, "{n:?}");
+        assert_eq!(
+            n.source,
+            Some(goat2_contracts::NotificationSource::Session),
+            "{n:?}"
+        );
+        assert!(n.run_id.is_some(), "{n:?}");
+    }
+    assert_eq!(goat2_host::bot::guards::tracked(&t.host), (0, 0));
+}
+
+/// A reply already sent with goat_send_to_user {kind: "result"} is never sent again at the run's
+/// end, and a filler final message after it ("전송했습니다.") never reaches the person. Nor does
+/// a distinct final answer after a mid-turn result: that is why the rules say a turn that sent a
+/// result by tool sends its later results by tool too.
+#[tokio::test]
+async fn a_result_sent_by_tool_is_not_sent_again_and_a_filler_final_message_stays_out() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "tf-1", "하이").await;
+    eventually("running", || running(&t, &id)).await;
+    reply(&t, &id, "안녕하세요! GOAT입니다.").await;
+    t.fake.finish_turn(&id, "전송했습니다.");
+    settled(&t, &id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let sent = notified(&t, &id);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].kind, NotifyKind::Result);
+    assert_eq!(sent[0].text, "안녕하세요! GOAT입니다.");
+    assert_eq!(goat2_host::bot::guards::tracked(&t.host), (0, 0));
+    say(&t, &id, "tf-2", "how is the build").await;
+    eventually("running again", || running(&t, &id)).await;
+    reply(&t, &id, "The first half passed.").await;
+    t.fake.emit(&id, command_item(&t, &id, "cargo build"));
+    t.fake.finish_turn(&id, "The whole build passes.");
+    settled(&t, &id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let texts: Vec<_> = notified(&t, &id).into_iter().map(|n| n.text).collect();
+    assert_eq!(
+        texts,
+        ["안녕하세요! GOAT입니다.", "The first half passed."],
+        "a final message after a tool result is not delivered"
+    );
+}
+
 /// The reading signal: a bot run's run.started, which names the person's message, is in the log
 /// (with the card's activeRunStartedAt) before the bot has said anything, and a message steered
 /// in mid-turn gets input.delivered as a steer.
@@ -5004,4 +5497,241 @@ async fn a_bot_run_marks_the_persons_message_read_when_it_starts() {
         })
     })
     .await;
+}
+
+fn finished(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RunFinished> {
+    t.host
+        .store()
+        .read_after(id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            LogEvent::RunFinished(f) => Some(f),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn set_tools(t: &T, b: &goat2_contracts::BotProfile, key: &str, mcp: serde_json::Value) {
+    command(
+        t,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": key, "botId": b.bot_id,
+            "tools": { "mcpServers": mcp, "skills": "all" },
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+/// GOAT 1 channelBotToolRevocation.ts:7-48 and channelSessionProfileFence.ts:37-48 @ 916b5ccc1b2:
+/// narrowing a bot's tools ends its running work (its own thread and its worker) with a typed
+/// tools_changed stop and v1's reason, later starts are refused, and once its tools are all again
+/// its next message starts a fresh session.
+#[tokio::test]
+async fn narrowing_a_bots_tools_stops_its_work_refuses_new_runs_and_replaces_its_session() {
+    let t = setup_opts(tools_on).await;
+    let (b, id) = bot(&t);
+    say(&t, &id, "tc-1", "fix the tests in this repo").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
+    eventually("worker running", || running(&t, &worker)).await;
+
+    // Adding a server to "all" is no narrowing: nothing stops.
+    set_tools(&t, &b, "tc-all", serde_json::json!("all")).await;
+    assert!(running(&t, &id) && running(&t, &worker));
+
+    set_tools(&t, &b, "tc-narrow", serde_json::json!(["github"])).await;
+    let saved = t
+        .host
+        .bots()
+        .into_iter()
+        .find(|x| x.bot_id == b.bot_id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(saved.tools.as_ref().unwrap()).unwrap(),
+        serde_json::json!({ "mcpServers": ["github"], "skills": "all" })
+    );
+    for thread in [&id, &worker] {
+        eventually("stopped", || {
+            t.host.store().card(thread).unwrap().active_run_id.is_none()
+        })
+        .await;
+        let all = finished(&t, thread);
+        let last = all.last().cloned().expect("run.finished");
+        assert_eq!(last.outcome, goat2_contracts::RunOutcome::Interrupted);
+        assert_eq!(
+            last.stopped_by,
+            Some(goat2_contracts::StoppedBy::ToolsChanged)
+        );
+        assert_eq!(
+            last.reason.as_deref(),
+            Some("Stopped: GOAT's tools changed")
+        );
+        let card = t.host.store().card(thread).unwrap();
+        assert_eq!(
+            card.latest_run_outcome,
+            Some(goat2_contracts::LatestRunOutcome::ToolsChanged)
+        );
+        assert_eq!(
+            card.latest_run_reason.as_deref(),
+            Some("Stopped: GOAT's tools changed")
+        );
+    }
+
+    // A bot whose tools are narrower than all does not run (v1 botToolsRefusal).
+    let turns = t.fake.turn_texts(&id).len();
+    say(&t, &id, "tc-2", "and now?").await;
+    eventually("refused", || finished(&t, &id).len() == 2).await;
+    let refused = finished(&t, &id).pop().unwrap();
+    assert_eq!(refused.outcome, goat2_contracts::RunOutcome::Failed);
+    let why = refused.reason.unwrap_or_default();
+    assert!(
+        why.starts_with("GOAT's tool limits can't be applied on "),
+        "{why}"
+    );
+    assert_eq!(
+        t.fake.turn_texts(&id).len(),
+        turns,
+        "nothing reached the engine"
+    );
+
+    // Every tool again: the person resends the refused message and it runs in a fresh session.
+    set_tools(&t, &b, "tc-widen", serde_json::json!("all")).await;
+    let before = starts(&t, &id).len();
+    let resend = t
+        .host
+        .store()
+        .fold(&id)
+        .unwrap()
+        .open_requests
+        .iter()
+        .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
+        .map(|r| r.request_id.clone())
+        .expect("the refused start offers a resend");
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: "tc-resend".into(),
+            thread_id: id.clone(),
+            request_id: resend,
+            outcome: goat2_contracts::RequestOutcome::Resend,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("a new session", || starts(&t, &id).len() == before + 1).await;
+    assert_eq!(
+        starts(&t, &id).last().unwrap(),
+        &None,
+        "no resume of the retired session"
+    );
+    eventually("the resent message runs", || {
+        t.fake
+            .turn_texts(&id)
+            .last()
+            .is_some_and(|text| text.ends_with("## Current message\nand now?"))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn update_bot_refuses_tool_names_v1_would_not_store() {
+    let t = setup_opts(tools_on).await;
+    assert!(WsHost::serves_bot_tools(&t.host), "host_status.botTools");
+    let (b, _) = bot(&t);
+    for bad in [serde_json::json!([" github"]), serde_json::json!([""])] {
+        let refused = command(
+            &t,
+            serde_json::json!({
+                "type": "update_bot", "reqId": "r", "clientRequestId": format!("bad-{bad}"),
+                "botId": b.bot_id, "tools": { "mcpServers": bad, "skills": "all" },
+            }),
+        )
+        .await;
+        assert!(refused.is_err(), "{bad}");
+    }
+    assert!(
+        t.host
+            .bots()
+            .into_iter()
+            .find(|x| x.bot_id == b.bot_id)
+            .unwrap()
+            .tools
+            .is_none()
+    );
+}
+
+/// Review R1 P1: a start that passed the tools fence and still waits for its engine when the
+/// bot's tools narrow never runs its turn (v1 cancels dispatching work too,
+/// channelBotToolRevocation.ts:20).
+#[tokio::test]
+async fn a_start_in_progress_when_the_tools_narrow_never_runs_its_turn() {
+    let t = setup_opts(tools_on).await;
+    let (b, id) = bot(&t);
+    t.fake.hold_starts(true);
+    say(&t, &id, "tr-1", "hello").await;
+    eventually("the start waits for its engine", || {
+        t.fake.starts_in_flight() == 1
+    })
+    .await;
+    set_tools(&t, &b, "tr-narrow", serde_json::json!(["github"])).await;
+    t.fake.hold_starts(false);
+    eventually("the held start returned", || t.fake.starts_in_flight() == 0).await;
+    // Nothing may start after it: give the actor time to act on the finished start.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        t.fake.turn_texts(&id).is_empty(),
+        "{:?}",
+        t.fake.turn_texts(&id)
+    );
+    assert!(!running(&t, &id));
+}
+
+/// Coordinator 2026-12-05: bot tool limits have a host switch (GOAT2_BOT_TOOLS, off by default
+/// until the remote half is closed). Off: host_status.botTools is false and update_bot.tools is
+/// refused (the bot is unchanged); the rest of update_bot works as before.
+#[tokio::test]
+async fn with_the_switch_off_bot_tools_are_not_offered_or_kept() {
+    let t = setup_opts(|o| {
+        quiet(o);
+        o.bot_tools_enabled = false;
+    })
+    .await;
+    assert!(!WsHost::serves_bot_tools(&t.host), "host_status.botTools");
+    let (b, _) = bot(&t);
+    let refused = command(
+        &t,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "off-1", "botId": b.bot_id,
+            "tools": { "mcpServers": ["github"], "skills": "all" },
+        }),
+    )
+    .await;
+    assert!(refused.is_err(), "{refused:?}");
+    let kept = t
+        .host
+        .bots()
+        .into_iter()
+        .find(|x| x.bot_id == b.bot_id)
+        .unwrap();
+    assert!(kept.tools.is_none());
+}
+
+fn tools_on(o: &mut HostOptions) {
+    quiet(o);
+    o.bot_tools_enabled = true;
+}
+
+#[test]
+fn bot_tools_are_off_unless_the_switch_is_set() {
+    let o = HostOptions::new("/tmp/x".into(), 1, "t".into(), "/tmp".into());
+    assert_eq!(
+        o.bot_tools_enabled,
+        std::env::var("GOAT2_BOT_TOOLS").as_deref() == Ok("1")
+    );
 }

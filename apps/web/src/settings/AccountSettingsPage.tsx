@@ -12,7 +12,7 @@ import type { PhonesFeed } from "../host/phones.ts";
 import type { ConnectionState } from "../host/transport.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
-import { openIdentityEditor } from "../onboarding/FirstRunIdentityGate.tsx";
+import { openIdentityEditor } from "../onboarding/identityEditorStore.ts";
 import { INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { LaptopIcon, RefreshCwIcon, ShieldCheckIcon, SmartphoneIcon, UserRoundIcon } from "../v1/components/solar/index.tsx";
 import {
@@ -23,6 +23,11 @@ import {
   sanitizeExternalUrl,
   type AccountSignInFlow,
 } from "./AccountSignInSheet.tsx";
+import {
+  EarlyAccessRedeemCard,
+  type EarlyAccessRedeemOutcome,
+  type EarlyAccessSummary,
+} from "./EarlyAccessRedeemCard.tsx";
 import {
   CARD_STYLE,
   CardHeader,
@@ -39,7 +44,7 @@ import {
 } from "./projects/styles.tsx";
 
 export { accountSignInFlowKey, formatExpiryDisplay, openSafeExternalUrl, sanitizeExternalUrl };
-export type { AccountSignInFlow };
+export type { AccountSignInFlow, EarlyAccessRedeemOutcome, EarlyAccessSummary };
 
 export const SETTINGS_ACCOUNT_PATH = "/settings/account";
 export const ACCOUNT_LOCAL_ONLY_STORAGE_KEY = "goat2:account-local-only";
@@ -79,6 +84,10 @@ export interface AccountSettingsPageProps {
   readonly onRetry?: (() => Promise<void> | void) | undefined;
   readonly onOpenMachines?: (() => void) | undefined;
   readonly onOpenExternalUrl?: ((url: string) => void) | undefined;
+  readonly earlyAccess?: EarlyAccessSummary | null | undefined;
+  readonly onRedeemEarlyAccessCode?:
+    | ((code: string) => Promise<EarlyAccessRedeemOutcome | void> | EarlyAccessRedeemOutcome | void)
+    | undefined;
 }
 
 type EffectiveAccountState = AccountSessionState | { readonly status: "planned" };
@@ -283,6 +292,8 @@ export function AccountSettingsMain({
   onRetry,
   onOpenMachines,
   onOpenExternalUrl,
+  earlyAccess,
+  onRedeemEarlyAccessCode,
 }: AccountSettingsPageProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -766,6 +777,10 @@ export function AccountSettingsMain({
             </div>
           ) : null}
         </section>
+
+        {earlyAccess !== undefined || onRedeemEarlyAccessCode !== undefined ? (
+          <EarlyAccessRedeemCard earlyAccess={earlyAccess} onRedeemCode={onRedeemEarlyAccessCode} />
+        ) : null}
 
         {/* Card 3: Local-Only Mode (shown only when caller/host supports toggling local-only mode) */}
         {hasLocalOnlyControl ? (

@@ -569,8 +569,8 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.73.1-goat.1"
-source = "git+https://github.com/goat-si/goat-cu?rev=cc2ff677cb6521c06c38d71af933cdc7bed7ab32#cc2ff677cb6521c06c38d71af933cdc7bed7ab32"
+version = "0.73.1-goat.3"
+source = "git+https://github.com/goat-si/goat-cu?rev=6030bf0bd39cdd86be3c4721315ca570beaa037f#6030bf0bd39cdd86be3c4721315ca570beaa037f"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -1374,6 +1374,7 @@ dependencies = [
  "goat2-host-kit",
  "goat2-host-store",
  "goat2-host-testkit",
+ "goat2-thread-store",
  "ignore",
  "libc",
  "notify",
@@ -1712,6 +1713,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "cc",
  "chrono",
  "goat2-contracts",
  "goat2-engine-api",
@@ -2172,6 +2174,7 @@ dependencies = [
  "goat2-host-worktree",
  "goat2-mesh",
  "goat2-thread-store",
+ "libc",
  "reqwest",
  "rusqlite",
  "serde",
@@ -2233,6 +2236,7 @@ dependencies = [
  "futures-util",
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-host-kit",
  "schemars 0.8.22",
  "serde",
  "serde_json",
@@ -2286,6 +2290,7 @@ dependencies = [
  "thiserror",
  "time",
  "uuid",
+ "windows-sys 0.61.2",
  "zstd",
 ]
 

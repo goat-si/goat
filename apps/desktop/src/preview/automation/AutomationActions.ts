@@ -48,6 +48,7 @@ export interface ActionTabRecord {
   generation: number;
   surfaceGeneration: number;
   controller: AutomationController;
+  remoteHumanTakeover?: boolean;
   url: string | null;
   closed: boolean;
   kept: boolean;
@@ -72,6 +73,10 @@ export interface ActionContext {
   readonly isDisposed: () => boolean;
   readonly refOf: (runtimeTabId: string, tab: ActionTabRecord) => AgentTabRef;
   readonly live: (ref: AgentTabRef) => { readonly tab: ActionTabRecord; readonly state: DesktopPreviewTabState } | AutomationRefusal;
+  readonly liveForLiveFrame?: (
+    ref: AgentTabRef,
+    allowHumanOwner: boolean,
+  ) => { readonly tab: ActionTabRecord; readonly state: DesktopPreviewTabState } | AutomationRefusal;
   readonly ledger: () => ActionLedger;
   readonly emitState: (runtimeTabId: string, tab: ActionTabRecord, state: DesktopPreviewTabState) => void;
   readonly effect: (
@@ -88,7 +93,7 @@ function rawNavUrlAndTitle(state: DesktopPreviewTabState, fallbackUrl: string | 
   return { url: state.navStatus.url, title: state.navStatus.title };
 }
 
-function maskAndAdmitStrings(
+export function maskAndAdmitStrings(
   sessions: ReturnType<typeof createDeliverySessions>,
   threadKey: string,
   values: ReadonlyArray<string>,
@@ -226,27 +231,9 @@ function mapDomStatus(
   return refusal("unavailable", "The page action could not be completed; try again.");
 }
 
-export function createAutomationActions(ctx: ActionContext): Pick<
-  AutomationPort,
-  | "capture"
-  | "capturePng"
-  | "listTabs"
-  | "selectTab"
-  | "claimTab"
-  | "keepTab"
-  | "tabStatus"
-  | "querySelector"
-  | "selectOption"
-  | "selectText"
-  | "uploadFiles"
-  | "evaluate"
-  | "fetchInTab"
-  | "matchElementValue"
-  | "actionProbe"
-  | "fillSecret"
-  | "fillLogin"
-  | "fillCard"
-> {
+export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "fillSecret" | "fillLogin" | "fillCard"> & {
+  scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
+} {
   const refreshSecrets = async (ref: AgentTabRef): Promise<AutomationRefusal | null> => {
     const sources = await ctx.tabs.observeSources(ref.tabId);
     if (sources === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
@@ -339,8 +326,110 @@ export function createAutomationActions(ctx: ActionContext): Pick<
     };
   };
 
+  const captureLiveFrame = async (
+    ref: AgentTabRef,
+    options?: {
+      readonly deadlineAt?: number;
+      readonly maxWidth?: number;
+      readonly quality?: number;
+      readonly maxBytes?: number;
+      readonly allowHumanOwner?: boolean;
+    },
+  ): Promise<CapturePngResult | AutomationRefusal> => {
+    const allowHumanOwner = options?.allowHumanOwner === true;
+    const checkLive = (targetRef: AgentTabRef) =>
+      ctx.liveForLiveFrame ? ctx.liveForLiveFrame(targetRef, allowHumanOwner) : ctx.live(targetRef);
+    const checked = checkLive(ref);
+    if ("kind" in checked) return checked;
+    const maxWidth = options?.maxWidth ?? 960;
+    const quality = options?.quality ?? 70;
+    const maxBytes = options?.maxBytes ?? 256 * 1024;
+    if (
+      !Number.isSafeInteger(maxWidth) ||
+      maxWidth < 16 ||
+      maxWidth > 960 ||
+      !Number.isSafeInteger(quality) ||
+      quality < 1 ||
+      quality > 100 ||
+      !Number.isSafeInteger(maxBytes) ||
+      maxBytes < 1024 ||
+      maxBytes > 256 * 1024
+    ) {
+      return refusal("params_not_allowed", "live_frame options out of bounds.");
+    }
+    if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
+      return refusal("expired", "The deadline passed before the browser acted.");
+    }
+    const captureRedactedPng = ctx.tabs.captureRedactedPng;
+    if (!captureRedactedPng) {
+      return refusal("unavailable", "Redacted live frame capture is not wired on this desktop build.");
+    }
+    const initialOrigin = liveOriginOf(checked.state, checked.tab.url);
+    // Serialize with concurrent fill_secret / fill_login / fill_card on the same (threadKey, origin)
+    // so live_frame can never observe a DOM mid-fill before recordFill activates the secret fence.
+    return ctx.fence.withOriginGate(ctx.threadKey, initialOrigin, async () => {
+      const gated = checkLive(ref);
+      if ("kind" in gated) return gated;
+      const gatedOrigin = liveOriginOf(gated.state, gated.tab.url);
+      if (gatedOrigin !== initialOrigin) {
+        return refusal("redaction_refused", "The tab navigated to a different origin before live_frame ran; retry the call.");
+      }
+      if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, gatedOrigin, readDoc, historyWired)) {
+        return refusal("redaction_refused", "Live frames are unavailable after filling a secret until the filled page navigates to a new document or closes.");
+      }
+      if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
+        return refusal("expired", "The deadline passed before the browser acted.");
+      }
+      const filledSecrets = ctx.fence.secretsForThread(ctx.threadKey);
+      const captured = await captureRedactedPng(ref.tabId, {
+        format: "jpeg",
+        quality,
+        maxWidth,
+        maxBytes,
+        ...(filledSecrets.length > 0 ? { filledSecrets } : {}),
+      });
+      if (captured === "redaction_refused") {
+        return refusal("redaction_refused", "The page could not be verified for secrets; no live frame was taken.");
+      }
+      if (captured === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+      if (captured === "capture_timeout") {
+        return refusal("capture_timeout", "The live frame timed out waiting for a rendered frame; try again.");
+      }
+      if (captured === "capture_surface_unavailable") {
+        return refusal("capture_surface_unavailable", "The browser tab display surface was unavailable for live capture; try again.");
+      }
+      if (captured === "unavailable") return refusal("unavailable", "The live frame capture failed; try again.");
+      if (captured === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
+      // Fail closed if ownership changed, tab closed/navigated, origin drifted, or secret fence tripped mid-capture.
+      const recheck = checkLive(ref);
+      if ("kind" in recheck) return recheck;
+      const postOrigin = liveOriginOf(recheck.state, recheck.tab.url);
+      if (postOrigin !== initialOrigin) {
+        return refusal("redaction_refused", "The tab navigated to a different origin during live_frame; no live frame was emitted.");
+      }
+      if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, postOrigin, readDoc, historyWired)) {
+        return refusal("redaction_refused", "Live frames are unavailable after filling a secret until the filled page navigates to a new document or closes.");
+      }
+      if (captured.mimeType !== "image/jpeg") {
+        return refusal("unavailable", "The live frame encoder did not produce JPEG bytes.");
+      }
+      if (captured.png.byteLength === 0 || captured.png.byteLength > maxBytes) {
+        return refusal("image_too_large", "The live frame exceeded the byte budget.");
+      }
+      return {
+        png: captured.png,
+        width: captured.width,
+        height: captured.height,
+        ...(captured.cssWidth !== undefined ? { cssWidth: captured.cssWidth } : {}),
+        ...(captured.cssHeight !== undefined ? { cssHeight: captured.cssHeight } : {}),
+        mimeType: "image/jpeg",
+      };
+    });
+  };
+
   return {
     capturePng,
+    captureLiveFrame,
 
     async capture(requestId, ref) {
       const checked = ctx.live(ref);
@@ -474,7 +563,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       if (tab.generation !== ref.generation) {
         return { receipt: refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`) };
       }
-      if (state.controller === "human") {
+      if (state.controller === "human" || tab.remoteHumanTakeover === true) {
         return { receipt: refusal("user_in_control", "The person has control of this tab.") };
       }
       const receipt = await ctx.effect(
@@ -489,7 +578,8 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       // Replayed successful claims refresh the host after reattach. If a person took control
       // during settlement, that episode already reported human; do not report it twice.
       const currentState = ctx.tabs.state(ref.tabId);
-      if (receipt.kind === "dispatched" && currentState && currentState.controller !== "human" && ctx.agentTabs.get(ref.tabId) === tab && !tab.closed && tab.generation === ref.generation && tab.controller === "agent") ctx.emitState(ref.tabId, tab, currentState);
+      const latestTab = ctx.agentTabs.get(ref.tabId);
+      if (receipt.kind === "dispatched" && currentState && currentState.controller !== "human" && latestTab === tab && !latestTab.remoteHumanTakeover && !tab.closed && tab.generation === ref.generation && tab.controller === "agent") ctx.emitState(ref.tabId, tab, currentState);
       return receipt.kind === "dispatched" ? { receipt, claimed: true, controller: "agent" } : { receipt };
     },
 
@@ -875,12 +965,18 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         const probed = await ctx.tabs.probeElementState(ref.tabId, options.backendNodeId);
         if (probed !== null && typeof probed === "object") target = probed;
       }
-      return {
-        urlHash,
-        surfaceGeneration: checked.tab.surfaceGeneration,
-        navPhase,
-        ...(target !== undefined ? { target } : {}),
-      };
+      const dialogOpen = options?.readDialog && ctx.tabs.hasOpenDialog ? ctx.tabs.hasOpenDialog(ref.tabId) : undefined;
+      return { urlHash, surfaceGeneration: checked.tab.surfaceGeneration, navPhase, ...(dialogOpen !== undefined ? { dialogOpen } : {}), ...(target !== undefined ? { target } : {}) };
+    },
+    async scrollAtPoint(ref, input) {
+      const checked = ctx.live(ref);
+      if ("kind" in checked) return checked;
+      if (!ctx.tabs.scrollByAt) return refusal("unavailable", "Fallback scroll is not wired on this desktop build.");
+      const status = await ctx.tabs.scrollByAt(ref.tabId, input);
+      if (status === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+      if (status === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
+      if (status !== "ok") return refusal("unavailable", "Fallback scroll failed; try again.");
+      return { scrolled: true };
     },
 
     ...createSecretFillActions(ctx),

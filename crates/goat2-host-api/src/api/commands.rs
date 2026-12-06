@@ -100,6 +100,9 @@ pub enum Reason {
     /// A thread's workspace folder did not answer a disk check in time (a stuck disk, network
     /// share or macOS permission prompt); the request failed and the host keeps serving.
     WorkspaceNotResponding,
+    /// The Pool's main bot (GOAT2_POOL=1): the brain permit of its MCP call ran out before the
+    /// thread took the write; nothing was done.
+    BrainFenced,
     Internal,
 }
 
@@ -147,6 +150,7 @@ impl Reason {
             Self::UnknownOutcome => "unknown_outcome",
             Self::HandoffPending => "handoff_pending",
             Self::WorkspaceNotResponding => "workspace_not_responding",
+            Self::BrainFenced => "brain_fenced",
             Self::Internal => "internal",
         }
     }
@@ -170,7 +174,7 @@ impl Reason {
             Self::NotAllowed
             | Self::RuntimeModeEscalationDenied
             | Self::InteractionModeEscalationDenied => AgentSurfaceErrorCode::PermissionDenied,
-            Self::SteerRefused | Self::RunNotFound | Self::NoActiveRun => {
+            Self::SteerRefused | Self::RunNotFound | Self::NoActiveRun | Self::BrainFenced => {
                 AgentSurfaceErrorCode::FailedPrecondition
             }
             Self::ThreadRunning | Self::ResendHeld => AgentSurfaceErrorCode::FailedPrecondition,

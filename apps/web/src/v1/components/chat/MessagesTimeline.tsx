@@ -796,8 +796,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           ...(alwaysRenderKeys.length === 0 ? {} : { keys: alwaysRenderKeys }),
         };
   const [minimapHitStripWidth, setMinimapHitStripWidth] = useState(0);
-  const [minimapCurrentIndex, setMinimapCurrentIndex] = useState<number | null>(null);
-  const [minimapAtEnd, setMinimapAtEnd] = useState(false);
+  const minimapPosition = useMemo(() => createMinimapPositionStore(), [listIdentityKey]);
   const handleAnchorReady = (info: { anchorIndex: number | undefined }) => {
     if (anchorMessageId !== null && info.anchorIndex !== undefined) {
       onAnchorReady(anchorMessageId, info.anchorIndex);
@@ -910,11 +909,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
       visibleEnd: currentRange.end,
       rowIndices: minimapRowIndices,
     });
-    setMinimapCurrentIndex((current) =>
-      current === nextCurrentIndex ? current : nextCurrentIndex,
-    );
     // The exact bottom, not the follow re-arm zone: Next can still scroll inside that zone.
-    setMinimapAtEnd(
+    minimapPosition.publish(
+      rows,
+      nextCurrentIndex,
       viewport !== undefined &&
         viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,
     );
@@ -928,6 +926,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
       refreshMinimap();
     });
   });
+  // oxlint-disable-next-line goat/react-effect-budget -- replacement rows need a fresh position even when geometry does not change
+  useLayoutEffect(() => {
+    scheduleMinimapRefresh();
+  }, [rows, scheduleMinimapRefresh]);
   // oxlint-disable-next-line goat/react-effect-budget -- restored positions can settle without a scroll event
   useLayoutEffect(() => {
     const previous = memoryViewRef.current;
@@ -1050,6 +1052,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
       setTimelineViewportElement(null);
     };
   };
+  // Row actions are invoked after commit; keep their identity while forwarding to
+  // the current render's implementation. Optional actions still control visibility.
+  const stableOpenPullRequest = useStableCallback(openPullRequest);
+  const stableRevertToTurnCount = useStableCallback(onRevertToTurnCount);
+  const stableForkFromRun = useStableCallback((...args: Parameters<NonNullable<typeof onForkFromRun>>) => onForkFromRun!(...args));
+  const stableRollbackCheckpoint = useStableCallback(onRollbackCheckpoint);
+  const stableRetryWorkspacePreparation = useStableCallback((...args: Parameters<NonNullable<typeof onRetryWorkspacePreparation>>) => onRetryWorkspacePreparation!(...args));
   const sharedState: TimelineRowSharedState = {
     citationRequest: readyCitationRequest,
     listRef,
@@ -1062,7 +1071,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     skills,
     runs,
     activeThreadEnvironmentId,
-    onRevertToTurnCount,
+    onRevertToTurnCount: stableRevertToTurnCount,
     onRunShellCommand,
     findActive,
     onImageExpand,
@@ -1071,14 +1080,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onSendAppMessage,
     onAppFullscreenChange,
     onFileDownload,
-    openPullRequest,
+    openPullRequest: stableOpenPullRequest,
     onOpenTurnDiff,
     onOpenThread,
     renderHtmlRender,
     turnItemSource,
     workflowOpening,
-    onForkFromRun,
-    onRollbackCheckpoint,
+    onForkFromRun: onForkFromRun ? stableForkFromRun : undefined,
+    onRollbackCheckpoint: stableRollbackCheckpoint,
     onToggleTurnFold,
     onToggleAttemptFold,
     onToggleWorkGroup,
@@ -1088,7 +1097,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onCancelWorktreeSetup: onCancelWorktreeSetup ?? null,
     onRetryCloudRun: onRetryCloudRun ?? null,
     retryableWorkspacePreparationRunIds,
-    onRetryWorkspacePreparation: onRetryWorkspacePreparation ?? null,
+    onRetryWorkspacePreparation: onRetryWorkspacePreparation ? stableRetryWorkspacePreparation : null,
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
@@ -1163,7 +1172,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     </>
   );
   const registerTimeline = canvas?.registerTimeline;
-  const [timelineScrollNode, setTimelineScrollNode] = useState<HTMLElement | null>(null);
+  const [timelineViewport, setTimelineViewport] = useState<TimelineViewport | null>(null);
   // Stable so the list attaches once per mount. A re-attach reports no overflow for a frame,
   // which flips the resting composer, resizes it, and re-renders this list again.
   const shouldPreserveReadingPosition = useStableCallback(
@@ -1181,11 +1190,24 @@ const ConversationTimeline = memo(function ConversationTimeline({
       memoryViewRef.current = { scheduler: memoryScheduler, identity: listIdentityKey, threadId: memoryThreadId };
     }
     const scrollNode: HTMLElement | null = list?.getScrollableNode() ?? null;
-    setTimelineScrollNode(scrollNode);
     registerTimeline?.(scrollNode);
     onScrollableNodeChange?.(scrollNode);
+    let scrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
+    const onPassiveTimelineScroll = () => {
+      if (!scrollNode) return;
+      if (scrollNode.dataset.timelineScrolling !== "true") {
+        scrollNode.dataset.timelineScrolling = "true";
+      }
+      if (scrollIdleTimer !== null) clearTimeout(scrollIdleTimer);
+      scrollIdleTimer = setTimeout(() => {
+        scrollIdleTimer = null;
+        delete scrollNode.dataset.timelineScrolling;
+      }, 120);
+    };
+    scrollNode?.addEventListener("scroll", onPassiveTimelineScroll, { passive: true });
     const viewport = scrollNode ? attachTimelineViewport(scrollNode) : null;
     viewportRef.current = viewport;
+    setTimelineViewport(viewport);
     const stopPreservingReadingPosition = scrollNode
       ? preserveReadingPosition(scrollNode, shouldPreserveReadingPosition)
       : undefined;
@@ -1216,6 +1238,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
     return () => {
       memoryViewRef.current?.scheduler.endView();
       memoryViewRef.current = null;
+      scrollNode?.removeEventListener("scroll", onPassiveTimelineScroll);
+      if (scrollIdleTimer !== null) {
+        clearTimeout(scrollIdleTimer);
+        scrollIdleTimer = null;
+      }
+      if (scrollNode) delete scrollNode.dataset.timelineScrolling;
       stopListeningToContentSize?.();
       stopPreservingReadingPosition?.();
       stopRememberingRelease?.();
@@ -1226,6 +1254,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       detachViewport?.();
       viewport?.dispose();
       if (viewportRef.current === viewport) viewportRef.current = null;
+      setTimelineViewport((current) => (current === viewport ? null : current));
       // Refresh frames only read the list; disclosure frames still run so the
       // settle flag clears.
       cancelContentOverflowFrame();
@@ -1323,7 +1352,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
         : TIMELINE_MAINTAIN_SCROLL_AT_END;
   useTimelineEndPin({
     listRef,
-    scrollNode: timelineScrollNode,
+    scrollNode: timelineViewport?.scrollNode ?? null,
+    viewport: timelineViewport,
     enabled: endMaintenance !== false,
     smooth: endMaintenance === TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH,
   });
@@ -1378,7 +1408,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
               renderItem={renderItem}
               estimatedItemSize={90}
               initialScrollAtEnd={
-                !findActive && citationRequest === null && rememberedPosition?.atEnd !== false
+                liveFollowEnabled &&
+                !findActive &&
+                citationRequest === null &&
+                rememberedPosition?.atEnd !== false
               }
               // Legend needs a data refresh to mount new pins without a scroll event.
               dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}
@@ -1402,6 +1435,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               onLayout={reportContentOverflow}
               tabIndex={-1}
               data-workspace-focus-default
+              data-timeline-ready={findListReady ? "true" : undefined}
               className={cn(
                 "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
                 topFadeEnabled && "topbar-scroll-fade",
@@ -1410,11 +1444,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
               ListFooterComponent={timelineListFooter}
             />
             <TimelineMinimap
+              positionSource={minimapPosition}
+              positionData={rows}
+              currentIndex={null}
+              atEnd={false}
               items={minimapItems}
               hasPersistentGutter={minimapHasPersistentGutter}
               hitStripWidth={minimapHitStripWidth}
-              currentIndex={minimapCurrentIndex}
-              atEnd={minimapAtEnd}
               stripMap={minimapStripMap}
               onWheel={forwardMinimapWheel}
               onSelect={(item) => {
@@ -1432,6 +1468,24 @@ const ConversationTimeline = memo(function ConversationTimeline({
     </>
   );
 });
+// Scroll position changes independently of the timeline rows and their contexts.
+function createMinimapPositionStore() {
+  let snapshot: { data: unknown; index: number | null; atEnd: boolean } = { data: null, index: null, atEnd: false };
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    publish: (data: unknown, index: number | null, atEnd: boolean) => {
+      if (snapshot.data === data && snapshot.index === index && snapshot.atEnd === atEnd) return;
+      snapshot = { data, index, atEnd };
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
   const isAssistantMessage = row.kind === "message" && row.message.role === "assistant";
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;

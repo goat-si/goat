@@ -60,9 +60,12 @@ describe("ThreadDetailsMachineLoad", () => {
     root = createRoot(container);
     await act(async () => root!.render(createElement(V1I18n, null, createElement(ThreadDetailsMachineLoad, { nodeId: null }))));
     expect(container.querySelector("section")?.getAttribute("aria-label")).toBe("머신 부하");
-    const rows = [...container.querySelectorAll("[data-machine-load] > span")].map((row) => row.firstElementChild?.textContent);
-    expect(rows[0]).toBe("CPU");
-    expect(rows[2]).toBe("디스크");
-    expect(container.textContent).toContain(" GB 남음");
+    const capsule = container.querySelector<HTMLElement>("[data-machine-load='local']");
+    expect(capsule).not.toBeNull();
+    expect(capsule?.querySelectorAll("svg")).toHaveLength(3);
+    const label = capsule?.getAttribute("aria-label") ?? "";
+    expect(label).toContain("CPU");
+    expect(label).toContain("디스크");
+    expect(label).toContain("GB 남음");
   });
 });

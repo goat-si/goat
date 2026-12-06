@@ -1,5 +1,9 @@
 export interface TrayThread { threadId: string; title: string; project: string | null }
-export interface TrayComputerUse { threadCount: number; appCount?: number }
+export interface TrayComputerUse {
+  threadCount: number;
+  appCount?: number;
+  statusText?: string;
+}
 export interface TrayBot {
   botId: string;
   threadId: string;
@@ -52,9 +56,12 @@ export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
       const cu = v.computerUse as Record<string, unknown>;
       if (!isSafeCount(cu.threadCount)) return null;
       if (cu.appCount !== undefined && !isSafeCount(cu.appCount)) return null;
+      if (cu.statusText !== undefined && (typeof cu.statusText !== 'string' || cu.statusText.length > 200)) return null;
+      const statusText = typeof cu.statusText === 'string' ? cu.statusText.replace(/[\x00-\x1f\x7f]/gu, ' ').trim() : undefined;
       computerUse = {
         threadCount: cu.threadCount,
         ...(cu.appCount !== undefined ? { appCount: cu.appCount } : {}),
+        ...(statusText ? { statusText } : {}),
       };
     } else {
       return null;

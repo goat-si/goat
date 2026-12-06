@@ -19,6 +19,7 @@ import {
   readHostRelayMetadata,
   type HostControlPlaneMetadata,
   type HostDrainState,
+  type HostRelayMetadata,
 } from "../../../../fleet/fleetControlMeta.ts";
 import { recordHostSamples, type HostHistory } from "../../../components/fleet/fleetTelemetry";
 
@@ -32,6 +33,7 @@ export interface Goat2FleetView {
   readonly samples: ReadonlyMap<string, HostSample>;
   /** The host's own record, by machine id (state, version, path). */
   readonly records: ReadonlyMap<string, Goat2FleetMachine>;
+  readonly identityBlockedIds: ReadonlySet<string>;
   /** The host turned the feed off after this snapshot: every machine is last known (the connection is still open). */
   readonly refused: boolean;
   /** Each machine's reading as a host status entry (for heat and Analysis sparklines), by machine id. */
@@ -54,6 +56,7 @@ export interface Goat2FleetView {
   readonly relayBytesByMachine: ReadonlyMap<string, number>;
   /** Host-reported total relay bytes transferred today across the fleet, or null when not reported. */
   readonly relayTotalBytesToday: number | null;
+  readonly relay: HostRelayMetadata | null;
   /** Host-reported drain/cordon state per machine id (only populated for machines reporting a drain state). */
   readonly drainStates: ReadonlyMap<string, HostDrainState>;
   /** Host-reported Raft / control-plane health metadata, or null when not reported. */
@@ -284,6 +287,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       currentMachineId,
       samples,
       records,
+      identityBlockedIds: new Set((input.alerts ?? []).filter((a) => a.kind === "identity").map((a) => a.machine.nodeId)),
       refused,
       entries,
       observedAt: input === lastInput && lastView !== null ? lastView.observedAt : seenAt,
@@ -295,6 +299,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       homeMachineName: home?.name ?? null,
       relayBytesByMachine: relay?.perMachineBytes ?? EMPTY_RELAY_MAP,
       relayTotalBytesToday: relay?.bytesToday ?? null,
+      relay,
       drainStates: drainStates.size > 0 ? drainStates : EMPTY_DRAIN_MAP,
       controlPlane,
     };

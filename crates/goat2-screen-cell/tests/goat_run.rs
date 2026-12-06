@@ -782,12 +782,12 @@ fn code_mode_allows_512kib_replies_and_64kib_console_while_screen_mode_stays_tig
     let out = p.next();
     assert_eq!(out["status"], "failed", "{out}");
 
-    // 5. Screen mode still rejects returnBytes: 65537, consoleBytes: 16385, pendingCalls: 5, callsPerCell: 17.
+    // 5. Screen mode still rejects returnBytes: 65537, consoleBytes: 16385, pendingCalls: 5, callsPerCell: 65.
     for (cell_id, limits) in [
         ("screen-over-return", json!({"returnBytes": 65537})),
         ("screen-over-console", json!({"consoleBytes": 16385})),
         ("screen-over-pending", json!({"pendingCalls": 5})),
-        ("screen-over-calls", json!({"callsPerCell": 17})),
+        ("screen-over-calls", json!({"callsPerCell": 65})),
     ] {
         p.send(json!({
             "t": "cell",
@@ -1107,7 +1107,7 @@ fn mode_validation_and_guest_intrinsic_isolation_for_goat_api() {
     let out = p.next();
     assert_eq!(out["status"], "failed", "{out}");
 
-    // Screen mode still refuses callsPerCell > 16 and pendingCalls > 4.
+    // Screen mode still refuses callsPerCell > 64 and pendingCalls > 4.
     p.send(json!({
         "t": "cell",
         "mode": "screen",

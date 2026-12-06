@@ -480,6 +480,10 @@ impl ThreadStore for SearchingStore {
         self.inner.cards()
     }
 
+    fn card_count(&self) -> usize {
+        self.inner.card_count()
+    }
+
     fn cards_after(&self, after: Option<&goat2_contracts::CardCursor>) -> CardsAfter {
         self.inner.cards_after(after)
     }
@@ -599,6 +603,16 @@ impl ThreadStore for SearchingStore {
         bytes: &[u8],
     ) -> StoreResult<goat2_contracts::BlobRef> {
         self.inner.put_blob(id, name_hint, bytes)
+    }
+    fn with_thread_write_gate(
+        &self,
+        id: &ThreadId,
+        write: &mut dyn FnMut(&std::path::Path),
+    ) -> StoreResult<()> {
+        self.inner.with_thread_write_gate(id, write)
+    }
+    fn write_refusal(&self) -> Option<String> {
+        self.inner.write_refusal()
     }
 
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {

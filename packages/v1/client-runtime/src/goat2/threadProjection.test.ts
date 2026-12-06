@@ -1958,6 +1958,73 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     expect(projected.messages.some((m) => m.id === "in-resend-drop")).toBe(false);
   });
 
+  it("retires read steers from steeredInputs on input.steer_read across live and evicted folds", () => {
+    let state = emptyThreadState("t-steer-read");
+    const events: LogLine[] = [
+      makeLine(1, {
+        type: "run.started",
+        runId: "run-1",
+        inputIds: [],
+        generation: 1,
+        engineRef: null,
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+      makeLine(2, {
+        type: "input.accepted",
+        inputId: "in-steer-read",
+        from: { kind: "user" },
+        mode: "steer",
+        text: "already read by engine",
+        clientRequestId: "cr-sr",
+        v: 1,
+        seq: 2,
+        at: AT,
+      }),
+      makeLine(3, {
+        type: "input.steering",
+        inputId: "in-steer-read",
+        runId: "run-1",
+        v: 1,
+        seq: 3,
+        at: AT,
+      }),
+      makeLine(4, {
+        type: "input.delivered",
+        inputId: "in-steer-read",
+        runId: "run-1",
+        as: "steer",
+        outcome: "accepted",
+        v: 1,
+        seq: 4,
+        at: AT,
+      }),
+      makeLine(5, {
+        type: "input.steer_read",
+        inputId: "in-steer-read",
+        runId: "run-1",
+        v: 1,
+        seq: 5,
+        at: AT,
+      }),
+      // A stray declined after input.steer_read must not requeue the read steer.
+      makeLine(6, {
+        type: "input.delivered",
+        inputId: "in-steer-read",
+        runId: "run-1",
+        as: "steer",
+        outcome: "declined",
+        v: 1,
+        seq: 6,
+        at: AT,
+      }),
+    ];
+    state = applyThreadEvents(state, "t-steer-read", events);
+    const projected = projectGoat2Thread(state);
+    expect(projected.runs.filter((r) => r.status === "queued")).toEqual([]);
+  });
+
   it("retains queued inputs and active run when thread.created replay evicts >600 lines without any checkpoint or caught-up fold", () => {
     const lines: Array<LogLine> = [
       makeLine(1, {

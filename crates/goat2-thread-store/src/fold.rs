@@ -93,6 +93,7 @@ pub fn initial(
         start_hold: None,
         run_stop: None,
         repository_key: None,
+        checkout: None,
         handoff_pending: None,
         id: id.clone(),
         kind: created.kind.clone(),
@@ -132,6 +133,7 @@ pub fn initial(
         last_activity_at: None,
         latest_run_completed_at: None,
         latest_run_outcome: None,
+        latest_run_reason: None,
         last_snooze_wake_at: None,
         updated_at: at.to_owned(),
         epoch: epoch.clone(),
@@ -389,6 +391,11 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 fold.pending_steers.push(input);
             }
         }
+        // The engine confirmed it consumed an accepted steer during the active run: remove it
+        // from steeredInputs so a later crash/restart does not treat it as unread.
+        LogEvent::InputSteerRead(e) => {
+            fold.steered_inputs.retain(|q| q.input_id != e.input_id);
+        }
         LogEvent::ThreadChanged(e) => {
             if let Some(registration) = &e.child_registration {
                 fold.running_child_registrations
@@ -502,6 +509,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     source: e.from.clone(),
                     attachments: e.attachments.clone(),
                     context_records: e.context_records.clone(),
+                    model_override: e.model_override.clone(),
                 });
                 if e.starts_run {
                     fold.starting_input_ids.push(e.input_id.clone());
@@ -753,6 +761,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 (RunOutcome::Interrupted, Some(StoppedBy::Person)) => {
                     LatestRunOutcome::StoppedByPerson
                 }
+                (RunOutcome::Interrupted, Some(StoppedBy::ToolsChanged)) => {
+                    LatestRunOutcome::ToolsChanged
+                }
                 (RunOutcome::Completed, _) => LatestRunOutcome::Completed,
                 (RunOutcome::Failed, _) => LatestRunOutcome::Failed,
                 (RunOutcome::Interrupted, _) => LatestRunOutcome::Interrupted,
@@ -760,6 +771,10 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     LatestRunOutcome::KnownUnknown
                 }
             });
+            card.latest_run_reason = e
+                .reason
+                .as_deref()
+                .map(|r| clamp_chars(r, goat2_contracts::limits::LATEST_RUN_REASON_MAX_CHARS));
             if is_active(fold, &e.run_id) {
                 if let Some(usage) = &e.token_usage {
                     card.context_usage = Some(usage.clone());
@@ -1047,6 +1062,7 @@ mod tests {
                 source: None,
                 request_hash: None,
                 starts_run: false,
+                model_override: None,
             }),
         );
         apply(&mut card, &mut fold, &line);
@@ -1082,6 +1098,7 @@ mod tests {
                 source: None,
                 request_hash: None,
                 starts_run: false,
+                model_override: None,
             }),
         );
         apply(&mut card, &mut fold, &plain_line);
@@ -1344,6 +1361,7 @@ mod restart_durability_tests {
             created_by: None,
             sender_thread_id: None,
             creation_source: None,
+            model_override: None,
         };
         fold.steered_inputs.push(input("accepted"));
         fold.pending_steers.push(input("pending"));
@@ -1368,6 +1386,7 @@ mod restart_durability_tests {
                 stopped_by: None,
                 reason: None,
                 token_usage: None,
+                model_unavailable: None,
             }),
         );
         assert!(fold.queued_inputs.is_empty());

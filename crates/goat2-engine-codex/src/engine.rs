@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
     ProviderTarget, RequestAnswer, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec,
-    SteerResult, TerminalLaunch, TurnOutcome, TurnSettings, TurnStartResult,
+    SteerResult, SteerStatus, TerminalLaunch, TurnOutcome, TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -26,9 +26,9 @@ use tokio::time::Instant;
 use crate::approvals::{self, SessionAllowance, WaitingCtx};
 use crate::attachments::{self, AttachmentResolver};
 use crate::contract::{
-    EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, ItemId, ProviderRequestKind,
-    RequestId, RequestKind, RequestOutcome, RuntimeMode, ThreadId, TurnItem, TurnItemBody,
-    TurnItemStatus,
+    EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, InputId, ItemId,
+    ProviderRequestKind, RequestId, RequestKind, RequestOutcome, RuntimeMode, ThreadId, TurnItem,
+    TurnItemBody, TurnItemStatus,
 };
 use crate::home_layout::{self, HomeLayout, Redactor};
 use crate::items::{self, ItemContext};
@@ -1911,6 +1911,11 @@ struct Owned {
     /// Items of this turn that completed: output for them arriving later is dropped (its
     /// stream state, cap and held-back tail are gone).
     completed: HashSet<String>,
+    /// Accepted steers of this turn awaiting Codex's `item/completed` `userMessage` echo, keyed
+    /// by `clientUserMessageId` (first input id of the steer batch).
+    accepted_steers: HashMap<String, Vec<InputId>>,
+    /// `clientId` values whose `userMessage` item completed before `turn/steer` RPC returned.
+    consumed_client_ids: HashSet<String>,
 }
 
 enum DispatchPhase {
@@ -3668,6 +3673,7 @@ impl Actor {
                         ));
                         self.owned = Some(owned);
                     } else {
+                        self.cancel_unread_steers(&host_turn, owned.accepted_steers);
                         self.decline_waiting_steers(&host_turn);
                         self.emit(EngineEvent::TurnFinished {
                             turn_id: host_turn,
@@ -3718,6 +3724,36 @@ impl Actor {
                 }
                 if let Some(id) = n.item.id() {
                     self.file_change_kinds.remove(id);
+                }
+                if let crate::protocol::server::ThreadItem::UserMessage {
+                    client_id: Some(cid),
+                    ..
+                } = &n.item
+                {
+                    let completed_steer = if let Some(owned) =
+                        self.owned.as_mut().filter(|o| o.turn_id == n.turn_id)
+                    {
+                        if let Some(input_ids) = owned.accepted_steers.remove(cid) {
+                            Some((owned.host_turn.clone(), input_ids))
+                        } else {
+                            let in_flight = self.steers.values().any(|s| {
+                                s.inputs.first().is_some_and(|i| i.input_id.as_str() == cid)
+                            });
+                            if in_flight {
+                                owned.consumed_client_ids.insert(cid.clone());
+                            }
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((turn_id, input_ids)) = completed_steer {
+                        self.emit(EngineEvent::SteerUpdated {
+                            turn_id,
+                            input_ids,
+                            status: SteerStatus::Completed,
+                        });
+                    }
                 }
                 if let crate::protocol::server::ThreadItem::Sleep { id, .. } = &n.item {
                     self.emit(EngineEvent::ToolWait {
@@ -4294,6 +4330,25 @@ impl Actor {
 
     /// Ends a run held for its goal's next turn, with `outcome` or the outcome its last turn
     /// ended with (v1 settleGoalHold, CodexAdapterV2.ts:5632-5645).
+    /// Cancel any accepted steers that never received a `userMessage` completion echo before
+    /// the turn ended, matching Claude and Pi so unconfirmed steers are never silently dropped.
+    fn cancel_unread_steers(&mut self, host_turn: &str, accepted: HashMap<String, Vec<InputId>>) {
+        if accepted.is_empty() {
+            return;
+        }
+        let mut remaining: Vec<(String, Vec<InputId>)> = accepted.into_iter().collect();
+        remaining.sort_by(|a, b| a.0.cmp(&b.0));
+        for (_, input_ids) in remaining {
+            self.emit(EngineEvent::SteerUpdated {
+                turn_id: host_turn.to_string(),
+                input_ids,
+                status: SteerStatus::Cancelled {
+                    reason: "The turn ended before Codex read the message.".into(),
+                },
+            });
+        }
+    }
+
     fn settle_hold(&mut self, outcome: Option<TurnOutcome>) {
         let Some(owned) = self.owned.take_if(|o| o.hold.is_some()) else {
             return;
@@ -4301,6 +4356,7 @@ impl Actor {
         let Some((held, _)) = owned.hold else {
             return;
         };
+        self.cancel_unread_steers(&owned.host_turn, owned.accepted_steers);
         self.decline_waiting_steers(&owned.host_turn);
         self.emit(EngineEvent::TurnFinished {
             turn_id: owned.host_turn,
@@ -4393,6 +4449,8 @@ impl Actor {
                         positions: HashMap::new(),
                         outputs: HashMap::new(),
                         completed: HashSet::new(),
+                        accepted_steers: HashMap::new(),
+                        consumed_client_ids: HashSet::new(),
                     });
                     self.announce();
                     self.finish_dispatch(TurnStartResult::Accepted {
@@ -5318,8 +5376,35 @@ impl Actor {
                         reason: error.to_string(),
                     },
                 };
+                let accepted = matches!(answer, SteerResult::Accepted);
                 if let Some(reply) = waiting.reply.take() {
                     let _ = reply.send(answer);
+                }
+                if accepted
+                    && let Some(cid) = waiting.inputs.first().map(|i| i.input_id.to_string())
+                {
+                    let input_ids: Vec<InputId> =
+                        waiting.inputs.iter().map(|i| i.input_id.clone()).collect();
+                    let completed_now =
+                        if let Some(owned) = self.owned.as_mut().filter(|o| {
+                            o.host_turn == waiting.turn_id || o.turn_id == waiting.turn_id
+                        }) {
+                            if owned.consumed_client_ids.remove(&cid) {
+                                Some((owned.host_turn.clone(), input_ids))
+                            } else {
+                                owned.accepted_steers.insert(cid, input_ids);
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                    if let Some((turn_id, input_ids)) = completed_now {
+                        self.emit(EngineEvent::SteerUpdated {
+                            turn_id,
+                            input_ids,
+                            status: SteerStatus::Completed,
+                        });
+                    }
                 }
             }
         }
@@ -5366,6 +5451,8 @@ impl Actor {
                         positions: HashMap::new(),
                         outputs: HashMap::new(),
                         completed: HashSet::new(),
+                        accepted_steers: HashMap::new(),
+                        consumed_client_ids: HashSet::new(),
                     });
                     if started {
                         self.announce();

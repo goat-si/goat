@@ -2,30 +2,32 @@ import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
+import { hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
 
 export const GOAT_BOT_COLLAPSE_MAX_CHARS = 500;
 export const GOAT_BOT_COLLAPSE_MAX_LINES = 12;
 export const GOAT_BOT_COLLAPSE_MAX_HEIGHT = 240;
 
 /**
- * Long non-streaming bot replies (over ~500 chars or 12 lines, when not already accompanied by
- * `GoatBotDocumentCard`) fold cleanly in-place with a subtle fade and a neutral Show more toggle.
+ * Long non-streaming bot replies (over ~500 chars or 12 lines, headings or not) fold cleanly
+ * in-place with a subtle fade and a neutral Show more toggle.
+ * A reply holding a live visual never folds: the fold would clip the chart or page.
  */
 export function shouldCollapseGoatBotBubble(input: {
   readonly text: string;
   readonly streaming?: boolean;
-  readonly hasDocumentCard?: boolean;
 }): boolean {
-  if (input.streaming === true || input.hasDocumentCard === true) return false;
+  if (input.streaming === true) return false;
   const trimmed = input.text.trim();
-  if (trimmed.length > GOAT_BOT_COLLAPSE_MAX_CHARS) return true;
-  return trimmed.split("\n").length > GOAT_BOT_COLLAPSE_MAX_LINES;
+  const long =
+    trimmed.length > GOAT_BOT_COLLAPSE_MAX_CHARS ||
+    trimmed.split("\n").length > GOAT_BOT_COLLAPSE_MAX_LINES;
+  return long && !hasGoatBotLiveVisual(trimmed);
 }
 
 export function GoatBotCollapsibleBubble(props: {
   readonly text: string;
   readonly streaming?: boolean;
-  readonly hasDocumentCard?: boolean;
   /** Matches the surface the fade blends into: inside a bot bubble or over the screen background. */
   readonly fadeSurface?: "bubble" | "screen";
   readonly children: ReactNode;
@@ -35,7 +37,6 @@ export function GoatBotCollapsibleBubble(props: {
   const collapsible = shouldCollapseGoatBotBubble({
     text: props.text,
     streaming: props.streaming,
-    hasDocumentCard: props.hasDocumentCard,
   });
 
   if (!collapsible) return <>{props.children}</>;

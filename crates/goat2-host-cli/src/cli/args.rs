@@ -573,6 +573,7 @@ fn parse_connect(args: &[String], json: bool) -> Result<CliCommand, ParseError> 
         }
         "leave" => parse_connect_leave(rest, json),
         "revoke" => parse_connect_revoke(rest, json),
+        "redeem" => parse_connect_redeem(rest, json),
         other if other.starts_with('-') => Err(ParseError::new(
             "invalid_arguments",
             format!("unknown option for connect: {other}"),
@@ -581,7 +582,7 @@ fn parse_connect(args: &[String], json: bool) -> Result<CliCommand, ParseError> 
         other => Err(ParseError::new(
             "invalid_arguments",
             format!(
-                "unknown connect subcommand '{other}'; expected status, invite, join, login, logout, unbind, leave, or revoke"
+                "unknown connect subcommand '{other}'; expected status, invite, join, login, logout, unbind, leave, revoke, or redeem"
             ),
             json,
         )),
@@ -791,6 +792,76 @@ fn parse_connect_login(args: &[String], json: bool) -> Result<CliCommand, ParseE
         provider,
         login_url,
         wait,
+    }))
+}
+
+fn parse_connect_redeem(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let mut code: Option<String> = None;
+    let mut login_url: Option<String> = None;
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        match arg.as_str() {
+            "--login-url" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--login-url requires a URL",
+                        json,
+                    ));
+                };
+                login_url = Some(
+                    validate_login_url(val)
+                        .map_err(|msg| ParseError::new("invalid_login_url", msg, json))?,
+                );
+                idx += 1;
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--login-url=") {
+                    login_url = Some(
+                        validate_login_url(val)
+                            .map_err(|msg| ParseError::new("invalid_login_url", msg, json))?,
+                    );
+                } else if other.starts_with('-') {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        format!("unknown option for connect redeem: {other}"),
+                        json,
+                    ));
+                } else {
+                    if code.is_some() {
+                        return Err(ParseError::new(
+                            "invalid_arguments",
+                            "usage: goat2 connect redeem <GOAT-XXXX-XXXX> [--login-url <url>]",
+                            json,
+                        ));
+                    }
+                    let Some(normalized) = goat2_contracts::normalize_early_access_code(other)
+                    else {
+                        // Never echo raw invite code input in parse errors.
+                        return Err(ParseError::new(
+                            "invalid_early_access_code",
+                            "invalid early-access invite code; expected GOAT-XXXX-XXXX",
+                            json,
+                        ));
+                    };
+                    code = Some(normalized);
+                }
+                idx += 1;
+            }
+        }
+    }
+    let Some(code) = code else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "usage: goat2 connect redeem <GOAT-XXXX-XXXX> [--login-url <url>]",
+            json,
+        ));
+    };
+    Ok(CliCommand::Connect(ConnectCommand::Redeem {
+        code,
+        login_url,
     }))
 }
 

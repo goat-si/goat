@@ -1,3 +1,4 @@
+import { useWelcomeDefault } from "../onboarding/useWelcomeDefault.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 // Thread mode (T0 1N65-1, T1 1NEM-1, T4 1OXX-1). The boards were redrawn from GOAT v1 code
@@ -16,19 +17,22 @@ import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage 
 import { setupSkipCommand } from "./setupRetry.ts";
 import { TimelineReplaySkeleton, useSettledLines } from "./settledLines.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
+import { PressureHoldBanner } from "./PressureHoldBanner.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useMachineInterest, useMachineOpenState, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { keyMachine, resolveLauncherOwnerKey, resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyNodeId, threadKeyParts } from "../host/threadIdentity.ts";
 import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, stopParentBackgroundWork, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import { composerStopButtonProps, usePersistentComposerStop } from "./usePersistentComposerStop.ts";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
-import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown } from "@goat2/contracts-rs";
+import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";
-import { quietCardsEqual } from "./quietCards.ts";
+import { SidebarCardsFlushContext, useSidebarCards } from "./useSidebarCards.ts";
+import { listCardOf, marksOf } from "./listCards.ts";
+export { listCardsOf } from "./listCards.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../host/steerHandoff.ts";
@@ -38,13 +42,12 @@ import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
 import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } from "../settings/bot/botThreadsVisibility.ts";
 import { BotCodingFold } from "./BotCodingFold.tsx";
-import { hiddenAsBotConversation } from "./botCodingFold.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { subscribeModelPickerToggle } from "../ui-state/v1ShortcutsDispatch.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
-import { ReadVisits, excerptKey, isThreadUnread, type ReadPosition } from "./readState.ts";
+import { ReadVisits, excerptKey, type ReadPosition } from "./readState.ts";
 import {
   clearThreadManualUnread,
   getManualUnreadThreadIds,
@@ -54,12 +57,13 @@ import {
 } from "./useReadBaselines.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
-import { DEFAULT_SELECTION, ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
+import { ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
 import { useMachineProviders } from "../providers/machineProviders.ts";
 import { useRemoteMoreThreadCommands, useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
+import { useSidebarSyncStatus } from "./sidebarSyncStatus.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
 import { useAgents, useAgentsSelect } from "../agents/useAgents.ts";
 import { AgentsSurface } from "../agents/AgentsSurface.tsx";
@@ -70,6 +74,7 @@ import { useManualCompaction } from "./useManualCompaction.ts";
 import { deriveStatusBanners, StatusBanners } from "./StatusBanners.tsx";
 import { useWebLocale, webT } from "../i18n/index.ts";
 import { WorkspaceRestoreBanner } from "@v1/surfaces";
+import { WorktreeHandoff, WorktreeHandoffResult } from "./WorktreeHandoff";
 import { createStopAgentsPort } from "../agents/stopAgents.ts";
 import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
 import { AgentDetail, agentName, type LoadAgentDetail } from "../agents/AgentDetail.tsx";
@@ -204,60 +209,6 @@ function NativeAgentView({ initial, client, onParent, providers }: { initial: Ag
   return <V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}><AgentDetail agent={agent} visible nativeMain provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} loadDetail={load} onBack={onParent} onOpenThread={onParent} /></V1Boundary>;
 }
 
-// A card shown with this client's unread flag: one copy per card object and flag, so the sidebar's per-card shell cache
-// (seam sidebar/cardShell.ts) still hits and an unread card is not decoded again on every card frame.
-const unreadCopies = new WeakMap<ThreadCard, ThreadCard>();
-function withUnread(card: ThreadCard, unread: boolean): ThreadCard {
-  const hit = unreadCopies.get(card);
-  if (hit && (hit.unread ?? false) === unread) return hit;
-  const copy = { ...card, unread };
-  unreadCopies.set(card, copy);
-  return copy;
-}
-// Each card's unread flag with what it was decided from (that thread's read position and first-seen answer, the host
-// read-state flag, whether it is the open thread): only cards that changed, or whose read state did, are decided again
-// (10,000 threads made the full pass a large share of each sidebar update, mesh-30).
-const unreadDecided = new WeakMap<ThreadCard, { readonly position: unknown; readonly firstSeen: unknown; readonly host: boolean; readonly open: boolean; readonly manual: boolean; readonly unread: boolean }>();
-function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parameters<typeof isThreadUnread>[2], manualUnread: ReadonlySet<string>): boolean {
-  const key = threadKey(card.id, card.machine);
-  const position = marks.positions[key];
-  const firstSeen = marks.firstSeen[key];
-  const open = key === activeThreadId;
-  const manual = manualUnread.has(key);
-  const hit = unreadDecided.get(card);
-  if (hit && hit.position === position && hit.firstSeen === firstSeen && hit.host === marks.hostReadState && hit.open === open && hit.manual === manual) return hit.unread;
-  const unread = manual ? true : isThreadUnread(card, activeThreadId, marks);
-  unreadDecided.set(card, { position, firstSeen, host: marks.hostReadState, open, manual, unread });
-  return unread;
-}
-
-/** The thread sidebar's cards: thread cards (not bots or archived ones) with this client's unread flag (readState.ts). */
-type ListReadState = Pick<UiState, "readPositions" | "firstSeenAnswers" | "hostReadState" | "threadId">;
-const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
-/** One card as the list shows it, or null when the list leaves it out. Bot conversations stay out unless this device's
- * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on: a bot's own thread,
- * the threads under it that are not coding work, and its coding work while it runs (the "Bots · N running" line at the
- * top shows that, BotCodingFold.tsx; botCodingFold.ts walks the lineage). */
-function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>, live: ThreadCard = c): ThreadCard | null {
-  if (c.archivedAt) return null;
-  if (!showBotConversations && (c.kind === "bot" || hiddenAsBotConversation(c, cards))) return null;
-  const unread = unreadOf(live, ui.threadId, marks, manualUnread);
-  return unread === (c.unread ?? false) ? c : withUnread(c, unread);
-}
-/** live: the store's current cards, when cards is the sidebar's quiet copy (quietCards.ts): a running row keeps its
- * quiet card for what it draws, but read state is decided on the current card, so reading a running thread clears its
- * unread mark at once (GOAT 1 decides unread on the visit, not on the quiet shell). */
-export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>, showBotConversations = false, live: Readonly<Record<string, ThreadCard>> = cards): Record<string, ThreadCard> {
-  const out: Record<string, ThreadCard> = {};
-  const marks = marksOf(ui);
-  for (const key in cards) {
-    const c = cards[key];
-    if (c === undefined) continue;
-    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations, cards, live[key] ?? c);
-    if (shown !== null) out[threadKey(c.id, c.machine)] = shown;
-  }
-  return out;
-}
 const HIDDEN_PREPARE_MS = 1000;
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
@@ -285,6 +236,26 @@ const visits = new ReadVisits<ReadPosition>();
 /** Refusal reasons meaning the host does not serve mark_read at all (lane C: unavailable/not_available; the demo host). */
 const HOST_WITHOUT_READ_STATE = new Set(["not_available", "fake_host_unsupported"]);
 
+const MAIN_COMPOSER_SELECTORS = [
+  '[data-chat-column] [data-chat-composer-area] [data-goat2-composer-editor="true"]',
+  '[data-chat-column] [data-chat-composer-area] [role="textbox"]',
+  '[data-chat-column] [data-chat-composer-area] textarea',
+  '[data-chat-column] [data-goat2-composer-editor="true"]',
+  '[data-chat-column] [role="textbox"]',
+  '[data-chat-column] textarea.goat2-input',
+  '[data-chat-column] textarea',
+] as const;
+
+export function queryMainComposerInput(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  for (const selector of MAIN_COMPOSER_SELECTORS) {
+    for (const candidate of document.querySelectorAll<HTMLElement>(selector)) {
+      if (!candidate.closest("[data-side-chat-surface]")) return candidate;
+    }
+  }
+  return null;
+}
+
 export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, sidebarOpen: sidebarOpenProp, sidebarOverlay = false, onDismissOverlay, sidebarWidth: sidebarWidthProp, bellCount: bellCountProp, activityActive: activityActiveProp, onToggleActivity: onToggleActivityProp, activityShortcutLabel: activityShortcutLabelProp }: {
   ui: UiState; setUi: (p: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void; rail: ReactNode; lights: ReactNode; stamp: ReactNode; toggleSidebar: () => void;
   sidebarOpen?: boolean; sidebarOverlay?: boolean; onDismissOverlay?: () => void;
@@ -306,10 +277,17 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // PERF-P0-05: no subscription to the whole cards map here. The open card, the thread-scoped cards (threadScopedCards.ts:
   // they change only with a card related to the open thread) and the sidebar's own subscription (ThreadSidebarCards)
   // keep another thread's card frame from re-rendering the open timeline.
-  const snap = useHostSelector((s) => ({ cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
+  const snap = useHostSelector((s) => ({ cardsCaughtUp: cardsSettled(s.state), localCardsCaughtUp: s.state.cardsCaughtUp, fromCache: s.fromCache, connection: s.connection }));
+  const sidebarSyncStatus = useSidebarSyncStatus({
+    connection: snap.connection,
+    localCardsCaughtUp: snap.localCardsCaughtUp,
+    fromCache: snap.fromCache,
+  });
   const modeLocale = useWebLocale();
   const selected = useHostSelector((s) => ui.threadId ? s.state.cards[ui.threadId] ?? null : null, Object.is);
-  const threadCards = useHostSelector((s) => s.state.cards, threadScopedCardsEqual(selected));
+  // A true new-thread draft has no thread relationships to resolve; the sidebar subscribes separately.
+  // Keep the full map while an id is pending so remote handoff and selection can resolve as cards arrive.
+  const threadCards = useHostSelector((s) => ui.threadId === null ? EMPTY_CARDS : s.state.cards, threadScopedCardsEqual(selected));
   // The machine of an open remote thread whose card has not arrived (RemoteThreadPending), by value.
   const pendingMachine = useHostSelector((s) => ui.threadId === null ? null : keyMachine(s.state.cards, ui.threadId), (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name);
   const selectedKey = selected ? threadKey(selected.id, selected.machine) : null;
@@ -463,9 +441,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       if (key === "focus-main") {
         // PRD part3/side-chat.md section 6 (shift+Esc): from anywhere in a side chat tab back to the main composer.
         const at = document.activeElement;
-        const main =
-          document.querySelector<HTMLElement>('[data-chat-column] [role="textbox"][aria-label="Message"]') ??
-          document.querySelector<HTMLTextAreaElement>('[data-chat-column] textarea[aria-label="Message"]');
+        const main = queryMainComposerInput();
         if (!(at instanceof Element) || !at.closest("[data-side-chat-surface]") || !main) return;
         event.preventDefault();
         main.focus();
@@ -682,7 +658,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     <P.ThreadSidebarCol
       top={<>
         <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
-        {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={webT(snap.connection === "closed" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, modeLocale)} />}
         {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
       </>}
       search={<><V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
@@ -691,7 +666,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       </V1Boundary>
       {/* D5: every bot's running coding work as one collapsed line above the list (BotCodingFold.tsx). */}
       <BotCodingFold activeThreadId={ui.threadId} onOpenThread={open} /></>}
-      list={<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflowX: "hidden", overflowY: "auto" }}>
+      list={<><V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflowX: "hidden", overflowY: "auto" }}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
         <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
           sidebarView={effectiveActivityActive ? "activity" : "projects"}
@@ -735,7 +710,20 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           }}
           onError={setSidebarError}
           onMarkRead={markRead} />
-      </V1Boundary>}
+      </V1Boundary>
+      {sidebarSyncStatus !== null && (
+        <div
+          data-sidebar-sync-status={sidebarSyncStatus}
+          role="status"
+          aria-live="polite"
+          style={{
+            borderTop: "0.5px solid var(--goat2-card-border, #E2E2E2)",
+            flexShrink: 0,
+          }}
+        >
+          <P.UpdatingLine text={webT(sidebarSyncStatus === "disconnected" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, modeLocale)} />
+        </div>
+      )}</>}
     />
   ) : null;
   const inlineSidebarOpen = effectiveSidebarOpen && !sidebarOverlay;
@@ -1014,11 +1002,15 @@ const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = Object.freeze({});
 /** The sidebar list with its own cards subscription (PERF-P0-05): a card change re-renders the list, not ThreadMode. */
 function ThreadSidebarCards({ ui, manualUnread, showBotConversations, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean }) {
   // GOAT 1 quiet shells (quietCards.ts): a running thread's routine frame keeps the cards the sidebar has.
-  const cards = useHostSelector((s) => s.state.cards, quietCardsEqual);
   const client = useClient();
+  const visualInputs: unknown[] = [ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations];
+  for (const [key, value] of Object.entries(props)) {
+    if (typeof value !== "function") visualInputs.push(key, value);
+  }
+  const { cards, flush, project } = useSidebarCards(client, visualInputs);
   // Read state is decided on the live cards whenever the list is derived (a read mark, a non-quiet frame).
-  const listCards = useMemo(() => listCardsOf(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
-  return <ThreadSidebarList cards={listCards} {...props} />;
+  const listCards = useMemo(() => project(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, project, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
+  return <SidebarCardsFlushContext.Provider value={flush}><ThreadSidebarList cards={listCards} {...props} /></SidebarCardsFlushContext.Provider>;
 }
 
 export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane }: {
@@ -1100,6 +1092,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (sideChatOf && cardId !== null && sideChat.takeComposerFocus(cardId)) inputRef.current?.focus();
   }, [sideChatOf, cardId]);
   const [error, setError] = useState<string | null>(null);
+  const [handoffFeedback, setHandoffFeedback] = useState<{ threadId: string; result: WorktreeMcpHandoffResult } | null>(null);
   const [stoppingHeldTurn, setStoppingHeldTurn] = useState(false);
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const [checkoutBranchState, setCheckoutBranchState] = useState<{ readonly cwd: string; readonly branch: string | null } | null>(null);
@@ -1226,10 +1219,11 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   // Gap G9 / G16: once the thread has started, its provider is locked unless the host advertises `providerHandoff: true`
   // and both providers support context handoff; a new thread picks freely.
   const providerLock = useProviderLock(card);
-  // Until the person picks (or a project applies its model), a new thread runs the catalog's default (defaultSelection).
+  // A draft starts without a model until a person or project supplies one.
   const [pickedNewSelection, setPickedNewSelection] = useState<{ machine: string; selection: Selection } | null>(null); const selectionMachine = newTarget.selectionMachineKey; const setNewSelection = (selection: Selection | null) => setPickedNewSelection(selection ? { machine: selectionMachine, selection } : null);
-  const newSelection = selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null);
-  const displayedSelection = card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection ?? DEFAULT_SELECTION;
+  const savedDefault = useWelcomeDefault();
+  const newSelection = selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null, savedDefault) ?? (newTarget.machine ? null : savedDefault);
+  const displayedSelection = card ? modelChange.selection ?? card.engine.modelSelection : newSelection;
   const usage = useProviderUsage(displayedSelection);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
   const locale = useWebLocale();
@@ -1284,7 +1278,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const planModeEnabled = interactionModeAvailable({
     bot: card?.kind === "bot",
     remote: Boolean(card ? card.machine : newTarget.machine),
-    supported: providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId)?.planMode?.supported === true,
+    supported: providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId)?.planMode?.supported === true,
   });
   const interactionMode = !planModeEnabled ? "default" : card
     ? (interactionPending?.threadId === card.id ? interactionPending.mode : effectiveCardMode)
@@ -1572,13 +1566,13 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       return true;
     });
   }, [sideChatOf, hidden, splitPane]);
-  const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId);
+  const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
   const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.machine ? null : (newTarget.cwd ?? null));
   // Workspace provider commands are listed by this host for a folder; a remote thread's folder is on its machine.
   const workspaceCommands = useV1ProviderCommands(activeProvider, card?.machine ? null : providerCwd);
   const engineSelection = card?.engine.modelSelection ?? displayedSelection;
-  const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection.instanceId) ?? null;
+  const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection?.instanceId) ?? null;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
   const modelPending = useModelChangePending(card?.id ?? null);
@@ -1907,7 +1901,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         </div>
       )}
       <div ref={attachComposerArea} data-chat-composer-area="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
-        <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={card.id} threadId={card.id} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
+        <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
+        {handoffFeedback && handoffFeedback.threadId === viewId && <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={() => setHandoffFeedback(null)} />}
+        {card && card.workspace && !card.workspace.worktreePath && !running && !card.archivedAt && <WorktreeHandoff key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} command={body => client.command(body)} onComplete={result => setHandoffFeedback({ threadId: threadKey(card.id, card.machine), result })} />}
+        {card && <PressureHoldBanner threadId={card.id} machine={card.machine} />}
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}
@@ -1976,8 +1973,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
-          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT("thread.composerPlaceholder", undefined, locale)} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
-            {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords } : {})}
+          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor draftIdentity={`${keepsSideDraft ? "side" : "thread"}:${card?.id ?? "new"}:${editing ?? "draft"}`} ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT("thread.composerPlaceholder", undefined, locale)} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
+            {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords, draftChips: composer.draftChips, onDraftChipsChange: composer.setDraftChips } : {})}
             onChange={editing !== null ? setEditingDraft : (text) => { dock.onInput(text); workspaceCommands.refresh(); }} onSubmit={(opts) => void submit(opts)}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}

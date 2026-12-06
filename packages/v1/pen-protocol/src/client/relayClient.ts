@@ -45,7 +45,12 @@ export interface RelaySocketLike {
   ): void;
 }
 
-export type RelaySocketFactory = (url: string) => RelaySocketLike;
+export interface RelayDialOptions {
+  /** Extra HTTP upgrade headers (e.g. `Authorization: Bearer <entitlement>`). Never placed in URL query params. */
+  readonly headers?: Readonly<Record<string, string>> | undefined;
+}
+
+export type RelaySocketFactory = (url: string, options?: RelayDialOptions) => RelaySocketLike;
 
 export interface RelayLink {
   readonly relay: string;
@@ -88,13 +93,20 @@ export function dialRelay(options: {
   readonly nodeId: string;
   readonly factory: RelaySocketFactory;
   readonly clock: Clock;
+  /** Optional signed Ed25519 entitlement JWT sent via `Authorization: Bearer <token>` upgrade header. */
+  readonly entitlementToken?: string | undefined;
 }): PendingDial {
   if (!RELAY_ORIGIN.test(options.relay)) {
     throw new PenError("relay-url", "a relay is a wss origin (ws only on a loopback host)");
   }
   if (!/^[a-z2-7]{26}$/.test(options.nodeId))
     throw new PenError("node-id", "a node id is 26 base32 characters");
-  const socket = options.factory(options.relay + "/v1/client/" + options.nodeId);
+  const token = options.entitlementToken?.trim();
+  const url = options.relay + "/v1/client/" + options.nodeId;
+  const socket =
+    token && token.length > 0
+      ? options.factory(url, { headers: { Authorization: "Bearer " + token } })
+      : options.factory(url);
   socket.binaryType = "arraybuffer";
   const link = new Link(options.relay, socket, options.clock);
   return { opened: link.opened, abandon: () => link.abandon() };

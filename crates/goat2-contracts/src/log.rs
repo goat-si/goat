@@ -87,6 +87,8 @@ pub enum LogEvent {
     InputDelivered(InputDelivered),
     #[serde(rename = "input.steering")]
     InputSteering(InputSteering),
+    #[serde(rename = "input.steer_read")]
+    InputSteerRead(InputSteerRead),
     #[serde(rename = "run.started")]
     RunStarted(RunStarted),
     #[serde(rename = "run.accepted")]
@@ -113,7 +115,7 @@ pub enum LogEvent {
 
 impl LogEvent {
     /// Every wire `type` tag, in declaration order.
-    pub const TYPE_TAGS: [&'static str; 18] = [
+    pub const TYPE_TAGS: [&'static str; 19] = [
         "goal.updated",
         "thread.created",
         "thread.changed",
@@ -121,6 +123,7 @@ impl LogEvent {
         "input.changed",
         "input.delivered",
         "input.steering",
+        "input.steer_read",
         "run.started",
         "run.accepted",
         "item.completed",
@@ -144,6 +147,7 @@ impl LogEvent {
             Self::InputChanged(_) => "input.changed",
             Self::InputDelivered(_) => "input.delivered",
             Self::InputSteering(_) => "input.steering",
+            Self::InputSteerRead(_) => "input.steer_read",
             Self::RunStarted(_) => "run.started",
             Self::RunAccepted(_) => "run.accepted",
             Self::ItemCompleted(_) => "item.completed",
@@ -178,6 +182,7 @@ impl LogEvent {
         match self {
             Self::InputDelivered(e) => Some(&e.run_id),
             Self::InputSteering(e) => Some(&e.run_id),
+            Self::InputSteerRead(e) => Some(&e.run_id),
             Self::RunStarted(e) => Some(&e.run_id),
             Self::RunAccepted(e) => Some(&e.run_id),
             Self::ItemCompleted(e) => Some(&e.run_id),
@@ -295,6 +300,21 @@ fn present_request_hash<'de, D: serde::Deserializer<'de>>(
     Ok(Some(value))
 }
 
+fn serialize_workspace_handoff_id<S: serde::Serializer>(
+    value: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if let Some(value) = value
+        && (value.len() != 64
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    {
+        return Err(serde::ser::Error::custom("invalid workspace handoff id"));
+    }
+    value.serialize(serializer)
+}
+
 /// `thread.changed`: only the fields that changed are present.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -388,6 +408,16 @@ pub struct ThreadChanged {
     #[ts(optional)]
     #[schemars(with = "Option<crate::ThreadWorkspace>")]
     pub workspace: Option<Option<crate::ThreadWorkspace>>,
+    /// Durable correlation for the handoff that wrote this workspace, absent on ordinary changes.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_request_hash",
+        serialize_with = "serialize_workspace_handoff_id"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub workspace_handoff_id: Option<String>,
     #[serde(
         default,
         deserialize_with = "crate::serde_util::present_nullable",
@@ -644,6 +674,11 @@ pub struct InputAccepted {
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(type = "true", optional)]
     pub starts_run: bool,
+    /// `send_input.modelOverride`: this input's reply runs on that model, alone in its run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<crate::ReplyModelOverride>")]
+    #[schemars(with = "Option<crate::ReplyModelOverride>")]
+    pub model_override: Option<Box<crate::ReplyModelOverride>>,
 }
 
 /// `input.changed`: a person edited an input that is still queued (`edit_queued`,
@@ -722,6 +757,24 @@ pub struct InputDelivered {
 pub struct InputSteering {
     pub input_id: InputId,
     /// The active run the steer goes into.
+    pub run_id: RunId,
+}
+
+/// `input.steer_read`: the engine confirmed it consumed an accepted steer during the active run
+/// (`EngineEvent::SteerUpdated` `Completed`). Removing the input from `Fold.steeredInputs`
+/// durably distinguishes steers the engine already read from accepted-but-unread steers that
+/// must still be held for resend on a host crash/restart.
+///
+/// Downgrade / rollback behavior: because `input.steer_read` is an additive format-v1 event, an
+/// older build that does not know this tag skips the line as [ParsedLine::Unknown] without parse
+/// error (see [parse_log_line]). Before compaction, that older build conservatively leaves the
+/// steer in `Fold.steeredInputs` until the next `run.started` (or restart hold) rather than
+/// dropping it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InputSteerRead {
+    pub input_id: InputId,
+    /// The active run whose engine consumed the steer.
     pub run_id: RunId,
 }
 
@@ -806,6 +859,10 @@ pub struct EngineTurnRef {
 pub struct RunAccepted {
     pub run_id: RunId,
     pub engine_turn_ref: EngineTurnRef,
+    /// What this run's reply runs on, written by a host with the bot model policy on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub actual_execution: Option<Box<crate::ActualExecution>>,
 }
 
 /// Engine location of an item: `(turnId, itemId)` inside the engine's own record.
@@ -1092,6 +1149,9 @@ crate::open_enum! {
         Person => "person",
         Host => "host",
         Engine => "engine",
+        /// The host stopped the run because its bot's tools were narrowed (v1 `task.cancelled`
+        /// "Stopped: <name>'s tools changed", `channelBotToolRevocation.ts:7-48` @ 916b5ccc1b2).
+        ToolsChanged => "tools_changed",
     }
 }
 
@@ -1119,6 +1179,10 @@ pub struct RunFinished {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub token_usage: Option<Box<crate::ThreadTokenUsageSnapshot>>,
+    /// A run that failed before anything was sent because its model cannot run: the one cause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_unavailable: Option<Box<crate::ModelUnavailable>>,
 }
 
 /// `child.started` (parent log).
@@ -1180,7 +1244,7 @@ pub struct UserNotified {
     #[ts(optional)]
     pub source: Option<NotificationSource>,
     /// A stalled worker this notice is about (`source: "watchdog"`): the UI offers Stop
-    /// (`stop_thread`) and Wait (`work_stall_wait`) on it.
+    /// (`work_stall_stop`) and Wait (`work_stall_wait`) on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stall: Option<WorkStall>,
@@ -1589,6 +1653,11 @@ pub struct QueuedInput {
     #[ts(optional)]
     #[schemars(with = "CreationSource")]
     pub creation_source: Option<CreationSource>,
+    /// Copied from `input.accepted.modelOverride` and kept with the entry like the sender note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<crate::ReplyModelOverride>")]
+    #[schemars(with = "Option<crate::ReplyModelOverride>")]
+    pub model_override: Option<Box<crate::ReplyModelOverride>>,
 }
 
 /// Inputs held by a `resend` request. `request.resolved` outcome `resend` returns them to the

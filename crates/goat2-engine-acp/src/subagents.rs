@@ -1085,11 +1085,19 @@ impl SubagentTracker {
 
     /// The agent process ended: every subagent still running is interrupted.
     pub fn exited(&mut self, out: &mut Vec<EngineEvent>) {
+        self.interrupt_all(out);
+    }
+
+    /// Interrupt every non-terminal subagent (including carryover subagents from earlier turns)
+    /// and clear all pending child/delegation/held-tool buffers (T3Code #49409).
+    pub fn interrupt_all(&mut self, out: &mut Vec<EngineEvent>) {
         self.interrupt_where(|_| true, out);
         self.prune();
         self.pending_child.clear();
         self.child_states.clear();
         self.delegations.clear();
+        self.held_tools.clear();
+        self.launch_tools.clear();
     }
 
     fn interrupt_where(&mut self, matches: impl Fn(&Subagent) -> bool, out: &mut Vec<EngineEvent>) {
@@ -1973,5 +1981,55 @@ mod tests {
                 Some("turn-2 child tool")
             );
         }
+    }
+
+    #[test]
+    fn exited_clears_held_and_launch_tools() {
+        let flavor = crate::agents::antigravity::Antigravity::default();
+        let mut tracker = SubagentTracker::default();
+        tracker.configure(ThreadId::new("thread-1"), "antigravity", "antigravity");
+        tracker.set_session("root");
+        let mut projector = TurnProjector::new(
+            ThreadId::new("thread-1"),
+            "antigravity",
+            "root",
+            "turn-1",
+            0,
+        );
+        let mut out = Vec::new();
+        {
+            let mut turn = Some(TurnRef {
+                turn_id: "turn-1",
+                projector: &mut projector,
+            });
+            let launch = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_sub_1",
+                "title": "Run invoke_subagent",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"Role": "worker", "Prompt": "Do work"}
+            });
+            tracker.root_tool(&flavor, false, &launch, &mut turn, &mut out);
+        }
+        tracker.held_tools.insert(
+            "held-1".into(),
+            ToolState {
+                tool_call_id: "held-1".into(),
+                title: Some("Pending tool".into()),
+                status: Some("in_progress".into()),
+                ..Default::default()
+            },
+        );
+        tracker.launch_tools.insert("call_sub_1".into());
+        tracker.exited(&mut out);
+        assert!(
+            tracker.held_tools.is_empty(),
+            "held_tools must be cleared on exit"
+        );
+        assert!(
+            tracker.launch_tools.is_empty(),
+            "launch_tools must be cleared on exit"
+        );
     }
 }

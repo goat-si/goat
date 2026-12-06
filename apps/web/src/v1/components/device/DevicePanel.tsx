@@ -330,7 +330,7 @@ export function DevicePanel(props: {
           {
             hostId: host.id,
             label: host.label,
-            detail: t("deviceUi.discovery"),
+            detail: detail?.trim() ? detail : t("deviceUi.discovery"),
             incomplete,
           },
         ]
@@ -539,7 +539,7 @@ export function DevicePanel(props: {
                       tabIndex={state.hostStatus === "failed" ? 0 : undefined}
                     >
                       {state.hostStatus === "failed"
-                        ? t("settings.deviceSettings.attention")
+                        ? state.hostStatusDetail?.trim() || t("settings.deviceSettings.attention")
                         : "No simulators, emulators, or connected physical devices were found."}
                     </p>
                   </>

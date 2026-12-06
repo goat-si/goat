@@ -95,7 +95,7 @@
    (v1/index.css only pads .messages-timeline-scroll inside [data-chat-canvas], which those surfaces do not mount).
    Note: V1ThreadComposer sets its own fluid paddingInline directly on variant="thread" and variant="bot". */
 [data-v1] [data-goat2-timeline-root] {
-  container-type: inline-size;
+  container: goat2-markdown-pane / inline-size;
 }
 
 [data-v1] [data-goat2-timeline-root] .messages-timeline-scroll {
@@ -112,4 +112,129 @@
 /* Shared TopBar: keep History Back/Forward visible at narrow widths (e.g. 700px) so every screen keeps identical controls. */
 [data-v1] [data-topbar-history] > div {
   display: flex;
+}
+
+/* Markdown tables (owner report 2026-12-06: a Korean first column stacked one syllable per line, 슬 / 라 / 이 / 스).
+   v1 tables use word-break: normal, so Hangul may break between any two syllables and a Korean column's floor is one
+   syllable; a long inline-code token or a thread chip keeps its full width as its column's floor, and the auto table
+   layout then squeezes the Korean column to nothing. Cells keep Korean words whole (keep-all) and get a floor, inline
+   code may break anywhere so it never sets a wide floor, and chips cap their width and ellipsize. The table still fits its
+   lane (v1's width: 100%); only content wider than every column's floor scrolls inside the table's own scroll area.
+   v1's [data-redesign] 14px table type never reaches GOAT 2 (v1-css-scope.js scopes it under [data-v1] and the attribute
+   sits on <html>), so it is restored here. Selectors lead with [data-v1] so v1-css-scope.js keeps them as written. */
+[data-v1] .chat-markdown table {
+  font-size: 0.875rem;
+}
+
+[data-v1] .chat-markdown :is(th, td) {
+  min-width: 4.5rem;
+  max-width: 22rem;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  text-wrap: pretty;
+}
+
+[data-v1] .chat-markdown :is(th, td):has([data-markdown-math]) {
+  max-width: none;
+}
+
+/* GFM cells hold inline content only, so every code element in a cell is inline code. */
+[data-v1] .chat-markdown :is(th, td) code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+[data-v1] .chat-markdown :is(th, td) :is([data-markdown-thread-link], [data-markdown-conversation-link], .chat-markdown-file-link) {
+  max-width: min(15rem, 100%);
+}
+
+/* A quiet rounded frame with a tinted header for tables outside a bot reply's table card (.goat-bot-table draws its own
+   card, header tint and corner copy control). The frame is on the scroll area root (MarkdownTable's first child), so
+   the copy bar stays outside it and the table PNG (tablePng.ts paints the table element) is unchanged. */
+[data-v1] .chat-markdown:not(.goat-bot-table *) .chat-markdown-table-container > div:first-child {
+  border: 1px solid color-mix(in srgb, var(--contrast-border) 55%, transparent);
+  border-radius: 0.5rem;
+}
+
+[data-v1] .chat-markdown:not(.goat-bot-table *) thead th {
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+}
+
+[data-v1] .chat-markdown:not(.goat-bot-table *) :is(th, td):first-child {
+  padding-inline-start: 0.75rem;
+}
+
+[data-v1] .chat-markdown:not(.goat-bot-table *) :is(th, td):last-child {
+  padding-inline-end: 0.75rem;
+}
+
+[data-v1] .chat-markdown:not(.goat-bot-table *) tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* Narrow panes: the right panel (docked, or as a sheet in the v1 portal root) and every GOAT 2 timeline are named
+   inline-size containers, so Markdown there can follow the pane's width rather than the window's. inline-size
+   containment adds no layout containment, so fixed overlays and the panel's height and flex sizing are unchanged. */
+[data-v1] [data-right-panel-surface-content] {
+  container: goat2-markdown-pane / inline-size;
+}
+
+@container goat2-markdown-pane (max-width: 480px) {
+  [data-v1] .chat-markdown table {
+    font-size: 0.8125rem;
+  }
+
+  [data-v1] .chat-markdown:not(.goat-bot-table *) :is(th, td) {
+    padding: 0.375rem 0.5rem;
+  }
+
+  [data-v1] .chat-markdown :is(th, td) {
+    min-width: 4rem;
+    max-width: 14rem;
+  }
+
+  [data-v1] .chat-markdown :is(th, td) :is([data-markdown-thread-link], [data-markdown-conversation-link], .chat-markdown-file-link) {
+    max-width: min(11rem, 100%);
+  }
+}
+
+/* File and attachment Markdown previews in the right panel (FileMarkdownPreview.tsx:39, AttachmentFilePreview.tsx:326,
+   both read-only v1 lifts with ChatMarkdown className "mx-auto max-w-4xl px-6 py-5"): the fixed 24px / 20px padding
+   follows the pane instead. */
+[data-v1] [data-right-panel-surface-content] .chat-markdown.max-w-4xl.px-6 {
+  min-width: 0;
+  max-width: 100%;
+  padding-inline: clamp(12px, 4cqi, 24px);
+  padding-block: clamp(12px, 3cqi, 20px);
+}
+
+/* MarkdownTable's copy bar (-mx-1, MarkdownTable.tsx) leans 4px past its table, which in the right panel can add an
+   outer sideways scrollbar. The bot card's corner copy control (.goat-table-card-copy) is positioned and untouched. */
+[data-v1] [data-right-panel-surface-content] .chat-markdown-table-container > div:last-child:not(.goat-table-card-copy) {
+  margin-inline: 0;
+}
+
+/* The pull request description sits in a compact text-xs panel: headings and paragraph spacing step down with it. */
+[data-v1] [data-pr-detail-body] .chat-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 0.875rem 0 0.375rem;
+}
+
+[data-v1] [data-pr-detail-body] .chat-markdown h1 {
+  font-size: 1rem;
+}
+
+[data-v1] [data-pr-detail-body] .chat-markdown h2 {
+  font-size: 0.9375rem;
+}
+
+[data-v1] [data-pr-detail-body] .chat-markdown h3 {
+  font-size: 0.875rem;
+}
+
+[data-v1] [data-pr-detail-body] .chat-markdown :is(h4, h5, h6) {
+  font-size: 0.8125rem;
+}
+
+[data-v1] [data-pr-detail-body] .chat-markdown > p {
+  margin: 0.5rem 0;
 }

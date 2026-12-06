@@ -791,6 +791,81 @@ mod inventory_tests {
     use super::*;
     use crate::worktree::inventory::*;
 
+    #[tokio::test]
+    async fn recorded_projectless_worktree_excludes_handmade_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let data = dir.path().join("data");
+        let git = Git::default();
+        let managed = make(&git, &root, &data, "owned").await;
+        let sibling = dir.path().join("handmade");
+        sh(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "handmade",
+                sibling.to_str().unwrap(),
+                "main",
+            ],
+        );
+        super::super::managed_record::insert(&data, &managed, &root, "thread").unwrap();
+        let ctx = InventoryContext {
+            managed_records: super::super::managed_record::load(&data).unwrap(),
+            ..Default::default()
+        };
+        let listed = scan(&git, &ctx, None).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            std::fs::canonicalize(&listed[0].entry.path).unwrap(),
+            std::fs::canonicalize(&managed).unwrap()
+        );
+        assert!(listed[0].entry.managed);
+        assert!(scan_one(&git, &ctx, &managed).await.unwrap().is_some());
+        assert!(scan_one(&git, &ctx, &sibling).await.is_err());
+        assert!(scan_one(&git, &ctx, &root).await.is_err());
+        super::super::managed_record::retire(&data, &managed).unwrap();
+        assert!(
+            super::super::managed_record::load(&data)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn projectless_worktree_under_symlinked_parent_is_owned() {
+        let dir = tempfile::tempdir().unwrap();
+        let actual = dir.path().join("actual");
+        std::fs::create_dir(&actual).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&actual, &link).unwrap();
+        let root = repo(&link, "project");
+        let data = link.join("data");
+        let git = Git::default();
+        let managed = make(&git, &root, &data, "owned-link").await;
+        super::super::managed_record::insert(&data, &managed, &root, "thread").unwrap();
+        let ctx = InventoryContext {
+            managed_records: super::super::managed_record::load(&data).unwrap(),
+            ..Default::default()
+        };
+        let listed = scan(&git, &ctx, None).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            std::fs::canonicalize(&listed[0].entry.path).unwrap(),
+            std::fs::canonicalize(&managed).unwrap()
+        );
+        assert!(listed[0].entry.managed);
+        assert!(scan_one(&git, &ctx, &managed).await.unwrap().is_some());
+        super::super::managed_record::retire(&data, &managed).unwrap();
+        assert!(
+            super::super::managed_record::load(&data)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     fn thread(id: &str, path: &Path, busy: bool, unfinished: bool) -> BoundThread {
         BoundThread {
             thread_id: id.into(),
@@ -858,6 +933,7 @@ mod inventory_tests {
             ],
             project_roots: vec![root.clone()],
             managed_roots: vec![data.join("worktrees")],
+            managed_records: Vec::new(),
         };
 
         let preview = cleanup_preview(&git, &ctx, None).await.unwrap();
@@ -996,6 +1072,7 @@ mod inventory_fix_tests {
             threads: Vec::new(),
             project_roots: vec![root.clone()],
             managed_roots: vec![data.join("worktrees")],
+            managed_records: Vec::new(),
         };
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
         let preview = cleanup_preview(&git, &ctx, None).await;
@@ -1009,6 +1086,570 @@ mod inventory_fix_tests {
 
 mod removal_tests {
     use super::*;
+
+    #[cfg(unix)]
+    async fn peer_rejects_branch_flag(delete_branch: bool, delete_unsaved_branch: bool) {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{
+                Receipt, RemoveRefusal, RemoveRequest, find_receipt,
+                host_remove_worktree_peer_keyed, record_receipt,
+            },
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "peer-no-branch-deletion").await;
+        seed_adoption_cards(
+            &f,
+            &[("peer-no-branch-thread", &wt, "peer-no-branch-deletion")],
+        );
+        let host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        managed_record::insert(&f.data, &wt, &f.root, "peer-no-branch-thread").unwrap();
+        let records = std::fs::read(f.data.join("worktrees/managed.json")).unwrap();
+        let head = sh(&wt, &["rev-parse", "HEAD"]);
+        let branch = sh(&f.root, &["rev-parse", "peer-no-branch-deletion"]);
+        let request = RemoveRequest {
+            thread_id: Some("peer-no-branch-thread".into()),
+            delete_branch,
+            delete_unsaved_branch,
+            ..Default::default()
+        };
+        assert!(matches!(
+            host_remove_worktree_peer_keyed(&host, "branch-refused", "args", &request).await,
+            Err(RemoveRefusal::RemoteBranchDeletionUnsupported)
+        ));
+        assert!(wt.exists());
+        assert_eq!(sh(&wt, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            sh(&f.root, &["rev-parse", "peer-no-branch-deletion"]),
+            branch
+        );
+        assert_eq!(
+            std::fs::read(f.data.join("worktrees/managed.json")).unwrap(),
+            records
+        );
+        assert!(find_receipt(&f.data, "branch-refused").unwrap().is_none());
+        record_receipt(
+            &f.data,
+            Receipt {
+                key: "existing".into(),
+                args: "different".into(),
+                at_ms: crate::worktree::snapshot::now_ms(),
+                removal: None,
+                unknown: Some("pending".into()),
+            },
+        )
+        .unwrap();
+        let receipts = std::fs::read(f.data.join("worktree-removals.json")).unwrap();
+        assert!(matches!(
+            host_remove_worktree_peer_keyed(&host, "existing", "args", &request).await,
+            Err(RemoveRefusal::RemoteBranchDeletionUnsupported)
+        ));
+        assert_eq!(
+            std::fs::read(f.data.join("worktree-removals.json")).unwrap(),
+            receipts
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn peer_rejects_delete_branch_flag() {
+        peer_rejects_branch_flag(true, false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn peer_rejects_delete_unsaved_branch_flag() {
+        peer_rejects_branch_flag(false, true).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn removal_refuses_dirty_after_probe() {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{RemoveRequest, host_remove_worktree_peer_keyed, test_hooks},
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "late-dirty").await;
+        seed_adoption_cards(&f, &[("late-dirty-thread", &wt, "late-dirty")]);
+        let host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        managed_record::insert(&f.data, &wt, &f.root, "late-dirty-thread").unwrap();
+        let path = wt.clone();
+        test_hooks::install(
+            &wt,
+            "after_probe",
+            Box::new(move || std::fs::write(path.join("new-file"), b"unsaved").unwrap()),
+        );
+        let request = RemoveRequest {
+            thread_id: Some("late-dirty-thread".into()),
+            ..Default::default()
+        };
+        assert!(
+            host_remove_worktree_peer_keyed(&host, "late-dirty-key", "args", &request)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(wt.join("new-file")).unwrap(), b"unsaved");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn peer_removal_concurrent_same_key_replays_and_conflicts() {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{RemoveRefusal, RemoveRequest, host_remove_worktree_peer_keyed},
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "peer-replay").await;
+        seed_adoption_cards(&f, &[("peer-replay-thread", &wt, "peer-replay")]);
+        let host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        managed_record::insert(&f.data, &wt, &f.root, "peer-replay-thread").unwrap();
+        let request = RemoveRequest {
+            thread_id: Some("peer-replay-thread".into()),
+            ..Default::default()
+        };
+        let (first, second, different) = tokio::join!(
+            host_remove_worktree_peer_keyed(&host, "peer-replay-key", "same", &request),
+            host_remove_worktree_peer_keyed(&host, "peer-replay-key", "same", &request),
+            host_remove_worktree_peer_keyed(&host, "peer-replay-key", "different", &request),
+        );
+        let first = first.unwrap();
+        let second = second.unwrap();
+        assert_eq!(
+            serde_json::to_value(first).unwrap(),
+            serde_json::to_value(second).unwrap()
+        );
+        assert!(matches!(different, Err(RemoveRefusal::Conflict(_))));
+        assert!(!wt.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn peer_removal_refuses_missing_corrupt_and_replaced_records_without_receipt() {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{RemoveRequest, find_receipt, host_remove_worktree_peer_keyed},
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "peer-original").await;
+        seed_adoption_cards(&f, &[("peer-thread", &wt, "peer-original")]);
+        let host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        managed_record::retire(&f.data, &wt).unwrap();
+        let request = RemoveRequest {
+            thread_id: Some("peer-thread".into()),
+            ..Default::default()
+        };
+        assert!(
+            host_remove_worktree_peer_keyed(&host, "missing", "args", &request)
+                .await
+                .is_err()
+        );
+        assert!(wt.exists());
+        assert!(find_receipt(&f.data, "missing").unwrap().is_none());
+        managed_record::insert(&f.data, &wt, &f.root, "peer-thread").unwrap();
+        let guard = crate::worktree::wiring::WorkspaceChangeGuard::acquire(
+            &host,
+            &goat2_contracts::ThreadId::from("peer-thread"),
+        )
+        .unwrap();
+        assert!(
+            host_remove_worktree_peer_keyed(&host, "binding", "args", &request)
+                .await
+                .is_err()
+        );
+        assert!(wt.exists());
+        assert!(find_receipt(&f.data, "binding").unwrap().is_none());
+        drop(guard);
+        let record_file = f.data.join("worktrees/managed.json");
+        let valid = std::fs::read(&record_file).unwrap();
+        std::fs::write(&record_file, b"invalid").unwrap();
+        assert!(
+            host_remove_worktree_peer_keyed(&host, "corrupt", "args", &request)
+                .await
+                .is_err()
+        );
+        assert!(wt.exists());
+        assert!(find_receipt(&f.data, "corrupt").unwrap().is_none());
+        std::fs::write(&record_file, valid).unwrap();
+        sh(&f.root, &["worktree", "remove", wt.to_str().unwrap()]);
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "peer-replacement",
+                wt.to_str().unwrap(),
+                "main",
+            ],
+        );
+        assert!(
+            host_remove_worktree_peer_keyed(&host, "replaced", "args", &request)
+                .await
+                .is_err()
+        );
+        assert!(wt.exists());
+        assert!(find_receipt(&f.data, "replaced").unwrap().is_none());
+    }
+
+    fn seed_adoption_cards(f: &Fixture, cards: &[(&str, &Path, &str)]) {
+        use crate::store::{LaneAStore, ThreadStore};
+        use goat2_contracts::{
+            EngineConfig, FollowUpMode, ThreadCreated, ThreadId, ThreadKind, ThreadWorkspace,
+        };
+        let (store, _) = LaneAStore::open(&f.data).unwrap();
+        for (id, path, branch) in cards {
+            let workspace: ThreadWorkspace = serde_json::from_value(serde_json::json!({
+                "mode": "worktree", "root": f.root, "worktreePath": path, "branch": branch,
+                "baseRef": null, "managed": true, "preparation": null
+            }))
+            .unwrap();
+            let engine: EngineConfig = serde_json::from_value(serde_json::json!({
+                "providerInstanceId": "codex", "modelSelection": {"instanceId": "codex", "model": "test"},
+                "runtimeMode": "full-access", "cwd": f.root
+            })).unwrap();
+            store
+                .create(
+                    &ThreadId::from(*id),
+                    ThreadCreated {
+                        kind: ThreadKind::User,
+                        title: (*id).into(),
+                        project_id: None,
+                        bot_id: None,
+                        parent: None,
+                        launched_by: None,
+                        side_chat_of: None,
+                        forked_from: None,
+                        engine_ref: None,
+                        workspace: Some(workspace),
+                        client_request_id: None,
+                        request_hash: None,
+                        engine,
+                        follow_up_mode: FollowUpMode::Steer,
+                        bot_work_kind: None,
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    async fn wait_for_adoption(data: &Path) {
+        for _ in 0..200 {
+            if let Ok(bytes) = std::fs::read(data.join("worktrees/managed.json"))
+                && serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["adoptionComplete"]
+                    == true
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("startup did not finish managed worktree adoption");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worktree_adoption_host_accepts_symlinked_data_ancestor() {
+        use crate::worktree::managed_record;
+        let dir = tempfile::tempdir().unwrap();
+        let actual = dir.path().join("actual");
+        std::fs::create_dir(&actual).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&actual, &link).unwrap();
+        let root = repo(&actual, "project");
+        let f = Fixture {
+            _dir: dir,
+            root,
+            data: link.join("data"),
+            git: Git::default(),
+        };
+        let wt = worktree(&f, "ancestor-link").await;
+        let physical = std::fs::canonicalize(&wt).unwrap();
+        let physical_root = std::fs::canonicalize(f.data.join("worktrees")).unwrap();
+        let linked_path = f
+            .data
+            .join("worktrees")
+            .join(physical.strip_prefix(physical_root).unwrap());
+        seed_adoption_cards(&f, &[("thr_ancestor_link", &linked_path, "ancestor-link")]);
+        let _host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        let records = managed_record::load(&f.data).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(managed_record::owns(&records[0], &linked_path));
+        assert!(managed_record::owns(&records[0], &physical));
+    }
+
+    #[tokio::test]
+    async fn worktree_adoption_host_removes_and_restart_does_not_revive() {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{RemoveRequest, host_remove_worktree},
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "adopted").await;
+        let retired = worktree(&f, "retired").await;
+        seed_adoption_cards(
+            &f,
+            &[
+                ("thr_adopted", &wt, "adopted"),
+                ("thr_retired", &retired, "retired"),
+            ],
+        );
+        let host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        let records = managed_record::load(&f.data).unwrap();
+        assert!(records.iter().any(|r| managed_record::owns(r, &wt)));
+        assert!(records.iter().any(|r| managed_record::owns(r, &retired)));
+        host_remove_worktree(
+            &host,
+            &RemoveRequest {
+                path: Some(wt.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!wt.exists());
+        managed_record::retire(&f.data, &retired).unwrap();
+        drop(host);
+        let host2 = empty_host(&f).await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            host2.inner.adoption_done.notified(),
+        )
+        .await
+        .unwrap();
+        assert!(retired.exists());
+        assert!(managed_record::load(&f.data).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn worktree_adoption_host_refuses_unverified_cards() {
+        use crate::worktree::managed_record;
+        let f = fixture().await;
+        let valid = worktree(&f, "valid").await;
+        let wrong = worktree(&f, "wrong").await;
+        let linked = worktree(&f, "linked").await;
+        let broken = worktree(&f, "broken").await;
+        let missing_link = worktree(&f, "missing-link").await;
+        let gone = worktree(&f, "gone").await;
+        let outside = f._dir.path().join("outside");
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "outside",
+                outside.to_str().unwrap(),
+                "main",
+            ],
+        );
+        let alias = linked.parent().unwrap().join("alias");
+        std::os::unix::fs::symlink(&linked, &alias).unwrap();
+        let admin = |path: &Path| {
+            let gitfile = std::fs::read_to_string(path.join(".git")).unwrap();
+            PathBuf::from(gitfile.trim().strip_prefix("gitdir: ").unwrap())
+        };
+        std::fs::write(
+            admin(&broken).join("gitdir"),
+            outside.join(".git").to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+        std::fs::remove_file(admin(&missing_link).join("gitdir")).unwrap();
+        sh(&f.root, &["worktree", "remove", gone.to_str().unwrap()]);
+        seed_adoption_cards(
+            &f,
+            &[
+                ("thr_valid", &valid, "valid"),
+                ("thr_wrong", &wrong, "different"),
+                ("thr_alias", &alias, "linked"),
+                ("thr_broken", &broken, "broken"),
+                ("thr_missing_link", &missing_link, "missing-link"),
+                ("thr_gone", &gone, "gone"),
+                ("thr_outside", &outside, "outside"),
+            ],
+        );
+        let _host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        let records = managed_record::load(&f.data).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(managed_record::owns(&records[0], &valid));
+        for path in [&wrong, &alias, &broken, &missing_link, &gone, &outside] {
+            assert!(!records.iter().any(|r| r.worktree_path == *path));
+        }
+    }
+
+    #[tokio::test]
+    async fn worktree_startup_records_adoption_marker() {
+        let f = fixture().await;
+        let _host = empty_host(&f).await;
+        for _ in 0..100 {
+            if let Ok(bytes) = std::fs::read(f.data.join("worktrees/managed.json")) {
+                let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                if value["adoptionComplete"] == true {
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("startup did not record the adoption marker");
+    }
+
+    #[tokio::test]
+    async fn worktree_replaced_or_symlinked_path_is_refused() {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{RemoveRequest, host_remove_worktree},
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "original").await;
+        managed_record::insert(&f.data, &wt, &f.root, "thread").unwrap();
+        sh(&f.root, &["worktree", "remove", wt.to_str().unwrap()]);
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "replacement",
+                wt.to_str().unwrap(),
+                "main",
+            ],
+        );
+        let host = empty_host(&f).await;
+        let request = RemoveRequest {
+            path: Some(wt.clone()),
+            ..Default::default()
+        };
+        assert!(host_remove_worktree(&host, &request).await.is_err());
+        assert!(wt.exists());
+        sh(&f.root, &["worktree", "remove", wt.to_str().unwrap()]);
+        let other = worktree(&f, "other").await;
+        std::os::unix::fs::symlink(&other, &wt).unwrap();
+        assert!(host_remove_worktree(&host, &request).await.is_err());
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn worktree_legacy_array_record_remains_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("worktrees")).unwrap();
+        std::fs::write(dir.path().join("worktrees/managed.json"), br#"[{"worktreePath":"/old","mainCheckout":"/repo","threadId":"thread","createdAt":1}]"#).unwrap();
+        let records = crate::worktree::managed_record::load(dir.path()).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(!crate::worktree::managed_record::owns(
+            &records[0],
+            Path::new("/old")
+        ));
+    }
+
+    async fn empty_host(f: &Fixture) -> crate::core::Host {
+        let (store, _) = crate::store::LaneAStore::open(&f.data).unwrap();
+        let opts = crate::core::HostOptions::new(
+            f.data.clone(),
+            1,
+            "token".into(),
+            f.root.display().to_string(),
+        );
+        crate::core::Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(&f.data).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn worktree_projectless_removal_and_cleanup_inventory() {
+        use crate::worktree::{
+            inventory::{host_context, scan_with},
+            managed_record,
+            remove_host::{RemoveRequest, host_remove_worktree},
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "owned").await;
+        let sibling = f._dir.path().join("sibling");
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "sibling",
+                sibling.to_str().unwrap(),
+                "main",
+            ],
+        );
+        managed_record::insert(&f.data, &wt, &f.root, "thread").unwrap();
+        let host = empty_host(&f).await;
+        let ctx = host_context(&host).unwrap();
+        let facts = scan_with(&f.git, &ctx, None, false).await.unwrap();
+        assert!(
+            facts
+                .iter()
+                .any(|f| std::fs::canonicalize(&f.entry.path).ok()
+                    == std::fs::canonicalize(&wt).ok()
+                    && f.entry.managed
+                    && !f.entry.main)
+        );
+        let request = |path: PathBuf| RemoveRequest {
+            path: Some(path),
+            ..Default::default()
+        };
+        let refused = host_remove_worktree(&host, &request(sibling.clone()))
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .message()
+                .contains("not a repository of a GOAT project")
+        );
+        assert!(sibling.exists());
+        host_remove_worktree(&host, &request(wt.clone()))
+            .await
+            .unwrap();
+        assert!(!wt.exists());
+        assert!(managed_record::load(&f.data).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn worktree_corrupt_ownership_does_not_block_registered_project() {
+        use crate::projects::{ProjectCreate, Projects, ProjectsOptions};
+        use crate::worktree::remove_host::{RemoveRequest, host_remove_worktree};
+        let f = fixture().await;
+        let wt = worktree(&f, "registered").await;
+        let projects = Projects::open(ProjectsOptions::for_data_dir(&f.data)).unwrap();
+        projects
+            .create(ProjectCreate {
+                project_id: goat2_contracts::ProjectId::new("proj"),
+                title: goat2_contracts::ProjectText::parse("proj").unwrap(),
+                workspace_root: f.root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+        drop(projects);
+        std::fs::write(f.data.join("worktrees/managed.json"), b"invalid").unwrap();
+        let host = empty_host(&f).await;
+        host_remove_worktree(
+            &host,
+            &RemoveRequest {
+                path: Some(wt.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!wt.exists());
+    }
 
     struct Fixture {
         _dir: tempfile::TempDir,
@@ -1225,6 +1866,59 @@ mod removal_tests {
             .get_mut(&tid)
             .unwrap()
             .session_alive = false;
+        // C4 (GOAT2_POOL=1): inside an MCP call of the Pool's main bot whose brain permit ran
+        // out, the removal, a cleanup sweep and the terminal operations change nothing.
+        {
+            use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
+            let passed = BrainDeadline {
+                until: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                until_wall_ms: goat2_host_ports::brain_deadline::wall_now_ms() - 1,
+            };
+            CALL_BRAIN_DEADLINE
+                .scope(passed, async {
+                    let refused = host_remove_worktree(
+                        &host,
+                        &RemoveRequest {
+                            path: Some(wt.clone()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap_err();
+                    assert!(
+                        matches!(refused, RemoveRefusal::BrainFenced(_)),
+                        "{refused:?}"
+                    );
+                    assert!(wt.exists(), "the worktree is still there");
+                    assert!(matches!(
+                        terminals.write_for_mcp(&t_wt.address, b"x", 80, 24).await,
+                        Err(crate::terminal::TerminalError::BrainDeadline)
+                            | Err(crate::terminal::TerminalError::Core(
+                                crate::terminal::HcError::BrainDeadline
+                            ))
+                    ));
+                    assert!(matches!(
+                        terminals.close(&t_sibling.address).await,
+                        Err(crate::terminal::TerminalError::BrainDeadline)
+                            | Err(crate::terminal::TerminalError::Core(
+                                crate::terminal::HcError::BrainDeadline
+                            ))
+                    ));
+                    assert!(matches!(
+                        terminals.clear(&t_sub.address).await,
+                        Err(crate::terminal::TerminalError::BrainDeadline)
+                            | Err(crate::terminal::TerminalError::Core(
+                                crate::terminal::HcError::BrainDeadline
+                            ))
+                    ));
+                })
+                .await;
+            let log = core.log();
+            for addr in [&t_wt.address, &t_sub.address, &t_sibling.address] {
+                assert!(!log.contains(&format!("kill {addr}")), "{log:?}");
+            }
+            assert_eq!(terminals.list(tid.as_str()).await.unwrap().len(), 3);
+        }
         let removed = host_remove_worktree(
             &host,
             &RemoveRequest {
@@ -1491,6 +2185,20 @@ mod removal_tests {
         tid: &goat2_contracts::ThreadId,
         scripts: serde_json::Value,
     ) -> crate::core::Host {
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        let fake = std::sync::Arc::new(FakeEngine::new(FakeScript::default()));
+        worktree_thread_host_with_engine(f, wt, branch, tid, scripts, fake).await
+    }
+
+    /// As `worktree_thread_host_with_scripts`, on the given fake engine.
+    async fn worktree_thread_host_with_engine(
+        f: &Fixture,
+        wt: &Path,
+        branch: &str,
+        tid: &goat2_contracts::ThreadId,
+        scripts: serde_json::Value,
+        fake: Arc<crate::engine::fake::FakeEngine>,
+    ) -> crate::core::Host {
         use goat2_contracts::{
             EngineConfig, FollowUpMode, ProjectId, ProjectText, ThreadCreated, ThreadKind,
             ThreadWorkspace,
@@ -1498,7 +2206,6 @@ mod removal_tests {
         use serde_json::json;
 
         use crate::core::{Host, HostOptions};
-        use crate::engine::fake::{FakeEngine, FakeScript};
         use crate::projects::{ProjectCreate, Projects, ProjectsOptions};
         use crate::stall::StallRecorder;
         use crate::store::{LaneAStore, ThreadStore};
@@ -1564,7 +2271,7 @@ mod removal_tests {
         let host = Host::open(
             opts,
             Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
+            fake,
             StallRecorder::open(&f.data).unwrap(),
         )
         .unwrap();
@@ -1999,6 +2706,461 @@ mod removal_tests {
         .unwrap();
         host.start(&[]).await.unwrap();
         host
+    }
+
+    // ---- A thread's start restores its missing worktree (goat2_resend_missing_worktree_mcp S1) ----
+
+    async fn eventually_true(what: &str, f: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !f() {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn send_to(host: &crate::core::Host, tid: &goat2_contracts::ThreadId, key: &str) {
+        use crate::api::WsHost;
+        host.command(goat2_contracts::ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            thread_id: tid.clone(),
+            text: "continue".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    fn notices(host: &crate::core::Host, tid: &goat2_contracts::ThreadId) -> Vec<String> {
+        host.inner
+            .store
+            .read_after(tid, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|line| match line.event {
+                goat2_contracts::LogEvent::UserNotified(n) => Some(n.text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    const SPAWN_FAILED: &str = "spawn codex: the working folder cannot be used on this machine: No such file or directory (os error 2)";
+
+    fn failing_fake() -> Arc<crate::engine::fake::FakeEngine> {
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        Arc::new(FakeEngine::new(FakeScript {
+            fail_start: Some(SPAWN_FAILED.into()),
+            ..FakeScript::default()
+        }))
+    }
+
+    fn open_hold(
+        host: &crate::core::Host,
+        tid: &goat2_contracts::ThreadId,
+    ) -> Option<goat2_contracts::RequestOpened> {
+        host.inner
+            .store
+            .fold(tid)
+            .unwrap()
+            .open_requests
+            .into_iter()
+            .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
+    }
+
+    /// The person's Resend on the open Retry or drop.
+    async fn resend(host: &crate::core::Host, tid: &goat2_contracts::ThreadId, key: &str) {
+        use crate::api::WsHost;
+        let hold = open_hold(host, tid).expect("an open Retry or drop");
+        host.command(goat2_contracts::ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            thread_id: tid.clone(),
+            request_id: hold.request_id,
+            outcome: goat2_contracts::RequestOutcome::Resend,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    fn runs_started(host: &crate::core::Host, tid: &goat2_contracts::ThreadId) -> usize {
+        host.inner
+            .store
+            .read_after(tid, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|line| matches!(line.event, goat2_contracts::LogEvent::RunStarted(_)))
+            .count()
+    }
+
+    fn started_in(
+        fake: &crate::engine::fake::FakeEngine,
+        tid: &goat2_contracts::ThreadId,
+        wt: &Path,
+    ) -> bool {
+        fake.start_cwds()
+            .iter()
+            .any(|(t, cwd, _)| t == tid && Path::new(cwd) == wt)
+    }
+
+    /// A lane sweep removed the worktree (git worktree remove) while a message waited behind Retry
+    /// or drop: the person's Resend recreates it at its recorded path from the thread's branch, says so in the
+    /// thread in GOAT 1's words, and the engine starts there (GOAT 1 prepareTurnWorkspace.ts:27-86).
+    #[tokio::test]
+    async fn a_resend_restores_a_removed_worktree_from_its_branch_and_runs_there() {
+        use crate::engine::fake::FakeScript;
+        use goat2_contracts::ThreadId;
+
+        let f = fixture().await;
+        let branch = "r/start-branch";
+        let wt = worktree(&f, branch).await;
+        std::fs::write(wt.join("kept.txt"), "committed\n").unwrap();
+        sh(&wt, &["add", "kept.txt"]);
+        sh(&wt, &["commit", "-q", "-m", "work"]);
+        let tid = ThreadId::from("thr_start_branch");
+        let fake = failing_fake();
+        let host = worktree_thread_host_with_engine(
+            &f,
+            &wt,
+            branch,
+            &tid,
+            serde_json::Value::Null,
+            fake.clone(),
+        )
+        .await;
+        // The message is queued and its engine cannot start: Retry or drop.
+        send_to(&host, &tid, "queued").await;
+        eventually_true("Retry or drop opens", || open_hold(&host, &tid).is_some()).await;
+        assert_eq!(open_hold(&host, &tid).unwrap().context, None);
+        // The lane ends and its sweep removes the worktree; the branch stays.
+        sh(
+            &f.root,
+            &["worktree", "remove", "--force", wt.to_str().unwrap()],
+        );
+        assert!(!wt.exists());
+        fake.set_script(FakeScript::default());
+
+        resend(&host, &tid, "resend-after-sweep").await;
+        eventually_true("the engine starts in the restored worktree", || {
+            started_in(&fake, &tid, &wt)
+        })
+        .await;
+        assert_eq!(sh(&wt, &["branch", "--show-current"]), branch);
+        assert_eq!(
+            std::fs::read_to_string(wt.join("kept.txt")).unwrap(),
+            "committed\n"
+        );
+        // The restored checkout is GOAT's again (H2 ownership record).
+        #[cfg(unix)]
+        assert!(
+            crate::worktree::managed_record::load(&f.data)
+                .unwrap()
+                .iter()
+                .any(|r| crate::worktree::managed_record::owns(r, &wt)),
+            "the restored worktree is recorded as GOAT's"
+        );
+        assert_eq!(
+            notices(&host, &tid),
+            vec![format!(
+                "Recreated the worktree from branch {branch}. Changes that were never committed are not in it."
+            )]
+        );
+        assert!(open_hold(&host, &tid).is_none(), "no second Retry or drop");
+        host.shutdown().await;
+    }
+
+    /// The branch is gone too (deleted after the sweep) and there is no remote: the worktree is
+    /// started again from the project's base at the recorded path, under the same branch name, and
+    /// the thread says so (GOAT 1 RecreateWorktree.ts base fallback, worktreeRetention.ts:138-141).
+    #[tokio::test]
+    async fn a_resend_restores_from_the_base_when_the_branch_is_gone_and_says_so() {
+        use crate::engine::fake::FakeScript;
+        use goat2_contracts::ThreadId;
+
+        let f = fixture().await;
+        let branch = "r/start-base";
+        let wt = worktree(&f, branch).await;
+        let tid = ThreadId::from("thr_start_base");
+        let fake = failing_fake();
+        let host = worktree_thread_host_with_engine(
+            &f,
+            &wt,
+            branch,
+            &tid,
+            serde_json::Value::Null,
+            fake.clone(),
+        )
+        .await;
+        send_to(&host, &tid, "queued").await;
+        eventually_true("Retry or drop opens", || open_hold(&host, &tid).is_some()).await;
+        sh(
+            &f.root,
+            &["worktree", "remove", "--force", wt.to_str().unwrap()],
+        );
+        sh(&f.root, &["branch", "-D", branch]);
+        fake.set_script(FakeScript::default());
+
+        resend(&host, &tid, "resend-branch-gone").await;
+        eventually_true(
+            "the engine starts in the worktree started from the base",
+            || started_in(&fake, &tid, &wt),
+        )
+        .await;
+        assert_eq!(sh(&wt, &["branch", "--show-current"]), branch);
+        assert_eq!(
+            notices(&host, &tid),
+            vec![format!(
+                "Branch {branch} no longer existed, so GOAT started it again from the project's base. Its earlier commits and changes are not in this worktree."
+            )]
+        );
+        host.shutdown().await;
+    }
+
+    /// A worktree outside the managed worktrees folder is never recreated: the start goes ahead,
+    /// the engine cannot start there, and the person's Retry or drop says why. It is not retried
+    /// in a loop.
+    #[tokio::test]
+    async fn an_unmanaged_missing_worktree_keeps_retry_or_drop_and_says_why() {
+        use goat2_contracts::ThreadId;
+
+        let f = fixture().await;
+        let outside = f.root.parent().unwrap().join("elsewhere").join("wt");
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "r/outside",
+                outside.to_str().unwrap(),
+            ],
+        );
+        let tid = ThreadId::from("thr_start_unmanaged");
+        let fake = failing_fake();
+        let host = worktree_thread_host_with_engine(
+            &f,
+            &outside,
+            "r/outside",
+            &tid,
+            serde_json::Value::Null,
+            fake.clone(),
+        )
+        .await;
+        send_to(&host, &tid, "queued").await;
+        eventually_true("Retry or drop opens", || open_hold(&host, &tid).is_some()).await;
+        sh(
+            &f.root,
+            &["worktree", "remove", "--force", outside.to_str().unwrap()],
+        );
+        // An engine that could start now: the failed restore must still never start it.
+        fake.set_script(crate::engine::fake::FakeScript::default());
+        let starts = fake.start_cwds().len();
+
+        // Resend: the restore refuses (not in the managed folder), the start fails without
+        // starting the engine (GOAT 1 prepareTurnWorkspace.ts:78-83), and the new Retry or drop
+        // says why.
+        resend(&host, &tid, "resend-unmanaged").await;
+        eventually_true("a second Retry or drop opens", || {
+            runs_started(&host, &tid) == 2 && open_hold(&host, &tid).is_some()
+        })
+        .await;
+        let hold = open_hold(&host, &tid).unwrap();
+        assert_eq!(hold.summary, "The engine could not start. Retry or drop?");
+        let context = hold.context.unwrap_or_default();
+        assert!(
+            context.starts_with("GOAT could not restore the missing worktree: GOAT only restores worktrees in its worktrees folder")
+                && context.contains(&outside.display().to_string()),
+            "{context}"
+        );
+        let reason = host
+            .inner
+            .store
+            .read_after(&tid, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|line| match line.event {
+                goat2_contracts::LogEvent::RunFinished(done) => done.reason,
+                _ => None,
+            })
+            .next_back()
+            .unwrap();
+        assert!(
+            reason.starts_with(
+                "the engine was not started; the missing worktree could not be restored: GOAT only restores worktrees"
+            ),
+            "{reason}"
+        );
+        assert!(
+            !outside.exists(),
+            "nothing was created outside the managed folder"
+        );
+        assert_eq!(
+            fake.start_cwds().len(),
+            starts,
+            "the engine was never started"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(runs_started(&host, &tid), 2, "not retried in a loop");
+        host.shutdown().await;
+    }
+
+    /// Review r1 P1: a warm engine session from before the worktree was removed never takes the
+    /// next turn when the restore fails: the session stops, the new start cannot run in the missing
+    /// folder, and the person gets Retry or drop with the reason.
+    #[tokio::test]
+    async fn a_failed_restore_never_runs_the_next_turn_in_the_old_session() {
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use goat2_contracts::ThreadId;
+
+        let f = fixture().await;
+        let outside = f.root.parent().unwrap().join("elsewhere").join("warm");
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "r/warm",
+                outside.to_str().unwrap(),
+            ],
+        );
+        let tid = ThreadId::from("thr_warm_session");
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let host = worktree_thread_host_with_engine(
+            &f,
+            &outside,
+            "r/warm",
+            &tid,
+            serde_json::Value::Null,
+            fake.clone(),
+        )
+        .await;
+        send_to(&host, &tid, "first").await;
+        eventually_true("the first turn runs", || {
+            host.inner.store.fold(&tid).unwrap().active_run_id.is_some()
+        })
+        .await;
+        // A follow-up waits behind the running turn; then the folder goes.
+        send_to(&host, &tid, "second").await;
+        sh(
+            &f.root,
+            &["worktree", "remove", "--force", outside.to_str().unwrap()],
+        );
+        // An engine that could start a new session: it must not be started either.
+        let starts = fake.start_cwds().len();
+        assert!(fake.finish_turn(&tid, "done"));
+
+        eventually_true("Retry or drop opens for the follow-up", || {
+            open_hold(&host, &tid).is_some()
+        })
+        .await;
+        let context = open_hold(&host, &tid).unwrap().context.unwrap_or_default();
+        assert!(
+            context.starts_with("GOAT could not restore the missing worktree:"),
+            "{context}"
+        );
+        assert_eq!(runs_started(&host, &tid), 2);
+        assert!(
+            host.inner.store.fold(&tid).unwrap().active_run_id.is_none(),
+            "the follow-up never ran in the old session"
+        );
+        assert_eq!(
+            fake.start_cwds().len(),
+            starts,
+            "no new engine session either"
+        );
+        host.shutdown().await;
+    }
+
+    /// The restore a start asks for refuses, before touching anything: a path outside the managed
+    /// worktrees folder, a symlinked final component, a folder that holds other files, and a
+    /// project with neither the branch nor any commit to start it from.
+    #[tokio::test]
+    async fn the_start_restore_refuses_unmanaged_symlinked_occupied_and_baseless_worktrees() {
+        use crate::worktree::restore::restore_missing_for_start;
+        use goat2_contracts::ThreadId;
+
+        // Not managed.
+        let f = fixture().await;
+        let outside = f.root.parent().unwrap().join("elsewhere").join("wt");
+        let tid = ThreadId::from("thr_refuse_unmanaged");
+        let host = worktree_thread_host(&f, &outside, "r/x", &tid).await;
+        let err = restore_missing_for_start(&host, &tid).await.unwrap_err();
+        assert!(
+            err.message
+                .contains("only restores worktrees in its worktrees folder"),
+            "{err:?}"
+        );
+        assert!(!outside.exists());
+        host.shutdown().await;
+
+        // A symlinked final component inside the managed folder.
+        #[cfg(unix)]
+        {
+            let f = fixture().await;
+            let parent = f.data.join("worktrees").join("project");
+            std::fs::create_dir_all(&parent).unwrap();
+            let target = f.root.parent().unwrap().join("link-target");
+            let link = parent.join("linked");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let tid = ThreadId::from("thr_refuse_symlink");
+            let host = worktree_thread_host(&f, &link, "r/x", &tid).await;
+            let err = restore_missing_for_start(&host, &tid).await.unwrap_err();
+            assert!(err.message.contains("symbolic link"), "{err:?}");
+            assert!(!target.exists(), "nothing was created through the link");
+            host.shutdown().await;
+        }
+
+        // A folder with other files at the recorded path.
+        let f = fixture().await;
+        let occupied = f.data.join("worktrees").join("project").join("occupied");
+        std::fs::create_dir_all(&occupied).unwrap();
+        std::fs::write(occupied.join("notes.txt"), "mine\n").unwrap();
+        let tid = ThreadId::from("thr_refuse_occupied");
+        let host = worktree_thread_host(&f, &occupied, "r/x", &tid).await;
+        let err = restore_missing_for_start(&host, &tid).await.unwrap_err();
+        assert!(err.message.contains("A folder with other files"), "{err:?}");
+        assert_eq!(
+            std::fs::read_to_string(occupied.join("notes.txt")).unwrap(),
+            "mine\n"
+        );
+        assert!(!occupied.join(".git").exists());
+        host.shutdown().await;
+
+        // Neither the branch nor a base: the project has no commit at all.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("empty");
+        std::fs::create_dir_all(&root).unwrap();
+        sh(&root, &["init", "-q", "-b", "main"]);
+        let f = Fixture {
+            data: dir.path().join("data"),
+            root,
+            git: Git::default(),
+            _dir: dir,
+        };
+        let wt = f.data.join("worktrees").join("empty").join("gone");
+        let tid = ThreadId::from("thr_refuse_baseless");
+        let host = worktree_thread_host(&f, &wt, "r/gone", &tid).await;
+        let err = restore_missing_for_start(&host, &tid).await.unwrap_err();
+        assert!(
+            err.message.contains("no commit to start it from"),
+            "{err:?}"
+        );
+        assert!(!wt.join(".git").exists());
+        host.shutdown().await;
     }
 }
 
