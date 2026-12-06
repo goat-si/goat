@@ -408,6 +408,18 @@ impl DriverFrameSource {
     }
 }
 
+async fn wait_cancelled(generation: &AtomicU64, notify: &Notify, expected: u64) {
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if generation.load(Ordering::Acquire) != expected {
+            return;
+        }
+        notified.await;
+    }
+}
+
 #[async_trait]
 impl FrameCaptureSource for DriverFrameSource {
     fn supports_frames(&self) -> bool {
@@ -415,7 +427,7 @@ impl FrameCaptureSource for DriverFrameSource {
     }
 
     fn cancel_pending(&self) {
-        self.cancel_gen.fetch_add(1, Ordering::SeqCst);
+        self.cancel_gen.fetch_add(1, Ordering::AcqRel);
         self.cancel_notify.notify_waiters();
     }
 
@@ -437,21 +449,22 @@ impl FrameCaptureSource for DriverFrameSource {
         let stop_notify = Arc::new(Notify::new());
         let stop_for_task = stop_notify.clone();
         let cancel_notify = self.cancel_notify.clone();
-        let start_cancel_gen = self.cancel_gen.load(Ordering::SeqCst);
+        let start_cancel_gen = self.cancel_gen.load(Ordering::Acquire);
         let cancel_gen = self.cancel_gen.clone();
 
         let task = tokio::spawn(async move {
             let mut next_due: HashMap<String, Instant> = HashMap::new();
-            loop {
-                if cancel_gen.load(Ordering::SeqCst) != start_cancel_gen || sink.is_closed() {
-                    break;
+            let mut stopped_explicitly = false;
+            'poll: loop {
+                if cancel_gen.load(Ordering::Acquire) != start_cancel_gen || sink.is_closed() {
+                    break 'poll;
                 }
                 let now = Instant::now();
                 let mut earliest_next: Option<Instant> = None;
 
                 for target in &targets {
-                    if cancel_gen.load(Ordering::SeqCst) != start_cancel_gen || sink.is_closed() {
-                        return;
+                    if cancel_gen.load(Ordering::Acquire) != start_cancel_gen || sink.is_closed() {
+                        break 'poll;
                     }
                     let due = next_due.get(&target.key).copied().unwrap_or(now);
                     if now < due {
@@ -469,8 +482,14 @@ impl FrameCaptureSource for DriverFrameSource {
                     ));
                     let capture = tokio::select! {
                         biased;
-                        () = stop_for_task.notified() => return,
-                        () = cancel_notify.notified(), if cancel_gen.load(Ordering::SeqCst) != start_cancel_gen => return,
+                        () = stop_for_task.notified() => {
+                            stopped_explicitly = true;
+                            break 'poll;
+                        }
+                        () = wait_cancelled(&cancel_gen, &cancel_notify, start_cancel_gen) => {
+                            break 'poll;
+                        }
+                        () = sink.closed() => break 'poll,
                         res = backend.capture_window(&manifest_text, private_mode, target, CAPTURE_CALL_TIMEOUT) => res,
                     };
 
@@ -478,7 +497,7 @@ impl FrameCaptureSource for DriverFrameSource {
                         Ok(RawCaptureOutcome::Image(bytes)) => {
                             let msg = encode_capture_message(frames_id, target, &bytes);
                             if sink.send(msg).is_err() {
-                                return;
+                                break 'poll;
                             }
                         }
                         Ok(RawCaptureOutcome::Unavailable(reason)) => {
@@ -490,12 +509,12 @@ impl FrameCaptureSource for DriverFrameSource {
                                 })
                                 .is_err()
                             {
-                                return;
+                                break 'poll;
                             }
                         }
                         Ok(RawCaptureOutcome::TransportLost) => {
                             let _ = sink.send(HelperFrameMessage::SourceExited { frames_id });
-                            return;
+                            break 'poll;
                         }
                         Err(err) => {
                             tracing::debug!(
@@ -513,7 +532,7 @@ impl FrameCaptureSource for DriverFrameSource {
                                 })
                                 .is_err()
                             {
-                                return;
+                                break 'poll;
                             }
                         }
                     }
@@ -534,9 +553,30 @@ impl FrameCaptureSource for DriverFrameSource {
                     .max(MIN_TICK_SLEEP);
                 tokio::select! {
                     biased;
-                    () = stop_for_task.notified() => break,
-                    () = cancel_notify.notified(), if cancel_gen.load(Ordering::SeqCst) != start_cancel_gen => break,
+                    () = stop_for_task.notified() => {
+                        stopped_explicitly = true;
+                        break 'poll;
+                    }
+                    () = wait_cancelled(&cancel_gen, &cancel_notify, start_cancel_gen) => {
+                        break 'poll;
+                    }
+                    () = sink.closed() => break 'poll,
                     () = tokio::time::sleep(sleep_for) => {}
+                }
+            }
+
+            if sink.is_closed() {
+                backend.shutdown().await;
+            } else if !stopped_explicitly {
+                // Capture was cancelled (e.g. reconcile or LiveFramesHub::drop); stay parked
+                // with the backend warm for an immediate `set_targets` handoff, or shut down
+                // cleanly if the hub drops `sink` without calling `stop()`.
+                tokio::select! {
+                    biased;
+                    () = stop_for_task.notified() => {}
+                    () = sink.closed() => {
+                        backend.shutdown().await;
+                    }
                 }
             }
         });
@@ -796,5 +836,124 @@ mod tests {
         assert_eq!(msg, HelperFrameMessage::SourceExited { frames_id: 9 });
         source.stop().await;
         assert!(backend.shutdowns.load(Ordering::SeqCst) >= 1);
+    }
+
+    struct BlockingCaptureBackend {
+        started: Arc<Notify>,
+        dropped: Arc<Notify>,
+        shutdowns: AtomicUsize,
+    }
+
+    struct DropSignal(Arc<Notify>);
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.0.notify_waiters();
+        }
+    }
+
+    #[async_trait]
+    impl DriverCaptureBackend for BlockingCaptureBackend {
+        async fn capture_window(
+            &self,
+            _manifest_text: &str,
+            _private_mode: bool,
+            _target: &CaptureTarget,
+            _timeout: Duration,
+        ) -> Result<RawCaptureOutcome, String> {
+            let _guard = DropSignal(self.dropped.clone());
+            self.started.notify_waiters();
+            std::future::pending::<()>().await;
+            unreachable!()
+        }
+
+        async fn shutdown(&self) {
+            self.shutdowns.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_pending_aborts_in_flight_capture_and_closed_sink_shuts_down_backend() {
+        let started = Arc::new(Notify::new());
+        let dropped = Arc::new(Notify::new());
+        let backend = Arc::new(BlockingCaptureBackend {
+            started: started.clone(),
+            dropped: dropped.clone(),
+            shutdowns: AtomicUsize::new(0),
+        });
+        let source = DriverFrameSource::with_backend(backend.clone(), |_, _| vec!["demo".into()]);
+        let target = CaptureTarget {
+            key: "k".into(),
+            pid: 10,
+            window_id: 20,
+            apps: None,
+            max_width: 320,
+            interval_ms: 5_000,
+        };
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        let started_fut = started.notified();
+        tokio::pin!(started_fut);
+        started_fut.as_mut().enable();
+        source
+            .set_targets(1, vec![target.clone()], false, tx)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), started_fut)
+            .await
+            .expect("capture_window should start");
+
+        // 1. `cancel_pending()` must cancel the in-flight `capture_window` immediately while
+        //    keeping the backend warm until `sink` closes or `set_targets([])`/`stop()` runs.
+        let dropped_fut = dropped.notified();
+        tokio::pin!(dropped_fut);
+        dropped_fut.as_mut().enable();
+        source.cancel_pending();
+        tokio::time::timeout(Duration::from_millis(500), dropped_fut)
+            .await
+            .expect("cancel_pending must immediately drop in-flight capture_window");
+        assert_eq!(
+            backend.shutdowns.load(Ordering::SeqCst),
+            0,
+            "backend stays warm while sink is open for reconcile handoff"
+        );
+
+        // 2. Simulating `LiveFramesHub::drop` (receiver dropped after `cancel_pending()`) must
+        //    trigger `backend.shutdown()` so no capture child process leaks.
+        drop(rx);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while backend.shutdowns.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("closing sink after cancel_pending must shut down backend");
+
+        // 3. Direct sink close while a capture is blocked must also abort capture and shut down.
+        let (tx2, rx2) = mpsc::unbounded_channel();
+        let started_fut2 = started.notified();
+        tokio::pin!(started_fut2);
+        started_fut2.as_mut().enable();
+        source
+            .set_targets(2, vec![target], false, tx2)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), started_fut2)
+            .await
+            .expect("second capture_window should start");
+
+        let dropped_fut2 = dropped.notified();
+        tokio::pin!(dropped_fut2);
+        dropped_fut2.as_mut().enable();
+        drop(rx2);
+        tokio::time::timeout(Duration::from_millis(500), dropped_fut2)
+            .await
+            .expect("dropping sink must immediately drop in-flight capture_window");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while backend.shutdowns.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("dropping sink directly must shut down backend");
     }
 }
