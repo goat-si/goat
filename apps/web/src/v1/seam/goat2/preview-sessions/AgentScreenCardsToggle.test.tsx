@@ -80,15 +80,19 @@ it("shows the unresolved card toggle without offering desktop stop", async () =>
   expect(host.querySelector('[data-agent-screen-toggle]')).not.toBeNull();
 });
 
-it("keeps browser Stop while desktop emergency stop does not pause or take over the browser", async () => {
+it("keeps browser Stop and Take over active while desktop emergency stop only pauses the desktop card", async () => {
   const browser = { ...card, id: "tab", kind: "browser" as const };
   const stop = vi.fn();
-  await act(async () => root.render(<PreviewSessionCards cards={[browser, card]} stopped onStop={stop} onTakeOver={() => {}} onResume={() => {}} />));
+  const takeOver = vi.fn();
+  await act(async () => root.render(<PreviewSessionCards cards={[browser, card]} stopped onStop={stop} onTakeOver={takeOver} onResume={() => {}} />));
   const articles = host.querySelectorAll("article");
-  expect(articles[0]?.textContent).toContain("Use Stop in the thread composer to end the turn.");
-  expect(articles[0]?.querySelector('[aria-label="Take over"]')).toBeNull();
+  expect(articles[0]?.getAttribute("aria-label")).toBe("Calendar: Working");
+  expect(articles[0]?.textContent).not.toContain("Use Stop in the thread composer to end the turn.");
   expect(articles[0]?.querySelector('[aria-label="Resume"]')).toBeNull();
+  expect(articles[0]?.querySelector('[aria-label="Take over"]')).not.toBeNull();
   expect(articles[1]?.querySelector('[aria-label="Resume"]')).not.toBeNull();
+  await act(async () => articles[0]?.querySelector<HTMLButtonElement>('[aria-label="Take over"]')?.click());
+  expect(takeOver).toHaveBeenCalledWith(browser);
   await act(async () => articles[0]?.querySelector<HTMLButtonElement>('[aria-label="Stop"]')?.click());
   expect(stop).toHaveBeenCalledWith(browser);
 });
