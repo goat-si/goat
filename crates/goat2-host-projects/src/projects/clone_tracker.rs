@@ -49,6 +49,7 @@ pub struct ProjectCloneTracker {
     roots: Option<Vec<PathBuf>>,
     git: Option<PathBuf>,
     stall_after: Duration,
+    stall_timeout: Duration,
     done_retention: Duration,
     state: Mutex<State>,
     changes: watch::Sender<Vec<ProjectCloneSnapshot>>,
@@ -126,6 +127,7 @@ impl ProjectCloneTracker {
             roots,
             git,
             stall_after: Duration::from_secs(20),
+            stall_timeout: clone::DEFAULT_CLONE_STALL_TIMEOUT,
             done_retention: Duration::from_secs(30),
             state: Mutex::new(State::default()),
             changes,
@@ -342,7 +344,7 @@ impl ProjectCloneTracker {
             let progress_tracker = tracker.clone();
             let progress_id = id.clone();
             let opts = CloneOptions {
-                timeout: None,
+                stall_timeout: Some(tracker.stall_timeout),
                 git: tracker.git.clone(),
                 on_progress: Some(Arc::new(move |p| {
                     progress_tracker.update(&progress_id, |e| {
@@ -356,6 +358,7 @@ impl ProjectCloneTracker {
                         e.pulse.send_modify(|v| *v += 1);
                     });
                 })),
+                ..CloneOptions::default()
             };
             let result = clone::execute_ws_clone_with_cleanup(
                 permit,
@@ -563,5 +566,22 @@ impl ProjectCloneTracker {
                 e.cancel.send_replace(true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracker_configures_bounded_clone_stall_timeout() {
+        let tracker = ProjectCloneTracker::new(
+            Err("unavailable".into()),
+            PathBuf::from("/tmp/goat2-data"),
+            None,
+            None,
+        );
+        assert_eq!(tracker.stall_timeout, clone::DEFAULT_CLONE_STALL_TIMEOUT);
+        assert!(tracker.stall_timeout > tracker.stall_after);
     }
 }
