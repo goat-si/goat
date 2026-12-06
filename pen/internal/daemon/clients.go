@@ -28,6 +28,9 @@ type clientAdmission struct {
 	hs   *handshake
 	// inv is set for a service-pair handshake: the invite instance that answered its message 1.
 	inv *serviceInvite
+	// roam is set when slot was taken past phoneSlotsPerKey (reservePhoneOrRoamLocked): roamPhone settles it once the
+	// handshake is confirmed.
+	roam bool
 }
 
 // handshake is an admitted client or pairing handshake of a registration, tracked from before message 2 until its
@@ -133,11 +136,11 @@ func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) 
 		}
 		return clientAdmission{}, errNotAdmitted
 	}
-	slot, ok := d.svc.reservePhoneLocked(relayOf(conn), key)
+	slot, ok := d.svc.reservePhoneOrRoamLocked(conn, key)
 	if !ok {
 		return clientAdmission{}, errNoPhoneSlot
 	}
-	return clientAdmission{reg: reg, slot: slot, hs: reg.trackLocked(conn, key, false)}, nil
+	return clientAdmission{reg: reg, slot: slot, hs: reg.trackLocked(conn, key, false), roam: slot.over}, nil
 }
 
 // admitPairing decides on a kind 0x03 service-pair handshake before message 2 (contract "Service invites"): the
@@ -159,7 +162,7 @@ func (d *Daemon) admitPairing(remote []byte, p session.Payload, conn relay.Conn)
 		return clientAdmission{}, nil, errNotAdmitted
 	}
 	key := ident.B64.EncodeToString(remote)
-	slot, ok := d.svc.reservePhoneLocked(relayOf(conn), key)
+	slot, ok := d.svc.reservePhoneLocked(conn, key)
 	if !ok {
 		return clientAdmission{}, nil, errNoPhoneSlot
 	}
@@ -205,14 +208,47 @@ func (d *Daemon) registerClient(l *live) bool {
 	} else {
 		ok = false
 	}
-	d.svc.mu.Unlock()
 	if !ok {
+		d.svc.mu.Unlock()
 		return false
 	}
 	d.nextLive++
 	l.k = d.nextLive
+	// Published with its number under serviceBook.mu: a roaming handshake of the same key reads both there.
+	d.svc.ownPhoneLocked(l.slot, l)
+	d.svc.mu.Unlock()
 	d.sessions[l.k] = l
 	return true
+}
+
+// roamPhone settles the over-cap slot of a confirmed client handshake (reservePhoneOrRoamLocked): when the key still
+// holds more than phoneSlotsPerKey slots, it closes the key's oldest registered session on another path (4409, replaced
+// by the phone's newer session) and reports whether the slot is now an ordinary one. Only a confirmed handshake gets
+// here, so only the key's owner, never a replay of its message 1, closes one of its sessions. false (nothing closed):
+// no such session is left, and the handshake is refused 4429 like any other over the cap.
+func (d *Daemon) roamPhone(s *phoneSlot) bool {
+	d.mu.Lock()
+	d.svc.mu.Lock()
+	if d.svc.settleOverLocked(s) || s.released {
+		ok := !s.released
+		d.svc.mu.Unlock()
+		d.mu.Unlock()
+		return ok
+	}
+	victim := d.svc.roamVictimLocked(s, true)
+	if victim != nil {
+		claimLocked(victim)
+	}
+	d.svc.mu.Unlock()
+	d.mu.Unlock()
+	if victim == nil {
+		return false
+	}
+	d.opt.Logf("phone slots: a session of a listed phone came on another path; closing its oldest session there")
+	d.closeOwned(victim, wire.CodeReplaced)
+	d.svc.mu.Lock()
+	defer d.svc.mu.Unlock()
+	return d.svc.settleOverLocked(s)
 }
 
 // claimLocked makes the caller the owner of l's close if nobody is; d.mu is held.

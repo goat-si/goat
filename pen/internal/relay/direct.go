@@ -39,6 +39,12 @@ const (
 	DirectWriteTimeout        = 10 * time.Second
 	DirectCloseWait           = 2 * time.Second
 	DirectFirstMessage        = 4096
+	// DirectPingInterval and DirectPongTimeout pace the listener's own keepalive on an answered session: a WebSocket
+	// ping (RFC 6455 control frame, which every client's WebSocket stack answers while it reads) every interval, and a
+	// session whose pong is not back within the timeout is closed 4408. A phone that left the network without a FIN
+	// (Wi-Fi to cellular) so gives its session and phone slot back within 25 s instead of DirectIdleTimeout.
+	DirectPingInterval = 15 * time.Second
+	DirectPongTimeout  = 10 * time.Second
 )
 
 // Handshakes are rate limited (owner decision 2026-12-04, default listener): each upgrade takes a token from its
@@ -96,6 +102,8 @@ type DirectServer struct {
 	upgraded func()
 	// Now, when set, replaces time.Now for the handshake buckets (tests).
 	Now func() time.Time
+	// PingInterval and PongTimeout replace DirectPingInterval and DirectPongTimeout when above zero (tests).
+	PingInterval, PongTimeout time.Duration
 
 	// pendingByAddr counts pending sockets per address key (under mu).
 	pendingByAddr map[string]int
@@ -109,6 +117,17 @@ func (s *DirectServer) now() time.Time {
 		return s.Now()
 	}
 	return time.Now()
+}
+
+func (s *DirectServer) keepalive() (every, wait time.Duration) {
+	every, wait = DirectPingInterval, DirectPongTimeout
+	if s.PingInterval > 0 {
+		every = s.PingInterval
+	}
+	if s.PongTimeout > 0 {
+		wait = s.PongTimeout
+	}
+	return every, wait
 }
 
 // takeHandshake takes one token from key's bucket and the listener's; false (nothing taken) when either is empty.
@@ -618,6 +637,9 @@ func (c *directConn) Send(p []byte) error {
 	if first {
 		c.wait.Load().Stop()
 		c.ws.SetReadLimit(wire.MaxMessage)
+		// Answered: from now on the listener checks the client is still there. Counted as one of the socket's
+		// goroutines, so Wait waits for it; it ends with the socket's context.
+		c.s.goLive(false, c.pinger)
 	}
 	if err := c.write(websocket.MessageBinary, p); err != nil {
 		c.Close(wire.CodeTimeout)
@@ -627,6 +649,32 @@ func (c *directConn) Send(p []byte) error {
 }
 
 func (c *directConn) Recv(ctx context.Context) ([]byte, error) { return c.in.recv(ctx) }
+
+// pinger pings the client every interval and closes the session 4408 when a pong does not come back in time: the
+// client's network is gone without a close (a half-open socket), and only the idle timeout would notice otherwise.
+func (c *directConn) pinger() {
+	every, wait := c.s.keepalive()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-t.C:
+		}
+		pctx, cancel := context.WithTimeout(c.ctx, wait)
+		err := c.ws.Ping(pctx)
+		cancel()
+		if err != nil {
+			if c.ctx.Err() == nil {
+				c.s.logf("direct: a session from %s did not answer a ping within %v; closing it", c.key, wait)
+				c.in.drop(&CloseError{Code: wire.CodeTimeout})
+				c.Close(wire.CodeTimeout)
+			}
+			return
+		}
+	}
+}
 
 func (c *directConn) SetQueueLimit(n int) { c.in.setLimit(n) }
 

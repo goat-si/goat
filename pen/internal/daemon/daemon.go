@@ -138,6 +138,9 @@ type Options struct {
 	ZeroRelayAnonymous bool
 	// ReachEvery is how often a signed-out node rechecks whether it is meant to be reached (reach.go); 0 is 30 s.
 	ReachEvery time.Duration
+	// ReplacedBackoff and ReplacedMaxBackoff pace an uplink's next dial after its relay replaced it (4409); zero uses
+	// DefaultReplacedBackoff and DefaultReplacedMaxBackoff (tests shorten them).
+	ReplacedBackoff, ReplacedMaxBackoff time.Duration
 	// MDNSDisabled turns off LAN mDNS advertising and browsing (tests).
 	MDNSDisabled bool
 	// MDNSTransport, when set, replaces the default IPv4 multicast UDP socket for mDNS (tests).
@@ -666,18 +669,39 @@ func (d *Daemon) startUplinks() {
 		sl.up.Logf = func(format string, args ...any) { d.opt.Logf(url+": "+format, args...) }
 		sl.up.OnState = func(up bool) { d.onUplink(sl, up) }
 		sl.up.OnPong = func(rtt time.Duration) { sl.setRTT(rtt, d.now()) }
+		sl.up.ReplacedBackoff, sl.up.ReplacedMaxBackoff = d.replacedBackoff()
+		sl.up.OnReplaced = func(retryIn time.Duration) {
+			d.opt.Logf("%s: uplink replaced by another pen for this node (4409); dialing again in %v", url, retryIn.Round(time.Second))
+			d.setUplinkState(sl, "replaced")
+			d.writeDaemonJSON(d.now())
+		}
 		d.slots = append(d.slots, sl)
 		d.spawn(func() {
-			err := sl.up.Run(ctx)
-			if errors.Is(err, relay.ErrReplaced) {
-				d.opt.Logf("%s: uplink replaced by another pen for this node (4409); not reconnecting until goat2-pen up", url)
-				d.setUplinkState(sl, "replaced")
-				d.writeDaemonJSON(d.now())
-			}
+			// With ReplacedBackoff set, Run outlives a 4409 and returns only when ctx ends (the slot is cancelled).
+			sl.up.Run(ctx)
 		})
 	}
 	d.upMu.Unlock()
 	d.publishRelaysLocked()
+}
+
+// Defaults for an uplink's next dial after a 4409 (contract "Node side of the uplink"): a node that a stale socket
+// or a brief overlap replaced is back within about 10 s, and two nodes that share an identity each dial at most about
+// once a minute.
+const (
+	DefaultReplacedBackoff    = 10 * time.Second
+	DefaultReplacedMaxBackoff = 60 * time.Second
+)
+
+func (d *Daemon) replacedBackoff() (time.Duration, time.Duration) {
+	lo, hi := d.opt.ReplacedBackoff, d.opt.ReplacedMaxBackoff
+	if lo <= 0 {
+		lo = DefaultReplacedBackoff
+	}
+	if hi <= 0 {
+		hi = DefaultReplacedMaxBackoff
+	}
+	return lo, max(lo, hi)
 }
 
 // reconcileAccountUplinks aligns active uplinks with the current account/entitlement state.

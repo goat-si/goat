@@ -215,7 +215,7 @@ An operator can change the socket, per-node, tunnel, and memory caps (`--max-soc
 - The node keeps one uplink per relay in its list (section "Several relays"). All uplinks feed one accept queue.
 - After authentication the node sends `ping` at once and then every 30 s, and measures the round trip to `pong`. If the relay sends nothing at all for 60 s (two ping intervals), the node drops the socket and reconnects.
 - Reconnects back off from 0.5 s, doubling to 30 s, each delay drawn uniformly from the upper half of the current step; a connection that lasted more than 10 s resets the backoff.
-- An uplink closed with 4409 (replaced) is not reconnected until the node is told to (`reconnect` op or `goat2-pen up`). Its state reads `replaced`.
+- An uplink closed with 4409 (replaced) waits before it dials again: 10 s, doubling to 60 s, each delay drawn uniformly from the upper half of the current step; the step goes back to 10 s only after an uplink lasted 120 s before it was replaced. While it waits its state reads `replaced`. A node that a stale socket or a brief overlap replaced so comes back by itself, and two nodes that share an identity take turns at most about once a minute each instead of fighting. A `reconnect` op, `goat2-pen up` and a wake redial (below) end the wait at once.
 - Every 5 s the node compares the wall clock with a clock that stops during sleep. When the wall clock ran more than 10 s ahead, the machine slept: every uplink is redialed at once, without backoff.
 - When an uplink drops, every session it carried ends with 4404 locally.
 
@@ -348,7 +348,7 @@ Anything else is refused. After the key confirmation, a `tcp`, `mesh` or member 
 | 4403 | uplink authentication failed or timed out | relay |
 | 4404 | offline: no uplink for that node, the uplink went away, a session failure without a code, no program for a service, a local connection that cannot be made | relay, node |
 | 4408 | timeout or overflow: pending, idle, handshake, window, receive queue, memory budget, a wait for an account joiner | relay, node |
-| 4409 | uplink replaced by a newer one for the same node | relay |
+| 4409 | uplink replaced by a newer one for the same node; a listed client's session replaced by its newer session on another path (section "Phone slots") | relay, node |
 | 4429 | busy: a relay or node cap (pending, active, sockets, session caps, phone slots, account slots, service deliveries, metering account table) | relay, node |
 | 4430 | the account's monthly metered allowance is used up (section "Relay metering") | relay |
 | 4507 | a mesh sync's records could not be kept (the state folder cannot be written) | node |
@@ -884,6 +884,8 @@ Every kind `0x01` handshake admitted through a client list (`service` and `addrs
 
 A handshake that finds no free slot is refused with 4429 before message 2, after every other admission check has passed (a key the node would refuse anyway still gets 4401). 4429 is busy, never a verdict on the key: it takes none of a service invite's budget, a client retries after one of its sessions ends, and a race (section "Several relays") goes on on its other paths, because a slot closed elsewhere is returned only when its close reaches the node. With 8 per relay, phones and pairings take at most 8 of a relay's 256 active sessions for the node.
 
+**A phone that changed path.** A phone that leaves a network without closing its sockets (Wi-Fi to cellular) can hold all 4 of its slots with sessions that are already dead. So a listed client's `service` handshake that finds only its own key's 4 slots full (the path and node caps have room) is still admitted, with one extra slot, when the key holds a registered `service` session on another path: another relay, or the direct listener from another address (IPv4 address, IPv6 /64). A key has at most one such slot at a time. Message 1 can be replayed, so nothing is closed before the key confirmation: once the handshake is confirmed, the node closes the key's oldest registered `service` session on another path with 4409 and serves the new one; if none is left by then, the new session is closed 4429. Only the key's own sessions are ever closed, never another key's, a pairing or an `addrs` session.
+
 ### Exact dial and the ready line
 
 `goat2-pen pipe` connects its stdin and stdout to a member's TCP port or service. The **exact** form takes the member by identity rather than by name:
@@ -924,6 +926,7 @@ A node also accepts client sockets directly, without a relay (Options `DirectLis
 | Silence before the client's first message | 3 s | 4408 |
 | Pending time | 10 s | 4408 |
 | Idle time (any message resets it) | 90 s | 4408 |
+| Keepalive after the node's answer: a WebSocket ping control frame every 15 s, its pong due within 10 s | 25 s | 4408 |
 | One write | 10 s | 4408 |
 | Client messages before the node answers | one, at most 4096 bytes | a second one: 4408; a longer one fails the WebSocket read limit and ends the socket |
 | Message size after the answer | 1 MiB | |
