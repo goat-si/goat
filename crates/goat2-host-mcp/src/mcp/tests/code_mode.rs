@@ -486,6 +486,9 @@ impl McpHost for CodeModeMockHost {
     async fn thread_send(&self, _: &api::Caller, _: api::ThreadSendArgs) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
+    async fn thread_status(&self, _: &api::Caller, _: api::ThreadStatusArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({"phase": "idle"}))
+    }
     async fn workspace_list(&self, _: &api::Caller, _: api::WorkspaceListArgs) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
@@ -835,6 +838,9 @@ async fn code_run_taints_outer_response_after_untrusted_read() {
     let result = rpc(&url, "claude", "tools/call", json!({"name":"goat_run","arguments":{"code":"return await goat.call('thread.status', {threadId: 'thr_child_1'});"}})).await;
     let text = result["result"]["content"][0]["text"].as_str().unwrap();
     assert!(!text.starts_with("<untrusted_tool_output_"), "{text}");
+    let body: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(body["value"]["status"], "completed", "{body}");
+    assert_eq!(body["value"]["value"]["phase"], "idle", "{body}");
     server.abort();
 }
 
