@@ -3971,6 +3971,15 @@ impl ServerHandler for CircuitGuardedService {
                 is_untrusted_output_path(p)
                     || (p == "code.run" && cell_taint.load(std::sync::atomic::Ordering::Acquire))
             });
+        if frame
+            && tier == goat2_host_ports::untrusted::ModelTrustTier::LowerCapability
+            && let SurfaceResult::Ok { value, meta, .. } = &mut result
+        {
+            goat2_host_ports::untrusted::neutralize_json_value(value);
+            if let Some(meta) = meta {
+                goat2_host_ports::untrusted::neutralize_json_value(meta);
+            }
+        }
         let mut output = tool_result_with_policy(result, max_bytes, is_write)?;
         if frame {
             output.structured_content = None;
