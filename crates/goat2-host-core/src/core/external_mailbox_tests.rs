@@ -837,3 +837,123 @@ async fn host_end_to_end_reply_to_provenance_grant_auto_mirror_and_replies_inbox
         "legacy thread.replies_inbox should still receive RunFinished delivery: {leg_val}"
     );
 }
+
+#[tokio::test]
+async fn cgate_p1_p2_fixes_close_wakes_wait_u64_max_cursor_and_sweep_cascades() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(MAILBOX_DB_FILENAME);
+    let store = Arc::new(ExternalMailboxStore::open(&db_path).unwrap());
+    let now = 1_796_000_000_000_i64;
+
+    // P1-B5-2: afterSeq = u64::MAX must NOT wrap to -1_i64 and replay retained messages!
+    let reg = store
+        .register("tok_edge", Some("edge"), None, Some(120), now)
+        .unwrap();
+    store.grant_reply("thr_edge", &reg.peer_id, now).unwrap();
+    store
+        .send(
+            &reg.peer_id,
+            "thr_edge",
+            "local",
+            MailboxMessageKind::Reply,
+            "msg-1",
+            None,
+            None,
+            Some(&["thr_edge".to_owned()]),
+            now + 10,
+        )
+        .unwrap();
+    let max_cursor = store
+        .read(
+            "tok_edge",
+            &reg.peer_id,
+            &reg.mailbox_token,
+            u64::MAX,
+            None,
+            MAILBOX_PAGE_MAX_BYTES,
+            now + 20,
+        )
+        .unwrap();
+    assert!(
+        max_cursor.messages.is_empty(),
+        "afterSeq=u64::MAX must not wrap to -1 and replay messages: {max_cursor:?}"
+    );
+    assert_eq!(max_cursor.next_after_seq, u64::MAX);
+
+    // P1-B5-1: mailbox.close() immediately wakes an active mailbox.wait() (< 500ms on a 5000ms wait)!
+    let s_wait = store.clone();
+    let peer_wait = reg.peer_id.clone();
+    let tok_wait = reg.mailbox_token.clone();
+    let started = std::time::Instant::now();
+    let wait_task = tokio::spawn(async move {
+        s_wait
+            .wait(
+                "tok_edge",
+                &peer_wait,
+                &tok_wait,
+                1,
+                Some(5_000),
+                None,
+                MAILBOX_PAGE_MAX_BYTES,
+                move || now + 30,
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    store
+        .close("tok_edge", &reg.peer_id, &reg.mailbox_token, now + 35)
+        .unwrap();
+    let wait_res = wait_task.await.unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(wait_res, Err(MailboxError::NotFound(_))),
+        "expected NotFound after close woke wait, got {wait_res:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "close() did not promptly wake mailbox.wait(); elapsed={elapsed:?}"
+    );
+
+    // P2-B5-3: sweep_expired deletes expired mailboxes and cascades messages + reply grants!
+    let reg_exp = store
+        .register("tok_edge", Some("expiring"), None, Some(60), now)
+        .unwrap();
+    store
+        .grant_reply("thr_edge", &reg_exp.peer_id, now)
+        .unwrap();
+    store
+        .send(
+            &reg_exp.peer_id,
+            "thr_edge",
+            "local",
+            MailboxMessageKind::Progress,
+            "ephemeral",
+            None,
+            None,
+            Some(&["thr_edge".to_owned()]),
+            now + 5,
+        )
+        .unwrap();
+    let swept = store.sweep_expired(now + 61_000).unwrap();
+    assert_eq!(swept, 1);
+    drop(store);
+
+    // Verify SQLite FK cascade left 0 orphaned rows in mailboxes, messages, and reply_grants.
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let mb_cnt: i64 = conn
+        .query_row("SELECT COUNT(*) FROM external_mailboxes", [], |r| r.get(0))
+        .unwrap();
+    let msg_cnt: i64 = conn
+        .query_row("SELECT COUNT(*) FROM external_mailbox_messages", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let grant_cnt: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM external_mailbox_reply_grants",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!((mb_cnt, msg_cnt, grant_cnt), (0, 0, 0));
+}

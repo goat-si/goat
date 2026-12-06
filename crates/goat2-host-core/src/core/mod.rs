@@ -2385,6 +2385,7 @@ impl Host {
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
         self.spawn_cursor_flusher();
+        self.spawn_external_mailbox_sweeper();
         crate::bot::registry::load_bots(self)?;
         crate::bot::start(self);
         crate::channels::slack_runtime::start(self);
@@ -5117,6 +5118,31 @@ impl Host {
     /// The agent cursor's frame flusher: sleeps until a held snapshot is due (no timer at rest).
     fn spawn_cursor_flusher(&self) {
         let task = tokio::spawn(self.inner.cursor.clone().run());
+        self.track(&task);
+    }
+
+    /// Periodic 10-minute TTL sweeper for `<data_dir>/external_mailboxes.sqlite` (P2-B5-3).
+    /// Holds only a `Weak<Inner>` and is registered via `self.track(&task)` so it stops cleanly
+    /// when `Host` shuts down or drops.
+    fn spawn_external_mailbox_sweeper(&self) {
+        let weak = Arc::downgrade(&self.inner);
+        let task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(10 * 60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                if let Err(err) = inner
+                    .external_mailboxes
+                    .sweep_expired(external_mailbox::now_unix_ms())
+                {
+                    tracing::warn!(error = ?err, "periodic external mailbox TTL sweep failed");
+                }
+            }
+        });
         self.track(&task);
     }
 

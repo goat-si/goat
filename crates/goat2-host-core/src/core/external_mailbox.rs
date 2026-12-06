@@ -659,22 +659,20 @@ impl ExternalMailboxStore {
             )
             .map_err(|e| MailboxError::Internal(format!("prepare read query: {e}")))?;
 
+        let after_seq_i64 = after_seq.min(i64::MAX as u64) as i64;
         let rows = stmt
-            .query_map(
-                params![peer_id, after_seq as i64, (limit + 1) as i64],
-                |r| {
-                    let kind_raw: String = r.get(3)?;
-                    Ok(MailboxMessage {
-                        seq: r.get::<_, i64>(0)?.max(0) as u64,
-                        from_thread_id: r.get(1)?,
-                        from_host: r.get(2)?,
-                        kind: MailboxMessageKind::parse(&kind_raw),
-                        text: r.get(4)?,
-                        in_reply_to_input_id: r.get(5)?,
-                        created_at_ms: r.get(6)?,
-                    })
-                },
-            )
+            .query_map(params![peer_id, after_seq_i64, (limit + 1) as i64], |r| {
+                let kind_raw: String = r.get(3)?;
+                Ok(MailboxMessage {
+                    seq: r.get::<_, i64>(0)?.max(0) as u64,
+                    from_thread_id: r.get(1)?,
+                    from_host: r.get(2)?,
+                    kind: MailboxMessageKind::parse(&kind_raw),
+                    text: r.get(4)?,
+                    in_reply_to_input_id: r.get(5)?,
+                    created_at_ms: r.get(6)?,
+                })
+            })
             .map_err(|e| MailboxError::Internal(format!("execute read query: {e}")))?;
 
         let mut fetched = Vec::with_capacity(limit + 1);
@@ -765,7 +763,13 @@ impl ExternalMailboxStore {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
 
         loop {
+            // Pin and register `notified` BEFORE `self.read(...)` so a concurrent `send()` or
+            // `close()` calling `Notify::notify_waiters()` between `read()` and `.await` is never
+            // lost (P1-B5-1).
             let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
             let page = self.read(
                 token_id,
                 peer_id,
