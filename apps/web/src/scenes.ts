@@ -29,6 +29,13 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "2LEV-2": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: {} };
     case "1QM8-2": return { ...base, botId: "main" };
     case "1QYE-2": return { ...base, botId: "main", mode: "settings", settingsPath: "/settings/goat-bot", settingsSearch: { botId: "main" } };
+    // Mandatory Cloud Auth Gate & Unified Fleet+Devices Control Center verification scenes (#260 / #265).
+    case "auth-gate":
+    case "auth-gate-device":
+    case "auth-gate-waitlist":
+      return base;
+    case "fleet-unified":
+      return { ...base, mode: "fleet", fleetTab: "table" };
     default: return base;
   }
 }

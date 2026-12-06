@@ -9373,7 +9373,19 @@ async fn get_turn_item(
                         | TurnItemBody::AssistantMessage { text: field, .. }
                         | TurnItemBody::Reasoning { text: field, .. } => *field = text,
                         TurnItemBody::ProposedPlan { markdown, .. } => *markdown = text,
-                        TurnItemBody::FileChange { diff_str, .. } => *diff_str = Some(text),
+                        TurnItemBody::FileChange {
+                            diff_str,
+                            patch,
+                            patch_omitted,
+                            ..
+                        } => {
+                            if *patch_omitted == Some(true) {
+                                *patch = Some(text);
+                                *patch_omitted = None;
+                            } else {
+                                *diff_str = Some(text);
+                            }
+                        }
                         TurnItemBody::Subagent { result, .. } => *result = Some(text),
                         TurnItemBody::SystemNotice { message, .. } => *message = text,
                         TurnItemBody::Compaction { summary, .. } => *summary = Some(text),
@@ -9471,7 +9483,19 @@ async fn get_turn_item(
                     },
                     TurnItemBody::FileChange { patch: full, .. },
                 ) => {
-                    *patch = full;
+                    *patch = full.map(|raw| {
+                        let scrubbed = if host.inner.approval_values.is_empty() {
+                            raw
+                        } else {
+                            goat2_thread_store::scrub_unified_patch_with(&raw, |text| {
+                                host.inner.approval_values.redact(text)
+                            })
+                        };
+                        goat2_thread_store::scrub_unified_patch_with(
+                            &scrubbed,
+                            crate::secrets::redact::redact_text,
+                        )
+                    });
                     *patch_omitted = None;
                 }
                 _ => {
@@ -11427,7 +11451,7 @@ impl Host {
         } else {
             reason.trim().to_owned()
         };
-        let (halted, state) = match self.inner.opts.app_engine.as_ref() {
+        let (mut halted, state) = match self.inner.opts.app_engine.as_ref() {
             Some(engine) => {
                 let halted = engine.emergency_stop_all(&normalized).await;
                 (halted, engine.control_state())
@@ -11446,6 +11470,13 @@ impl Host {
                 )
             }
         };
+        let halted_phone_threads = self.inner.devices.emergency_stop_physical_sessions().await;
+        for tid in halted_phone_threads {
+            let tid = ThreadId::new(tid);
+            if !halted.contains(&tid) {
+                halted.push(tid);
+            }
+        }
         let _ = self.inner.computer_use_state.send_replace(state);
         halted
     }

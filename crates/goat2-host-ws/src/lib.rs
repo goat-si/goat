@@ -7,8 +7,22 @@
 //! Modules keep goat2-host's layout (`ws`, `phone_pairing`, `files::ws`, `search::ws`) so moved
 //! files are git renames and their `crate::...` paths and test names stay the same.
 
+pub mod account_http;
+pub mod fleet_routing_http;
 pub mod phone_pairing;
 pub mod ws;
+
+/// Combined local-UI HTTP router for `/api/account/*` and `/api/fleet/{runtime-status,routing-settings}`.
+pub fn auth_routing_router(
+    host: (
+        std::sync::Arc<dyn api::WsHost>,
+        std::sync::Arc<goat2_host_kit::settings::SettingsStore>,
+    ),
+    auth: (std::path::PathBuf, String, http_guard::HttpGuard),
+) -> axum::Router {
+    account_http::router(auth.0, auth.1.clone(), auth.2.clone())
+        .merge(fleet_routing_http::router(host.0, host.1, auth.1, auth.2))
+}
 
 /// The workspace frames' glue (`files/ws.rs`), beside the files service it serves.
 pub(crate) mod files {

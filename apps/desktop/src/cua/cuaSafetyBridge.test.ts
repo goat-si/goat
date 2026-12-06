@@ -637,13 +637,16 @@ describe("cuaSafetyBridge", () => {
     const { guard } = makeFakePowerGuard();
     const ndjson = makeControllableNdjsonStream();
     const logs: string[] = [];
+    const posts: Array<{ url: string }> = [];
     const capabilities: Array<{ globalEscapeSupported: boolean; reason: string; diagnostic: string | null }> = [];
 
     const fakeFetch: typeof globalThis.fetch = async (input) => {
-      const url = new URL(typeof input === "string" ? input : input.toString());
+      const urlStr = typeof input === "string" ? input : input.toString();
+      const url = new URL(urlStr);
       if (url.pathname === "/lifecycle/cua/events") {
         return new Response(ndjson.stream, { status: 200 });
       }
+      posts.push({ url: urlStr });
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     };
 
@@ -671,7 +674,7 @@ describe("cuaSafetyBridge", () => {
     assert.equal(globalShortcut.registerCalls.length, 0);
     assert.equal(bridge.snapshot().escapeRegistered, false);
 
-    // Active on Windows without native tap -> MUST NOT register global Escape (prevents swallowing Escape across apps)
+    // Active on Windows without native tap -> registers non-conflicting panic shortcut (NEVER bare Escape)
     ndjson.pushState({
       active: true,
       emergencyStopped: false,
@@ -679,18 +682,38 @@ describe("cuaSafetyBridge", () => {
       escapeTapAvailable: false,
     });
     await flushMicrotasks();
-    assert.equal(globalShortcut.registerCalls.length, 0);
-    assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    assert.equal(globalShortcut.isRegistered?.("Escape"), false, "bare Escape must never be grabbed on Windows");
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), true);
     assert.equal(guard.activeMode(), "prevent-display-sleep");
     const snap = bridge.snapshot();
-    assert.equal(snap.escapeRegistered, false);
-    assert.equal(snap.globalEscapeSupported, false);
-    assert.equal(snap.escapeCapability.reason, "windows_global_escape_disabled");
-    assert.ok(snap.escapeCapability.diagnostic && snap.escapeCapability.diagnostic.length > 0);
-    assert.ok(capabilities.some((c) => c.globalEscapeSupported === false && c.reason === "windows_global_escape_disabled"));
-    assert.ok(logs.some((line) => line.includes("windows_global_escape_disabled") || line.includes("Windows")));
+    assert.equal(snap.escapeRegistered, true);
+    assert.equal(snap.globalEscapeSupported, true);
+    assert.equal(snap.escapeCapability.reason, "global_shortcut_active");
+    assert.equal(snap.escapeCapability.accelerator, "CommandOrControl+Shift+Escape");
 
-    // Native tap available on Windows -> globalEscapeSupported flips true without Electron globalShortcut
+    // Pressing Windows panic shortcut triggers /lifecycle/cua/emergency-stop and unregisters cleanly
+    globalShortcut.trigger("CommandOrControl+Shift+Escape");
+    await flushMicrotasks();
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), false);
+    assert.ok(posts.some((p) => p.url.endsWith("/lifecycle/cua/emergency-stop")));
+
+    // Primary shortcut conflict falls back to Control+Alt+.
+    const origRegister = globalShortcut.register;
+    globalShortcut.register = (acc: string, cb: () => void) => {
+      if (acc === "CommandOrControl+Shift+Escape") return false;
+      return origRegister(acc, cb);
+    };
+    ndjson.pushState({
+      active: true,
+      emergencyStopped: false,
+      sessionLocked: false,
+      escapeTapAvailable: false,
+    });
+    await flushMicrotasks();
+    assert.equal(globalShortcut.isRegistered?.("Control+Alt+."), true);
+    assert.equal(bridge.snapshot().escapeCapability.accelerator, "Control+Alt+.");
+
+    // Native tap available on Windows -> globalEscapeSupported flips true and unregisters Electron globalShortcut
     ndjson.pushState({
       active: true,
       emergencyStopped: false,
@@ -698,7 +721,7 @@ describe("cuaSafetyBridge", () => {
       escapeTapAvailable: true,
     });
     await flushMicrotasks();
-    assert.equal(globalShortcut.registerCalls.length, 0);
+    assert.equal(globalShortcut.isRegistered?.("Control+Alt+."), false);
     assert.equal(bridge.snapshot().globalEscapeSupported, true);
     assert.equal(bridge.snapshot().escapeCapability.reason, "native_tap");
 

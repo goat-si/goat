@@ -5,7 +5,7 @@
 //
 // No Electron imports: runs directly under `node --test`.
 import { randomUUID } from "node:crypto";
-import type { RelaySocket } from "../screen/ScreenRelay.ts";
+import type { RelayConnectOptions, RelaySocket } from "../screen/ScreenRelay.ts";
 import type { TrayComputerUse } from "../tray/trayMenuPayload.ts";
 import {
   HIDDEN_MINI_HUD_STATE,
@@ -65,7 +65,7 @@ export interface BrowserTabFocusRequest {
 }
 
 export interface ComputerUseHostFeedDeps {
-  readonly connect: (url: string) => RelaySocket;
+  readonly connect: (url: string, options?: RelayConnectOptions) => RelaySocket;
   readonly onState: (state: MiniHudState) => void;
   readonly focusTargetApp?: (appName: string) => void | Promise<void>;
   readonly focusBrowserTab?: (target: BrowserTabFocusRequest) => void | Promise<void>;
@@ -92,7 +92,7 @@ interface PendingCommand {
  * Operates completely independently of the main BrowserWindow lifecycle.
  */
 export class ComputerUseHostFeed {
-  private readonly connect: (url: string) => RelaySocket;
+  private readonly connect: (url: string, options?: RelayConnectOptions) => RelaySocket;
   private readonly onState: (state: MiniHudState) => void;
   private readonly focusTargetApp: (appName: string) => void | Promise<void>;
   private readonly focusBrowserTab: (target: BrowserTabFocusRequest) => void | Promise<void>;
@@ -339,13 +339,25 @@ export class ComputerUseHostFeed {
   }
 
   private openSocket(target: ComputerUseHostTarget): void {
-    const separator = target.wsUrl.includes("?") ? "&" : "?";
-    const url = `${target.wsUrl}${separator}token=${encodeURIComponent(target.token)}`;
+    let sanitizedUrl: string;
+    try {
+      const parsed = new URL(target.wsUrl);
+      parsed.searchParams.delete("token");
+      parsed.hash = "";
+      sanitizedUrl = parsed.toString();
+    } catch {
+      this.log("cua host feed: host address is not a valid URL");
+      return;
+    }
+    const connectOptions: RelayConnectOptions | undefined =
+      target.token.length > 0
+        ? { headers: { Authorization: `Bearer ${target.token}` } }
+        : undefined;
     let ws: RelaySocket;
     try {
-      ws = this.connect(url);
-    } catch (error) {
-      this.log(`cua host feed connect failed: ${String(error)}`);
+      ws = this.connect(sanitizedUrl, connectOptions);
+    } catch {
+      this.log("cua host feed connect failed");
       this.scheduleReconnect();
       return;
     }

@@ -585,14 +585,50 @@ impl ScheduleStore {
              ORDER BY next_run_at_ms ASC, id ASC"
         );
         let mut due = Vec::new();
+        let mut corrupt: Vec<(String, String)> = Vec::new();
         {
             let mut stmt = tx.prepare(&sql).map_err(db_err)?;
             let rows = stmt
-                .query_map(params![now_ms], |r| Ok(row_to_task_raw(r)))
+                .query_map(params![now_ms], |r| {
+                    let row_id = r.get::<_, String>(0).ok();
+                    Ok((row_id, row_to_task_raw(r)))
+                })
                 .map_err(db_err)?;
             for row in rows {
-                due.push(row.map_err(db_err)??);
+                let (row_id, parsed) = row.map_err(db_err)?;
+                match parsed {
+                    Ok(task) => due.push(task),
+                    Err(err) => {
+                        if let Some(id) = row_id {
+                            corrupt.push((id, err.to_string()));
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                }
             }
+        }
+        for (corrupt_id, reason) in corrupt {
+            tracing::warn!(
+                task_id = %corrupt_id,
+                error = %reason,
+                "quarantining corrupt due scheduled task row to prevent head-of-line starvation"
+            );
+            tx.execute(
+                "UPDATE scheduled_tasks
+                 SET enabled = 0,
+                     next_run_at_ms = NULL,
+                     last_run_status = 'failed',
+                     last_run_error = ?2,
+                     updated_at_ms = ?3
+                 WHERE id = ?1",
+                params![
+                    corrupt_id,
+                    format!("corrupt task row quarantined: {reason}"),
+                    now_ms
+                ],
+            )
+            .map_err(db_err)?;
         }
         let mut eligible = Vec::new();
         for mut task in due {
@@ -1217,4 +1253,119 @@ fn ensure_private_file(path: &Path) {
     }
     #[cfg(not(unix))]
     let _ = path;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_due_task(id: &str, due_at_ms: i64) -> TaskRecord {
+        TaskRecord {
+            id: id.to_owned(),
+            project_id: "proj_1".to_owned(),
+            title: format!("Task {id}"),
+            prompt: "Ping".to_owned(),
+            enabled: true,
+            bound_thread_id: None,
+            fresh_session: false,
+            schedule: StoredSchedule::Interval { every_ms: 60_000 },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            next_run_at_ms: Some(due_at_ms),
+            last_run_status: LastRunStatus::Never,
+            last_run: None,
+            recent_runs: Vec::new(),
+            last_run_error: None,
+            run_count: 0,
+            last_run_at_ms: None,
+            webhook_token: None,
+            webhook_secret_digest: None,
+            webhook_signature_secret_ref: None,
+            creator_model_selection: None,
+            creator_runtime_mode: None,
+            creator_cwd: None,
+            timing: StoredTiming::default(),
+            created_at_ms: due_at_ms - 60_000,
+            updated_at_ms: due_at_ms - 60_000,
+        }
+    }
+
+    #[test]
+    fn claim_due_tasks_quarantines_corrupt_rows_without_starving_healthy_due_tasks() {
+        let mut store = ScheduleStore::open_in_memory().unwrap();
+        let t0 = 1_796_153_400_000_i64;
+
+        store
+            .insert_task(&sample_due_task("sched_corrupt_schedule", t0))
+            .unwrap();
+        store
+            .insert_task(&sample_due_task("sched_corrupt_timing", t0 + 100))
+            .unwrap();
+        store
+            .insert_task(&sample_due_task("sched_corrupt_recent", t0 + 200))
+            .unwrap();
+        store
+            .insert_task(&sample_due_task("sched_healthy", t0 + 300))
+            .unwrap();
+
+        // Corrupt JSON columns directly in SQLite.
+        store
+            .conn
+            .execute(
+                "UPDATE scheduled_tasks SET schedule_json = '{not valid json' WHERE id = 'sched_corrupt_schedule'",
+                [],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE scheduled_tasks SET timing_json = '{\"bad\":' WHERE id = 'sched_corrupt_timing'",
+                [],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE scheduled_tasks SET recent_runs_json = '[broken' WHERE id = 'sched_corrupt_recent'",
+                [],
+            )
+            .unwrap();
+
+        let now_ms = t0 + 1_000;
+        let claimed = store
+            .claim_due_tasks(now_ms)
+            .expect("corrupt rows must be quarantined instead of aborting claim_due_tasks");
+
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].id, "sched_healthy");
+        assert_eq!(claimed[0].next_run_at_ms, Some(now_ms + 60_000));
+
+        // Corrupt rows must be quarantined so earliest_next_run_ms advances to the healthy task's next run.
+        assert_eq!(store.earliest_next_run_ms().unwrap(), Some(now_ms + 60_000));
+
+        for corrupt_id in [
+            "sched_corrupt_schedule",
+            "sched_corrupt_timing",
+            "sched_corrupt_recent",
+        ] {
+            let (enabled, next_run, status, err): (i64, Option<i64>, String, Option<String>) =
+                store
+                    .conn
+                    .query_row(
+                        "SELECT enabled, next_run_at_ms, last_run_status, last_run_error FROM scheduled_tasks WHERE id = ?1",
+                        params![corrupt_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .unwrap();
+            assert_eq!(enabled, 0, "{corrupt_id} should be disabled");
+            assert_eq!(
+                next_run, None,
+                "{corrupt_id} should have next_run_at_ms = NULL"
+            );
+            assert_eq!(status, "failed", "{corrupt_id} should record failed status");
+            assert!(
+                err.as_deref().is_some_and(|e| e.contains("corrupt")),
+                "{corrupt_id} should record quarantine error, got {err:?}"
+            );
+        }
+    }
 }

@@ -1391,6 +1391,7 @@ function ThreadDetailBody(
           />
           <MobileAutomationStrip
             environmentId={props.environmentId}
+            threadId={props.selectedThread.id}
             feed={props.selectedThreadFeed}
             topInset={props.usesAutomaticContentInsets ? navigationHeaderHeight : 0}
           />

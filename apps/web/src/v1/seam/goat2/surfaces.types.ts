@@ -772,6 +772,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
   /** Bot threads: what the lines a thread_reset dropped showed about delivered results (host/botNotifyDedup.ts). */
   botResultSeed?: import("../../../host/botNotifyDedup.ts").BotResultWatermarkSeed | undefined;
+  /** A live-html visual's follow-up button (goat-viz `followUp`): the surface sends its prompt as the next message. */
+  onVisualFollowUp?: ((request: { readonly prompt: string; readonly title?: string | undefined }) => void) | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;
@@ -874,6 +876,8 @@ export type V1DockResolve = { readonly requestId: string } & (
  */
 export declare function useV1RequestDock(input: {
   readonly threadId: string | null;
+  /** Target machine for remote thread commands (answer_secret_request, handoff_take_over, stop_thread). */
+  readonly machine?: import("@goat2/contracts-rs").MachineRef;
   /** Where typed answers are kept across a remount (P1-04.1); the thread id when absent. */
   readonly draftScope?: string | null;
   readonly openRequests: ReadonlyArray<V1DockRequest>;
@@ -1582,8 +1586,8 @@ export declare const previewAnnotations: {
   readonly summary: (message: string) => string;
 };
 
-/** Fleet: the header, Table | Analysis tabs, FleetGraph and the Machines table, over the host's fleet feed. */
-export type V1FleetTab = "table" | "analysis";
+/** Fleet: the header, Table | Devices | Routing | Analysis tabs, FleetGraph and the Machines table, over the host's fleet feed. */
+export type V1FleetTab = "table" | "devices" | "routing" | "analysis";
 export declare const V1FleetScreen: ComponentType<{
   readonly snapshot: import("@goat2/contracts-rs").FleetSnapshot | null;
   readonly unavailable: string | null;
@@ -1607,8 +1611,16 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onOpenControlPlaneDetails?: (() => void) | undefined;
   /** The host's security alerts (identity alerts), drawn above the graph and under the Analysis header. */
   readonly alerts?: ReactNode;
-  /** Drawn beside the Table | Analysis tabs (Add a machine). */
+  /** Drawn beside the tabs (Add a machine). */
   readonly headerAction?: ReactNode;
+  /** Compact full-width hairline Control Band beneath the Fleet header. */
+  readonly controlBand?: ReactNode;
+  /** Devices tab panel content (Physical iOS/Android + Paired Mobile Devices). */
+  readonly devicesPanel?: ReactNode;
+  /** Routing tab panel content (Tailscale Proxy Routing + Runtime Tiers). */
+  readonly routingPanel?: ReactNode;
+  /** Compact non-table bottom strip beneath FleetMachinesTable. */
+  readonly tableFooter?: ReactNode;
 }>;
 /** The Machines sidebar beside Fleet: search, Overview, This machine, Your machines, Machine settings…. */
 /** v1's QR renderer (components/ui/qr-code.tsx, vendored Nayuki encoder): Settings › Machines' Pair a device. */
@@ -1620,6 +1632,8 @@ export declare const V1FleetSidebar: ComponentType<{
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (machineId: string | null) => void;
   readonly onOpenSettings: () => void;
+  readonly onOpenDevices?: (() => void) | undefined;
+  readonly devicesActive?: boolean | undefined;
 }>;
 
 /** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + the local CLI usage ledger (the only source of token/cost totals; cards only name the GOAT threads behind CLI sessions). */
@@ -1777,8 +1791,10 @@ export interface ThreadComputerUseStripProps {
   readonly emergencyReason?: string | null;
   readonly stoppedAt?: number | null;
   readonly cursorPhase?: import("@goat2/contracts-rs").AgentCursorPhase | null;
+  readonly cursorTargetId?: string | null;
   readonly cursorNeedsYou?: boolean;
   readonly dockState?: ThreadComputerUseDockState;
+  readonly hasActiveDockDrawer?: boolean;
   readonly botName?: string | null;
   readonly onStopComputerUse: (reason?: string) => void | Promise<unknown>;
   readonly onResumeComputerUse: () => void | Promise<unknown>;
@@ -1793,6 +1809,7 @@ export declare const ThreadComputerUseStrip: ComponentType<ThreadComputerUseStri
 export declare function hasActiveComputerUseStrip(input: {
   readonly emergencyStopped: boolean;
   readonly cursorPhase?: import("@goat2/contracts-rs").AgentCursorPhase | null;
+  readonly cursorTargetId?: string | null;
   readonly cursorNeedsYou?: boolean;
   readonly dockState?: ThreadComputerUseDockState;
 }): boolean;

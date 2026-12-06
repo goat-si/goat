@@ -56,9 +56,7 @@ import { composerDraftKeyForThread, setComposerDraftText } from "../composer/com
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { useChildCardsForThread, type ThreadMachineProviders } from "./childSubagentRows.ts";
 import { installTimelineHost, installTimelineThreadScope } from "./hostItems.ts";
-import {
-  type ConversationSubagentCandidate,
-} from "./conversationLinks.ts";
+import { type ConversationSubagentCandidate } from "./conversationLinks.ts";
 import { timelineBodyPropsEqual, useStableTimelineProps, type V1ThreadTimelineBodyProps } from "./stableTimelineProps.ts";
 import {
   TimelineConversationLinkContext,
@@ -68,6 +66,7 @@ import {
   TimelineProjectedItemsContext,
   TimelineThreadContext,
   TimelineWorkspaceContext,
+  TurnMemoryHiddenContext,
 } from "./threadContext.ts";
 import { createDecodeCache, projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
@@ -101,6 +100,7 @@ import { SetupRefusalContext } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
+import { LiveVisualFollowUpContext, type LiveVisualFollowUp } from "../../components/chat/liveVisualFollowUp.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionProps {
   readonly onOpenThread: (threadId: string) => void;
@@ -120,6 +120,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   readonly pending?: ReadonlyArray<PendingTimelineMessage>;
   /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them; keep it a stable reference. */
   readonly rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
+  /** A live-html visual's follow-up (goat-viz `followUp`): sent as the next message (liveVisualFollowUp.ts). */ readonly onVisualFollowUp?: ((request: LiveVisualFollowUp) => void) | undefined;
   /** The host admitted an input to start the next run that no run carries yet: working, as v1's connecting phase
    * (ChatView.tsx isWorking counts phase "connecting"). */
   readonly starting?: boolean;
@@ -181,7 +182,7 @@ export { renderComputerUseHistoryEntry };
 /** Part 3 #4: the body is memoized on stable callbacks; subagents reach rows through the link context (stableTimelineProps.ts). */
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const { body, conversationLinkContext } = useStableTimelineProps(props);
-  return <TimelineConversationLinkContext.Provider value={conversationLinkContext}><V1ThreadTimelineMemo {...body} /></TimelineConversationLinkContext.Provider>;
+  return <TimelineConversationLinkContext.Provider value={conversationLinkContext}><LiveVisualFollowUpContext value={body.onVisualFollowUp}><V1ThreadTimelineMemo {...body} /></LiveVisualFollowUpContext></TimelineConversationLinkContext.Provider>;
 }
 
 const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadTimelineBodyProps) {
@@ -817,7 +818,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
 
   return (
     // P3-R / Wave 2C / G25-5 / Wave B-2: rows that load a thread's kept files, workspace assets, item support, or conversation:// links read context here.
-    <TimelineThreadContext.Provider value={threadId}>
+    <TimelineThreadContext.Provider value={threadId}><TurnMemoryHiddenContext value={variant === "bot"}>
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
         <TimelineCheckpointPendingContext.Provider value={checkpointPending}>
         <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded && !checkpointLoadError ? hostCheckpoints.isGitRepo : null}>
@@ -993,6 +994,6 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
         </TimelineIsGitRepoContext.Provider>
         </TimelineCheckpointPendingContext.Provider>
       </TimelineWorkspaceContext.Provider>
-    </TimelineThreadContext.Provider>
+    </TurnMemoryHiddenContext></TimelineThreadContext.Provider>
   );
 }, timelineBodyPropsEqual);

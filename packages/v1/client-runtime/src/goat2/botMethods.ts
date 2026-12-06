@@ -374,12 +374,14 @@ export function createGoat2Bot(
   wire: Goat2Wire,
   input: ChannelCreateBotInput,
 ): Effect.Effect<ChannelBotResult, ChannelGatewayError> {
-  if (!input.defaultModelSelection) {
-    return Effect.fail(new ChannelGatewayError({ reason: "invalid_input" }));
-  }
-  const selection = toGoat2ModelSelection(input.defaultModelSelection);
   return Effect.gen(function* () {
     const hello = yield* wire.hello;
+    if (!input.defaultModelSelection) yield* ensureGoat2BotsSnapshot(wire);
+    const bots = [...botStoreFor(wire).bots.values()];
+    const selection = input.defaultModelSelection
+      ? toGoat2ModelSelection(input.defaultModelSelection)
+      : (bots.find((bot) => bot.role === "main") ?? bots[0])?.defaultModelSelection;
+    if (!selection) return yield* Effect.fail(new ChannelGatewayError({ reason: "invalid_input" }));
     const value = yield* wire.command(
       {
         type: "create_bot",

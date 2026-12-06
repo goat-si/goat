@@ -6,7 +6,7 @@ import {
   type PreviewFrameEvent,
   type PreviewFrameNoPicture,
 } from "@goat2/contracts-rs";
-import { GlobeIcon, LockIcon, MonitorIcon, MousePointerClickIcon } from "../../../components/solar/index.tsx";
+import { GlobeIcon, LockIcon, MonitorIcon, MousePointerClickIcon, SmartphoneIcon } from "../../../components/solar/index.tsx";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useAssetUrls } from "../../assets/assetUrls.ts";
@@ -91,6 +91,7 @@ const PLACEHOLDER_ICON = {
   monitor: MonitorIcon,
   globe: GlobeIcon,
   person: MousePointerClickIcon,
+  smartphone: SmartphoneIcon,
 } as const;
 
 export function Placeholder({ icon, text, dimmed }: { readonly icon: keyof typeof PLACEHOLDER_ICON; readonly text?: string | undefined; readonly dimmed?: boolean }) {
@@ -269,5 +270,6 @@ export function PreviewSessionPicture({
     return <Placeholder icon="lock" text={t("previewSessions.private")} dimmed={isStopped} />;
   }
 
-  return <Placeholder icon={card.kind === "browser" ? "globe" : "monitor"} text={isStopped ? undefined : t("previewSessions.noPreview")} dimmed={isStopped} />;
+  const fallbackIcon = card.kind === "browser" ? "globe" : card.kind === "device" ? "smartphone" : "monitor";
+  return <Placeholder icon={fallbackIcon} text={isStopped ? undefined : t("previewSessions.noPreview")} dimmed={isStopped} />;
 }

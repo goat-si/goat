@@ -332,6 +332,14 @@ pub async fn list_adb_devices(host_id: &str) -> Option<(Vec<DeviceSummary>, Vec<
                 )
             })
             .unwrap_or_else(|| "Android".into());
+        let physical = !emulator;
+        let transport = physical.then(|| {
+            if e.serial.contains(':') || e.serial.contains("_adb-tls-connect") {
+                "wifi".to_owned()
+            } else {
+                "usb".to_owned()
+            }
+        });
         devices.push(DeviceSummary {
             host_id: host_id.into(),
             id: e.serial.clone(),
@@ -339,7 +347,12 @@ pub async fn list_adb_devices(host_id: &str) -> Option<(Vec<DeviceSummary>, Vec<
             name,
             version,
             booted: true,
-            physical: !emulator,
+            physical,
+            transport,
+            paused: None,
+            allow_control: None,
+            locked: None,
+            wait_auth: None,
         });
         if e.duplicate_usb_tcp {
             notes.push(format!(

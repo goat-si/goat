@@ -10,6 +10,7 @@ import {
   type HostHomeMetadata,
   type HostRelayMetadata,
 } from "../../fleet/fleetControlMeta.ts";
+import { TailscaleProxyRoutingSection } from "../../fleet/TailscaleProxyRoutingSection.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
 import { ChevronRight, FAINT, INK, Laptop, MUTED, NEEDS_YOU, mText } from "./MachineControls.tsx";
 
@@ -638,6 +639,8 @@ export function MachinesRelaySubpage({
           </section>
         </>
       )}
+
+      <TailscaleProxyRoutingSection />
     </div>
   );
 }

@@ -54,6 +54,8 @@
       "autoResumeLimitedThreads": false,
       "sidebarAutoSettleOnMerge": true,
       "sidebarAutoSettleKeepPullRequests": false,
+      "tailscaleProxyRouting": false,
+      "cliProxyEnabled": false,
       "keepAwakeWhileAgentsWork": true,
       "automaticRuntimeUpdates": true,
       "automaticServerUpdates": true,

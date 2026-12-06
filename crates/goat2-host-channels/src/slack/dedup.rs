@@ -109,11 +109,15 @@ impl SlackDedupStore {
         self.writes_since_maintenance.store(0, Ordering::Relaxed);
     }
 
-    fn maybe_maintain_locked(&self, conn: &Connection) {
+    fn maybe_maintain_locked(&self, conn: &Connection, now_ms: u64) {
         let prev = self
             .writes_since_maintenance
             .fetch_add(1, Ordering::Relaxed);
         if prev + 1 >= super::SLACK_MAINTENANCE_WRITE_INTERVAL {
+            let _ = conn.execute(
+                "DELETE FROM slack_dedup_keys WHERE expires_at_ms <= ?1",
+                params![u64_to_i64(now_ms)],
+            );
             super::maintain_sqlite(conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, false);
             self.writes_since_maintenance.store(0, Ordering::Relaxed);
         }
@@ -258,7 +262,7 @@ impl SlackDedupStore {
             )?;
         }
         tx.commit()?;
-        self.maybe_maintain_locked(&conn);
+        self.maybe_maintain_locked(&conn, now_ms);
         Ok(DedupOutcome::Admitted)
     }
 

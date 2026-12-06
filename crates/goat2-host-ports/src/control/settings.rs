@@ -41,7 +41,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 18] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 15] = [
+pub const PERSON_ONLY_KEYS: [&str; 18] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
@@ -57,9 +57,12 @@ pub const PERSON_ONLY_KEYS: [&str; 15] = [
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
     "memorySemanticEnabled",
+    "tailscaleProxyRouting",
+    "cliProxyEnabled",
+    "cliProxyEndpoint",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 33] = [
+pub const ALL_KNOWN_KEYS: [&str; 36] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -93,6 +96,9 @@ pub const ALL_KNOWN_KEYS: [&str; 33] = [
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
     "memorySemanticEnabled",
+    "tailscaleProxyRouting",
+    "cliProxyEnabled",
+    "cliProxyEndpoint",
 ];
 
 /// Metadata describing one `HostSettings` field for CLI discovery and documentation.
@@ -105,7 +111,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 33] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 36] = [
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -303,6 +309,24 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 33] = [
         value_type: "integer",
         agent_writable: true,
         description: "Automatic background Git upstream fetch interval in milliseconds (0 disables; max 86400000).",
+    },
+    SettingDescriptor {
+        key: "tailscaleProxyRouting",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Opt-in flag permitting Tailscale tailnet addresses (100.64.0.0/10, *.ts.net) for the optional secondary CLI proxy.",
+    },
+    SettingDescriptor {
+        key: "cliProxyEnabled",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Enable the optional secondary CLI proxy (strictly isolated from OpenCodex).",
+    },
+    SettingDescriptor {
+        key: "cliProxyEndpoint",
+        value_type: "string|null",
+        agent_writable: false,
+        description: "Optional loopback or Tailscale endpoint URL for the secondary CLI proxy (null clears).",
     },
 ];
 
@@ -975,10 +999,17 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "memorySyncEnabled"
         | "memoryDreamEnabled"
         | "memoryDreamRequireL1Approval"
-        | "memorySemanticEnabled" => {
+        | "memorySemanticEnabled"
+        | "tailscaleProxyRouting"
+        | "cliProxyEnabled" => {
             parse_bool_value(key, value)?;
             Ok(())
         }
+        "cliProxyEndpoint" => match value {
+            Value::Null => Ok(()),
+            Value::String(s) if s.trim().len() <= 256 && !s.chars().any(char::is_control) => Ok(()),
+            _ => Err(invalid_value_error(key)),
+        },
         "cursorNameLabel" => {
             parse_cursor_name_label(key, value)?;
             Ok(())
@@ -1045,6 +1076,17 @@ pub fn build_human_update_frame(
             ErrorCode::InvalidRequest,
             "mcp_servers_requires_dedicated_frames",
             "mcpServers requires dedicated MCP server upsert/remove frames (use build_human_update_frames or `goat2 mcp`).",
+            false,
+        )));
+    }
+    if patch.contains_key("tailscaleProxyRouting")
+        || patch.contains_key("cliProxyEnabled")
+        || patch.contains_key("cliProxyEndpoint")
+    {
+        return Err(Box::new(SurfaceError::new(
+            ErrorCode::InvalidRequest,
+            "routing_settings_requires_dedicated_endpoint",
+            "Proxy routing settings must be updated through the local UI routing endpoint (/api/fleet/routing-settings).",
             false,
         )));
     }
@@ -1386,11 +1428,21 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "memoryDreamEnabled"
             | "memoryDreamRequireL1Approval"
             | "memorySemanticEnabled"
+            | "tailscaleProxyRouting"
+            | "cliProxyEnabled"
             | "followChangeRequestTemplates" => match raw.trim().to_ascii_lowercase().as_str() {
                 "true" | "on" | "1" => Value::Bool(true),
                 "false" | "off" | "0" => Value::Bool(false),
                 _ => return Err(invalid_value_error(key)),
             },
+            "cliProxyEndpoint" => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+                    Value::Null
+                } else {
+                    Value::String(trimmed.to_owned())
+                }
+            }
             "threadTitleInstructions"
             | "sourceControlWritingStyle"
             | "sourceControlCustomInstructions"

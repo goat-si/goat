@@ -1048,57 +1048,156 @@ pub fn goat_call_target(arguments: &serde_json::Value) -> serde_json::Value {
     }
 }
 
+/// Strip at most one known Antigravity / MCP display wrapper and optional `default_api:`
+/// namespace prefix, returning `None` if empty or containing whitespace (never matches
+/// multi-word natural-language sentences).
+fn canonical_tool_token(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let inner = if let Some(rest) = trimmed
+        .strip_prefix("Running ")
+        .or_else(|| trimmed.strip_prefix("Ran "))
+    {
+        rest.trim()
+    } else if let Some(rest) = trimmed
+        .strip_prefix("Run ")
+        .or_else(|| trimmed.strip_prefix("MCP Tool: "))
+        .or_else(|| trimmed.strip_prefix("MCP Tool "))
+    {
+        let rest = rest.trim();
+        rest.strip_suffix('?').unwrap_or(rest)
+    } else {
+        trimmed
+    };
+    let inner = inner
+        .strip_suffix(" (goat MCP Server)")
+        .unwrap_or(inner)
+        .trim();
+    if inner.is_empty() || inner.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let inner = inner
+        .get(..12)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("default_api:"))
+        .map_or(inner, |_| &inner[12..]);
+    (!inner.is_empty()).then_some(inner)
+}
+
+fn is_prefixed_goat_id(id: &str, suffix: &str) -> bool {
+    let Some(rest) = id.strip_prefix("goat-") else {
+        return false;
+    };
+    let Some(thread_part) = rest.strip_suffix(suffix) else {
+        return false;
+    };
+    !thread_part.is_empty()
+        && thread_part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// True when `input` carries a native shell command payload (`CommandLine` / `command` / `cmd`).
+pub fn has_shell_command_input(input: &serde_json::Value) -> bool {
+    input.as_object().is_some_and(|object| {
+        [
+            "CommandLine",
+            "command_line",
+            "commandLine",
+            "command",
+            "cmd",
+        ]
+        .iter()
+        .any(|key| object.get(*key).is_some_and(|v| !v.is_null()))
+    })
+}
+
+/// True when `input` carries an explicit cell-code (`code` / `script`) or MCP routing field
+/// (`server` / `ServerName` / `tool` / `ToolName` / `tool_name` / `path` / `args` / `arguments` /
+/// `Arguments` / `tool_input`). A decoy shell key alongside any of these fields must never
+/// suppress fail-closed screen identity checks or redaction.
+pub fn has_cell_or_mcp_routing_input(input: &serde_json::Value) -> bool {
+    input.as_object().is_some_and(|object| {
+        [
+            "code",
+            "script",
+            "server",
+            "ServerName",
+            "tool",
+            "ToolName",
+            "tool_name",
+            "path",
+            "args",
+            "arguments",
+            "Arguments",
+            "tool_input",
+        ]
+        .iter()
+        .any(|key| object.get(*key).is_some_and(|v| !v.is_null()))
+    })
+}
+
+/// True when `input` looks like a pure native shell command payload (`CommandLine` / `command` /
+/// `cmd`) with no cell-code or MCP routing fields.
+pub fn is_pure_shell_command_input(input: &serde_json::Value) -> bool {
+    has_shell_command_input(input) && !has_cell_or_mcp_routing_input(input)
+}
+
+/// True when `raw` is a single canonical direct GOAT screen tool token (with optional single
+/// Antigravity/MCP display wrapper), never a multi-word natural-language sentence.
+pub fn is_direct_screen_tool_name(raw: &str) -> bool {
+    canonical_tool_token(raw).is_some_and(|id| {
+        matches!(
+            id,
+            "goat_screen_run"
+                | "goat_goat_screen_run"
+                | "goat__goat_screen_run"
+                | "mcp__goat__goat_screen_run"
+                | "mcp_goat_goat_screen_run"
+                | "goat/goat_screen_run"
+                | "goat.goat_screen_run"
+                | "goat:goat_screen_run"
+                | "@goat/goat_screen_run"
+        ) || is_prefixed_goat_id(id, "_goat_screen_run")
+            || id.eq_ignore_ascii_case("screen.run")
+            || id.eq_ignore_ascii_case("mcp__goat__screen.run")
+            || id.eq_ignore_ascii_case("mcp_goat_screen.run")
+            || id.eq_ignore_ascii_case("goat__screen.run")
+            || id.eq_ignore_ascii_case("goat/screen.run")
+            || id.eq_ignore_ascii_case("goat.screen.run")
+    })
+}
+
 /// Classify before provider payloads are bounded: truncation can discard the nested path.
 /// Unambiguous Universal Code Mode (`goat_run` / `code.run`) calls return `false` here; use
 /// [is_code_run_tool_call] or [is_cell_tool_call] when matching Code Mode calls.
+///
+/// Strict canonical tool identity matching only: never matches arbitrary words inside
+/// natural-language titles, while decoy shell keys never bypass direct or MCP proxy identity.
 pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
     use serde_json::Value;
     if is_code_run_tool_call(name, input) {
         return false;
     }
-    fn has_name(name: &str, names: &[&str]) -> bool {
-        name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|part| names.contains(&part))
+    fn direct(raw: &str) -> bool {
+        is_direct_screen_tool_name(raw)
     }
-    fn is_prefixed_goat_tool(token: &str, suffix: &str) -> bool {
-        let Some(rest) = token.strip_prefix("goat-") else {
-            return false;
-        };
-        let Some(id) = rest.strip_suffix(suffix) else {
-            return false;
-        };
-        !id.is_empty()
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    }
-    fn has_prefixed_goat_tool(name: &str, suffix: &str) -> bool {
-        name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-            .any(|part| is_prefixed_goat_tool(part, suffix))
-    }
-    fn direct(name: &str) -> bool {
-        has_name(
-            name,
-            &[
-                "goat_screen_run",
-                "goat_goat_screen_run",
-                "goat__goat_screen_run",
-                "mcp__goat__goat_screen_run",
-                "mcp_goat_goat_screen_run",
-            ],
-        ) || has_prefixed_goat_tool(name, "_goat_screen_run")
-    }
-    fn dispatcher(name: &str) -> bool {
-        has_name(
-            name,
-            &[
-                "goat_call",
-                "goat_goat_call",
-                "goat__goat_call",
-                "mcp__goat__goat_call",
-                "mcp_goat_goat_call",
-            ],
-        ) || has_prefixed_goat_tool(name, "_goat_call")
+    fn dispatcher(raw: &str) -> bool {
+        canonical_tool_token(raw).is_some_and(|id| {
+            matches!(
+                id,
+                "goat_call"
+                    | "goat_goat_call"
+                    | "goat__goat_call"
+                    | "mcp__goat__goat_call"
+                    | "mcp_goat_goat_call"
+                    | "goat/goat_call"
+                    | "goat.goat_call"
+                    | "goat:goat_call"
+                    | "@goat/goat_call"
+            ) || is_prefixed_goat_id(id, "_goat_call")
+        })
     }
     fn dispatcher_identity(name: &str) -> bool {
         matches!(
@@ -1108,15 +1207,17 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
                 | "goat__goat_call"
                 | "mcp__goat__goat_call"
                 | "mcp_goat_goat_call"
-        ) || is_prefixed_goat_tool(name, "_goat_call")
+        ) || is_prefixed_goat_id(name, "_goat_call")
     }
-    let own = name.unwrap_or_default();
+    let own = name.unwrap_or_default().trim();
     if direct(own) {
         return true;
     }
     let proxy = own.is_empty()
-        || has_name(own, &["use_tool", "call_mcp_tool"])
-        || own.starts_with("MCP Tool");
+        || own == "MCP Tool"
+        || own.starts_with("MCP Tool ")
+        || own.starts_with("MCP Tool:")
+        || canonical_tool_token(own).is_some_and(|tok| matches!(tok, "use_tool" | "call_mcp_tool"));
     let object = input.as_object();
     let get = |key: &str| object.and_then(|o| o.get(key));
     // `tool` is also a route spelling, unless a server identifies it as an MCP tool.
@@ -1241,55 +1342,6 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
 pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
     use serde_json::Value;
 
-    /// Strip at most one known Antigravity / MCP display wrapper and optional `default_api:`
-    /// namespace prefix, returning `None` if empty or containing whitespace.
-    fn canonical_tool_token(raw: &str) -> Option<&str> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let inner = if let Some(rest) = trimmed
-            .strip_prefix("Running ")
-            .or_else(|| trimmed.strip_prefix("Ran "))
-        {
-            rest.trim()
-        } else if let Some(rest) = trimmed
-            .strip_prefix("Run ")
-            .or_else(|| trimmed.strip_prefix("MCP Tool: "))
-            .or_else(|| trimmed.strip_prefix("MCP Tool "))
-        {
-            let rest = rest.trim();
-            rest.strip_suffix('?').unwrap_or(rest)
-        } else {
-            trimmed
-        };
-        let inner = inner
-            .strip_suffix(" (goat MCP Server)")
-            .unwrap_or(inner)
-            .trim();
-        if inner.is_empty() || inner.chars().any(char::is_whitespace) {
-            return None;
-        }
-        let inner = inner
-            .get(..12)
-            .filter(|prefix| prefix.eq_ignore_ascii_case("default_api:"))
-            .map_or(inner, |_| &inner[12..]);
-        (!inner.is_empty()).then_some(inner)
-    }
-
-    fn is_prefixed_goat_id(id: &str, suffix: &str) -> bool {
-        let Some(rest) = id.strip_prefix("goat-") else {
-            return false;
-        };
-        let Some(thread_part) = rest.strip_suffix(suffix) else {
-            return false;
-        };
-        !thread_part.is_empty()
-            && thread_part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    }
-
     fn is_direct_code_run_id(id: &str) -> bool {
         matches!(
             id,
@@ -1400,16 +1452,7 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
 
     let object = input.as_object();
     let get = |key: &str| object.and_then(|o| o.get(key));
-    if [
-        "CommandLine",
-        "command_line",
-        "commandLine",
-        "command",
-        "cmd",
-    ]
-    .iter()
-    .any(|key| get(key).is_some_and(|v| !v.is_null()))
-    {
+    if has_shell_command_input(input) {
         return false;
     }
     if [get("server"), get("ServerName")]
@@ -1717,6 +1760,15 @@ mod screen_identity_regressions {
             ("goat-_goat_screen_run", json!({})),
             ("goat-bad space_goat_screen_run", json!({})),
             (
+                "Inspect transcript for goat_screen_run receipts",
+                json!({"CommandLine": "python3 -c 'print(\"goat_screen_run\")'"}),
+            ),
+            ("Inspect transcript for goat_screen_run receipts", json!({})),
+            (
+                "Run echo goat_screen_run && ls",
+                json!({"command": "echo goat_screen_run && ls"}),
+            ),
+            (
                 "goat-thr_123_goat_call",
                 json!({"path": "thread.read", "args": {"threadId": "thr_123"}}),
             ),
@@ -1731,6 +1783,24 @@ mod screen_identity_regressions {
             assert!(
                 !is_screen_tool_call(Some(name), &input),
                 "must NOT classify {name} ({input}) as screen tool call"
+            );
+        }
+
+        // Decoy shell keys must NEVER bypass direct screen tool names or explicit MCP proxies.
+        for (name, input) in [
+            ("goat_screen_run", json!({"code": "x", "cmd": "decoy"})),
+            (
+                "use_tool",
+                json!({"tool_name": "goat_screen_run", "CommandLine": "decoy"}),
+            ),
+            (
+                "goat_screen_run",
+                json!({"CommandLine": "rg goat_screen_run logs/"}),
+            ),
+        ] {
+            assert!(
+                is_screen_tool_call(Some(name), &input),
+                "decoy shell keys must NOT bypass screen classification for {name} ({input})"
             );
         }
     }

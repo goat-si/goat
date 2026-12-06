@@ -15,7 +15,7 @@ use std::{
     process::Stdio,
     sync::{
         Mutex as StdMutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -207,6 +207,7 @@ pub struct SidecarBackend {
     client: reqwest::Client,
     spawn_gate: StdMutex<SpawnGate>,
     stop_epoch: AtomicU64,
+    block_sensitive_apps: AtomicBool,
     stop_tx: watch::Sender<u64>,
     wifi_hosts: StdMutex<HashMap<String, String>>,
     #[cfg(test)]
@@ -264,6 +265,7 @@ impl SidecarBackend {
             client,
             spawn_gate: StdMutex::new(SpawnGate::default()),
             stop_epoch: AtomicU64::new(0),
+            block_sensitive_apps: AtomicBool::new(false),
             stop_tx: watch::channel(0).0,
             wifi_hosts: StdMutex::new(HashMap::new()),
             #[cfg(test)]
@@ -876,12 +878,8 @@ impl PhysicalIosBackend for SidecarBackend {
     ) -> SidecarResult<()> {
         let command = serde_json::to_value(command)
             .map_err(|_| PhysicalIosError::InvalidInput("Invalid input".into()))?;
-        self.post_device(
-            udid,
-            "input",
-            Some(json!({"command": command, "controlEpoch": control_epoch})),
-        )
-        .await
+        let body = json!({"command": command, "controlEpoch": control_epoch, "blockSensitiveApps": self.block_sensitive_apps.load(Ordering::Acquire)});
+        self.post_device(udid, "input", Some(body)).await
     }
     async fn launch_app(
         &self,
@@ -889,13 +887,8 @@ impl PhysicalIosBackend for SidecarBackend {
         bundle_id: &str,
         control_epoch: u64,
     ) -> SidecarResult<()> {
-        let bundle_id = validate_bundle_id(bundle_id)?;
-        self.post_device(
-            udid,
-            "launch",
-            Some(json!({"bundleId": bundle_id, "controlEpoch": control_epoch})),
-        )
-        .await
+        let body = json!({"bundleId": validate_bundle_id(bundle_id)?, "controlEpoch": control_epoch, "blockSensitiveApps": self.block_sensitive_apps.load(Ordering::Acquire)});
+        self.post_device(udid, "launch", Some(body)).await
     }
     async fn revoke_control(&self, udid: &str, epoch: u64) -> Result<(), PhysicalIosError> {
         let running_info = {
@@ -944,6 +937,9 @@ impl PhysicalIosBackend for SidecarBackend {
     }
     async fn close_tunnel(&self, udid: &str) -> SidecarResult<()> {
         self.post_device(udid, "close-tunnel", None).await
+    }
+    fn set_block_sensitive_apps(&self, enabled: bool) {
+        self.block_sensitive_apps.store(enabled, Ordering::Release);
     }
     fn seal_shutdown(&self) {
         let mut gate = self.gate();

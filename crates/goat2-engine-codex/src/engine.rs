@@ -1997,6 +1997,8 @@ enum PendingKind {
     Permissions { requested: Value },
     UserInput { ids: Vec<(String, String)> },
     Elicitation { raw: Value },
+    ElicitationUrl,
+    ElicitationForm { raw: Value },
 }
 
 struct Pending {
@@ -3313,6 +3315,14 @@ impl Actor {
             PendingKind::Elicitation { raw } => {
                 approvals::elicitation::response(raw, outcome.clone()).map_err(|e| e.to_string())
             }
+            PendingKind::ElicitationUrl => {
+                Ok(approvals::elicitation::url_response(outcome.clone()))
+            }
+            PendingKind::ElicitationForm { raw } => Ok(approvals::elicitation::form_response(
+                raw,
+                outcome.clone(),
+                answer.answers.as_ref(),
+            )),
         };
         let body = body.map_err(EngineError::Transport)?;
         let allowance_kind = match pending.kind {
@@ -4745,16 +4755,11 @@ impl Actor {
             }
             ServerRequest::Elicitation(p) => {
                 if mode == RuntimeMode::FullAccess {
-                    let _ = self
-                        .conn
-                        .respond(&id, approvals::elicitation::auto_approve(&p.raw));
-                    return;
-                }
-                // v1 CodexAdapterV2.ts:5080-5081: refuse what an ordinary accept cannot encode.
-                let accept = approvals::elicitation::response(&p.raw, RequestOutcome::Accept);
-                if !matches!(&accept, Ok(v) if v["action"] == "accept") {
-                    let _ = self.conn.respond(&id, json!({ "action": "cancel" }));
-                    return;
+                    let auto = approvals::elicitation::auto_approve(&p.raw);
+                    if auto["action"] == "accept" {
+                        let _ = self.conn.respond(&id, auto);
+                        return;
+                    }
                 }
                 let native = if p.mode.as_deref() == Some("url") {
                     p.elicitation_id
@@ -4763,7 +4768,6 @@ impl Actor {
                 } else {
                     format!("mcp-elicitation:{}", p.server_name)
                 };
-                let (app_name, options) = approvals::elicitation::describe(&p.raw);
                 let ctx = waiting_ctx(
                     &self.spec_thread,
                     &turn_id,
@@ -4772,19 +4776,72 @@ impl Actor {
                     ordinal,
                     now,
                 );
-                let item = approvals::approval_item(
-                    &ctx,
-                    ProviderRequestKind::McpElicitation,
-                    p.message.clone(),
-                    None,
-                    Some(app_name),
-                    Some(options),
-                );
-                (
-                    item,
-                    RequestKind::Approval,
-                    PendingKind::Elicitation { raw: p.raw.clone() },
-                )
+                let accept = approvals::elicitation::response(&p.raw, RequestOutcome::Accept);
+                if p.mode.as_deref() == Some("url") {
+                    let (app_name, options) = approvals::elicitation::describe(&p.raw);
+                    let url = p
+                        .raw
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .filter(|u| !u.trim().is_empty());
+                    let prompt = match (p.message.as_deref(), url) {
+                        (Some(msg), Some(u)) if !msg.trim().is_empty() => {
+                            Some(format!("{msg}\n{u}"))
+                        }
+                        (Some(msg), _) if !msg.trim().is_empty() => Some(msg.to_owned()),
+                        (_, Some(u)) => Some(u.to_owned()),
+                        _ => Some(format!("{} requested confirmation.", p.server_name)),
+                    };
+                    let item = approvals::approval_item(
+                        &ctx,
+                        ProviderRequestKind::McpElicitation,
+                        prompt,
+                        None,
+                        Some(app_name),
+                        Some(options),
+                    );
+                    (item, RequestKind::Approval, PendingKind::ElicitationUrl)
+                } else if !matches!(&accept, Ok(v) if v["action"] == "accept") {
+                    let fallback = p
+                        .message
+                        .as_deref()
+                        .unwrap_or("MCP server requested input.");
+                    let questions = approvals::elicitation::form_questions(&p.raw, fallback);
+                    if !questions.is_empty() {
+                        let item = approvals::elicitation_form_item(&ctx, questions);
+                        (
+                            item,
+                            RequestKind::Question,
+                            PendingKind::ElicitationForm { raw: p.raw.clone() },
+                        )
+                    } else {
+                        let (app_name, options) = approvals::elicitation::describe(&p.raw);
+                        let item = approvals::approval_item(
+                            &ctx,
+                            ProviderRequestKind::McpElicitation,
+                            p.message.clone(),
+                            None,
+                            Some(app_name),
+                            Some(options),
+                        );
+                        (item, RequestKind::Approval, PendingKind::ElicitationUrl)
+                    }
+                } else {
+                    let (app_name, options) = approvals::elicitation::describe(&p.raw);
+                    let item = approvals::approval_item(
+                        &ctx,
+                        ProviderRequestKind::McpElicitation,
+                        p.message.clone(),
+                        None,
+                        Some(app_name),
+                        Some(options),
+                    );
+                    (
+                        item,
+                        RequestKind::Approval,
+                        PendingKind::Elicitation { raw: p.raw.clone() },
+                    )
+                }
             }
         };
         if in_turn.is_some()

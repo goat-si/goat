@@ -506,6 +506,19 @@ pub(super) fn redact_tool_output_values(host: &Host, body: &mut TurnItemBody) {
             output: Some(output),
             ..
         } => redact_json_values(values, output),
+        TurnItemBody::FileChange {
+            patch, diff_str, ..
+        } if !values.is_empty() => {
+            if let Some(patch) = patch {
+                *patch =
+                    goat2_thread_store::scrub_unified_patch_with(patch, |text| values.redact(text));
+            }
+            if let Some(diff_str) = diff_str {
+                *diff_str = goat2_thread_store::scrub_unified_patch_with(diff_str, |text| {
+                    values.redact(text)
+                });
+            }
+        }
         TurnItemBody::Handoff {
             summary: Some(summary),
             ..
@@ -8734,6 +8747,26 @@ impl Actor {
                         &mut item,
                     );
                     redact_approval_item(&self.host, &mut item);
+                    if matches!(item.body, TurnItemBody::FileChange { .. }) {
+                        redact_tool_output_values(&self.host, &mut item.body);
+                        if let TurnItemBody::FileChange {
+                            patch, diff_str, ..
+                        } = &mut item.body
+                        {
+                            if let Some(patch) = patch {
+                                *patch = goat2_thread_store::scrub_unified_patch_with(
+                                    patch,
+                                    crate::secrets::redact::redact_text,
+                                );
+                            }
+                            if let Some(diff_str) = diff_str {
+                                *diff_str = goat2_thread_store::scrub_unified_patch_with(
+                                    diff_str,
+                                    crate::secrets::redact::redact_text,
+                                );
+                            }
+                        }
+                    }
                     self.host.item_started(&self.id, item);
                 }
             }

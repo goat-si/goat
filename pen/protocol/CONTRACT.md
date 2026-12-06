@@ -613,7 +613,7 @@ Any refusal is a `refused` line and 4401. A queued joiner later fetches the set 
 
 ### Login service
 
-Pen 2 has no production login service yet: the default URL is empty and a node uses one only when `GOAT2_PEN_LOGIN` or `--login-url` names it. The interface below is what the node's client sends and accepts. Request bodies are JSON; answers are read up to 1 MiB, each call bounded by 30 s.
+Pen 2 defaults to `https://auth.trygoat.ai` (`login.DefaultURL`), and `GOAT2_PEN_LOGIN` or `--login-url` overrides it for staging or local tests. The interface below is what the node's client sends and accepts. Request bodies are JSON; answers are read up to 1 MiB, each call bounded by 30 s.
 
 **Key id.** `Kid(pub) = b32(SHA-256(pub)[0..5])`: 8 lowercase characters. A login key is `{"kid","pub"}` with `pub` a b64 Ed25519 key; a key whose kid does not match is invalid.
 

@@ -949,6 +949,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     client_request_id: Some("remote-send-1".into()),
                     wait_for_reply: None,
                     wait_timeout_ms: None,
+                    reply_to: None,
                 },
             )
             .await,
@@ -971,6 +972,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     client_request_id: Some("remote-send-1".into()),
                     wait_for_reply: None,
                     wait_timeout_ms: None,
+                    reply_to: None,
                 },
             )
             .await,
@@ -1041,6 +1043,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     client_request_id: None,
                     wait_for_reply: None,
                     wait_timeout_ms: None,
+                    reply_to: None,
                 },
             )
             .await,
@@ -1135,6 +1138,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     client_request_id: None,
                     wait_for_reply: None,
                     wait_timeout_ms: None,
+                    reply_to: None,
                 },
             )
             .await,
@@ -1353,6 +1357,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
         client_request_id: None,
         wait_for_reply: None,
         wait_timeout_ms: None,
+        reply_to: None,
     };
     let denied = a
         .host
@@ -1894,6 +1899,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                     client_request_id: None,
                     wait_for_reply: None,
                     wait_timeout_ms: None,
+                    reply_to: None,
                 },
             )
             .await,
@@ -4385,6 +4391,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
                     client_request_id: None,
                     wait_for_reply: None,
                     wait_timeout_ms: None,
+                    reply_to: None,
                 },
             )
             .await,
@@ -5873,6 +5880,7 @@ async fn a_thread_messages_reads_and_checks_a_thread_it_did_not_launch_on_anothe
         client_request_id: None,
         wait_for_reply: None,
         wait_timeout_ms: None,
+        reply_to: None,
     };
     let read = || ThreadReadArgs {
         thread_id: target.clone(),
@@ -6015,6 +6023,7 @@ async fn send_while_the_caller_changes(
                     client_request_id: None,
                     wait_for_reply: None,
                     wait_timeout_ms: None,
+                    reply_to: None,
                 },
             )
             .await
@@ -6570,6 +6579,7 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
                     client_request_id: Some("remote-skills-send".into()),
                     wait_for_reply: None,
                     wait_timeout_ms: None,
+                    reply_to: None,
                 },
             )
             .await,
@@ -7614,6 +7624,7 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
                         client_request_id: Some(format!("rem-steer-{idx}")),
                         wait_for_reply: None,
                         wait_timeout_ms: None,
+                        reply_to: None,
                     },
                 )
                 .await,
@@ -7653,6 +7664,7 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
                     client_request_id: Some("rem-interrupt-1".into()),
                     wait_for_reply: None,
                     wait_timeout_ms: None,
+                    reply_to: None,
                 },
             )
             .await,
@@ -7677,6 +7689,7 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
                     client_request_id: Some("rem-bad-1".into()),
                     wait_for_reply: None,
                     wait_timeout_ms: None,
+                    reply_to: None,
                 },
             )
             .await,
@@ -7781,6 +7794,7 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
                         client_request_id: Some(format!("wire-{idx}")),
                         wait_for_reply: None,
                         wait_timeout_ms: None,
+                        reply_to: None,
                     },
                 )
                 .await,

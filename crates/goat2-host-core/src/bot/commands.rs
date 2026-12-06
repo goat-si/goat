@@ -1639,6 +1639,7 @@ mod tests {
                 client_request_id: Some("mcp-send-archived".into()),
                 wait_for_reply: None,
                 wait_timeout_ms: None,
+                reply_to: None,
             },
         )
         .await;
@@ -1665,6 +1666,7 @@ mod tests {
                 client_request_id: Some("mcp-send-restored".into()),
                 wait_for_reply: None,
                 wait_timeout_ms: None,
+                reply_to: None,
             },
         )
         .await;

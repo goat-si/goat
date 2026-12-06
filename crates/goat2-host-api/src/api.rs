@@ -5,6 +5,7 @@
 
 pub mod commands;
 pub mod envelope;
+mod mailbox_args;
 mod mcp_args;
 mod mcp_model_target;
 mod reply_inbox;
@@ -25,6 +26,7 @@ pub use envelope::{
     CellAbortBlockedCall, CellAbortSummary, ErrorCode, Handoff, NextCall, SurfaceError,
     SurfaceResult,
 };
+pub use mailbox_args::*;
 pub use mcp_args::*;
 pub use mcp_model_target::{
     LAUNCH_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE, TaskCreateTarget, model_shape_hint,

@@ -2,9 +2,34 @@ package penbridge
 
 import (
 	"errors"
+	"fmt"
+	"regexp"
+	"strings"
 
 	"github.com/goat-si/goat/apps/pen/mobile"
 )
+
+var pushAnsweredStatus = regexp.MustCompile(`answered (\d{3})`)
+
+// pushError keeps a push error safe to hand to JS: native modules reject promises with its text. A relay answer
+// keeps only its status ("push register answered 403"), never the response body pen/mobile quotes, which a gateway
+// or proxy may fill with the request's Authorization header or push token. Other errors (validation, transport) are
+// passed with the entitlement and push token redacted.
+func pushError(op string, err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if m := pushAnsweredStatus.FindStringSubmatch(msg); m != nil {
+		return fmt.Errorf("penbridge: push %s answered %s", op, m[1])
+	}
+	for _, secret := range secrets {
+		if secret = strings.TrimSpace(secret); secret != "" {
+			msg = strings.ReplaceAll(msg, secret, "[redacted]")
+		}
+	}
+	return errors.New(msg)
+}
 
 // PushRegistration is the gomobile-compatible result of RegisterPushDevice.
 type PushRegistration struct {
@@ -38,14 +63,16 @@ func (b *SilentBadgeSync) Seq() int64         { return b.seq }
 func (b *SilentBadgeSync) SentAtMs() int64    { return b.sentAtMs }
 func (b *SilentBadgeSync) Silent() bool       { return b.silent }
 
-// RegisterPushDevice registers or refreshes deviceID with an Ed25519-signed request.
-func RegisterPushDevice(id *mobile.Identity, baseURL, accountID, deviceID, platform, pushToken, environment string, timeoutMs int) (*PushRegistration, error) {
+// RegisterPushDevice registers or refreshes deviceID with an Ed25519-signed request. A non-empty
+// entitlement (the account's relay entitlement JWT) is sent as Authorization: Bearer, which
+// entitlement-enforcing Pen relays require; an empty one sends none.
+func RegisterPushDevice(id *mobile.Identity, baseURL, accountID, deviceID, platform, pushToken, environment, entitlement string, timeoutMs int) (*PushRegistration, error) {
 	if id == nil {
 		return nil, errors.New("penbridge: identity is required")
 	}
-	res, err := mobile.RegisterPushDevice(id, baseURL, accountID, deviceID, platform, pushToken, environment, timeoutMs)
+	res, err := mobile.RegisterPushDeviceWithEntitlement(id, baseURL, accountID, deviceID, platform, pushToken, environment, entitlement, timeoutMs)
 	if err != nil {
-		return nil, err
+		return nil, pushError("register", err, entitlement, pushToken)
 	}
 	return &PushRegistration{
 		deviceID:       res.DeviceID,
@@ -55,12 +82,13 @@ func RegisterPushDevice(id *mobile.Identity, baseURL, accountID, deviceID, platf
 	}, nil
 }
 
-// UnregisterPushDevice removes deviceID with an Ed25519-signed DELETE request.
-func UnregisterPushDevice(id *mobile.Identity, baseURL, accountID, deviceID string, timeoutMs int) error {
+// UnregisterPushDevice removes deviceID with an Ed25519-signed DELETE request, sending a
+// non-empty entitlement as Authorization: Bearer like RegisterPushDevice.
+func UnregisterPushDevice(id *mobile.Identity, baseURL, accountID, deviceID, entitlement string, timeoutMs int) error {
 	if id == nil {
 		return errors.New("penbridge: identity is required")
 	}
-	return mobile.UnregisterPushDevice(id, baseURL, accountID, deviceID, timeoutMs)
+	return pushError("unregister", mobile.UnregisterPushDeviceWithEntitlement(id, baseURL, accountID, deviceID, entitlement, timeoutMs), entitlement)
 }
 
 // EncodeSilentBadgeSync validates and encodes a silent badge-sync push payload as JSON.

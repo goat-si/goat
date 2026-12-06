@@ -150,4 +150,59 @@ describe("GOAT 2 inbox feed", () => {
     expect(rows[5]).toMatchObject({ title: "Thread remote-5", machineName: "Worker 5", summary: "Deploy 5" });
     expect(rows[100]).toMatchObject({ key: "local-201", machineName: null });
   });
+
+  it("includes computerUsePermissions and computerUseResumes so inbox list matches needs-you badge count", () => {
+    const permReq = {
+      requestId: "cua_perm_1",
+      runId: "r-1",
+      itemId: "it-perm",
+      kind: "approval" as const,
+      summary: "Grant Accessibility permission for computer use",
+      at: "2026-11-29T01:00:00Z",
+    };
+    const resumeReq = {
+      requestId: "cua_resume_1",
+      runId: "r-1",
+      itemId: "it-resume",
+      kind: "approval" as const,
+      summary: "Paused, you used the screen",
+      at: "2026-11-29T01:01:00Z",
+    };
+    const permItem = {
+      id: "it-perm",
+      threadId: "t-cua",
+      runId: "r-1",
+      type: "approval_request",
+      status: "running",
+      requestId: "cua_perm_1",
+      requestKind: "permission",
+      prompt: "Accessibility permission required",
+    } as unknown as Goat2InboxSource["threads"][string]["items"][string];
+    const resumeItem = {
+      id: "it-resume",
+      threadId: "t-cua",
+      runId: "r-1",
+      type: "approval_request",
+      status: "running",
+      requestId: "cua_resume_1",
+      requestKind: "permission",
+      prompt: "Paused, you used the screen",
+    } as unknown as Goat2InboxSource["threads"][string]["items"][string];
+
+    const source: Goat2InboxSource = {
+      connected: true,
+      waiting: ["t-cua"],
+      cards: { "t-cua": card("t-cua", { openAsks: 2 } as Partial<Card>) },
+      threads: {
+        "t-cua": {
+          open: [permReq, resumeReq],
+          items: { "it-perm": permItem, "it-resume": resumeItem },
+          caughtUp: true,
+        },
+      },
+    };
+    const feed = goat2InboxFeed(source);
+    expect(feed.items).toHaveLength(2);
+    expect(feed.items.map((item) => item.pending?.requestId)).toEqual(["cua_perm_1", "cua_resume_1"]);
+  });
 });

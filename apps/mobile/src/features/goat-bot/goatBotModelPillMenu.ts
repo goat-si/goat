@@ -1,4 +1,4 @@
-import type { ProviderDriverKind } from "@goat/contracts";
+import type { EnvironmentId, ModelSelection, ProviderDriverKind } from "@goat/contracts";
 
 import type { GoatBotNextModel } from "./deferredProviderSwitch";
 import type { useMobileGoatBotModelMenu } from "./useMobileGoatBotModel";
@@ -23,7 +23,11 @@ export interface GoatBotModelPillMenu {
   /** Whether the pill opens at all; a member's opens to say why its choices are off. */
   readonly opens: boolean;
   readonly canChange: boolean;
+  readonly saving?: boolean;
   readonly select: (id: string) => void;
+  readonly environmentId?: EnvironmentId | null;
+  readonly selection?: ModelSelection | null;
+  readonly selectSelection?: (selection: ModelSelection) => void;
   /** The model the chat's next turn uses, when the bot has chosen one. */
   readonly next?: GoatBotNextModel | null;
 }
@@ -40,7 +44,7 @@ export function goatBotModelPillMenu(
   if (memberChat)
     return member === null
       ? null
-      : { ...member, opens: true, next: member.followsMain ? (main?.next ?? null) : member.next };
+      : { ...member, opens: member.canChange, selection: member.followsMain ? (main?.selection ?? null) : member.selection, next: member.followsMain ? (main?.next ?? null) : member.next };
   if (main === null) return null;
   return {
     ...main,

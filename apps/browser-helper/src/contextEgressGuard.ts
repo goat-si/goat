@@ -176,6 +176,7 @@ export interface GuardedContextHandle {
   readonly agentNavPages: WeakSet<Page>;
   beginAgentNavigation(page: Page, targetUrl?: string): () => void;
   attachPageGuard(page: Page): Promise<void>;
+  createHelperPage(): Promise<Page>;
   close(): Promise<void>;
 }
 
@@ -184,13 +185,15 @@ export async function createGuardedPlaywrightContext(
   options: {
     readonly viewport: { readonly width: number; readonly height: number };
     readonly allowLoopback: boolean;
+    readonly onPopupPage?: (popup: Page) => void;
   },
 ): Promise<GuardedContextHandle> {
-  const { allowLoopback } = options;
+  const { allowLoopback, onPopupPage } = options;
   const agentNavPages = new WeakSet<Page>();
   const pagesWithLoopbackHistory = new WeakSet<Page>();
   const authorizedLoopbackPorts = new Set<number>();
   let inFlightLoopbackNavs = 0;
+  let pendingHelperNewPages = 0;
   let context: BrowserContext | null = null;
 
   const hasAuthorizedLoopbackInContext = (): boolean => {
@@ -515,14 +518,39 @@ export async function createGuardedPlaywrightContext(
   };
 
   // Automatically guard page-created popups (window.open / target="_blank"); closes popup on failure.
-  // Helper-created pages share the exact same WeakMap setup promise and await it before returning.
+  // Helper-created pages go through createHelperPage() so only page-initiated popups fire onPopupPage.
   activeContext.on("page", (popup) => {
-    void attachPageGuard(popup, true);
+    if (pendingHelperNewPages > 0) {
+      pendingHelperNewPages -= 1;
+      void attachPageGuard(popup, false);
+      return;
+    }
+    void attachPageGuard(popup, true).then(() => {
+      if (!guardClosed && !popup.isClosed()) {
+        try {
+          onPopupPage?.(popup);
+        } catch {
+          // Popup observer failure must never leave guard listeners broken.
+        }
+      }
+    });
   });
 
   return {
     context: activeContext,
     agentNavPages,
+    async createHelperPage() {
+      pendingHelperNewPages += 1;
+      let page: Page;
+      try {
+        page = await activeContext.newPage();
+      } catch (err) {
+        pendingHelperNewPages = Math.max(0, pendingHelperNewPages - 1);
+        throw err;
+      }
+      await attachPageGuard(page, false);
+      return page;
+    },
     beginAgentNavigation(page, targetUrl) {
       agentNavPages.add(page);
       const loopbackPort = targetUrl !== undefined ? extractExplicitLoopbackPort(targetUrl) : null;

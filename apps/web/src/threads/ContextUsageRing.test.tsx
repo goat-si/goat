@@ -129,6 +129,35 @@ describe("ContextUsageRing", () => {
     expect(document.querySelector("[data-context-usage-popover]")).toBeNull();
     vi.useRealTimers();
   });
+
+  it("stops Escape propagation and ignores IME composition when closing the popover", () => {
+    render(createElement(ContextUsageRing, { usage: { usedTokens: 5, maxTokens: 10 } }));
+    const trigger = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button")!;
+    act(() => trigger.click());
+    expect(document.querySelector("[data-context-usage-popover]")).not.toBeNull();
+
+    // IME composition Escape must not close the popover.
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector("[data-context-usage-popover]")).not.toBeNull();
+
+    // Plain Escape prevents default and stops propagation before bubble listeners on window.
+    const windowBubbleListener = vi.fn();
+    window.addEventListener("keydown", windowBubbleListener);
+    try {
+      const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      act(() => {
+        document.dispatchEvent(esc);
+      });
+      expect(esc.defaultPrevented).toBe(true);
+      expect(windowBubbleListener).not.toHaveBeenCalled();
+      expect(document.querySelector("[data-context-usage-popover]")).toBeNull();
+    } finally {
+      window.removeEventListener("keydown", windowBubbleListener);
+    }
+  });
 });
 
 describe("StatusBanners", () => {

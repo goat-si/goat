@@ -921,6 +921,66 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    async fn mailbox_register(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::MailboxRegisterArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "external mailboxes are not available on this host",
+            false,
+        )
+    }
+    async fn mailbox_send(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::MailboxSendArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "external mailboxes are not available on this host",
+            false,
+        )
+    }
+    async fn mailbox_read(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::MailboxReadArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "external mailboxes are not available on this host",
+            false,
+        )
+    }
+    async fn mailbox_wait(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::MailboxWaitArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "external mailboxes are not available on this host",
+            false,
+        )
+    }
+    async fn mailbox_close(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::MailboxCloseArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "external mailboxes are not available on this host",
+            false,
+        )
+    }
     /// S3: an outside MCP client's keyed `thread.send` answer as the edge hands it out, a replayed one
     /// included (a retry after a lost answer or a host restart never reaches `thread_send`): watches the
     /// message for the client's reply inbox again when nothing does and sets `inbox` to where its

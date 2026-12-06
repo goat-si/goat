@@ -585,6 +585,7 @@ impl TwoProjects {
             enabled: Some(true),
             agent_access_enabled: Some(false),
             onboarding_completed: Some(true),
+            block_sensitive_apps: None,
             project_agent_access: Some(overrides),
         })
         .await

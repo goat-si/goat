@@ -835,7 +835,7 @@ async fn stranded_accepted_proposal_is_finished_after_restart_without_a_retry() 
     );
 }
 
-/// Review R1 P2 (Wave 6): a creating mark left set after a finished accept (its clearing write
+/// Review R1 P2 (Wave 6): a pending creation mark left set after a finished accept (its clearing write
 /// failed) never brings the bot back once the person deleted it. The expiry tick is slowed so
 /// only the commands below sweep.
 #[tokio::test]
@@ -868,7 +868,7 @@ async fn a_deleted_proposal_bot_is_not_recreated_from_a_mark_left_set() {
     let mut marked = 0;
     for entry in entries.as_array_mut().unwrap() {
         if entry["proposal"]["botId"] == bot_id.as_str() {
-            entry["creating"] = true.into();
+            entry["botCreationPending"] = true.into();
             marked += 1;
         }
     }

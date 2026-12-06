@@ -603,7 +603,7 @@ jobs:
     if: needs.prepare.result == 'success'
     # Exact v1 goat-ci.yml:117 lidge fallback rule (linux/x64 opts into lidge only when LIDGE_RUNNERS == 'on').
     runs-on: ${{ matrix.platform == 'linux' && matrix.arch == 'x64' && vars.LIDGE_RUNNERS == 'on' && fromJSON('["self-hosted","linux","x64","lidge"]') || matrix.runner_default }}
-    timeout-minutes: 70
+    timeout-minutes: 120
     permissions:
       contents: read
     strategy:
@@ -657,6 +657,19 @@ jobs:
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
+
+      - name: Exclude build paths from Windows Defender
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Where-Object { $_ }
+          foreach ($p in $paths) {
+            try {
+              Add-MpPreference -ExclusionPath $p -ErrorAction Stop
+            } catch {
+              Write-Host "::notice::Windows Defender exclusion skipped for $p ($($_.Exception.Message))"
+            }
+          }
 
       - name: Checkout tagged commit
         uses: actions/checkout@v4

@@ -47,6 +47,7 @@ export function GoatBotComposer(props: {
   /** The chat's +: its menu, or a task's attach button; null when nothing can be added. */
   readonly plus: ReactNode;
   readonly modelMenu: GoatBotModelPillMenu | null;
+  readonly onOpenModelSettings?: (() => void) | undefined;
   /** Whose dictation the mic starts; null while the chat has nowhere to send. */
   readonly voice: GoatBotVoiceTarget | null;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -184,7 +185,7 @@ export function GoatBotComposer(props: {
               }
             >
               {props.modelMenu ? (
-                <GoatBotModelPill menu={props.modelMenu} iconOnly={!compactEditor.isWide} />
+                <GoatBotModelPill menu={props.modelMenu} iconOnly={!compactEditor.isWide} onOpenSettings={props.onOpenModelSettings} />
               ) : (
                 <View />
               )}

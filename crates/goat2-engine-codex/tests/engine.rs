@@ -2846,6 +2846,104 @@ async fn an_elicitation_without_a_turn_waits_for_the_start_answer() {
 }
 
 #[tokio::test]
+async fn url_and_form_mcp_elicitations_bridge_interactively_and_cancel_on_decline() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let at = t
+        .entries
+        .iter()
+        .position(|e| method_of(e) == Some("turn/start"))
+        .unwrap();
+    let mut entries: Vec<Entry> = t.entries[..=at].to_vec();
+    entries.push(emit(json!({
+        "id": 11,
+        "method": "mcpServer/elicitation/request",
+        "params": {
+            "threadId": thread,
+            "serverName": "github",
+            "mode": "url",
+            "elicitationId": "elicit-url-11",
+            "message": "Authorize GitHub",
+            "url": "https://github.com/login/oauth/authorize"
+        }
+    })));
+    entries.push(emit(json!({
+        "id": 12,
+        "method": "mcpServer/elicitation/request",
+        "params": {
+            "threadId": thread,
+            "serverName": "deploy",
+            "mode": "form",
+            "message": "Choose target environment",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "env": {"type": "string", "enum": ["staging", "prod"]},
+                    "dryRun": {"type": "boolean"}
+                },
+                "required": ["env"]
+            }
+        }
+    })));
+    entries.extend(t.entries[at + 1..].iter().cloned());
+    entries.push(expect(json!({"id": 11, "result": {"action": "cancel"}})));
+    entries.push(expect(
+        json!({"id": 12, "result": {"action": "accept", "content": {"env": "staging", "dryRun": true}}}),
+    ));
+    let t = synthetic("elicitation-url-and-form", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let _turn = accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let mut opened_url = None;
+    let mut opened_form = None;
+    while opened_url.is_none() || opened_form.is_none() {
+        let evs = until(&mut h, |e| matches!(e, EngineEvent::RequestOpened { .. })).await;
+        for ev in evs {
+            if let EngineEvent::RequestOpened { key, kind, .. } = ev {
+                if kind == RequestKind::Approval && opened_url.is_none() {
+                    opened_url = Some(key);
+                } else if kind == RequestKind::Question && opened_form.is_none() {
+                    opened_form = Some(key);
+                }
+            }
+        }
+    }
+    h.session
+        .answer_request(
+            &opened_url.unwrap(),
+            RequestAnswer {
+                outcome: RequestOutcome::Decline,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .unwrap();
+    let mut answers = serde_json::Map::new();
+    answers.insert("env".into(), json!("staging"));
+    answers.insert("dryRun".into(), json!("true"));
+    h.session
+        .answer_request(
+            &opened_form.unwrap(),
+            RequestAnswer {
+                outcome: RequestOutcome::Answered,
+                text: None,
+                answers: Some(answers),
+            },
+        )
+        .await
+        .unwrap();
+    until(&mut h, is_finished).await;
+    finish(h).await;
+}
+
+#[tokio::test]
 async fn host_launch_and_instructions_reach_codex() {
     // The factory's own binary does not exist: the host's LaunchSpec (binary + environment) must
     // start the session, and its instructions must reach every turn/start as additionalContext

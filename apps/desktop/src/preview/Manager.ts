@@ -5,12 +5,14 @@
 // 2b subset of the v1 PreviewManager service :3362-3473, incl. startRecording / stopRecording / saveRecording /
 // subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
+import type { JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { createControlSessions } from "./ControlSession.ts";
 import { dispatchGuestDirectInput, scrollAtPointViaCdp } from "./GuestDirectKeyInput.ts";
 import { createGuestInput } from "./Input.ts";
 import { createAutomationDomHelpers } from "./automation/AutomationDomHelpers.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
 import { createAutomationPorts } from "./automation/AutomationPorts.ts";
+import { syntheticPopupTabState } from "./automation/AutomationPopupBridge.ts";
 import { SNAPSHOT_STYLES } from "./automation/ObservationDraftBuilder.ts";
 import {
   attempt,
@@ -65,6 +67,7 @@ export const createPreviewManager = (
   options?: {
     readonly artifacts?: PreviewArtifactPort;
     readonly backgroundThrottling?: BackgroundThrottlingController;
+    readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
   },
 ) => {
   let currentMainWindow: Electron.BrowserWindow | undefined;
@@ -88,7 +91,16 @@ export const createPreviewManager = (
     requireWebContents: (tabId) => tabs.requireWebContents(tabId),
     isClosing: (tabId) => tabs.isClosing(tabId),
   });
-  const tabs = createTabLife({ port, store, control, input, screencast, mainWindow: () => currentMainWindow });
+  const tabs = createTabLife({
+    port,
+    store,
+    control,
+    input,
+    screencast,
+    mainWindow: () => currentMainWindow,
+    isAgentTab: (tabId) => automation.isAgentTab(tabId),
+    ...(options?.onPersonDialog ? { onPersonDialog: options.onPersonDialog } : {}),
+  });
   const annotation = createAnnotationCapture({
     port,
     store,
@@ -170,11 +182,13 @@ export const createPreviewManager = (
   const lifecycleEnabled = new WeakSet<object>();
   /** Pages with more DOM nodes than this are not snapshotted for observe() (main-process memory and time). */
   const MAX_OBSERVE_NODES = 250_000;
-  /** The tab's live guest and its control session, or why there is none. */
+  /** The tab's live guest and its control session (supports managed popups too), or why there is none. */
   const sessionFor = async (tabId: string) => {
     const webContentsId = store.get().get(tabId)?.webContentsId;
-    if (webContentsId == null) return null;
-    const wc = port.fromId(webContentsId);
+    const wc =
+      webContentsId != null
+        ? port.fromId(webContentsId)
+        : tabs.getPopup(tabId)?.webContents;
     if (!wc || wc.isDestroyed()) return null;
     if (wc.isDevToolsOpened()) return "devtools_open" as const;
     try {
@@ -205,11 +219,20 @@ export const createPreviewManager = (
   });
   const automation = createAutomationPorts({
     tabs: {
-      state: (tabId) => store.get().get(tabId) ?? null,
+      state: (tabId) => {
+        const stored = store.get().get(tabId);
+        if (stored) return stored;
+        const popup = tabs.getPopup(tabId);
+        return popup ? syntheticPopupTabState(popup) : null;
+      },
+      listPopups: tabs.listPopups,
+      getPopup: tabs.getPopup,
+      adoptPopup: tabs.adoptPopup,
       subscribe: (listener) => store.subscribe(listener),
       noteRemoteInput: (tabId, echo) => input.noteRemoteInput(tabId, echo),
       withAgentInputInjection: (tabId, run, opts) => input.withAgentInputInjection(tabId, run, opts),
       isIncidentalHumanInput: (tabId) => input.isIncidentalHumanInput(tabId),
+      isExplicitHumanTakeover: (tabId) => input.isExplicitHumanTakeover(tabId),
       dispatchDirectInput: async (tabId, method, params) => {
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return false;
@@ -437,6 +460,22 @@ export const createPreviewManager = (
     setZoomFactor: tabs.setZoomFactor,
     hardReload: tabs.hardReload,
     setAudioMuted: tabs.setAudioMuted,
+    setExplicitHumanTakeover: async (tabId: string, active: boolean): Promise<void> => {
+      input.setExplicitHumanTakeover(tabId, active);
+    },
+    isAgentOrBackgroundWebContents: (webContentsId: number): boolean => {
+      const tabId = store.tabIdForWebContents(webContentsId);
+      if (tabId !== null) {
+        if (input.isExplicitHumanTakeover(tabId)) return false;
+        const controller = store.get().get(tabId)?.controller;
+        if (controller === "human") return false;
+        if (automation.isAgentTab(tabId) || controller === "agent") return true;
+      }
+      return tabs.listPopups().some((popup) => popup.hidden && popup.webContents.id === webContentsId);
+    },
+    listPopups: tabs.listPopups,
+    getPopup: tabs.getPopup,
+    adoptPopup: tabs.adoptPopup,
     openDevTools: tabs.openDevTools,
     findInPage,
     stopFindInPage,

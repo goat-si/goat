@@ -8,10 +8,11 @@ type LocalHold = { threadId: string; baseline: number; typing: boolean; personSe
 type HoldState = {
   owners: Readonly<Record<string, Owner>>;
   local: Readonly<Record<string, LocalHold>>;
+  explicitTakeovers: Readonly<Record<string, string>>;
   ready: ReadonlySet<string>;
   ownerEpoch: string | null;
 };
-const EMPTY: HoldState = { owners: {}, local: {}, ready: new Set(), ownerEpoch: null };
+const EMPTY: HoldState = { owners: {}, local: {}, explicitTakeovers: {}, ready: new Set(), ownerEpoch: null };
 export const usePersonHeldBrowserTabs = create<HoldState>()(() => EMPTY);
 
 export function noteBrowserOwner(event: BrowserOwnerEvent): void {
@@ -43,6 +44,11 @@ export function noteBrowserOwner(event: BrowserOwnerEvent): void {
     if (event.closed) {
       delete owners[event.tabId];
       delete local[event.tabId];
+      if (event.tabId in state.explicitTakeovers) {
+        const explicitTakeovers = { ...state.explicitTakeovers };
+        delete explicitTakeovers[event.tabId];
+        return { ...state, owners, local, explicitTakeovers };
+      }
     } else {
       owners[event.tabId] = { threadId: event.threadId, owner: event.owner, sequence: event.sequence };
       const held = local[event.tabId];
@@ -72,7 +78,57 @@ export function notePersonInput(threadId: string, runtimeTabId: string, controll
 }
 
 export function releasePersonHolds(runtimeTabIds: ReadonlyArray<string>): void {
-  usePersonHeldBrowserTabs.setState((state) => ({ ...state, local: Object.fromEntries(Object.entries(state.local).filter(([id]) => !runtimeTabIds.includes(id))) }));
+  usePersonHeldBrowserTabs.setState((state) => ({
+    ...state,
+    local: Object.fromEntries(Object.entries(state.local).filter(([id]) => !runtimeTabIds.includes(id))),
+    explicitTakeovers: Object.fromEntries(Object.entries(state.explicitTakeovers).filter(([id]) => !runtimeTabIds.includes(id))),
+  }));
+}
+
+export function noteExplicitBrowserTakeover(threadId: string, runtimeTabId: string, active: boolean): void {
+  if (active) {
+    usePersonHeldBrowserTabs.setState((state) => {
+      const held = state.local[runtimeTabId];
+      const baseline = Math.max(held?.baseline ?? -1, state.owners[runtimeTabId]?.sequence ?? -1);
+      return {
+        ...state,
+        local: held?.typing ? state.local : { ...state.local, [runtimeTabId]: { threadId, baseline, typing: true, personSeen: false } },
+        explicitTakeovers: { ...state.explicitTakeovers, [runtimeTabId]: threadId },
+      };
+    });
+    return;
+  }
+  releasePersonHolds([runtimeTabId]);
+}
+
+export function explicitTakeoverTabIdsForThread(threadId: string): ReadonlyArray<string> {
+  const { explicitTakeovers } = usePersonHeldBrowserTabs.getState();
+  return Object.entries(explicitTakeovers)
+    .filter(([, ownerThreadId]) => ownerThreadId === threadId)
+    .map(([tabId]) => tabId);
+}
+
+export function useExplicitTakeoverTabs(): Readonly<Record<string, string>> {
+  return usePersonHeldBrowserTabs((state) => state.explicitTakeovers);
+}
+
+export function clearDesktopExplicitHumanTakeover(
+  runtimeTabId: string,
+  onError?: (error: unknown) => void,
+): Promise<void> {
+  const desktopPreview = (
+    typeof window !== "undefined"
+      ? (
+          window as unknown as {
+            goat2Desktop?: { preview?: { setExplicitHumanTakeover?: (tabId: string, active: boolean) => Promise<void> } };
+          }
+        ).goat2Desktop?.preview
+      : undefined
+  );
+  if (typeof desktopPreview?.setExplicitHumanTakeover !== "function") return Promise.resolve();
+  return Promise.resolve(desktopPreview.setExplicitHumanTakeover(runtimeTabId, false)).catch((error) => {
+    onError?.(error);
+  });
 }
 
 export type HoldReason = "person" | "unknown";

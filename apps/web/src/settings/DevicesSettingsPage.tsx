@@ -7,6 +7,7 @@ import { Suspense, useEffect, useLayoutEffect, useState } from "react";
 import type { Project } from "@goat2/contracts-rs";
 import { DeviceSettingsScreen, setV1Location, V1Boundary, type V1DeviceSettingsTarget } from "@v1/surfaces";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { useWebT } from "../i18n/index.ts";
 import { SETTINGS_DEVICES_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
 import { useSettingsMachineScope, type ResolvedSettingsMachineScope } from "./settingsScope.tsx";
 
@@ -36,7 +37,8 @@ function useProjectTitles(): Readonly<Record<string, string>> {
   return Object.fromEntries(projects.map((project) => [project.id, project.title]));
 }
 
-export function DevicesSettingsMain() {
+export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onOpenFleetControlCenter?: (() => void) | undefined } = {}) {
+  const webT = useWebT();
   const target = deviceSettingsTarget(useSettingsMachineScope()?.scope ?? null);
   const projectTitles = useProjectTitles();
   // The lifted settings container reads its path from the router seam (SettingsPageLead, search targets).
@@ -50,6 +52,40 @@ export function DevicesSettingsMain() {
       data-settings-page="devices"
       style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}
     >
+      {onOpenFleetControlCenter ? (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            padding: "12px 24px 0",
+            flexShrink: 0,
+          }}
+        >
+          <button
+            type="button"
+            data-open-fleet-control-center=""
+            onClick={onOpenFleetControlCenter}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              minHeight: 32,
+              padding: "5px 12px",
+              borderRadius: 8,
+              border: "1px solid var(--goat2-input-border, #DFDFDF)",
+              backgroundColor: "var(--goat2-surface, #FFFFFF)",
+              color: "var(--goat2-ink, #0D0D0D)",
+              fontFamily: '"SF Pro", system-ui, sans-serif',
+              fontSize: 12,
+              fontWeight: 500,
+              cursor: "pointer",
+            }}
+          >
+            {webT("fleet.openControlCenter")}
+          </button>
+        </div>
+      ) : null}
       <Suspense fallback={null}>
         <DeviceSettingsScreen target={target} projectTitles={projectTitles} />
       </Suspense>

@@ -215,6 +215,7 @@ it("BD-209: TabLife removes Electron's default -run-dialog OS sheet, auto-accept
     input: { attach: () => () => {} } as never,
     screencast: { keepFrameCaptureWebContentsUnthrottled: async () => {} } as never,
     mainWindow: () => undefined,
+    isAgentTab: (id) => id === "tab-dialog",
   });
 
   await life.createTab("tab-dialog");
@@ -267,4 +268,294 @@ it("BD-209: TabLife removes Electron's default -run-dialog OS sheet, auto-accept
   assert.equal(life.hasOpenDialog("tab-dialog"), true);
   await life.closeTab("tab-dialog");
   assert.deepEqual(unloadReply, [[true, ""]], "beforeunload must be auto-accepted on tab close");
+});
+
+it("P1-5 / BD-210: TabLife wires managed popup isolation options (openerTabId, isAgentOrBackground, registry, createManagedHost)", async () => {
+  const { createTabLife, createTabStore } = await import("./TabLife.ts");
+  const { makeTestPort } = await import("../test-fixtures/previewTestkit.ts");
+  const kit = makeTestPort();
+  const store = createTabStore(kit.port);
+  const guest = makeListenedWebContents(91);
+  let windowOpenHandler: ((details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) | undefined;
+  let guestUrl = "https://postcode.map.kakao.com/guide";
+  Object.assign(guest.webContents, {
+    getURL: () => guestUrl,
+    isFocused: () => false,
+    setWindowOpenHandler: (handler: (details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) => {
+      windowOpenHandler = handler;
+    },
+  });
+  kit.setFromId((id) => (id === 91 ? guest.webContents : null));
+
+  const receivedHostOptions: Array<{ readonly show?: boolean; readonly focusable?: boolean; readonly paintWhenInitiallyHidden?: boolean; readonly webContents?: unknown }> = [];
+  let popupDestroyed = false;
+  const popupChildWc = makeListenedWebContents(92);
+  Object.assign(popupChildWc.webContents, {
+    getURL: () => "https://postcode.map.daum.net/search",
+    setWindowOpenHandler: mock.fn(),
+  });
+
+  const control = {
+    attachGuestLifecycle: () => () => {},
+    restoreControlSession: async () => {},
+    detachControlSession: async () => {},
+    ensureControlSession: async () => ({}),
+  };
+  const life = createTabLife({
+    port: kit.port,
+    store,
+    control: control as never,
+    input: {
+      attach: () => () => {},
+      syncMenuShortcuts: () => undefined,
+      isAgentInjectingInput: () => false,
+    } as never,
+    screencast: {
+      keepFrameCaptureWebContentsUnthrottled: async () => {},
+      restoreRecordingCursor: () => undefined,
+      withIdleSession: async (_tabId: string, fn: () => unknown) => fn(),
+    } as never,
+    mainWindow: () => undefined,
+    createManagedPopupHost: (options) => {
+      receivedHostOptions.push(options);
+      return {
+        webContents: (options.webContents ?? popupChildWc.webContents) as never,
+        destroy: () => {
+          popupDestroyed = true;
+          popupChildWc.listeners.get("destroyed")?.();
+        },
+        isDestroyed: () => popupDestroyed,
+      };
+    },
+  });
+
+  await life.createTab("tab-agent-popup");
+  store.update("tab-agent-popup", { controller: "agent" });
+  await life.registerWebview("tab-agent-popup", 91);
+
+  assert.ok(windowOpenHandler, "TabLife must install setWindowOpenHandler on registered guest");
+  const openRes = windowOpenHandler({
+    url: "https://postcode.map.daum.net/search",
+    disposition: "new-window",
+    frameName: "daum_postcode",
+    features: "width=500,height=600",
+  } as Electron.HandlerDetails);
+
+  assert.equal(openRes.action, "allow");
+  assert.equal(openRes.overrideBrowserWindowOptions?.show, false, "agent tab popup must stay hidden (never steal OS focus)");
+  assert.equal(openRes.overrideBrowserWindowOptions?.focusable, false, "agent tab popup must be non-focusable");
+  assert.equal(openRes.overrideBrowserWindowOptions?.paintWhenInitiallyHidden, true);
+  assert.equal(typeof openRes.createWindow, "function", "managed popup host factory must be wired into createWindow");
+
+  const createdWc = openRes.createWindow?.({
+    ...openRes.overrideBrowserWindowOptions,
+    webContents: popupChildWc.webContents,
+  } as Electron.BrowserWindowConstructorOptions);
+  assert.equal(createdWc, popupChildWc.webContents);
+  assert.equal(receivedHostOptions[0]?.show, false);
+  assert.equal(receivedHostOptions[0]?.focusable, false);
+
+  const listed = life.listPopups("tab-agent-popup");
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0]?.openerTabId, "tab-agent-popup");
+  assert.equal(listed[0]?.hidden, true);
+
+  // Opener cross-origin navigation must close unadopted managed popups cleanly
+  guestUrl = "https://other-origin.example/";
+  guest.listeners.get("did-navigate")?.({} as never, guestUrl as never);
+  assert.equal(popupDestroyed, true);
+  assert.equal(life.listPopups("tab-agent-popup").length, 0);
+
+  // Human-controlled focused tab opens visible popup (does not force show: false)
+  store.update("tab-agent-popup", { controller: "human" });
+  Object.assign(guest.webContents, { isFocused: () => true });
+  const humanRes = windowOpenHandler({
+    url: "https://other-origin.example/oauth",
+    disposition: "new-window",
+    features: "width=500,height=600",
+  } as Electron.HandlerDetails);
+  assert.equal(humanRes.action, "allow");
+  assert.equal(humanRes.overrideBrowserWindowOptions?.show, undefined);
+});
+
+it("BR-DIALOG-01 & BR-POPUP-01: person-owned tabs preserve will-prevent-unload & invoke onPersonDialog; agent tabs pass hidden popup options + registry", async () => {
+  const { createTabLife, createTabStore } = await import("./TabLife.ts");
+  const { makeTestPort } = await import("../test-fixtures/previewTestkit.ts");
+  const kit = makeTestPort();
+  const store = createTabStore(kit.port);
+  const personGuest = makeListenedWebContents(101);
+  const agentGuest = makeListenedWebContents(102);
+  const personRaw = new Map<string, (...args: unknown[]) => void>();
+  const origPersonOn = personGuest.webContents.on;
+  Object.assign(personGuest.webContents, {
+    removeAllListeners: mock.fn(),
+    on: (event: string, fn: (...args: unknown[]) => void) => {
+      personRaw.set(event, fn);
+      return origPersonOn.call(personGuest.webContents, event, fn);
+    },
+  });
+  let agentWindowOpenHandler: ((details: Record<string, unknown>) => Record<string, unknown>) | undefined;
+  Object.assign(agentGuest.webContents, {
+    removeAllListeners: mock.fn(),
+    getURL: () => "https://example.com/app",
+    setWindowOpenHandler: (fn: (details: Record<string, unknown>) => Record<string, unknown>) => {
+      agentWindowOpenHandler = fn;
+    },
+  });
+  kit.setFromId((id) => (id === 101 ? personGuest.webContents : id === 102 ? agentGuest.webContents : undefined));
+  const presentedDialogs: Array<{ tabId?: string | undefined; type: string; message: string }> = [];
+  const control = {
+    attachGuestLifecycle: () => () => {},
+    restoreControlSession: async () => {},
+    detachControlSession: async () => {},
+    ensureControlSession: async () => ({}),
+  };
+  const explicitTakeovers = new Set<string>();
+  const life = createTabLife({
+    port: kit.port,
+    store,
+    control: control as never,
+    input: {
+      attach: () => () => {},
+      syncMenuShortcuts: () => {},
+      isExplicitHumanTakeover: (id: string) => explicitTakeovers.has(id),
+    } as never,
+    screencast: { keepFrameCaptureWebContentsUnthrottled: async () => {} } as never,
+    mainWindow: () => undefined,
+    isAgentTab: (id) => id === "tab-agent",
+    onPersonDialog: ({ tabId, dialog, answer }) => {
+      presentedDialogs.push({ tabId, type: dialog.type, message: dialog.message });
+      answer({ accept: true });
+    },
+  });
+
+  // Person-owned tab: will-prevent-unload MUST NOT call preventDefault(), and confirm routes to onPersonDialog UI callback.
+  await life.createTab("tab-person");
+  await life.registerWebview("tab-person", 101);
+  const personPrevent = mock.fn();
+  personRaw.get("will-prevent-unload")?.({ preventDefault: personPrevent });
+  assert.equal(personPrevent.mock.callCount(), 0, "person-owned tab must not silently ignore unsaved-work warnings");
+
+  const confirmReply: Array<[boolean, string]> = [];
+  personRaw.get("-run-dialog")?.(
+    { dialogType: "confirm", messageText: "Discard draft?", defaultPromptText: "" },
+    (ok: boolean, text: string) => confirmReply.push([ok, text]),
+  );
+  assert.deepEqual(presentedDialogs, [{ tabId: "tab-person", type: "confirm", message: "Discard draft?" }]);
+  assert.deepEqual(confirmReply, [[true, ""]]);
+
+  // Agent tab: popup window-open receives hidden browser window options and registers in TabLife's popup registry.
+  await life.createTab("tab-agent");
+  await life.registerWebview("tab-agent", 102);
+  assert.ok(agentWindowOpenHandler);
+  const openDecision = agentWindowOpenHandler({
+    url: "https://auth.example.com/oauth",
+    disposition: "new-window",
+    features: "width=500,height=600",
+  });
+  assert.equal(openDecision["action"], "allow");
+  const overrideOpts = openDecision["overrideBrowserWindowOptions"] as Record<string, unknown>;
+  assert.equal(overrideOpts["show"], false);
+  assert.equal(overrideOpts["focusable"], false);
+  assert.equal(overrideOpts["paintWhenInitiallyHidden"], true);
+
+  // Adopt created popup window into registry and verify listPopups() visibility with openerTabId.
+  const popupGuest = makeListenedWebContents(202);
+  const popupWindow = {
+    webContents: popupGuest.webContents,
+    isDestroyed: () => false,
+    destroy: mock.fn(),
+    once: mock.fn(),
+    off: mock.fn(),
+    show: mock.fn(),
+  };
+  agentGuest.listeners.get("did-create-window")?.(popupWindow as never);
+  const livePopups = life.listPopups();
+  assert.equal(livePopups.length, 1);
+  assert.equal(livePopups[0]?.openerTabId, "tab-agent");
+  assert.equal(livePopups[0]?.hidden, true);
+
+  // Person takeover on an agent-opened tab MUST restore person dialog + will-prevent-unload protection.
+  const agentListeners = agentGuest.listeners as unknown as Map<string, (...args: unknown[]) => void>;
+  const agentPreventWhileAgent = mock.fn();
+  agentListeners.get("will-prevent-unload")?.({ preventDefault: agentPreventWhileAgent });
+  assert.equal(agentPreventWhileAgent.mock.callCount(), 1, "agent-controlled tab suppresses will-prevent-unload");
+
+  store.update("tab-agent", { controller: "human" });
+  const agentPreventWhileHuman = mock.fn();
+  agentListeners.get("will-prevent-unload")?.({ preventDefault: agentPreventWhileHuman });
+  assert.equal(agentPreventWhileHuman.mock.callCount(), 0, "human-taken-over agent tab must preserve will-prevent-unload");
+
+  const takeoverReply: Array<[boolean, string]> = [];
+  agentListeners.get("-run-dialog")?.(
+    { dialogType: "confirm", messageText: "Confirm payment?", defaultPromptText: "" },
+    (ok: boolean, text: string) => takeoverReply.push([ok, text]),
+  );
+  assert.deepEqual(presentedDialogs.at(-1), { tabId: "tab-agent", type: "confirm", message: "Confirm payment?" });
+  assert.deepEqual(takeoverReply, [[true, ""]]);
+
+  // Explicit human takeover flag alone also preserves person dialog / unload policy even if controller flips back.
+  store.update("tab-agent", { controller: "agent" });
+  explicitTakeovers.add("tab-agent");
+  const agentPreventWhileExplicit = mock.fn();
+  agentListeners.get("will-prevent-unload")?.({ preventDefault: agentPreventWhileExplicit });
+  assert.equal(agentPreventWhileExplicit.mock.callCount(), 0, "explicit takeover must preserve will-prevent-unload");
+  explicitTakeovers.delete("tab-agent");
+
+  // B-P2: Agent/background _blank / new-tab opens MUST emit background: true (never steal right-panel focus).
+  const openLinks: Array<{ tabId: string; url: string; background: boolean }> = [];
+  life.subscribeOpenLinks((ev) => openLinks.push(ev));
+  agentWindowOpenHandler({
+    url: "https://docs.example.com/guide",
+    disposition: "foreground-tab",
+  });
+  assert.equal(openLinks.at(-1)?.background, true, "agent tab _blank link must open in background");
+
+  // B-P1-8: prepareWebview BEFORE registerWebview must not leave person tabs stuck as agentOrBackground=true.
+  const preppedGuest = makeListenedWebContents(103);
+  const preppedRaw = new Map<string, (...args: unknown[]) => void>();
+  const origPreppedOn = preppedGuest.webContents.on;
+  Object.assign(preppedGuest.webContents, {
+    removeAllListeners: mock.fn(),
+    on: (event: string, fn: (...args: unknown[]) => void) => {
+      preppedRaw.set(event, fn);
+      return origPreppedOn.call(preppedGuest.webContents, event, fn);
+    },
+  });
+  kit.setFromId((id) =>
+    id === 101 ? personGuest.webContents : id === 102 ? agentGuest.webContents : id === 103 ? preppedGuest.webContents : undefined,
+  );
+  await life.prepareWebview(preppedGuest.webContents as never);
+  await life.createTab("tab-prepped-person");
+  await life.registerWebview("tab-prepped-person", 103);
+  const preppedPrevent = mock.fn();
+  preppedRaw.get("will-prevent-unload")?.({ preventDefault: preppedPrevent });
+  assert.equal(preppedPrevent.mock.callCount(), 0, "prepareWebview->registerWebview person tab must preserve will-prevent-unload");
+  const preppedReply: Array<[boolean, string]> = [];
+  preppedRaw.get("-run-dialog")?.(
+    { dialogType: "confirm", messageText: "Keep editing?", defaultPromptText: "" },
+    (ok: boolean, text: string) => preppedReply.push([ok, text]),
+  );
+  assert.deepEqual(presentedDialogs.at(-1), { tabId: "tab-prepped-person", type: "confirm", message: "Keep editing?" });
+  assert.deepEqual(preppedReply, [[true, ""]]);
+
+  await life.closeTab("tab-prepped-person");
+  await life.closeTab("tab-person");
+  await life.closeTab("tab-agent");
+});
+
+it("prepareWebview returns cleanly when guest WebContents is already destroyed before session read", async () => {
+  const { manager } = makeTestManager();
+  const guest = makeListenedWebContents(109);
+  Object.defineProperty(guest.webContents, "isDestroyed", {
+    configurable: true,
+    value: () => true,
+  });
+  Object.defineProperty(guest.webContents, "session", {
+    configurable: true,
+    get() {
+      throw new TypeError("Object has been destroyed");
+    },
+  });
+  await assert.doesNotReject(() => manager.prepareWebview(guest.webContents as never));
 });

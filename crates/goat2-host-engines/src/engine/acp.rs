@@ -31,6 +31,7 @@ use goat2_engine_acp::agents::antigravity_auth::{
 use goat2_engine_acp::agents::fx::Fx;
 use goat2_engine_acp::agents::grok::Grok;
 use goat2_engine_acp::agents::grok_auth::GrokAuth;
+use goat2_engine_acp::agents::grok_slots::{GrokAuthSlot, GrokSlotConfig, GrokSlotResolver};
 use goat2_engine_acp::probe::ProbeConfig;
 use goat2_engine_acp::probe::antigravity::{managed_directory, resolve_antigravity_runtime};
 use goat2_engine_acp::probe::minimax::{
@@ -86,11 +87,101 @@ pub fn acp_factories(
     .collect()
 }
 
+/// Parse Grok dual-slot & Private Inference settings from an instance's `config` map.
+pub fn grok_slot_config(config: &BTreeMap<String, String>) -> GrokSlotConfig {
+    let active_slot = if config
+        .get(crate::providers::settings::GROK_LEGACY_SUB)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    {
+        GrokAuthSlot::LegacySub
+    } else {
+        GrokAuthSlot::Unified
+    };
+    let legacy_binary_path = config
+        .get(crate::providers::settings::GROK_LEGACY_BINARY_PATH)
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+        .and_then(crate::providers::settings::expand_home);
+    let private_inference = config
+        .get(crate::providers::settings::GROK_PRIVATE_INFERENCE)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    let private_inference_endpoint = config
+        .get(crate::providers::settings::GROK_PRIVATE_ENDPOINT)
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    let ocx_passthrough = config
+        .get(crate::providers::settings::GROK_OCX_PASSTHROUGH)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    GrokSlotConfig {
+        active_slot,
+        legacy_binary_path,
+        private_inference,
+        private_inference_endpoint,
+        ocx_passthrough,
+        slot_generation: 0,
+    }
+}
+
+/// Live per-(dataDir, instanceId) Grok slot configs updated by `Providers::open` and
+/// `Providers::set_instance` so toggling between Unified and Legacy Grok Subscription takes
+/// effect immediately, recycles idle sessions, and leaves in-flight threads pinned.
+static GROK_SLOT_CONFIGS: std::sync::LazyLock<Mutex<HashMap<(PathBuf, String), GrokSlotConfig>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn update_grok_config(
+    data_dir: &Path,
+    instance_id: &str,
+    config: &BTreeMap<String, String>,
+) {
+    let mut next = grok_slot_config(config);
+    let mut map = lock(&GROK_SLOT_CONFIGS);
+    let key = (data_dir.to_path_buf(), instance_id.to_owned());
+    let prev_gen = map.get(&key).map(|prev| {
+        let changed = prev.active_slot != next.active_slot
+            || prev.legacy_binary_path != next.legacy_binary_path
+            || prev.private_inference != next.private_inference
+            || prev.private_inference_endpoint != next.private_inference_endpoint;
+        if changed {
+            prev.slot_generation.saturating_add(1)
+        } else {
+            prev.slot_generation
+        }
+    });
+    next.slot_generation = prev_gen.unwrap_or(1);
+    map.insert(key, next);
+}
+
+pub(crate) fn remove_grok_config(data_dir: &Path, instance_id: &str) {
+    lock(&GROK_SLOT_CONFIGS).remove(&(data_dir.to_path_buf(), instance_id.to_owned()));
+}
+
+fn lookup_grok_config(data_dir: &Path, instance_id: &str) -> Option<GrokSlotConfig> {
+    if let Some(cfg) = lock(&GROK_SLOT_CONFIGS)
+        .get(&(data_dir.to_path_buf(), instance_id.to_owned()))
+        .cloned()
+    {
+        return Some(cfg);
+    }
+    let bytes = std::fs::read(data_dir.join("provider-instances.json")).ok()?;
+    let instances: Vec<crate::providers::ProviderInstance> = serde_json::from_slice(&bytes).ok()?;
+    instances
+        .into_iter()
+        .find(|i| i.instance_id == instance_id && i.driver == GROK)
+        .map(|i| grok_slot_config(&i.config))
+}
+
 /// Grok: `grok` on PATH unless `GOAT2_GROK_BIN` names the program (v1 `GrokSettings.binaryPath`).
-/// In-app xAI API keys are stored per instance under `<dataDir>/providers/grok` (mode 0600) and
-/// injected into sessions and probes when `XAI_API_KEY` is not already set in the environment.
+/// - Dual isolated `GROK_HOME` slots live under `<dataDir>/auth/grok-unified/` and
+///   `<dataDir>/auth/grok-legacy-sub/` with isolated store namespaces
+///   `goat2.provider.grok.unified.v1` and `goat2.provider.grok.legacy-sub.v1`.
+/// - In-app xAI API keys stay per instance under `<dataDir>/providers/grok` (mode 0600).
 pub fn grok_factory(data_dir: &Path, grok_bin: Option<&Path>) -> AcpEngineFactory {
-    let auth = Arc::new(GrokAuth::new(data_dir.join("providers").join(GROK)));
+    let auth = Arc::new(GrokAuth::with_data_dir(data_dir));
+    let root = data_dir.to_path_buf();
+    let slot_resolver: GrokSlotResolver =
+        Arc::new(move |instance_id: &str| lookup_grok_config(&root, instance_id));
+    let slot_config = lookup_grok_config(data_dir, GROK).unwrap_or_default();
     let flavor = Grok {
         binary_path: grok_bin.map(Path::to_path_buf),
         // Leave `stored_api_key` unset on the shared factory so `Grok::with_target` and
@@ -98,6 +189,9 @@ pub fn grok_factory(data_dir: &Path, grok_bin: Option<&Path>) -> AcpEngineFactor
         // default `"grok"` instance's key across accounts.
         stored_api_key: None,
         auth: Some(auth),
+        slot_config,
+        slot_resolver: Some(slot_resolver),
+        target_instance_id: None,
         ..Grok::default()
     };
     host_factory(data_dir, Arc::new(flavor), ProbeConfig::default())
@@ -2574,8 +2668,10 @@ mod tests {
             server_password: None,
         };
         let methods = factory.auth_methods(&target).await.unwrap();
-        assert_eq!(methods.len(), 1);
+        assert_eq!(methods.len(), 3);
         assert_eq!(methods[0].id, "api-key");
+        assert_eq!(methods[1].id, "grok-unified-oauth");
+        assert_eq!(methods[2].id, "grok-legacy-sub-oauth");
 
         // Per-instance stored key isolation: saving a key for "grok" must not leak into "grok-2".
         let auth = factory.flavor().grok_auth().expect("grok auth");
@@ -2947,5 +3043,132 @@ for line in sys.stdin:
             sink.cleared.lock().unwrap().as_slice(),
             [("acpRegistry_minimax_code".to_owned(), 7)]
         );
+    }
+
+    #[test]
+    fn grok_factory_dual_slot_toggle_persists_both_slots_and_marks_idle_stale() {
+        use goat2_engine_api::ProgramStatus;
+
+        let dir = tempfile::tempdir().unwrap();
+        let factory = grok_factory(dir.path(), Some(Path::new("/opt/grok-unified/grok")));
+        let auth = factory.flavor().grok_auth().expect("grok auth");
+
+        // Persist independent credentials in both isolated slots.
+        auth.slots()
+            .save_slot_record(
+                GrokAuthSlot::Unified,
+                "grok",
+                Some("Unified Plan".into()),
+                Some("u@example.com".into()),
+            )
+            .unwrap();
+        auth.slots()
+            .save_slot_record(
+                GrokAuthSlot::LegacySub,
+                "grok",
+                Some("Legacy Grok Sub".into()),
+                Some("l@example.com".into()),
+            )
+            .unwrap();
+
+        let target = ProviderTarget {
+            instance_id: "grok".into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        };
+        let spec = SessionSpec {
+            provider_catalog_epoch: 0,
+            thread_id: "thr-grok-host".into(),
+            engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "grok".into(),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: "grok".into(),
+                    model: "grok-build".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                cwd: dir.path().display().to_string(),
+            },
+            resume: None,
+            mcp: goat2_engine_api::McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+            host_generation: 0,
+            process_generation: 0,
+            instructions: None,
+            instance: Some(target.clone()),
+            external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
+            skills: Default::default(),
+        };
+
+        // Initial config: Slot A (Unified), Private Inference off.
+        update_grok_config(dir.path(), "grok", &BTreeMap::new());
+        let scoped_a = factory.for_target(Some(&target)).unwrap();
+        let cmd_a = scoped_a.flavor().launch(&spec).unwrap();
+        assert_eq!(cmd_a.program, PathBuf::from("/opt/grok-unified/grok"));
+        assert!(
+            cmd_a.env.contains(&(
+                "GROK_HOME".to_owned(),
+                dir.path()
+                    .join("auth")
+                    .join("grok-unified")
+                    .to_string_lossy()
+                    .into_owned()
+            ))
+        );
+        assert!(!scoped_a.flavor().is_private_inference());
+        let monitor_a = scoped_a
+            .flavor()
+            .session_program_status_check(&spec)
+            .expect("slot staleness monitor");
+        assert_eq!(monitor_a(), ProgramStatus::Current);
+
+        // Toggle ON legacy Grok subscription + custom legacy binary + Private Inference.
+        let legacy_cfg = BTreeMap::from([
+            (
+                crate::providers::settings::GROK_LEGACY_SUB.to_owned(),
+                "true".to_owned(),
+            ),
+            (
+                crate::providers::settings::GROK_LEGACY_BINARY_PATH.to_owned(),
+                "/opt/grok-legacy/grok".to_owned(),
+            ),
+            (
+                crate::providers::settings::GROK_PRIVATE_INFERENCE.to_owned(),
+                "true".to_owned(),
+            ),
+        ]);
+        update_grok_config(dir.path(), "grok", &legacy_cfg);
+
+        // Existing Slot A session is marked Stale for idle recycling while in-flight turns stay pinned.
+        assert_eq!(monitor_a(), ProgramStatus::Stale);
+
+        let scoped_b = factory.for_target(Some(&target)).unwrap();
+        let cmd_b = scoped_b.flavor().launch(&spec).unwrap();
+        assert_eq!(cmd_b.program, PathBuf::from("/opt/grok-legacy/grok"));
+        assert!(
+            cmd_b.env.contains(&(
+                "GROK_HOME".to_owned(),
+                dir.path()
+                    .join("auth")
+                    .join("grok-legacy-sub")
+                    .to_string_lossy()
+                    .into_owned()
+            ))
+        );
+        assert!(scoped_b.flavor().is_private_inference());
+
+        // Switching back to Unified preserves BOTH slots with zero re-login.
+        update_grok_config(dir.path(), "grok", &BTreeMap::new());
+        let dual = auth.dual_slot_status("grok");
+        assert!(dual.unified.signed_in);
+        assert!(dual.legacy_sub.signed_in);
+        remove_grok_config(dir.path(), "grok");
     }
 }

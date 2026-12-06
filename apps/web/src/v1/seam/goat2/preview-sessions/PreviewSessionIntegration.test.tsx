@@ -15,11 +15,14 @@ import { openGoat2BrowserTab } from "../../previewStateStore.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
+import { reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../browser/personHold.ts";
+import { toastManager } from "../../../components/ui/toast";
+import { resetDeviceStateStoreForTests } from "../../state/device.ts";
 
 vi.mock("../../assets/assetUrls.ts", () => ({ useAssetUrls: (_env: unknown, resources: unknown[]) => resources.map(() => "https://example.test/screen.png"), useAssetUrlState: () => ({ _tag: "Failure" }) }));
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let unmount: (() => void) | undefined;
-afterEach(() => { unmount?.(); unmount = undefined; vi.restoreAllMocks(); });
+afterEach(() => { unmount?.(); unmount = undefined; resetDeviceStateStoreForTests(); vi.restoreAllMocks(); });
 
 it("shows an agent-opened browser card without opening the panel, and removes it on close", async () => {
   const state = emptyState();
@@ -415,4 +418,260 @@ it("keeps multiple agent tabs on the same host separate instead of matching by h
     useAgentBrowserSessions.getState().open({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: "t", tabId: "tab-b", runtimeTabId: "runtime-tab-b", url: "https://example.test/b" });
   });
   expect(container.querySelectorAll('article[aria-label="example.test: Working"]')).toHaveLength(3);
+});
+
+it("BR-PAUSE-02: browser Take over sets sticky takeover, flips to Resume, and Resume clears takeover + resolves handoff + surfaces errors", async () => {
+  reloadPersonHoldsForTests();
+  const state = emptyState();
+  const now = new Date().toISOString();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Task", activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [line(1, now, { type: "request.opened", requestId: "ho-1", kind: "handoff", summary: "Need login", runId: "run", item: null } as never)],
+  };
+  const snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
+  const command = vi.fn().mockResolvedValue({ ok: true });
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    watchThread: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+    command,
+  };
+  const setExplicitHumanTakeover = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("IPC channel unavailable"))
+    .mockResolvedValueOnce(undefined);
+  const prevDesktop = (window as unknown as { goat2Desktop?: unknown }).goat2Desktop;
+  (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = {
+    preview: { setExplicitHumanTakeover },
+  };
+  const toastSpy = vi.spyOn(toastManager, "add");
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t"));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const expectedRuntimeTabId = JSON.stringify([GOAT2_ENVIRONMENT_ID, "t", null, "tab-takeover"]);
+  unmount = () => {
+    act(() => root.unmount());
+    container.remove();
+    useAgentBrowserSessions.getState().close(expectedRuntimeTabId);
+    useRightPanelStore.getState().removeThread(ref);
+    (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = prevDesktop;
+    reloadPersonHoldsForTests();
+  };
+
+  await act(async () =>
+    root.render(
+      <HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null } as HostContextValue}>
+        <PreviewSessionStack threadId="t" onOpenThread={() => {}} />
+      </HostProvider>,
+    ),
+  );
+  await act(async () =>
+    useAgentBrowserSessions.getState().open({
+      environmentId: GOAT2_ENVIRONMENT_ID,
+      threadId: "t",
+      tabId: "tab-takeover",
+      runtimeTabId: expectedRuntimeTabId,
+      url: "https://example.test/form",
+    }),
+  );
+
+  // 1. Take over sets sticky takeover, marks local+explicit hold, and surfaces IPC errors.
+  const takeOverBtn = container.querySelector<HTMLButtonElement>('[aria-label="Take over"]');
+  expect(takeOverBtn).not.toBeNull();
+  await act(async () => {
+    takeOverBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(setExplicitHumanTakeover).toHaveBeenCalledWith(expectedRuntimeTabId, true);
+  expect(usePersonHeldBrowserTabs.getState().local[expectedRuntimeTabId]?.typing).toBe(true);
+  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[expectedRuntimeTabId]).toBe("t");
+  expect(toastSpy).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "error",
+      description: "IPC channel unavailable",
+    }),
+  );
+
+  // 2. Card flips from Take over to Resume; clicking Resume clears explicit takeover + local hold + resolves handoff.
+  const resumeBtn = container.querySelector<HTMLButtonElement>('[aria-label="Resume"]');
+  expect(resumeBtn).not.toBeNull();
+  await act(async () => {
+    resumeBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(expectedRuntimeTabId, false);
+  expect(usePersonHeldBrowserTabs.getState().local[expectedRuntimeTabId]).toBeUndefined();
+  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[expectedRuntimeTabId]).toBeUndefined();
+  expect(command).toHaveBeenCalledWith({
+    type: "resolve_request",
+    threadId: "t",
+    requestId: "ho-1",
+    outcome: "accept",
+  });
+});
+
+it("resumes a paused physical device card via devicePhysicalResume without calling desktop resumeComputerUse, and keeps working phones active during desktop stop", async () => {
+  const prevFetch = globalThis.fetch;
+  const prevHost = window.goat2Host;
+  window.goat2Host = { wsUrl: "ws://127.0.0.1:49201/ws", token: "bearer" };
+  const resumeRequests: string[] = [];
+  let failResume = false;
+  const deviceStatePayload = {
+    hosts: [],
+    hostStatus: "ready",
+    hostStatuses: {},
+    devices: [
+      {
+        hostId: "local",
+        id: "00008130-PAUSED",
+        platform: "ios",
+        name: "Paused iPhone",
+        version: "iOS 27.0",
+        booted: true,
+        physical: true,
+        paused: true,
+      },
+      {
+        hostId: "local",
+        id: "00008130-WORKING",
+        platform: "ios",
+        name: "Working iPhone",
+        version: "iOS 27.0",
+        booted: true,
+        physical: true,
+        paused: false,
+      },
+    ],
+    sessions: [
+      {
+        threadId: "t-phone",
+        hostId: "local",
+        deviceId: "00008130-PAUSED",
+        platform: "ios",
+        openedAt: "2026-12-06T00:00:00Z",
+      },
+      {
+        threadId: "t-phone",
+        hostId: "local",
+        deviceId: "00008130-WORKING",
+        platform: "ios",
+        openedAt: "2026-12-06T00:00:01Z",
+      },
+    ],
+    onboardingCompleted: true,
+    agentAccessEnabled: true,
+    hubBasePath: "/api/device-hub",
+    revision: 1,
+  };
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/api/device/state")) {
+      return Response.json(deviceStatePayload);
+    }
+    if (url.includes("/api/device/physical-ios/") && url.endsWith("/resume") && init?.method === "POST") {
+      resumeRequests.push(url);
+      if (failResume) {
+        return new Response(JSON.stringify({ message: "Device bridge disconnected" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return Response.json({ ok: true });
+    }
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+
+  const toastSpy = vi.spyOn(toastManager, "add").mockImplementation(() => "toast-id");
+  const resumeComputerUse = vi.fn().mockResolvedValue({ ok: true });
+  const state = emptyState();
+  state.cards["t-phone"] = {
+    ...thread_card__example,
+    id: "t-phone",
+    title: "Mobile checkout",
+    activeRunId: "run-phone",
+    status: "running",
+    archivedAt: null,
+    fenced: null,
+    machine: null,
+  } as never;
+  const snapshot = { state, connection: "open", computerUseState: { emergencyStopped: true } };
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    watchThread: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+    command: vi.fn().mockResolvedValue({ ok: true }),
+    stopComputerUse: vi.fn().mockResolvedValue({ ok: true }),
+    resumeComputerUse,
+  };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  unmount = () => {
+    act(() => root.unmount());
+    container.remove();
+    globalThis.fetch = prevFetch;
+    window.goat2Host = prevHost;
+  };
+
+  await act(async () =>
+    root.render(
+      <HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+        <PreviewSessionStack threadId="t-phone" onOpenThread={() => {}} />
+      </HostProvider>,
+    ),
+  );
+
+  const pausedCard = await vi.waitFor(() => {
+    const found = container.querySelector<HTMLElement>('article[aria-label="Paused iPhone: Paused"]');
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  // Working phone is NOT conflated into paused even while desktop CUA emergencyStopped === true.
+  const workingCard = container.querySelector<HTMLElement>('article[aria-label="Working iPhone: Working"]');
+  expect(workingCard).not.toBeNull();
+  expect(workingCard?.querySelector('[aria-label="Open"]')).not.toBeNull();
+  expect(workingCard?.querySelector('[aria-label="Resume"]')).toBeNull();
+
+  // Clicking Resume on the paused physical phone calls devicePhysicalResume, NOT desktop resumeComputerUse.
+  const resumeBtn = pausedCard.querySelector<HTMLButtonElement>('[aria-label="Resume"]');
+  expect(resumeBtn).not.toBeNull();
+  await act(async () => {
+    resumeBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await vi.waitFor(() => {
+    expect(resumeRequests).toHaveLength(1);
+    expect(resumeRequests[0]).toContain("/api/device/physical-ios/00008130-PAUSED/resume");
+  });
+  expect(resumeComputerUse).not.toHaveBeenCalled();
+
+  // Surfacing physical device resume failure via toastManager (never silently swallowed).
+  failResume = true;
+  await act(async () => {
+    resumeBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await vi.waitFor(() => {
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "error",
+        description: expect.stringContaining("Device bridge disconnected"),
+      }),
+    );
+  });
+  expect(resumeComputerUse).not.toHaveBeenCalled();
 });

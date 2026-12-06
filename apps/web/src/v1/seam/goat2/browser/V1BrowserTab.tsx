@@ -60,6 +60,13 @@ import { handlePreviewCapture } from "./previewCapture";
 import { addThreadPreviewAnnotation } from "./threadPreviewAnnotations";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
 import { useSpacePreviewThumbnailCapture } from "../preview/spaceThumbnailCapture";
+import { useOptionalHostClient } from "../../../../host/HostProvider";
+import { deriveThread } from "../../../../host/store";
+import {
+  clearDesktopExplicitHumanTakeover,
+  noteExplicitBrowserTakeover,
+  useExplicitTakeoverTabs,
+} from "./personHold";
 import { useLocalMachineName } from "./localMachineName";
 
 /** The page Ask hands to the thread's composer. */
@@ -118,6 +125,8 @@ export function V1BrowserTab(props: V1BrowserTabProps) {
 
 function V1BrowserTabBody(props: V1BrowserTabProps) {
   const t = useWebT();
+  const hostClient = useOptionalHostClient();
+  const explicitTakeovers = useExplicitTakeoverTabs();
   const { threadRef, tabId, visible } = props;
   const hasAppRootToast = useHasAppRootToastProvider();
   const browser = useGoat2ThreadBrowser(threadRef);
@@ -502,6 +511,45 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         leadingActions={<BrowserEnginePill engine="builtin" device={localMachineName} />}
         trailingActions={trailingActions}
       />
+      {runtimeTabId && explicitTakeovers[runtimeTabId] ? (
+        <div
+          data-browser-takeover-banner=""
+          className="flex items-center justify-between gap-2 border-b border-amber-500/20 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200"
+        >
+          <span>{t("previewSessions.inControl")}</span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              const reportError = (error: unknown) => {
+                const detail = error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : String(error);
+                toastManager.add({ type: "error", title: t("previewSessions.resume"), description: detail });
+              };
+              noteExplicitBrowserTakeover(threadRef.threadId, runtimeTabId, false);
+              void clearDesktopExplicitHumanTakeover(runtimeTabId, reportError);
+              if (hostClient) {
+                const threadView = hostClient.getSnapshot().state.threads[threadRef.threadId];
+                const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff");
+                if (openHandoff && typeof hostClient.command === "function") {
+                  void Promise.resolve(
+                    hostClient.command({ type: "resolve_request", threadId: threadRef.threadId, requestId: openHandoff.requestId, outcome: "accept" }),
+                  ).then(
+                    (res) => {
+                      if (res && typeof res === "object" && "ok" in res && res.ok === false) {
+                        reportError((res as { message?: string; code?: string }).message ?? (res as { code?: string }).code ?? "Failed to hand back browser control.");
+                      }
+                    },
+                    reportError,
+                  );
+                }
+              }
+            }}
+          >
+            {t("previewSessions.resume")}
+          </Button>
+        </div>
+      ) : null}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {runtimeTabId && snapshot && !showEmptyState ? (
           previewBridge ? (

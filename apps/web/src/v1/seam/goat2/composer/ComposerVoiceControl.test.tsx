@@ -129,4 +129,44 @@ describe("ComposerVoiceControl", () => {
     await act(async () => { finish(ok("late")); await Promise.resolve(); });
     expect(insert).not.toHaveBeenCalled();
   });
+  it("P1-6: aborts the in-flight HTTP transcription signal on Cancel, Escape, scopeKey change, and unmount", async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    vi.mocked(transcribeSpeechAudio).mockImplementation((req) => {
+      const sig = (req as { readonly signal?: AbortSignal }).signal;
+      signals.push(sig);
+      return new Promise((_resolve, reject) => {
+        sig?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      });
+    });
+
+    // 1. Cancel button aborts signal
+    act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "s1", onTranscript: vi.fn() })));
+    click("button"); await tick(); act(() => mic.speak(0.1)); click('[aria-label="Confirm voice text"]'); await tick();
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(signals[0]?.aborted).toBe(false);
+    click('[aria-label="Cancel voice recording (Escape)"]'); await tick();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+
+    // 2. Escape aborts signal
+    click("button"); await tick(); act(() => mic.speak(0.1)); click('[aria-label="Confirm voice text"]'); await tick();
+    expect(signals[1]?.aborted).toBe(false);
+    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await tick();
+    expect(signals[1]?.aborted).toBe(true);
+
+    // 3. scopeKey change aborts signal
+    click("button"); await tick(); act(() => mic.speak(0.1)); click('[aria-label="Confirm voice text"]'); await tick();
+    expect(signals[2]?.aborted).toBe(false);
+    act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "s2", onTranscript: vi.fn() })));
+    await tick();
+    expect(signals[2]?.aborted).toBe(true);
+
+    // 4. Unmount aborts signal
+    click("button"); await tick(); act(() => mic.speak(0.1)); click('[aria-label="Confirm voice text"]'); await tick();
+    expect(signals[3]?.aborted).toBe(false);
+    act(() => root.render(null));
+    await tick();
+    expect(signals[3]?.aborted).toBe(true);
+  });
 });

@@ -9,10 +9,10 @@
 // is none and v1 counts waiting threads (decisionInbox.ts:383-405). GOAT 2 has no approval handoffs: pendingHandoffsAtom
 // is empty. A thread the bridge does not watch (past its limit) has nothing pending here, so it never shows as loading.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { DecisionFeed, EnvironmentId, Handoff, ScopedThreadRef } from "@goat/contracts";
+import type { DecisionFeed, EnvironmentId, Handoff, ProviderRequestKind, ScopedThreadRef } from "@goat/contracts";
 import { createDecisionInboxAtoms } from "../../packages/client-runtime/src/state/decisionInbox";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import type { PendingThreadRequests } from "@goat/client-runtime/state/thread-requests";
+import type { PendingThreadRequests, ThreadPendingApproval } from "@goat/client-runtime/state/thread-requests";
 import type { EnvironmentThreadStatus } from "@goat/client-runtime/state/threads";
 import type { EnvironmentCatalogState } from "../packages/client-runtime/src/state/connections.ts";
 import type { EnvironmentPresentation } from "../packages/client-runtime/src/connection/presentation.ts";
@@ -77,7 +77,33 @@ const pendingFamily = Atom.family((threadId: string) =>
     let pending = pendingByThread.get(thread);
     if (!pending) {
       const dock = inboxDockRequests(thread);
-      pending = { approvals: dock.approvals, userInputs: dock.userInputs };
+      const summaryById = new Map(thread.open.map((r) => [r.requestId, r.summary] as const));
+      const cuaApprovals: ThreadPendingApproval[] = [
+        ...dock.computerUsePermissions.map((request) => ({
+          requestId: request.requestId,
+          requestKind: "permission" as ProviderRequestKind,
+          createdAt: request.createdAt,
+          detail: summaryById.get(request.requestId) ?? request.missingPermissions ?? request.detail ?? "",
+          ...(request.detail ? { reason: request.detail } : {}),
+          options: [],
+          responseCapability: "live" as const,
+          supportsFeedback: false,
+        })),
+        ...dock.computerUseResumes.map((request) => ({
+          requestId: request.requestId,
+          requestKind: "permission" as ProviderRequestKind,
+          createdAt: request.createdAt,
+          detail: request.summary || summaryById.get(request.requestId) || "",
+          ...(request.detail ? { reason: request.detail } : {}),
+          options: [],
+          responseCapability: "live" as const,
+          supportsFeedback: false,
+        })),
+      ];
+      pending = {
+        approvals: [...cuaApprovals, ...dock.approvals],
+        userInputs: dock.userInputs,
+      };
       pendingByThread.set(thread, pending);
     }
     return pending;

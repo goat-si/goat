@@ -838,28 +838,31 @@ async fn start_pairing_caps_pending_queue_dedupes_by_noise_pub_and_frees_capacit
     let phones = Arc::new(Phones::in_memory());
     phones.live_invite_for_test("0Fh_z1uKAGoODu_-");
 
-    // Retries from the same phone noise_pub replace its existing pending prompt instead of
-    // duplicating prompts or consuming additional slots.
+    // Retries from the same phone noise_pub replace its existing pending prompt once the
+    // replacement cooldown elapses, rather than duplicating prompts or consuming additional slots.
+    let t0 = now_ms();
     let (first_id, first_rx) = phones
-        .start_pairing(
+        .start_pairing_at(
             "0Fh_z1uKAGoODu_-",
             KEY_A,
             "000001".into(),
             "Phone A".into(),
             "ios".into(),
             None,
+            t0,
         )
         .expect("first pairing");
     let (retry_id, _retry_rx) = phones
-        .start_pairing(
+        .start_pairing_at(
             "0Fh_z1uKAGoODu_-",
             KEY_A,
             "000002".into(),
             "Phone A".into(),
             "ios".into(),
             None,
+            t0 + PAIRING_REPLACE_COOLDOWN_MS,
         )
-        .expect("retry pairing replaces existing");
+        .expect("retry pairing replaces existing after cooldown");
     assert_ne!(first_id, retry_id);
     assert_eq!(phones.waiting().len(), 1);
     assert_eq!(phones.waiting()[0].pairing_id, retry_id);
@@ -1405,4 +1408,176 @@ fn the_qr_direct_switch_is_on_unless_turned_off() {
     for off in ["0", "false", "FALSE", " off ", "Off"] {
         assert!(!qr_direct_setting(Some(off)), "{off:?}");
     }
+}
+
+/// Wave 5 P1-2: accepting a pairing burns the invite immediately so replays fail with Expired,
+/// any sibling pending pairings on the same invite expire, and the Pen node receives
+/// `service.invite.cancel`.
+#[tokio::test]
+async fn accepting_pairing_burns_invite_expires_siblings_and_cancels_at_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&[RELAY])));
+
+    let invite = phones.create_invite().await.unwrap();
+    let armed = lines.recv().await.unwrap();
+    assert_eq!(armed["op"], "service.invite");
+
+    let (p1, p1_decided) = phones
+        .start_pairing(
+            &invite.invite_id,
+            KEY_A,
+            "111111".into(),
+            "Owner Phone".into(),
+            "ios".into(),
+            None,
+        )
+        .expect("first pairing");
+    let (p2, p2_decided) = phones
+        .start_pairing(
+            &invite.invite_id,
+            KEY_B,
+            "222222".into(),
+            "Sibling Phone".into(),
+            "android".into(),
+            None,
+        )
+        .expect("second pairing");
+    assert_eq!(phones.waiting().len(), 2);
+
+    phones.answer(&p1, true).await.expect("accept first");
+
+    assert!(matches!(
+        p1_decided.borrow().clone(),
+        Some(Decision::Accepted { .. })
+    ));
+    assert_eq!(
+        *p2_decided.borrow(),
+        Some(Decision::Refused("expired")),
+        "sibling pending pairing on accepted invite must expire"
+    );
+    assert_eq!(
+        phones.answer(&p2, true).await,
+        Err(AnswerError::AlreadyAnswered)
+    );
+    assert!(phones.waiting().is_empty());
+
+    // Replaying the same invite ID must fail closed as Expired.
+    assert_eq!(
+        phones
+            .start_pairing(
+                &invite.invite_id,
+                "replay-noise-pub-key",
+                "333333".into(),
+                "Replay Phone".into(),
+                "ios".into(),
+                None,
+            )
+            .unwrap_err(),
+        StartPairingError::Expired
+    );
+
+    // The Pen node received the updated client list and the invite cancellation.
+    let clients = lines.recv().await.expect("service.clients");
+    assert_eq!(clients["op"], "service.clients");
+    assert_eq!(clients["clients"][0]["noisePub"], KEY_A);
+    let cancel = lines.recv().await.expect("service.invite.cancel");
+    assert_eq!(cancel["op"], "service.invite.cancel");
+    assert_eq!(cancel["id"], invite.invite_id.as_str());
+}
+
+/// Wave 5 P1-2: start_pairing_at enforces a per-noise_pub replacement cooldown (2 s) and a
+/// per-invite total pairing-start budget (24 starts).
+#[tokio::test]
+async fn start_pairing_enforces_per_invite_budget_and_per_peer_replace_cooldown() {
+    const INVITE: &str = "0Fh_z1uKAGoODu_-";
+    let phones = Arc::new(Phones::in_memory());
+    phones.live_invite_for_test(INVITE);
+    let t0 = now_ms();
+
+    let (first_id, first_rx) = phones
+        .start_pairing_at(
+            INVITE,
+            KEY_A,
+            "000001".into(),
+            "Phone A".into(),
+            "ios".into(),
+            None,
+            t0,
+        )
+        .expect("initial start");
+
+    // Rapid replacement by the same noise_pub within 2s must be rate-limited.
+    assert_eq!(
+        phones
+            .start_pairing_at(
+                INVITE,
+                KEY_A,
+                "000002".into(),
+                "Phone A".into(),
+                "ios".into(),
+                None,
+                t0 + 1_999,
+            )
+            .unwrap_err(),
+        StartPairingError::QueueFull
+    );
+    assert!(
+        first_rx.borrow().is_none(),
+        "rate-limited retry must not displace existing pending pairing"
+    );
+    assert_eq!(phones.waiting().len(), 1);
+    assert_eq!(phones.waiting()[0].pairing_id, first_id);
+
+    // Once the 2s cooldown elapses, replacement succeeds.
+    let (replaced_id, _) = phones
+        .start_pairing_at(
+            INVITE,
+            KEY_A,
+            "000003".into(),
+            "Phone A".into(),
+            "ios".into(),
+            None,
+            t0 + 2_000,
+        )
+        .expect("replacement after cooldown");
+    assert_ne!(replaced_id, first_id);
+    assert_eq!(*first_rx.borrow(), Some(Decision::Refused("replaced")));
+
+    // Fresh invite: per-invite start budget caps total starts at 24 even when declined.
+    let phones_budget = Arc::new(Phones::in_memory());
+    phones_budget.live_invite_for_test(INVITE);
+    let t_budget = now_ms();
+    for idx in 0..24 {
+        let key = format!("budget-phone-{idx:02}");
+        let (pid, _) = phones_budget
+            .start_pairing_at(
+                INVITE,
+                &key,
+                format!("{idx:06}"),
+                format!("Phone {idx}"),
+                "ios".into(),
+                None,
+                t_budget,
+            )
+            .expect("within per-invite budget");
+        phones_budget.answer(&pid, false).await.unwrap();
+    }
+    assert_eq!(
+        phones_budget
+            .start_pairing_at(
+                INVITE,
+                "budget-phone-overflow",
+                "999999".into(),
+                "Overflow".into(),
+                "ios".into(),
+                None,
+                t_budget,
+            )
+            .unwrap_err(),
+        StartPairingError::QueueFull
+    );
 }

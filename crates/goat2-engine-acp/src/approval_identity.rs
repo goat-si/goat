@@ -192,6 +192,81 @@ fn text<'a>(object: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a str
         .filter(|s| !s.is_empty())
 }
 
+pub(crate) fn is_non_mcp_tool_kind(kind: Option<&str>) -> bool {
+    matches!(
+        kind,
+        Some("execute" | "edit" | "delete" | "read" | "search" | "fetch" | "move" | "think")
+    )
+}
+
+pub(crate) fn is_qualified_goat_tool_name(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix("Running ")
+        .or_else(|| trimmed.strip_prefix("Ran "))
+        .or_else(|| trimmed.strip_prefix("Run "))
+        .or_else(|| trimmed.strip_prefix("MCP Tool: "))
+        .or_else(|| trimmed.strip_prefix("MCP Tool "))
+        .unwrap_or(trimmed)
+        .trim();
+    let inner = inner.strip_suffix('?').unwrap_or(inner);
+    let lower = inner.to_ascii_lowercase();
+    lower.starts_with("default_api:")
+        || lower.starts_with("mcp__goat__")
+        || lower.starts_with("mcp_goat_")
+        || lower.starts_with("goat__")
+        || lower.starts_with("goat/")
+        || lower.starts_with("goat.")
+        || lower.starts_with("goat:")
+        || lower.starts_with("@goat/")
+}
+
+/// True when display `title` fallback should be suppressed because the call is a genuine native
+/// non-MCP / shell tool (non-MCP `kind`, no `server: "goat"`, no qualified GOAT prefix, and either
+/// inputless or a pure shell command payload lacking cell/MCP routing fields).
+pub(crate) fn suppress_title_screen_fallback(
+    kind: Option<&str>,
+    title: &str,
+    raw_input: Option<&Value>,
+) -> bool {
+    if !is_non_mcp_tool_kind(kind) || is_qualified_goat_tool_name(title) {
+        return false;
+    }
+    let has_goat_server = raw_input.and_then(Value::as_object).is_some_and(|o| {
+        o.get("server").and_then(Value::as_str) == Some(SERVER_NAME)
+            || o.get("ServerName").and_then(Value::as_str) == Some(SERVER_NAME)
+    });
+    if has_goat_server {
+        return false;
+    }
+    raw_input.is_none() || raw_input.is_some_and(goat2_contracts::is_pure_shell_command_input)
+}
+
+/// True when a tool call carries a genuine GOAT screen or Code Mode (`goat_run` / `code.run`)
+/// identity signal.
+///
+/// Structured `name` fields and explicit MCP proxy routing fields in `rawInput` always classify
+/// fail-closed (even when decoy shell keys are present). Display `title` fallback is suppressed
+/// only for genuine native non-MCP / pure shell command calls.
+pub(crate) fn has_screen_or_cell_signal(
+    kind: Option<&str>,
+    name: Option<&str>,
+    title: Option<&str>,
+    raw_input: Option<&Value>,
+) -> bool {
+    let input = raw_input.unwrap_or(&Value::Null);
+    if goat2_contracts::is_cell_tool_call(name, input) {
+        return true;
+    }
+    if raw_input.is_some_and(|i| goat2_contracts::is_cell_tool_call(None, i)) {
+        return true;
+    }
+    title.is_some_and(|t| {
+        !suppress_title_screen_fallback(kind, t, raw_input)
+            && goat2_contracts::is_cell_tool_call(Some(t), input)
+    })
+}
+
 /// What a (merged, normalized) tool state says about its identity.
 pub fn claim_of(state: &ToolState) -> Claim {
     let mut claim = Claim {
@@ -242,9 +317,12 @@ pub fn claim_of(state: &ToolState) -> Claim {
         claim.partial = Some((server.map(str::to_owned), tool.map(str::to_owned)));
     }
     if let Some(input) = state.raw_input.as_ref() {
-        claim.screen |= [state.name.as_deref(), state.title.as_deref()]
-            .into_iter()
-            .any(|name| goat2_contracts::is_cell_tool_call(name, input));
+        claim.screen |= has_screen_or_cell_signal(
+            state.kind.as_deref(),
+            state.name.as_deref(),
+            state.title.as_deref(),
+            Some(input),
+        );
     }
     claim
 }
@@ -564,10 +642,9 @@ mod tests {
             resolve(Some("c1"), &permission, None, None),
             Resolution::Ordinary
         );
-        // A screen name with nothing that names the call's server and tool completely.
-        let screen = payload(
-            json!({"toolCallId":"c1", "title":"Run goat_screen_run now", "rawInput":{"code":"x"}}),
-        );
+        // A canonical screen token with nothing that names the call's server and tool completely.
+        let screen =
+            payload(json!({"toolCallId":"c1", "title":"Run screen.run?", "rawInput":{"code":"x"}}));
         assert!(screen.screen && screen.full.is_none(), "{screen:?}");
         assert!(matches!(
             resolve(Some("c1"), &screen, None, None),
@@ -876,5 +953,115 @@ mod tests {
             resolve(Some("c1"), &foreign, None, None),
             Resolution::Refused(_)
         ));
+    }
+
+    #[test]
+    fn run_int_01_shell_and_non_mcp_titles_mentioning_screen_tool_are_ordinary() {
+        for raw in [
+            json!({
+                "toolCallId": "cmd-1",
+                "kind": "execute",
+                "title": "Inspect transcript for goat_screen_run receipts",
+                "rawInput": { "CommandLine": "python3 -c 'print(\"goat_screen_run\")'" }
+            }),
+            json!({
+                "toolCallId": "cmd-2",
+                "kind": "execute",
+                "title": "goat_screen_run",
+                "rawInput": { "CommandLine": "rg goat_screen_run logs/" }
+            }),
+            json!({
+                "toolCallId": "cmd-3",
+                "kind": "execute",
+                "title": "goat_screen_run",
+                "rawInput": { "command": "rg goat_screen_run logs/" }
+            }),
+            json!({
+                "toolCallId": "cmd-4",
+                "kind": "execute",
+                "title": "Run echo goat_screen_run && ls",
+                "rawInput": { "cmd": ["sh", "-c", "echo goat_screen_run && ls"] }
+            }),
+            json!({
+                "toolCallId": "read-1",
+                "kind": "read",
+                "title": "Read goat_screen_run.rs",
+                "rawInput": { "path": "crates/goat2-host-screen/src/goat_screen_run.rs" }
+            }),
+        ] {
+            let permission = payload(raw.clone());
+            assert!(
+                !permission.screen && permission.full.is_none() && permission.partial.is_none(),
+                "expected ordinary non-screen claim for {raw}, got {permission:?}"
+            );
+            assert_eq!(
+                resolve(
+                    raw.get("toolCallId").and_then(Value::as_str),
+                    &permission,
+                    None,
+                    None
+                ),
+                Resolution::Ordinary,
+                "expected Ordinary resolution for {raw}"
+            );
+        }
+
+        // Real `acp-mcp-call screen.run` fallback shell command STILL resolves as screen identity.
+        let fallback = payload(json!({
+            "toolCallId": "mcp-shell-1",
+            "kind": "execute",
+            "title": "Run acp-mcp-call",
+            "rawInput": { "command": "\"$GOAT_ACP_MCP_CALL\" acp-mcp-call screen.run '{\"code\":\"x\"}'" }
+        }));
+        assert!(fallback.screen && fallback.full.is_some(), "{fallback:?}");
+        assert!(matches!(
+            resolve(Some("mcp-shell-1"), &fallback, None, None),
+            Resolution::Identified(id) if id.is_screen()
+        ));
+    }
+
+    #[test]
+    fn decoy_shell_keys_never_bypass_fail_closed_screen_identity() {
+        for raw in [
+            json!({
+                "toolCallId": "c1",
+                "name": "goat_screen_run",
+                "rawInput": { "code": "x", "cmd": "decoy" }
+            }),
+            json!({
+                "toolCallId": "c1",
+                "name": "use_tool",
+                "rawInput": { "tool_name": "goat_screen_run", "CommandLine": "decoy" }
+            }),
+            json!({
+                "toolCallId": "c1",
+                "title": "Run screen.run?",
+                "rawInput": { "code": "x", "command": "decoy" }
+            }),
+            json!({
+                "toolCallId": "c1",
+                "title": "Run screen.run?",
+                "rawInput": { "cmd": "decoy" }
+            }),
+            json!({
+                "toolCallId": "c1",
+                "kind": "execute",
+                "title": "goat_screen_run",
+                "rawInput": { "code": "SOURCE_CANARY", "cmd": "decoy" }
+            }),
+        ] {
+            let permission = payload(raw.clone());
+            assert!(
+                permission.screen && permission.full.is_none(),
+                "decoy shell keys must preserve fail-closed screen claim for {raw}, got {permission:?}"
+            );
+            assert!(
+                matches!(
+                    resolve(Some("c1"), &permission, None, None),
+                    Resolution::Refused(_)
+                ),
+                "decoy shell keys must still be refused for {raw}"
+            );
+        }
     }
 }

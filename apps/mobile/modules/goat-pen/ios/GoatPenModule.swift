@@ -491,10 +491,11 @@ public class GoatPenModule: Module {
             let platform = options["platform"] as? String,
             let pushToken = options["pushToken"] as? String else { throw failed("missing push register options") }
           let environment = (options["environment"] as? String) ?? ""
+          let entitlement = (options["entitlement"] as? String) ?? ""
           let timeoutMs = try self.intOption(options, "timeoutMs", defaultValue: 15000)
           let identity = try makeIdentity(decodeKey(noiseKey))
           var error: NSError?
-          guard let reg = PenbridgeRegisterPushDevice(identity, baseUrl, accountId, deviceId, platform, pushToken, environment, timeoutMs, &error) else {
+          guard let reg = PenbridgeRegisterPushDevice(identity, baseUrl, accountId, deviceId, platform, pushToken, environment, entitlement, timeoutMs, &error) else {
             throw error ?? failed("push registration failed")
           }
           promise.resolve([
@@ -515,10 +516,11 @@ public class GoatPenModule: Module {
             let baseUrl = options["baseUrl"] as? String,
             let accountId = options["accountId"] as? String,
             let deviceId = options["deviceId"] as? String else { throw failed("missing push unregister options") }
+          let entitlement = (options["entitlement"] as? String) ?? ""
           let timeoutMs = try self.intOption(options, "timeoutMs", defaultValue: 15000)
           let identity = try makeIdentity(decodeKey(noiseKey))
           var error: NSError?
-          if !PenbridgeUnregisterPushDevice(identity, baseUrl, accountId, deviceId, timeoutMs, &error) {
+          if !PenbridgeUnregisterPushDevice(identity, baseUrl, accountId, deviceId, entitlement, timeoutMs, &error) {
             throw error ?? failed("push unregistration failed")
           }
           promise.resolve(nil)

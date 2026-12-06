@@ -828,4 +828,110 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
     expect(onStop).toHaveBeenCalledTimes(1);
     expect(onStop).toHaveBeenCalledWith("Stopped computer use (Esc)");
   });
+
+  it("suppresses duplicate Resume and Open settings buttons when hasActiveDockDrawer is true", async () => {
+    const onStop = vi.fn();
+    const onResume = vi.fn();
+    const onResumePause = vi.fn();
+    const onOpenSettings = vi.fn();
+
+    const { container, root } = await render(
+      <ThreadComputerUseStrip
+        emergencyStopped={false}
+        dockState="permission_needed"
+        hasActiveDockDrawer={true}
+        onStopComputerUse={onStop}
+        onResumeComputerUse={onResume}
+        onOpenSettings={onOpenSettings}
+        locale="en"
+      />,
+    );
+    expect(container.querySelector('[data-cua-status-pill="permission_needed"]')).not.toBeNull();
+    expect(container.querySelector('[data-cua-open-settings-pill=""]')).toBeNull();
+
+    await act(async () => {
+      root.render(
+        <ThreadComputerUseStrip
+          emergencyStopped={false}
+          dockState="human_paused"
+          hasActiveDockDrawer={true}
+          onStopComputerUse={onStop}
+          onResumeComputerUse={onResume}
+          onResumePause={onResumePause}
+          locale="en"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-cua-status-pill="private_paused"]')).not.toBeNull();
+    expect(container.querySelector('[data-cua-human-resume=""]')).toBeNull();
+
+    // Without an active drawer below it, the cap still offers Resume.
+    await act(async () => {
+      root.render(
+        <ThreadComputerUseStrip
+          emergencyStopped={false}
+          dockState="human_paused"
+          hasActiveDockDrawer={false}
+          onStopComputerUse={onStop}
+          onResumeComputerUse={onResume}
+          onResumePause={onResumePause}
+          locale="en"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-cua-human-resume=""]')).not.toBeNull();
+  });
+
+  it("guards Escape against open popovers and CJK IME while honoring Cmd+. / Ctrl+. panic-stop unconditionally", async () => {
+    const onStop = vi.fn();
+    function Harness() {
+      useEscEmergencyStop({ active: true, onEmergencyStop: onStop, capture: true });
+      return (
+        <div>
+          <input data-testid="field" />
+          <div data-slot="popover-popup">
+            <button type="button" data-testid="inside-pop">Item</button>
+          </div>
+        </div>
+      );
+    }
+    const { container } = await render(<Harness />);
+
+    // Open popover blocks plain Escape even when focus is on body.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(onStop).not.toHaveBeenCalled();
+
+    // Focus inside popover blocks plain Escape.
+    const popBtn = container.querySelector<HTMLButtonElement>('[data-testid="inside-pop"]')!;
+    act(() => {
+      popBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(onStop).not.toHaveBeenCalled();
+
+    // Unconditional Cmd+. and Ctrl+. fire even while focused inside an input and with an open popover.
+    const input = container.querySelector<HTMLInputElement>('[data-testid="field"]')!;
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "Period", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onStop).toHaveBeenCalledTimes(1);
+    act(() => {
+      popBtn.dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "Period", ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onStop).toHaveBeenCalledTimes(2);
+
+    // Removing the popover lets plain Escape trigger stop, except during IME composition.
+    container.querySelector('[data-slot="popover-popup"]')!.remove();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true, cancelable: true }));
+    });
+    expect(onStop).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(onStop).toHaveBeenCalledTimes(3);
+  });
 });

@@ -76,6 +76,14 @@ impl ApprovalValues {
         self.publication.read().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Whether no live approval values are currently registered.
+    pub fn is_empty(&self) -> bool {
+        self.values
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+    }
+
     /// Whether any live value occurs in `input` (no copy is made; [Self::redact] copies the text).
     pub fn occurs_in(&self, input: &str) -> bool {
         let values = self.values.lock().unwrap_or_else(|p| p.into_inner());

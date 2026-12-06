@@ -110,9 +110,11 @@ import {
 } from "./GoatBotAnsweringChip";
 import { GoatBotDeferredSwitch } from "./GoatBotDeferredSwitch";
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
+import { useGoatBotSettingsSheet } from "./useGoatBotSettingsSheet";
 import { GoatBotReplyCards } from "./GoatBotReplyCards";
 import { GoatBotHtmlRenderRow } from "./GoatBotHtmlRender";
 import { MobileBotLiveStatusFooter } from "./MobileBotLiveStatusFooter";
+import { mobileActiveWorkTarget, type MobileBotActiveWork } from "./mobileBotLiveStatus";
 import { useMobileBotEditing } from "./MobileNewBotNameRow";
 import { chatFilesScope, GoatBotFilesProvider, GoatBotReplyFiles } from "./GoatBotReplyFiles";
 import { useBotFileOpener } from "./MobileBotFileViewer";
@@ -130,7 +132,7 @@ import {
 } from "./GoatBotUnreadMarker";
 import { useGoatBotNewBelow } from "./useGoatBotNewBelow";
 import { type MobileBotHomeFocus, useGoatBotEventTargets } from "./useGoatBotEventTargets";
-import { goatBotChatRows } from "./goatBotChatRows";
+import { goatBotChatRows, goatBotRenderKey, goatBotVisualScope } from "./goatBotChatRows";
 import { goatBotComposerBottomPadding } from "./goatBotComposerInsets";
 import {
   GOAT_BOT_AT_END_FRACTION,
@@ -149,7 +151,7 @@ import { GoatBotReplyExecutionCaption } from "./GoatBotModelDock";
 import { useGoatBotScreenModelPolicy } from "./useGoatBotScreenModelPolicy";
 import type { GoatBotScreenProps, ThreadSelection } from "./goatBotScreenProps";
 
-const rowKey = (item: GoatBotChatItem) => item.id;
+const rowKey = (item: GoatBotChatItem) => goatBotRenderKey(item);
 type TaskRow = Extract<GoatBotRow, { kind: "task" }>;
 type ListMetrics = Parameters<typeof goatBotFooterInView>[0];
 // How far a touch on the chat may move and still count as a tap, as in a coding thread's feed.
@@ -325,7 +327,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         environmentId={props.environmentId ?? null}
         onSelectThread={props.onSelectThread}
         streaming={props.streaming}
-        visualScopeId={`goat-bot:${row.id}`}
+        visualScopeId={goatBotVisualScope(row)}
         onVisualFollowUp={props.canSend ? (prompt) => void (prompt.trim() && props.onSend(prompt.trim())) : undefined}
       />
     ) : (
@@ -413,7 +415,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const title = goatBotName(member ?? props.main ?? null);
   const editing = useMobileBotEditing(member, mainName);
   const copy = availabilityCopy(mainName, title);
-  const botEmoji = member ? mobileGoatBotMemberPicture(member) : props.main?.avatar;
+  const botEmoji = member ? (member.avatar ?? mobileGoatBotMemberPicture(member)) : props.main?.avatar;
   // A member bot's color says who speaks: its faces and the avatar beside its updates. The person's
   // messages, Send and picked answers stay in the theme's neutrals in every chat.
   // Kept while the role and colour stay the same, so the list redraws its rows only when they change.
@@ -758,6 +760,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       ? hasDraft && intake === 0
       : text.trim().length > 0 && !answerBlockedByFiles);
   const modelMenu = goatBotModelPillMenu(memberModelMenu, mainModelMenu, member !== null);
+  const openModelSettings = useGoatBotSettingsSheet({
+    menu: modelMenu,
+    ownerId: `goat-bot:${session.historyEnvironmentId ?? ""}:${member?.botId ?? "main"}`,
+    editorRef: inputRef,
+    prompt: text,
+    onPromptChange: setText,
+    runtimeMode: session.chatShell?.runtimeMode ?? null,
+  });
   const chatTasks = useMemo(
     () =>
       taskId === undefined && homeListsTasks
@@ -775,6 +785,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   );
   const ApprovalCards = props.visible && session.homeConnected ? props.approvalCards : undefined;
   const renderApprovals = botApprovalRenderer(ApprovalCards, session, taskId, onSelectThread);
+  // Active Work pill: a running task opens its worker thread, else its own screen, else Home.
+  const openActiveWork = (item: MobileBotActiveWork) => {
+    const target = mobileActiveWorkTarget(item, session.supportsTaskThreads);
+    if (target.kind === "thread") onSelectThread({ environmentId: target.environmentId, id: target.threadId });
+    else if (target.kind === "task") onSelectTask(target.taskId, target.title);
+    else openHome();
+  };
   // The message box is a native editor, which the list's keyboardShouldPersistTaps never blurs: a
   // tap anywhere on the chat puts the keyboard away, as in a coding thread, while a scroll (a move
   // past GOAT_BOT_TAP_SLOP) leaves it up. A row whose press put the caret in the box during the
@@ -1030,7 +1047,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               />
             }
             ListFooterComponent={
-              placement.trailing || (!taskId && session.activity && !session.liveStatus) ? (
+              placement.trailing || (!taskId && session.homeConnected && session.activity && !session.liveStatus) ? (
                 <View>
                   {placement.trailing ? (
                     <GoatBotStepsMark
@@ -1039,7 +1056,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                       onToggle={toggleSteps}
                     />
                   ) : null}
-                  {!taskId && session.activity && !session.liveStatus ? (
+                  {!taskId && session.homeConnected && session.activity && !session.liveStatus ? (
                     // Only the progress line is measured: its motion runs while it shows.
                     <View
                       testID="goat-bot-progress-line"
@@ -1098,6 +1115,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           canSend={canSubmit}
           onSend={send}
           modelMenu={modelMenu}
+          onOpenModelSettings={openModelSettings}
           voice={
             props.visible && session.sendEnvironmentId !== null && session.sendThreadId !== null
               ? {
@@ -1136,6 +1154,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               status={session.liveStatus}
               botName={title}
               inView={props.visible && props.foreground !== false && !opener.covered}
+              activeWork={session.activeWork}
+              onOpenActiveWork={openActiveWork}
               onOpenWork={openHome}
             />
           ) : null}

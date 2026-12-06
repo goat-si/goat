@@ -230,6 +230,8 @@ pub(crate) async fn handle_inbound(
             deliver(host, rt, connection_id, &event, *accepted, &message_key).await
         }
         SlackIngestOutcome::AccountLinked { reply_address, .. } => {
+            rt.agent
+                .clear_auth_notice_cooldown(connection_id, &event.user_id);
             reply(
                 "Your Slack account is linked to GOAT. Mention me or send me a DM to start.",
                 reply_address,
@@ -237,6 +239,9 @@ pub(crate) async fn handle_inbound(
             .await
         }
         SlackIngestOutcome::LinkCodeRejected { reply_address } => {
+            if !rt.agent.allow_auth_notice(connection_id, &event.user_id) {
+                return Ok(());
+            }
             reply(
                 "That link code is invalid or expired. Create a new one in GOAT under Settings > Channels > Slack.",
                 reply_address,
@@ -246,6 +251,9 @@ pub(crate) async fn handle_inbound(
         SlackIngestOutcome::Denied {
             reason: SlackAuthDenyReason::AccountNotLinked,
         } => {
+            if !rt.agent.allow_auth_notice(connection_id, &event.user_id) {
+                return Ok(());
+            }
             reply(
                 "Link your Slack account to GOAT first: in GOAT open Settings > Channels > Slack, create a link code, and send me `link <code>` in a DM.",
                 conversation_of(&event).1,
@@ -396,9 +404,6 @@ async fn conversation_thread(
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())?;
-    if let Some(conversation) = existing {
-        return Ok(Some((ThreadId::new(conversation.thread_id), false)));
-    }
     let bot_id = accepted
         .bound_bot_id
         .clone()
@@ -406,6 +411,22 @@ async fn conversation_thread(
     let Some(bot) = host.bot(&bot_id).filter(|b| b.archived_at.is_none()) else {
         return Ok(None);
     };
+    if let Some(conversation) = existing {
+        let thread_id = ThreadId::new(conversation.thread_id);
+        let reading = rt.reading_store(host.inner.store.clone());
+        let tid = thread_id.clone();
+        let card = tokio::task::spawn_blocking(move || reading.store().card(&tid))
+            .await
+            .map_err(|err| err.to_string())?;
+        if let Some(thread_bot_id) = card.and_then(|c| c.bot_id)
+            && host
+                .bot(&thread_bot_id)
+                .is_none_or(|b| b.archived_at.is_some())
+        {
+            return Ok(None);
+        }
+        return Ok(Some((thread_id, false)));
+    }
     let hash = short_hash(&[connection_id, &key]);
     let thread_id = ThreadId::new(format!("thr_slack_{hash}"));
     let first = event
@@ -529,7 +550,7 @@ pub(crate) async fn scan_thread(host: &Host, rt: &Arc<SlackRuntime>, thread_id: 
     let mut replies: Vec<(u64, super::agent::ReplyLine)> = Vec::new();
     let mut run_started: Option<bool> = None;
     let mut resolved = Vec::new();
-    // Waiting question items, filed just before their request (actor RequestOpened).
+    // Waiting question/approval items, filed just before their request (actor RequestOpened).
     let mut filed: HashMap<goat2_contracts::ItemId, goat2_contracts::TurnItem> = HashMap::new();
     for line in &lines {
         match &line.event {
@@ -548,6 +569,7 @@ pub(crate) async fn scan_thread(host: &Host, rt: &Arc<SlackRuntime>, thread_id: 
                 if matches!(
                     done.item.body,
                     goat2_contracts::TurnItemBody::UserInputRequest { .. }
+                        | goat2_contracts::TurnItemBody::ApprovalRequest { .. }
                 ) =>
             {
                 filed.insert(done.item.id.clone(), done.item.clone());

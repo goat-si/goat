@@ -2412,6 +2412,45 @@ async fn n7_threadless_remote_list_refs_routes_over_real_ui_ws() {
     git(repo.path(), &["checkout", "-q", "main"]);
     let mut ws = mesh.connect().await;
 
+    // P0-1 confinement: threadless remote `list_refs` refuses unregistered paths on Host B.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "list_refs",
+            "reqId": "n7-refs-unregistered",
+            "clientRequestId": "c-n7-refs-unregistered",
+            "cwd": repo.path().to_str().unwrap(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let denied = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "n7-refs-unregistered"
+    })
+    .await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert_eq!(denied["error"]["code"], "permission_denied", "{denied}");
+    assert_eq!(denied["error"]["reason"], "not_allowed", "{denied}");
+
+    // Register the remote repository as a project on Host B, matching the real UI flow where
+    // `NewThreadToolbar` only enables remote worktree `list_refs` for registered projects
+    // returned by `UiNewThreadOptions`.
+    mesh.b
+        .host
+        .command(ClientFrame::CreateProject {
+            req_id: "reg-n7-repo".into(),
+            client_request_id: "reg-n7-repo".into(),
+            title: goat2_contracts::ProjectText::parse("n7-repo").unwrap(),
+            workspace_root: Some(
+                goat2_contracts::ProjectText::parse(&repo.path().to_string_lossy()).unwrap(),
+            ),
+            create_workspace_root_if_missing: None,
+            default_model_selection: None,
+            scripts: None,
+        })
+        .await
+        .unwrap();
+
     // N7 remote worktree base picker sends `list_refs` with `machine` and NO `threadId`.
     send_json(
         &mut ws,

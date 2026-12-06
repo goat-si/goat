@@ -342,6 +342,7 @@ describe('desktop tray feed', () => {
     let action: ((a: DesktopTrayAction) => void) | undefined;
     let pinned: string[] = [];
     let emergencyStopped = false;
+    let openAsks = 0;
     const desktopToolItem = desktopCuaTool('a', 'computer_use.click');
     const client = {
       getSnapshot: () => ({
@@ -350,7 +351,7 @@ describe('desktop tray feed', () => {
         state: {
           cardsCaughtUp: true,
           cards: {
-            a: card('a', { activeRunId: 'run-a', status: 'running' }),
+            a: card('a', { activeRunId: 'run-a', status: 'running', ...(openAsks > 0 ? { openAsks, needsYou: { kind: 'approval', summary: 'Approve' } } : {}) }),
             't-main': card('t-main', { kind: 'bot', botId: 'main' }),
             't-ops': card('t-ops', { kind: 'bot', botId: 'ops' }),
           },
@@ -400,7 +401,9 @@ describe('desktop tray feed', () => {
     ]);
     expect(send.mock.calls[0]?.[0].computerUse).toEqual({ threadCount: 1 });
 
-    setNotificationBadge(5);
+    // Tray needsYou tracks live host cards independently of OS notification badge muting.
+    openAsks = 5;
+    setNotificationBadge(0);
     pinned = ['ops'];
     wakeUi();
     wake();
@@ -413,6 +416,11 @@ describe('desktop tray feed', () => {
       { botId: 'ops', threadId: 't-ops', name: 'Ops', role: 'member', pinned: true },
     ]);
     expect(send.mock.calls[1]?.[0].computerUse).toEqual({ threadCount: 1 });
+
+    // Muting OS notification banners (setNotificationBadge(0)) must never zero Tray needsYou.
+    setNotificationBadge(0);
+    vi.advanceTimersByTime(1500);
+    expect(send).toHaveBeenCalledTimes(2);
 
     // Unrelated client.subscribe notifications do not schedule a flush
     vi.advanceTimersByTime(1500);

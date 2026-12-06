@@ -706,6 +706,7 @@ export interface MachinesSettingsMainProps {
   readonly onSubpageChange?: ((subpage: MachinesSubpage) => void) | undefined;
   readonly onSetHome?: ((machine: FleetMachine) => void) | undefined;
   readonly onStepDown?: (() => void) | undefined;
+  readonly onOpenFleetControlCenter?: (() => void) | undefined;
 }
 
 /** Settings › Machines main area: machine list, Home & Relay subpages, and picked-machine detail. */
@@ -717,6 +718,7 @@ export function MachinesSettingsMain({
   onSubpageChange,
   onSetHome,
   onStepDown,
+  onOpenFleetControlCenter,
 }: MachinesSettingsMainProps) {
   const webT = useWebT();
   const feed = useFleetFeed();
@@ -764,6 +766,35 @@ export function MachinesSettingsMain({
         onSelect={handleSelectMachine}
       />
       <div style={{ flex: "1 1 0%", minWidth: 0, overflowY: "auto", paddingBottom: 32, paddingInline: 36, paddingTop: 28 }}>
+        {onOpenFleetControlCenter ? (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "flex-end",
+              marginInline: "auto",
+              marginBottom: 14,
+              maxWidth: 1180,
+              width: "100%",
+            }}
+          >
+            <button
+              type="button"
+              data-settings-open-fleet-control-center=""
+              onClick={onOpenFleetControlCenter}
+              style={{
+                backgroundColor: "var(--goat2-surface, #FFFFFF)",
+                border: "1px solid var(--goat2-border, #ECECEC)",
+                borderRadius: 8,
+                cursor: "pointer",
+                padding: "6px 12px",
+                ...mText(12, 16, INK, 500),
+              }}
+            >
+              {webT("fleet.openControlCenter")}
+            </button>
+          </div>
+        ) : null}
         {activeSubpage === "home" ? (
           <MachinesHomeSubpage
             snapshot={feed.snapshot}

@@ -57,6 +57,12 @@ export interface BotResultWatermarkSeed {
 /** A seed keeps the newest runs and non-person inputs only: older runs get no more messages. */
 const SEED_RUNS_KEPT = 32;
 const SEED_NOT_PERSON_KEPT = 256;
+/**
+ * A replay starts at a checkpoint no older than the latest one the seed saw, so a span that ended before it can never
+ * matter and is dropped; this cap only bounds a run that steers again and again with no checkpoint between (same in
+ * client-runtime).
+ */
+export const BOT_RESULT_SEED_RANGES_KEPT = 64;
 
 interface RunAnswers {
   /** The person's messages the run carries, in the order they joined it. */
@@ -114,6 +120,7 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
   let throughSeq = 0;
   let observedAny = false;
   let lastObservedSeq = 0;
+  let lastCheckpointSeq = 0;
   const mergeHiddenRanges = (
     a: ReadonlyArray<readonly [number, number | null]>,
     b: ReadonlyArray<readonly [number, number | null]>,
@@ -188,6 +195,7 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
           learn(line.inputId, line.from.kind === "user" && line.createdBy !== "agent");
           break;
         case "checkpoint":
+          lastCheckpointSeq = Math.max(lastCheckpointSeq, line.seq);
           for (const q of [...line.fold.queuedInputs, ...(line.fold.steeredInputs ?? [])]) {
             learn(q.inputId, q.source.kind === "user" && q.createdBy !== "agent");
           }
@@ -258,9 +266,12 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
             answered: [...entry.answered],
             results: [...entry.results],
             at: entry.at,
-            ...(entry.hiddenRanges.length > 0
-              ? { hiddenRanges: entry.hiddenRanges.map(([start, end]): readonly [number, number | null] => [start, end]) }
-              : {}),
+            ...((ranges) => (ranges.length > 0 ? { hiddenRanges: ranges } : {}))(
+              entry.hiddenRanges
+                .filter(([, end]) => end === null || end > lastCheckpointSeq)
+                .slice(-BOT_RESULT_SEED_RANGES_KEPT)
+                .map(([start, end]): readonly [number, number | null] => [start, end]),
+            ),
           })),
         notPerson: [...notPerson].slice(-SEED_NOT_PERSON_KEPT),
         throughSeq,

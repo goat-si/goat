@@ -1,20 +1,8 @@
-// Preview tab life: GOAT v1 apps/desktop/src/preview/Manager.ts @ 916b5ccc1b2, adapted to plain TypeScript (no
-// Effect; lane P3-B plan D1/D2). Same names, values and comments as v1 wherever the code is the same.
-// - PreviewNavStatus / PreviewTabState :167-196 (minus serverTab; pictureInPicture stays, always false),
-// - lifecycle locks and generations :340-344, :397-418, deliverEvent/emit/emitIfCurrent/update :576-637,
-// - assertTabZoom / assertTabAudioMuted / syncTabAudible / requireWebContents :639-709, tabIdForWebContents
-//   :735-740, detachListeners :938-951,
-// - attachListeners :953-1456 (nav sync, favicon capture, did-fail-load, audio, popups, window-open -> open-link)
-//   with the input listeners in Input.ts and without find-in-page, recording, passkeys and the server relay,
-// - createTab / closeTab :1491-1616, registerWebview :1618-1782, detachDestroyedWebContents :1784-1817,
-//   prepareWebview :1819-1854, navigate :1868-1922, withWebContents / goBack..hardReload :1924-1955,
-// - applyZoom :2218-2239, setAudioMuted :2345-2370, emitOpenLink :3268-3278.
-// v1 SynchronizedRef updates are synchronous Map swaps here (one JS turn is atomic); v1 tab lifecycle
-// semaphores are AsyncLocks. Server-tab (DesktopBrowserHost), picture-in-picture and pick/annotation branches are
-// left out (none exists in GOAT 2 yet); frame capture and recording live in Screencast.ts and Recording.ts, and this
-// file only calls them at registerWebview and dom-ready (the recording flag, :1021-1035, :1391).
+// Preview tab lifecycle (create/close/register/prepare/navigate/zoom/audio/dialogs/popups).
+// Synchronous Map swaps replace v1 SynchronizedRef; AsyncLock guards per-tab lifecycle transitions.
+import { createRequire } from "node:module";
 import { AsyncLock } from "./asyncLock.ts";
-import { createBrowserJavaScriptDialogs, type JavaScriptDialogAnswer } from "./BrowserJavaScriptDialogs.ts";
+import { createBrowserJavaScriptDialogs, type JavaScriptDialogAnswer, type JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { trackEphemeralGuest, releaseEphemeralGuest } from "./BrowserSession.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
@@ -22,22 +10,9 @@ import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./Favic
 import { watchFirstPaint } from "./FirstPaintWatch.ts";
 import type { GuestInput } from "./Input.ts";
 import { loadUrlAllowingRedirects, stopLoad } from "./loadUrlAllowingRedirects.ts";
-import {
-  attempt,
-  attemptPromise,
-  PreviewOperationError,
-  PreviewTabNotFoundError,
-  PreviewWebContentsNotFoundError,
-  PreviewWebviewNotInitializedError,
-} from "./ManagerErrors.ts";
-import { createPreviewPopupLifecycle, previewWindowOpenAction } from "./PopupLifecycle.ts";
-import type {
-  DesktopPreviewNavStatus,
-  DesktopPreviewOpenLinkEvent,
-  DesktopPreviewTabDefaults,
-  DesktopPreviewTabState,
-  PreviewAutomationLoadError,
-} from "./previewContracts.ts";
+import { attempt, attemptPromise, PreviewOperationError, PreviewTabNotFoundError, PreviewWebContentsNotFoundError, PreviewWebviewNotInitializedError } from "./ManagerErrors.ts";
+import { createManagedPopupRegistry, createPreviewPopupLifecycle, previewWindowOpenAction, type ManagedPopupHost, type ManagedPopupRegistry, type ManagedPopupWindowOptions, type PreviewPopupLifecycleOptions } from "./PopupLifecycle.ts";
+import type { DesktopPreviewNavStatus, DesktopPreviewOpenLinkEvent, DesktopPreviewTabDefaults, DesktopPreviewTabState, PreviewAutomationLoadError } from "./previewContracts.ts";
 import * as PreviewNavigation from "./previewNavigation.ts";
 import { deadlineClock, DispatchExpiredError } from "./automation/AutomationPort.ts";
 import type { PreviewPort } from "./previewPort.ts";
@@ -129,9 +104,31 @@ export const createTabLife = (deps: {
   readonly screencast: Pick<Screencast, "keepFrameCaptureWebContentsUnthrottled" | "restoreRecordingCursor" | "withIdleSession">;
   /** The window whose page hosts the guests (v1 mainWindowRef). */
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
+  readonly popupRegistry?: ManagedPopupRegistry;
+  readonly createManagedPopupHost?: PreviewPopupLifecycleOptions["createManagedHost"];
+  readonly isAgentTab?: (tabId: string) => boolean;
+  readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
 }) => {
   const { port, store, control, input } = deps;
-  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now() });
+  const popupRegistry = deps.popupRegistry ?? createManagedPopupRegistry();
+  const createManagedHost: PreviewPopupLifecycleOptions["createManagedHost"] | undefined = deps.createManagedPopupHost ??
+    (typeof process.versions?.electron === "string"
+      ? (windowOptions: ManagedPopupWindowOptions): ManagedPopupHost => {
+          const { BrowserWindow } = createRequire(import.meta.url)("electron") as { readonly BrowserWindow: new (opts?: Electron.BrowserWindowConstructorOptions) => Electron.BrowserWindow };
+          return new BrowserWindow(windowOptions);
+        }
+      : undefined);
+  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now(), ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
+  const isAgentOrBackgroundFor = (tabId: string, wc?: Electron.WebContents): boolean => {
+    const tab = store.get().get(tabId);
+    if (input.isExplicitHumanTakeover?.(tabId) === true || tab?.controller === "human") return false;
+    if (deps.isAgentTab?.(tabId) === true || tab?.controller === "agent") return true;
+    if (typeof input.isAgentInjectingInput === "function" && input.isAgentInjectingInput(tabId)) return true;
+    const win = deps.mainWindow();
+    if (win && !win.isDestroyed() && (win.isMinimized?.() === true || win.isVisible?.() === false || win.isFocused?.() === false)) return true;
+    return wc !== undefined && typeof wc.isFocused === "function" && !wc.isFocused();
+  };
+  const popupLifecycles = new Map<string, ReturnType<typeof createPreviewPopupLifecycle>>();
   const attached = new Map<number, ManagedListeners>();
   const openLinkListeners = new Set<OpenLinkListener>();
   const closingTabIds = new Set<string>();
@@ -272,12 +269,8 @@ export const createTabLife = (deps: {
     };
     const onUnresponsive = () => { rendererUnresponsive = true; publishResponsiveness(); };
     const onResponsive = () => { rendererUnresponsive = false; publishResponsiveness(); };
-    const onLoadingStart = () => {
-      sync();
-    };
-    const onLoadingStop = () => {
-      sync();
-    };
+    const onLoadingStart = () => { sync(); };
+    const onLoadingStop = () => { sync(); };
     let nextRequestId = 0;
     let activeCapture: {
       readonly controller: AbortController;
@@ -429,6 +422,7 @@ export const createTabLife = (deps: {
       try { detachLifecycle(); } catch { /* destroyed guest */ }
       try {
         cancelFaviconCapture();
+        if (popups && popupLifecycles.get(tabId) === popups) popupLifecycles.delete(tabId);
         popups?.dispose();
         wc.off("did-start-navigation", navigationStarted);
         wc.off("did-navigate", syncNavigation);
@@ -447,9 +441,13 @@ export const createTabLife = (deps: {
     };
     try {
       attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
-        const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts);
+        const isAgentOrBackground = (): boolean => isAgentOrBackgroundFor(tabId, wc);
+        const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts, {
+          openerTabId: tabId, isAgentOrBackground, registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}),
+        });
         popups = popupLifecycle;
-        jsDialogs.install(wc);
+        popupLifecycles.set(tabId, popupLifecycle);
+        jsDialogs.install(wc, { tabId, isAgentOrBackground, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
         wc.setIgnoreMenuShortcuts(true);
         wc.on("did-start-navigation", navigationStarted);
         wc.on("did-navigate", syncNavigation);
@@ -473,9 +471,7 @@ export const createTabLife = (deps: {
             emitOpenLink({
               tabId,
               url: details.url,
-              // v1 also opened agent-led links (no focused frame after the agent's press) in the
-              // background; GOAT 2 has no agent-driven guest yet, so only the page's own choice counts.
-              background: details.disposition === "background-tab",
+              background: details.disposition === "background-tab" || isAgentOrBackground(),
             });
             return { action: "deny" };
           }
@@ -734,6 +730,7 @@ export const createTabLife = (deps: {
       pendingUrl &&
       latestNavStatus?.kind === "Loading" &&
       latestNavStatus.url === pendingUrl &&
+      !wc.isDestroyed() &&
       wc.getURL() !== pendingUrl
     ) {
       void attemptPromise({ operation: "registerWebview.loadPendingUrl", tabId, webContentsId }, () =>
@@ -776,9 +773,15 @@ export const createTabLife = (deps: {
 
   // URL tabs can paint before registerWebview; set the background at attach time.
   const prepareWebview = async (wc: Electron.WebContents): Promise<void> => {
+    if (wc.isDestroyed()) return;
     const webContentsId = wc.id;
-    const session = wc.session;
-    jsDialogs.install(wc);
+    let session: Electron.Session;
+    try {
+      session = wc.session;
+    } catch {
+      return;
+    }
+    jsDialogs.install(wc, { isAgentOrBackground: () => { const id = store.tabIdForWebContents(webContentsId); return id !== null ? isAgentOrBackgroundFor(id, wc) : false; }, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
     trackEphemeralGuest(session, webContentsId);
     try { if (typeof wc.setBackgroundThrottling === "function") wc.setBackgroundThrottling(true); } catch { /* destroyed guest */ }
     ensurePaintWatch(wc);
@@ -811,7 +814,7 @@ export const createTabLife = (deps: {
     });
     wc.on("did-fail-load", (_event, code, description, validatedUrl, isMainFrame) => {
       if (code === -3 || !isMainFrame) return;
-      guestLoadFailures.set(webContentsId, { url: validatedUrl || wc.getURL(), code, description });
+      guestLoadFailures.set(webContentsId, { url: validatedUrl || (wc.isDestroyed() ? "" : wc.getURL()), code, description });
     });
     const onDestroyed = () => {
       try { if (downloadListeners.get(webContentsId)?.listener === willDownload) cleanupDownloadListener(webContentsId); }
@@ -977,6 +980,15 @@ export const createTabLife = (deps: {
     },
     subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => { openLinkListeners.add(listener); return () => { openLinkListeners.delete(listener); }; },
     clearOpenLinkListeners: () => openLinkListeners.clear(),
+    popupRegistry,
+    listPopups: (openerTabId?: string) => popupRegistry.listPopups(openerTabId),
+    getPopup: (popupTabId: string) => popupRegistry.getPopup(popupTabId),
+    adoptPopup: (popupTabId: string): boolean => {
+      const popup = popupRegistry.getPopup(popupTabId);
+      if (!popup) return false;
+      const lifecycle = popup.openerTabId ? popupLifecycles.get(popup.openerTabId) : undefined;
+      return lifecycle ? lifecycle.adoptPopup(popupTabId) : (popupRegistry.updatePopup?.(popupTabId, { adopted: true }), true);
+    },
     /** v1 withTabLifecycleLock, for Recording.ts (start and stop run under the tab's lock). */
     withTabLifecycleLock,
   };

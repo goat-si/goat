@@ -47,6 +47,7 @@ import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { HostFrame, ThreadCard } from "../host/wire.ts";
 import { botRow, connectedClient, emitAssistant, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId } from "./botChatTestHarness.tsx";
 import { isBotChatEmpty, seedEmptyDraft } from "./BotEmptyState.tsx";
+import { BotLiveStatusFooter } from "./BotLiveStatusFooter.tsx";
 import {
   BotActionChip,
   BotMetaChip,
@@ -216,6 +217,18 @@ describe("BotSvgChips monochrome SVG system", () => {
 });
 
 describe("BotEmptyState UX-STATE-01, role-aware starters & non-overwrite draft seeding", () => {
+  it("drops the busy footer while the host is unreachable (the status banner says so)", async () => {
+    const { transport, client } = connectedClient(makeBotCard(THREAD));
+    const mounted = mountWithHost(client, <BotLiveStatusFooter awaitingUser={false} running hasActiveTool={false} hasStreamedAssistantText={false} />);
+    teardown.push(() => { mounted.unmount(); client.close(); });
+    expect(mounted.host.querySelector("[data-bot-typing-dot]")).not.toBeNull();
+    for (const state of ["connecting", "closed"] as const) {
+      act(() => transport.setState(state));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+      expect(mounted.host.querySelector("[data-bot-typing-dot]"), state).toBeNull();
+      expect(mounted.host.querySelector(".bot-live-status"), state).toBeNull();
+    }
+  });
   it("isBotChatEmpty never mistakes loading, offline, or errored threads for empty", () => {
     const base = {
       hasThread: true,

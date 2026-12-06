@@ -24,8 +24,8 @@ use crate::http_guard::{HttpGuard, HttpGuardConfig, constant_time_token_eq};
 use crate::speech::{
     SPEECH_HTTP_TRANSCRIBE_MAX_AUDIO_BYTES, SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES,
     SPEECH_MODELS_PATH, SPEECH_PCM_BACKPRESSURE_MAX_BYTES, SPEECH_STATUS_PATH,
-    SPEECH_TRANSCRIBE_PATH, SPEECH_WS_PATH, SpeechBackend, SpeechBackendError, SpeechService,
-    SpeechSessionConfig,
+    SPEECH_TRANSCRIBE_PATH, SPEECH_WS_PATH, SessionRegisterError, SpeechBackend,
+    SpeechBackendError, SpeechService, SpeechSessionConfig,
 };
 
 /// Minimum allowed PCM16 sample rate in Hz.
@@ -34,6 +34,15 @@ pub const MIN_SAMPLE_RATE_HZ: u32 = 8_000;
 pub const MAX_SAMPLE_RATE_HZ: u32 = 48_000;
 /// Maximum WebSocket control/audio frame size accepted on the speech socket.
 pub const MAX_WS_FRAME_BYTES: usize = 256 * 1024;
+/// Bounded capacity for outbound server JSON events per WebSocket speech session.
+pub const SPEECH_SERVER_EVENT_CHANNEL_CAPACITY: usize = 64;
+/// Maximum consecutive coalesced (`Backpressure`/`Partial`) drops before disconnecting a stalled
+/// WebSocket reader.
+const MAX_CONSECUTIVE_OVERFLOW_DROPS: usize = 64;
+/// Bounded write timeout when flushing a WebSocket frame to the client.
+const WS_SEND_TIMEOUT: Duration = Duration::from_secs(15);
+/// Short best-effort timeout when sending terminal `Closed`/close frames during teardown.
+const WS_CLOSE_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum allowed length for a BCP-47 locale tag.
 const MAX_LOCALE_LEN: usize = 64;
 /// Maximum number of concurrent background tasks draining rejected oversized HTTP/1.x bodies.
@@ -1133,8 +1142,25 @@ async fn upgrade(
         );
     }
 
-    let Some(session_guard) = service.try_register_session(session_id.clone()) else {
-        return (StatusCode::CONFLICT, "speech session_id is already active").into_response();
+    let session_guard = match service.try_register_ws_session(session_id.clone()) {
+        Ok(guard) => guard,
+        Err(SessionRegisterError::ShuttingDown) => {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "speech_unavailable",
+                "speech service is shutting down",
+            );
+        }
+        Err(SessionRegisterError::Duplicate) => {
+            return (StatusCode::CONFLICT, "speech session_id is already active").into_response();
+        }
+        Err(SessionRegisterError::Busy) => {
+            return json_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "speech_busy",
+                "too many concurrent speech sessions",
+            );
+        }
     };
 
     ws.max_message_size(MAX_WS_FRAME_BYTES)
@@ -1386,8 +1412,68 @@ impl PcmBackpressureQueue {
     }
 }
 
-async fn send_event(tx: &mpsc::UnboundedSender<SpeechServerEvent>, event: SpeechServerEvent) {
-    let _ = tx.send(event);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutEventOutcome {
+    Sent,
+    Coalesced,
+    Overflow,
+    Closed,
+}
+
+/// Non-blocking enqueue used from the WebSocket receiver loop (same task as `out_rx`, so awaiting
+/// `.send()` would self-deadlock). Coalesceable events (`Backpressure`/`Partial`) drop gracefully
+/// up to `MAX_CONSECUTIVE_OVERFLOW_DROPS`; non-coalesceable events or sustained overflow fail
+/// closed with `OutEventOutcome::Overflow`.
+pub(crate) fn try_enqueue_server_event(
+    tx: &mpsc::Sender<SpeechServerEvent>,
+    event: SpeechServerEvent,
+    consecutive_overflow_drops: &mut usize,
+) -> OutEventOutcome {
+    let coalesceable = matches!(
+        event,
+        SpeechServerEvent::Backpressure { .. } | SpeechServerEvent::Partial { .. }
+    );
+    match tx.try_send(event) {
+        Ok(()) => {
+            *consecutive_overflow_drops = 0;
+            OutEventOutcome::Sent
+        }
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            if coalesceable {
+                *consecutive_overflow_drops = consecutive_overflow_drops.saturating_add(1);
+                if *consecutive_overflow_drops > MAX_CONSECUTIVE_OVERFLOW_DROPS {
+                    OutEventOutcome::Overflow
+                } else {
+                    OutEventOutcome::Coalesced
+                }
+            } else {
+                OutEventOutcome::Overflow
+            }
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => OutEventOutcome::Closed,
+    }
+}
+
+/// Sends a coalesceable `Partial` event from the consumer task without stalling on a slow reader.
+fn try_send_partial_event(tx: &mpsc::Sender<SpeechServerEvent>, event: SpeechServerEvent) -> bool {
+    !matches!(
+        tx.try_send(event),
+        Err(mpsc::error::TrySendError::Closed(_))
+    )
+}
+
+/// Sends a critical (`Fallback`, `Final`, `Error`, `Closed`) event from the consumer task while
+/// honoring `cancel_rx` so cancellation/shutdown never hangs on a full bounded channel.
+async fn send_critical_event(
+    tx: &mpsc::Sender<SpeechServerEvent>,
+    event: SpeechServerEvent,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = wait_true(cancel_rx) => false,
+        res = tx.send(event) => res.is_ok(),
+    }
 }
 
 /// Awaits until a watch boolean becomes `true`, dropping the non-`Send` `watch::Ref` guard
@@ -1424,7 +1510,8 @@ pub async fn run_session_with_cancel(
     mut extra_cancel: Option<watch::Receiver<bool>>,
 ) {
     let (mut ws_sink, mut ws_stream) = socket.split();
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<SpeechServerEvent>();
+    let (out_tx, mut out_rx) =
+        mpsc::channel::<SpeechServerEvent>(SPEECH_SERVER_EVENT_CHANNEL_CAPACITY);
     let queue = PcmBackpressureQueue::new(SPEECH_PCM_BACKPRESSURE_MAX_BYTES);
     let config_slot = Arc::new(Mutex::new(SpeechSessionConfig::default()));
     let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -1443,6 +1530,7 @@ pub async fn run_session_with_cancel(
     let mut started = false;
     let mut finish_sent = false;
     let mut close_reason: Option<&'static str> = None;
+    let mut consecutive_overflow_drops: usize = 0;
 
     loop {
         tokio::select! {
@@ -1462,19 +1550,43 @@ pub async fn run_session_with_cancel(
             maybe_event = out_rx.recv() => {
                 match maybe_event {
                     Some(event) => {
+                        consecutive_overflow_drops = 0;
                         let is_closed = matches!(event, SpeechServerEvent::Closed { .. });
-                        if let Ok(text) = serde_json::to_string(&event)
-                            && ws_sink.send(Message::Text(text.into())).await.is_err()
-                        {
-                            let _ = cancel_tx.send(true);
-                            queue.cancel();
-                            break;
+                        if let Ok(text) = serde_json::to_string(&event) {
+                            let send_res = tokio::select! {
+                                biased;
+                                () = wait_true(&mut shutdown_rx) => {
+                                    close_reason = Some("shutdown");
+                                    let _ = cancel_tx.send(true);
+                                    queue.cancel();
+                                    break;
+                                }
+                                () = wait_opt_true(&mut extra_cancel) => {
+                                    close_reason = Some("revoked");
+                                    let _ = cancel_tx.send(true);
+                                    queue.cancel();
+                                    break;
+                                }
+                                res = tokio::time::timeout(
+                                    WS_SEND_TIMEOUT,
+                                    ws_sink.send(Message::Text(text.into())),
+                                ) => res,
+                            };
+                            if !matches!(send_res, Ok(Ok(()))) {
+                                let _ = cancel_tx.send(true);
+                                queue.cancel();
+                                break;
+                            }
                         }
                         if is_closed {
-                            let _ = ws_sink.send(Message::Close(Some(CloseFrame {
-                                code: 1000,
-                                reason: "session closed".into(),
-                            }))).await;
+                            let _ = tokio::time::timeout(
+                                WS_CLOSE_SEND_TIMEOUT,
+                                ws_sink.send(Message::Close(Some(CloseFrame {
+                                    code: 1000,
+                                    reason: "session closed".into(),
+                                }))),
+                            )
+                            .await;
                             break;
                         }
                     }
@@ -1487,22 +1599,68 @@ pub async fn run_session_with_cancel(
                         match serde_json::from_str::<ClientControlFrame>(&text) {
                             Ok(ClientControlFrame::Start { sample_rate_hz, locale }) => {
                                 if started {
-                                    send_event(&out_tx, SpeechServerEvent::Error {
-                                        code: "already_started".to_owned(),
-                                        message: "speech session has already started".to_owned(),
-                                    }).await;
+                                    if matches!(
+                                        try_enqueue_server_event(
+                                            &out_tx,
+                                            SpeechServerEvent::Error {
+                                                code: "already_started".to_owned(),
+                                                message: "speech session has already started".to_owned(),
+                                            },
+                                            &mut consecutive_overflow_drops,
+                                        ),
+                                        OutEventOutcome::Overflow | OutEventOutcome::Closed
+                                    ) {
+                                        close_reason = Some("slow_consumer");
+                                        let _ = cancel_tx.send(true);
+                                        queue.cancel();
+                                        break;
+                                    }
                                     continue;
                                 }
                                 let rate = sample_rate_hz.unwrap_or(SpeechSessionConfig::DEFAULT_SAMPLE_RATE_HZ);
                                 if !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&rate) {
-                                    send_event(&out_tx, SpeechServerEvent::Error {
-                                        code: "invalid_config".to_owned(),
-                                        message: format!(
-                                            "sampleRateHz must be between {MIN_SAMPLE_RATE_HZ} and {MAX_SAMPLE_RATE_HZ}"
+                                    if matches!(
+                                        try_enqueue_server_event(
+                                            &out_tx,
+                                            SpeechServerEvent::Error {
+                                                code: "invalid_config".to_owned(),
+                                                message: format!(
+                                                    "sampleRateHz must be between {MIN_SAMPLE_RATE_HZ} and {MAX_SAMPLE_RATE_HZ}"
+                                                ),
+                                            },
+                                            &mut consecutive_overflow_drops,
                                         ),
-                                    }).await;
+                                        OutEventOutcome::Overflow | OutEventOutcome::Closed
+                                    ) {
+                                        close_reason = Some("slow_consumer");
+                                        let _ = cancel_tx.send(true);
+                                        queue.cancel();
+                                        break;
+                                    }
                                     continue;
                                 }
+                                let locale = match validate_locale(locale) {
+                                    Ok(val) => val,
+                                    Err(msg) => {
+                                        if matches!(
+                                            try_enqueue_server_event(
+                                                &out_tx,
+                                                SpeechServerEvent::Error {
+                                                    code: "invalid_config".to_owned(),
+                                                    message: msg.to_owned(),
+                                                },
+                                                &mut consecutive_overflow_drops,
+                                            ),
+                                            OutEventOutcome::Overflow | OutEventOutcome::Closed
+                                        ) {
+                                            close_reason = Some("slow_consumer");
+                                            let _ = cancel_tx.send(true);
+                                            queue.cancel();
+                                            break;
+                                        }
+                                        continue;
+                                    }
+                                };
                                 {
                                     let mut cfg = config_slot.lock().unwrap_or_else(|p| p.into_inner());
                                     cfg.sample_rate_hz = rate;
@@ -1510,13 +1668,25 @@ pub async fn run_session_with_cancel(
                                 }
                                 started = true;
                                 let accel = service.fallback().active_backend().label().to_owned();
-                                send_event(&out_tx, SpeechServerEvent::Ready {
-                                    session_id: session_id.clone(),
-                                    sample_rate_hz: rate,
-                                    locale,
-                                    max_buffered_bytes: SPEECH_PCM_BACKPRESSURE_MAX_BYTES,
-                                    accelerator: accel,
-                                }).await;
+                                if matches!(
+                                    try_enqueue_server_event(
+                                        &out_tx,
+                                        SpeechServerEvent::Ready {
+                                            session_id: session_id.clone(),
+                                            sample_rate_hz: rate,
+                                            locale,
+                                            max_buffered_bytes: SPEECH_PCM_BACKPRESSURE_MAX_BYTES,
+                                            accelerator: accel,
+                                        },
+                                        &mut consecutive_overflow_drops,
+                                    ),
+                                    OutEventOutcome::Overflow | OutEventOutcome::Closed
+                                ) {
+                                    close_reason = Some("slow_consumer");
+                                    let _ = cancel_tx.send(true);
+                                    queue.cancel();
+                                    break;
+                                }
                             }
                             Ok(ClientControlFrame::Finish) => {
                                 if !finish_sent {
@@ -1531,34 +1701,66 @@ pub async fn run_session_with_cancel(
                                 break;
                             }
                             Err(_) => {
-                                send_event(&out_tx, SpeechServerEvent::Error {
-                                    code: "bad_frame".to_owned(),
-                                    message: "invalid speech control message".to_owned(),
-                                }).await;
+                                if matches!(
+                                    try_enqueue_server_event(
+                                        &out_tx,
+                                        SpeechServerEvent::Error {
+                                            code: "bad_frame".to_owned(),
+                                            message: "invalid speech control message".to_owned(),
+                                        },
+                                        &mut consecutive_overflow_drops,
+                                    ),
+                                    OutEventOutcome::Overflow | OutEventOutcome::Closed
+                                ) {
+                                    close_reason = Some("slow_consumer");
+                                    let _ = cancel_tx.send(true);
+                                    queue.cancel();
+                                    break;
+                                }
                             }
                         }
                     }
                     Some(Ok(Message::Binary(payload))) => {
                         if payload.len() > SPEECH_PCM_BACKPRESSURE_MAX_BYTES {
-                            send_event(
-                                &out_tx,
-                                SpeechServerEvent::Error {
-                                    code: "frame_too_large".to_owned(),
-                                    message: format!(
-                                        "PCM16 audio frame size {} exceeds maximum {} bytes",
-                                        payload.len(),
-                                        SPEECH_PCM_BACKPRESSURE_MAX_BYTES
-                                    ),
-                                },
-                            )
-                            .await;
+                            if matches!(
+                                try_enqueue_server_event(
+                                    &out_tx,
+                                    SpeechServerEvent::Error {
+                                        code: "frame_too_large".to_owned(),
+                                        message: format!(
+                                            "PCM16 audio frame size {} exceeds maximum {} bytes",
+                                            payload.len(),
+                                            SPEECH_PCM_BACKPRESSURE_MAX_BYTES
+                                        ),
+                                    },
+                                    &mut consecutive_overflow_drops,
+                                ),
+                                OutEventOutcome::Overflow | OutEventOutcome::Closed
+                            ) {
+                                close_reason = Some("slow_consumer");
+                                let _ = cancel_tx.send(true);
+                                queue.cancel();
+                                break;
+                            }
                             continue;
                         }
                         if payload.is_empty() || payload.len() % 2 != 0 {
-                            send_event(&out_tx, SpeechServerEvent::Error {
-                                code: "invalid_pcm16".to_owned(),
-                                message: "PCM16 audio frames must be non-empty with an even byte length".to_owned(),
-                            }).await;
+                            if matches!(
+                                try_enqueue_server_event(
+                                    &out_tx,
+                                    SpeechServerEvent::Error {
+                                        code: "invalid_pcm16".to_owned(),
+                                        message: "PCM16 audio frames must be non-empty with an even byte length".to_owned(),
+                                    },
+                                    &mut consecutive_overflow_drops,
+                                ),
+                                OutEventOutcome::Overflow | OutEventOutcome::Closed
+                            ) {
+                                close_reason = Some("slow_consumer");
+                                let _ = cancel_tx.send(true);
+                                queue.cancel();
+                                break;
+                            }
                             continue;
                         }
                         if !started {
@@ -1573,23 +1775,51 @@ pub async fn run_session_with_cancel(
                                 limit_bytes,
                                 dropped_bytes,
                             } => {
-                                send_event(&out_tx, SpeechServerEvent::Backpressure {
-                                    session_id: session_id.clone(),
-                                    buffered_bytes,
-                                    limit_bytes,
-                                    dropped_bytes,
-                                }).await;
+                                if matches!(
+                                    try_enqueue_server_event(
+                                        &out_tx,
+                                        SpeechServerEvent::Backpressure {
+                                            session_id: session_id.clone(),
+                                            buffered_bytes,
+                                            limit_bytes,
+                                            dropped_bytes,
+                                        },
+                                        &mut consecutive_overflow_drops,
+                                    ),
+                                    OutEventOutcome::Overflow | OutEventOutcome::Closed
+                                ) {
+                                    close_reason = Some("slow_consumer");
+                                    let _ = cancel_tx.send(true);
+                                    queue.cancel();
+                                    break;
+                                }
                             }
                             EnqueueOutcome::SessionEnding => {
-                                send_event(&out_tx, SpeechServerEvent::Error {
-                                    code: "session_ending".to_owned(),
-                                    message: "cannot accept PCM16 audio after finish or cancel".to_owned(),
-                                }).await;
+                                if matches!(
+                                    try_enqueue_server_event(
+                                        &out_tx,
+                                        SpeechServerEvent::Error {
+                                            code: "session_ending".to_owned(),
+                                            message: "cannot accept PCM16 audio after finish or cancel".to_owned(),
+                                        },
+                                        &mut consecutive_overflow_drops,
+                                    ),
+                                    OutEventOutcome::Overflow | OutEventOutcome::Closed
+                                ) {
+                                    close_reason = Some("slow_consumer");
+                                    let _ = cancel_tx.send(true);
+                                    queue.cancel();
+                                    break;
+                                }
                             }
                         }
                     }
                     Some(Ok(Message::Ping(data))) => {
-                        let _ = ws_sink.send(Message::Pong(data)).await;
+                        let _ = tokio::time::timeout(
+                            WS_CLOSE_SEND_TIMEOUT,
+                            ws_sink.send(Message::Pong(data)),
+                        )
+                        .await;
                     }
                     Some(Ok(Message::Pong(_))) => {}
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
@@ -1602,25 +1832,35 @@ pub async fn run_session_with_cancel(
         }
     }
 
+    // Drop `out_rx` before awaiting `consumer_task` so any bounded `out_tx.send().await` in the
+    // consumer immediately unblocks instead of deadlocking teardown.
+    drop(out_rx);
+
     if let Some(reason) = close_reason {
         let closed = SpeechServerEvent::Closed {
             session_id: session_id.clone(),
             reason: reason.to_owned(),
         };
         if let Ok(text) = serde_json::to_string(&closed) {
-            let _ = ws_sink.send(Message::Text(text.into())).await;
+            let _ = tokio::time::timeout(
+                WS_CLOSE_SEND_TIMEOUT,
+                ws_sink.send(Message::Text(text.into())),
+            )
+            .await;
         }
-        let _ = ws_sink
-            .send(Message::Close(Some(CloseFrame {
+        let _ = tokio::time::timeout(
+            WS_CLOSE_SEND_TIMEOUT,
+            ws_sink.send(Message::Close(Some(CloseFrame {
                 code: if reason == "shutdown" { 1001 } else { 1000 },
                 reason: reason.into(),
-            })))
-            .await;
+            }))),
+        )
+        .await;
     }
 
     // Ensure consumer task has completely stopped before returning (and dropping session guard).
     let _ = consumer_task.await;
-    let _ = ws_sink.close().await;
+    let _ = tokio::time::timeout(WS_CLOSE_SEND_TIMEOUT, ws_sink.close()).await;
 }
 
 async fn run_consumer(
@@ -1629,7 +1869,7 @@ async fn run_consumer(
     session_id: String,
     queue: Arc<PcmBackpressureQueue>,
     config_slot: Arc<Mutex<SpeechSessionConfig>>,
-    out_tx: mpsc::UnboundedSender<SpeechServerEvent>,
+    out_tx: mpsc::Sender<SpeechServerEvent>,
     mut cancel_rx: watch::Receiver<bool>,
 ) {
     let mut total_bytes: u64 = 0;
@@ -1654,7 +1894,7 @@ async fn run_consumer(
                     &session_id,
                     &cfg,
                     &data,
-                    &out_tx,
+                    Some(&out_tx),
                     &mut cancel_rx,
                 )
                 .await;
@@ -1663,15 +1903,17 @@ async fn run_consumer(
                 match res {
                     Ok(Some((partial, accel))) => {
                         total_bytes = total_bytes.saturating_add(chunk_len);
-                        send_event(
+                        if !try_send_partial_event(
                             &out_tx,
                             SpeechServerEvent::Partial {
                                 session_id: session_id.clone(),
                                 text: partial,
                                 accelerator: accel,
                             },
-                        )
-                        .await;
+                        ) {
+                            backend.cancel_session(&session_id).await;
+                            return;
+                        }
                     }
                     Ok(None) => {
                         total_bytes = total_bytes.saturating_add(chunk_len);
@@ -1681,14 +1923,27 @@ async fn run_consumer(
                         return;
                     }
                     Err(ConsumerStop::Error(msg)) => {
-                        send_event(
+                        queue.cancel();
+                        backend.cancel_session(&session_id).await;
+                        let _ = send_critical_event(
                             &out_tx,
                             SpeechServerEvent::Error {
                                 code: "transcription_failed".to_owned(),
                                 message: msg,
                             },
+                            &mut cancel_rx,
                         )
                         .await;
+                        let _ = send_critical_event(
+                            &out_tx,
+                            SpeechServerEvent::Closed {
+                                session_id: session_id.clone(),
+                                reason: "error".to_owned(),
+                            },
+                            &mut cancel_rx,
+                        )
+                        .await;
+                        return;
                     }
                 }
             }
@@ -1703,13 +1958,13 @@ async fn run_consumer(
                     &session_id,
                     &cfg,
                     total_bytes,
-                    &out_tx,
+                    Some(&out_tx),
                     &mut cancel_rx,
                 )
                 .await
                 {
                     Ok((text, accel)) => {
-                        send_event(
+                        let _ = send_critical_event(
                             &out_tx,
                             SpeechServerEvent::Final {
                                 session_id: session_id.clone(),
@@ -1717,14 +1972,16 @@ async fn run_consumer(
                                 total_bytes,
                                 accelerator: accel,
                             },
+                            &mut cancel_rx,
                         )
                         .await;
-                        send_event(
+                        let _ = send_critical_event(
                             &out_tx,
                             SpeechServerEvent::Closed {
                                 session_id: session_id.clone(),
                                 reason: "finished".to_owned(),
                             },
+                            &mut cancel_rx,
                         )
                         .await;
                     }
@@ -1732,20 +1989,23 @@ async fn run_consumer(
                         backend.cancel_session(&session_id).await;
                     }
                     Err(ConsumerStop::Error(msg)) => {
-                        send_event(
+                        backend.cancel_session(&session_id).await;
+                        let _ = send_critical_event(
                             &out_tx,
                             SpeechServerEvent::Error {
                                 code: "transcription_failed".to_owned(),
                                 message: msg,
                             },
+                            &mut cancel_rx,
                         )
                         .await;
-                        send_event(
+                        let _ = send_critical_event(
                             &out_tx,
                             SpeechServerEvent::Closed {
                                 session_id: session_id.clone(),
                                 reason: "error".to_owned(),
                             },
+                            &mut cancel_rx,
                         )
                         .await;
                     }
@@ -1771,7 +2031,7 @@ async fn transcribe_with_fallback(
     session_id: &str,
     cfg: &SpeechSessionConfig,
     pcm16: &[u8],
-    out_tx: &mpsc::UnboundedSender<SpeechServerEvent>,
+    out_tx: Option<&mpsc::Sender<SpeechServerEvent>>,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<Option<(String, String)>, ConsumerStop> {
     let mut accel = service.fallback().active_backend();
@@ -1790,16 +2050,19 @@ async fn transcribe_with_fallback(
                 let fallback_label = kind.reason_label();
                 let decision = service.fallback().record_crash(kind);
                 if decision.fallback_triggered || decision.active_backend.is_cpu() {
-                    send_event(
-                        out_tx,
-                        SpeechServerEvent::Fallback {
-                            session_id: session_id.to_owned(),
-                            previous_backend: accel.label().to_owned(),
-                            active_backend: decision.active_backend.label().to_owned(),
-                            reason: decision.reason.unwrap_or(fallback_label),
-                        },
-                    )
-                    .await;
+                    if let Some(tx) = out_tx {
+                        let _ = send_critical_event(
+                            tx,
+                            SpeechServerEvent::Fallback {
+                                session_id: session_id.to_owned(),
+                                previous_backend: accel.label().to_owned(),
+                                active_backend: decision.active_backend.label().to_owned(),
+                                reason: decision.reason.unwrap_or(fallback_label),
+                            },
+                            cancel_rx,
+                        )
+                        .await;
+                    }
                     accel = decision.active_backend;
                     continue;
                 }
@@ -1821,7 +2084,7 @@ async fn finish_with_fallback(
     session_id: &str,
     cfg: &SpeechSessionConfig,
     total_bytes: u64,
-    out_tx: &mpsc::UnboundedSender<SpeechServerEvent>,
+    out_tx: Option<&mpsc::Sender<SpeechServerEvent>>,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<(String, String), ConsumerStop> {
     let mut accel = service.fallback().active_backend();
@@ -1838,16 +2101,19 @@ async fn finish_with_fallback(
                 let fallback_label = kind.reason_label();
                 let decision = service.fallback().record_crash(kind);
                 if decision.fallback_triggered || decision.active_backend.is_cpu() {
-                    send_event(
-                        out_tx,
-                        SpeechServerEvent::Fallback {
-                            session_id: session_id.to_owned(),
-                            previous_backend: accel.label().to_owned(),
-                            active_backend: decision.active_backend.label().to_owned(),
-                            reason: decision.reason.unwrap_or(fallback_label),
-                        },
-                    )
-                    .await;
+                    if let Some(tx) = out_tx {
+                        let _ = send_critical_event(
+                            tx,
+                            SpeechServerEvent::Fallback {
+                                session_id: session_id.to_owned(),
+                                previous_backend: accel.label().to_owned(),
+                                active_backend: decision.active_backend.label().to_owned(),
+                                reason: decision.reason.unwrap_or(fallback_label),
+                            },
+                            cancel_rx,
+                        )
+                        .await;
+                    }
                     accel = decision.active_backend;
                     continue;
                 }
@@ -2035,7 +2301,6 @@ pub async fn transcribe_pcm16_oneshot(
         armed: true,
     };
 
-    let (out_tx, _out_rx) = mpsc::unbounded_channel::<SpeechServerEvent>();
     let mut total_bytes: u64 = 0;
 
     for chunk in pcm16.chunks(SPEECH_PCM_BACKPRESSURE_MAX_BYTES) {
@@ -2045,7 +2310,7 @@ pub async fn transcribe_pcm16_oneshot(
             session_id,
             config,
             chunk,
-            &out_tx,
+            None,
             &mut cancel_rx,
         )
         .await
@@ -2072,7 +2337,7 @@ pub async fn transcribe_pcm16_oneshot(
         session_id,
         config,
         total_bytes,
-        &out_tx,
+        None,
         &mut cancel_rx,
     )
     .await

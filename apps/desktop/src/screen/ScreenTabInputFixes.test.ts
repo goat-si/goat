@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBrowserJavaScriptDialogs } from "../preview/BrowserJavaScriptDialogs.ts";
 import { HUMAN_INPUT_CHANNEL } from "../preview/GuestProtocol.ts";
-import { AGENT_INPUT_RELEASE_GRACE_MS, createGuestInput, HUMAN_INPUT_IDLE_MS } from "../preview/Input.ts";
+import { AGENT_INPUT_RELEASE_GRACE_MS, createGuestInput, HUMAN_INPUT_IDLE_MS, HUMAN_TYPING_IDLE_MS } from "../preview/Input.ts";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { createTabStore } from "../preview/TabLife.ts";
 import { newAutomationEpoch, type AgentTabRef, type AutomationEvent } from "../preview/automation/AutomationPort.ts";
@@ -64,10 +64,17 @@ test("BD-208 & BD-207: agent click + insertText never self-locks via HUMAN_INPUT
       subscribe: (listener) => store.subscribe(listener),
       withAgentInputInjection: (id, run, opts) => input.withAgentInputInjection(id, run, opts),
       isIncidentalHumanInput: (id) => input.isIncidentalHumanInput(id),
+      isExplicitHumanTakeover: (id) => input.isExplicitHumanTakeover(id),
       navigate: async () => undefined,
       goBack: async () => undefined,
       goForward: async () => undefined,
-      observeSources: async () => "unavailable",
+      observeSources: async () => ({
+        title: "NAVER",
+        snapshot: { documents: [], strings: [] },
+        ax: [],
+        frameTree: { frame: { id: "root", url: "https://www.naver.com/" } },
+        cookies: [],
+      }),
       cdp: async () => ({
         devtoolsOpen: () => false,
         onEvent: () => () => undefined,
@@ -129,6 +136,7 @@ test("BD-208 & BD-207: agent click + insertText never self-locks via HUMAN_INPUT
   kit.clock.advance(AGENT_INPUT_RELEASE_GRACE_MS + 10);
   const humanInput = guest.ipcListeners.get(HUMAN_INPUT_CHANNEL);
   assert.ok(humanInput);
+  const beforeClickGen = ((await port.tabStatus(ref)) as { surfaceGeneration?: number }).surfaceGeneration ?? 0;
   humanInput({} as never, { kind: "pointer", x: 400, y: 300, button: 0 } as never);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal((await port.tabStatus(ref) as { reason?: string }).reason, "user_in_control");
@@ -138,8 +146,22 @@ test("BD-208 & BD-207: agent click + insertText never self-locks via HUMAN_INPUT
   const recovered = await port.tabStatus(ref);
   assert.equal("kind" in recovered, false, "single isolated stray click must auto-recover to agent control after 750ms");
   assert.ok(events.some((e) => e.kind === "state" && e.controller === "agent" && e.reset === "returned"));
+  assert.equal(
+    (recovered as { surfaceGeneration?: number }).surfaceGeneration,
+    beforeClickGen + 1,
+    "BR-RESUME-01: incidental return must bump surfaceGeneration to invalidate pre-human refs",
+  );
 
-  // Real human click + typing (e.g. password / 2FA entry) MUST upgrade to sticky "human" and NEVER auto-revert after 750ms!
+  // BR-RESUME-01: After incidental return, mutating action is refused until a fresh observe() runs!
+  const blockedMutation = await port.navigate(reqId(30), ref, "https://www.naver.com/next");
+  assert.equal(blockedMutation.kind, "refused");
+  assert.equal(blockedMutation.reason, "stale_generation");
+  const observedAfterClick = await port.observe(ref);
+  assert.equal("kind" in observedAfterClick, false, "fresh observe() must clear post-human mutation guard");
+  const allowedMutation = await port.navigate(reqId(31), ref, "https://www.naver.com/next");
+  assert.equal(allowedMutation.kind, "dispatched");
+
+  // BR-COOP-01: Keyboard typing uses 3000ms idle window (stays human past 750ms/1250ms, then auto-resumes after 3000ms).
   humanInput({} as never, { kind: "pointer", x: 410, y: 310, button: 0 } as never);
   kit.clock.advance(300);
   humanInput({} as never, { kind: "key", key: "1", code: "Digit1" } as never);
@@ -148,35 +170,43 @@ test("BD-208 & BD-207: agent click + insertText never self-locks via HUMAN_INPUT
   assert.equal(
     (await port.tabStatus(ref) as { reason?: string }).reason,
     "user_in_control",
-    "human click followed by keyboard typing must remain sticky human past 750ms idle",
+    "keyboard typing must stay human past 750ms/1250ms idle",
   );
 
-  // Explicit claimTab restores agent control once the user is idle.
-  const claimed = await port.claimTab(reqId(3), ref);
-  assert.equal(claimed.claimed, true);
-
-  // Repeated clicks (e.g. focusing + interacting) also stay sticky "human" past 750ms idle.
-  humanInput({} as never, { kind: "pointer", x: 420, y: 320, button: 0 } as never);
-  kit.clock.advance(200);
-  humanInput({} as never, { kind: "pointer", x: 425, y: 325, button: 0 } as never);
-  kit.clock.advance(HUMAN_INPUT_IDLE_MS + 500);
+  kit.clock.advance(HUMAN_TYPING_IDLE_MS);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(
-    (await port.tabStatus(ref) as { reason?: string }).reason,
-    "user_in_control",
-    "repeated human clicks must remain sticky human past 750ms idle",
-  );
+  const resumedAfterTyping = await port.tabStatus(ref);
+  assert.equal("kind" in resumedAfterTyping, false, "ordinary typing must collaboratively auto-resume after 3000ms idle");
+  await port.observe(ref);
 
-  // Direct keyboard / IME composition input without clicking also stays sticky "human" past 750ms idle.
-  assert.equal((await port.claimTab(reqId(4), ref)).claimed, true);
+  // BR-COOP-01: Direct IME composition also uses 3000ms idle window and auto-resumes cleanly.
   humanInput({} as never, { kind: "composition" } as never);
   kit.clock.advance(HUMAN_INPUT_IDLE_MS + 500);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(
     (await port.tabStatus(ref) as { reason?: string }).reason,
     "user_in_control",
-    "keyboard/composition takeover must remain sticky human past 750ms idle",
+    "IME composition must stay human past 750ms/1250ms idle",
   );
+  kit.clock.advance(HUMAN_TYPING_IDLE_MS);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal("kind" in (await port.tabStatus(ref)), false, "IME composition must collaboratively auto-resume after 3000ms idle");
+
+  // BR-PAUSE-02: Explicit Take over stays sticky past 3000ms AND blocks claimTab until explicit release!
+  input.setExplicitHumanTakeover(runtimeTabId, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  kit.clock.advance(HUMAN_TYPING_IDLE_MS * 3);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await port.tabStatus(ref) as { reason?: string }).reason, "user_in_control");
+  const refusedClaim = await port.claimTab(reqId(3), ref);
+  assert.equal(refusedClaim.receipt.kind, "refused");
+  assert.equal(refusedClaim.receipt.reason, "user_in_control");
+
+  // Explicit Hand back / release allows claimTab to restore agent control cleanly.
+  input.setExplicitHumanTakeover(runtimeTabId, false);
+  await new Promise((resolve) => setImmediate(resolve));
+  const claimed = await port.claimTab(reqId(4), ref);
+  assert.equal(claimed.claimed, true);
 
   detachInput();
   ports.destroy();
@@ -297,7 +327,7 @@ test("BD-209: AutomationPorts surfaces masked ObservedDialog from intercepted -r
   ports.destroy();
 });
 
-test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback, and Aside-parity multi-point/path drag", async () => {
+test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback, and multi-point/path drag", async () => {
   const store = createTabStore(makeTestPort("darwin").port);
   const cdpCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
   const fallbackScrolls: Array<{ x: number; y: number; deltaX: number; deltaY: number }> = [];
@@ -442,6 +472,182 @@ test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback
   assert.equal(pathMoves.length, 8, "9-point path emits 8 intermediate/final held mouseMoved steps");
   const release = cdpCalls.find((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mouseReleased");
   assert.deepEqual([release?.params["x"], release?.params["y"]], [140, 40]);
+
+  // 6. HTML5 draggable drag dispatches Input.dispatchDragEvent (dragEnter -> dragOver -> drop) alongside pointer moves.
+  cdpCalls.length = 0;
+  const html5Drag = await serveExtendedTabOp({
+    port,
+    op: "drag",
+    id: reqId(26),
+    tabRef: ref,
+    request: {
+      op: "drag",
+      tabRef: ref,
+      from: { kind: "point", point: { x: 20, y: 20 } },
+      to: { kind: "point", point: { x: 200, y: 20 } },
+      html5: true,
+      dragText: "Card A",
+    },
+    deadline: 60_000,
+    now: () => 0,
+    maxReplyBytes: 65_536,
+  });
+  assert.equal(html5Drag.kind, "ok");
+  const dragTypes = cdpCalls
+    .filter((c) => c.method === "Input.dispatchDragEvent")
+    .map((c) => c.params["type"]);
+  assert.deepEqual(dragTypes, ["dragEnter", "dragOver", "drop"]);
+
+  ports.destroy();
+});
+
+test("HTML5 drag: slow/failing probeDraggable never poisons unknown-effect latch, and dispatchDragEvent failure propagates as unknown", async () => {
+  const store = createTabStore(makeTestPort("darwin").port);
+  let failDragEvent = false;
+  let probeCalls = 0;
+  let evaluateCalls = 0;
+  let probeReturn: { readonly draggable: boolean; readonly text: string } | "unavailable" = "unavailable";
+
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "t-h5-guard",
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        const id = runtimeTabIdFor(threadKey, tabId) ?? "";
+        const initial = makeBaseState(id, 709, url);
+        store.set(id, initial);
+        store.emitIfCurrent(id, initial);
+        return true;
+      },
+      close: () => true,
+    },
+    tabs: {
+      state: (id) => store.get().get(id) ?? null,
+      subscribe: (listener) => store.subscribe(listener),
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => "unavailable",
+      evaluateExpression: async () => {
+        evaluateCalls += 1;
+        return "expired";
+      },
+      probeDraggableAtPoint: async () => {
+        probeCalls += 1;
+        return probeReturn;
+      },
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        send: async (method) => {
+          if (method === "Input.dispatchDragEvent" && failDragEvent) {
+            throw new Error("drag dispatch lost channel");
+          }
+          return {};
+        },
+      }),
+    },
+  });
+
+  const port = ports.portFor(THREAD);
+  const ref = (await port.openAgentTab({ requestId: reqId(40), url: "https://board.example.test/" })) as AgentTabRef;
+
+  // 1. Slow/unavailable probeDraggable NEVER calls evaluateExpression and NEVER poisons pointer drag.
+  const normalDrag = await serveExtendedTabOp({
+    port,
+    op: "drag",
+    id: reqId(41),
+    tabRef: ref,
+    request: { op: "drag", tabRef: ref, from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 110, y: 10 } } },
+    deadline: 60_000,
+    now: () => 0,
+    maxReplyBytes: 65_536,
+  });
+  assert.equal(normalDrag.kind, "ok", "pointer drag must succeed even when draggable probe returns unavailable");
+  assert.equal(probeCalls, 1);
+  assert.equal(evaluateCalls, 0, "draggable detection must NEVER invoke mutating port.evaluate");
+
+  // 2. When draggable=true is detected and Input.dispatchDragEvent throws, outcome MUST propagate as unknown (never swallowed).
+  probeReturn = { draggable: true, text: "Kanban Card" };
+  failDragEvent = true;
+  const failedDrag = await serveExtendedTabOp({
+    port,
+    op: "drag",
+    id: reqId(42),
+    tabRef: ref,
+    request: { op: "drag", tabRef: ref, from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 110, y: 10 } } },
+    deadline: 60_000,
+    now: () => 0,
+    maxReplyBytes: 65_536,
+  });
+  assert.equal(failedDrag.kind, "unknown", "failed Input.dispatchDragEvent must propagate as unknown, never ok");
+
+  ports.destroy();
+});
+
+test("BR-UNKNOWN-01: per-tab unknown-effect latch blocks new mutating requestIds until observe() or actionProbe() read-back", async () => {
+  const kit = makeTestPort("darwin");
+  const store = createTabStore(kit.port);
+  let failNextNavigate = true;
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "t-unknown",
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        const runtimeTabId = runtimeTabIdFor(threadKey, tabId) ?? "";
+        const initial = makeBaseState(runtimeTabId, 777, url);
+        store.set(runtimeTabId, initial);
+        store.emitIfCurrent(runtimeTabId, initial);
+        return true;
+      },
+      close: () => true,
+    },
+    tabs: {
+      state: (id) => store.get().get(id) ?? null,
+      subscribe: (listener) => store.subscribe(listener),
+      navigate: async () => {
+        if (failNextNavigate) {
+          failNextNavigate = false;
+          throw new Error("lost channel mid-navigation");
+        }
+      },
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => ({
+        title: "After Nav",
+        snapshot: { documents: [], strings: [] },
+        ax: [],
+        frameTree: { frame: { id: "root", url: "https://example.com/" } },
+        cookies: [],
+      }),
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        send: async () => ({}),
+      }),
+    },
+  });
+  const port = ports.portFor(THREAD);
+  const opened = await port.openAgentTab({ requestId: reqId(100), url: "https://example.com/" });
+  assert.ok("tabId" in opened);
+  const ref = opened as AgentTabRef;
+
+  // 1. Mutating navigate throws -> settles as unknown AND latches the tab.
+  const first = await port.navigate(reqId(101), ref, "https://example.com/submit");
+  assert.equal(first.kind, "unknown");
+
+  // 2. A brand-new requestId trying to replay a mutating action is refused before touching the page.
+  const replay = await port.navigate(reqId(102), ref, "https://example.com/submit");
+  assert.equal(replay.kind, "refused");
+  assert.equal(replay.reason, "unavailable");
+
+  // 3. Read-back via observe() succeeds and clears the unknown-effect latch.
+  const observed = await port.observe(ref);
+  assert.equal("kind" in observed, false);
+  const afterObserve = await port.navigate(reqId(103), ref, "https://example.com/confirmed");
+  assert.equal(afterObserve.kind, "dispatched");
 
   ports.destroy();
 });

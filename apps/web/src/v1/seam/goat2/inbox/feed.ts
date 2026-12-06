@@ -82,7 +82,12 @@ function loadedItems(threadId: string, thread: Goat2InboxThread, from: FeedItem[
   if (hit && hit.key === key) return hit.items;
   const requests = inboxDockRequests(thread);
   const summaries = new Map(thread.open.map((r) => [r.requestId, r.summary] as const));
-  const items = [...requests.approvals, ...requests.userInputs].map((request) =>
+  const items = [
+    ...requests.computerUsePermissions,
+    ...requests.computerUseResumes,
+    ...requests.approvals,
+    ...requests.userInputs,
+  ].map((request) =>
     feedItem(JSON.stringify(["pending", threadId, request.requestId]), from, summaries.get(request.requestId) ?? "", request.createdAt, threadId, request.requestId));
   byThread.set(thread, { key, items });
   return items;

@@ -214,6 +214,8 @@ pub enum PeerRpcBody {
         mode: Option<InputMode>,
         #[serde(default)]
         client_request_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<String>,
     },
     ReadThread {
         caller_thread_id: ThreadId,

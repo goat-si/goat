@@ -352,6 +352,8 @@ vi.mock("../../state/query", () => ({
         },
 }));
 
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
+
 import { GoatBotScreen } from "./GoatBotScreen";
 
 const note = { index: 0, date: "2026-11-07", text: 'Reply in "Korean"' };

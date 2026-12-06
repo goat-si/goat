@@ -417,4 +417,52 @@ describe("createBrowserDownloadManager", () => {
     assert.equal(blocked.cancelCalls, 1);
     assert.equal(cancelManager.listDownloads().length, 0);
   });
+
+  it("BD-205: auto-saves agent/background tab downloads headlessly without OS Save dialog while keeping dialog mode for person tabs", () => {
+    const existing = new Set<string>();
+    const createdDirs: string[] = [];
+    const manager = createBrowserDownloadManager({
+      isAgentOrBackground: (wc) => wc.id === 700,
+      getAgentDownloadsDir: () => "/tmp/goat2-agent-downloads",
+      pathExists: (p) => existing.has(p),
+      mkdir: (d) => createdDirs.push(d),
+    });
+    const session = makeFakeDownloadSession();
+    manager.installOnSession(session);
+
+    // Agent/background tab (id 700) saves headlessly to a unique path without OS Save sheet deadlock.
+    const agentItem = makeFakeDownloadItem({ url: "https://example.com/export.csv", filename: "export.csv" });
+    session.emitWillDownload(agentItem, { id: 700 });
+    assert.equal(agentItem.setSavePathCalls.length, 1);
+    assert.equal(agentItem.setSavePathCalls[0], "/tmp/goat2-agent-downloads/export.csv");
+    assert.deepEqual(createdDirs, ["/tmp/goat2-agent-downloads"]);
+
+    // Interactive person tab (id 701) keeps Electron's native Save dialog (setSavePath NOT called).
+    const personItem = makeFakeDownloadItem({ url: "https://example.com/manual.pdf", filename: "manual.pdf" });
+    session.emitWillDownload(personItem, { id: 701 });
+    assert.equal(personItem.setSavePathCalls.length, 0);
+  });
+
+  it("BD-205: restores native Save dialog when a person takes over an agent-opened tab", () => {
+    let humanTookOver = false;
+    const manager = createBrowserDownloadManager({
+      isAgentOrBackground: (wc) => wc.id === 702 && !humanTookOver,
+      getAgentDownloadsDir: () => "/tmp/goat2-agent-downloads",
+      pathExists: () => false,
+      mkdir: () => {},
+    });
+    const session = makeFakeDownloadSession();
+    manager.installOnSession(session);
+
+    // While agent owns tab 702, download auto-saves headlessly.
+    const whileAgent = makeFakeDownloadItem({ url: "https://example.com/a.csv", filename: "a.csv" });
+    session.emitWillDownload(whileAgent, { id: 702 });
+    assert.equal(whileAgent.setSavePathCalls.length, 1);
+
+    // Once person takes over tab 702, native Save dialog is restored (setSavePath NOT called).
+    humanTookOver = true;
+    const whileHuman = makeFakeDownloadItem({ url: "https://example.com/b.csv", filename: "b.csv" });
+    session.emitWillDownload(whileHuman, { id: 702 });
+    assert.equal(whileHuman.setSavePathCalls.length, 0);
+  });
 });

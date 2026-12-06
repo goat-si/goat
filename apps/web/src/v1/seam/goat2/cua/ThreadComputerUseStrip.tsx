@@ -1,15 +1,15 @@
 // Self-contained thread status strip for live Computer Use state and Esc emergency stop banner.
 // Keyboard Escape emergency-stop listening is owned solely by the app-root ComputerUseEmergencyStopCoordinator.
 // Renders null when idle so non-CUA threads stay uncluttered.
-import { useRef, useState } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import type { AgentCursorPhase, AgentCursorSnapshot } from "@goat2/contracts-rs";
 import {
   isBrowserTabCursorTargetId,
   isDesktopComputerUseCursor,
 } from "../../../../host/agentCursor.ts";
-import { ComputerUseEscStopNotice } from "./ComputerUseEscStopNotice.tsx";
 import { ComputerUseStatusPill } from "./ComputerUseStatusPill.tsx";
-import type { ComputerUseSessionStatus, CuaLocale } from "./cuaCopy.ts";
+import { useCuaCopy, type ComputerUseSessionStatus, type CuaLocale } from "./cuaCopy.ts";
+import { StopSquareGlyph } from "./cuaIcons.tsx";
 
 export type ThreadComputerUseDockState =
   | "idle"
@@ -35,6 +35,8 @@ export interface ThreadComputerUseStripProps {
   readonly cursorTargetId?: string | null;
   readonly cursorNeedsYou?: boolean;
   readonly dockState?: ThreadComputerUseDockState;
+  /** True when the composer request drawer is open immediately below this cap, suppressing duplicate Resume / Open settings buttons. */
+  readonly hasActiveDockDrawer?: boolean;
   readonly botName?: string | null;
   readonly onStopComputerUse: (reason?: string) => void | Promise<unknown>;
   readonly onResumeComputerUse: () => void | Promise<unknown>;
@@ -109,6 +111,41 @@ export function hasActiveComputerUseStrip(input: ThreadComputerUseStatusInput): 
   return deriveThreadComputerUseStatus(input).status !== null;
 }
 
+const ATTACHED_CAP_STYLE: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  flexWrap: "nowrap",
+  gap: 8,
+  width: "100%",
+  minWidth: 0,
+  minHeight: 32,
+  padding: "0 10px",
+  borderRadius: 8,
+  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+  border: "1px solid var(--goat2-border, #ECECEC)",
+  color: "var(--goat2-ink, #0D0D0D)",
+  boxSizing: "border-box",
+};
+
+const STOPPED_RESUME_BUTTON_STYLE: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  height: 22,
+  padding: "0 10px",
+  borderRadius: 6,
+  border: "1px solid var(--goat2-ink, #0D0D0D)",
+  backgroundColor: "var(--goat2-ink, #0D0D0D)",
+  color: "var(--goat2-primary-ink, #FFFFFF)",
+  fontSize: 12,
+  fontWeight: 500,
+  lineHeight: "16px",
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+  flexShrink: 0,
+};
+
 export function ThreadComputerUseStrip({
   emergencyStopped,
   emergencyReason,
@@ -118,6 +155,7 @@ export function ThreadComputerUseStrip({
   cursorTargetId,
   cursorNeedsYou = false,
   dockState = "idle",
+  hasActiveDockDrawer = false,
   botName,
   onStopComputerUse,
   onResumeComputerUse,
@@ -127,6 +165,7 @@ export function ThreadComputerUseStrip({
   locale,
   className,
 }: ThreadComputerUseStripProps) {
+  const copy = useCuaCopy(locale);
   const [stopping, setStopping] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [returning, setReturning] = useState(false);
@@ -189,30 +228,63 @@ export function ThreadComputerUseStrip({
   }
 
   if (emergencyStopped) {
+    const trimmedReason = emergencyReason?.trim() || null;
     return (
       <div
+        role="status"
+        aria-live="polite"
         data-cua-thread-strip="stopped"
+        data-cua-esc-stop-notice=""
         data-cua-stopped-at={stoppedAt ?? undefined}
         className={className}
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 8,
-          width: "100%",
-          minWidth: 0,
-        }}
+        style={ATTACHED_CAP_STYLE}
       >
-        <ComputerUseStatusPill
-          status="stopped"
-          {...(botName !== undefined ? { botName } : {})}
-          {...(locale !== undefined ? { locale } : {})}
-        />
-        <ComputerUseEscStopNotice
-          onResume={handleResume}
-          resuming={resuming}
-          targetSummary={emergencyReason ?? null}
-          {...(locale !== undefined ? { locale } : {})}
-        />
+        <span
+          data-cua-status-pill="stopped"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            minWidth: 0,
+            fontSize: 12,
+            fontWeight: 500,
+            lineHeight: "16px",
+            color: "var(--goat2-ink, #0D0D0D)",
+            overflow: "hidden",
+            whiteSpace: "nowrap",
+            textOverflow: "ellipsis",
+          }}
+        >
+          <StopSquareGlyph size={10} />
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+            {copy.escStop.headline}
+          </span>
+          {trimmedReason ? (
+            <span
+              style={{
+                color: "var(--goat2-muted, #5D5D5D)",
+                fontWeight: 400,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              · {trimmedReason}
+            </span>
+          ) : null}
+        </span>
+        <button
+          type="button"
+          data-cua-esc-resume=""
+          disabled={resuming}
+          onClick={handleResume}
+          style={{
+            ...STOPPED_RESUME_BUTTON_STYLE,
+            opacity: resuming ? 0.55 : 1,
+            cursor: resuming ? "default" : "pointer",
+          }}
+        >
+          {resuming ? copy.escStop.resuming : copy.escStop.resume}
+        </button>
       </div>
     );
   }
@@ -221,17 +293,12 @@ export function ThreadComputerUseStrip({
     <div
       data-cua-thread-strip={derived.status}
       className={className}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        flexWrap: "wrap",
-        gap: 8,
-        width: "100%",
-        minWidth: 0,
-      }}
+      style={ATTACHED_CAP_STYLE}
     >
       <ComputerUseStatusPill
         status={derived.status}
+        attached
+        hideDuplicateActions={hasActiveDockDrawer}
         pausedByHumanInput={derived.pausedByHumanInput}
         busy={stopping || resuming || returning}
         {...(botName !== undefined ? { botName } : {})}
@@ -239,8 +306,8 @@ export function ThreadComputerUseStrip({
           ? { onStop: () => handleStop(DEFAULT_ESC_STOP_REASON) }
           : {})}
         {...(onReturnToBot ? { onReturnToBot: handleReturnToBot } : {})}
-        {...(onResumePause ? { onResume: onResumePause } : {})}
-        {...(onOpenSettings ? { onOpenSettings } : {})}
+        {...(onResumePause && !hasActiveDockDrawer ? { onResume: onResumePause } : {})}
+        {...(onOpenSettings && !hasActiveDockDrawer ? { onOpenSettings } : {})}
         {...(locale !== undefined ? { locale } : {})}
       />
     </div>

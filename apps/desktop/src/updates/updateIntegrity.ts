@@ -180,11 +180,13 @@ export async function readBoundedJsonResponse(
   maxBytes = MAX_UPDATE_MANIFEST_BYTES,
 ): Promise<unknown> {
   const rawLength = response.headers.get("content-length");
-  if (rawLength !== null && rawLength.trim().length > 0) {
-    const declared = Number(rawLength);
-    if (Number.isSafeInteger(declared) && declared > maxBytes) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new UpdateDiagnostic("updateDiagnostic28");
+  if (rawLength !== null) {
+    for (const part of rawLength.split(",")) {
+      const trimmed = part.trim();
+      if (/^\d+$/u.test(trimmed) && Number(trimmed) > maxBytes) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new UpdateDiagnostic("updateDiagnostic28");
+      }
     }
   }
 

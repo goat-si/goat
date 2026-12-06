@@ -7,11 +7,13 @@ import {
 import { isAllowedNavigationUrl } from "./egressPolicy.ts";
 import {
   buildReadPage,
+  createDynamicSecretRedactor,
   evaluateCondition,
   finalizeLogs,
   finalizeObservation,
   findByRoleSelector,
   lowerObservationLimits,
+  mergeDynamicSecrets,
   parseCondition,
   parseRoleSelector,
   parseTarget,
@@ -20,6 +22,7 @@ import {
   redactUrl,
   type AgentTabRef,
   type AgentTabSummary,
+  type DynamicSecretsSnapshot,
   type LogEntry,
   type Observation,
   type ObservedDialog,
@@ -30,6 +33,8 @@ import {
 } from "./observation.ts";
 import type { ModifierKey, PageDialogHandle, PageLike } from "./pageAdapter.ts";
 import { ScreenshotRedactionError } from "./screenshotRedaction.ts";
+import { detectHtml5DragSource, dispatchHtml5DragEvents, parsePointArray } from "./tabDrag.ts";
+import { executeTabFetch } from "./tabFetch.ts";
 import { stageUploadFiles, trackTabUploadStaging } from "./uploadSecurity.ts";
 
 export { isAllowedNavigationUrl };
@@ -78,6 +83,7 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "select_tab",
   "status",
   "read_page",
+  "fetch",
   "wait_for",
 ]);
 
@@ -97,6 +103,7 @@ export interface LiveTabHandle {
   readonly pendingDialog: PageDialogHandle | null;
   readonly logs: ReadonlyArray<LogEntry>;
   readonly droppedLogs: number;
+  readonly allowLoopbackEgress?: boolean;
   touch(): void;
   setNavState(phase: TabNavPhase, url?: string, title?: string): void;
   recordNavigation(url: string): void;
@@ -119,7 +126,13 @@ export function dispatchedOk(requestId: string, value?: unknown): ScreenTabOutco
 }
 
 export function fitsValueBudget(value: unknown): boolean {
-  return Buffer.byteLength(JSON.stringify(value), "utf8") <= MAX_REPLY_VALUE_BYTES;
+  try {
+    const serialized = JSON.stringify(value);
+    if (typeof serialized !== "string") return false;
+    return Buffer.byteLength(serialized, "utf8") <= MAX_REPLY_VALUE_BYTES;
+  } catch {
+    return false;
+  }
 }
 
 function parseModifiers(raw: unknown): ReadonlyArray<ModifierKey> | null {
@@ -142,19 +155,32 @@ function pendingDialogView(dialog: PageDialogHandle | null): ObservedDialog | un
   return { type: dialog.type, message: dialog.message };
 }
 
+async function readDynamicSecrets(tab: LiveTabHandle): Promise<DynamicSecretsSnapshot | null> {
+  if (typeof tab.page.collectDynamicSecrets !== "function") return null;
+  try {
+    return await tab.page.collectDynamicSecrets();
+  } catch {
+    return null;
+  }
+}
+
 async function observeTab(
   tab: LiveTabHandle,
   rawLimits?: { readonly elements?: number; readonly totalChars?: number },
 ): Promise<Observation> {
   const limits = lowerObservationLimits(rawLimits);
   const dialog = pendingDialogView(tab.pendingDialog);
-  const draft = await tab.page.collectObservationDraft({
-    ref: tab.ref,
-    surfaceGeneration: tab.surfaceGeneration,
-    maxElements: limits.maxElements,
-    ...(dialog ? { dialog } : {}),
-  });
-  return finalizeObservation(draft, limits);
+  const [draft, secrets] = await Promise.all([
+    tab.page.collectObservationDraft({
+      ref: tab.ref,
+      surfaceGeneration: tab.surfaceGeneration,
+      maxElements: limits.maxElements,
+      ...(dialog ? { dialog } : {}),
+    }),
+    readDynamicSecrets(tab),
+  ]);
+  const dynamicRedactor = secrets ? createDynamicSecretRedactor(secrets) : undefined;
+  return finalizeObservation(draft, limits, dynamicRedactor);
 }
 
 async function resolveTargetBackendId(
@@ -645,18 +671,46 @@ export async function executeTabOp(input: {
     }
 
     case "drag": {
-      const from = parseTarget(request["from"]);
-      const to = parseTarget(request["to"]);
-      if (!from || !to) return refused("params_not_allowed");
+      const explicitPath = request["path"] === undefined ? undefined : parsePointArray(request["path"]);
+      if (request["path"] !== undefined && !explicitPath) return refused("params_not_allowed");
+      const from = explicitPath ? undefined : parseTarget(request["from"]);
+      const to = explicitPath ? undefined : parseTarget(request["to"]);
+      if (!explicitPath && (!from || !to)) return refused("params_not_allowed");
       const state: EffectState = { effectStarted: false };
-      const start = await resolveTargetPoint(tab, from, state, expired);
-      if ("kind" in start) return start;
-      const end = await resolveTargetPoint(tab, to, state, expired);
-      if ("kind" in end) return end;
+      let first: { readonly x: number; readonly y: number };
+      let last: { readonly x: number; readonly y: number };
+      if (explicitPath) {
+        const p0 = explicitPath[0];
+        const pLast = explicitPath[explicitPath.length - 1];
+        if (!p0 || !pLast) return refused("params_not_allowed");
+        first = p0;
+        last = pLast;
+      } else {
+        if (!from || !to) return refused("params_not_allowed");
+        const start = await resolveTargetPoint(tab, from, state, expired);
+        if ("kind" in start) return start;
+        const end = await resolveTargetPoint(tab, to, state, expired);
+        if ("kind" in end) return end;
+        first = start;
+        last = end;
+      }
+      if (expired()) return failEffect(state, "expired");
+      const html5Drag = await detectHtml5DragSource(tab.page, first, request);
       if (expired()) return failEffect(state, "expired");
       state.effectStarted = true;
       try {
-        await tab.page.mouseDrag(start, end);
+        if (explicitPath && explicitPath.length > 2) {
+          for (let idx = 0; idx < explicitPath.length - 1; idx += 1) {
+            const segFrom = explicitPath[idx];
+            const segTo = explicitPath[idx + 1];
+            if (segFrom && segTo) await tab.page.mouseDrag(segFrom, segTo);
+          }
+        } else {
+          await tab.page.mouseDrag(first, last);
+        }
+        if (html5Drag !== null) {
+          await dispatchHtml5DragEvents(tab.page, first, last, html5Drag);
+        }
         return dispatchedOk(requestId);
       } catch {
         return { kind: "unknown", reason: "lost_channel" };
@@ -781,11 +835,16 @@ export async function executeTabOp(input: {
         return refused("params_not_allowed");
       }
       if (expired()) return refused("expired");
+      const preSecrets = await readDynamicSecrets(tab);
+      if (expired()) return refused("expired");
       const evalRes = await tab.page.evaluateExpression(expression, remainingMs(deadline, monotonicNow));
       if (!evalRes.ok) {
         return { kind: "unknown", reason: "lost_channel" };
       }
-      const value = { result: redactUnknownValue(evalRes.value ?? null) };
+      const postSecrets = await readDynamicSecrets(tab);
+      const mergedSecrets = mergeDynamicSecrets([preSecrets, postSecrets]);
+      const dynamicRedactor = createDynamicSecretRedactor(mergedSecrets);
+      const value = { result: redactUnknownValue(evalRes.value ?? null, 0, dynamicRedactor) };
       if (!fitsValueBudget(value)) {
         return { kind: "unknown", reason: "lost_channel" };
       }
@@ -845,6 +904,18 @@ export async function executeTabOp(input: {
         staged.cleanup();
         return { kind: "unknown", reason: "lost_channel" };
       }
+    }
+
+    case "fetch": {
+      return executeTabFetch(
+        {
+          page: tab.page,
+          allowLoopbackEgress: tab.allowLoopbackEgress ?? true,
+          remainingMs: () => Math.max(0, deadline - monotonicNow()),
+          fitsValueBudget,
+        },
+        request,
+      );
     }
 
     default:
