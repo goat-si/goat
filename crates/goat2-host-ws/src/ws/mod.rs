@@ -8119,6 +8119,8 @@ mod tests {
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
+            capabilities: None,
+            trust_origin: Default::default(),
             tools: None,
         };
         let idle = BotProfile {
@@ -8203,6 +8205,8 @@ mod tests {
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
+            capabilities: None,
+            trust_origin: Default::default(),
             approved_fallbacks: Vec::new(),
         };
         host.cards
@@ -12198,6 +12202,8 @@ mod tests {
             instructions,
             archived_at: None,
             exclude_shared_memory: false,
+            capabilities: None,
+            trust_origin: Default::default(),
             approved_fallbacks: Vec::new(),
         }
     }

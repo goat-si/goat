@@ -100,6 +100,23 @@ impl BotSessionCapabilities {
     }
 }
 
+/// Provenance determines the ceiling for access to personal resources.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BotTrustOrigin {
+    #[default]
+    LocalOwner,
+    Organization,
+    InstalledTemplate,
+    SharedExternal,
+    #[serde(other)]
+    Unknown,
+}
+
+fn is_default_trust_origin(origin: &BotTrustOrigin) -> bool {
+    *origin == BotTrustOrigin::LocalOwner
+}
+
 /// A bot's face, drawn by `packages/bot-face`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -271,6 +288,12 @@ pub struct BotProfile {
     #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
     #[ts(as = "Option<bool>", optional)]
     pub exclude_shared_memory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub capabilities: Option<BotSessionCapabilities>,
+    #[serde(default, skip_serializing_if = "is_default_trust_origin")]
+    #[ts(optional, as = "Option<BotTrustOrigin>")]
+    pub trust_origin: BotTrustOrigin,
     /// v1 `BotProfile.tools` (`botProfile.ts:46`): the MCP servers and skills this bot may use.
     /// Absent means all. GOAT 2 cannot apply a narrower list to an engine yet, so as in v1
     /// (`channelBotTools.ts:16-22`) a bot whose list is narrower than all does not run: its
@@ -483,6 +506,8 @@ mod tests {
             instructions: None,
             archived_at: None,
             exclude_shared_memory: true,
+            capabilities: None,
+            trust_origin: Default::default(),
             tools: None,
             approved_fallbacks: Vec::new(),
         };
