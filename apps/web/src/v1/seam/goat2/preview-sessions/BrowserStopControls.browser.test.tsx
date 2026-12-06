@@ -16,15 +16,15 @@ it("shows only working controls for browser, mixed, and desktop sessions", async
   const show = async (cards: PreviewCard[], desktopActive: boolean) => { state.cards = cards; state.desktopActive = desktopActive; await act(async () => root.render(<><AgentScreenCardsToggle threadId="t" /><PreviewSessionCards cards={cards} desktopActive={desktopActive} stopped={false} onStop={stop} onTakeOver={() => {}} onResume={() => {}} /></>)); };
   try {
     await show([browser], false);
-    expect(host.innerText).toContain("Use Stop in the thread composer to end the turn.");
+    expect(host.innerText).not.toContain("Use Stop in the thread composer to end the turn.");
     expect(host.innerText).not.toContain("Esc to stop");
     expect(host.querySelector('[aria-label="Stop all screen sessions"]')).not.toBeNull();
-    expect(host.querySelector('[aria-label="Take over"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Take over"]')).not.toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
     expect(stop).toHaveBeenCalledWith(browser);
     await show([browser, desktop], true);
     expect(host.querySelector('[aria-label="Stop all screen sessions"]')).not.toBeNull();
-    expect(host.querySelectorAll('[aria-label="Take over"]')).toHaveLength(1);
+    expect(host.querySelectorAll('[aria-label="Take over"]')).toHaveLength(2);
     await show([desktop], true);
     expect(host.querySelector('[aria-label="Stop desktop computer use"]')).not.toBeNull();
     expect(host.querySelector('[aria-label="Take over"]')).not.toBeNull();

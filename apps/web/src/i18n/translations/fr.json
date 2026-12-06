@@ -6648,5 +6648,10 @@
   "settings.account.earlyAccessRelayCapSummary": "{capGib} Gio/mois de relais E2EE géré",
   "settings.account.earlyAccessRelayUnlimited": "Relais E2EE géré illimité",
   "settings.account.earlyAccessSlotsHostsUnlimitedPhones": "Jusqu’à {hosts} hôtes · Téléphones illimités",
-  "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "Hôtes : {hostsUsed}/{maxHosts} · Téléphones illimités"
+  "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "Hôtes : {hostsUsed}/{maxHosts} · Téléphones illimités",
+  "browser.enginePill.builtinName": "Navigateur GOAT",
+  "browser.enginePill.remote": "Distant",
+  "browser.enginePill.reason": "Raison",
+  "browser.enginePill.attempts": "Tentatives",
+  "previewSessions.stopEsc": "Arrêter · Esc"
 }

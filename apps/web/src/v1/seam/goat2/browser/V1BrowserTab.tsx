@@ -499,7 +499,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         onCapture={previewBridge && tabId ? handleCapture : undefined}
         captureDisabled={!desktopOverlay || isUnreachable}
         recording={recordingRuntimeTabId !== null}
-        leadingActions={<BrowserEnginePill engine="builtin" device={localMachineName} layout="responsive" />}
+        leadingActions={<BrowserEnginePill engine="builtin" device={localMachineName} />}
         trailingActions={trailingActions}
       />
       <div className="relative min-h-0 flex-1 overflow-hidden">

@@ -57,7 +57,7 @@ it("renders host sessions, routes each Stop to its own thread, and takes over or
   const opened = vi.fn();
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container);
-  unmount = () => { act(() => root.unmount()); container.remove(); };
+  unmount = () => { act(() => root.unmount()); container.remove(); useRightPanelStore.getState().removeThread(ref); };
   await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack onOpenThread={opened} /></HostProvider>));
   const sections = [...container.querySelectorAll("article")];
   expect(sections).toHaveLength(2);
@@ -67,7 +67,11 @@ it("renders host sessions, routes each Stop to its own thread, and takes over or
   await act(async () => app.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
   await act(async () => tab.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
   expect(client.command.mock.calls).toEqual([[{ type: "stop_thread", threadId: "app-thread" }], [{ type: "stop_thread", threadId: "tab-thread" }]]);
-  expect(tab.querySelector('[aria-label="Take over"]')).toBeNull();
+  // Browser Take over focuses/opens the thread's browser tab in the right panel without stopping desktop CUA.
+  await act(async () => tab.querySelector<HTMLButtonElement>('[aria-label="Take over"]')!.click());
+  expect(client.stopComputerUse).not.toHaveBeenCalled();
+  expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen).toBe(true);
+  await act(async () => useRightPanelStore.getState().close(ref));
   await act(async () => app.querySelector<HTMLButtonElement>('[aria-label="Take over"]')!.click());
   expect(client.stopComputerUse).toHaveBeenCalledWith("Taken over by you");
   expect(opened).not.toHaveBeenCalled();
@@ -158,7 +162,7 @@ it("keeps an unlabeled hung call stoppable until target metadata resolves, witho
   expect(container.querySelectorAll("article")).toHaveLength(1);
   expect(container.textContent).toContain("example.test");
   expect(container.textContent).not.toContain("Screen activity");
-  expect(container.querySelector('[aria-label="Take over"]')).toBeNull();
+  expect(container.querySelector('[aria-label="Take over"]')).not.toBeNull();
   state.threads.t.running = {};
   snapshot = { ...snapshot, state: { ...state } };
   await act(async () => { for (const listener of listeners) listener(); });

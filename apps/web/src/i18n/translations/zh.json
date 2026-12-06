@@ -6648,5 +6648,10 @@
   "settings.account.earlyAccessRelayCapSummary": "每月 {capGib} GiB 托管端到端加密中继",
   "settings.account.earlyAccessRelayUnlimited": "不限量托管端到端加密中继",
   "settings.account.earlyAccessSlotsHostsUnlimitedPhones": "最多 {hosts} 台主机 · 手机不限",
-  "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "主机：{hostsUsed}/{maxHosts} · 手机不限"
+  "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "主机：{hostsUsed}/{maxHosts} · 手机不限",
+  "browser.enginePill.builtinName": "GOAT 浏览器",
+  "browser.enginePill.remote": "远程",
+  "browser.enginePill.reason": "原因",
+  "browser.enginePill.attempts": "尝试",
+  "previewSessions.stopEsc": "停止 · Esc"
 }

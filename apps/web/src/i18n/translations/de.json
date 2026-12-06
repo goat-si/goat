@@ -6648,5 +6648,10 @@
   "settings.account.earlyAccessRelayCapSummary": "{capGib} GiB/Monat verwaltetes E2EE-Relay",
   "settings.account.earlyAccessRelayUnlimited": "Unbegrenztes verwaltetes E2EE-Relay",
   "settings.account.earlyAccessSlotsHostsUnlimitedPhones": "Bis zu {hosts} Hosts · Unbegrenzte Smartphones",
-  "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "Hosts: {hostsUsed}/{maxHosts} · Unbegrenzte Smartphones"
+  "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "Hosts: {hostsUsed}/{maxHosts} · Unbegrenzte Smartphones",
+  "browser.enginePill.builtinName": "GOAT-Browser",
+  "browser.enginePill.remote": "Remote",
+  "browser.enginePill.reason": "Grund",
+  "browser.enginePill.attempts": "Versuche",
+  "previewSessions.stopEsc": "Stopp · Esc"
 }

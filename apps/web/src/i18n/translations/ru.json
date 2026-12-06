@@ -6648,5 +6648,10 @@
   "settings.account.earlyAccessRelayCapSummary": "{capGib} ГиБ/мес управляемого E2EE-ретранслятора",
   "settings.account.earlyAccessRelayUnlimited": "Безлимитный управляемый E2EE-ретранслятор",
   "settings.account.earlyAccessSlotsHostsUnlimitedPhones": "До {hosts} хостов · Безлимитные телефоны",
-  "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "Хосты: {hostsUsed}/{maxHosts} · Безлимитные телефоны"
+  "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "Хосты: {hostsUsed}/{maxHosts} · Безлимитные телефоны",
+  "browser.enginePill.builtinName": "Браузер GOAT",
+  "browser.enginePill.remote": "Удалённый",
+  "browser.enginePill.reason": "Причина",
+  "browser.enginePill.attempts": "Попытки",
+  "previewSessions.stopEsc": "Стоп · Esc"
 }

@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 const localMachine = vi.hoisted(() => ({ name: null as string | null }));
 vi.mock("../browser/localMachineName", () => ({ useLocalMachineName: () => localMachine.name }));
 
+import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
 import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { useEscEmergencyStop } from "../cua/ComputerUseEscStopNotice.tsx";
@@ -179,17 +180,132 @@ it("yields focused browser Escape to host-wide desktop emergency stop when any d
   }
 });
 
-it("says on a browser card which engine drives the tab and on which machine; a desktop app card has no engine pill", async () => {
+it("shows logo-only engine/device popovers in the hover layer and hides the bottom boilerplate", async () => {
   localMachine.name = "mac-studio";
   const browserCard: PreviewCard = { id: "tab", target: "example.test", thread: "Draft", status: "working", kind: "browser" };
-  await act(async () => root.render(<PreviewSessionCards {...props} cards={[browserCard, card]} />));
-  const [browserArticle, desktopArticle] = [...container.querySelectorAll("article")];
-  expect(browserArticle?.querySelector("[data-browser-engine-pill]")?.textContent).toBe("in GOAT browser · mac-studio");
-  expect(desktopArticle?.querySelector("[data-browser-engine-pill]")).toBeNull();
-  // A stopped (pinned) browser card keeps saying where it ran.
-  await act(async () => browserArticle?.querySelector<HTMLButtonElement>('[aria-label="Pin"]')?.click());
-  await act(async () => root.render(<PreviewSessionCards {...props} cards={[]} />));
-  expect(container.querySelector("article [data-browser-engine-pill]")?.textContent).toBe("in GOAT browser · mac-studio");
+  document.body.append(container);
+  try {
+    await act(async () => root.render(<PreviewSessionCards {...props} cards={[browserCard, card]} />));
+    const [browserArticle, desktopArticle] = [...container.querySelectorAll("article")];
+    expect(browserArticle?.textContent).not.toContain("Use Stop in the thread composer to end the turn.");
+    const browserPill = browserArticle?.querySelector<HTMLButtonElement>("[data-browser-engine-pill]");
+    expect(browserPill?.getAttribute("data-browser-engine-pill")).toBe("builtin");
+    expect(browserPill?.textContent).toBe("");
+    expect(browserPill?.getAttribute("aria-label")).toBe("GOAT browser · mac-studio");
+    expect(browserArticle?.querySelector("[data-browser-engine-remote-dot]")).toBeNull();
+    expect(desktopArticle?.querySelector("[data-browser-engine-pill]")).toBeNull();
+    expect(desktopArticle?.querySelector('[data-card-session-info="desktop"]')?.getAttribute("aria-label")).toBe("Desktop · mac-studio");
+
+    // Clicking the browser logo opens the info popover with engine, scope, machine, and thread.
+    await act(async () => browserPill?.click());
+    const popover = document.querySelector("[data-browser-engine-popover]");
+    expect(popover?.textContent).toContain("GOAT browser");
+    expect(popover?.textContent).toContain("This Mac");
+    expect(popover?.textContent).toContain("mac-studio");
+    expect(popover?.textContent).toContain("Draft");
+
+    // Hover-corner overlay stays hidden at rest and reveals on card hover/focus.
+    const hoverLayer = browserArticle?.querySelector("[data-card-hover-controls]");
+    expect(hoverLayer?.className).toContain("opacity-100");
+    await act(async () => browserPill?.click());
+    expect(browserArticle?.querySelector("[data-card-hover-controls]")?.className).toContain("opacity-0");
+    expect(browserArticle?.querySelector("[data-card-hover-controls]")?.className).toContain("group-hover/card:opacity-100");
+    expect(browserArticle?.querySelector("[data-card-hover-controls]")?.className).toContain("group-focus-within/card:opacity-100");
+
+    // Unified Take over on browser cards routes to onTakeOver.
+    const takeBrowser = vi.fn();
+    await act(async () => root.render(<PreviewSessionCards {...props} cards={[browserCard]} onTakeOver={takeBrowser} />));
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Take over"]')?.click());
+    expect(takeBrowser).toHaveBeenCalledWith(browserCard);
+
+    // A stopped (pinned) browser card keeps its logo-only engine popover button and never renders Resume or Take over.
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')?.click());
+    await act(async () => root.render(<PreviewSessionCards {...props} cards={[]} />));
+    expect(container.querySelector("article [data-browser-engine-pill]")?.getAttribute("aria-label")).toBe("GOAT browser · mac-studio");
+    expect(container.querySelector('article [aria-label="Resume"]')).toBeNull();
+    expect(container.querySelector('article [aria-label="Take over"]')).toBeNull();
+  } finally {
+    container.remove();
+  }
+});
+
+it("never renders Resume or invokes onResume on stopped/pinned browser cards (even when desktop emergency stop is active) or non-emergency-stopped pinned desktop cards", async () => {
+  const onResume = vi.fn();
+  const browserCard: PreviewCard = { id: "tab-stopped", target: "example.test", thread: "Draft", status: "working", kind: "browser" };
+  const desktopCard: PreviewCard = { id: "app-stopped", target: "Notes", thread: "Draft", status: "working", kind: "desktop" };
+
+  // Pin both cards while active, then end both runs (cards=[] -> pinned cards transition to status="stopped").
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[browserCard, desktopCard]} onResume={onResume} />));
+  const pinButtons = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Pin"]')];
+  expect(pinButtons).toHaveLength(2);
+  for (const pinButton of pinButtons) {
+    await act(async () => pinButton.click());
+  }
+
+  // With desktop emergency stop inactive (stopped=false), neither pinned stopped card renders Resume or Take over.
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[]} stopped={false} onResume={onResume} />));
+  expect(container.querySelectorAll("article")).toHaveLength(2);
+  expect(container.querySelector('[aria-label="Resume"]')).toBeNull();
+  expect(container.querySelector('[aria-label="Take over"]')).toBeNull();
+
+  // Even when desktop CUA emergency stop is active (stopped=true), a stopped/pinned browser card MUST NOT render Resume.
+  const [stoppedBrowserCard] = [{ ...browserCard, status: "stopped" as const }];
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[stoppedBrowserCard]} stopped={true} onResume={onResume} />));
+  const browserArticle = [...container.querySelectorAll("article")].find((a) => a.textContent?.includes("example.test"));
+  expect(browserArticle?.querySelector('[aria-label="Resume"]')).toBeNull();
+  expect(browserArticle?.querySelector('[aria-label="Take over"]')).toBeNull();
+  expect(onResume).not.toHaveBeenCalled();
+});
+
+it("hides BrowserEnginePill for local default toolbar and renders logo-only trigger with popover for external or remote engines", async () => {
+  document.body.append(container);
+  try {
+    // 1. Local default builtin in toolbar -> completely hidden (0px).
+    await act(async () => root.render(<BrowserEnginePill engine="builtin" device="mac-studio" />));
+    expect(container.innerHTML).toBe("");
+
+    // 2. External engine (Aside) -> logo-only button with zero inline text, no remote dot, popover with EngineChoice.
+    await act(async () =>
+      root.render(
+        <BrowserEnginePill
+          engine="aside"
+          device="mac-studio"
+          choice={{
+            device: "mac-studio",
+            engine: "aside",
+            reason: "Preferred signed-in browser",
+            attempts: [{ engine: "aside", ok: true }],
+          }}
+        />,
+      ),
+    );
+    const asideBtn = container.querySelector<HTMLButtonElement>('[data-browser-engine-pill="aside"]');
+    expect(asideBtn).not.toBeNull();
+    expect(asideBtn?.textContent).toBe("");
+    expect(asideBtn?.getAttribute("aria-label")).toBe("Aside · mac-studio");
+    expect(container.querySelector("[data-browser-engine-remote-dot]")).toBeNull();
+    await act(async () => asideBtn?.click());
+    const asidePop = document.querySelector("[data-browser-engine-popover]");
+    expect(asidePop?.textContent).toContain("Aside");
+    expect(asidePop?.textContent).toContain("This Mac");
+    expect(asidePop?.textContent).toContain("mac-studio");
+    expect(asidePop?.textContent).toContain("Preferred signed-in browser");
+
+    // 3. Remote builtin -> logo-only button + sky-blue corner dot + Remote scope in popover.
+    await act(async () => root.render(<BrowserEnginePill key="remote" engine="builtin" device="linux-box" isRemote />));
+    const remoteBtn = container.querySelector<HTMLButtonElement>('[data-browser-engine-pill="builtin"]');
+    expect(remoteBtn).not.toBeNull();
+    expect(remoteBtn?.textContent).toBe("");
+    expect(remoteBtn?.getAttribute("aria-label")).toBe("GOAT browser · linux-box");
+    expect(remoteBtn?.querySelector("[data-browser-engine-remote-dot]")).not.toBeNull();
+    await act(async () => remoteBtn?.click());
+    const remotePop = document.querySelector("[data-browser-engine-popover]");
+    expect(remotePop?.textContent).toContain("GOAT browser");
+    expect(remotePop?.textContent).toContain("Remote");
+    expect(remotePop?.textContent).toContain("linux-box");
+  } finally {
+    container.remove();
+  }
 });
 
 it("isolates pinned cards per thread in previewSessionStackStore and restores per-state TONE and handoffReason (DF-506, DF-509)", async () => {

@@ -6648,5 +6648,10 @@
   "settings.account.earlyAccessRelayCapSummary": "월 {capGib} GiB 관리형 E2EE 릴레이",
   "settings.account.earlyAccessRelayUnlimited": "무제한 관리형 E2EE 릴레이",
   "settings.account.earlyAccessSlotsHostsUnlimitedPhones": "최대 호스트 {hosts}대 · 모바일 무제한",
-  "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "호스트: {hostsUsed}/{maxHosts} · 모바일 무제한"
+  "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "호스트: {hostsUsed}/{maxHosts} · 모바일 무제한",
+  "browser.enginePill.builtinName": "GOAT 브라우저",
+  "browser.enginePill.remote": "원격",
+  "browser.enginePill.reason": "사유",
+  "browser.enginePill.attempts": "시도",
+  "previewSessions.stopEsc": "중지 · Esc"
 }
