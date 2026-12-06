@@ -2969,3 +2969,397 @@ fn formats_all_new_domains_in_human_and_json_with_redaction() {
     assert_eq!(decoded["status"], "ok");
     assert_eq!(decoded["botCount"], 2);
 }
+
+#[test]
+fn repl_parse_supports_inline_file_stdin_guide_screen_alias_and_usage_exit_2() {
+    use super::args::{ReplCommand, ReplSource};
+    use super::domains::repl_cmd::EXIT_REPL_USAGE_OR_HOST;
+
+    // Inline + alias `screen` + flags.
+    let parsed = parse([
+        "screen",
+        "--session",
+        "sess-1",
+        "--timeout",
+        "5000",
+        "--reset",
+        "return 1 + 1",
+    ])
+    .unwrap();
+    assert_eq!(
+        parsed.command,
+        CliCommand::Repl(ReplCommand::Run {
+            source: ReplSource::Inline("return 1 + 1".into()),
+            thread_id: None,
+            session_id: Some("sess-1".into()),
+            timeout_ms: Some(5000),
+            reset: true,
+        })
+    );
+
+    // File + --thread + global --json.
+    let parsed_file = parse([
+        "repl",
+        "--file",
+        "/tmp/demo.js",
+        "--thread=thread-9",
+        "--json",
+    ])
+    .unwrap();
+    assert!(parsed_file.json);
+    assert_eq!(
+        parsed_file.command,
+        CliCommand::Repl(ReplCommand::Run {
+            source: ReplSource::File(std::path::PathBuf::from("/tmp/demo.js")),
+            thread_id: Some("thread-9".into()),
+            session_id: None,
+            timeout_ms: None,
+            reset: false,
+        })
+    );
+
+    // Stdin `-`.
+    let parsed_stdin = parse(["repl", "-", "--session=s2"]).unwrap();
+    assert_eq!(
+        parsed_stdin.command,
+        CliCommand::Repl(ReplCommand::Run {
+            source: ReplSource::Stdin,
+            thread_id: None,
+            session_id: Some("s2".into()),
+            timeout_ms: None,
+            reset: false,
+        })
+    );
+
+    // Literal code after `--`.
+    let parsed_dd = parse(["repl", "--", "-1"]).unwrap();
+    assert_eq!(
+        parsed_dd.command,
+        CliCommand::Repl(ReplCommand::Run {
+            source: ReplSource::Inline("-1".into()),
+            thread_id: None,
+            session_id: None,
+            timeout_ms: None,
+            reset: false,
+        })
+    );
+
+    // Guide (both `repl` and `screen` aliases).
+    assert_eq!(
+        parse(["repl", "guide"]).unwrap().command,
+        CliCommand::Repl(ReplCommand::Guide)
+    );
+    assert_eq!(
+        parse(["screen", "guide", "--json"]).unwrap().command,
+        CliCommand::Repl(ReplCommand::Guide)
+    );
+
+    // Invalid usage returns exit_code Some(2).
+    for bad in [
+        vec!["repl"],
+        vec!["repl", "return 1", "--file", "a.js"],
+        vec!["repl", "--thread", "t1", "--session", "s1", "return 1"],
+        vec!["repl", "--thread", "same", "--session", "same", "return 1"],
+        vec!["repl", "--thread", "repl-session:x", "return 1"],
+        vec!["repl", "--timeout", "10", "return 1"],
+        vec!["repl", "--session", "../bad", "return 1"],
+    ] {
+        let err = parse(bad.clone()).unwrap_err();
+        assert_eq!(err.exit_code, Some(EXIT_REPL_USAGE_OR_HOST), "bad={bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn repl_guide_and_usage_errors_work_offline_and_stay_clean_room() {
+    use super::run_args;
+    let out = run_args(vec!["repl".into(), "guide".into()]).await;
+    assert_eq!(out.exit_code, EXIT_OK);
+    assert!(out.stdout.contains("tab.observe({ selector:"));
+    assert!(out.stdout.contains("getByRole"));
+    assert!(out.stdout.contains("locator"));
+    assert!(out.stdout.contains("drag({ path:"));
+    assert!(out.stdout.contains("scroll({ x:"));
+    assert!(out.stdout.contains("sleep(3000)"));
+    assert!(out.stdout.contains("screen.app("));
+    // Zero-vault boundary & hands-free autonomous sign-in delegation policy.
+    assert!(out.stdout.contains("without secret-vault access"));
+    assert!(
+        out.stdout
+            .contains("delegate to an authenticated GOAT 2 agent run first")
+    );
+    assert!(out.stdout.contains("zero-exposure handle autofill"));
+    assert!(
+        out.stdout
+            .contains("only after the authenticated agent itself reports")
+    );
+
+    let out_json = run_args(vec!["repl".into(), "guide".into(), "--json".into()]).await;
+    assert_eq!(out_json.exit_code, EXIT_OK);
+    let parsed: Value = serde_json::from_str(&out_json.stdout).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert!(parsed["guide"].as_str().unwrap().contains("goat2 repl"));
+
+    // Usage error -> exit code 2 even with --json.
+    let bad = run_args(vec!["repl".into(), "--json".into()]).await;
+    assert_eq!(bad.exit_code, 2);
+    let bad_json: Value = serde_json::from_str(&bad.stdout).unwrap();
+    assert_eq!(bad_json["ok"], false);
+    assert_eq!(bad_json["error"]["code"], "invalid_arguments");
+
+    // Host not running -> exit code 2.
+    let empty_dir = tempfile::tempdir().unwrap();
+    let missing_host = run_args(vec![
+        "--data-dir".into(),
+        empty_dir.path().to_string_lossy().into_owned(),
+        "--json".into(),
+        "repl".into(),
+        "return 1".into(),
+    ])
+    .await;
+    assert_eq!(missing_host.exit_code, 2);
+    let mh_json: Value = serde_json::from_str(&missing_host.stdout).unwrap();
+    assert_eq!(mh_json["ok"], false);
+    assert_eq!(mh_json["error"]["code"], "host_not_running");
+}
+
+#[tokio::test]
+async fn repl_cli_routes_inline_file_and_stdin_over_verified_host_with_redaction_and_exit_codes() {
+    use super::run_args;
+    use axum::{
+        Json, Router,
+        extract::State,
+        http::{HeaderMap, StatusCode, header},
+        routing::{get, post},
+    };
+    use std::sync::Arc;
+
+    #[derive(Clone)]
+    struct MockReplHost {
+        instance: String,
+        pid: u32,
+        data_dir: String,
+        token: String,
+        received: Arc<std::sync::Mutex<Vec<Value>>>,
+    }
+
+    async fn health(State(st): State<MockReplHost>) -> Json<Value> {
+        Json(json!({
+            "ok": true,
+            "instance": st.instance,
+            "pid": st.pid,
+            "dataDir": st.data_dir,
+        }))
+    }
+
+    async fn run_repl(
+        State(st): State<MockReplHost>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> (StatusCode, Json<Value>) {
+        let auth = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if auth != format!("Bearer {}", st.token) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "ok": false,
+                    "error": { "code": "unauthorized", "message": "bad token" }
+                })),
+            );
+        }
+        st.received.lock().unwrap().push(body.clone());
+        let code = body["code"].as_str().unwrap_or("");
+        if code.contains("THROW") {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": false,
+                    "sessionId": body.get("sessionId").cloned().unwrap_or(json!("s-err")),
+                    "result": null,
+                    "console": ["before throw"],
+                    "screenRun": { "cellId": "cell-err", "status": "failed" },
+                    "calls": [],
+                    "error": { "code": "downstream_failure", "message": "boom" },
+                    "elapsedMs": 7
+                })),
+            );
+        }
+        if code.contains("NO_RELAY") {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": false,
+                    "sessionId": "s-relay",
+                    "result": null,
+                    "console": [],
+                    "screenRun": null,
+                    "calls": [],
+                    "error": { "code": "browser_unavailable", "message": "browser relay not ready" },
+                    "elapsedMs": 3
+                })),
+            );
+        }
+        (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "sessionId": body.get("sessionId").or_else(|| body.get("threadId")).cloned().unwrap_or(json!("repl-auto")),
+                "result": {
+                    "echo": code,
+                    "leakedToken": st.token,
+                    "leakedKey": "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789"
+                },
+                "console": ["log line"],
+                "screenRun": { "cellId": "cell-1", "status": "completed", "durationMs": 5 },
+                "calls": [{ "method": "observe", "ok": true }],
+                "error": null,
+                "elapsedMs": 5
+            })),
+        )
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let canonical_dir = std::fs::canonicalize(dir.path()).unwrap();
+    let token = "host-secret-token-canary-987654321".to_owned();
+    let instance = "inst-repl-test".to_owned();
+    let pid = std::process::id();
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    let state = MockReplHost {
+        instance: instance.clone(),
+        pid,
+        data_dir: canonical_dir.to_string_lossy().into_owned(),
+        token: token.clone(),
+        received: received.clone(),
+    };
+
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/api/repl/run", post(run_repl))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let host_json_path = dir.path().join("host.json");
+    std::fs::write(
+        &host_json_path,
+        json!({
+            "port": port,
+            "pid": pid,
+            "pgid": pid as i32,
+            "generation": 1,
+            "token": token,
+            "instance": instance,
+            "dataDir": canonical_dir.to_string_lossy(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&host_json_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    // 1. Inline --json: exit 0, deterministic fields, secrets redacted!
+    let out_inline = run_args(vec![
+        "--data-dir".into(),
+        dir.path().to_string_lossy().into_owned(),
+        "--json".into(),
+        "repl".into(),
+        "--session".into(),
+        "sess-a".into(),
+        "--timeout".into(),
+        "4000".into(),
+        "return 42".into(),
+    ])
+    .await;
+    assert_eq!(
+        out_inline.exit_code, EXIT_OK,
+        "stderr={}",
+        out_inline.stderr
+    );
+    assert!(!out_inline.stdout.contains(&token));
+    assert!(
+        !out_inline
+            .stdout
+            .contains("sk-proj-abcdefghijklmnopqrstuvwxyz0123456789")
+    );
+    let decoded: Value = serde_json::from_str(&out_inline.stdout).unwrap();
+    assert_eq!(decoded["ok"], true);
+    assert_eq!(decoded["sessionId"], "sess-a");
+    assert_eq!(decoded["result"]["echo"], "return 42");
+    assert_eq!(decoded["screenRun"]["cellId"], "cell-1");
+    assert_eq!(decoded["calls"].as_array().unwrap().len(), 1);
+    assert!(decoded["error"].is_null());
+    assert_eq!(decoded["elapsedMs"], 5);
+
+    // 2. --file input: reads file and forwards to host.
+    let script_file = dir.path().join("cell.js");
+    std::fs::write(&script_file, "return 'from-file'").unwrap();
+    let out_file = run_args(vec![
+        "--data-dir".into(),
+        dir.path().to_string_lossy().into_owned(),
+        "repl".into(),
+        "--file".into(),
+        script_file.to_string_lossy().into_owned(),
+        "--thread".into(),
+        "thr-7".into(),
+    ])
+    .await;
+    assert_eq!(out_file.exit_code, EXIT_OK);
+    assert!(out_file.stdout.contains("from-file"));
+    assert_eq!(out_file.stderr, "log line");
+
+    // 3. Stdin `-` via execute_with_stdin.
+    let stdin_cmd = super::args::ReplCommand::Run {
+        source: super::args::ReplSource::Stdin,
+        thread_id: None,
+        session_id: Some("sess-stdin".into()),
+        timeout_ms: Some(2500),
+        reset: true,
+    };
+    let out_stdin = super::domains::repl_cmd::execute_with_stdin(
+        dir.path(),
+        &stdin_cmd,
+        true,
+        std::io::Cursor::new("return 'from-stdin'"),
+    )
+    .await;
+    assert_eq!(out_stdin.exit_code, EXIT_OK);
+    let stdin_json: Value = serde_json::from_str(&out_stdin.stdout).unwrap();
+    assert_eq!(stdin_json["result"]["echo"], "return 'from-stdin'");
+
+    // 4. JS throw -> exit code 1.
+    let out_throw = run_args(vec![
+        "--data-dir".into(),
+        dir.path().to_string_lossy().into_owned(),
+        "--json".into(),
+        "repl".into(),
+        "THROW".into(),
+    ])
+    .await;
+    assert_eq!(out_throw.exit_code, EXIT_ERROR);
+    let throw_json: Value = serde_json::from_str(&out_throw.stdout).unwrap();
+    assert_eq!(throw_json["ok"], false);
+    assert_eq!(throw_json["error"]["code"], "downstream_failure");
+
+    // 5. Relay not ready -> exit code 2.
+    let out_relay = run_args(vec![
+        "--data-dir".into(),
+        dir.path().to_string_lossy().into_owned(),
+        "--json".into(),
+        "repl".into(),
+        "NO_RELAY".into(),
+    ])
+    .await;
+    assert_eq!(out_relay.exit_code, 2);
+
+    assert_eq!(received.lock().unwrap().len(), 5);
+    server.abort();
+}

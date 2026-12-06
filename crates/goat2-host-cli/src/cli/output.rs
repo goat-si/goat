@@ -478,7 +478,10 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return rendered;
             }
         }
-        Some(CliCommand::Help | CliCommand::Version | CliCommand::Auth(_)) | None => {}
+        Some(
+            CliCommand::Help | CliCommand::Version | CliCommand::Auth(_) | CliCommand::Repl(_),
+        )
+        | None => {}
     }
 
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())

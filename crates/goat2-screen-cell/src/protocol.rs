@@ -463,27 +463,51 @@ impl ChannelInput {
 #[cfg(unix)]
 struct Input {
     bytes: Vec<u8>,
+    #[cfg(test)]
+    in_memory: bool,
 }
 
 #[cfg(unix)]
 impl Input {
     fn stdin() -> Self {
-        Self { bytes: Vec::new() }
+        Self {
+            bytes: Vec::new(),
+            #[cfg(test)]
+            in_memory: false,
+        }
     }
 
     fn empty() -> Self {
-        Self { bytes: Vec::new() }
+        Self {
+            bytes: Vec::new(),
+            #[cfg(test)]
+            in_memory: true,
+        }
     }
 
     #[cfg(test)]
     fn from_bytes(bytes: Vec<u8>) -> Self {
-        Self { bytes }
+        Self {
+            bytes,
+            in_memory: true,
+        }
     }
 
     fn read(&mut self, until: Option<Instant>) -> io::Result<Option<Json>> {
         loop {
             if let Some(frame) = try_parse_buffered_frame(&mut self.bytes)? {
                 return Ok(Some(frame));
+            }
+            #[cfg(test)]
+            if self.in_memory {
+                if let Some(end) = until {
+                    let remaining = end.saturating_duration_since(Instant::now());
+                    if !remaining.is_zero() {
+                        std::thread::sleep(remaining);
+                    }
+                    return Ok(None);
+                }
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "input closed"));
             }
             if let Some(end) = until {
                 let remaining = end.saturating_duration_since(Instant::now());
@@ -534,6 +558,8 @@ impl Input {
 #[cfg(not(unix))]
 struct Input {
     inner: ChannelInput,
+    #[cfg(test)]
+    _keep_tx: Option<std::sync::mpsc::SyncSender<ReadChunk>>,
 }
 
 #[cfg(not(unix))]
@@ -541,13 +567,17 @@ impl Input {
     fn stdin() -> Self {
         Self {
             inner: ChannelInput::from_reader(io::stdin()),
+            #[cfg(test)]
+            _keep_tx: None,
         }
     }
 
     fn empty() -> Self {
-        let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
         Self {
             inner: ChannelInput::from_receiver(rx),
+            #[cfg(test)]
+            _keep_tx: Some(tx),
         }
     }
 
@@ -675,6 +705,9 @@ impl Limits {
         Ok(out)
     }
 }
+const MAX_SLEEP_MS: u64 = 30_000;
+const MAX_PENDING_TIMERS: usize = 32;
+
 struct Bridge {
     run: String,
     turn: String,
@@ -688,6 +721,7 @@ struct Bridge {
     aborted: Rc<Cell<bool>>,
     limits: Limits,
     pending: BTreeMap<u64, Pending>,
+    timers: BTreeMap<u64, Instant>,
     bindings: BTreeMap<u64, Json>,
     next_binding: u64,
     group: Option<Group>,
@@ -913,6 +947,7 @@ impl Drop for Engine {
         // Break the cross-realm references before releasing the two contexts.
         self.ctx.as_ref().unwrap().with(|ctx| {
             let _ = ctx.globals().remove("screen");
+            let _ = ctx.globals().remove("sleep");
             let _ = ctx.globals().remove("console");
             let _ = ctx.globals().remove("goat");
         });
@@ -1010,6 +1045,7 @@ impl Engine {
             aborted: aborted.clone(),
             limits: Limits::parse(&json!({}), CellMode::Screen).unwrap(),
             pending: BTreeMap::new(),
+            timers: BTreeMap::new(),
             bindings: BTreeMap::new(),
             next_binding: 0,
             group: None,
@@ -1029,7 +1065,7 @@ impl Engine {
             notify_bytes: 0,
             notifications_truncated: false,
         }));
-        let (dispatch, receipt, reset_results, read_results, screen, console, goat, scope) = trusted.with(|ctx| -> rquickjs::Result<_> {
+        let (dispatch, receipt, reset_results, read_results, screen, sleep_fn, console, goat, scope) = trusted.with(|ctx| -> rquickjs::Result<_> {
             strip_dangerous_globals(&ctx)?;
             let b=bridge.clone();
             let host=Function::new(ctx.clone(), move |ctx: Ctx<'_>, method:String, args:Option<String>, binding:Option<u64>| {
@@ -1241,21 +1277,51 @@ impl Engine {
                 let b = b.borrow();
                 args.len() <= b.limits.args && b.limits.calls.saturating_sub(b.count) >= 2
             })?;
+            let b=bridge.clone();
+            let d_sleep=deadline.clone();
+            let native_sleep=Function::new(ctx.clone(), move |ctx: Ctx<'_>, ms: f64| -> rquickjs::Result<u64> {
+                let mut b=b.borrow_mut();
+                if b.aborted.get() {
+                    return Err(throw_json_error(&ctx, r#"{"code":"aborted","reason":"aborted","message":"Cell aborted by host.","retryable":false,"effectStarted":false}"#));
+                }
+                if !ms.is_finite() || ms < 0.0 {
+                    return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"sleep(ms) requires a finite non-negative number of milliseconds; nothing was sent.","retryable":false,"effectStarted":false}"#));
+                }
+                if b.timers.len() >= MAX_PENDING_TIMERS {
+                    return Err(throw_json_error(&ctx, r#"{"code":"call_limit","reason":"timer_limit","message":"Too many concurrent sleep timers in one cell.","retryable":false,"effectStarted":false}"#));
+                }
+                let now = Instant::now();
+                let requested_ms = (ms.ceil() as u64).min(MAX_SLEEP_MS);
+                let wake_at = match d_sleep.get() {
+                    Some(cell_end) => {
+                        let remaining = cell_end.saturating_duration_since(now);
+                        let cap = remaining.saturating_sub(Duration::from_millis(50));
+                        now + Duration::from_millis(requested_ms).min(cap)
+                    }
+                    None => now + Duration::from_millis(requested_ms),
+                };
+                b.next_id += 1;
+                let id = b.next_id;
+                b.timers.insert(id, wake_at);
+                Ok(id)
+            })?;
             let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?; guest.set(3, guest_promise.restore(&ctx)?)?; guest.set(4, guest_error.restore(&ctx)?)?;
-            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?; native_fns.set(2, goat_can_batch)?; native_fns.set(3, goat_notify)?;
-            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2], __goatNotify = __natives[3]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}, () => {{ __screenResults.length = 0; }}, () => {{ try {{ return __screenResults.length ? __jsonStringify(__screenResults) : ''; }} catch (_) {{ return ''; }} }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; let reset_results: Function=functions.get(2)?; let read_results: Function=functions.get(3)?;
+            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?; native_fns.set(2, goat_can_batch)?; native_fns.set(3, goat_notify)?; native_fns.set(4, native_sleep)?;
+            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2], __goatNotify = __natives[3], __nativeSleep = __natives[4]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __sleep = (ms) => {{ if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) throw new ScreenError('invalid_argument', 'sleep(ms) requires a finite non-negative number of milliseconds; nothing was sent.', true); const id=__nativeSleep(ms); return new Promise((resolve,reject)=>pending.set(id,[() => resolve(undefined),reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}, () => {{ __screenResults.length = 0; }}, () => {{ try {{ return __screenResults.length ? __jsonStringify(__screenResults) : ''; }} catch (_) {{ return ''; }} }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; let reset_results: Function=functions.get(2)?; let read_results: Function=functions.get(3)?;
             let screen: Value = ctx.globals().get("screen")?;
+            let sleep_fn: Value = ctx.globals().get("sleep")?;
             let console: Value = ctx.globals().get("console")?;
             let goat: Value = ctx.globals().get("goat")?;
             let scope: rquickjs::Object = ctx.eval(CELL_SCOPE)?;
             ctx.eval::<(), _>(include_str!("freeze_intrinsics.js"))?;
-            Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt), Persistent::save(&ctx,reset_results), Persistent::save(&ctx,read_results), Persistent::save(&ctx,screen), Persistent::save(&ctx,console), Persistent::save(&ctx,goat), Persistent::save(&ctx,scope)))
+            Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt), Persistent::save(&ctx,reset_results), Persistent::save(&ctx,read_results), Persistent::save(&ctx,screen), Persistent::save(&ctx,sleep_fn), Persistent::save(&ctx,console), Persistent::save(&ctx,goat), Persistent::save(&ctx,scope)))
         })?;
         ctx.with(|ctx| -> rquickjs::Result<()> {
             ctx.globals().set("screen", screen.restore(&ctx)?)?;
+            ctx.globals().set("sleep", sleep_fn.restore(&ctx)?)?;
             ctx.globals().set("console", console.restore(&ctx)?)?;
             ctx.globals().set("goat", goat.restore(&ctx)?)?;
-            // After screen, console and goat, so all count as the runtime's own names.
+            // After screen, sleep, console and goat, so all count as the runtime's own names.
             ctx.eval::<(), _>(KEEP_DECLARATIONS)?;
             Ok(())
         })?;
@@ -1646,6 +1712,7 @@ fn evaluate(
         b.notify_count = 0;
         b.notify_bytes = 0;
         b.notifications_truncated = false;
+        b.timers.clear();
     }
     // GOAT v1 runs every cell as an async function body (ScreenCellScope.ts plainCell, called by
     // ScreenRunChild.ts startCell @ 916b5ccc1b2): return gives the cell's value, await works, and
@@ -1725,13 +1792,47 @@ fn evaluate(
                 if expired(end) {
                     return Err(rquickjs::Error::WouldBlock);
                 }
-                if engine.bridge.borrow().pending.is_empty() {
+                let due_timers: Vec<u64> = {
+                    let now = Instant::now();
+                    let mut b = engine.bridge.borrow_mut();
+                    let ready: Vec<u64> = b
+                        .timers
+                        .iter()
+                        .filter(|(_, wake)| **wake <= now)
+                        .map(|(tid, _)| *tid)
+                        .collect();
+                    for tid in &ready {
+                        b.timers.remove(tid);
+                    }
+                    ready
+                };
+                if !due_timers.is_empty() {
+                    for tid in due_timers {
+                        engine
+                            .dispatch
+                            .as_ref()
+                            .unwrap()
+                            .clone()
+                            .restore(&ctx)?
+                            .call::<_, ()>((tid, true, "", Option::<u64>::None))?;
+                    }
+                    continue;
+                }
+                let (has_pending, next_timer) = {
+                    let b = engine.bridge.borrow();
+                    (!b.pending.is_empty(), b.timers.values().copied().min())
+                };
+                if !has_pending && next_timer.is_none() {
                     return Err(rquickjs::Error::WouldBlock);
                 }
+                let wait_until = next_timer.map_or(end, |t| t.min(end));
                 engine.disarm_sync_slice();
-                let reply_read = input.read(Some(end));
+                let reply_read = input.read(Some(wait_until));
                 engine.arm_sync_slice(end);
                 let Some(reply) = reply_read.map_err(|_| rquickjs::Error::Unknown)? else {
+                    if !expired(end) && !engine.bridge.borrow().timers.is_empty() {
+                        continue;
+                    }
                     return Err(rquickjs::Error::WouldBlock);
                 };
                 if reply["t"] == "abort" {
@@ -1947,6 +2048,7 @@ fn evaluate(
             aborted_result["journalTruncated"] = json!(true);
         }
         b.pending.clear();
+        b.timers.clear();
         return aborted_result;
     }
     let suspended = engine.ctx.as_ref().unwrap().with(|ctx| {
@@ -2022,6 +2124,7 @@ fn evaluate(
         result["journalTruncated"] = json!(true);
     }
     b.pending.clear();
+    b.timers.clear();
     drop(b);
     if result["status"] != "completed"
         && let Some(partial) = read_partial_results(engine)
@@ -3033,5 +3136,111 @@ mod tests {
             ]),
             "{out}"
         );
+    }
+
+    #[test]
+    fn sleep_resolves_within_budget_clamps_to_deadline_and_rejects_invalid_args() {
+        let mut engine = Engine::new(0).unwrap();
+        let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+        let mut input = Input::empty();
+
+        // 1. Bounded sleep resolves cleanly via both global sleep() and screen.sleep().
+        let frame = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c-sleep-ok",
+            "code": "await sleep(10); await screen.sleep(5); return { slept: true };",
+            "deadlineMs": now_ms() + 2000
+        });
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits.clone(),
+            Instant::now() + Duration::from_secs(2),
+        );
+        assert_eq!(out["status"], "completed", "{out}");
+        assert_eq!(out["value"], json!({"slept": true}), "{out}");
+
+        // 2. Sleep longer than remaining cell deadline clamps cleanly within the cell budget.
+        let started = Instant::now();
+        let clamp_frame = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c-sleep-clamp",
+            "code": "await sleep(30000); return 'clamped';",
+            "deadlineMs": now_ms() + 150
+        });
+        let out_clamp = evaluate(
+            &mut engine,
+            &mut input,
+            &clamp_frame,
+            limits.clone(),
+            started + Duration::from_millis(150),
+        );
+        assert_eq!(out_clamp["status"], "completed", "{out_clamp}");
+        assert_eq!(out_clamp["value"], json!("clamped"), "{out_clamp}");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "clamped sleep must finish well within remaining cell deadline"
+        );
+
+        // 3. Invalid arguments (negative, NaN, non-number) fail closed with invalid_argument.
+        let bad_frame = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c-sleep-bad",
+            "code": "const codes = []; for (const arg of [-1, Number.NaN, '10']) { try { await sleep(arg); } catch (e) { codes.push(e.code); } } return codes;",
+            "deadlineMs": now_ms() + 2000
+        });
+        let out_bad = evaluate(
+            &mut engine,
+            &mut input,
+            &bad_frame,
+            limits,
+            Instant::now() + Duration::from_secs(2),
+        );
+        assert_eq!(out_bad["status"], "completed", "{out_bad}");
+        assert_eq!(
+            out_bad["value"],
+            json!(["invalid_argument", "invalid_argument", "invalid_argument"]),
+            "{out_bad}"
+        );
+        assert!(engine.bridge.borrow().timers.is_empty());
+    }
+
+    #[test]
+    fn host_abort_wakes_active_sleep_immediately_and_clears_timers() {
+        let mut engine = Engine::new(0).unwrap();
+        let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+        let abort_frame = format!(
+            "{}\n",
+            json!({"t": "abort", "cellId": "c-sleep-abort", "reason": "user_stopped"})
+        );
+        let mut input = Input::from_bytes(abort_frame.into_bytes());
+        let frame = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c-sleep-abort",
+            "code": "await sleep(30000); return 'never';",
+            "deadlineMs": now_ms() + 30000
+        });
+        let started = Instant::now();
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits,
+            started + Duration::from_secs(30),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "host abort must wake active sleep immediately, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(out["status"], "aborted", "{out}");
+        assert_eq!(out["poisoned"], true, "{out}");
+        assert_eq!(out["abortReason"], "user_stopped", "{out}");
+        assert!(engine.bridge.borrow().timers.is_empty());
     }
 }

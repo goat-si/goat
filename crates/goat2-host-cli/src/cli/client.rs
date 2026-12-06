@@ -154,6 +154,59 @@ fn is_approval_reason(reason: &str) -> bool {
     )
 }
 
+/// Discovers and verifies the running local `goat2-host` for `data_dir`, returning
+/// `(port, bearer_token)` after checking `host.json` permissions and `/health` identity.
+pub(crate) async fn discover_verified_host(data_dir: &Path) -> Result<(u16, String), CliOutcome> {
+    let host_json_path = data_dir.join("host.json");
+    validate_credential_file(&host_json_path)?;
+
+    let record = crate::server::read_host_json(&host_json_path)
+        .ok_or_else(|| CliOutcome::error("host_not_running", "host.json could not be parsed"))?;
+    if record.instance.is_empty() {
+        return Err(CliOutcome::error(
+            "host_not_running",
+            "host.json is from an older goat2-host (missing instance)",
+        ));
+    }
+
+    let wanted = std::fs::canonicalize(data_dir)
+        .map_err(|_| CliOutcome::error("host_not_running", "data directory does not exist"))?;
+    let same_dir =
+        |dir: &str| !dir.is_empty() && std::fs::canonicalize(dir).is_ok_and(|d| d == wanted);
+    if !same_dir(&record.data_dir) {
+        return Err(CliOutcome::error(
+            "host_not_running",
+            "host.json names a different data directory",
+        ));
+    }
+
+    let port = record.port;
+    let health = tokio::task::spawn_blocking(move || crate::server::get_health(port))
+        .await
+        .map_err(|_| CliOutcome::error("host_not_running", "health check task failed"))?
+        .ok_or_else(|| {
+            CliOutcome::error("host_not_running", "goat2-host is not answering on /health")
+        })?;
+
+    let same_host = health["instance"].as_str() == Some(record.instance.as_str())
+        && health["pid"].as_u64() == Some(u64::from(record.pid))
+        && health["dataDir"].as_str().is_some_and(same_dir);
+    if !same_host {
+        return Err(CliOutcome::error(
+            "host_mismatch",
+            "another server is answering on the host port",
+        ));
+    }
+
+    let token = record.token.filter(|t| !t.is_empty()).ok_or_else(|| {
+        CliOutcome::error(
+            "missing_host_credential",
+            "host.json does not contain a host credential",
+        )
+    })?;
+    Ok((port, token))
+}
+
 /// Verified WebSocket client connected to a single local `goat2-host`.
 pub struct HostClient {
     ws: WsStream,
@@ -164,54 +217,7 @@ pub struct HostClient {
 impl HostClient {
     /// Discovers, verifies, and connects to the running `goat2-host` for `data_dir`.
     pub async fn connect(data_dir: &Path) -> Result<Self, CliOutcome> {
-        let host_json_path = data_dir.join("host.json");
-        validate_credential_file(&host_json_path)?;
-
-        let record = crate::server::read_host_json(&host_json_path).ok_or_else(|| {
-            CliOutcome::error("host_not_running", "host.json could not be parsed")
-        })?;
-        if record.instance.is_empty() {
-            return Err(CliOutcome::error(
-                "host_not_running",
-                "host.json is from an older goat2-host (missing instance)",
-            ));
-        }
-
-        let wanted = std::fs::canonicalize(data_dir)
-            .map_err(|_| CliOutcome::error("host_not_running", "data directory does not exist"))?;
-        let same_dir =
-            |dir: &str| !dir.is_empty() && std::fs::canonicalize(dir).is_ok_and(|d| d == wanted);
-        if !same_dir(&record.data_dir) {
-            return Err(CliOutcome::error(
-                "host_not_running",
-                "host.json names a different data directory",
-            ));
-        }
-
-        let port = record.port;
-        let health = tokio::task::spawn_blocking(move || crate::server::get_health(port))
-            .await
-            .map_err(|_| CliOutcome::error("host_not_running", "health check task failed"))?
-            .ok_or_else(|| {
-                CliOutcome::error("host_not_running", "goat2-host is not answering on /health")
-            })?;
-
-        let same_host = health["instance"].as_str() == Some(record.instance.as_str())
-            && health["pid"].as_u64() == Some(u64::from(record.pid))
-            && health["dataDir"].as_str().is_some_and(same_dir);
-        if !same_host {
-            return Err(CliOutcome::error(
-                "host_mismatch",
-                "another server is answering on the host port",
-            ));
-        }
-
-        let token = record.token.filter(|t| !t.is_empty()).ok_or_else(|| {
-            CliOutcome::error(
-                "missing_host_credential",
-                "host.json does not contain a host credential",
-            )
-        })?;
+        let (port, token) = discover_verified_host(data_dir).await?;
         let secrets = vec![token.clone()];
 
         let ws_url = format!("ws://127.0.0.1:{port}/ws");
@@ -736,6 +742,10 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::Auth(_) => CliOutcome::error(
             "unsupported_dispatch",
             "auth commands must be executed via cli::domains::auth_cmd::execute_output",
+        ),
+        CliCommand::Repl(_) => CliOutcome::error(
+            "unsupported_dispatch",
+            "repl commands must be executed via cli::domains::repl_cmd::execute_output",
         ),
     }
 }
