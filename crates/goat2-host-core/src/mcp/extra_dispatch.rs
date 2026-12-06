@@ -2947,9 +2947,7 @@ fn is_full_access_user_thread(host: &Host, thread_id: &ThreadId) -> bool {
     host.store().card(thread_id).is_some_and(|card| {
         !host.card_in_plan_mode(&card)
             && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
-            && card.kind == goat2_contracts::ThreadKind::User
-            && card.parent.is_none()
-            && card.bot_id.is_none()
+            && crate::cua::desk::person_facing_thread(&card)
     })
 }
 
@@ -6952,6 +6950,164 @@ mod tests {
             fold.open_requests.is_empty(),
             "FullAccess computer_use.request/update must open 0 approval requests: {:?}",
             fold.open_requests
+        );
+    }
+
+    /// A new bot's thread with its first run started by `input` (None: the person's own
+    /// send_input from Desktop/Web/Mobile), and the MCP caller of that run.
+    async fn bot_thread_caller(
+        host: &Host,
+        codex: &FakeEngine,
+        key: &str,
+        input: Option<crate::core::actor::NewInput>,
+    ) -> (ThreadId, Caller) {
+        let reply = host
+            .command(ClientFrame::CreateBot {
+                req_id: format!("req-{key}"),
+                client_request_id: format!("cid-{key}"),
+                name: format!("Bot {key}"),
+                purpose: "CUA test".into(),
+                face: goat2_contracts::BotFace {
+                    shape: "circle".into(),
+                    color: "#225588".into(),
+                    goat: false,
+                },
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-6.1-terra".into(),
+                    options: None,
+                },
+                approved_fallbacks: None,
+            })
+            .await
+            .expect("create bot");
+        let id = host
+            .bot(&reply.bot_id.expect("bot id"))
+            .expect("bot exists")
+            .session_thread_id;
+        match input {
+            None => {
+                host.command(
+                    serde_json::from_value(json!({
+                        "type": "send_input",
+                        "reqId": format!("in-{key}"),
+                        "clientRequestId": format!("send-{key}"),
+                        "threadId": id,
+                        "text": "open Calendar and find 493",
+                        "mode": "followup"
+                    }))
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            }
+            Some(input) => {
+                crate::core::commands::ask(host, &id, |tx| {
+                    crate::core::actor::Msg::Input(input, tx)
+                })
+                .await
+                .expect("input accepted");
+            }
+        }
+        let start = Instant::now();
+        let token = loop {
+            let token = codex.calls().into_iter().rev().find_map(|c| match c {
+                crate::engine::fake::FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if thread_id == id => Some(mcp_token),
+                _ => None,
+            });
+            if let Some(token) = token {
+                break token;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let grant = host.grant(&token).expect("token valid");
+        let start = Instant::now();
+        let caller = loop {
+            if let Ok(c) = host.caller(&grant).await {
+                break c;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        (id, caller)
+    }
+
+    /// Owner 2026-12-06 (IMG_3251): the person asked their bot to use Calendar. On the bot's
+    /// full-access thread a person-started run gets Computer Use with 0 approval prompts; an
+    /// agent's send on a bot thread still needs a person.
+    #[tokio::test]
+    async fn computer_use_request_auto_admits_person_runs_on_full_access_bot_thread_only() {
+        let (host, codex, _dir) = make_host_with_desk(Some(Arc::new(HostDesk::default()))).await;
+        let (bot, caller) = bot_thread_caller(&host, &codex, "bot-person", None).await;
+        assert!(caller_person_started(&host, &caller).await);
+        assert!(is_full_access_user_thread(&host, &bot));
+        let req = handle_host(
+            &host,
+            &caller,
+            "computer_use.request",
+            json!({
+                "purpose": "Find 493 in Calendar",
+                "apps": ["com.apple.iCal"],
+                "clientRequestId": "cua-bot-1"
+            }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value, .. } = req else {
+            panic!("expected immediate Ok on a person's full-access bot run, got {req:?}");
+        };
+        assert_eq!(value["granted"], json!(true));
+        assert_eq!(value["apps"], json!(["com.apple.iCal"]));
+        let excluded = handle_host(
+            &host,
+            &caller,
+            "computer_use.request",
+            json!({ "purpose": "Inspect secrets", "apps": ["com.1password.1password"] }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            excluded,
+            SurfaceResult::Error { ref error } if error.reason == "app_excluded"
+        ));
+        assert!(host.store().fold(&bot).unwrap().open_requests.is_empty());
+
+        let agent_sent = crate::core::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(ThreadId::new("other-agent")),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            text: "open Calendar".into(),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            mode: None,
+            client_request_id: "agent-send-bot".into(),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        let (_, agent_caller) =
+            bot_thread_caller(&host, &codex, "bot-agent", Some(agent_sent)).await;
+        assert!(!caller_person_started(&host, &agent_caller).await);
+        let req = handle_host(
+            &host,
+            &agent_caller,
+            "computer_use.request",
+            json!({ "purpose": "Agent CUA", "apps": ["com.apple.iCal"] }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(req, SurfaceResult::NeedsHuman { .. }),
+            "an agent-sent bot run must need a person, got {req:?}"
         );
     }
 

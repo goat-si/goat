@@ -646,18 +646,27 @@ pub fn always_allowed_apps_in<'a>(
     apps
 }
 
+/// Whether `card` is a thread a person talks to directly: a top-level person thread or a bot's
+/// own thread (main or member), never a child, worker or a bot's channel conversation (those
+/// have a parent). Owner 2026-12-06 (IMG_3251): a person who asks their bot for Computer Use is
+/// treated like one asking on their own thread; whether a given run was the person's is
+/// [person_started_in]'s question.
+pub fn person_facing_thread(card: &ThreadCard) -> bool {
+    card.parent.is_none() && matches!(card.kind, ThreadKind::User | ThreadKind::Bot)
+}
+
 /// Whether `run` of the thread `card` was started by a person (owner 2026-12-01: only such runs
-/// inherit Always allow). Fails closed: the thread must be a person's own (kind user, no parent,
-/// no bot), and every input in the run's run.started (at least one) must be an input the person
-/// typed (InputSource::User, kind None, not created by an agent or the system, not through MCP or
-/// a provider). A mixed batch containing any non-person input, or a run the log does not show, is
-/// not person-started.
+/// inherit Always allow). Fails closed: the thread must be one a person talks to directly
+/// ([person_facing_thread]), and every input in the run's run.started (at least one) must be an
+/// input the person typed (InputSource::User, kind None, not created by an agent or the system,
+/// not through MCP or a provider). A mixed batch containing any non-person input, or a run the
+/// log does not show, is not person-started.
 pub fn person_started_in<'a>(
     card: &ThreadCard,
     events: impl IntoIterator<Item = &'a LogEvent>,
     run: &RunId,
 ) -> bool {
-    if card.kind != ThreadKind::User || card.parent.is_some() || card.bot_id.is_some() {
+    if !person_facing_thread(card) {
         return false;
     }
     let mut person_inputs = std::collections::HashSet::new();
@@ -1115,9 +1124,7 @@ impl ApprovalDesk for HostDesk {
             !host.is_thread_in_plan_mode(thread)
                 && host.store().card(thread).is_some_and(|card| {
                     card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
-                        && card.kind == ThreadKind::User
-                        && card.parent.is_none()
-                        && card.bot_id.is_none()
+                        && person_facing_thread(&card)
                 })
         })
     }
@@ -2196,26 +2203,53 @@ mod tests {
         let lines = host.store().read_after(&t, 0).unwrap();
         let events: Vec<LogEvent> = lines.iter().map(|l| l.event.clone()).collect();
         assert!(person_started_in(&card, events.iter(), &run));
+        // Owner 2026-12-06 (IMG_3251): a person's own message on a bot's top-level thread is
+        // person-started like one on their own thread; a bot thread under a parent (a Slack
+        // conversation) and a worker never are.
         let mut bot = card.clone();
         bot.kind = ThreadKind::Bot;
-        assert!(!person_started_in(&bot, events.iter(), &run));
+        bot.bot_id = Some(goat2_contracts::BotId::new("bot_goat"));
+        assert!(person_started_in(&bot, events.iter(), &run));
+        let mut bot_child = bot.clone();
+        bot_child.parent = Some(goat2_contracts::ParentRef {
+            thread_id: ThreadId::new("bot-session"),
+            by_item_id: goat2_contracts::ItemId::new("slack-1"),
+        });
+        assert!(!person_started_in(&bot_child, events.iter(), &run));
         let mut worker = card.clone();
         worker.kind = ThreadKind::Worker;
         assert!(!person_started_in(&worker, events.iter(), &run));
-        let not_typed = |change: &dyn Fn(&mut goat2_contracts::InputAccepted)| {
-            let events: Vec<LogEvent> = events
-                .iter()
-                .cloned()
-                .map(|e| match e {
-                    LogEvent::InputAccepted(mut i) => {
-                        change(&mut i);
-                        LogEvent::InputAccepted(i)
-                    }
-                    other => other,
-                })
-                .collect();
-            person_started_in(&card, events.iter(), &run)
-        };
+        let not_typed_on =
+            |card: &ThreadCard, change: &dyn Fn(&mut goat2_contracts::InputAccepted)| {
+                let events: Vec<LogEvent> = events
+                    .iter()
+                    .cloned()
+                    .map(|e| match e {
+                        LogEvent::InputAccepted(mut i) => {
+                            change(&mut i);
+                            LogEvent::InputAccepted(i)
+                        }
+                        other => other,
+                    })
+                    .collect();
+                person_started_in(card, events.iter(), &run)
+            };
+        let not_typed =
+            |change: &dyn Fn(&mut goat2_contracts::InputAccepted)| not_typed_on(&card, change);
+        // The same non-person inputs on the bot's thread (a schedule or wake, an agent's send,
+        // a child's report, a merge-back, an MCP send) are not person-started either.
+        assert!(!not_typed_on(&bot, &|i| i.from = InputSource::System));
+        assert!(!not_typed_on(&bot, &|i| i.from = InputSource::Child {
+            thread_id: ThreadId::new("child")
+        }));
+        assert!(!not_typed_on(&bot, &|i| i.created_by = Some(Actor::Agent)));
+        assert!(!not_typed_on(&bot, &|i| i.creation_source = Some(CreationSource::Mcp)));
+        assert!(!not_typed_on(&bot, &|i| i.sender_thread_id =
+            Some(ThreadId::new("parent"))));
+        assert!(!not_typed_on(&bot, &|i| i.kind =
+            Some(goat2_contracts::InputKind::MergeBack)));
+        // IMG_3251: the person typed to their bot from the phone.
+        assert!(not_typed_on(&bot, &|i| i.creation_source = Some(CreationSource::Mobile)));
         assert!(!not_typed(&|i| i.from = InputSource::System));
         assert!(!not_typed(&|i| i.created_by = Some(Actor::Agent)));
         assert!(!not_typed(
@@ -3408,7 +3442,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn full_access_desk_denies_bot_or_child_threads_and_honors_same_run_decline() {
+    async fn full_access_desk_denies_child_threads_and_honors_same_run_decline() {
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::cua::engine::CuaAppEngine;
@@ -3579,6 +3613,314 @@ mod tests {
             .await
             .expect_err("same-run decline must beat FullAccess");
         assert_eq!(denied_err.code(), "app_denied");
+    }
+
+    /// Owner 2026-12-06 (IMG_3251): a person who messages their bot (main or member) and asks
+    /// for Computer Use gets the full-access auto-admit a top-level person thread gets. A run on
+    /// that same bot thread that no person started (a schedule, a wake, an agent's send, a
+    /// child's report), a worker under the bot, Plan mode, an excluded app and a same-run
+    /// Decline still stop.
+    #[tokio::test]
+    async fn full_access_bot_thread_auto_admits_person_runs_only() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::core::actor::{Msg, NewInput};
+        use crate::cua::engine::CuaAppEngine;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use goat2_contracts::RuntimeMode;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let desk = Arc::new(HostDesk::default());
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        opts.cua_desk = Some(desk.clone());
+        opts.plan_mode_enabled = true;
+        let codex = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        codex.set_supports_plan_mode(true);
+        codex.set_probe(Ok(serde_json::from_value(serde_json::json!({"installed":true,"version":"1.0.0","status":"ready","auth":{"status":"authenticated","type":"chatgpt"},"models":[],"checkedAt":"2026-11-29T00:00:00Z"})).unwrap()));
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(codex),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let cmd = |v: serde_json::Value| serde_json::from_value(v).unwrap();
+        host.command(cmd(
+            serde_json::json!({"type":"refresh_providers","reqId":"r","clientRequestId":"refresh"}),
+        ))
+        .await
+        .unwrap();
+
+        let new_bot = |key: &'static str| {
+            let host = host.clone();
+            async move {
+                let reply = host
+                    .command(goat2_contracts::ClientFrame::CreateBot {
+                        req_id: format!("req-{key}"),
+                        client_request_id: format!("cid-{key}"),
+                        name: format!("Bot {key}"),
+                        purpose: "CUA test".into(),
+                        face: goat2_contracts::BotFace {
+                            shape: "circle".into(),
+                            color: "#225588".into(),
+                            goat: false,
+                        },
+                        model_selection: goat2_contracts::ModelSelection {
+                            instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
+                            model: "m".into(),
+                            options: None,
+                        },
+                        approved_fallbacks: None,
+                    })
+                    .await
+                    .expect("create bot");
+                let bot = host
+                    .bot(&reply.bot_id.expect("bot id"))
+                    .expect("bot exists");
+                let card = host.store().card(&bot.session_thread_id).unwrap();
+                // A bot's thread is top-level and starts in full access (docs/DECISIONS.md).
+                assert_eq!(card.kind, ThreadKind::Bot);
+                assert!(card.parent.is_none());
+                assert_eq!(card.engine.runtime_mode, RuntimeMode::FullAccess);
+                bot.session_thread_id
+            }
+        };
+        let wait_run = |tid: ThreadId| {
+            let host = host.clone();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        let lines = host.store().read_after(&tid, 0).unwrap();
+                        if let Some(run) = lines.iter().find_map(|l| match &l.event {
+                            LogEvent::RunStarted(s) => Some(s.run_id.clone()),
+                            _ => None,
+                        }) && host.runtime_of(&tid).and_then(|rt| rt.active_run).is_some()
+                        {
+                            return run;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .expect("run started")
+            }
+        };
+        let person_send = |tid: ThreadId, key: &'static str| {
+            let host = host.clone();
+            async move {
+                host.command(cmd(serde_json::json!({
+                    "type": "send_input",
+                    "reqId": format!("in-{key}"),
+                    "clientRequestId": format!("send-{key}"),
+                    "threadId": tid,
+                    "text": "open Calendar and find 493",
+                    "mode": "followup"
+                })))
+                .await
+                .unwrap();
+            }
+        };
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        let mk_ctx = |thread: &ThreadId, run: &RunId| AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
+            thread: thread.clone(),
+            run_id: run.clone(),
+            turn_id: "turn-1".into(),
+            cell_id: "cell-1".into(),
+            call_id: 1,
+            binding: None,
+            target_ref: None,
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        };
+        let launch = |thread: &ThreadId, run: &RunId, app: &str| {
+            engine.call(
+                mk_ctx(thread, run),
+                AppMethod::LaunchApp,
+                serde_json::json!({ "bundle_id": app }),
+            )
+        };
+
+        // 1) The person's message on the bot's thread: Calendar is admitted with 0 approvals.
+        let bot = new_bot("person").await;
+        person_send(bot.clone(), "person").await;
+        let run = wait_run(bot.clone()).await;
+        assert!(desk.person_started(&bot, &run).await);
+        assert!(desk.full_access(&bot).await);
+        let err = launch(&bot, &run, "com.apple.iCal")
+            .await
+            .expect_err("no driver attached");
+        assert_eq!(
+            err.code(),
+            "computer_use_driver_missing",
+            "a person's full-access bot run must skip app approval: {err:?}"
+        );
+        assert!(host.store().fold(&bot).unwrap().open_requests.is_empty());
+
+        // Excluded apps stay refused on the bot's thread.
+        let err = launch(&bot, &run, "com.1password.1password")
+            .await
+            .expect_err("excluded app");
+        assert_eq!(err.code(), "app_excluded");
+
+        // A same-run Decline beats full access on the bot's thread.
+        desk.ask(&bot, &run, "com.apple.TextEdit").await.unwrap();
+        host.command(cmd(serde_json::json!({
+            "type": "resolve_request",
+            "reqId": "res-bot-deny",
+            "clientRequestId": "res-bot-deny-key",
+            "threadId": bot,
+            "requestId": request_id(&bot, &run, "com.apple.TextEdit"),
+            "outcome": "decline"
+        })))
+        .await
+        .unwrap();
+        let err = launch(&bot, &run, "com.apple.TextEdit")
+            .await
+            .expect_err("declined");
+        assert_eq!(err.code(), "app_denied");
+
+        // 2) Runs on a bot's thread that no person started still ask.
+        let not_person: [(&'static str, NewInput); 3] = [
+            (
+                "scheduled",
+                NewInput {
+                    caller_run: None,
+                    from: InputSource::System,
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    text: "scheduled: open Calendar".into(),
+                    attachments: Vec::new(),
+                    context_records: Vec::new(),
+                    mode: None,
+                    client_request_id: "wake-scheduled".into(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                    model_override: None,
+                },
+            ),
+            (
+                "agent",
+                NewInput {
+                    caller_run: None,
+                    from: InputSource::System,
+                    created_by: Some(Actor::Agent),
+                    sender_thread_id: Some(ThreadId::new("other-agent")),
+                    creation_source: Some(CreationSource::Mcp),
+                    text: "agent: open Calendar".into(),
+                    attachments: Vec::new(),
+                    context_records: Vec::new(),
+                    mode: None,
+                    client_request_id: "wake-agent".into(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                    model_override: None,
+                },
+            ),
+            (
+                "child",
+                NewInput {
+                    caller_run: None,
+                    from: InputSource::Child {
+                        thread_id: ThreadId::new("child-of-bot"),
+                    },
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    text: "child reported".into(),
+                    attachments: Vec::new(),
+                    context_records: Vec::new(),
+                    mode: None,
+                    client_request_id: "wake-child".into(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                    model_override: None,
+                },
+            ),
+        ];
+        for (key, input) in not_person {
+            let tid = new_bot(key).await;
+            crate::core::commands::ask(&host, &tid, |tx| Msg::Input(input, tx))
+                .await
+                .expect("input accepted");
+            let run = wait_run(tid.clone()).await;
+            assert!(
+                !desk.person_started(&tid, &run).await,
+                "{key} run must not be person-started"
+            );
+            let err = launch(&tid, &run, "com.apple.iCal")
+                .await
+                .expect_err("needs approval");
+            assert_eq!(err.code(), "app_needs_approval", "{key} run must ask");
+        }
+
+        // 3) A full-access worker under the bot's thread still asks.
+        let worker = host
+            .command(cmd(serde_json::json!({
+                "type": "start_thread",
+                "reqId": "s-bot-worker",
+                "clientRequestId": "start-bot-worker",
+                "kind": "worker",
+                "parent": bot,
+                "title": "bot-worker",
+                "runtimeMode": "full-access",
+                "modelSelection": {"instanceId": "codex", "model": "m"}
+            })))
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        person_send(worker.clone(), "bot-worker").await;
+        let worker_run = wait_run(worker.clone()).await;
+        assert!(!desk.full_access(&worker).await);
+        let err = launch(&worker, &worker_run, "com.apple.iCal")
+            .await
+            .expect_err("needs approval");
+        assert_eq!(err.code(), "app_needs_approval");
+
+        // 4) Plan mode on a full-access bot thread refuses Computer Use.
+        let mut engine_cfg = host.store().card(&bot).unwrap().engine;
+        engine_cfg.interaction_mode = Some(goat2_contracts::ProviderInteractionMode::Plan);
+        let plan = crate::core::commands::create_thread(
+            &host,
+            None,
+            crate::core::commands::NewThread {
+                kind: ThreadKind::Bot,
+                title: "plan bot".into(),
+                bot_id: Some(goat2_contracts::BotId::new("bot_plan_probe")),
+                parent: None,
+                launched_by: None,
+                bot_work_kind: None,
+                side_chat_of: None,
+                engine: engine_cfg,
+                project_id: None,
+            },
+        )
+        .unwrap()
+        .id;
+        person_send(plan.clone(), "plan-bot").await;
+        let plan_run = wait_run(plan.clone()).await;
+        assert!(!desk.full_access(&plan).await);
+        let err = launch(&plan, &plan_run, "com.apple.iCal")
+            .await
+            .expect_err("plan mode");
+        assert_eq!(err.code(), "plan_mode_read_only");
     }
 
     #[test]
