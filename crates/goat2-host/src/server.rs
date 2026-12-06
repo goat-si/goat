@@ -912,6 +912,10 @@ async fn start_inner(
             ui_token.clone(),
             http_guard.clone(),
         ))
+        .merge(goat2_host_ws::auth_routing_router(
+            (Arc::new(host.clone()), host.inner.settings.clone()),
+            (data_dir.clone(), ui_token.clone(), http_guard.clone()),
+        ))
         .merge(crate::assets::router(host.inner.assets.clone()))
         .merge(crate::assets::upload_router(host.inner.uploads.clone()))
         .merge(code_cell_scripts_router(host.clone(), http_guard.clone()));

@@ -7174,6 +7174,7 @@ export const host_frame__settings = {
     "automaticGitFetchInterval": 30000,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
+    "cliProxyEnabled": false,
     "computerUseEnabled": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
@@ -7235,6 +7236,7 @@ export const host_frame__settings = {
       "worktreeSnapshotDays": 30,
       "worktreeUnchanged": false
     },
+    "tailscaleProxyRouting": false,
     "textGenerationModelSelection": {
       "instanceId": "codex",
       "model": "gpt-6-luna",
@@ -7793,6 +7795,7 @@ export const host_settings_file__example = {
     "automaticGitFetchInterval": 30000,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
+    "cliProxyEnabled": false,
     "computerUseEnabled": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
@@ -7854,6 +7857,7 @@ export const host_settings_file__example = {
       "worktreeSnapshotDays": 30,
       "worktreeUnchanged": false
     },
+    "tailscaleProxyRouting": false,
     "textGenerationModelSelection": {
       "instanceId": "claude",
       "model": "example"
@@ -7870,6 +7874,7 @@ export const host_settings_file__future_values = {
     "automaticGitFetchInterval": 30000,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
+    "cliProxyEnabled": false,
     "computerUseEnabled": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
@@ -7947,6 +7952,7 @@ export const host_settings_file__future_values = {
       "worktreeSnapshotDays": 30,
       "worktreeUnchanged": false
     },
+    "tailscaleProxyRouting": false,
     "textGenerationModelSelection": {
       "instanceId": "claude",
       "model": "example"

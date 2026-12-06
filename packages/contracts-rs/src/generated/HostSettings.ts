@@ -178,4 +178,18 @@ sidebarAutoSettleOnMerge?: boolean,
  * `sidebarAutoSettleKeepPullRequests`, `packages/contracts/src/settings.ts:1274` @
  * `064e2b2814d`). Default false.
  */
-sidebarAutoSettleKeepPullRequests?: boolean, };
+sidebarAutoSettleKeepPullRequests?: boolean,
+/**
+ * Opt-in flag permitting Tailscale tailnet addresses (`100.64.0.0/10`, `*.ts.net`) for the
+ * optional secondary CLI proxy. Managed relays always keep `allowProxy: false`. Default false.
+ */
+tailscaleProxyRouting?: boolean,
+/**
+ * Whether the optional secondary CLI proxy is enabled on this host. Strictly isolated from
+ * OpenCodex, which remains primary and never receives CLI proxy env vars. Default false.
+ */
+cliProxyEnabled?: boolean,
+/**
+ * Optional loopback or Tailscale endpoint URL for the secondary CLI proxy. Default None.
+ */
+cliProxyEndpoint?: string, };

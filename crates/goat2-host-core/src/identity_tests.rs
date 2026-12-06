@@ -43,6 +43,10 @@ fn probes(tailscale: TailscaleRead, label: &'static str) -> Arc<dyn IdentityProb
 fn tailnet(user: &str, peers: &[&str]) -> TailscaleRead {
     TailscaleRead {
         state: TailscaleState::Running,
+        status_reason: goat2_fleet::naming::TailscaleStatusReason::Running,
+        self_ipv4: None,
+        magic_dns: None,
+        https_serve_enabled: false,
         user_display_name: Some(user.into()),
         peer_host_names: peers.iter().map(|p| (*p).to_owned()).collect(),
         peers: Vec::new(),

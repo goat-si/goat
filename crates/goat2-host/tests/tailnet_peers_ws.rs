@@ -29,6 +29,10 @@ impl IdentityProbes for Tailnet {
         let peers = self.0.lock().unwrap().clone();
         TailscaleRead {
             state: TailscaleState::Running,
+            status_reason: goat2_fleet::naming::TailscaleStatusReason::Running,
+            self_ipv4: None,
+            magic_dns: None,
+            https_serve_enabled: false,
             user_display_name: None,
             peer_host_names: peers.iter().map(|p| p.host_name.clone()).collect(),
             peers,

@@ -229,6 +229,20 @@ pub struct HostSettings {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub sidebar_auto_settle_keep_pull_requests: bool,
+    /// Opt-in flag permitting Tailscale tailnet addresses (`100.64.0.0/10`, `*.ts.net`) for the
+    /// optional secondary CLI proxy. Managed relays always keep `allowProxy: false`. Default false.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub tailscale_proxy_routing: bool,
+    /// Whether the optional secondary CLI proxy is enabled on this host. Strictly isolated from
+    /// OpenCodex, which remains primary and never receives CLI proxy env vars. Default false.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub cli_proxy_enabled: bool,
+    /// Optional loopback or Tailscale endpoint URL for the secondary CLI proxy. Default None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cli_proxy_endpoint: Option<String>,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -358,6 +372,9 @@ impl Default for HostSettings {
             automatic_git_fetch_interval: DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS,
             sidebar_auto_settle_on_merge: true,
             sidebar_auto_settle_keep_pull_requests: false,
+            tailscale_proxy_routing: false,
+            cli_proxy_enabled: false,
+            cli_proxy_endpoint: None,
         }
     }
 }
@@ -454,6 +471,12 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         sidebar_auto_settle_on_merge: bool,
         #[serde(default)]
         sidebar_auto_settle_keep_pull_requests: bool,
+        #[serde(default)]
+        tailscale_proxy_routing: bool,
+        #[serde(default)]
+        cli_proxy_enabled: bool,
+        #[serde(default)]
+        cli_proxy_endpoint: Option<String>,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -490,6 +513,9 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         automatic_git_fetch_interval: f.automatic_git_fetch_interval,
         sidebar_auto_settle_on_merge: f.sidebar_auto_settle_on_merge,
         sidebar_auto_settle_keep_pull_requests: f.sidebar_auto_settle_keep_pull_requests,
+        tailscale_proxy_routing: f.tailscale_proxy_routing,
+        cli_proxy_enabled: f.cli_proxy_enabled,
+        cli_proxy_endpoint: f.cli_proxy_endpoint,
     })
 }
 
@@ -509,5 +535,44 @@ mod host_settings_file_version {
             )));
         }
         Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_v1_settings_file_defaults_routing_fields() {
+        let raw = r#"{"version":1,"settings":{}}"#;
+        let file: HostSettingsFile = serde_json::from_str(raw).expect("parse legacy v1 settings");
+        assert_eq!(file.version, HOST_SETTINGS_FILE_VERSION);
+        assert!(!file.settings.tailscale_proxy_routing);
+        assert!(!file.settings.cli_proxy_enabled);
+        assert_eq!(file.settings.cli_proxy_endpoint, None);
+    }
+
+    #[test]
+    fn routing_settings_round_trip_and_accept_null_endpoint() {
+        let raw_null = r#"{"version":1,"settings":{"tailscaleProxyRouting":true,"cliProxyEnabled":false,"cliProxyEndpoint":null}}"#;
+        let parsed: HostSettingsFile =
+            serde_json::from_str(raw_null).expect("parse null cliProxyEndpoint");
+        assert!(parsed.settings.tailscale_proxy_routing);
+        assert!(!parsed.settings.cli_proxy_enabled);
+        assert_eq!(parsed.settings.cli_proxy_endpoint, None);
+
+        let mut file = HostSettingsFile {
+            version: HOST_SETTINGS_FILE_VERSION,
+            settings: HostSettings::default(),
+        };
+        file.settings.tailscale_proxy_routing = true;
+        file.settings.cli_proxy_enabled = true;
+        file.settings.cli_proxy_endpoint = Some("http://127.0.0.1:8317".to_owned());
+        let json = serde_json::to_string(&file).expect("serialize settings");
+        assert!(json.contains("\"tailscaleProxyRouting\":true"));
+        assert!(json.contains("\"cliProxyEnabled\":true"));
+        assert!(json.contains("\"cliProxyEndpoint\":\"http://127.0.0.1:8317\""));
+        let back: HostSettingsFile = serde_json::from_str(&json).expect("round-trip settings");
+        assert_eq!(back, file);
     }
 }
