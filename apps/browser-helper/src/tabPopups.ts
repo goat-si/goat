@@ -44,7 +44,7 @@ export function scrubPopupUrl(raw: string): string {
       parsed.hash = "";
       return redactUrl(parsed.toString());
     }
-    return redactUrl(raw);
+    return redactUrl(raw.split(/[?#]/, 1)[0] ?? "");
   } catch {
     return "";
   }

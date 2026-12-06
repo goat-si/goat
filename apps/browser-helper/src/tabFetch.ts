@@ -2,6 +2,7 @@
 // Enforces URL egress policy + context CDP/SOCKS5 egress guard, caps body size and output length,
 // converts HTML to clean markdown/text, and redacts dynamic secrets before returning to callers.
 import { isAllowedNavigationUrl } from "./egressPolicy.ts";
+import { extractInlinePdfText, isPdfContentType } from "./inlinePdf.ts";
 import {
   createDynamicSecretRedactor,
   redactText,
@@ -71,6 +72,7 @@ export interface TabFetchContext {
   readonly remainingMs: () => number;
   readonly fitsValueBudget: (value: unknown) => boolean;
   readonly extraSecrets?: ReadonlyArray<string>;
+  readonly extractPdf?: boolean;
 }
 
 export async function executeTabFetch(
@@ -120,8 +122,19 @@ export async function executeTabFetch(
         ...(controller ? { signal: controller.signal } : {}),
       });
       const contentType = res.headers ? (res.headers.get("content-type") || "") : "";
+      const rawContentLength = res.headers ? Number(res.headers.get("content-length") || "") : NaN;
+      const isPdf = /^application\\/pdf(?:\\s*;|$)/i.test(contentType.trim());
+      const decodeBytes = (bytes) => {
+        if (!isPdf) return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+        let out = "";
+        for (let i = 0; i < bytes.byteLength; i += 8192) {
+          out += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.byteLength, i + 8192)));
+        }
+        return out;
+      };
       let truncated = false;
       let rawText = "";
+      let byteLength = 0;
       if (res.body && typeof res.body.getReader === "function") {
         const reader = res.body.getReader();
         const chunks = [];
@@ -142,17 +155,19 @@ export async function executeTabFetch(
         const merged = new Uint8Array(chunks.reduce((acc, c) => acc + c.byteLength, 0));
         let off = 0;
         for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
-        rawText = new TextDecoder("utf-8", { fatal: false }).decode(merged);
+        byteLength = Number.isFinite(rawContentLength) && rawContentLength > 0 ? rawContentLength : merged.byteLength;
+        rawText = decodeBytes(merged);
       } else {
         const buf = new Uint8Array(await res.arrayBuffer());
+        byteLength = Number.isFinite(rawContentLength) && rawContentLength > 0 ? rawContentLength : buf.byteLength;
         if (buf.byteLength > maxBytes) {
           truncated = true;
-          rawText = new TextDecoder("utf-8", { fatal: false }).decode(buf.subarray(0, maxBytes));
+          rawText = decodeBytes(buf.subarray(0, maxBytes));
         } else {
-          rawText = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+          rawText = decodeBytes(buf);
         }
       }
-      return { kind: "ok", url: res.url || targetUrl, status: res.status, ok: res.ok, contentType, body: rawText, truncated };
+      return { kind: "ok", url: res.url || targetUrl, status: res.status, ok: res.ok, contentType, body: rawText, byteLength, truncated };
     } catch (err) {
       return { kind: "err", message: String(err && err.message ? err.message : err), crossOrigin };
     } finally {
@@ -206,7 +221,21 @@ export async function executeTabFetch(
   const contentType = typeof rec["contentType"] === "string" ? rec["contentType"] : "";
   const rawBody = typeof rec["body"] === "string" ? rec["body"] : "";
   const isHtml = contentType.toLowerCase().includes("html") || /^\s*<!doctype\s+html/i.test(rawBody) || /^\s*<html\b/i.test(rawBody);
-  const rendered = isHtml ? renderHtmlBody(rawBody, format) : rawBody;
+  let rendered: string;
+  let pdfExtracted: boolean | undefined;
+  if (ctx.extractPdf === true && ok && (isPdfContentType(contentType) || rawBody.startsWith("%PDF-"))) {
+    const extracted = extractInlinePdfText(rawBody);
+    rendered = extracted ?? "";
+    pdfExtracted = extracted !== null;
+  } else {
+    rendered = isHtml ? renderHtmlBody(rawBody, format) : rawBody;
+  }
+  const byteLength =
+    typeof rec["byteLength"] === "number" && Number.isFinite(rec["byteLength"])
+      ? rec["byteLength"]
+      : pdfExtracted !== undefined
+        ? Buffer.byteLength(rawBody, "latin1")
+        : undefined;
   let text = scrubText(rendered);
   let truncated = rec["truncated"] === true;
   if (text.length > maxChars) {
@@ -221,6 +250,8 @@ export async function executeTabFetch(
     format,
     text,
     truncated,
+    ...(byteLength !== undefined ? { byteLength } : {}),
+    ...(pdfExtracted !== undefined ? { pdfExtracted } : {}),
   };
   return ctx.fitsValueBudget(result) ? { kind: "ok", value: result } : { kind: "refused", reason: "unavailable" };
 }

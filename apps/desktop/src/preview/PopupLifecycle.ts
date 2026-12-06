@@ -204,7 +204,9 @@ export interface ManagedPopupRegistry {
 }
 
 /** Lightweight in-memory popup tab registry exposing child popups with openerTabId to listTabs()/tab(). */
-export function createManagedPopupRegistry(): ManagedPopupRegistry {
+export function createManagedPopupRegistry(options?: {
+  readonly onUnregister?: (tabId: string) => void;
+}): ManagedPopupRegistry {
   const entries = new Map<string, ManagedPopupTabRecord>();
   return {
     registerPopup(record) {
@@ -212,6 +214,7 @@ export function createManagedPopupRegistry(): ManagedPopupRegistry {
     },
     unregisterPopup(tabId) {
       entries.delete(tabId);
+      options?.onUnregister?.(tabId);
     },
     listPopups(openerTabId) {
       const all = [...entries.values()];
@@ -401,6 +404,24 @@ export const createPreviewPopupLifecycle = (
       failClosedOnDnsError: options?.egress?.failClosedOnDnsError ?? true,
       ...(options?.onEgressBlocked ? { onBlocked: options.onEgressBlocked } : {}),
     });
+    let currentUrl = request.url;
+    const onPopupNavigate = (_event?: Electron.Event, navigatedUrl?: string) => {
+      let nextUrl = typeof navigatedUrl === "string" && navigatedUrl.length > 0 ? navigatedUrl : "";
+      if (!nextUrl) {
+        try {
+          nextUrl = contents.isDestroyed() ? "" : contents.getURL();
+        } catch {
+          nextUrl = "";
+        }
+      }
+      if (!nextUrl) return;
+      currentUrl = nextUrl;
+      try {
+        options?.registry?.updatePopup?.(tabId, { url: nextUrl });
+      } catch {
+        // Ignore registry update errors during teardown.
+      }
+    };
     const closed = () => {
       const current = popups.get(tabId);
       if (!current) return;
@@ -426,6 +447,8 @@ export const createPreviewPopupLifecycle = (
       try {
         contents.off("will-navigate", blockUnsafeNavigation);
         contents.off("will-redirect", blockUnsafeNavigation);
+        contents.off("did-navigate", onPopupNavigate);
+        contents.off("did-navigate-in-page", onPopupNavigate);
         contents.off("did-create-window", childCreated);
         contents.off("before-input-event", input);
         contents.off("destroyed", closed);
@@ -449,7 +472,7 @@ export const createPreviewPopupLifecycle = (
         tabId,
         openerTabId,
         webContents: contents,
-        url: request.url,
+        url: currentUrl,
         openerOrigin: lastOwnerOrigin,
         hidden: entry.hidden,
         adopted: entry.adopted,
@@ -471,6 +494,8 @@ export const createPreviewPopupLifecycle = (
     contents.setWindowOpenHandler((details) => open(contents, depth, inheritedOrigin, details));
     contents.on("will-navigate", blockUnsafeNavigation);
     contents.on("will-redirect", blockUnsafeNavigation);
+    contents.on("did-navigate", onPopupNavigate);
+    contents.on("did-navigate-in-page", onPopupNavigate);
     contents.on("did-create-window", childCreated);
     contents.on("before-input-event", input);
     contents.on("destroyed", closed);

@@ -10,38 +10,15 @@ import { createDocIdentityReader, createSecretFence, filterDraftElements } from 
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
-import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, MASK_LOOKAHEAD, finalizeObservation, HTTP_METHODS, LOG_BUFFER, logsSlots, observationSlots, type LogEntry, type LogKind, type ObservationLimits } from "./Observation.ts";
+import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalizeObservation, HTTP_METHODS, LOG_BUFFER, logsSlots, MASK_LOOKAHEAD, observationSlots, type LogEntry, type LogKind, type ObservationDraft, type ObservationLimits } from "./Observation.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { maskPendingDialogForThread, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
-import { createAutomationPopupActions } from "./AutomationPopupBridge.ts";
+import { createAutomationPopupActions, scrubPopupObservationDraft } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
-import {
-  admitLeaseCall,
-  AUTOMATION_PORT_VERSION,
-  CDP_ALLOWED_EVENTS,
-  EFFECTING_CDP_METHODS,
-  projectCdpEvent,
-  projectCdpResult,
-  type CdpLease,
-  createBoundedQueue,
-  createReceiptLedger,
-  deadlineClock,
-  relayDeadlinePassed,
-  DispatchExpiredError,
-  newAutomationEpoch,
-  refusal,
-  toAutomationNavState,
-  type AgentTabRef,
-  type AutomationController,
-  type AutomationEvent,
-  type AutomationPort,
-  type AutomationReceipt,
-  type AutomationRefusal,
-  type SurfaceResetReason,
-} from "./AutomationPort.ts";
+import { admitLeaseCall, AUTOMATION_PORT_VERSION, CDP_ALLOWED_EVENTS, createBoundedQueue, createReceiptLedger, deadlineClock, DispatchExpiredError, EFFECTING_CDP_METHODS, newAutomationEpoch, projectCdpEvent, projectCdpResult, refusal, relayDeadlinePassed, toAutomationNavState, type AgentTabRef, type AutomationController, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal, type CdpLease, type SurfaceResetReason } from "./AutomationPort.ts";
 
 /** Main -> renderer: open or close a thread's agent Browser tab (preview:agent-tab). */
 export interface AgentTabRenderer {
@@ -55,7 +32,7 @@ export interface AgentTabRenderer {
 
 /** A tab's debugger session (the shared ControlSession), as the lease sees it. */
 export interface AutomationCdpSession {
-  send(method: string, params: Record<string, unknown>): Promise<unknown>;
+  send(method: string, params: Record<string, unknown>, frameId?: string): Promise<unknown>;
   onEvent(listener: (method: string, params: unknown) => void): () => void;
   onDetach(listener: () => void): () => void;
   /** DevTools holds (or is opening on) the guest. */
@@ -72,6 +49,11 @@ export interface ObserveSources {
   /** Explicit completeness evidence required for automatic owner metadata. */
   readonly cookiesComplete?: boolean;
   readonly metadataSourcesComplete?: boolean;
+  /** Optional OOPIF stitcher wired to collectSafeOopifObservations (BD-201). */
+  readonly stitchOopifs?: (baseDraft: ObservationDraft) => Promise<{
+    readonly draft: ObservationDraft;
+    readonly sensitiveValues: ReadonlyArray<string>;
+  }>;
 }
 
 /** The Manager surface the port needs (runtime tab ids). */
@@ -98,15 +80,15 @@ export interface AutomationTabSource {
   captureRedactedPng?(runtimeTabId: string, options?: RedactedCaptureOptions): Promise<{ readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number; readonly mimeType?: "image/png" | "image/jpeg" } | "devtools_open" | "redaction_refused" | "capture_timeout" | "capture_surface_unavailable" | "unavailable" | null>;
   /** Safe internal DOM/action helpers gated by Manager.sessionFor. */
   querySelector?(runtimeTabId: string, selector: string): Promise<{ readonly backendNodeId: number | null } | "devtools_open" | "unavailable" | null>;
-  uploadFiles?(runtimeTabId: string, backendNodeId: number, files: ReadonlyArray<string>): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
-  selectOption?(runtimeTabId: string, backendNodeId: number, opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string> }): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
-  selectTextInNode?(runtimeTabId: string, backendNodeId: number, opts: { readonly text: string; readonly occurrence?: number; readonly prefix?: string; readonly suffix?: string; readonly selection?: "text" | "cursor_before" | "cursor_after" }): Promise<"ok" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
+  uploadFiles?(runtimeTabId: string, backendNodeId: number, files: ReadonlyArray<string>, frameId?: string): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
+  selectOption?(runtimeTabId: string, backendNodeId: number, opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly frameId?: string }): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
+  selectTextInNode?(runtimeTabId: string, backendNodeId: number, opts: { readonly text: string; readonly occurrence?: number; readonly prefix?: string; readonly suffix?: string; readonly selection?: "text" | "cursor_before" | "cursor_after"; readonly frameId?: string }): Promise<"ok" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
   evaluateExpression?(runtimeTabId: string, expression: string, timeoutMs: number): Promise<{ readonly value: unknown } | { readonly error: "evaluation_failed"; readonly syntaxError: boolean } | "devtools_open" | "unavailable" | "expired" | null>;
   fetchInTab?(runtimeTabId: string, url: string, opts: { readonly format?: "markdown" | "text"; readonly timeoutMs: number }): Promise<DomFetchOk | DomFetchError | "params_not_allowed" | "devtools_open" | "unavailable" | "expired" | null>;
   mainFrameLoaderId?(runtimeTabId: string): Promise<string | null>;
   mainFrameHistoryEntryId?(runtimeTabId: string): Promise<number | null>;
-  matchElementValue?(runtimeTabId: string, backendNodeId: number, expectedValue: string): Promise<{ readonly matches: boolean } | "redaction_refused" | "devtools_open" | "unavailable" | null>;
-  probeElementState?(runtimeTabId: string, backendNodeId: number): Promise<DomElementProbe | "devtools_open" | "unavailable" | null>;
+  matchElementValue?(runtimeTabId: string, backendNodeId: number, expectedValue: string, frameId?: string): Promise<{ readonly matches: boolean } | "redaction_refused" | "devtools_open" | "unavailable" | null>;
+  probeElementState?(runtimeTabId: string, backendNodeId: number, frameId?: string): Promise<DomElementProbe | "devtools_open" | "unavailable" | null>;
   probeDraggableAtPoint?(runtimeTabId: string, x: number, y: number, timeoutMs?: number): Promise<{ readonly draggable: boolean; readonly text: string } | "devtools_open" | "unavailable" | null>;
   fillSecretField?(runtimeTabId: string, backendNodeId: number | undefined, value: string, expectedOrigin: string, kind?: "secret" | "one_time_code"): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
   fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
@@ -200,6 +182,10 @@ interface AgentTab {
   closed: boolean;
   kept: boolean;
   keptReason?: string;
+  isPopup?: boolean;
+  openerTabId?: string;
+  adopted?: boolean;
+  hidden?: boolean;
 }
 
 export type AutomationPorts = ReturnType<typeof createAutomationPorts>;
@@ -341,27 +327,32 @@ export function createAutomationPorts(deps: {
 
   };
 
+  const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null) => {
+    if (tab.closed) return;
+    tab.closed = true;
+    tab.remoteHumanTakeover = false;
+    clearLiveControlTab(runtimeTabId);
+    fence.onTabClosed(runtimeTabId);
+    collabGuards.clearTab(runtimeTabId);
+    tab.logs?.stop();
+    tab.logs = undefined;
+    pendingLogs.delete(runtimeTabId);
+    ledger.forThread(tab.threadKey).forgetTab(runtimeTabId);
+    emit(runtimeTabId, tab, state, "closed");
+    agentTabs.delete(runtimeTabId);
+    const settle = pendingOpens.get(runtimeTabId);
+    if (settle) { pendingOpens.delete(runtimeTabId); settle(tab); }
+    const settleCommit = pendingInitialCommits.get(runtimeTabId);
+    if (settleCommit) { pendingInitialCommits.delete(runtimeTabId); settleCommit(); }
+  };
+
   const offTabs = deps.tabs.subscribe((runtimeTabId, state) => {
     const tab = agentTabs.get(runtimeTabId);
     if (tab === undefined || tab.closed) return;
     tab.seen = true;
     // A closed tab is gone from the store; its last event is the closed one.
     if (deps.tabs.state(runtimeTabId) === null) {
-      tab.closed = true;
-      tab.remoteHumanTakeover = false;
-      clearLiveControlTab(runtimeTabId);
-      fence.onTabClosed(runtimeTabId);
-      collabGuards.clearTab(runtimeTabId);
-      tab.logs?.stop();
-      tab.logs = undefined;
-      pendingLogs.delete(runtimeTabId);
-      ledger.forThread(tab.threadKey).forgetTab(runtimeTabId);
-      emit(runtimeTabId, tab, state, "closed");
-      agentTabs.delete(runtimeTabId);
-      const settle = pendingOpens.get(runtimeTabId);
-      if (settle) { pendingOpens.delete(runtimeTabId); settle(tab); }
-      const settleCommit = pendingInitialCommits.get(runtimeTabId);
-      if (settleCommit) { pendingInitialCommits.delete(runtimeTabId); settleCommit(); }
+      finalizeClosedTab(runtimeTabId, tab, state);
       return;
     }
     // The live indicator delimits input episodes; sticky ownership persists after idle.
@@ -634,12 +625,14 @@ export function createAutomationPorts(deps: {
           async () => {
             const popup = deps.tabs.getPopup?.(ref.tabId);
             if (popup) {
-              checked.tab.closed = true;
+              finalizeClosedTab(ref.tabId, checked.tab, checked.state);
               popup.close();
               return;
             }
             if (deps.renderer.close({ threadKey, tabId: checked.tab.tabId, ...(deadlineAt === undefined ? {} : { deadlineAt }) }) === false)
               throw new DispatchExpiredError();
+            // BD-101: synchronously retire the closed tab before resolving closeAgentTab so listTabs() has zero ghost tabs.
+            finalizeClosedTab(ref.tabId, checked.tab, checked.state);
           },
           deadlineAt,
           true,
@@ -760,9 +753,14 @@ export function createAutomationPorts(deps: {
               ...(requestId ? { requestId } : {}),
             });
             if ("kind" in admitted) return admitted;
+            const rawFrameId = typeof admitted.params["frameId"] === "string" ? admitted.params["frameId"] : undefined;
+            const cdpParams =
+              rawFrameId !== undefined
+                ? Object.fromEntries(Object.entries(admitted.params).filter(([k]) => k !== "frameId"))
+                : admitted.params;
             if (!EFFECTING_CDP_METHODS.has(method)) {
               try {
-                return { result: projectCdpResult(method, await session.send(method, admitted.params)) ?? {} };
+                return { result: projectCdpResult(method, await session.send(method, cdpParams, rawFrameId)) ?? {} };
               } catch {
                 // The lease cannot tell a protocol error from a gone debugger: it ends, and the agent leases again.
                 endLease("lease_lost");
@@ -783,9 +781,9 @@ export function createAutomationPorts(deps: {
                   return { result: {}, receipt: threadLedger().settle(requestId as string, { kind: "dispatched", requestId: requestId as string, ref, at: now() }) };
                 }
               }
-              const inputOpts = agentInputOptionsForCdp(method, admitted.params);
+              const inputOpts = agentInputOptionsForCdp(method, cdpParams);
               const innerSend = async (): Promise<unknown> =>
-                (method === "Input.dispatchKeyEvent" || method === "Input.insertText") && deps.tabs.dispatchDirectInput && await deps.tabs.dispatchDirectInput(ref.tabId, method, admitted.params) ? {} : session.send(method, admitted.params);
+                (method === "Input.dispatchKeyEvent" || method === "Input.insertText") && deps.tabs.dispatchDirectInput && await deps.tabs.dispatchDirectInput(ref.tabId, method, cdpParams) ? {} : session.send(method, cdpParams, rawFrameId);
               const runSend = () => raceCdpSendWithDialog(deps.tabs, ref.tabId, method, innerSend);
               const raw = inputOpts !== null && deps.tabs.withAgentInputInjection ? await deps.tabs.withAgentInputInjection(ref.tabId, runSend, inputOpts) : await runSend();
               const result = projectCdpResult(method, raw) ?? {};
@@ -828,15 +826,12 @@ export function createAutomationPorts(deps: {
         if (sources === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
         const recheck = live(ref);
         if ("kind" in recheck) return recheck;
-        const { draft, sensitiveValues } = buildObservationDraft({
-          ref,
-          surfaceGeneration: recheck.tab.surfaceGeneration,
-          title: sources.title,
-          snapshot: sources.snapshot,
-          ax: sources.ax,
-          frameTree: sources.frameTree,
-          isSensitiveField,
+        const { draft: initialDraft, sensitiveValues: baseSensitiveValues } = buildObservationDraft({
+          ref, surfaceGeneration: recheck.tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField,
         });
+        const stitched = typeof sources.stitchOopifs === "function" ? await sources.stitchOopifs(initialDraft) : null;
+        let draft = stitched ? stitched.draft : initialDraft;
+        const sensitiveValues = stitched && stitched.sensitiveValues.length > 0 ? [...baseSensitiveValues, ...stitched.sensitiveValues] : baseSensitiveValues;
         if (!sessions.remember(threadKey, sensitiveValues, sources.cookies))
           return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
         const masking = sessions.masking(threadKey);
@@ -846,6 +841,10 @@ export function createAutomationPorts(deps: {
         for (const key of Object.keys(limits) as Array<keyof ObservationLimits>) {
           const asked = options?.limits?.[key];
           if (typeof asked === "number" && Number.isFinite(asked) && asked >= 0) limits[key] = Math.min(limits[key], Math.floor(asked));
+        }
+        if (recheck.tab.isPopup === true) {
+          draft = scrubPopupObservationDraft(draft);
+          if (draft.url) recheck.tab.url = draft.url;
         }
         const dialog = deps.tabs.observedDialog?.(ref.tabId) ?? null;
         const baseDraft = dialog !== null ? { ...draft, dialog } : draft;

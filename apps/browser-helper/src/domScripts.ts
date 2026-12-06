@@ -292,11 +292,18 @@ ${REGISTRY_PRELUDE}
   }
 
   var maxElements = opts.maxElements || 4096;
+  var currentFrameId = (opts && typeof opts.frameId === "string" && opts.frameId) ? opts.frameId : "main";
+  var offsetX = (opts && typeof opts.offsetX === "number" && isFinite(opts.offsetX)) ? opts.offsetX : 0;
+  var offsetY = (opts && typeof opts.offsetY === "number" && isFinite(opts.offsetY)) ? opts.offsetY : 0;
+  var skipInlineIframes = Boolean(opts && opts.skipInlineIframes);
   var elements = [];
   var omittedCap = 0;
   var parentIds = new WeakMap();
-  var frames = [{ frameId: "main", parentFrameId: null, url: location.href }];
+  var frames = [{ frameId: currentFrameId, parentFrameId: null, url: location.href }];
   var frameIndex = 1;
+  var isPdf =
+    (typeof document.contentType === "string" && /^application\\/pdf(?:\\s*;|$)/i.test(document.contentType.trim())) ||
+    Boolean(document.querySelector('embed[type^="application/pdf" i], object[type^="application/pdf" i]'));
 
   var root = document.body || document.documentElement;
   if (root) {
@@ -313,7 +320,7 @@ ${REGISTRY_PRELUDE}
         current = walker.nextNode();
         continue;
       }
-      if (tag === "IFRAME") {
+      if (tag === "IFRAME" && !skipInlineIframes) {
         var fid = "frame-" + frameIndex;
         frameIndex += 1;
         var src = current.getAttribute("src") || "";
@@ -324,9 +331,9 @@ ${REGISTRY_PRELUDE}
           sameOrigin = false;
         }
         if (sameOrigin) {
-          frames.push({ frameId: fid, parentFrameId: "main", url: src || "about:blank" });
+          frames.push({ frameId: fid, parentFrameId: currentFrameId, url: src || "about:blank" });
         } else {
-          frames.push({ frameId: fid, parentFrameId: "main", omitted: "cross_origin" });
+          frames.push({ frameId: fid, parentFrameId: currentFrameId, omitted: "cross_origin" });
         }
       }
 
@@ -374,15 +381,15 @@ ${REGISTRY_PRELUDE}
 
       var rect = current.getBoundingClientRect();
       var bounds = {
-        x: Math.round(rect.left),
-        y: Math.round(rect.top),
+        x: Math.round(rect.left + offsetX),
+        y: Math.round(rect.top + offsetY),
         width: Math.round(rect.width),
         height: Math.round(rect.height)
       };
       var states = computeStates(current, rect, style);
 
       var entry = {
-        frameId: "main",
+        frameId: currentFrameId,
         backendNodeId: backendNodeId,
         parentBackendNodeId: parentBackendNodeId,
         role: role,
@@ -418,6 +425,7 @@ ${REGISTRY_PRELUDE}
   return {
     url: location.href,
     title: document.title || "",
+    contentType: isPdf ? "application/pdf" : undefined,
     frames: frames,
     elements: elements,
     omittedCap: omittedCap

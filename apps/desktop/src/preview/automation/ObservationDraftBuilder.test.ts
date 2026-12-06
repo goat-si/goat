@@ -169,7 +169,7 @@ test("CSS text-security masks a field as sensitive", () => {
   assert.deepEqual(sensitiveValues, ["7788"]);
 });
 
-test("iframes: same-origin content is walked in place; cross-origin and out-of-process frames are omitted", () => {
+test("iframes: same-origin and safe same-process cross-origin content are walked in place; sensitive and out-of-process frames are omitted (BD-201)", () => {
   const snap = snapshot([
     { url: "https://shop.example/", frameId: "F0", nodes: [
       { type: 9, parent: -1 },
@@ -177,20 +177,23 @@ test("iframes: same-origin content is walked in place; cross-origin and out-of-p
       { type: 3, parent: 1, text: "before" },
       { type: 1, name: "IFRAME", parent: 1, contentDoc: 1 },
       { type: 1, name: "IFRAME", parent: 1, contentDoc: 2 },
+      { type: 1, name: "IFRAME", parent: 1, contentDoc: 3 },
       { type: 3, parent: 1, text: "after" },
     ] },
     { url: "https://shop.example/inner", frameId: "F1", nodes: [{ type: 9, parent: -1 }, { type: 3, parent: 0, text: "inner same-origin" }] },
-    { url: "https://ads.example/", frameId: "F2", nodes: [{ type: 9, parent: -1 }, { type: 3, parent: 0, text: "ad secret text" }] },
+    { url: "https://widgets.example/card", frameId: "F2", nodes: [{ type: 9, parent: -1 }, { type: 3, parent: 0, text: "safe cross-origin widget" }] },
+    { url: "https://pay.example/card", frameId: "F4", nodes: [{ type: 9, parent: -1 }, { type: 3, parent: 0, text: "payment secret text" }] },
   ]);
   const frameTree = tree([
     { frame: { id: "F1", parentId: "F0", url: "https://shop.example/inner" } },
-    { frame: { id: "F2", parentId: "F0", url: "https://ads.example/" } },
-    { frame: { id: "F3", parentId: "F0", url: "https://pay.example/" } },
+    { frame: { id: "F2", parentId: "F0", url: "https://widgets.example/card" } },
+    { frame: { id: "F4", parentId: "F0", url: "https://pay.example/card" } },
+    { frame: { id: "F3", parentId: "F0", url: "https://checkout.example/" } },
   ]);
   const { draft } = build(snap, [], frameTree);
-  assert.deepEqual(draft.elements.filter((each) => each.role === "text").map((each) => each.text), ["before", "inner same-origin", "after"]);
-  assert.deepEqual(draft.frames.map((frame) => [frame.frameId, frame.omitted ?? "ok"]), [["F0", "ok"], ["F1", "ok"], ["F2", "cross_origin"], ["F3", "cross_origin"]]);
-  assert.ok(!JSON.stringify(draft).includes("ad secret text"));
+  assert.deepEqual(draft.elements.filter((each) => each.role === "text").map((each) => each.text), ["before", "inner same-origin", "safe cross-origin widget", "after"]);
+  assert.deepEqual(draft.frames.map((frame) => [frame.frameId, frame.omitted ?? "ok"]), [["F0", "ok"], ["F1", "ok"], ["F2", "ok"], ["F4", "cross_origin"], ["F3", "cross_origin"]]);
+  assert.ok(!JSON.stringify(draft).includes("payment secret text"));
 });
 
 test("shadow DOM in Chromium's flat-tree shape: open content walked, closed content one omission per host (review P1-1 on 1058fc1)", () => {

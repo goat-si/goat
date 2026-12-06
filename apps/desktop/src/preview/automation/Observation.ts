@@ -89,8 +89,7 @@ export interface Observation {
   readonly version: typeof OBSERVATION_VERSION;
   readonly ref: AgentTabRef;
   readonly surfaceGeneration: number;
-  readonly url: string;
-  readonly title: string;
+  readonly url: string; readonly title: string; readonly contentType?: "application/pdf";
   /** An open JavaScript dialog: its type and masked message (v1 status.dialog). */
   readonly dialog?: ObservedDialog;
   readonly frames: ReadonlyArray<ObservedFrame>;
@@ -136,8 +135,7 @@ export const TRUNCATION_MARKER = "…[truncated]";
 export interface ObservationDraft {
   readonly ref: AgentTabRef;
   readonly surfaceGeneration: number;
-  readonly url: string;
-  readonly title: string;
+  readonly url: string; readonly title: string; readonly contentType?: "application/pdf";
   readonly dialog?: ObservedDialog;
   readonly frames: ReadonlyArray<ObservedFrame>;
   readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>;
@@ -391,6 +389,7 @@ export function finalizeObservation(
     surfaceGeneration: draft.surfaceGeneration,
     url: out.url,
     title: out.title,
+    ...(draft.contentType === "application/pdf" ? { contentType: "application/pdf" as const } : {}),
     ...(out.dialog ? { dialog: out.dialog } : {}),
     frames,
     elements: kept,

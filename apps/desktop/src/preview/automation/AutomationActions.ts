@@ -28,6 +28,8 @@ import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
 import type { AutomationTabSource } from "./AutomationPorts.ts";
 import type { AutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { createDocIdentityReader, createSecretFillActions, liveOriginOf, type SecretFence } from "./AutomationSecretFence.ts";
+import { popupSummaryMeta } from "./AutomationPopupBridge.ts";
+import { preparePdfFetchText } from "../../screen/InlinePdfRead.ts";
 
 const MAX_EVALUATE_CHARS = 16_384;
 const MAX_EVALUATE_TIMEOUT_MS = 5_000;
@@ -54,6 +56,10 @@ export interface ActionTabRecord {
   closed: boolean;
   kept: boolean;
   keptReason?: string;
+  isPopup?: boolean;
+  openerTabId?: string;
+  adopted?: boolean;
+  hidden?: boolean;
 }
 
 export interface ActionLedger {
@@ -478,6 +484,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
           surfaceGeneration: entry.tab.surfaceGeneration,
           kept: entry.tab.kept,
           ...(entry.tab.keptReason !== undefined ? { keptReason: entry.tab.keptReason } : {}),
+          ...popupSummaryMeta(entry.tab, ctx.tabs.getPopup?.(entry.runtimeTabId)),
         };
       });
       return { tabs };
@@ -638,6 +645,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
         surfaceGeneration: checked.tab.surfaceGeneration,
         kept: checked.tab.kept,
         ...(checked.tab.keptReason !== undefined ? { keptReason: checked.tab.keptReason } : {}),
+        ...popupSummaryMeta(checked.tab, ctx.tabs.getPopup?.(ref.tabId)),
       };
     },
 
@@ -737,7 +745,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
           return refusal("params_not_allowed", "upload file does not exist or is not readable.");
         }
       }
-      const reservation = ctx.ledger().reserve(requestId, `upload|${ref.tabId}|${backendNodeId}|${files.join("\u0000")}`);
+      const reservation = ctx.ledger().reserve(requestId, `upload|${ref.tabId}|${options?.frameId ?? ""}|${backendNodeId}|${files.join("\u0000")}`);
       if (reservation.kind !== "new") return reservation.receipt;
       if (relayDeadlinePassed(requestId, options?.deadlineAt)) {
         return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
@@ -747,7 +755,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
       if (blocked) return ctx.ledger().settle(requestId, blocked);
       try {
-        const status = await ctx.tabs.uploadFiles(ref.tabId, backendNodeId, files);
+        const status = await ctx.tabs.uploadFiles(ref.tabId, backendNodeId, files, options?.frameId);
         const mapped = mapDomStatus(status, ref.tabId);
         if (mapped) return ctx.ledger().settle(requestId, mapped);
         return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
@@ -902,16 +910,17 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
           return { url: masked[0] ?? "", status: 0, ok: false, contentType: "", format, text: "", truncated: false, detail: fetched.detail };
         }
         const cap = options?.maxChars ?? DEFAULT_OBSERVATION_LIMITS.maxTextChars;
-        const masked = maskAndAdmitStrings(ctx.sessions, ctx.threadKey, [fetched.url, fetched.contentType, fetched.text], Math.max(DEFAULT_OBSERVATION_LIMITS.maxUrlChars, cap), Math.max(DEFAULT_OBSERVATION_LIMITS.maxTextChars, cap + DEFAULT_OBSERVATION_LIMITS.maxUrlChars));
+        const prepared = fetched.ok ? preparePdfFetchText(fetched.contentType, fetched.text, options?.extractPdf, fetched.byteLength) : { text: fetched.text, ...(fetched.byteLength !== undefined ? { byteLength: fetched.byteLength } : {}) };
+        const masked = maskAndAdmitStrings(ctx.sessions, ctx.threadKey, [fetched.url, fetched.contentType, prepared.text], Math.max(DEFAULT_OBSERVATION_LIMITS.maxUrlChars, cap), Math.max(DEFAULT_OBSERVATION_LIMITS.maxTextChars, cap + DEFAULT_OBSERVATION_LIMITS.maxUrlChars));
         if ("kind" in masked) return masked;
         let text = masked[2] ?? "";
         let truncated = fetched.truncated;
         if (options?.maxChars !== undefined && text.length > options.maxChars) { text = text.slice(0, options.maxChars); truncated = true; }
-        return { url: masked[0] ?? "", status: fetched.status, ok: fetched.ok, contentType: masked[1] ?? "", format, text, truncated };
+        return { url: masked[0] ?? "", status: fetched.status, ok: fetched.ok, contentType: masked[1] ?? "", format, text, truncated, ...(prepared.byteLength !== undefined ? { byteLength: prepared.byteLength } : {}), ...(prepared.pdfExtracted !== undefined ? { pdfExtracted: prepared.pdfExtracted } : {}) };
       });
     },
 
-    async matchElementValue(ref, backendNodeId, expectedValue) {
+    async matchElementValue(ref, backendNodeId, expectedValue, frameId) {
       const checked = ctx.live(ref);
       if ("kind" in checked) return checked;
       if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0) {
@@ -934,7 +943,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
         }
         const matchFn = ctx.tabs.matchElementValue;
         if (!matchFn) return refusal("unavailable", "Element value matching is not wired on this desktop build.");
-        const res = await matchFn(ref.tabId, backendNodeId, expectedValue);
+        const res = await matchFn(ref.tabId, backendNodeId, expectedValue, frameId);
         if (res === "redaction_refused") return refusal("redaction_refused", "Value matching is refused on a sensitive field.");
         if (res === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
         if (res === "unavailable") return refusal("unavailable", "Element value check failed.");
@@ -954,7 +963,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       const isDialogOpen = ctx.tabs.hasOpenDialog ? ctx.tabs.hasOpenDialog(ref.tabId) : false;
       let target: ActionProbeResult["target"];
       if (!isDialogOpen && options?.backendNodeId !== undefined && Number.isSafeInteger(options.backendNodeId) && options.backendNodeId > 0 && ctx.tabs.probeElementState) {
-        const probed = await ctx.tabs.probeElementState(ref.tabId, options.backendNodeId);
+        const probed = await ctx.tabs.probeElementState(ref.tabId, options.backendNodeId, options.frameId);
         if (probed !== null && typeof probed === "object") target = probed;
       }
       const dialogOpen = options?.readDialog && ctx.tabs.hasOpenDialog ? isDialogOpen : undefined;

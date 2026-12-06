@@ -201,6 +201,8 @@ export interface CapturePngResult {
 export interface TabFetchResult {
   readonly url: string; readonly status: number; readonly ok: boolean; readonly contentType: string;
   readonly format: "markdown" | "text"; readonly text: string; readonly truncated: boolean;
+  readonly byteLength?: number;
+  readonly pdfExtracted?: boolean;
   readonly detail?: "cors" | "csp" | "dns" | "network";
 }
 export interface FillDeliveryResult {
@@ -348,7 +350,7 @@ export interface AutomationPort {
     requestId: string,
     ref: AgentTabRef,
     backendNodeId: number,
-    options: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly deadlineAt?: number },
+    options: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly frameId?: string; readonly deadlineAt?: number },
   ): Promise<AutomationReceipt>;
   /** Selects text or places the caret inside a target element. */
   selectText(
@@ -361,6 +363,7 @@ export interface AutomationPort {
       readonly prefix?: string;
       readonly suffix?: string;
       readonly selection?: "text" | "cursor_before" | "cursor_after";
+      readonly frameId?: string;
       readonly deadlineAt?: number;
     },
   ): Promise<AutomationReceipt>;
@@ -370,7 +373,7 @@ export interface AutomationPort {
     ref: AgentTabRef,
     backendNodeId: number,
     files: ReadonlyArray<string>,
-    options?: { readonly deadlineAt?: number },
+    options?: { readonly frameId?: string; readonly deadlineAt?: number },
   ): Promise<AutomationReceipt>;
   /** Evaluates a bounded JS expression (<= 16 KiB, <= 5000 ms) with every string leaf masked & admitted. */
   evaluate(
@@ -380,11 +383,11 @@ export interface AutomationPort {
     options?: { readonly timeoutMs?: number; readonly deadlineAt?: number },
   ): Promise<{ readonly receipt: AutomationReceipt; readonly result?: unknown }>;
   /** Safe same-origin in-page GET fetch with HTML rendering and DeliverySession masking. */
-  fetchInTab?(ref: AgentTabRef, url: string, options?: { readonly format?: "markdown" | "text"; readonly maxChars?: number; readonly deadlineAt?: number }): Promise<TabFetchResult | AutomationRefusal>;
+  fetchInTab?(ref: AgentTabRef, url: string, options?: { readonly format?: "markdown" | "text"; readonly maxChars?: number; readonly extractPdf?: boolean; readonly deadlineAt?: number }): Promise<TabFetchResult | AutomationRefusal>;
   /** Checks whether a non-sensitive element's current value matches expectedValue without returning the value. */
-  matchElementValue?(ref: AgentTabRef, backendNodeId: number, expectedValue: string): Promise<{ readonly matches: boolean } | AutomationRefusal>;
+  matchElementValue?(ref: AgentTabRef, backendNodeId: number, expectedValue: string, frameId?: string): Promise<{ readonly matches: boolean } | AutomationRefusal>;
   /** Lightweight, non-admitting state probe for post-action verification (hashes/booleans only, never enters DeliverySession). */
-  actionProbe?(ref: AgentTabRef, options?: { readonly backendNodeId?: number; readonly readDialog?: boolean }): Promise<ActionProbeResult | AutomationRefusal>;
+  actionProbe?(ref: AgentTabRef, options?: { readonly backendNodeId?: number; readonly frameId?: string; readonly readDialog?: boolean }): Promise<ActionProbeResult | AutomationRefusal>;
   /** Returns the currently open JS dialog (type + DeliverySession-masked message), or null if none is open. */
   pendingDialog?(ref: AgentTabRef): Promise<{ readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null | AutomationRefusal>;
   /** Read-only, side-effect-free probe checking whether CSS point (x, y) hits an HTML5 draggable="true" source. */
@@ -507,7 +510,7 @@ const MODIFIERS = "number";
 // No middle button: on Linux a middle click in an editable field pastes the person's primary selection (review on
 // c3b4b5f).
 const MOUSE_BUTTON = new Set(["none", "left", "right", "back", "forward"]);
-const NODE_TARGET = { backendNodeId: "number" } as const;
+const NODE_TARGET = { backendNodeId: "number", frameId: "string" } as const;
 
 /**
  * Closed parameter schemas per lease method (review P1-2 on bf6678a): unknown keys are refused. Page.reload takes

@@ -10,7 +10,7 @@ export interface LiveSession {
   readonly send: DebuggerSend;
 }
 
-export type SessionLookup = (tabId: string) => Promise<LiveSession | "devtools_open" | "unavailable" | null>;
+export type SessionLookup = (tabId: string, frameId?: string) => Promise<LiveSession | "devtools_open" | "unavailable" | null>;
 
 interface DescribedNode {
   readonly nodeName?: string;
@@ -135,6 +135,7 @@ export interface DomFetchOk {
   readonly contentType: string;
   readonly text: string;
   readonly truncated: boolean;
+  readonly byteLength?: number;
 }
 
 export interface DomFetchError {
@@ -183,8 +184,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       tabId: string,
       backendNodeId: number,
       files: ReadonlyArray<string>,
+      frameId?: string,
     ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null> {
-      const found = await sessionFor(tabId);
+      const found = await sessionFor(tabId, frameId);
       if (found === null || typeof found === "string") return found;
       try {
         const described = (await found.send("DOM.describeNode", { backendNodeId })) as { node?: DescribedNode };
@@ -204,9 +206,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
     async selectOption(
       tabId: string,
       backendNodeId: number,
-      opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string> },
+      opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly frameId?: string },
     ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null> {
-      const found = await sessionFor(tabId);
+      const found = await sessionFor(tabId, opts.frameId);
       if (found === null || typeof found === "string") return found;
       let objectId: string | null = null;
       try {
@@ -289,9 +291,10 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         readonly prefix?: string;
         readonly suffix?: string;
         readonly selection?: "text" | "cursor_before" | "cursor_after";
+        readonly frameId?: string;
       },
     ): Promise<"ok" | "params_not_allowed" | "devtools_open" | "unavailable" | null> {
-      const found = await sessionFor(tabId);
+      const found = await sessionFor(tabId, opts.frameId);
       if (found === null || typeof found === "string") return found;
       try {
         const resolved = (await found.send("DOM.resolveNode", { backendNodeId })) as { object?: { objectId?: string } };
@@ -457,39 +460,39 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
               ...(controller ? { signal: controller.signal } : {}),
             });
             const contentType = res.headers ? (res.headers.get("content-type") || "") : "";
-            let truncated = false;
-            let rawText = "";
+            const rawContentLength = res.headers ? Number(res.headers.get("content-length") || "") : NaN;
+            const isPdf = /^application\\/pdf(?:\\s*;|$)/i.test(contentType.trim());
+            const decodeBytes = (bytes) => {
+              if (!isPdf) return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+              let out = "";
+              for (let i = 0; i < bytes.byteLength; i += 8192) out += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.byteLength, i + 8192)));
+              return out;
+            };
+            let truncated = false; let rawText = ""; let byteLength = 0;
             if (res.body && typeof res.body.getReader === "function") {
-              const reader = res.body.getReader();
-              const chunks = [];
-              let total = 0;
+              const reader = res.body.getReader(); const chunks = []; let total = 0;
               while (true) {
                 const step = await reader.read();
                 if (step.done) break;
                 const chunk = step.value;
                 if (total + chunk.byteLength > maxBytes) {
-                  chunks.push(chunk.subarray(0, Math.max(0, maxBytes - total)));
-                  truncated = true;
+                  chunks.push(chunk.subarray(0, Math.max(0, maxBytes - total))); truncated = true;
                   try { await reader.cancel(); } catch {}
                   break;
                 }
-                chunks.push(chunk);
-                total += chunk.byteLength;
+                chunks.push(chunk); total += chunk.byteLength;
               }
               const merged = new Uint8Array(chunks.reduce((acc, c) => acc + c.byteLength, 0));
-              let off = 0;
-              for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
-              rawText = new TextDecoder("utf-8", { fatal: false }).decode(merged);
+              let off = 0; for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
+              byteLength = Number.isFinite(rawContentLength) && rawContentLength > 0 ? rawContentLength : merged.byteLength;
+              rawText = decodeBytes(merged);
             } else {
               const buf = new Uint8Array(await res.arrayBuffer());
-              if (buf.byteLength > maxBytes) {
-                truncated = true;
-                rawText = new TextDecoder("utf-8", { fatal: false }).decode(buf.subarray(0, maxBytes));
-              } else {
-                rawText = new TextDecoder("utf-8", { fatal: false }).decode(buf);
-              }
+              byteLength = Number.isFinite(rawContentLength) && rawContentLength > 0 ? rawContentLength : buf.byteLength;
+              truncated = buf.byteLength > maxBytes;
+              rawText = decodeBytes(truncated ? buf.subarray(0, maxBytes) : buf);
             }
-            return { kind: "ok", url: res.url || targetUrl, status: res.status, ok: res.ok, contentType, body: rawText, truncated };
+            return { kind: "ok", url: res.url || targetUrl, status: res.status, ok: res.ok, contentType, body: rawText, byteLength, truncated };
           } catch (err) {
             return { kind: "err", message: String(err && err.message ? err.message : err), crossOrigin };
           } finally {
@@ -520,6 +523,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         const rawBody = typeof val["body"] === "string" ? val["body"] : "";
         const isHtml = /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType);
         const text = isHtml ? renderFetchedHtml(rawBody, format) : rawBody;
+        const byteLength = typeof val["byteLength"] === "number" && Number.isFinite(val["byteLength"]) ? val["byteLength"] : undefined;
         return {
           kind: "ok",
           url: typeof val["url"] === "string" ? val["url"] : parsedUrl.toString(),
@@ -528,6 +532,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           contentType,
           text,
           truncated: val["truncated"] === true,
+          ...(byteLength !== undefined ? { byteLength } : {}),
         };
       } catch {
         return mapSessionError(found);
@@ -571,8 +576,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       tabId: string,
       backendNodeId: number,
       expectedValue: string,
+      frameId?: string,
     ): Promise<{ readonly matches: boolean } | "redaction_refused" | "devtools_open" | "unavailable" | null> {
-      const found = await sessionFor(tabId);
+      const found = await sessionFor(tabId, frameId);
       if (found === null || typeof found === "string") return found;
       let objectId: string | null = null;
       try {
@@ -620,8 +626,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
     async probeElementState(
       tabId: string,
       backendNodeId: number,
+      frameId?: string,
     ): Promise<DomElementProbe | "devtools_open" | "unavailable" | null> {
-      const found = await sessionFor(tabId);
+      const found = await sessionFor(tabId, frameId);
       if (found === null || typeof found === "string") return found;
       let objectId: string | null = null;
       try {

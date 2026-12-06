@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import type { Observation } from "../preview/automation/Observation.ts";
+import { formatInlinePdfFallback, isLikelyPdfUrl, isPdfContentType } from "./InlinePdfRead.ts";
 import {
   attachVerification,
   captureActionSnapshot,
@@ -168,7 +169,46 @@ export async function serveReadPageOp(input: ExtraOpInput): Promise<ScreenTabOut
   };
   const obs = await port.observe(tabRef, Object.keys(observeOpts).length > 0 ? observeOpts : undefined);
   if (isRefusal(obs)) return refused(obs.reason);
-  const fullText = renderObservedPage(obs, format);
+  let fullText = renderObservedPage(obs, format);
+  let detectedContentType: string | undefined;
+  let pdfTruncated = false;
+
+  // BT-K09: When Chromium renders an inline PDF viewer (<embed type="application/pdf">), DOM/AX text is empty.
+  // Detect cleanly and either extract readable PDF text or return structured PDF metadata + byte size + tab.fetch() guidance.
+  const obsIsPdf = isPdfContentType(obs.contentType);
+  if (fullText.trim().length === 0 && (obsIsPdf || isLikelyPdfUrl(obs.url))) {
+    let confirmedPdf = obsIsPdf;
+    let pdfByteSize: number | undefined;
+    let extractedPdfText: string | null = null;
+    if (typeof port.fetchInTab === "function" && /^https?:\/\//i.test(obs.url)) {
+      const fetched = await port.fetchInTab(tabRef, obs.url, { format: "text", extractPdf: true, deadlineAt: effectiveDeadline }).catch(() => null);
+      if (fetched && isRefusal(fetched)) {
+        if (fetched.reason === "redaction_refused") return refused("redaction_refused");
+      } else if (fetched && fetched.ok) {
+        if (isPdfContentType(fetched.contentType) || fetched.pdfExtracted !== undefined) {
+          confirmedPdf = true;
+          pdfByteSize = fetched.byteLength;
+          pdfTruncated = fetched.truncated;
+          extractedPdfText = fetched.pdfExtracted && fetched.text.trim().length > 0 ? fetched.text : null;
+        } else if (!obsIsPdf && fetched.contentType.trim().length > 0) {
+          confirmedPdf = false;
+        }
+      }
+    }
+    if (confirmedPdf) {
+      detectedContentType = "application/pdf";
+      fullText =
+        extractedPdfText ??
+        formatInlinePdfFallback({
+          url: obs.url,
+          title: obs.title,
+          format,
+          ...(pdfByteSize !== undefined ? { byteSize: pdfByteSize } : {}),
+          ...(pdfTruncated ? { truncated: true } : {}),
+        });
+    }
+  }
+
   const fullBuf = Buffer.from(fullText, "utf8");
   const totalBytes = fullBuf.byteLength;
   const hash = createHash("sha256").update(fullBuf).digest("hex").slice(0, 12);
@@ -178,11 +218,12 @@ export async function serveReadPageOp(input: ExtraOpInput): Promise<ScreenTabOut
   }
   const { startByte, endByte, text } = sliceUtf8Safe(fullBuf, offsetNum, byteCap, cap);
   const nextOffset = endByte < totalBytes ? endByte : undefined;
-  const truncated = obs.truncated || endByte < totalBytes;
+  const truncated = obs.truncated || pdfTruncated || endByte < totalBytes;
   const value = {
     url: obs.url,
     title: obs.title,
     text,
+    ...(detectedContentType !== undefined ? { contentType: detectedContentType } : {}),
     format,
     offset: startByte,
     ...(nextOffset !== undefined ? { nextOffset } : {}),

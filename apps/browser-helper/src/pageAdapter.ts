@@ -8,25 +8,9 @@ import {
   type DynamicCookieEntry,
   type DynamicSecretsSnapshot,
 } from "./dynamicSecrets.ts";
-import {
-  DOM_CENTER_BY_ID_SCRIPT,
-  DOM_CENTER_BY_SELECTOR_SCRIPT,
-  DOM_CHECK_FILE_INPUT_BY_ID_SCRIPT,
-  DOM_FOCUS_EDITABLE_BY_ID_SCRIPT,
-  DOM_GET_ELEMENT_BY_ID_SCRIPT,
-  DOM_OBSERVE_SCRIPT,
-  DOM_QUERY_SELECTOR_SCRIPT,
-  DOM_SELECT_OPTION_BY_ID_SCRIPT,
-  DOM_SELECT_TEXT_BY_ID_SCRIPT,
-} from "./domScripts.ts";
-import type {
-  AgentTabRef,
-  LogKind,
-  ObservationDraft,
-  ObservationDraftElement,
-  ObservedDialog,
-  ObservedFrame,
-} from "./observation.ts";
+import { DOM_CENTER_BY_ID_SCRIPT, DOM_CENTER_BY_SELECTOR_SCRIPT, DOM_CHECK_FILE_INPUT_BY_ID_SCRIPT, DOM_FOCUS_EDITABLE_BY_ID_SCRIPT, DOM_GET_ELEMENT_BY_ID_SCRIPT, DOM_OBSERVE_SCRIPT, DOM_QUERY_SELECTOR_SCRIPT, DOM_SELECT_OPTION_BY_ID_SCRIPT, DOM_SELECT_TEXT_BY_ID_SCRIPT } from "./domScripts.ts";
+import type { AgentTabRef, LogKind, ObservationDraft, ObservationDraftElement, ObservedDialog, ObservedFrame } from "./observation.ts";
+import { createChildFrameTracker, type RawObserveResult } from "./pageFrames.ts";
 import { EDITABLE_AT_POINT_SCRIPT } from "./liveControl.ts";
 import { prepareScreenshotRedaction } from "./screenshotRedaction.ts";
 
@@ -258,14 +242,6 @@ function isStaleContextError(err: unknown): boolean {
   );
 }
 
-interface RawObserveResult {
-  readonly url: string;
-  readonly title: string;
-  readonly frames: ReadonlyArray<ObservedFrame>;
-  readonly elements: ReadonlyArray<ObservationDraftElement>;
-  readonly omittedCap: number;
-}
-
 /** Races an evaluation against a bounded timeout, terminating runaway execution via CDP on expiry. */
 export async function evaluateExpressionWithTermination(input: {
   readonly evaluate: () => Promise<unknown>;
@@ -319,10 +295,12 @@ function wrapPlaywrightPage(
   // MAX_SAFE_WIRE_INTEGER = 9_007_199_254_740_991).
   const WORLD_ID_STRIDE = 1_000_000;
   let nextWorldEpoch = 1;
+  const childFrames = createChildFrameTracker(WORLD_ID_STRIDE, () => nextWorldEpoch++);
 
   page.on("close", () => {
     cdpSession = null;
     isolatedContextId = null;
+    childFrames.clear();
   });
 
   async function ensureCdpSession(): Promise<CDPSession> {
@@ -519,18 +497,21 @@ function wrapPlaywrightPage(
     },
 
     async collectObservationDraft(input) {
-      const expr = `${DOM_OBSERVE_SCRIPT}(${JSON.stringify({ maxElements: input.maxElements })})`;
+      const expr = `${DOM_OBSERVE_SCRIPT}(${JSON.stringify({ maxElements: input.maxElements, frameId: "main", skipInlineIframes: true })})`;
       const { value } = await runInIsolatedWorld(expr, true);
       const raw = (value ?? {}) as RawObserveResult;
+      const topUrl = typeof raw.url === "string" ? raw.url : page.url();
+      const frames: ObservedFrame[] = Array.isArray(raw.frames) && raw.frames.length > 0
+        ? [...raw.frames]
+        : [{ frameId: "main", parentFrameId: null, url: topUrl }];
+      const elements: ObservationDraftElement[] = Array.isArray(raw.elements) ? [...raw.elements] : [];
+      const baseOmitted = typeof raw.omittedCap === "number" && raw.omittedCap > 0 ? raw.omittedCap : 0;
+      const omittedCap = baseOmitted + (await childFrames.collectChildFrames({ page, topUrl, maxElements: input.maxElements, frames, elements }));
       return {
-        ref: input.ref,
-        surfaceGeneration: input.surfaceGeneration,
-        url: typeof raw.url === "string" ? raw.url : page.url(),
-        title: typeof raw.title === "string" ? raw.title : "",
+        ref: input.ref, surfaceGeneration: input.surfaceGeneration, url: topUrl, title: typeof raw.title === "string" ? raw.title : "",
+        ...(raw.contentType === "application/pdf" ? { contentType: "application/pdf" as const } : {}),
         ...(input.dialog ? { dialog: input.dialog } : {}),
-        frames: Array.isArray(raw.frames) ? raw.frames : [{ frameId: "main", parentFrameId: null, url: page.url() }],
-        elements: Array.isArray(raw.elements) ? raw.elements : [],
-        ...(typeof raw.omittedCap === "number" && raw.omittedCap > 0 ? { omittedCap: raw.omittedCap } : {}),
+        frames, elements, ...(omittedCap > 0 ? { omittedCap } : {}),
       };
     },
 
@@ -541,6 +522,16 @@ function wrapPlaywrightPage(
     },
 
     async getElementCenterByBackendId(backendNodeId) {
+      const child = childFrames.childFrameForBackendId(backendNodeId);
+      if (child) {
+        const result = await child.frame.evaluate(`${DOM_CENTER_BY_ID_SCRIPT}(${JSON.stringify(backendNodeId)})`);
+        if (isHiddenAfterScroll(result)) {
+          throw new Error("element_hidden_after_scroll");
+        }
+        if (!isCenterPoint(result)) return null;
+        const box = await childFrames.frameViewportOffset(child.frame);
+        return { x: result.x + (box?.x ?? 0), y: result.y + (box?.y ?? 0) };
+      }
       const expr = `${DOM_CENTER_BY_ID_SCRIPT}(${JSON.stringify(backendNodeId)})`;
       const { value: result } = await runInIsolatedWorld(expr, true);
       if (isHiddenAfterScroll(result)) {
@@ -612,7 +603,8 @@ function wrapPlaywrightPage(
 
     async setValueByBackendId(backendNodeId, text) {
       const expr = `${DOM_FOCUS_EDITABLE_BY_ID_SCRIPT}(${JSON.stringify(backendNodeId)})`;
-      const { value: status } = await runInIsolatedWorld(expr, true);
+      const child = childFrames.childFrameForBackendId(backendNodeId);
+      const status = child ? await child.frame.evaluate(expr) : (await runInIsolatedWorld(expr, true)).value;
       if (status !== "ok") {
         return status === "not_editable" ? "not_editable" : "not_found";
       }
@@ -631,7 +623,8 @@ function wrapPlaywrightPage(
         value: options.value ?? null,
         label: options.label ?? null,
       })})`;
-      const { value: status } = await runInIsolatedWorld(expr, true);
+      const child = childFrames.childFrameForBackendId(backendNodeId);
+      const status = child ? await child.frame.evaluate(expr) : (await runInIsolatedWorld(expr, true)).value;
       if (status === "ok") return "ok";
       if (status === "field_mismatch") return "field_mismatch";
       return "not_found";
@@ -646,7 +639,8 @@ function wrapPlaywrightPage(
         suffix: options.suffix,
         selection: options.selection,
       })})`;
-      const { value: status } = await runInIsolatedWorld(expr, true);
+      const child = childFrames.childFrameForBackendId(backendNodeId);
+      const status = child ? await child.frame.evaluate(expr) : (await runInIsolatedWorld(expr, true)).value;
       return status === "ok" ? "ok" : "not_found";
     },
 

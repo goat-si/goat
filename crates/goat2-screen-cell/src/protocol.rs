@@ -3243,4 +3243,59 @@ mod tests {
         assert_eq!(out["abortReason"], "user_stopped", "{out}");
         assert!(engine.bridge.borrow().timers.is_empty());
     }
+
+    #[test]
+    fn bd_210_screen_tab_accepts_list_tabs_entry_and_rejects_unknown_keys() {
+        let mut engine = Engine::new(0).unwrap();
+        let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+        let tab_ref = json!({
+            "kind": "tab",
+            "environmentId": "env",
+            "runId": "r1",
+            "turnId": "t1",
+            "id": "popup-daum-1",
+            "generation": 1
+        });
+        let replies = format!(
+            "{}\n{}\n",
+            json!({"t":"reply","cellId":"c-popup","callId":1,"result":{"v":{"tabs":[{
+                "tabId":"popup-daum-1",
+                "url":"https://postcode.map.daum.net/search",
+                "title":"Daum Postcode",
+                "loading":false,
+                "canGoBack":false,
+                "canGoForward":false,
+                "controller":"agent",
+                "navPhase":"loaded",
+                "surfaceGeneration":1,
+                "kept":false,
+                "isPopup":true,
+                "openerTabId":"opener-1",
+                "adopted":false,
+                "hidden":true
+            }]}}}),
+            json!({"t":"reply","cellId":"c-popup","callId":2,"result":{"v":{"targetRef":tab_ref,"url":"https://postcode.map.daum.net/search","title":"Daum Postcode"}}}),
+        );
+        let mut input = Input::from_bytes(replies.into_bytes());
+        let frame = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c-popup",
+            "code": "const { tabs } = await screen.listTabs(); const popup = tabs.find(t => t.isPopup); const tab = await screen.tab(popup); let bogusCode = null; try { await screen.tab({ tabId: 'x', bogusKey: 1 }); } catch (e) { bogusCode = e.code; } return { bound: Boolean(tab), bogusCode };",
+            "deadlineMs": now_ms() + 5000
+        });
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["status"], "completed", "{out}");
+        assert_eq!(
+            out["value"],
+            json!({"bound": true, "bogusCode": "invalid_argument"}),
+            "{out}"
+        );
+    }
 }

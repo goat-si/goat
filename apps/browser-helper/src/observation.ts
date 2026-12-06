@@ -201,6 +201,7 @@ export interface ObservationDraft {
   readonly surfaceGeneration: number;
   readonly url: string;
   readonly title: string;
+  readonly contentType?: "application/pdf";
   readonly dialog?: ObservedDialog;
   readonly frames: ReadonlyArray<ObservedFrame>;
   readonly elements: ReadonlyArray<ObservationDraftElement>;
@@ -213,6 +214,7 @@ export interface Observation {
   readonly surfaceGeneration: number;
   readonly url: string;
   readonly title: string;
+  readonly contentType?: "application/pdf";
   readonly dialog?: ObservedDialog;
   readonly frames: ReadonlyArray<ObservedFrame>;
   readonly elements: ReadonlyArray<ObservedElement>;
@@ -274,8 +276,44 @@ export interface ReadPageResult {
   readonly url: string;
   readonly title: string;
   readonly text: string;
+  readonly contentType?: string;
   readonly truncated: boolean;
   readonly omitted: Observation["omitted"];
+}
+
+const SENSITIVE_OOPIF_HOST_SUFFIXES: ReadonlyArray<string> = [
+  "accounts.google.com", "login.microsoftonline.com", "login.live.com", "appleid.apple.com", "idmsa.apple.com",
+  "auth0.com", "okta.com", "oktapreview.com", "onelogin.com", "duosecurity.com", "pingidentity.com",
+  "cognito-idp.amazonaws.com", "firebaseapp.com", "nid.naver.com", "accounts.kakao.com", "kauth.kakao.com",
+  "stripe.com", "stripe.network", "js.stripe.com", "hooks.stripe.com", "paypal.com", "braintreegateway.com",
+  "adyen.com", "checkout.com", "squareup.com", "squareupsandbox.com", "shopifypay.com", "klarna.com",
+  "tosspayments.com", "inicis.com", "kcp.co.kr", "nicepay.co.kr", "danalpay.com", "kgmobilians.com",
+  "kakaopay.com", "pay.naver.com", "payco.com", "iamport.kr", "portone.io",
+  "1password.com", "bitwarden.com", "lastpass.com", "dashlane.com", "keepersecurity.com",
+  "nordpass.com", "roboform.com", "enpass.io",
+  "recaptcha.net", "hcaptcha.com", "challenges.cloudflare.com", "arkoselabs.com", "funcaptcha.com",
+  "niceid.co.kr", "kmcert.com", "sci.co.kr", "passauth.co.kr",
+];
+const SENSITIVE_OOPIF_HOST_LABEL_RE =
+  /^(?:auth|oauth|login|signin|sso|idp|identity|passkey|pay|payment|payments|checkout|billing|pg|card|vault|cert)\./i;
+
+/** Fail-closed origin check mirroring desktop Observation.isSensitiveOopifOrigin (BD-201). */
+export function isSensitiveOopifOrigin(urlOrOrigin: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(urlOrOrigin);
+  } catch {
+    return true;
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin === "null") return true;
+  if (parsed.username !== "" || parsed.password !== "") return true;
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return true;
+  if (SENSITIVE_OOPIF_HOST_LABEL_RE.test(host)) return true;
+  for (const suffix of SENSITIVE_OOPIF_HOST_SUFFIXES) {
+    if (host === suffix || host.endsWith(`.${suffix}`)) return true;
+  }
+  return false;
 }
 
 export const ARIA_ROLES: ReadonlySet<string> = new Set([
@@ -774,6 +812,7 @@ export function finalizeObservation(
     surfaceGeneration: draft.surfaceGeneration,
     url,
     title,
+    ...(draft.contentType === "application/pdf" ? { contentType: "application/pdf" as const } : {}),
     ...(dialog ? { dialog } : {}),
     frames,
     elements,

@@ -307,11 +307,19 @@ export async function createGuardedPlaywrightContext(
 
     // Never inherit parent URL for about:blank / about:srcdoc frames: fail closed so blank
     // child iframes cannot leverage a loopback parent's origin for HTTP fetch or subrequests.
-    const resolveInitiatorForFrame = (frameId: string): string => {
+    const resolveInitiatorForFrame = (frameId: string, resourceType?: string): string => {
       const entry = frameUrls.get(frameId);
       if (!entry) return "";
       const u = entry.url;
       if (!u || u === "about:blank" || u === "about:srcdoc") {
+        // For an iframe's own initial Document navigation (e.g. <iframe src="/child">),
+        // the embedding parent frame initiated the navigation; keep non-Document subrequests
+        // (fetch/XHR/WebSocket) from blank/srcdoc frames strictly fail-closed.
+        if (resourceType === "Document" && entry.parentId) {
+          const parentEntry = frameUrls.get(entry.parentId);
+          const pu = parentEntry?.url ?? "";
+          if (pu && pu !== "about:blank" && pu !== "about:srcdoc") return pu;
+        }
         return "";
       }
       return u;
@@ -381,7 +389,7 @@ export async function createGuardedPlaywrightContext(
         if (isMainDoc && agentNavPages.has(page)) {
           allowed = isAllowedNavigationUrl(targetUrl, { allowLoopback });
         } else {
-          const initiator = resolveInitiatorForFrame(ev.frameId);
+          const initiator = resolveInitiatorForFrame(ev.frameId, ev.resourceType);
           allowed = isAllowedSubrequest(targetUrl, initiator, { allowLoopback });
         }
       }

@@ -1,0 +1,633 @@
+// BD-201: Per-child-frame AX collection, safe OOPIF observation stitching (collectSafeOopifObservations),
+// and frameId -> flattened CDP sessionId routing with viewport coordinate translation.
+import { isSensitiveField } from "@goat2/secret-redaction";
+import {
+  collectSafeOopifObservations,
+  isSensitiveOopifOrigin,
+  type ObservationDraft,
+  type OopifTargetDescriptor,
+  type Rect,
+} from "./Observation.ts";
+import {
+  buildObservationDraft,
+  SNAPSHOT_STYLES,
+  type AxNode,
+  type DomSnapshot,
+  type FrameTreeNode,
+} from "./ObservationDraftBuilder.ts";
+
+const MAX_INPROC_CHILD_AX_FRAMES = 32;
+
+export interface FlattenedDebugger {
+  sendCommand(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown>;
+  on(event: "message", listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void): unknown;
+  off(event: "message", listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void): unknown;
+}
+
+export interface OopifFrameRoute {
+  readonly frameId: string;
+  readonly targetId: string;
+  readonly parentFrameId: string | null;
+  readonly origin: string;
+  readonly ownerBackendNodeId?: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+}
+
+function originOfUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === "null" ? null : parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isBlankOrSrcdoc(url: string): boolean {
+  const t = url.trim().toLowerCase();
+  return t === "" || t === "about:blank" || t.startsWith("about:blank?") || t.startsWith("about:blank#") || t === "about:srcdoc" || t.startsWith("about:srcdoc?") || t.startsWith("about:srcdoc#");
+}
+
+function rectFromQuad(quad: unknown): Rect | undefined {
+  if (!Array.isArray(quad) || quad.length < 8) return undefined;
+  const xs = [quad[0], quad[2], quad[4], quad[6]];
+  const ys = [quad[1], quad[3], quad[5], quad[7]];
+  if (!xs.every((n): n is number => typeof n === "number" && Number.isFinite(n))) return undefined;
+  if (!ys.every((n): n is number => typeof n === "number" && Number.isFinite(n))) return undefined;
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  return { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
+}
+
+function getAttr(attributes: ReadonlyArray<string> | undefined, name: string): string | undefined {
+  if (!attributes) return undefined;
+  const target = name.toLowerCase();
+  for (let i = 0; i + 1 < attributes.length; i += 2) {
+    if (attributes[i]?.toLowerCase() === target) return attributes[i + 1] || undefined;
+  }
+  return undefined;
+}
+
+function translateQuad(quad: unknown, dx: number, dy: number): unknown {
+  if (!Array.isArray(quad) || (dx === 0 && dy === 0)) return quad;
+  return quad.map((val, idx) => (typeof val === "number" && Number.isFinite(val) ? val + (idx % 2 === 0 ? dx : dy) : val));
+}
+
+function translateBoxModelResult(raw: unknown, dx: number, dy: number): unknown {
+  if (!raw || typeof raw !== "object" || (dx === 0 && dy === 0)) return raw;
+  const obj = raw as { model?: Record<string, unknown> };
+  if (!obj.model || typeof obj.model !== "object") return raw;
+  const model = { ...obj.model };
+  for (const key of ["content", "padding", "border", "margin"] as const) {
+    if (Array.isArray(model[key])) model[key] = translateQuad(model[key], dx, dy);
+  }
+  return { ...obj, model };
+}
+
+function translateContentQuadsResult(raw: unknown, dx: number, dy: number): unknown {
+  if (!raw || typeof raw !== "object" || (dx === 0 && dy === 0)) return raw;
+  const obj = raw as { quads?: unknown[] };
+  if (!Array.isArray(obj.quads)) return raw;
+  return { ...obj, quads: obj.quads.map((q) => translateQuad(q, dx, dy)) };
+}
+
+interface FlatTreeInfo {
+  readonly frameId: string;
+  readonly parentFrameId: string | null;
+  readonly url: string;
+  readonly depth: number;
+}
+
+function flattenFrameTree(root: FrameTreeNode | undefined): Map<string, FlatTreeInfo> {
+  const out = new Map<string, FlatTreeInfo>();
+  if (!root?.frame?.id) return out;
+  const visit = (node: FrameTreeNode, parentId: string | null, depth: number) => {
+    if (!node?.frame?.id) return;
+    out.set(node.frame.id, {
+      frameId: node.frame.id,
+      parentFrameId: parentId,
+      url: typeof node.frame.url === "string" ? node.frame.url : "",
+      depth,
+    });
+    for (const child of node.childFrames ?? []) visit(child, node.frame.id, depth + 1);
+  };
+  visit(root, null, 0);
+  return out;
+}
+
+function snapshotFrameUrlMap(snapshot: DomSnapshot | undefined): Map<string, string> {
+  const urls = new Map<string, string>();
+  if (!snapshot || !Array.isArray(snapshot.documents) || !Array.isArray(snapshot.strings)) return urls;
+  for (const doc of snapshot.documents) {
+    const id = snapshot.strings[doc.frameId];
+    const url = snapshot.strings[doc.documentURL];
+    if (typeof id === "string" && id.length > 0) {
+      urls.set(id, typeof url === "string" ? url : "");
+    }
+  }
+  return urls;
+}
+
+function resolveSafeTreeFrameOrigin(
+  frameId: string,
+  rootId: string | undefined,
+  topOrigin: string | null,
+  treeMap: ReadonlyMap<string, FlatTreeInfo>,
+  snapUrls: ReadonlyMap<string, string>,
+  cache: Map<string, string | null>,
+  visiting: Set<string>,
+): string | null {
+  if (cache.has(frameId)) return cache.get(frameId) ?? null;
+  if (!rootId || topOrigin === null) {
+    cache.set(frameId, null);
+    return null;
+  }
+  if (frameId === rootId) {
+    cache.set(frameId, topOrigin);
+    return topOrigin;
+  }
+  const info = treeMap.get(frameId);
+  if (!info || info.parentFrameId === null || visiting.has(frameId)) {
+    cache.set(frameId, null);
+    return null;
+  }
+  visiting.add(frameId);
+  const parentOrigin = resolveSafeTreeFrameOrigin(info.parentFrameId, rootId, topOrigin, treeMap, snapUrls, cache, visiting);
+  visiting.delete(frameId);
+  if (parentOrigin === null) {
+    cache.set(frameId, null);
+    return null;
+  }
+  const snapUrl = snapUrls.get(frameId);
+  const treeUrl = info.url;
+  const snapBlank = snapUrl === undefined || isBlankOrSrcdoc(snapUrl);
+  const treeBlank = isBlankOrSrcdoc(treeUrl);
+  const primaryUrl = !snapBlank ? snapUrl : !treeBlank ? treeUrl : (snapUrl ?? treeUrl);
+  const inherited = isBlankOrSrcdoc(primaryUrl);
+  const effectiveOrigin = inherited ? parentOrigin : originOfUrl(primaryUrl);
+  if (effectiveOrigin === null) {
+    cache.set(frameId, null);
+    return null;
+  }
+  const secondaryBlocked =
+    (!snapBlank && (originOfUrl(snapUrl) === null || (originOfUrl(snapUrl) !== topOrigin && isSensitiveOopifOrigin(snapUrl)))) ||
+    (!treeBlank && (originOfUrl(treeUrl) === null || (originOfUrl(treeUrl) !== topOrigin && isSensitiveOopifOrigin(treeUrl))));
+  if (
+    secondaryBlocked ||
+    (effectiveOrigin !== topOrigin &&
+      (isSensitiveOopifOrigin(effectiveOrigin) || (!inherited && isSensitiveOopifOrigin(primaryUrl))))
+  ) {
+    cache.set(frameId, null);
+    return null;
+  }
+  cache.set(frameId, effectiveOrigin);
+  return effectiveOrigin;
+}
+
+/**
+ * Collects the set of safe in-process frameIds (main frame + non-sensitive, non-opaque in-process children
+ * whose entire ancestor chain is safe) so OopifRouting can fail closed on unknown/detached/sensitive frameIds.
+ */
+export function collectSafeInProcessFrameIds(
+  snapshot: DomSnapshot | undefined,
+  frameTree: FrameTreeNode | undefined,
+): ReadonlySet<string> {
+  const safe = new Set<string>();
+  const treeMap = flattenFrameTree(frameTree);
+  const snapUrls = snapshotFrameUrlMap(snapshot);
+  const rootId = frameTree?.frame?.id ?? snapshot?.strings?.[snapshot?.documents?.[0]?.frameId ?? -1];
+  if (typeof rootId === "string" && rootId.length > 0) safe.add(rootId);
+  const rootUrl = frameTree?.frame?.url || (typeof rootId === "string" ? (snapUrls.get(rootId) ?? "") : "");
+  const topOrigin = originOfUrl(rootUrl);
+  const cache = new Map<string, string | null>();
+  for (const frameId of snapUrls.keys()) {
+    if (frameId === rootId) continue;
+    if (resolveSafeTreeFrameOrigin(frameId, rootId, topOrigin, treeMap, snapUrls, cache, new Set()) !== null) {
+      safe.add(frameId);
+    }
+  }
+  return safe;
+}
+
+/**
+ * Fetches Accessibility.getFullAXTree({ frameId }) for every in-process non-sensitive child frame
+ * (walking full ancestor chains so about:blank/srcdoc children of sensitive/opaque parents are skipped)
+ * so child-frame elements receive real ARIA roles & names instead of falling back to "generic".
+ */
+export async function collectChildFrameAxNodes(
+  send: (method: string, params?: Record<string, unknown>) => Promise<unknown>,
+  snapshot: DomSnapshot,
+  frameTree: FrameTreeNode | undefined,
+): Promise<AxNode[]> {
+  const treeMap = flattenFrameTree(frameTree);
+  const snapUrls = snapshotFrameUrlMap(snapshot);
+  const rootId = frameTree?.frame?.id;
+  const topOrigin = frameTree?.frame?.url ? originOfUrl(frameTree.frame.url) : null;
+  const cache = new Map<string, string | null>();
+  const targetFrameIds: string[] = [];
+  for (const frameId of treeMap.keys()) {
+    if (frameId === rootId || !snapUrls.has(frameId)) continue;
+    if (resolveSafeTreeFrameOrigin(frameId, rootId, topOrigin, treeMap, snapUrls, cache, new Set()) === null) {
+      continue;
+    }
+    targetFrameIds.push(frameId);
+    if (targetFrameIds.length >= MAX_INPROC_CHILD_AX_FRAMES) break;
+  }
+  if (targetFrameIds.length === 0) return [];
+  const results = await Promise.all(
+    targetFrameIds.map(async (frameId) => {
+      const res = (await send("Accessibility.getFullAXTree", { frameId }).catch(() => null)) as {
+        nodes?: ReadonlyArray<AxNode>;
+      } | null;
+      const nodes = Array.isArray(res?.nodes) ? res.nodes : [];
+      return nodes.map((node) => ({ ...node, frameId }));
+    }),
+  );
+  return results.flat();
+}
+
+export function hasOutOfProcessFrames(snapshot: DomSnapshot | undefined, frameTree: FrameTreeNode | undefined): boolean {
+  const treeMap = flattenFrameTree(frameTree);
+  const inProcess = snapshotFrameUrlMap(snapshot);
+  for (const frameId of treeMap.keys()) {
+    if (!inProcess.has(frameId)) return true;
+  }
+  return false;
+}
+
+function isSessionDetachedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return /session.*not found|session with given id|target closed|detached|no target with given id|session closed/i.test(msg);
+}
+
+/** Per-tab registry of safe in-process frames + OOPIF routes + cached flattened CDP sessionIds. */
+export function createOopifRouter() {
+  const inProcessFramesByTab = new Map<string, Set<string>>();
+  const routesByTab = new Map<string, Map<string, OopifFrameRoute>>();
+  const sessionsByTab = new Map<string, Map<string, string>>();
+  const debuggerByTab = new Map<string, FlattenedDebugger>();
+  const attachedListeners = new WeakMap<object, Set<string>>();
+
+  const detachSession = (tabId: string, sessionId: string, debuggerOf?: FlattenedDebugger) => {
+    const dbg = debuggerOf ?? debuggerByTab.get(tabId);
+    if (!dbg) return;
+    void dbg.sendCommand("Target.detachFromTarget", { sessionId }).catch(() => undefined);
+  };
+
+  const dropSession = (tabId: string, frameId: string, debuggerOf?: FlattenedDebugger) => {
+    const perTab = sessionsByTab.get(tabId);
+    const sid = perTab?.get(frameId);
+    perTab?.delete(frameId);
+    if (sid) detachSession(tabId, sid, debuggerOf);
+  };
+
+  const detachAllTabSessions = (tabId: string, debuggerOf?: FlattenedDebugger) => {
+    const perTab = sessionsByTab.get(tabId);
+    if (!perTab) return;
+    const sids = [...perTab.values()];
+    perTab.clear();
+    sessionsByTab.delete(tabId);
+    for (const sid of sids) detachSession(tabId, sid, debuggerOf);
+  };
+
+  const clearTab = (tabId: string) => {
+    detachAllTabSessions(tabId);
+    routesByTab.delete(tabId);
+    inProcessFramesByTab.delete(tabId);
+    debuggerByTab.delete(tabId);
+  };
+
+  const clearAll = () => {
+    const tabIds = new Set<string>([
+      ...routesByTab.keys(),
+      ...sessionsByTab.keys(),
+      ...inProcessFramesByTab.keys(),
+      ...debuggerByTab.keys(),
+    ]);
+    for (const tabId of tabIds) clearTab(tabId);
+  };
+
+  const setInProcessFrames = (tabId: string, frameIds: Iterable<string>) => {
+    inProcessFramesByTab.set(tabId, new Set(frameIds));
+  };
+
+  const setTabRoutes = (tabId: string, routes: ReadonlyArray<OopifFrameRoute>) => {
+    if (routes.length === 0) {
+      detachAllTabSessions(tabId);
+      routesByTab.delete(tabId);
+      return;
+    }
+    const prevRoutes = routesByTab.get(tabId);
+    const next = new Map<string, OopifFrameRoute>();
+    for (const route of routes) next.set(route.frameId, route);
+    routesByTab.set(tabId, next);
+    const cached = sessionsByTab.get(tabId);
+    if (cached) {
+      for (const [frameId, sid] of [...cached.entries()]) {
+        const nextRoute = next.get(frameId);
+        const prevRoute = prevRoutes?.get(frameId);
+        if (!nextRoute || (prevRoute && prevRoute.targetId !== nextRoute.targetId)) {
+          cached.delete(frameId);
+          detachSession(tabId, sid);
+        }
+      }
+      if (cached.size === 0) sessionsByTab.delete(tabId);
+    }
+  };
+
+  const ensureDetachTracking = (tabId: string, debuggerOf: FlattenedDebugger) => {
+    debuggerByTab.set(tabId, debuggerOf);
+    let tracked = attachedListeners.get(debuggerOf);
+    if (!tracked) {
+      tracked = new Set<string>();
+      attachedListeners.set(debuggerOf, tracked);
+      debuggerOf.on("message", (_event, method, params) => {
+        if (method !== "Target.detachedFromTarget") return;
+        const detachedId = (params as { sessionId?: unknown })?.sessionId;
+        if (typeof detachedId !== "string") return;
+        for (const map of sessionsByTab.values()) {
+          for (const [fid, sid] of map) {
+            if (sid === detachedId) map.delete(fid);
+          }
+        }
+      });
+    }
+    tracked.add(tabId);
+  };
+
+  const ensureSessionId = async (
+    tabId: string,
+    debuggerOf: FlattenedDebugger,
+    route: OopifFrameRoute,
+  ): Promise<string> => {
+    ensureDetachTracking(tabId, debuggerOf);
+    let perTab = sessionsByTab.get(tabId);
+    if (!perTab) {
+      perTab = new Map();
+      sessionsByTab.set(tabId, perTab);
+    }
+    const existing = perTab.get(route.frameId);
+    if (existing) return existing;
+    const attached = (await debuggerOf.sendCommand("Target.attachToTarget", {
+      targetId: route.targetId,
+      flatten: true,
+    })) as { sessionId?: unknown };
+    if (typeof attached?.sessionId !== "string" || attached.sessionId.length === 0) {
+      throw new Error(`Target.attachToTarget did not return sessionId for frame ${route.frameId}`);
+    }
+    perTab.set(route.frameId, attached.sessionId);
+    return attached.sessionId;
+  };
+
+  const readLiveOffset = async (
+    debuggerOf: FlattenedDebugger,
+    route: OopifFrameRoute,
+  ): Promise<{ readonly x: number; readonly y: number }> => {
+    try {
+      let ownerBackendNodeId = route.ownerBackendNodeId;
+      if (ownerBackendNodeId === undefined) {
+        const owner = (await debuggerOf.sendCommand("DOM.getFrameOwner", { frameId: route.frameId })) as {
+          backendNodeId?: unknown;
+        };
+        if (typeof owner?.backendNodeId === "number" && owner.backendNodeId > 0) {
+          ownerBackendNodeId = owner.backendNodeId;
+        }
+      }
+      if (ownerBackendNodeId !== undefined) {
+        const box = (await debuggerOf.sendCommand("DOM.getBoxModel", { backendNodeId: ownerBackendNodeId })) as {
+          model?: { content?: unknown };
+        };
+        const rect = rectFromQuad(box?.model?.content);
+        if (rect) return { x: rect.x, y: rect.y };
+      }
+    } catch {
+      // Fall back to offset recorded at observe() time.
+    }
+    return { x: route.offsetX, y: route.offsetY };
+  };
+
+  const sendForFrame = async (
+    tabId: string,
+    debuggerOf: FlattenedDebugger,
+    method: string,
+    params: Record<string, unknown> | undefined,
+    frameId: string | undefined,
+  ): Promise<unknown> => {
+    if (frameId === undefined) return debuggerOf.sendCommand(method, params);
+    const route = routesByTab.get(tabId)?.get(frameId);
+    if (!route) {
+      if (inProcessFramesByTab.get(tabId)?.has(frameId)) {
+        return debuggerOf.sendCommand(method, params);
+      }
+      throw new Error(`Stale or disallowed frameId ${frameId} for tab ${tabId}`);
+    }
+    // Defense in depth: never route commands to a sensitive origin even if cached.
+    if (isSensitiveOopifOrigin(route.origin)) {
+      throw new Error(`Refusing CDP routing to sensitive OOPIF origin for frame ${frameId}`);
+    }
+    if (method === "DOM.scrollIntoViewIfNeeded" && route.ownerBackendNodeId !== undefined) {
+      await debuggerOf
+        .sendCommand("DOM.scrollIntoViewIfNeeded", { backendNodeId: route.ownerBackendNodeId })
+        .catch(() => undefined);
+    }
+    const runOnSession = async (sessionId: string): Promise<unknown> => {
+      const raw = await debuggerOf.sendCommand(method, params, sessionId);
+      if (method === "DOM.getContentQuads") {
+        const offset = await readLiveOffset(debuggerOf, route);
+        return translateContentQuadsResult(raw, offset.x, offset.y);
+      }
+      if (method === "DOM.getBoxModel") {
+        const offset = await readLiveOffset(debuggerOf, route);
+        return translateBoxModelResult(raw, offset.x, offset.y);
+      }
+      return raw;
+    };
+    const firstSessionId = await ensureSessionId(tabId, debuggerOf, route);
+    try {
+      return await runOnSession(firstSessionId);
+    } catch (err) {
+      if (!isSessionDetachedError(err)) throw err;
+      dropSession(tabId, frameId, debuggerOf);
+      const retrySessionId = await ensureSessionId(tabId, debuggerOf, route);
+      return runOnSession(retrySessionId);
+    }
+  };
+
+  /**
+   * Builds a stitch callback wired to collectSafeOopifObservations for a tab's observe() pass.
+   * Safe OOPIFs are recorded in this router for subsequent frameId -> sessionId node actions.
+   */
+  const createOopifStitcher = (
+    tabId: string,
+    debuggerOf: FlattenedDebugger,
+    frameTree: FrameTreeNode,
+  ): ((baseDraft: ObservationDraft) => Promise<{
+    readonly draft: ObservationDraft;
+    readonly sensitiveValues: ReadonlyArray<string>;
+  }>) => {
+    const treeMap = flattenFrameTree(frameTree);
+    const rootId = frameTree?.frame?.id;
+    const topOrigin = frameTree?.frame?.url ? originOfUrl(frameTree.frame.url) : null;
+    const emptySnapUrls = new Map<string, string>();
+    const ancestorCache = new Map<string, string | null>();
+    return async (baseDraft) => {
+      debuggerByTab.set(tabId, debuggerOf);
+      const captured: Array<{
+        readonly sessionId: string;
+        readonly targetId: string;
+        readonly type: string;
+        readonly url: string;
+        readonly parentFrameId: string | null;
+      }> = [];
+      const onMessage = (_event: unknown, method: string, params: unknown) => {
+        if (method !== "Target.attachedToTarget") return;
+        const p = (params ?? {}) as {
+          sessionId?: unknown;
+          targetInfo?: { targetId?: unknown; type?: unknown; url?: unknown; parentFrameId?: unknown };
+        };
+        if (typeof p.sessionId !== "string" || typeof p.targetInfo?.targetId !== "string") return;
+        captured.push({
+          sessionId: p.sessionId,
+          targetId: p.targetInfo.targetId,
+          type: typeof p.targetInfo.type === "string" ? p.targetInfo.type : "",
+          url: typeof p.targetInfo.url === "string" ? p.targetInfo.url : "",
+          parentFrameId: typeof p.targetInfo.parentFrameId === "string" ? p.targetInfo.parentFrameId : null,
+        });
+      };
+
+      const attachedTargets: OopifTargetDescriptor[] = [];
+      const ownerNodeByFrame = new Map<string, number>();
+      const collectedRoutes: OopifFrameRoute[] = [];
+      const collectedSensitiveValues: string[] = [];
+
+      debuggerOf.on("message", onMessage);
+      try {
+        const send = async (method: string, params?: Record<string, unknown>): Promise<unknown> => {
+          if (method === "Target.setAutoAttach" && params?.["autoAttach"] === true) {
+            const res = await debuggerOf.sendCommand("Target.setAutoAttach", {
+              autoAttach: true,
+              waitForDebuggerOnStart: false,
+              flatten: true,
+              filter: [{ type: "iframe", exclude: false }, { exclude: true }],
+            });
+            for (const entry of captured) {
+              if (entry.type !== "iframe") continue;
+              const frameId = entry.targetId;
+              const treeInfo = treeMap.get(frameId);
+              const parentFrameId = treeInfo?.parentFrameId ?? entry.parentFrameId;
+              const parentUnsafe =
+                parentFrameId !== null &&
+                resolveSafeTreeFrameOrigin(parentFrameId, rootId, topOrigin, treeMap, emptySnapUrls, ancestorCache, new Set()) === null;
+              if (parentUnsafe) continue;
+              const depth = treeInfo?.depth ?? 1;
+              let bounds: Rect | undefined;
+              let name: string | undefined;
+              let id: string | undefined;
+              try {
+                const owner = (await debuggerOf.sendCommand("DOM.getFrameOwner", { frameId })) as {
+                  backendNodeId?: unknown;
+                };
+                if (typeof owner?.backendNodeId === "number" && owner.backendNodeId > 0) {
+                  ownerNodeByFrame.set(frameId, owner.backendNodeId);
+                  const [desc, box] = await Promise.all([
+                    debuggerOf.sendCommand("DOM.describeNode", { backendNodeId: owner.backendNodeId }).catch(() => null),
+                    debuggerOf.sendCommand("DOM.getBoxModel", { backendNodeId: owner.backendNodeId }).catch(() => null),
+                  ]);
+                  const attrs = (desc as { node?: { attributes?: ReadonlyArray<string> } } | null)?.node?.attributes;
+                  name = getAttr(attrs, "name");
+                  id = getAttr(attrs, "id");
+                  bounds = rectFromQuad((box as { model?: { content?: unknown } } | null)?.model?.content);
+                }
+              } catch {
+                // Owner metadata unavailable; proceed without bounds/name/id.
+              }
+              attachedTargets.push({
+                sessionId: entry.sessionId,
+                targetId: entry.targetId,
+                frameId,
+                parentFrameId,
+                type: entry.type,
+                url: entry.url || treeInfo?.url || "",
+                depth,
+                ...(name !== undefined ? { name } : {}),
+                ...(id !== undefined ? { id } : {}),
+                ...(bounds !== undefined ? { bounds } : {}),
+              });
+            }
+            return res;
+          }
+          return debuggerOf.sendCommand(method, params);
+        };
+
+        const stitched = await collectSafeOopifObservations({
+          baseDraft,
+          send,
+          attachedTargets,
+          readFrame: async (target) => {
+            const childSend = (method: string, params: Record<string, unknown> = {}) =>
+              debuggerOf.sendCommand(method, params, target.sessionId);
+            try {
+              const [childSnap, childAx, childFrames] = await Promise.all([
+                childSend("DOMSnapshot.captureSnapshot", { computedStyles: [...SNAPSHOT_STYLES] }),
+                childSend("Accessibility.getFullAXTree"),
+                childSend("Page.getFrameTree").catch(() => ({
+                  frameTree: { frame: { id: target.frameId, parentId: target.parentFrameId ?? undefined, url: target.url } },
+                })),
+              ]);
+              const childFrameTree = (childFrames as { frameTree?: FrameTreeNode })?.frameTree ?? {
+                frame: { id: target.frameId, ...(target.parentFrameId ? { parentId: target.parentFrameId } : {}), url: target.url },
+              };
+              const baseAxNodes = (((childAx as { nodes?: ReadonlyArray<AxNode> } | null)?.nodes) ?? []).map((n) => ({
+                ...n,
+                frameId: target.frameId,
+              }));
+              const nestedAxNodes = await collectChildFrameAxNodes(
+                childSend,
+                childSnap as DomSnapshot,
+                childFrameTree,
+              );
+              const { draft: childDraft, sensitiveValues } = buildObservationDraft({
+                ref: baseDraft.ref,
+                surfaceGeneration: baseDraft.surfaceGeneration,
+                title: "",
+                snapshot: childSnap as DomSnapshot,
+                ax: [...baseAxNodes, ...nestedAxNodes],
+                frameTree: childFrameTree,
+                isSensitiveField,
+              });
+              for (const val of sensitiveValues) collectedSensitiveValues.push(val);
+              const ownerBackendNodeId = ownerNodeByFrame.get(target.frameId);
+              collectedRoutes.push({
+                frameId: target.frameId,
+                targetId: target.targetId,
+                parentFrameId: target.parentFrameId,
+                origin: target.origin,
+                ...(ownerBackendNodeId !== undefined ? { ownerBackendNodeId } : {}),
+                offsetX: target.bounds?.x ?? 0,
+                offsetY: target.bounds?.y ?? 0,
+              });
+              return childDraft.elements;
+            } finally {
+              void childSend("Accessibility.disable").catch(() => undefined);
+            }
+          },
+        });
+        setTabRoutes(tabId, collectedRoutes);
+        return { draft: stitched, sensitiveValues: collectedSensitiveValues };
+      } finally {
+        debuggerOf.off("message", onMessage);
+      }
+    };
+  };
+
+  return {
+    clearTab,
+    clearAll,
+    setInProcessFrames,
+    setTabRoutes,
+    sendForFrame,
+    createOopifStitcher,
+  };
+}

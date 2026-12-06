@@ -221,8 +221,18 @@ const __enqueue = (method, arg) => new Promise((resolve, reject) => {
   if (__queued.length === 0) Promise.resolve().then(() => { if (__queued.length > 0) __flush(); });
   __queued.push({ method, arg, resolve, reject, bindingKey: __referenceKeys.get(arg.targetRef) });
 });
-const __tabQuery = (query) =>
-  typeof query === 'string' ? (/^[a-z][a-z0-9+.-]*:/i.test(query) ? { url: query } : { tabId: query }) : query;
+const __LIST_TAB_SUMMARY_KEYS = ['title', 'owner', 'loading', 'canGoBack', 'canGoForward', 'controller', 'navPhase', 'surfaceGeneration', 'kept', 'keptReason', 'isPopup', 'openerTabId', 'adopted', 'hidden'];
+const __tabQuery = (query) => {
+  if (typeof query === 'string') return /^[a-z][a-z0-9+.-]*:/i.test(query) ? { url: query } : { tabId: query };
+  const checked = __only('tab query', query, ['tabId', 'url', 'mentionId', 'identity', ...__LIST_TAB_SUMMARY_KEYS]);
+  const hasSummaryKey = __LIST_TAB_SUMMARY_KEYS.some((key) => checked[key] !== undefined);
+  if (hasSummaryKey) {
+    if (typeof checked.tabId === 'string' && checked.tabId.length > 0) return { tabId: checked.tabId };
+    if (typeof checked.url === 'string' && checked.url.length > 0) return { url: checked.url };
+    throw new ScreenError('invalid_argument', 'Pass a tab entry with tabId or url from screen.listTabs(); nothing was sent.', true);
+  }
+  return checked;
+};
 // Older call forms return the host's value as it was before Done carried timing.
 const __plain = (value) => {
   if (value === null || typeof value !== 'object' || Array.isArray(value) || !('_timing' in value || '_noResult' in value)) return value;
@@ -1946,7 +1956,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     ...(options && Number.isSafeInteger(options.owner_pid) ? { owner_pid: options.owner_pid } : {}),
   }),
   tab: async (query = {}) =>
-    __tab(await __call('select_tab', __tabQuery(typeof query === 'string' ? query : __only('tab query', query, ['tabId', 'url', 'mentionId', 'identity'])))),
+    __tab(await __call('select_tab', __tabQuery(query))),
   openTab: async (arg = {}) => __tab(await __call('open_tab', __only('openTab', arg, ['url']))),
   listTabs: () => __call('list_tabs', {}),
   ...Object.fromEntries([

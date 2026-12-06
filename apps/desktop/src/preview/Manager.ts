@@ -14,7 +14,15 @@ import { deadlineClock } from "./automation/AutomationPort.ts";
 import { createAutomationPorts } from "./automation/AutomationPorts.ts";
 import type { AgentEgressOptions } from "./automation/egressGuard.ts";
 import { syntheticPopupTabState } from "./automation/AutomationPopupBridge.ts";
-import { SNAPSHOT_STYLES } from "./automation/ObservationDraftBuilder.ts";
+import {
+  collectChildFrameAxNodes,
+  collectSafeInProcessFrameIds,
+  createOopifRouter,
+  hasOutOfProcessFrames,
+  type FlattenedDebugger,
+} from "./automation/OopifRouting.ts";
+import { createManagedPopupRegistry } from "./PopupLifecycle.ts";
+import { SNAPSHOT_STYLES, type AxNode, type DomSnapshot, type FrameTreeNode } from "./automation/ObservationDraftBuilder.ts";
 import {
   attempt,
   CapturePageTimeoutError,
@@ -95,6 +103,7 @@ export const createPreviewManager = (
     requireWebContents: (tabId) => tabs.requireWebContents(tabId),
     isClosing: (tabId) => tabs.isClosing(tabId),
   });
+  const oopifRouter = createOopifRouter();
   const tabs = createTabLife({
     port,
     store,
@@ -102,6 +111,9 @@ export const createPreviewManager = (
     input,
     screencast,
     mainWindow: () => currentMainWindow,
+    popupRegistry: createManagedPopupRegistry({
+      onUnregister: (popupTabId) => oopifRouter.clearTab(popupTabId),
+    }),
     isAgentTab: (tabId) => automation.isAgentTab(tabId),
     authorizedLoopbackOrigin: (tabId) => automation.authorizedLoopbackOrigin(tabId),
     isExplicitAgentLoopbackNav: (tabId, url) => automation.isExplicitAgentLoopbackNav(tabId, url),
@@ -216,13 +228,14 @@ export const createPreviewManager = (
   const emitAgentTab = (request: DesktopPreviewAgentTabRequest): void => {
     for (const listener of [...agentTabListeners]) listener(request);
   };
-  const domHelpers = createAutomationDomHelpers(async (tabId) => {
+  const domHelpers = createAutomationDomHelpers(async (tabId, frameId) => {
     const found = await sessionFor(tabId);
     if (found === null || typeof found === "string") return found;
+    const flattened = found.session.debugger as unknown as FlattenedDebugger;
     return {
       isDestroyed: () => found.wc.isDestroyed(),
       isDevToolsOpened: () => found.wc.isDevToolsOpened(),
-      send: (method, params) => found.session.debugger.sendCommand(method, params),
+      send: (method, params) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
     };
   });
   const automation = createAutomationPorts({
@@ -320,9 +333,10 @@ export const createPreviewManager = (
           lifecycleEnabled.add(session);
           void debuggerOf.sendCommand("Page.setLifecycleEventsEnabled", { enabled: true }).catch(() => undefined);
         }
+        const flattened = debuggerOf as unknown as FlattenedDebugger;
         return {
           devtoolsOpen: () => wc.isDestroyed() || wc.isDevToolsOpened(),
-          send: (method, params) => debuggerOf.sendCommand(method, params),
+          send: (method, params, frameId) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
           onEvent: (listener) => {
             const onMessage = (_event: Electron.Event, method: string, params: unknown) => listener(method, params);
             debuggerOf.on("message", onMessage);
@@ -355,14 +369,25 @@ export const createPreviewManager = (
             send("Page.getFrameTree"),
             readObservationCookies(send, wc.getURL()),
           ]);
+          const frameTree = (frames as { frameTree?: FrameTreeNode } | null)?.frameTree;
+          const rootFrameId = frameTree?.frame?.id;
+          const mainAxNodes: AxNode[] = (((ax as { nodes?: ReadonlyArray<AxNode> } | null)?.nodes) ?? []).map((node) =>
+            rootFrameId ? { ...node, frameId: rootFrameId } : node,
+          );
+          const childAxNodes = await collectChildFrameAxNodes(send, snapshot as DomSnapshot, frameTree);
+          oopifRouter.setInProcessFrames(tabId, collectSafeInProcessFrameIds(snapshot as DomSnapshot, frameTree));
+          const hasOopifs = frameTree !== undefined && hasOutOfProcessFrames(snapshot as DomSnapshot, frameTree);
+          if (!hasOopifs) oopifRouter.setTabRoutes(tabId, []);
+          const flattened = session.debugger as unknown as FlattenedDebugger;
           return {
             snapshot,
-            ax: (ax as { nodes?: unknown[] }).nodes ?? [],
-            frameTree: (frames as { frameTree: unknown }).frameTree,
+            ax: [...mainAxNodes, ...childAxNodes],
+            frameTree,
             title: wc.getTitle(),
             cookies: cookies.cookies,
             cookiesComplete: cookies.cookiesComplete,
             metadataSourcesComplete: hasCompleteMetadataSources(snapshot, ax, frames, metrics),
+            ...(hasOopifs && frameTree ? { stitchOopifs: oopifRouter.createOopifStitcher(tabId, flattened, frameTree) } : {}),
           } as Awaited<ReturnType<Parameters<typeof createAutomationPorts>[0]["tabs"]["observeSources"]>>;
         } catch {
           return wc.isDestroyed() ? null : "unavailable";
@@ -413,6 +438,7 @@ export const createPreviewManager = (
   };
 
   const closeTab = async (tabId: string): Promise<void> => {
+    oopifRouter.clearTab(tabId);
     annotation.tabClosed(tabId);
     detachFindListener(tabId);
     await tabs.closeTab(tabId);
@@ -429,6 +455,7 @@ export const createPreviewManager = (
     agentTabListeners.clear();
     await recordings.stopAllRecordings().catch(() => undefined);
     for (const tabId of [...store.get().keys()]) await closeTab(tabId);
+    oopifRouter.clearAll();
     store.clearListeners();
     tabs.clearOpenLinkListeners();
     recordings.clearListeners();
@@ -451,6 +478,7 @@ export const createPreviewManager = (
     finishIdleTabClose: async (tabId: string, id: string, version: number) => {
       const finished = await tabs.finishIdleTabClose(tabId, id, version);
       if (finished) {
+        oopifRouter.clearTab(tabId);
         detachFindListener(tabId);
         await recordings.tabClosed(tabId);
       }

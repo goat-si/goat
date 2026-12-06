@@ -6,36 +6,12 @@ import {
   takeHumanControl,
 } from "./liveControl.ts";
 import { isAllowedNavigationUrl } from "./egressPolicy.ts";
-import {
-  buildReadPage,
-  createDynamicSecretRedactor,
-  evaluateCondition,
-  finalizeLogs,
-  finalizeObservation,
-  findByRoleSelector,
-  lowerObservationLimits,
-  mergeDynamicSecrets,
-  parseCondition,
-  parseRoleSelector,
-  parseTarget,
-  redactText,
-  redactUnknownValue,
-  redactUrl,
-  type AgentTabRef,
-  type AgentTabSummary,
-  type DynamicSecretsSnapshot,
-  type LogEntry,
-  type Observation,
-  type ObservedDialog,
-  type ScreenTabCondition,
-  type ScreenTabOutcome,
-  type ScreenTabTarget,
-  type TabNavPhase,
-} from "./observation.ts";
+import { buildReadPage, createDynamicSecretRedactor, evaluateCondition, finalizeLogs, finalizeObservation, findByRoleSelector, lowerObservationLimits, mergeDynamicSecrets, parseCondition, parseRoleSelector, parseTarget, redactText, redactUnknownValue, redactUrl, type AgentTabRef, type AgentTabSummary, type DynamicSecretsSnapshot, type LogEntry, type Observation, type ObservedDialog, type ScreenTabCondition, type ScreenTabOutcome, type ScreenTabTarget, type TabNavPhase } from "./observation.ts";
 import type { ModifierKey, PageDialogHandle, PageLike } from "./pageAdapter.ts";
 import { ScreenshotRedactionError } from "./screenshotRedaction.ts";
 import { detectHtml5DragSource, dispatchHtml5DragEvents, parsePointArray } from "./tabDrag.ts";
 import { executeTabFetch } from "./tabFetch.ts";
+import { resolveInlinePdfReadPage } from "./inlinePdf.ts";
 import { originOfUrl, readMainFrameLoaderId, type TabGuardStore } from "./tabGuards.ts";
 import { executeTabSecretFill } from "./tabSecretFill.ts";
 import { stageUploadFiles, trackTabUploadStaging } from "./uploadSecurity.ts";
@@ -478,7 +454,25 @@ async function dispatchTabOpCore(
       }
       const obs = await observeTab(tab, maxChars !== undefined ? { totalChars: maxChars + 16_384 } : undefined);
       tab.guards?.markObserved(tab.ref.tabId);
-      const page = buildReadPage(obs, maxChars);
+      const page = await resolveInlinePdfReadPage({
+        obs,
+        page: buildReadPage(obs, maxChars),
+        ...(maxChars !== undefined ? { maxChars } : {}),
+        isSecretFenced: async () => Boolean(tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url()))),
+        fetchPdf: (url) =>
+          executeTabFetch(
+            {
+              page: tab.page,
+              allowLoopbackEgress: allowLoopbackEgress ?? true,
+              remainingMs: () => remainingMs(deadline, monotonicNow),
+              fitsValueBudget,
+              extraSecrets: tab.guards?.secretsForThread(tab.ref.threadId) ?? [],
+              extractPdf: true,
+            },
+            { url, format: "text" },
+          ),
+      });
+      if ("kind" in page) return page;
       if (!fitsValueBudget(page)) return refused("unavailable");
       return { kind: "ok", value: page, ...(page.truncated ? { truncated: true } : {}) };
     }

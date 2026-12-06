@@ -21,7 +21,7 @@
 //   display: contents works); input type=hidden is skipped.
 // - Budget: at most maxDraftElements elements are emitted; the rest is counted as cap.
 import type { FieldAttributes } from "@goat2/secret-redaction";
-import type { FieldState, ObservationDraft, ObservedElement, ObservedFrame, Rect } from "./Observation.ts";
+import { isSensitiveOopifOrigin, type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect } from "./Observation.ts";
 
 /** The parts of DOMSnapshot.captureSnapshot this step reads (Chromium protocol shapes). */
 export interface DomSnapshot {
@@ -60,6 +60,7 @@ export const SNAPSHOT_STYLES = ["visibility", "-webkit-text-security", "-webkit-
 export const MAX_DRAFT_ELEMENTS = 16_384;
 
 export interface AxNode {
+  readonly frameId?: string;
   readonly backendDOMNodeId?: number;
   readonly ignored?: boolean;
   readonly role?: { readonly value?: unknown };
@@ -108,6 +109,23 @@ const originOf = (url: string): string | null => {
   }
 };
 
+/** Blank / srcdoc child documents inherit their parent frame's origin in Chromium (BD-201). */
+const isInheritedOriginUrl = (url: string): boolean => {
+  const trimmed = url.trim().toLowerCase();
+  return (
+    trimmed === "" ||
+    trimmed === "about:blank" ||
+    trimmed.startsWith("about:blank?") ||
+    trimmed.startsWith("about:blank#") ||
+    trimmed === "about:srcdoc" ||
+    trimmed.startsWith("about:srcdoc?") ||
+    trimmed.startsWith("about:srcdoc#")
+  );
+};
+
+const isPdfMimeType = (raw: string | undefined): boolean =>
+  typeof raw === "string" && /^application\/pdf(?:\s*;|$)/i.test(raw.trim());
+
 const rare = (data: { readonly index: ReadonlyArray<number>; readonly value: ReadonlyArray<number> } | undefined) => {
   const map = new Map<number, number>();
   if (data) data.index.forEach((node, at) => map.set(node, data.value[at] as number));
@@ -123,26 +141,104 @@ export function buildObservationDraft(input: {
   readonly frameTree: FrameTreeNode;
   readonly isSensitiveField: (field: FieldAttributes) => boolean;
   readonly maxDraftElements?: number;
+  readonly fencedOrigins?: ReadonlySet<string>;
+  readonly isFencedOrigin?: (origin: string) => boolean;
+  readonly contentType?: "application/pdf";
 }): { readonly draft: ObservationDraft; readonly sensitiveValues: ReadonlyArray<string> } {
   const { snapshot } = input;
   const budget = input.maxDraftElements ?? MAX_DRAFT_ELEMENTS;
   const str = (index: number | undefined): string => (index === undefined || index < 0 ? "" : (snapshot.strings[index] ?? ""));
+  const axByFrameAndBackend = new Map<string, AxNode>();
   const axByBackend = new Map<number, AxNode>();
-  for (const node of input.ax) if (typeof node.backendDOMNodeId === "number" && !node.ignored) axByBackend.set(node.backendDOMNodeId, node);
+  for (const node of input.ax) {
+    if (typeof node.backendDOMNodeId === "number" && !node.ignored) {
+      if (typeof node.frameId === "string" && node.frameId.length > 0) {
+        axByFrameAndBackend.set(`${node.frameId}\u0000${node.backendDOMNodeId}`, node);
+      } else {
+        axByBackend.set(node.backendDOMNodeId, node);
+      }
+    }
+  }
 
   const top = snapshot.documents[0];
+  const topFrameId = top ? str(top.frameId) : "";
   const topOrigin = top ? originOf(str(top.documentURL)) : null;
+  let detectedPdf = input.contentType === "application/pdf";
   const frames: ObservedFrame[] = [];
   const elements: Array<ObservedElement & { sensitive?: boolean }> = [];
   const sensitiveValues: string[] = [];
   let omittedCap = 0;
   const seenFrames = new Set<string>();
   const frameParent = new Map<string, string | null>();
+  const frameTreeUrl = new Map<string, string>();
+  const docUrlByFrameId = new Map<string, string>();
+  for (const doc of snapshot.documents) {
+    const fid = str(doc.frameId);
+    if (fid) docUrlByFrameId.set(fid, str(doc.documentURL));
+  }
   const visitTree = (node: FrameTreeNode, parent: string | null) => {
     frameParent.set(node.frame.id, parent);
+    frameTreeUrl.set(node.frame.id, typeof node.frame.url === "string" ? node.frame.url : "");
     for (const child of node.childFrames ?? []) visitTree(child, node.frame.id);
   };
   visitTree(input.frameTree, null);
+  const sensitiveOpts = {
+    ...(input.fencedOrigins ? { fencedOrigins: input.fencedOrigins } : {}),
+    ...(input.isFencedOrigin ? { isFencedOrigin: input.isFencedOrigin } : {}),
+  };
+  const resolvedFrameCache = new Map<string, { readonly origin: string | null; readonly blocked: boolean }>();
+  const resolveFrameSecurity = (
+    fid: string,
+    visiting: Set<string>,
+  ): { readonly origin: string | null; readonly blocked: boolean } => {
+    const cached = resolvedFrameCache.get(fid);
+    if (cached) return cached;
+    if (fid === topFrameId) {
+      const rootRes = { origin: topOrigin, blocked: topOrigin === null };
+      resolvedFrameCache.set(fid, rootRes);
+      return rootRes;
+    }
+    if (!frameParent.has(fid) || visiting.has(fid)) {
+      return { origin: null, blocked: true };
+    }
+    const parentId = frameParent.get(fid) ?? null;
+    if (parentId === null) {
+      return { origin: null, blocked: true };
+    }
+    visiting.add(fid);
+    const parentState = resolveFrameSecurity(parentId, visiting);
+    visiting.delete(fid);
+    if (parentState.blocked || parentState.origin === null) {
+      const blockedRes = { origin: null, blocked: true };
+      resolvedFrameCache.set(fid, blockedRes);
+      return blockedRes;
+    }
+    const snapUrl = docUrlByFrameId.get(fid);
+    const treeUrl = frameTreeUrl.get(fid);
+    const snapInherited = snapUrl === undefined || isInheritedOriginUrl(snapUrl);
+    const treeInherited = treeUrl === undefined || isInheritedOriginUrl(treeUrl);
+    const primaryUrl = !snapInherited ? snapUrl : !treeInherited ? treeUrl : (snapUrl ?? treeUrl ?? "");
+    const inherited = isInheritedOriginUrl(primaryUrl);
+    const effectiveOrigin = inherited ? parentState.origin : originOf(primaryUrl);
+    if (effectiveOrigin === null) {
+      const blockedRes = { origin: null, blocked: true };
+      resolvedFrameCache.set(fid, blockedRes);
+      return blockedRes;
+    }
+    // Fail closed if either the resolved origin or any concrete frame/document URL is sensitive or opaque.
+    const crossOrigin = effectiveOrigin !== topOrigin;
+    const secondaryOpaqueOrSensitive =
+      (!snapInherited && (originOf(snapUrl) === null || (originOf(snapUrl) !== topOrigin && isSensitiveOopifOrigin(snapUrl, sensitiveOpts)))) ||
+      (!treeInherited && (originOf(treeUrl) === null || (originOf(treeUrl) !== topOrigin && isSensitiveOopifOrigin(treeUrl, sensitiveOpts))));
+    const blocked =
+      secondaryOpaqueOrSensitive ||
+      (crossOrigin &&
+        (isSensitiveOopifOrigin(effectiveOrigin, sensitiveOpts) ||
+          (!inherited && isSensitiveOopifOrigin(primaryUrl, sensitiveOpts))));
+    const res = { origin: effectiveOrigin, blocked };
+    resolvedFrameCache.set(fid, res);
+    return res;
+  };
   const push = (element: ObservedElement & { sensitive?: boolean }) => {
     if (elements.length >= budget) omittedCap += 1;
     else elements.push(element);
@@ -156,11 +252,27 @@ export function buildObservationDraft(input: {
     seenFrames.add(frameId);
     const url = str(doc.documentURL);
     const parentFrameId = frameParent.get(frameId) ?? null;
-    if (documentIndex !== 0 && (topOrigin === null || originOf(url) !== topOrigin)) {
-      frames.push({ frameId, parentFrameId, omitted: "cross_origin" });
-      return;
+    const inheritedOrigin = documentIndex !== 0 && isInheritedOriginUrl(url);
+    let effectiveOrigin = topOrigin;
+    if (documentIndex !== 0) {
+      const resolved = resolveFrameSecurity(frameId, new Set());
+      if (topOrigin === null || resolved.blocked || resolved.origin === null) {
+        frames.push({
+          frameId,
+          parentFrameId,
+          ...(resolved.origin !== null ? { origin: resolved.origin } : {}),
+          omitted: "cross_origin",
+        });
+        return;
+      }
+      effectiveOrigin = resolved.origin;
     }
-    frames.push({ frameId, parentFrameId, url });
+    frames.push({
+      frameId,
+      parentFrameId,
+      url: inheritedOrigin ? (url || "about:blank") : url,
+      ...(documentIndex !== 0 && effectiveOrigin !== null && effectiveOrigin !== topOrigin ? { origin: effectiveOrigin } : {}),
+    });
     const nodes = doc.nodes;
     const count = nodes.nodeType?.length ?? 0;
     const parentOf = (node: number) => nodes.parentIndex?.[node] ?? -1;
@@ -357,8 +469,11 @@ export function buildObservationDraft(input: {
       const visible = layoutOf.has(node) && styleOf(node, "visibility") !== "hidden";
       const tag = tagOf(node);
       const a = attrs(node);
+      if (documentIndex === 0 && (tag === "EMBED" || tag === "OBJECT") && isPdfMimeType(a["type"])) {
+        detectedPdf = true;
+      }
       const inputType = (a["type"] ?? "text").toLowerCase();
-      const ax = axByBackend.get(backendNodeId);
+      const ax = axByFrameAndBackend.get(`${frameId}\u0000${backendNodeId}`) ?? axByBackend.get(backendNodeId);
       const role = typeof ax?.role?.value === "string" ? ax.role.value : "generic";
       const axName = typeof ax?.name?.value === "string" ? ax.name.value : "";
       if (visible && isField[node]) {
@@ -418,6 +533,7 @@ export function buildObservationDraft(input: {
       surfaceGeneration: input.surfaceGeneration,
       url: top ? str(top.documentURL) : "",
       title: input.title,
+      ...(detectedPdf ? { contentType: "application/pdf" as const } : {}),
       frames,
       elements,
       ...(omittedCap > 0 ? { omittedCap } : {}),

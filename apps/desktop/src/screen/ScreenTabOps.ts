@@ -227,7 +227,7 @@ async function resolveTargetNodeWithTimeout(
   timeoutMs: number | undefined,
   deadline: number,
   now: () => number,
-): Promise<{ readonly backendNodeId: number } | ScreenTabOutcome> {
+): Promise<{ readonly backendNodeId: number; readonly frameId?: string } | ScreenTabOutcome> {
   if (target.kind === "point" || timeoutMs === undefined || timeoutMs <= 0) {
     return resolveTargetNode(port, tabRef, target);
   }
@@ -290,28 +290,32 @@ async function resolveTargetPoint(
   target: ScreenTabTarget,
   scrollStepId: string,
   state: StepState,
-  preResolvedNodeId?: number,
-): Promise<{ readonly x: number; readonly y: number; readonly backendNodeId?: number } | ScreenTabOutcome> {
+  preResolvedNode?: { readonly backendNodeId: number; readonly frameId?: string },
+): Promise<{ readonly x: number; readonly y: number; readonly backendNodeId?: number; readonly frameId?: string } | ScreenTabOutcome> {
   if (target.kind === "point") return toCssPoint(port, tabRef, target.point);
-  const node = preResolvedNodeId !== undefined ? { backendNodeId: preResolvedNodeId } : await resolveTargetNode(port, tabRef, target);
+  const node = preResolvedNode ?? (await resolveTargetNode(port, tabRef, target));
   if ("kind" in node) return state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : node;
-  const scrolled = await sendEffectStep(lease, "DOM.scrollIntoViewIfNeeded", { backendNodeId: node.backendNodeId }, scrollStepId, state);
+  const nodeTarget = {
+    backendNodeId: node.backendNodeId,
+    ...(node.frameId !== undefined ? { frameId: node.frameId } : {}),
+  };
+  const scrolled = await sendEffectStep(lease, "DOM.scrollIntoViewIfNeeded", nodeTarget, scrollStepId, state);
   if ("kind" in scrolled) return scrolled;
   if (state.now() >= state.deadline) return failStep(state, "expired");
-  const quadsRes = await lease.send("DOM.getContentQuads", { backendNodeId: node.backendNodeId });
+  const quadsRes = await lease.send("DOM.getContentQuads", nodeTarget);
   if (!isRefusal(quadsRes)) {
     const quads = quadsRes.result["quads"];
     if (Array.isArray(quads) && quads.length > 0) {
       const center = quadCenter(quads[0]);
-      if (center) return { ...center, backendNodeId: node.backendNodeId };
+      if (center) return { ...center, ...nodeTarget };
     }
   }
   if (state.now() >= state.deadline) return failStep(state, "expired");
-  const boxRes = await lease.send("DOM.getBoxModel", { backendNodeId: node.backendNodeId });
+  const boxRes = await lease.send("DOM.getBoxModel", nodeTarget);
   if (isRefusal(boxRes)) return failStep(state, boxRes.reason);
   const model = boxRes.result["model"] as Record<string, CdpProjected> | undefined;
   const center = quadCenter(model?.["content"]);
-  return center ? { ...center, backendNodeId: node.backendNodeId } : failStep(state, "unavailable");
+  return center ? { ...center, ...nodeTarget } : failStep(state, "unavailable");
 }
 
 async function sendEffectStep(
@@ -422,6 +426,19 @@ async function clickAt(
   return primaryReceipt ? receiptToOutcome(primaryReceipt) : failStep(state, "unavailable");
 }
 
+function verifyTargetOpts(
+  node: { readonly backendNodeId?: number; readonly frameId?: string } | undefined,
+  deadline: number,
+  now: () => number,
+) {
+  return {
+    ...(node?.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+    ...(node?.frameId !== undefined ? { targetFrameId: node.frameId } : {}),
+    deadline,
+    now,
+  };
+}
+
 /** Serves per-tab operations beyond the original core relay ops. */
 export async function serveExtendedTabOp(input: {
   readonly port: AutomationPort;
@@ -456,7 +473,7 @@ export async function serveExtendedTabOp(input: {
         return refused("params_not_allowed");
       }
       const waitMs = typeof timeoutMs === "number" ? timeoutMs : undefined;
-      let preResolvedNodeId: number | undefined;
+      let preResolvedNode: { readonly backendNodeId: number; readonly frameId?: string } | undefined;
       if (typeof checked === "boolean") {
         const obsEl = await resolveObservedElementForChecked(port, tabRef, target, waitMs, deadline, now);
         if ("kind" in obsEl) return obsEl;
@@ -472,21 +489,21 @@ export async function serveExtendedTabOp(input: {
               },
             };
           }
-          preResolvedNodeId = obsEl.element.backendNodeId;
+          preResolvedNode = { backendNodeId: obsEl.element.backendNodeId, frameId: obsEl.element.frameId };
         }
       }
-      if (preResolvedNodeId === undefined && target.kind !== "point" && waitMs !== undefined && waitMs > 0) {
+      if (preResolvedNode === undefined && target.kind !== "point" && waitMs !== undefined && waitMs > 0) {
         const resolved = await resolveTargetNodeWithTimeout(port, tabRef, target, waitMs, deadline, now);
         if ("kind" in resolved) return resolved;
-        preResolvedNodeId = resolved.backendNodeId;
+        preResolvedNode = resolved;
       }
-      const targetNodeForVerify = preResolvedNodeId ?? (target.kind === "ref" ? target.elementRef.backendNodeId : undefined);
+      const verifyTarget = preResolvedNode ?? (target.kind === "ref" ? target.elementRef : undefined);
       const dialogBefore = typeof port.pendingDialog === "function" ? await port.pendingDialog(tabRef) : null;
       const hadDialogBefore = dialogBefore !== null && !isRefusal(dialogBefore);
-      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
+      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
-        const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNodeId);
+        const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode);
         if ("kind" in pt) return pt;
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
@@ -494,7 +511,7 @@ export async function serveExtendedTabOp(input: {
       const withDialog = await checkPendingDialogOutcome(port, tabRef, outcome, hadDialogBefore);
       if (withDialog) return withDialog;
       if (!before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
+      const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       return attachVerification(outcome, classifyBrowserActionOutcome("click", before, after));
     }
     case "hover": {
@@ -504,31 +521,23 @@ export async function serveExtendedTabOp(input: {
         return refused("params_not_allowed");
       }
       const waitMs = typeof timeoutMs === "number" ? timeoutMs : undefined;
-      let preResolvedNodeId: number | undefined;
+      let preResolvedNode: { readonly backendNodeId: number; readonly frameId?: string } | undefined;
       if (target.kind !== "point" && waitMs !== undefined && waitMs > 0) {
         const resolved = await resolveTargetNodeWithTimeout(port, tabRef, target, waitMs, deadline, now);
         if ("kind" in resolved) return resolved;
-        preResolvedNodeId = resolved.backendNodeId;
+        preResolvedNode = resolved;
       }
-      const targetNodeForVerify = preResolvedNodeId ?? (target.kind === "ref" ? target.elementRef.backendNodeId : undefined);
-      const before = await captureActionSnapshot(port, tabRef, {
-        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
-        deadline,
-        now,
-      });
+      const verifyTarget = preResolvedNode ?? (target.kind === "ref" ? target.elementRef : undefined);
+      const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
-        const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNodeId);
+        const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode);
         if ("kind" in pt) return pt;
         const moved = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y }, id, steps);
         return "kind" in moved ? moved : receiptToOutcome(moved.receipt);
       });
       if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, {
-        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
-        deadline,
-        now,
-      });
+      const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       return attachVerification(outcome, classifyBrowserActionOutcome("hover", before, after));
     }
     case "type_text": {
@@ -537,12 +546,8 @@ export async function serveExtendedTabOp(input: {
       const rawTarget = request["target"];
       const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
-      const targetNodeForVerify = target?.kind === "ref" ? target.elementRef.backendNodeId : undefined;
-      const before = await captureActionSnapshot(port, tabRef, {
-        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
-        deadline,
-        now,
-      });
+      const verifyTarget = target?.kind === "ref" ? target.elementRef : undefined;
+      const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
         if (target) {
@@ -555,11 +560,7 @@ export async function serveExtendedTabOp(input: {
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
       if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, {
-        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
-        deadline,
-        now,
-      });
+      const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       return attachVerification(outcome, classifyBrowserActionOutcome("type_text", before, after));
     }
     case "press_key": {
@@ -693,12 +694,8 @@ export async function serveExtendedTabOp(input: {
       const target = parseTarget(request["target"]);
       const text = request["text"];
       if (!target || typeof text !== "string") return refused("params_not_allowed");
-      const targetNodeForVerify = target.kind === "ref" ? target.elementRef.backendNodeId : undefined;
-      const before = await captureActionSnapshot(port, tabRef, {
-        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
-        deadline,
-        now,
-      });
+      const verifyTarget = target.kind === "ref" ? target.elementRef : undefined;
+      const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
         const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "c0"), steps);
@@ -727,11 +724,7 @@ export async function serveExtendedTabOp(input: {
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
       if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, {
-        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
-        deadline,
-        now,
-      });
+      const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       return attachVerification(outcome, classifyBrowserActionOutcome("set_value", before, after));
     }
     case "drag": {
@@ -814,6 +807,7 @@ export async function serveExtendedTabOp(input: {
           ...(typeof prefix === "string" ? { prefix } : {}),
           ...(typeof suffix === "string" ? { suffix } : {}),
           ...(selection !== undefined ? { selection } : {}),
+          ...(node.frameId !== undefined ? { frameId: node.frameId } : {}),
           deadlineAt: deadline,
         }),
       );
@@ -840,17 +834,18 @@ export async function serveExtendedTabOp(input: {
       }
       const node = await resolveTargetNode(port, tabRef, target);
       if ("kind" in node) return node;
-      const before = await captureActionSnapshot(port, tabRef, { targetBackendNodeId: node.backendNodeId, deadline, now });
+      const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
       const outcome = receiptToOutcome(
         await port.selectOption(id, tabRef, node.backendNodeId, {
           ...(typeof value === "string" ? { value } : {}),
           ...(typeof label === "string" ? { label } : {}),
           ...(Array.isArray(values) ? { values: values as ReadonlyArray<string> } : {}),
+          ...(node.frameId !== undefined ? { frameId: node.frameId } : {}),
           deadlineAt: deadline,
         }),
       );
       if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, { targetBackendNodeId: node.backendNodeId, deadline, now });
+      const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
       return attachVerification(outcome, classifyBrowserActionOutcome("select", before, after));
     }
     case "upload": {
@@ -861,10 +856,15 @@ export async function serveExtendedTabOp(input: {
       }
       const node = await resolveTargetNode(port, tabRef, target);
       if ("kind" in node) return node;
-      const before = await captureActionSnapshot(port, tabRef, { targetBackendNodeId: node.backendNodeId, deadline, now });
-      const outcome = receiptToOutcome(await port.uploadFiles(id, tabRef, node.backendNodeId, files, { deadlineAt: deadline }));
+      const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
+      const outcome = receiptToOutcome(
+        await port.uploadFiles(id, tabRef, node.backendNodeId, files, {
+          ...(node.frameId !== undefined ? { frameId: node.frameId } : {}),
+          deadlineAt: deadline,
+        }),
+      );
       if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, { targetBackendNodeId: node.backendNodeId, deadline, now });
+      const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
       return attachVerification(outcome, classifyBrowserActionOutcome("upload", before, after));
     }
     case "reload": {

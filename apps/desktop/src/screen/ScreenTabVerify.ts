@@ -340,15 +340,20 @@ export async function resolveTargetNode(
   port: AutomationPort,
   tabRef: AgentTabRef,
   target: ScreenTabTarget,
-): Promise<{ readonly backendNodeId: number } | ScreenTabOutcome> {
-  if (target.kind === "ref") return { backendNodeId: target.elementRef.backendNodeId };
+): Promise<{ readonly backendNodeId: number; readonly frameId?: string } | ScreenTabOutcome> {
+  if (target.kind === "ref") {
+    return {
+      backendNodeId: target.elementRef.backendNodeId,
+      ...(target.elementRef.frameId !== undefined ? { frameId: target.elementRef.frameId } : {}),
+    };
+  }
   if (target.kind === "selector") {
     const roleQuery = parseRoleSelector(target.selector);
     if (roleQuery) {
       const obs = await port.observe(tabRef);
       if (isRefusal(obs)) return refused(obs.reason);
       const match = findByRoleSelector(obs, roleQuery);
-      return match ? { backendNodeId: match.backendNodeId } : refused("field_mismatch");
+      return match ? { backendNodeId: match.backendNodeId, frameId: match.frameId } : refused("field_mismatch");
     }
     const found = await port.querySelector(tabRef, target.selector);
     if (isRefusal(found)) return refused(found.reason);
@@ -422,7 +427,13 @@ export function findElementForTarget(
   resolvedNodeId: number | null,
 ): ObservedElement | null {
   if (target.kind === "ref") {
-    return obs.elements.find((el) => el.backendNodeId === target.elementRef.backendNodeId) ?? null;
+    return (
+      obs.elements.find(
+        (el) =>
+          el.backendNodeId === target.elementRef.backendNodeId &&
+          (target.elementRef.frameId === undefined || el.frameId === target.elementRef.frameId),
+      ) ?? null
+    );
   }
   if (target.kind === "selector") {
     if (resolvedNodeId === null) return null;
@@ -513,7 +524,7 @@ export async function checkCondition(
           } else if (element.field?.selected?.includes(condition.value)) {
             met = true;
           } else if (typeof port.matchElementValue === "function") {
-            const matched = await port.matchElementValue(tabRef, element.backendNodeId, condition.value);
+            const matched = await port.matchElementValue(tabRef, element.backendNodeId, condition.value, element.frameId);
             if (isRefusal(matched)) return refused(matched.reason);
             if (!matched.matches) met = false;
           } else if (element.text !== condition.value && element.name !== condition.value) {
@@ -703,6 +714,7 @@ export interface CaptureActionSnapshotOptions {
   readonly lease?: CdpLease;
   readonly readScroll?: boolean;
   readonly targetBackendNodeId?: number;
+  readonly targetFrameId?: string;
   readonly readDialog?: boolean;
   readonly readActiveElement?: boolean;
   readonly probeActiveElement?: () => Promise<BrowserActionActiveElementSnapshot | null | undefined>;
@@ -715,7 +727,7 @@ export interface CaptureActionSnapshotOptions {
 
 type ExtendedActionProbe = (
   ref: AgentTabRef,
-  options?: { readonly backendNodeId?: number; readonly readDialog?: boolean; readonly readActiveElement?: boolean },
+  options?: { readonly backendNodeId?: number; readonly frameId?: string; readonly readDialog?: boolean; readonly readActiveElement?: boolean },
 ) => Promise<(ActionProbeResult & { readonly activeElement?: unknown }) | AutomationRefusal>;
 
 /**
@@ -753,6 +765,7 @@ export async function captureActionSnapshot(
       const probeFn = port.actionProbe as ExtendedActionProbe;
       const probed = await probeFn(tabRef, {
         ...(options?.targetBackendNodeId !== undefined ? { backendNodeId: options.targetBackendNodeId } : {}),
+        ...(options?.targetFrameId !== undefined ? { frameId: options.targetFrameId } : {}),
         ...(options?.readDialog ? { readDialog: true } : {}),
         ...(shouldReadActive ? { readActiveElement: true } : {}),
       });

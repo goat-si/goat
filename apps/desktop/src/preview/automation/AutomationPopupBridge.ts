@@ -25,6 +25,10 @@ export interface PopupBridgeTabRecord {
   closed: boolean;
   url: string | null;
   seen: boolean;
+  isPopup?: boolean | undefined;
+  openerTabId?: string | undefined;
+  adopted?: boolean | undefined;
+  hidden?: boolean | undefined;
   logs?: { stop(): void } | undefined;
 }
 
@@ -63,16 +67,19 @@ function maskStrings(
   return copy;
 }
 
-function scrubPopupUrl(raw: string): string {
+export function scrubPopupUrl(raw: string): string {
   if (!raw) return "";
   if (raw.length > DEFAULT_OBSERVATION_LIMITS.maxUrlChars) return "";
   try {
     const parsed = new URL(raw);
-    parsed.username = "";
-    parsed.password = "";
-    parsed.search = "";
-    parsed.hash = "";
-    return parsed.toString();
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      parsed.username = "";
+      parsed.password = "";
+      parsed.search = "";
+      parsed.hash = "";
+      return parsed.toString();
+    }
+    return raw.split(/[?#]/, 1)[0] ?? "";
   } catch {
     return "";
   }
@@ -85,7 +92,9 @@ function popupLiveUrlAndTitle(popup: ManagedPopupTabRecord): { readonly url: str
   let title = "";
   try {
     const liveUrl = typeof wc.getURL === "function" ? wc.getURL() : "";
-    if (liveUrl) url = liveUrl;
+    if (liveUrl && !(liveUrl.toLowerCase() === "about:blank" && /^https?:/i.test(popup.url))) {
+      url = liveUrl;
+    }
   } catch {
     // Keep recorded popup URL.
   }
@@ -115,6 +124,36 @@ function threadOwnedPopups(ctx: PopupBridgeContext, openerFilter?: string): Read
       popup.webContents !== undefined &&
       !popup.webContents.isDestroyed(),
   );
+}
+
+export function popupSummaryMeta(
+  tab: { readonly isPopup?: boolean; readonly openerTabId?: string; readonly adopted?: boolean; readonly hidden?: boolean },
+  livePopup: ManagedPopupTabRecord | undefined,
+): Partial<Pick<AgentTabSummary, "isPopup" | "openerTabId" | "adopted" | "hidden">> {
+  const isPopup = tab.isPopup === true || livePopup !== undefined;
+  if (!isPopup) return {};
+  const openerTabId = tab.openerTabId ?? livePopup?.openerTabId;
+  const adopted = livePopup !== undefined ? livePopup.adopted : tab.adopted;
+  const hidden = livePopup !== undefined ? livePopup.hidden : tab.hidden;
+  return {
+    isPopup: true,
+    ...(openerTabId !== undefined ? { openerTabId } : {}),
+    ...(adopted !== undefined ? { adopted } : {}),
+    ...(hidden !== undefined ? { hidden } : {}),
+  };
+}
+
+export function scrubPopupObservationDraft(
+  draft: import("./Observation.ts").ObservationDraft,
+): import("./Observation.ts").ObservationDraft {
+  const scrubbedTopUrl = scrubPopupUrl(draft.url);
+  return {
+    ...draft,
+    url: scrubbedTopUrl,
+    frames: draft.frames.map((frame, index) =>
+      index === 0 && frame.parentFrameId === null && frame.url !== undefined ? { ...frame, url: scrubbedTopUrl } : frame,
+    ),
+  };
 }
 
 /** Synthesizes a minimal live PreviewTabState for an adopted managed popup WebContents. */
@@ -148,11 +187,16 @@ export function createAutomationPopupActions(
 ): Pick<AutomationPort, "listTabs" | "selectTab" | "listPopups" | "adoptPopup"> {
   const ensureAdoptedAgentTab = (popup: ManagedPopupTabRecord): PopupBridgeTabRecord => {
     ctx.adoptPopup?.(popup.tabId);
+    const { url } = popupLiveUrlAndTitle(popup);
     const existing = ctx.agentTabs.get(popup.tabId);
     if (existing && existing.threadKey === ctx.threadKey && !existing.closed) {
+      existing.isPopup = true;
+      existing.adopted = true;
+      existing.hidden = popup.hidden;
+      if (popup.openerTabId !== undefined) existing.openerTabId = popup.openerTabId;
+      if (url) existing.url = url;
       return existing;
     }
-    const { url } = popupLiveUrlAndTitle(popup);
     const record: PopupBridgeTabRecord = {
       threadKey: ctx.threadKey,
       tabId: popup.tabId,
@@ -163,12 +207,17 @@ export function createAutomationPopupActions(
       closed: false,
       url,
       seen: true,
+      isPopup: true,
+      ...(popup.openerTabId !== undefined ? { openerTabId: popup.openerTabId } : {}),
+      adopted: true,
+      hidden: popup.hidden,
     };
     ctx.agentTabs.set(popup.tabId, record);
     popup.webContents.once?.("destroyed", () => {
       record.closed = true;
       record.logs?.stop();
       record.logs = undefined;
+      ctx.agentTabs.delete(popup.tabId);
     });
     return record;
   };
