@@ -45,8 +45,8 @@ use super::desktop::bound::{
     BoundWindow, apply_input_forwarding, driver_versions_for_input, normalize_input_forwarding,
 };
 use super::desktop::driver_replies::{
-    DispatchCategory, driver_error, driver_refusal_code, driver_result, driver_retry_after_ms,
-    driver_structured_payload, driver_value,
+    DispatchCategory, driver_error, driver_refusal_code, driver_refusal_metadata, driver_result,
+    driver_retry_after_ms, driver_structured_payload, driver_value,
 };
 use super::desktop::evidence::{
     EvidenceDriver, finish_cell_tracker, seed_batch_baseline, without_unproven_close,
@@ -1010,6 +1010,9 @@ pub struct CuaAppEngine {
     declined: std::sync::Mutex<HashSet<(ThreadId, RunId)>>,
     /// The desktop's permission guide, attached by server.rs after the host opens.
     guide: std::sync::OnceLock<Arc<dyn PermissionGuide>>,
+    /// Per-session 1x Screen Recording permission guide gate (`DF-703`): prevents repeated CUA
+    /// calls in the same session from re-triggering Screen Recording guide / OS TCC prompt loops.
+    screen_recording_guide_gate: super::permissions::ScreenRecordingGuideGate,
     /// Persisted `HostSettings.computer_use_enabled` live watch (defaults to enabled when unattached).
     settings:
         std::sync::RwLock<Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>>>,
@@ -2294,6 +2297,7 @@ impl CuaAppEngine {
             prompted: Default::default(),
             declined: Default::default(),
             guide: std::sync::OnceLock::new(),
+            screen_recording_guide_gate: super::permissions::ScreenRecordingGuideGate::new(),
             settings: std::sync::RwLock::new(None),
             enabled_default: std::sync::atomic::AtomicBool::new(true),
             cursor_config: std::sync::RwLock::new(HostCursorConfig::default()),
@@ -6975,6 +6979,25 @@ impl CuaAppEngine {
         Ok(input_reply("invoke_menu", &reply, None))
     }
 
+    /// Evaluates the per-session 1x Screen Recording permission guide gate (`DF-703`) and builds
+    /// a `computer_use_permission_missing` surface error naming the exact helper `CFBundleDisplayName`
+    /// and authoritative bundle path. `details.showPermissionGuide` is `true` only on the first
+    /// denied check in `session_id` until Screen Recording is granted or the session is reset.
+    pub fn screen_recording_not_ready_error(
+        &self,
+        session_id: &str,
+        display_name: &str,
+        bundle_path: Option<&std::path::Path>,
+    ) -> crate::api::SurfaceError {
+        self.screen_recording_guide_gate
+            .to_surface_error(session_id, display_name, bundle_path)
+    }
+
+    /// Clears per-session Screen Recording guide state when permission is granted or a session resets.
+    pub fn reset_screen_recording_guide_session(&self, session_id: &str) {
+        self.screen_recording_guide_gate.reset_session(session_id);
+    }
+
     /// Resolves and verifies the helper computer use runs through right now.
     async fn helper(&self) -> Option<super::driver::HelperApp> {
         self.resolve_launch(super::driver::is_helper_busy())
@@ -7010,7 +7033,16 @@ impl CuaAppEngine {
                 .insert((ctx.thread.clone(), ctx.run_id.clone()));
             permission_declined()
         };
+        let bundle_display_name = super::permissions::read_bundle_display_name(&helper.app)
+            .unwrap_or_else(|| helper.display_name().to_owned());
+        let sr_session = ctx.thread.as_str();
         let granted = || async {
+            let _ = self.screen_recording_guide_gate.evaluate(
+                sr_session,
+                true,
+                &bundle_display_name,
+                Some(&helper.app),
+            );
             self.grants_missing.store(false, Ordering::SeqCst);
             self.restart_driver.store(true, Ordering::SeqCst);
             *self.ready.lock().expect("ready cache") = None;
@@ -7045,6 +7077,14 @@ impl CuaAppEngine {
             granted().await;
             return Ok(());
         }
+        if first.screen_recording {
+            let _ = self.screen_recording_guide_gate.evaluate(
+                sr_session,
+                true,
+                &bundle_display_name,
+                Some(&helper.app),
+            );
+        }
         if self
             .desk
             .permissions_declined(&ctx.thread, &ctx.run_id)
@@ -7063,15 +7103,55 @@ impl CuaAppEngine {
             .desk
             .ask_permissions(&ctx.thread, &ctx.run_id, helper.display_name(), &missing)
             .await;
+        let mut sr_guide_allowed: Option<bool> = None;
+        let mut eval_sr_guide = || -> bool {
+            *sr_guide_allowed.get_or_insert_with(|| {
+                let surface_err = self.screen_recording_not_ready_error(
+                    sr_session,
+                    &bundle_display_name,
+                    Some(&helper.app),
+                );
+                let show = surface_err
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("showPermissionGuide"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                tracing::info!(
+                    target: "goat2_host::cua::engine",
+                    session = sr_session,
+                    display_name = %bundle_display_name,
+                    bundle_path = %helper.app.display(),
+                    show_permission_guide = show,
+                    "screen recording permission missing"
+                );
+                show
+            })
+        };
         let first_prompt = self
             .prompted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((ctx.thread.clone(), ctx.run_id.clone()));
+        let only_screen_recording_missing = first.accessibility && !first.screen_recording;
         let mut last = Some(first);
-        if first_prompt && let Ok(g) = read(true).await {
+        let should_raise_os_prompt = first_prompt
+            && if only_screen_recording_missing {
+                eval_sr_guide()
+            } else {
+                true
+            };
+        if should_raise_os_prompt && let Ok(g) = read(true).await {
             if let Some(avail) = g.input_monitoring {
                 self.update_escape_tap_available(avail);
+            }
+            if g.screen_recording {
+                let _ = self.screen_recording_guide_gate.evaluate(
+                    sr_session,
+                    true,
+                    &bundle_display_name,
+                    Some(&helper.app),
+                );
             }
             let complete = g.complete();
             last = Some(g);
@@ -7082,7 +7162,8 @@ impl CuaAppEngine {
         }
         // The guide beside System Settings: one permission at a time, Accessibility first, then
         // Screen Recording once Accessibility is on; closed however the wait ends, the call's
-        // future dropped included. A refused guide is not asked again during this wait.
+        // future dropped included. A refused guide is not asked again during this wait, and the
+        // Screen Recording guide is gated at most once per session (`DF-703`).
         let mut shown = self.guide.get().map(|guide| ShownGuide {
             guide: guide.clone(),
             id: None,
@@ -7104,23 +7185,39 @@ impl CuaAppEngine {
                 && showing != Some(want)
                 && !refused.contains(want)
             {
-                let id = tokio::time::timeout_at(
-                    until,
-                    guide
-                        .guide
-                        .show(&ctx.thread, want, &helper.app, helper.display_name(), until),
-                )
-                .await
-                .ok()
-                .flatten();
-                if id.is_none() {
+                let allow_show = if want == "screen_recording" {
+                    eval_sr_guide()
+                } else {
+                    true
+                };
+                if !allow_show {
                     refused.insert(want);
                     if showing.take().is_some() {
                         guide.replace(None);
                     }
                 } else {
-                    showing = Some(want);
-                    guide.replace(id);
+                    let id = tokio::time::timeout_at(
+                        until,
+                        guide.guide.show(
+                            &ctx.thread,
+                            want,
+                            &helper.app,
+                            helper.display_name(),
+                            until,
+                        ),
+                    )
+                    .await
+                    .ok()
+                    .flatten();
+                    if id.is_none() {
+                        refused.insert(want);
+                        if showing.take().is_some() {
+                            guide.replace(None);
+                        }
+                    } else {
+                        showing = Some(want);
+                        guide.replace(id);
+                    }
                 }
             }
             if tokio::time::Instant::now() + Duration::from_secs(2) >= until {
@@ -8275,7 +8372,9 @@ fn refused_app_reply(envelope: &Value, error: &ScreenRunError) -> AppReply {
     };
     let next_call =
         project_safe_next_call(driver_structured_payload(envelope)).or(guidance.next_call);
-    let retry_after_ms = driver_retry_after_ms(envelope);
+    let refusal_meta = driver_refusal_metadata(envelope);
+    let retry_after_ms = driver_retry_after_ms(envelope)
+        .or_else(|| refusal_meta.as_ref().and_then(|m| m.retry_after_ms));
     let mut refusal = json!({
         "recoverable": true,
         "effectStarted": false,
@@ -8286,6 +8385,23 @@ fn refused_app_reply(envelope: &Value, error: &ScreenRunError) -> AppReply {
         "reason": guidance.reason,
         "nextStep": guidance.next_step,
     });
+    if let Some(meta) = refusal_meta {
+        if let Some(driver_code) = meta.driver_code {
+            refusal["driverCode"] = json!(driver_code);
+        }
+        if meta.human_yield {
+            refusal["humanYield"] = json!(true);
+        }
+        if let Some(frontmost) = meta.frontmost {
+            refusal["frontmost"] = json!(frontmost);
+        }
+        if let Some(window_scope) = meta.window_scope {
+            refusal["windowScope"] = json!(window_scope);
+        }
+        if let Some(idle_ms) = meta.idle_ms {
+            refusal["idleMs"] = json!(idle_ms);
+        }
+    }
     if let Some(next_call) = next_call {
         refusal["nextCall"] = json!(next_call);
     }
@@ -20859,5 +20975,127 @@ select.select([sys.stdin], [], [], 60)
             &pixels[(10 * 200 + 10) * 4..(10 * 200 + 10) * 4 + 4],
             &[210, 230, 250, 255]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn screen_recording_guide_gate_shows_once_per_session_in_engine_and_surfaces_bundle_error()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let desk = Arc::new(Desk::default());
+        let app = dir.path().join("Fake.app");
+        let exe = app.join("Contents/MacOS/helper");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            r#"<plist><dict><key>CFBundleDisplayName</key><string>GOAT 2 Computer Use (Nightly)</string></dict></plist>"#,
+        )
+        .unwrap();
+        // Fake helper: Accessibility is already granted, Screen Recording stays denied.
+        let script = r#"#!/bin/sh
+echo '{"type":"hello","protocol":1,"pid":4242,"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","sessions","overlayAck"]}'
+read line
+echo '{"id":"grants","result":{"accessibility":true,"screenRecording":false}}'
+read line
+"#;
+        std::fs::write(&exe, script).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let helper = super::super::driver::HelperApp {
+            app: app.clone(),
+            executable: exe,
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let engine = helper_engine(desk, helper, dir.path());
+        let guide = Arc::new(Guide::default());
+        engine.set_guide(guide.clone());
+
+        // 1st denied wait in session `thread-1`: shows the Screen Recording guide once.
+        let mut c1 = ctx(None, None);
+        c1.deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let err1 = engine
+            .wait_for_grants(&c1)
+            .await
+            .expect_err("pending without screen recording");
+        assert_eq!(err1.code(), "computer_use_permission_pending");
+        assert_eq!(*guide.shown.lock().unwrap(), vec!["screen_recording"]);
+
+        // 2nd denied wait in the SAME session (even on a new run): gate suppresses re-showing the
+        // Screen Recording guide so repeated CUA calls never loop OS TCC prompts.
+        let mut c2 = ctx(None, None);
+        c2.run_id = RunId::new("run-2");
+        c2.deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let err2 = engine
+            .wait_for_grants(&c2)
+            .await
+            .expect_err("still pending without screen recording");
+        assert_eq!(err2.code(), "computer_use_permission_pending");
+        assert_eq!(
+            *guide.shown.lock().unwrap(),
+            vec!["screen_recording"],
+            "second denied call in same session must not re-open the Screen Recording guide"
+        );
+
+        // Direct surface error helper also honors 1x-per-session gating with exact bundle metadata.
+        let first_err = engine.screen_recording_not_ready_error(
+            "fresh-session",
+            "GOAT 2 Computer Use (Nightly)",
+            Some(&app),
+        );
+        let first_details = first_err.details.expect("first surface error details");
+        assert_eq!(first_details["showPermissionGuide"], json!(true));
+        assert_eq!(
+            first_details["displayName"],
+            json!("GOAT 2 Computer Use (Nightly)")
+        );
+        assert_eq!(
+            first_details["bundlePath"],
+            json!(app.display().to_string())
+        );
+
+        let second_err = engine.screen_recording_not_ready_error(
+            "fresh-session",
+            "GOAT 2 Computer Use (Nightly)",
+            Some(&app),
+        );
+        assert_eq!(
+            second_err.details.expect("second details")["showPermissionGuide"],
+            json!(false)
+        );
+    }
+
+    #[test]
+    fn refused_app_reply_preserves_structured_human_yield_metadata() {
+        let envelope = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": {
+                    "effect": "refused",
+                    "code": "foreground_window_input_active",
+                    "human_yield": true,
+                    "frontmost": "com.apple.Safari",
+                    "window_scope": "same_window",
+                    "idle_ms": 180,
+                    "retry_after_ms": 1500
+                }
+            }
+        });
+        let error = driver_error(&envelope, Some("click"), None).expect("human_yield error");
+        let reply = refused_app_reply(&envelope, &error);
+        assert_eq!(reply.value["category"], "refused");
+        assert_eq!(reply.value["refusal"]["code"], "human_yield");
+        assert_eq!(
+            reply.value["refusal"]["driverCode"],
+            "foreground_window_input_active"
+        );
+        assert_eq!(reply.value["refusal"]["humanYield"], true);
+        assert_eq!(reply.value["refusal"]["frontmost"], "com.apple.Safari");
+        assert_eq!(reply.value["refusal"]["windowScope"], "same_window");
+        assert_eq!(reply.value["refusal"]["idleMs"], 180);
+        assert_eq!(reply.value["refusal"]["retryAfterMs"], 1500);
     }
 }
