@@ -326,7 +326,7 @@ where
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
-                active.get_or_insert_with(|| HelperPeerLockHolder {
+                active.get_or_insert(HelperPeerLockHolder {
                     lock_path,
                     pid: None,
                     owner: None,
@@ -335,7 +335,7 @@ where
             }
         };
         if !meta.file_type().is_file() {
-            active.get_or_insert_with(|| HelperPeerLockHolder {
+            active.get_or_insert(HelperPeerLockHolder {
                 lock_path,
                 pid: None,
                 owner: None,
@@ -356,7 +356,7 @@ where
             Ok(s) => s,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
-                active.get_or_insert_with(|| HelperPeerLockHolder {
+                active.get_or_insert(HelperPeerLockHolder {
                     lock_path,
                     pid: None,
                     owner: None,
@@ -365,7 +365,7 @@ where
             }
         };
         let Some((pid, owner)) = parse_peer_lock_payload(&content) else {
-            active.get_or_insert_with(|| HelperPeerLockHolder {
+            active.get_or_insert(HelperPeerLockHolder {
                 lock_path,
                 pid: None,
                 owner: None,
@@ -373,7 +373,7 @@ where
             continue;
         };
         if is_process_alive(pid) {
-            active.get_or_insert_with(|| HelperPeerLockHolder {
+            active.get_or_insert(HelperPeerLockHolder {
                 lock_path,
                 pid: Some(pid),
                 owner,

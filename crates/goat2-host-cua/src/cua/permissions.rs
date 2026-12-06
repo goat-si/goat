@@ -2375,6 +2375,7 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
 
 /// Evaluates Linux preflight diagnostics from an explicit (optionally `systemctl --user`-hydrated)
 /// environment list and top-level [LinuxPermissionStatus] (`WL-203` / `WL-206` / `WL-209` / `WL-211`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn probe_linux_preflight_from_env(
     env: &[(String, String)],
     driver_exe: Option<&std::path::Path>,

@@ -1287,7 +1287,7 @@ async fn acquire_install_lock(lock_path: &Path) -> Result<InstallLockGuard, Prov
                 ));
             }
             let _ = file.set_len(0);
-            let _ = write!(file, "{}\n", std::process::id());
+            let _ = writeln!(file, "{}", std::process::id());
             let _ = file.sync_all();
             Ok(InstallLockGuard { _file: file })
         }
@@ -1345,7 +1345,7 @@ async fn acquire_install_lock(lock_path: &Path) -> Result<InstallLockGuard, Prov
                 };
                 if locked != 0 {
                     let _ = file.set_len(0);
-                    let _ = write!(file, "{}\n", std::process::id());
+                    let _ = writeln!(file, "{}", std::process::id());
                     let _ = file.sync_all();
                     return Ok(InstallLockGuard { _file: file });
                 }
@@ -1369,7 +1369,7 @@ async fn acquire_install_lock(lock_path: &Path) -> Result<InstallLockGuard, Prov
                     .open(&lock_path)
                 {
                     Ok(mut f) => {
-                        let _ = write!(f, "{}\n", std::process::id());
+                        let _ = writeln!(f, "{}", std::process::id());
                         return Ok(InstallLockGuard { path: lock_path });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
