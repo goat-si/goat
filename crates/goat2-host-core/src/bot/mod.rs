@@ -10,6 +10,7 @@ pub mod brief;
 pub mod capabilities;
 pub mod commands;
 pub mod decisions;
+pub mod escalation;
 pub mod expiry;
 pub mod fast_tier;
 pub mod guards;

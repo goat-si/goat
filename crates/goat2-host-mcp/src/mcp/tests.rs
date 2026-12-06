@@ -189,6 +189,8 @@ impl McpHost for Fake {
             Err(SurfaceResult::NeedsHuman {
                 handoff: api::Handoff {
                     handoff_id: "control-approval-1".into(),
+                    request_id: None,
+                    approval_digest: None,
                     kind: "approval".into(),
                     title: format!("Approve {path}"),
                     state: "open".into(),
@@ -653,6 +655,8 @@ impl McpHost for Fake {
             return SurfaceResult::NeedsHuman {
                 handoff: api::Handoff {
                     handoff_id: "handoff-1".into(),
+                    request_id: None,
+                    approval_digest: None,
                     kind: "approval".into(),
                     title: "Approve".into(),
                     state: "open".into(),
@@ -958,6 +962,8 @@ impl McpHost for Fake {
         SurfaceResult::NeedsHuman {
             handoff: api::Handoff {
                 handoff_id: format!("sec_{}", a.client_request_id.as_deref().unwrap_or("1")),
+                request_id: None,
+                approval_digest: None,
                 kind: "secret".into(),
                 title,
                 state: "open".into(),

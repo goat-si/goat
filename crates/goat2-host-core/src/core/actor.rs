@@ -846,10 +846,19 @@ pub enum Msg {
     /// Like [`Msg::Input`], enforcing `runtime_mode_ceiling` atomically against the target card's
     /// live `runtime_mode` under the card's write lock at admission time.
     InputWithCeiling(NewInput, goat2_contracts::RuntimeMode, Reply<InputAck>),
+    /// Internal delivery of a specific person-approved message.
+    ApprovedInput(
+        NewInput,
+        Box<crate::bot::escalation::Pending>,
+        crate::bot::escalation::Grant,
+        Reply<InputAck>,
+    ),
     /// Like [`Msg::Resolve`], refused when the thread's live `runtime_mode` is above the ceiling:
     /// checked here, so a runtime-mode change ([`Msg::ChangeThread`]) cannot race it
     /// (`thread.resend`).
     ResolveWithCeiling(Resolution, goat2_contracts::RuntimeMode, Reply<()>),
+    /// Host-only settlement after a person has decided a pending escalation.
+    ResolveEscalation(Resolution, Reply<()>),
     TracedInput(NewInput, Reply<InputAck>, crate::send_trace::SendTrace),
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
@@ -1078,7 +1087,10 @@ impl std::fmt::Debug for Msg {
         f.write_str(match self {
             Msg::AcquireForkHead { .. } => "acquire_fork_head",
             Msg::ReleaseForkHead { .. } => "release_fork_head",
-            Msg::Input(..) | Msg::InputWithCeiling(..) | Msg::TracedInput(..) => "input",
+            Msg::Input(..)
+            | Msg::InputWithCeiling(..)
+            | Msg::ApprovedInput(..)
+            | Msg::TracedInput(..) => "input",
             Msg::Fenced(_, inner) => return std::fmt::Debug::fmt(inner.as_ref(), f),
             Msg::Wake(..) => "wake",
             Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
@@ -1091,7 +1103,7 @@ impl std::fmt::Debug for Msg {
             Msg::Interrupt { .. } | Msg::InterruptWithCeiling { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
             Msg::StartQueued(..) => "start_queued",
-            Msg::Resolve(..) => "resolve",
+            Msg::Resolve(..) | Msg::ResolveEscalation(..) => "resolve",
             Msg::ResolveWithCeiling(..) => "resolve",
             Msg::Queue(..) => "queue",
             Msg::Organize(..) | Msg::OrganizeWithCeiling(..) => "organize",
@@ -2075,6 +2087,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::Fenced(_, inner) => refuse_deleted(*inner),
         Msg::Input(_, reply)
         | Msg::InputWithCeiling(_, _, reply)
+        | Msg::ApprovedInput(_, _, _, reply)
         | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
         Msg::Interrupt { reply, .. } | Msg::InterruptWithCeiling { reply, .. } => {
             drop(reply.send(Err(gone())))
@@ -2088,6 +2101,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::CancelTask { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::ResumeQueue(reply) => drop(reply.send(Err(gone()))),
         Msg::Resolve(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::ResolveEscalation(_, reply) => drop(reply.send(Err(gone()))),
         Msg::ResolveWithCeiling(_, _, reply) => drop(reply.send(Err(gone()))),
         Msg::Queue(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Organize(_, reply) | Msg::OrganizeWithCeiling(_, _, reply) => {
@@ -2790,10 +2804,53 @@ impl Actor {
             Msg::InputWithCeiling(input, ceiling, reply) => {
                 let result = match self.check_tui_free().await {
                     Ok(()) => {
-                        self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling))
+                        self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling), None)
                             .await
                     }
                     Err(refusal) => Err(refusal),
+                };
+                let _ = reply.send(result);
+            }
+            Msg::ApprovedInput(input, pending, grant, reply) => {
+                if !crate::bot::escalation::consume_grant(&grant, &pending.digest) {
+                    let _ = reply.send(Err(Refusal::new(
+                        Reason::NotAllowed,
+                        "the approval grant is invalid or already consumed",
+                    )));
+                    return;
+                }
+                let prior = self.host.inner.store.read_after(&self.id, 0).map(|lines| {
+                    lines.into_iter().find_map(|line| match line.event {
+                        LogEvent::InputAccepted(accepted)
+                            if accepted.client_request_id == input.client_request_id =>
+                        {
+                            Some(InputAck {
+                                input_id: accepted.input_id,
+                                run_id: None,
+                            })
+                        }
+                        _ => None,
+                    })
+                });
+                let result = match prior {
+                    Err(_) => Err(Refusal::new(
+                        Reason::Internal,
+                        "cannot verify approved input history",
+                    )),
+                    Ok(Some(ack)) => Ok(ack),
+                    Ok(None) => match self.check_tui_free().await {
+                        Ok(()) => {
+                            self.accept_with_ceiling(
+                                input,
+                                Vec::new(),
+                                false,
+                                Some(pending.recipient_mode()),
+                                Some(pending.as_ref()),
+                            )
+                            .await
+                        }
+                        Err(error) => Err(error),
+                    },
                 };
                 let _ = reply.send(result);
             }
@@ -3037,28 +3094,51 @@ impl Actor {
             }
             Msg::StartQueued(input_id, reply) => self.start_queued(input_id, reply).await,
             Msg::Resolve(resolution, reply) => {
+                let result = if crate::bot::escalation::is_request(&resolution.request_id) {
+                    Err(Refusal::new(
+                        Reason::NotAllowed,
+                        "this approval requires a person in the local app",
+                    ))
+                } else {
+                    self.resolve(resolution).await
+                };
+                let _ = reply.send(result);
+                self.apply_deferred_bot_switch().await;
+                self.maybe_start();
+            }
+            Msg::ResolveEscalation(resolution, reply) => {
                 let result = self.resolve(resolution).await;
                 let _ = reply.send(result);
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();
             }
             Msg::ResolveWithCeiling(resolution, ceiling, reply) => {
-                let result = match self.host.inner.store.card(&self.id) {
-                    None => Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
-                    Some(card)
-                        if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) =>
-                    {
-                        Err(Refusal::new(
-                            Reason::RuntimeModeEscalationDenied,
-                            format!(
-                                "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
-                                card.id,
-                                card.engine.runtime_mode.as_str(),
-                                ceiling.as_str()
-                            ),
-                        ))
+                let result = if crate::bot::escalation::is_request(&resolution.request_id) {
+                    Err(Refusal::new(
+                        Reason::NotAllowed,
+                        "this approval requires a person in the local app",
+                    ))
+                } else {
+                    match self.host.inner.store.card(&self.id) {
+                        None => Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
+                        Some(card)
+                            if crate::bot::routing::exceeds(
+                                &ceiling,
+                                &card.engine.runtime_mode,
+                            ) =>
+                        {
+                            Err(Refusal::new(
+                                Reason::RuntimeModeEscalationDenied,
+                                format!(
+                                    "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
+                                    card.id,
+                                    card.engine.runtime_mode.as_str(),
+                                    ceiling.as_str()
+                                ),
+                            ))
+                        }
+                        Some(_) => self.resolve(resolution).await,
                     }
-                    Some(_) => self.resolve(resolution).await,
                 };
                 let _ = reply.send(result);
                 self.apply_deferred_bot_switch().await;
@@ -3855,7 +3935,8 @@ impl Actor {
         pre: Vec<LogEvent>,
         automatic: bool,
     ) -> Result<InputAck, Refusal> {
-        self.accept_with_ceiling(input, pre, automatic, None).await
+        self.accept_with_ceiling(input, pre, automatic, None, None)
+            .await
     }
 
     async fn accept_with_ceiling(
@@ -3864,6 +3945,7 @@ impl Actor {
         pre: Vec<LogEvent>,
         automatic: bool,
         runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
+        approved: Option<&crate::bot::escalation::Pending>,
     ) -> Result<InputAck, Refusal> {
         // A mode this build does not know never reaches the log, from any sender.
         if matches!(input.mode, Some(InputMode::Unknown(_))) {
@@ -3920,11 +4002,15 @@ impl Actor {
                 crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id);
             let sender_bot = resolve_owning_bot(&self.host, &sender);
             let recipient_bot = resolve_owning_bot(&self.host, &card);
-            let run_id = input
-                .caller_run
-                .as_ref()
-                .map(|run| run.run_id.clone())
-                .or_else(|| self.host.runtime_of(sender_id).and_then(|rt| rt.active_run))
+            let run_id = approved
+                .map(|p| p.run.clone())
+                .or_else(|| {
+                    input
+                        .caller_run
+                        .as_ref()
+                        .map(|run| run.run_id.clone())
+                        .or_else(|| self.host.runtime_of(sender_id).and_then(|rt| rt.active_run))
+                })
                 .unwrap_or_else(|| RunId::new("admission"));
             let verdict = crate::bot::capabilities::evaluate_message_escalation(
                 &sender,
@@ -3936,13 +4022,28 @@ impl Actor {
                 sender_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
                 recipient_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
                 self.host.supplied_card_in_plan_mode(&sender),
-                false,
+                approved.is_some(),
             );
             let runtime_escalated = crate::bot::routing::exceeds(
                 &sender.engine.runtime_mode,
                 &card.engine.runtime_mode,
             );
-            if runtime_escalated {
+            if approved.is_some_and(|pending| {
+                !crate::bot::escalation::approval_matches(
+                    &self.host,
+                    pending,
+                    sender_id,
+                    &self.id,
+                    &input.text,
+                    &verdict,
+                )
+            }) {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    "approved message or policy has changed",
+                ));
+            }
+            if runtime_escalated && approved.is_none() {
                 return Err(Refusal::new(
                     Reason::RuntimeModeEscalationDenied,
                     "recipient runtime mode exceeds the sender's current mode",
@@ -3958,6 +4059,8 @@ impl Actor {
                     };
                     return Err(Refusal::new(code, message));
                 }
+                crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_)
+                    if approved.is_some() => {}
                 crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_) => {
                     return Err(Refusal::new(
                         Reason::CrossContextCapabilityDenied,
@@ -10850,6 +10953,12 @@ impl Actor {
     }
 
     async fn resolve(&mut self, r: Resolution) -> Result<(), Refusal> {
+        if crate::bot::escalation::is_request(&r.request_id) && r.answered_by.is_some() {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "this approval requires a person in the local app",
+            ));
+        }
         let fold = self
             .host
             .inner
@@ -10868,7 +10977,8 @@ impl Actor {
         // An agent's own ask past its expiresAt takes no answer (v1 DecisionInbox answers only
         // "expires_at > now"): it closes as expired now, then the answer is refused.
         if r.outcome != RequestOutcome::Expired
-            && crate::bot::asks::is_agent_ask(&request)
+            && (crate::bot::asks::is_agent_ask(&request)
+                || crate::bot::escalation::is_request(&request.request_id))
             && crate::bot::asks::expired(&request)
         {
             let expire = Resolution {
@@ -10888,7 +10998,8 @@ impl Actor {
         // An agent's own ask closes `expired` only once its expiresAt passed (the host's
         // expiry timer, v1 DecisionInbox.expire); nobody answers it that way early.
         let expiring = r.outcome == RequestOutcome::Expired
-            && crate::bot::asks::is_agent_ask(&request)
+            && (crate::bot::asks::is_agent_ask(&request)
+                || crate::bot::escalation::is_request(&request.request_id))
             && crate::bot::asks::expired(&request);
         let allowed = expiring
             || match &request.kind {

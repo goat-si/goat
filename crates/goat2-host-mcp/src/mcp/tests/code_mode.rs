@@ -365,6 +365,8 @@ impl McpHost for CodeModeMockHost {
             return Err(SurfaceResult::NeedsHuman {
                 handoff: Handoff {
                     handoff_id: "grant_cm_1".to_owned(),
+                    request_id: None,
+                    approval_digest: None,
                     kind: "approval".to_owned(),
                     title: "Approve provider.update".to_owned(),
                     state: "pending".to_owned(),
@@ -556,6 +558,8 @@ impl McpHost for CodeModeMockHost {
             return SurfaceResult::NeedsHuman {
                 handoff: Handoff {
                     handoff_id: "grant_term_list_1".to_owned(),
+                    request_id: None,
+                    approval_digest: None,
                     kind: "approval".to_owned(),
                     title: "Approve terminal.list".to_owned(),
                     state: "pending".to_owned(),
@@ -1248,6 +1252,8 @@ fn acp_8kib_truncation_preserves_handoff_and_cell_abort() {
     let result = SurfaceResult::NeedsHuman {
         handoff: Handoff {
             handoff_id: "grant_huge_1".to_owned(),
+            request_id: None,
+            approval_digest: None,
             kind: "approval".to_owned(),
             title: huge_title,
             state: "pending".to_owned(),

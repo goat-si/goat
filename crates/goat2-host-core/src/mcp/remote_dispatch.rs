@@ -5916,6 +5916,16 @@ fn boxed_ui_thread_control<'a>(
     from_phone: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
     Box::pin(async move {
+        if matches!(&frame, goat2_contracts::ClientFrame::ResolveRequest { request_id, .. } if crate::bot::escalation::is_request(request_id))
+        {
+            return PeerRpcResponse::err(
+                req_id,
+                ErrorCode::PermissionDenied,
+                "human_required",
+                "This approval must be resolved in the local app.",
+                false,
+            );
+        }
         if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
             return PeerRpcResponse::err(
                 req_id,

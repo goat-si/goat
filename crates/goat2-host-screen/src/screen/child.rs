@@ -4078,6 +4078,8 @@ read reply
                 return GoatCallOutcome::NeedsHuman {
                     handoff: crate::api::Handoff {
                         handoff_id: "req_code_approval".to_owned(),
+                        request_id: None,
+                        approval_digest: None,
                         kind: "approval".to_owned(),
                         title: format!("Approve {path}"),
                         state: "pending".to_owned(),

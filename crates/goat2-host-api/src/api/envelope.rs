@@ -78,6 +78,12 @@ pub fn extract_paging_metadata(value: &Value) -> Option<serde_json::Map<String, 
 #[serde(rename_all = "camelCase")]
 pub struct Handoff {
     pub handoff_id: String,
+    /// The durable approval request, when this handoff authorizes a pending message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// Digest binding the exact run, recipient and message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_digest: Option<String>,
     pub kind: String,
     pub title: String,
     pub state: String,
@@ -308,6 +314,8 @@ mod tests {
 
         let handoff = Handoff {
             handoff_id: "h1".into(),
+            request_id: None,
+            approval_digest: None,
             kind: "approval".into(),
             title: "Approve action".into(),
             state: "open".into(),
@@ -328,6 +336,10 @@ mod tests {
         let nh_json = serde_json::to_value(&nh).unwrap();
         assert_eq!(nh_json["status"], "needs_human");
         assert_eq!(nh_json["handoff"]["handoffId"], "h1");
+        assert!(nh_json["handoff"].get("requestId").is_none());
+        assert!(nh_json["handoff"].get("approvalDigest").is_none());
+        let decoded: SurfaceResult = serde_json::from_value(nh_json.clone()).unwrap();
+        assert_eq!(decoded, nh);
         assert_eq!(nh_json["next"]["path"], "thread.launch");
     }
 }

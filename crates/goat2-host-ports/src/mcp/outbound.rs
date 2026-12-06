@@ -609,6 +609,8 @@ mod tests {
         let huge_handoff = SurfaceResult::needs_human(
             Handoff {
                 handoff_id: "h-big".into(),
+                request_id: None,
+                approval_digest: None,
                 kind: "approval".into(),
                 title: "t".repeat(12 * 1024),
                 state: "open".into(),

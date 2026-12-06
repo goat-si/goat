@@ -3058,6 +3058,8 @@ impl Host {
                 return SurfaceResult::NeedsHuman {
                     handoff: crate::api::Handoff {
                         handoff_id: request.to_string(),
+                        request_id: None,
+                        approval_digest: None,
                         kind: "approval".to_owned(),
                         title: PERMISSION_PENDING_TITLE.to_owned(),
                         state: "pending".to_owned(),
@@ -6104,8 +6106,35 @@ impl McpHost for Host {
                     }
                 }
                 crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(request) => {
-                    return SurfaceError::new(ErrorCode::PermissionDenied, "escalation_needs_human_approval", "This escalation requires human approval; approval requests are not wired for this operation.", false)
-                        .with_details(json!({"approvalDigest": request.approval_digest, "escalatedAxes": request.escalated_axes})).into();
+                    if args.text.len() > BLOB_THRESHOLD_BYTES {
+                        return err(
+                            ErrorCode::InvalidRequest,
+                            "payload_too_large",
+                            "text is larger than 64 KB",
+                        );
+                    }
+                    let _approval_lock = crate::bot::escalation::transaction().await;
+                    let _fenced = match self.fence(caller).await {
+                        Ok(guard) => guard,
+                        Err(error) => return *error,
+                    };
+                    let _policy_fence = self.inner.memory.send_fence_read().await;
+                    return match crate::bot::escalation::open(
+                        self,
+                        caller,
+                        &child.id,
+                        &args.text,
+                        args.mode.clone(),
+                        request.escalated_axes,
+                        request.approval_digest,
+                    ) {
+                        Ok(result) => result,
+                        Err(message) => err(
+                            ErrorCode::PermissionDenied,
+                            "escalation_approval_unavailable",
+                            message,
+                        ),
+                    };
                 }
             }
             let direct_parent = sender.kind == ThreadKind::Worker
@@ -8650,6 +8679,8 @@ impl McpHost for Host {
         let handoff = |request_id: &RequestId, state: &str| SurfaceResult::NeedsHuman {
             handoff: Handoff {
                 handoff_id: request_id.to_string(),
+                request_id: None,
+                approval_digest: None,
                 kind: format!("{kind:?}").to_lowercase(),
                 title: summary.clone(),
                 state: state.to_owned(),
@@ -9277,6 +9308,8 @@ impl McpHost for Host {
             |id: &RequestId, title: String, expires_at: Option<String>| SurfaceResult::NeedsHuman {
                 handoff: Handoff {
                     handoff_id: id.to_string(),
+                    request_id: None,
+                    approval_digest: None,
                     kind: "secret".to_owned(),
                     title,
                     state: "open".to_owned(),
@@ -14150,6 +14183,534 @@ mod mcp3b_contract_tests {
         assert_eq!(starts[0].task, "Run tests via GOAT 1 alias");
 
         host.shutdown().await;
+    }
+
+    async fn escalation_fixture() -> (tempfile::TempDir, Host, ThreadId, ThreadId, Caller, String) {
+        let (dir, host, sender, caller) = make_host();
+        let recipient = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "recipient".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::Auto,
+                    cwd: dir.path().display().to_string(),
+                },
+                bot_work_kind: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let input: goat2_contracts::InputAccepted = serde_json::from_value(json!({
+            "inputId":"human-input", "from":{"kind":"user"}, "mode":"followup",
+            "text":"please send", "clientRequestId":"human-input"
+        }))
+        .unwrap();
+        host.append(
+            &sender,
+            vec![
+                LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::ApprovalRequired),
+                    ..Default::default()
+                })),
+                LogEvent::InputAccepted(input),
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: caller.run_id.clone(),
+                    input_ids: vec![goat2_contracts::InputId::new("human-input")],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+            ],
+        )
+        .unwrap();
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId":recipient,"text":"approval message"}))
+                .unwrap();
+        let result = host.thread_send(&caller, args).await;
+        let SurfaceResult::NeedsHuman { handoff, next, .. } = result else {
+            panic!("interactive escalation must open a human approval: {result:?}");
+        };
+        assert!(next.is_none());
+        assert_eq!(
+            handoff.request_id.as_deref(),
+            Some(handoff.handoff_id.as_str())
+        );
+        assert_eq!(
+            handoff.approval_digest.as_deref(),
+            handoff.handoff_id.strip_prefix("escalation_")
+        );
+        let fold = host.inner.store.fold(&sender).unwrap();
+        assert!(fold.open_requests.iter().any(|request| {
+            request.request_id.as_str() == handoff.handoff_id
+                && request.kind == goat2_contracts::RequestKind::Approval
+        }));
+        (dir, host, sender, recipient, caller, handoff.handoff_id)
+    }
+
+    async fn resolve_escalation(
+        host: &Host,
+        sender: &ThreadId,
+        request: &str,
+        outcome: &str,
+        key: &str,
+    ) -> crate::api::CommandReply {
+        use crate::api::WsHost;
+        let frame = serde_json::from_value(json!({"type":"resolve_request", "reqId":key, "clientRequestId":key, "threadId":sender, "requestId":request, "outcome":outcome})).unwrap();
+        host.command_from_connection(1, Arc::new(std::sync::atomic::AtomicBool::new(true)), frame)
+            .await
+    }
+
+    fn delivered(host: &Host, recipient: &ThreadId) -> usize {
+        host.inner.store.read_after(recipient, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "approval message")).count()
+    }
+
+    #[tokio::test]
+    async fn interactive_escalation_opens_human_approval() {
+        let (_dir, host, _sender, recipient, caller, request) = escalation_fixture().await;
+        assert_eq!(delivered(&host, &recipient), 0);
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId":recipient,"text":"approval message"}))
+                .unwrap();
+        let SurfaceResult::NeedsHuman { handoff, .. } = host.thread_send(&caller, args).await
+        else {
+            panic!("deduplicated request should remain pending")
+        };
+        assert_eq!(handoff.handoff_id, request);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = _dir.path().join("bot/pending_escalations").join(format!(
+                "{}.json",
+                request.strip_prefix("escalation_").unwrap()
+            ));
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_person_approval_delivers_once_and_replay_is_refused() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        resolve_escalation(&host, &sender, &request, "accept", "approve-one")
+            .await
+            .unwrap();
+        assert_eq!(delivered(&host, &recipient), 1);
+        assert!(
+            resolve_escalation(&host, &sender, &request, "accept", "approve-one")
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_escalation(&host, &sender, &request, "accept", "approve-two")
+                .await
+                .is_err()
+        );
+        assert_eq!(delivered(&host, &recipient), 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_agent_resolution_is_refused() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        let resolution = super::super::actor::Resolution {
+            request_id: goat2_contracts::RequestId::new(request.clone()),
+            outcome: goat2_contracts::RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+            answered_by: Some("agent".into()),
+        };
+        let result = super::super::commands::ask(&host, &sender, |tx| {
+            super::super::actor::Msg::Resolve(resolution, tx)
+        })
+        .await;
+        assert!(result.is_err());
+        let resolution = super::super::actor::Resolution {
+            request_id: goat2_contracts::RequestId::new(request.clone()),
+            outcome: goat2_contracts::RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+            answered_by: None,
+        };
+        let result = super::super::commands::ask(&host, &sender, |tx| {
+            super::super::actor::Msg::ResolveWithCeiling(resolution, RuntimeMode::FullAccess, tx)
+        })
+        .await;
+        assert!(
+            result.is_err(),
+            "an MCP resolver cannot impersonate a person"
+        );
+        use crate::api::WsHost;
+        let frame = serde_json::from_value(json!({"type":"resolve_request", "reqId":"outside", "clientRequestId":"outside", "threadId":sender, "requestId":request, "outcome":"accept"})).unwrap();
+        assert!(
+            host.command(frame).await.is_err(),
+            "an outside caller must not impersonate the person"
+        );
+        assert_eq!(delivered(&host, &recipient), 0);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_digest_cannot_overwrite_another_senders_pending_message() {
+        let (dir, host, sender, recipient, caller, request) = escalation_fixture().await;
+        let other = make_top_level(&host, &dir, "other sender", None);
+        let other_caller = Caller {
+            thread_id: other,
+            ..caller
+        };
+        let digest = request.strip_prefix("escalation_").unwrap().to_string();
+        let result = crate::bot::escalation::open(
+            &host,
+            &other_caller,
+            &recipient,
+            "approval message",
+            None,
+            vec!["runtimeMode".into()],
+            digest,
+        );
+        assert!(result.is_err());
+        let pending =
+            crate::bot::escalation::load(&host, &goat2_contracts::RequestId::new(request)).unwrap();
+        assert_eq!(pending.sender, sender);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_decline_does_not_deliver() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        resolve_escalation(&host, &sender, &request, "decline", "decline")
+            .await
+            .unwrap();
+        assert_eq!(delivered(&host, &recipient), 0);
+        assert!(
+            resolve_escalation(&host, &sender, &request, "accept", "after-decline")
+                .await
+                .is_err()
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_widened_recipient_requires_new_approval() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        host.append(
+            &recipient,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::FullAccess),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+        assert!(
+            resolve_escalation(&host, &sender, &request, "accept", "widened")
+                .await
+                .is_err()
+        );
+        assert_eq!(delivered(&host, &recipient), 0);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_recipient_capability_widening_is_rechecked_at_admission() {
+        use goat2_contracts::bot::BotSessionCapabilities as Caps;
+        let (_dir, host, sender, _recipient, caller, _request) = escalation_fixture().await;
+        let bot = crate::bot::registry::create_bot(
+            &host,
+            "approval recipient".into(),
+            "test".into(),
+            goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-5".into(),
+                options: None,
+            },
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        crate::bot::registry::update_bot(&host, &bot.bot_id, |profile| {
+            profile.capabilities = Some(Caps {
+                personal_memory: false,
+                ..Caps::PERSONAL_CAPABILITIES
+            });
+        })
+        .unwrap();
+        let recipient = bot.session_thread_id;
+        host.append(
+            &recipient,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::Auto),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId":recipient,"text":"approval message"}))
+                .unwrap();
+        let SurfaceResult::NeedsHuman { handoff, .. } = host.thread_send(&caller, args).await
+        else {
+            panic!("approval was not opened")
+        };
+        let pending = crate::bot::escalation::load(
+            &host,
+            &goat2_contracts::RequestId::new(handoff.handoff_id),
+        )
+        .unwrap();
+        assert!(crate::bot::escalation::valid_now(&host, &pending));
+        crate::bot::registry::update_bot(&host, &bot.bot_id, |profile| {
+            profile.capabilities = Some(Caps::PERSONAL_CAPABILITIES)
+        })
+        .unwrap();
+        let input = super::super::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(sender),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            text: pending.text.clone(),
+            attachments: vec![],
+            context_records: vec![],
+            mode: Some(goat2_contracts::InputMode::Steer),
+            client_request_id: format!("approved-escalation:{}", pending.digest),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        let grant = crate::bot::escalation::grant(&pending.digest);
+        let result = super::super::commands::ask(&host, &recipient, |tx| {
+            super::super::actor::Msg::ApprovedInput(input, Box::new(pending), grant, tx)
+        })
+        .await;
+        assert!(
+            result.is_err(),
+            "recipient capability widening must invalidate the grant"
+        );
+        assert_eq!(delivered(&host, &recipient), 0);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_admission_rechecks_policy_after_approval_precheck() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        let pending =
+            crate::bot::escalation::load(&host, &goat2_contracts::RequestId::new(request)).unwrap();
+        assert!(crate::bot::escalation::valid_now(&host, &pending));
+        host.append(
+            &recipient,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::FullAccess),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+        let input = super::super::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(sender),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            text: pending.text.clone(),
+            attachments: vec![],
+            context_records: vec![],
+            mode: Some(goat2_contracts::InputMode::Steer),
+            client_request_id: format!("approved-escalation:{}", pending.digest),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        let grant = crate::bot::escalation::grant(&pending.digest);
+        let result = super::super::commands::ask(&host, &recipient, |tx| {
+            super::super::actor::Msg::ApprovedInput(input, Box::new(pending), grant, tx)
+        })
+        .await;
+        assert!(
+            result.is_err(),
+            "the actor must refuse policy changes after precheck"
+        );
+        assert_eq!(delivered(&host, &recipient), 0);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_consumed_grant_cannot_deliver() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        let pending =
+            crate::bot::escalation::load(&host, &goat2_contracts::RequestId::new(request)).unwrap();
+        let grant = crate::bot::escalation::grant(&pending.digest);
+        assert!(crate::bot::escalation::consume_grant(
+            &grant,
+            &pending.digest
+        ));
+        let input = super::super::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(sender),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            text: pending.text.clone(),
+            attachments: vec![],
+            context_records: vec![],
+            mode: Some(goat2_contracts::InputMode::Steer),
+            client_request_id: format!("approved-escalation:{}", pending.digest),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        let result = super::super::commands::ask(&host, &recipient, |tx| {
+            super::super::actor::Msg::ApprovedInput(input, Box::new(pending), grant, tx)
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(delivered(&host, &recipient), 0);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_recovers_when_delivery_precedes_resolution() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        let pending =
+            crate::bot::escalation::load(&host, &goat2_contracts::RequestId::new(request.clone()))
+                .unwrap();
+        let input = super::super::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(sender.clone()),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            text: pending.text.clone(),
+            attachments: vec![],
+            context_records: vec![],
+            mode: Some(goat2_contracts::InputMode::Steer),
+            client_request_id: format!("approved-escalation:{}", pending.digest),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        let grant = crate::bot::escalation::grant(&pending.digest);
+        super::super::commands::ask(&host, &recipient, |tx| {
+            super::super::actor::Msg::ApprovedInput(input, Box::new(pending), grant, tx)
+        })
+        .await
+        .unwrap();
+        assert_eq!(delivered(&host, &recipient), 1);
+        resolve_escalation(&host, &sender, &request, "accept", "recover-approved")
+            .await
+            .unwrap();
+        assert_eq!(delivered(&host, &recipient), 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_expiration_closes_request_and_removes_body() {
+        let (dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        let id = goat2_contracts::RequestId::new(request.clone());
+        let mut opened = host
+            .inner
+            .store
+            .fold(&sender)
+            .unwrap()
+            .open_requests
+            .into_iter()
+            .find(|r| r.request_id == id)
+            .unwrap();
+        opened.expires_at = Some("2000-01-01T00:00:00Z".into());
+        host.append(
+            &sender,
+            vec![
+                LogEvent::RequestResolved(goat2_contracts::RequestResolved {
+                    request_id: id.clone(),
+                    outcome: goat2_contracts::RequestOutcome::Cancel,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                }),
+                LogEvent::RequestOpened(opened),
+            ],
+        )
+        .unwrap();
+        let path = dir.path().join("bot/pending_escalations").join(format!(
+            "{}.json",
+            request.strip_prefix("escalation_").unwrap()
+        ));
+        let mut pending: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        pending["expires_ms"] = json!(1);
+        std::fs::write(&path, serde_json::to_vec(&pending).unwrap()).unwrap();
+        crate::bot::escalation::sweep(&host).await;
+        assert!(!path.exists());
+        assert!(
+            !host
+                .inner
+                .store
+                .fold(&sender)
+                .unwrap()
+                .open_requests
+                .iter()
+                .any(|r| r.request_id == id)
+        );
+        assert_eq!(delivered(&host, &recipient), 0);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_approval_survives_host_restart() {
+        let (dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        host.shutdown().await;
+        drop(host);
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let reopened = Host::open(
+            HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "ui-token".into(),
+                dir.path().display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        reopened.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        reopened.start(&[]).await.unwrap();
+        resolve_escalation(&reopened, &sender, &request, "accept", "restart-approve")
+            .await
+            .unwrap();
+        assert_eq!(delivered(&reopened, &recipient), 1);
+        reopened.shutdown().await;
     }
 
     #[tokio::test]

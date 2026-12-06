@@ -2389,7 +2389,16 @@ async fn handle_merge_back_inner(
         warm_plan_probe(host, &frame).await;
     }
     // Serialize ChangeThread operations per thread without making other threads wait.
-    let change_fence = if let Command::ChangeThread { thread_id, .. } = &frame {
+    let change_thread = match &frame {
+        Command::ChangeThread { thread_id, .. } => Some(thread_id),
+        Command::ResolveRequest {
+            thread_id,
+            request_id,
+            ..
+        } if crate::bot::escalation::is_request(request_id) => Some(thread_id),
+        _ => None,
+    };
+    let change_fence = if let Some(thread_id) = change_thread {
         let lock = change_fence(host, thread_id);
         Some(lock.lock_owned().await)
     } else {
@@ -2412,6 +2421,25 @@ async fn handle_merge_back_inner(
     };
     crate::send_trace::mark("command_lock_acquired");
     let args = dedupe_args(&frame);
+    // An approval is a one-shot decision, even if a client repeats the same command key. Check
+    // the durable request before the generic command cache can replay a prior success.
+    if let Command::ResolveRequest {
+        thread_id,
+        request_id,
+        ..
+    } = &frame
+        && crate::bot::escalation::is_request(request_id)
+        && !host.inner.store.fold(thread_id).is_some_and(|fold| {
+            fold.open_requests
+                .iter()
+                .any(|request| request.request_id == *request_id)
+        })
+    {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "this approval is no longer open",
+        ));
+    }
     // Cached acknowledgements are valid only while the settings file still matches the host.
     if matches!(frame, Command::ClientSettingsUpdate { .. }) {
         host.inner
@@ -4743,7 +4771,12 @@ fn execute_boxed<'a>(
         1 => Box::pin(execute_1(host, frame, arrived, conn_id, conn_alive)),
         2 => Box::pin(execute_2(host, frame, arrived)),
         3 => Box::pin(execute_3(host, frame, arrived)),
-        4 => Box::pin(execute_4(host, frame, arrived)),
+        4 => Box::pin(execute_4(
+            host,
+            frame,
+            arrived,
+            conn_id != 0 && conn_alive.is_some() && !restrict_workspace,
+        )),
         5 => Box::pin(execute_5(host, frame, arrived)),
         6 => Box::pin(execute_6(host, frame, arrived)),
         7 => Box::pin(execute_7(host, frame, arrived)),
@@ -6922,7 +6955,12 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
 }
 
 #[allow(unused_variables)]
-async fn execute_4(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+async fn execute_4(
+    host: &Host,
+    frame: Command,
+    arrived: tokio::time::Instant,
+    local_person: bool,
+) -> Executed {
     let store = host.inner.store.clone();
     match frame {
         Command::ResolveRequest {
@@ -6934,6 +6972,104 @@ async fn execute_4(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             option_id,
             ..
         } => {
+            if crate::bot::escalation::is_request(&request_id) {
+                if !local_person {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        "this approval requires a person in the local app",
+                    )
+                    .into());
+                }
+                let _approval_lock = crate::bot::escalation::transaction().await;
+                let pending = crate::bot::escalation::load(host, &request_id).map_err(|_| {
+                    command_error(
+                        Reason::NotAllowed,
+                        "the pending escalation is unavailable or has expired",
+                    )
+                })?;
+                if pending.sender != thread_id {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        "approval belongs to another thread",
+                    )
+                    .into());
+                }
+                if !matches!(
+                    outcome,
+                    goat2_contracts::RequestOutcome::Accept
+                        | goat2_contracts::RequestOutcome::Decline
+                        | goat2_contracts::RequestOutcome::Cancel
+                ) {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        "choose approve or decline for this message",
+                    )
+                    .into());
+                }
+                let open = store.fold(&thread_id).is_some_and(|fold| {
+                    fold.open_requests.iter().any(|request| {
+                        request.request_id == request_id
+                            && request.kind == goat2_contracts::RequestKind::Approval
+                            && request.origin == Some(goat2_contracts::RequestOrigin::Engine)
+                    })
+                });
+                if !open {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        "this approval is no longer open",
+                    )
+                    .into());
+                }
+                if outcome == goat2_contracts::RequestOutcome::Accept {
+                    if !crate::bot::escalation::valid_now(host, &pending) {
+                        return Err(command_error(Reason::NotAllowed, "the approved policy changed or the request expired; a new approval is required").into());
+                    }
+                    let input = super::actor::NewInput {
+                        caller_run: None,
+                        from: goat2_contracts::InputSource::System,
+                        created_by: Some(goat2_contracts::Actor::Agent),
+                        sender_thread_id: Some(pending.sender.clone()),
+                        creation_source: Some(goat2_contracts::CreationSource::Mcp),
+                        text: pending.text.clone(),
+                        attachments: Vec::new(),
+                        context_records: Vec::new(),
+                        mode: super::actor::agent_send_mode(pending.mode.clone()),
+                        client_request_id: format!("approved-escalation:{}", pending.digest),
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        target_boundary: None,
+                        model_override: None,
+                    };
+                    let grant = crate::bot::escalation::grant(&pending.digest);
+                    ask(host, &pending.recipient, |tx| {
+                        Msg::ApprovedInput(input, Box::new(pending.clone()), grant, tx)
+                    })
+                    .await?;
+                }
+                let resolution = Resolution {
+                    request_id: request_id.clone(),
+                    outcome,
+                    option_id,
+                    text,
+                    answers,
+                    answered_by: None,
+                };
+                ask(host, &thread_id, |tx| {
+                    Msg::ResolveEscalation(resolution, tx)
+                })
+                .await?;
+                crate::bot::escalation::remove(host, &request_id).map_err(|_| {
+                    command_error(
+                        Reason::Internal,
+                        "approval resolved but pending message cleanup failed",
+                    )
+                })?;
+                return Ok(CommandValue {
+                    request_id: Some(request_id),
+                    ..thread_value(&thread_id)
+                });
+            }
             let resolution = Resolution {
                 request_id: request_id.clone(),
                 outcome,
