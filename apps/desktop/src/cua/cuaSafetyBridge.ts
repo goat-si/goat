@@ -48,6 +48,7 @@ export interface EscapeStopCapability {
   readonly escapeRegistered: boolean;
   readonly nativeTapAvailable: boolean;
   readonly reason: EscapeStopDiagnosticCode;
+  readonly accelerator?: string | null;
   readonly diagnostic: string | null;
 }
 
@@ -86,6 +87,7 @@ export interface CuaSafetyBridge {
 const POWER_HOLD_KEY = "cua-active";
 const POWER_HOLD_OWNER = "cua-safety";
 const ESCAPE_ACCELERATOR = "Escape";
+const WINDOWS_PANIC_ACCELERATORS = ["CommandOrControl+Shift+Escape", "Control+Alt+."] as const;
 const EMERGENCY_STOP_REASON = "Stopped computer use (Esc)";
 const RECONNECT_BACKOFF_MS = [500, 1_000, 2_000, 5_000] as const;
 const MAX_LINE_BUFFER_CHARS = 65_536;
@@ -134,8 +136,9 @@ export function evaluateEscapeCapability(params: {
   readonly effectiveGuard: boolean;
   readonly escapeRegistered: boolean;
   readonly registrationFailed: boolean;
+  readonly registeredAccelerator?: string | null;
 }): EscapeStopCapability {
-  const { platform, env, activity, effectiveGuard, escapeRegistered, registrationFailed } = params;
+  const { platform, env, activity, effectiveGuard, escapeRegistered, registrationFailed, registeredAccelerator = null } = params;
   const wayland = isLinuxWaylandSession(platform, env);
 
   if (activity.escapeTapAvailable) {
@@ -144,18 +147,8 @@ export function evaluateEscapeCapability(params: {
       escapeRegistered: false,
       nativeTapAvailable: true,
       reason: effectiveGuard ? "native_tap" : "inactive",
+      accelerator: null,
       diagnostic: null,
-    };
-  }
-
-  if (platform === "win32") {
-    return {
-      globalEscapeSupported: false,
-      escapeRegistered: false,
-      nativeTapAvailable: false,
-      reason: "windows_global_escape_disabled",
-      diagnostic:
-        "Global Escape shortcut is disabled on Windows to avoid swallowing Escape in other apps; use the tray or GOAT Stop button.",
     };
   }
 
@@ -165,6 +158,7 @@ export function evaluateEscapeCapability(params: {
       escapeRegistered: false,
       nativeTapAvailable: false,
       reason: "wayland_global_escape_unsupported",
+      accelerator: null,
       diagnostic:
         "Global Escape shortcut is unavailable on Linux Wayland; use the tray or GOAT Stop button.",
     };
@@ -176,8 +170,11 @@ export function evaluateEscapeCapability(params: {
       escapeRegistered: false,
       nativeTapAvailable: false,
       reason: registrationFailed ? "global_shortcut_register_failed" : "inactive",
+      accelerator: null,
       diagnostic: registrationFailed
-        ? "Global Escape shortcut registration failed; use the tray or GOAT Stop button."
+        ? platform === "win32"
+          ? "Windows global panic shortcut registration failed; use the tray or GOAT Stop button."
+          : "Global Escape shortcut registration failed; use the tray or GOAT Stop button."
         : null,
     };
   }
@@ -188,6 +185,7 @@ export function evaluateEscapeCapability(params: {
       escapeRegistered: true,
       nativeTapAvailable: false,
       reason: "global_shortcut_active",
+      accelerator: registeredAccelerator ?? (platform === "win32" ? WINDOWS_PANIC_ACCELERATORS[0] : ESCAPE_ACCELERATOR),
       diagnostic: null,
     };
   }
@@ -197,7 +195,11 @@ export function evaluateEscapeCapability(params: {
     escapeRegistered: false,
     nativeTapAvailable: false,
     reason: "global_shortcut_register_failed",
-    diagnostic: "Global Escape shortcut registration failed; use the tray or GOAT Stop button.",
+    accelerator: null,
+    diagnostic:
+      platform === "win32"
+        ? "Windows global panic shortcut registration failed; use the tray or GOAT Stop button."
+        : "Global Escape shortcut registration failed; use the tray or GOAT Stop button.",
   };
 }
 
@@ -250,6 +252,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
   let host: CuaHostTarget | null = null;
   let activity: CuaActivityState = INACTIVE_STATE;
   let escapeRegistered = false;
+  let registeredAccelerator: string | null = null;
   let escapeRegistrationFailed = false;
   let lastLoggedEscapeReason: EscapeStopDiagnosticCode | null = null;
   let lastCapability: EscapeStopCapability = evaluateEscapeCapability({
@@ -310,21 +313,30 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     lockSyncChain = lockSyncChain.then(run, run);
   };
 
+  const candidateAccelerators = (): ReadonlyArray<string> =>
+    platform === "win32" ? WINDOWS_PANIC_ACCELERATORS : [ESCAPE_ACCELERATOR];
+
   const unregisterEscape = (): void => {
-    let shouldUnregister = escapeRegistered;
-    if (!shouldUnregister) {
+    const targets = new Set<string>();
+    if (registeredAccelerator !== null) targets.add(registeredAccelerator);
+    for (const acc of candidateAccelerators()) {
       try {
-        shouldUnregister = deps.globalShortcut.isRegistered?.(ESCAPE_ACCELERATOR) === true;
+        if (deps.globalShortcut.isRegistered?.(acc) === true) targets.add(acc);
       } catch {
-        shouldUnregister = false;
+        // Ignore query error on shutdown.
       }
     }
+    if (escapeRegistered && targets.size === 0) {
+      targets.add(platform === "win32" ? WINDOWS_PANIC_ACCELERATORS[0] : ESCAPE_ACCELERATOR);
+    }
     escapeRegistered = false;
-    if (!shouldUnregister) return;
-    try {
-      deps.globalShortcut.unregister(ESCAPE_ACCELERATOR);
-    } catch (error) {
-      log(`cua-safety: failed to unregister ${ESCAPE_ACCELERATOR}: ${String(error)}`);
+    registeredAccelerator = null;
+    for (const acc of targets) {
+      try {
+        deps.globalShortcut.unregister(acc);
+      } catch (error) {
+        log(`cua-safety: failed to unregister ${acc}: ${String(error)}`);
+      }
     }
   };
 
@@ -336,6 +348,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       effectiveGuard,
       escapeRegistered,
       registrationFailed: escapeRegistrationFailed,
+      registeredAccelerator,
     });
     if (
       next.globalEscapeSupported === lastCapability.globalEscapeSupported &&
@@ -376,8 +389,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     }
   };
 
-  const canUseGlobalEscapeFallback = (): boolean =>
-    platform !== "win32" && !isLinuxWaylandSession(platform, env);
+  const canUseGlobalEscapeFallback = (): boolean => !isLinuxWaylandSession(platform, env);
 
   const registerEscape = (): void => {
     if (escapeRegistered || disposed) return;
@@ -385,17 +397,22 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       escapeRegistrationFailed = false;
       return;
     }
-    try {
-      escapeRegistered = deps.globalShortcut.register(ESCAPE_ACCELERATOR, onEscapePressed);
-      escapeRegistrationFailed = !escapeRegistered;
-      if (!escapeRegistered) {
-        log(`cua-safety: globalShortcut.register(${ESCAPE_ACCELERATOR}) returned false`);
+    for (const acc of candidateAccelerators()) {
+      try {
+        if (deps.globalShortcut.register(acc, onEscapePressed)) {
+          escapeRegistered = true;
+          registeredAccelerator = acc;
+          escapeRegistrationFailed = false;
+          return;
+        }
+        log(`cua-safety: globalShortcut.register(${acc}) returned false`);
+      } catch (error) {
+        log(`cua-safety: failed to register ${acc}: ${String(error)}`);
       }
-    } catch (error) {
-      escapeRegistered = false;
-      escapeRegistrationFailed = true;
-      log(`cua-safety: failed to register ${ESCAPE_ACCELERATOR}: ${String(error)}`);
     }
+    escapeRegistered = false;
+    registeredAccelerator = null;
+    escapeRegistrationFailed = true;
   };
 
   const syncGuards = (): void => {

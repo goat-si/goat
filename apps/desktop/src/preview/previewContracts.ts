@@ -390,6 +390,40 @@ export interface DesktopPreviewBridge {
     cancel: (downloadId: string) => Promise<boolean>;
     onUpdate: (listener: (record: DesktopPreviewDownloadRecord) => void) => () => void;
   };
+  prompts?: {
+    respond: (requestId: string, response: DesktopPreviewPromptResponse) => Promise<boolean>;
+    listPending: () => Promise<ReadonlyArray<DesktopPreviewPromptRequest>>;
+    onRequest: (listener: (request: DesktopPreviewPromptRequest) => void) => () => void;
+    onSettled: (listener: (event: DesktopPreviewPromptSettledEvent) => void) => () => void;
+  };
+}
+
+export interface DesktopPreviewPromptRequest {
+  readonly requestId: string;
+  readonly webContentsId: number;
+  readonly tabId?: string;
+  readonly origin: string;
+  readonly message: string;
+  readonly defaultPromptText: string;
+  readonly createdAt: number;
+}
+
+export interface DesktopPreviewPromptResponse {
+  readonly accepted: boolean;
+  readonly value?: string;
+}
+
+export type DesktopPreviewPromptSettledReason =
+  | "accepted"
+  | "cancelled"
+  | "timeout"
+  | "no-listener"
+  | "requester-closed"
+  | "destroyed";
+
+export interface DesktopPreviewPromptSettledEvent {
+  readonly requestId: string;
+  readonly reason: DesktopPreviewPromptSettledReason;
 }
 
 export type DesktopPreviewPermissionDecision = "allow-once" | "allow-origin" | "block";

@@ -21,6 +21,8 @@ import {
   type DesktopPreviewColorScheme,
   type DesktopPreviewDownloadRecord,
   type DesktopPreviewFindInput,
+  type DesktopPreviewPromptRequest,
+  type DesktopPreviewPromptResponse,
   type DesktopPreviewTabDefaults,
   type DesktopPreviewWebviewConfig,
   type PreviewForwardedShortcut,
@@ -41,6 +43,11 @@ export interface PreviewDownloadsIpcPort {
   listDownloads(): ReadonlyArray<DesktopPreviewDownloadRecord>;
   cancelDownload(id: string): boolean;
   onUpdate(listener: (record: DesktopPreviewDownloadRecord) => void): () => void;
+}
+
+export interface PreviewPromptsIpcPort {
+  respond(requestId: string, response: DesktopPreviewPromptResponse): boolean;
+  listPending(): ReadonlyArray<DesktopPreviewPromptRequest>;
 }
 
 export interface PreviewIpcEvent {
@@ -245,6 +252,7 @@ export const previewWebviewConfig = (input?: {
 interface PreviewIpcPorts {
   readonly sessions?: PreviewSessionsIpcPort | undefined;
   readonly downloads?: PreviewDownloadsIpcPort | undefined;
+  readonly prompts?: PreviewPromptsIpcPort | undefined;
 }
 
 const handlers = (
@@ -451,6 +459,40 @@ const handlers = (
         return ports.downloads ? ports.downloads.cancelDownload(downloadId) : false;
       },
     ],
+    [
+      Channels.PREVIEW_PROMPT_LIST_CHANNEL,
+      (payload) => {
+        if (payload !== undefined) {
+          throw new PreviewIpcPayloadError(Channels.PREVIEW_PROMPT_LIST_CHANNEL, "expected no payload");
+        }
+        return ports.prompts ? [...ports.prompts.listPending()] : [];
+      },
+    ],
+    [
+      Channels.PREVIEW_PROMPT_RESPOND_CHANNEL,
+      (payload) => {
+        const channel = Channels.PREVIEW_PROMPT_RESPOND_CHANNEL;
+        const input = record(channel, payload);
+        const requestId = input["requestId"];
+        if (typeof requestId !== "string" || requestId.trim().length === 0) {
+          throw new PreviewIpcPayloadError(channel, "requestId must be a non-empty string");
+        }
+        const accepted = input["accepted"];
+        if (typeof accepted !== "boolean") {
+          throw new PreviewIpcPayloadError(channel, "accepted must be a boolean");
+        }
+        const value = input["value"];
+        if (value !== undefined && typeof value !== "string") {
+          throw new PreviewIpcPayloadError(channel, "value must be a string");
+        }
+        return ports.prompts
+          ? ports.prompts.respond(
+              requestId,
+              accepted ? { accepted: true, ...(value !== undefined ? { value } : {}) } : { accepted: false },
+            )
+          : false;
+      },
+    ],
     ...annotationHandlers(manager, (channel, problem) => new PreviewIpcPayloadError(channel, problem)),
   ];
 };
@@ -490,11 +532,13 @@ export const installPreviewIpc = (input: {
   readonly isTrustedAppFrame: (event: PreviewIpcEvent) => boolean;
   readonly sessions?: PreviewSessionsIpcPort | undefined;
   readonly downloads?: PreviewDownloadsIpcPort | undefined;
+  readonly prompts?: PreviewPromptsIpcPort | undefined;
   readonly log?: (line: string) => void;
 }): (() => void) => {
   const registered = handlers(input.manager, {
     sessions: input.sessions,
     downloads: input.downloads,
+    prompts: input.prompts,
   });
   for (const [channel, handle] of registered) {
     input.ipcMain.removeHandler(channel);

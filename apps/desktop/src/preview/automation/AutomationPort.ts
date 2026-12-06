@@ -216,6 +216,10 @@ export interface AgentTabSummary {
   readonly surfaceGeneration: number;
   readonly kept: boolean;
   readonly keptReason?: string;
+  readonly isPopup?: boolean;
+  readonly openerTabId?: string;
+  readonly adopted?: boolean;
+  readonly hidden?: boolean;
 }
 
 export interface AutomationPort {
@@ -303,6 +307,10 @@ export interface AutomationPort {
   ): Promise<{ readonly editable?: boolean } | AutomationRefusal>;
   /** Lists this thread's open agent tabs with masked URLs and titles. */
   listTabs(): Promise<{ readonly tabs: ReadonlyArray<AgentTabSummary> } | AutomationRefusal>;
+  /** Lists managed child popups opened by this thread's tabs with masked URLs and titles. */
+  listPopups?(openerTabId?: string): Promise<{ readonly popups: ReadonlyArray<AgentTabSummary> } | AutomationRefusal>;
+  /** Adopts a managed popup owned by this thread so it survives opener navigation and is controllable via AgentTabRef. */
+  adoptPopup?(popupTabId: string): Promise<{ readonly tabRef: AgentTabRef; readonly owner: string; readonly openerTabId?: string; readonly url: string; readonly title: string; readonly adopted: true } | AutomationRefusal>;
   /** Finds an open agent tab for this thread by tabId, url, mentionId, or identity (masked URL/title). */
   selectTab(query: { readonly tabId?: string; readonly url?: string; readonly mentionId?: string; readonly identity?: string }): Promise<{ readonly tabRef: AgentTabRef; readonly owner: string; readonly url: string; readonly title: string } | AutomationRefusal>;
   /** Claims agent control of a tab (refuses user_in_control while human holds control). */

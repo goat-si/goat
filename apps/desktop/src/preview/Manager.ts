@@ -12,6 +12,7 @@ import { createGuestInput } from "./Input.ts";
 import { createAutomationDomHelpers } from "./automation/AutomationDomHelpers.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
 import { createAutomationPorts } from "./automation/AutomationPorts.ts";
+import { syntheticPopupTabState } from "./automation/AutomationPopupBridge.ts";
 import { SNAPSHOT_STYLES } from "./automation/ObservationDraftBuilder.ts";
 import {
   attempt,
@@ -181,11 +182,13 @@ export const createPreviewManager = (
   const lifecycleEnabled = new WeakSet<object>();
   /** Pages with more DOM nodes than this are not snapshotted for observe() (main-process memory and time). */
   const MAX_OBSERVE_NODES = 250_000;
-  /** The tab's live guest and its control session, or why there is none. */
+  /** The tab's live guest and its control session (supports managed popups too), or why there is none. */
   const sessionFor = async (tabId: string) => {
     const webContentsId = store.get().get(tabId)?.webContentsId;
-    if (webContentsId == null) return null;
-    const wc = port.fromId(webContentsId);
+    const wc =
+      webContentsId != null
+        ? port.fromId(webContentsId)
+        : tabs.getPopup(tabId)?.webContents;
     if (!wc || wc.isDestroyed()) return null;
     if (wc.isDevToolsOpened()) return "devtools_open" as const;
     try {
@@ -216,7 +219,15 @@ export const createPreviewManager = (
   });
   const automation = createAutomationPorts({
     tabs: {
-      state: (tabId) => store.get().get(tabId) ?? null,
+      state: (tabId) => {
+        const stored = store.get().get(tabId);
+        if (stored) return stored;
+        const popup = tabs.getPopup(tabId);
+        return popup ? syntheticPopupTabState(popup) : null;
+      },
+      listPopups: tabs.listPopups,
+      getPopup: tabs.getPopup,
+      adoptPopup: tabs.adoptPopup,
       subscribe: (listener) => store.subscribe(listener),
       noteRemoteInput: (tabId, echo) => input.noteRemoteInput(tabId, echo),
       withAgentInputInjection: (tabId, run, opts) => input.withAgentInputInjection(tabId, run, opts),
@@ -463,6 +474,8 @@ export const createPreviewManager = (
       return tabs.listPopups().some((popup) => popup.hidden && popup.webContents.id === webContentsId);
     },
     listPopups: tabs.listPopups,
+    getPopup: tabs.getPopup,
+    adoptPopup: tabs.adoptPopup,
     openDevTools: tabs.openDevTools,
     findInPage,
     stopFindInPage,

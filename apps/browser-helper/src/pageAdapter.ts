@@ -129,6 +129,7 @@ export interface PageLike {
 
 export interface BrowserContextLike {
   newPage(): Promise<PageLike>;
+  onPopup?(handler: (popup: PageLike) => void): void;
   close(): Promise<void>;
 }
 
@@ -864,14 +865,18 @@ function wrapPlaywrightPage(
 function wrapPlaywrightContext(
   guarded: GuardedContextHandle,
   viewport: { readonly width: number; readonly height: number },
+  popupHandlers: Set<(popup: PageLike) => void>,
 ): BrowserContextLike {
   return {
     async newPage() {
-      const page = await guarded.context.newPage();
-      await guarded.attachPageGuard(page);
+      const page = await guarded.createHelperPage();
       return wrapPlaywrightPage(page, guarded.context, viewport, guarded);
     },
+    onPopup(handler) {
+      popupHandlers.add(handler);
+    },
     async close() {
+      popupHandlers.clear();
       await guarded.close();
     },
   };
@@ -881,11 +886,25 @@ function wrapPlaywrightBrowser(browser: Browser): BrowserLike {
   return {
     async newContext(options) {
       const allowLoopback = options.allowLoopbackEgress ?? true;
+      const popupHandlers = new Set<(popup: PageLike) => void>();
+      let guardedRef: GuardedContextHandle | null = null;
       const guarded = await createGuardedPlaywrightContext(browser, {
         viewport: options.viewport,
         allowLoopback,
+        onPopupPage: (popup) => {
+          if (!guardedRef || popupHandlers.size === 0) return;
+          const wrapped = wrapPlaywrightPage(popup, guardedRef.context, options.viewport, guardedRef);
+          for (const handler of [...popupHandlers]) {
+            try {
+              handler(wrapped);
+            } catch {
+              // Ignore listener errors so remaining handlers still see the popup.
+            }
+          }
+        },
       });
-      return wrapPlaywrightContext(guarded, options.viewport);
+      guardedRef = guarded;
+      return wrapPlaywrightContext(guarded, options.viewport, popupHandlers);
     },
     async close() {
       await browser.close();

@@ -29,6 +29,7 @@ import { EFFECTING_OPS, KNOWN_OPS, serveExtendedTabOp, serveTablessOp, type Scre
 import { attachVerification, captureActionSnapshot, capturePostActionSnapshot, classifyBrowserActionOutcome } from "./ScreenTabVerify.ts";
 
 const LOG_TIMESTAMP_THRESHOLD_MS = 1_000_000_000_000;
+const RELAY_POPUP_OPS = new Set(["list_popups", "adopt_popup"]);
 const ISO_8601_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
 
 function parseLogsSince(
@@ -219,7 +220,7 @@ export async function serveRequest(
   const op = request["op"];
   const tabRef = request["tabRef"];
   const url = request["url"];
-  if (typeof op !== "string" || !KNOWN_OPS.has(op)) return refused("unsupported_op");
+  if (typeof op !== "string" || (!KNOWN_OPS.has(op) && !RELAY_POPUP_OPS.has(op))) return refused("unsupported_op");
   // The last check before anything is dispatched: past the cell's budget nothing is sent.
   if (now() >= deadline) return refused("expired");
   const effecting = EFFECTING_OPS.has(op);
@@ -246,6 +247,33 @@ export async function serveRequest(
       case "select_tab": {
         const tabless = await serveTablessOp(port, op, request, SCREEN_RELAY_VALUE_MAX_BYTES);
         return tabless ?? refused("unsupported_op");
+      }
+      case "list_popups": {
+        if (typeof port.listPopups !== "function") return refused("unsupported_op");
+        const openerTabId = request["openerTabId"];
+        if (openerTabId !== undefined && typeof openerTabId !== "string") return refused("params_not_allowed");
+        const listed = await port.listPopups(openerTabId);
+        if (isRefusal(listed)) return refused(listed.reason);
+        const value = { popups: listed.popups };
+        return Buffer.byteLength(JSON.stringify(value), "utf8") <= SCREEN_RELAY_VALUE_MAX_BYTES ? { kind: "ok", value } : refused("unavailable");
+      }
+      case "adopt_popup": {
+        if (typeof port.adoptPopup !== "function") return refused("unsupported_op");
+        const popupTabId = request["popupTabId"] ?? request["tabId"];
+        if (typeof popupTabId !== "string" || popupTabId.length === 0) return refused("params_not_allowed");
+        const adopted = await port.adoptPopup(popupTabId);
+        if (isRefusal(adopted)) return refused(adopted.reason);
+        return {
+          kind: "ok",
+          tabRef: adopted.tabRef,
+          value: {
+            owner: adopted.owner,
+            ...(adopted.openerTabId !== undefined ? { openerTabId: adopted.openerTabId } : {}),
+            url: adopted.url,
+            title: adopted.title,
+            adopted: adopted.adopted,
+          },
+        };
       }
     }
     if (!isTabRef(tabRef)) return refused("params_not_allowed");

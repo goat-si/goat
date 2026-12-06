@@ -33,6 +33,9 @@ import type {
   DesktopPreviewPermissionResponseDecision,
   DesktopPreviewPermissionSettledEvent,
   DesktopPreviewPickStateEvent,
+  DesktopPreviewPromptRequest,
+  DesktopPreviewPromptResponse,
+  DesktopPreviewPromptSettledEvent,
   DesktopPreviewRecordingInputEvent,
   DesktopPreviewRecordingPrivateEvent,
   DesktopPreviewTabState,
@@ -124,10 +127,16 @@ const PREVIEW_CHANNELS = {
   PREVIEW_DOWNLOADS_LIST_CHANNEL: "desktop:preview-downloads-list",
   PREVIEW_DOWNLOAD_CANCEL_CHANNEL: "desktop:preview-download-cancel",
   PREVIEW_DOWNLOAD_UPDATE_CHANNEL: "desktop:preview-download-update",
+  PREVIEW_PROMPT_REQUEST_CHANNEL: "desktop:preview-prompt-request",
+  PREVIEW_PROMPT_SETTLED_CHANNEL: "desktop:preview-prompt-settled",
+  PREVIEW_PROMPT_RESPOND_CHANNEL: "desktop:preview-prompt-respond",
+  PREVIEW_PROMPT_LIST_CHANNEL: "desktop:preview-prompt-list",
+  PREVIEW_PROMPT_READY_CHANNEL: "desktop:preview-prompt-ready",
 } as const;
 const C = PREVIEW_CHANNELS;
 
 let permissionRequestListenerCount = 0;
+let promptRequestListenerCount = 0;
 
 const preview: DesktopPreviewBridge = Object.freeze({
   setForwardedShortcuts: (shortcuts) => ipcRenderer.invoke(C.PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL, shortcuts),
@@ -354,6 +363,44 @@ const preview: DesktopPreviewBridge = Object.freeze({
       };
       ipcRenderer.on(C.PREVIEW_DOWNLOAD_UPDATE_CHANNEL, wrappedListener);
       return () => ipcRenderer.removeListener(C.PREVIEW_DOWNLOAD_UPDATE_CHANNEL, wrappedListener);
+    },
+  }),
+  prompts: Object.freeze({
+    respond: (requestId: string, response: DesktopPreviewPromptResponse) =>
+      ipcRenderer.invoke(C.PREVIEW_PROMPT_RESPOND_CHANNEL, {
+        requestId,
+        accepted: response.accepted,
+        ...(response.value !== undefined ? { value: response.value } : {}),
+      }),
+    listPending: () => ipcRenderer.invoke(C.PREVIEW_PROMPT_LIST_CHANNEL),
+    onRequest: (listener: (request: DesktopPreviewPromptRequest) => void) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, request: unknown) => {
+        if (typeof request !== "object" || request === null) return;
+        listener(request as DesktopPreviewPromptRequest);
+      };
+      ipcRenderer.on(C.PREVIEW_PROMPT_REQUEST_CHANNEL, wrappedListener);
+      promptRequestListenerCount += 1;
+      if (promptRequestListenerCount === 1) {
+        ipcRenderer.send(C.PREVIEW_PROMPT_READY_CHANNEL, { active: true });
+      }
+      let unsubscribed = false;
+      return () => {
+        if (unsubscribed) return;
+        unsubscribed = true;
+        ipcRenderer.removeListener(C.PREVIEW_PROMPT_REQUEST_CHANNEL, wrappedListener);
+        promptRequestListenerCount = Math.max(0, promptRequestListenerCount - 1);
+        if (promptRequestListenerCount === 0) {
+          ipcRenderer.send(C.PREVIEW_PROMPT_READY_CHANNEL, { active: false });
+        }
+      };
+    },
+    onSettled: (listener: (event: DesktopPreviewPromptSettledEvent) => void) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, event: unknown) => {
+        if (typeof event !== "object" || event === null) return;
+        listener(event as DesktopPreviewPromptSettledEvent);
+      };
+      ipcRenderer.on(C.PREVIEW_PROMPT_SETTLED_CHANNEL, wrappedListener);
+      return () => ipcRenderer.removeListener(C.PREVIEW_PROMPT_SETTLED_CHANNEL, wrappedListener);
     },
   }),
 } satisfies DesktopPreviewBridge);

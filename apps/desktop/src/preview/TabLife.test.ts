@@ -502,6 +502,44 @@ it("BR-DIALOG-01 & BR-POPUP-01: person-owned tabs preserve will-prevent-unload &
   assert.equal(agentPreventWhileExplicit.mock.callCount(), 0, "explicit takeover must preserve will-prevent-unload");
   explicitTakeovers.delete("tab-agent");
 
+  // B-P2: Agent/background _blank / new-tab opens MUST emit background: true (never steal right-panel focus).
+  const openLinks: Array<{ tabId: string; url: string; background: boolean }> = [];
+  life.subscribeOpenLinks((ev) => openLinks.push(ev));
+  agentWindowOpenHandler({
+    url: "https://docs.example.com/guide",
+    disposition: "foreground-tab",
+  });
+  assert.equal(openLinks.at(-1)?.background, true, "agent tab _blank link must open in background");
+
+  // B-P1-8: prepareWebview BEFORE registerWebview must not leave person tabs stuck as agentOrBackground=true.
+  const preppedGuest = makeListenedWebContents(103);
+  const preppedRaw = new Map<string, (...args: unknown[]) => void>();
+  const origPreppedOn = preppedGuest.webContents.on;
+  Object.assign(preppedGuest.webContents, {
+    removeAllListeners: mock.fn(),
+    on: (event: string, fn: (...args: unknown[]) => void) => {
+      preppedRaw.set(event, fn);
+      return origPreppedOn.call(preppedGuest.webContents, event, fn);
+    },
+  });
+  kit.setFromId((id) =>
+    id === 101 ? personGuest.webContents : id === 102 ? agentGuest.webContents : id === 103 ? preppedGuest.webContents : undefined,
+  );
+  await life.prepareWebview(preppedGuest.webContents as never);
+  await life.createTab("tab-prepped-person");
+  await life.registerWebview("tab-prepped-person", 103);
+  const preppedPrevent = mock.fn();
+  preppedRaw.get("will-prevent-unload")?.({ preventDefault: preppedPrevent });
+  assert.equal(preppedPrevent.mock.callCount(), 0, "prepareWebview->registerWebview person tab must preserve will-prevent-unload");
+  const preppedReply: Array<[boolean, string]> = [];
+  preppedRaw.get("-run-dialog")?.(
+    { dialogType: "confirm", messageText: "Keep editing?", defaultPromptText: "" },
+    (ok: boolean, text: string) => preppedReply.push([ok, text]),
+  );
+  assert.deepEqual(presentedDialogs.at(-1), { tabId: "tab-prepped-person", type: "confirm", message: "Keep editing?" });
+  assert.deepEqual(preppedReply, [[true, ""]]);
+
+  await life.closeTab("tab-prepped-person");
   await life.closeTab("tab-person");
   await life.closeTab("tab-agent");
 });

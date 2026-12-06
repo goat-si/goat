@@ -48,6 +48,7 @@ interface OpenDialog {
 interface InstalledDialogHandler {
   readonly guest: Electron.WebContents;
   readonly dispose: (options?: { readonly closing?: boolean }) => void;
+  updateOptions: (options?: InstallJavaScriptDialogsOptions) => void;
 }
 
 const MAX_DIALOG_HISTORY = 16;
@@ -138,11 +139,16 @@ export function createBrowserJavaScriptDialogs(deps?: {
     const guestId = guest.id;
     const existing = installed.get(guestId);
     if (existing) {
-      if (existing.guest === guest) return existing.dispose;
+      if (existing.guest === guest) {
+        existing.updateOptions(installOptions);
+        return existing.dispose;
+      }
       existing.dispose({ closing: true });
     }
-    const isAgentOrBackground = (): boolean => installOptions?.isAgentOrBackground?.() ?? true;
-    const presentPersonDialog = installOptions?.onPersonDialog ?? deps?.onPersonDialog;
+    let activeOptions: InstallJavaScriptDialogsOptions | undefined = installOptions;
+    const isAgentOrBackground = (): boolean => activeOptions?.isAgentOrBackground?.() ?? true;
+    const presentPersonDialog = (): ((presentation: JavaScriptDialogPresentation) => void) | undefined =>
+      activeOptions?.onPersonDialog ?? deps?.onPersonDialog;
 
     const events = guest as unknown as Partial<NodeJS.EventEmitter>;
     // Remove Electron's default OS modal sheet handler so guest dialogs never block the parent BrowserWindow.
@@ -175,9 +181,10 @@ export function createBrowserJavaScriptDialogs(deps?: {
       }
       const origin = safeOriginOf(info.frame?.origin ?? guestUrl);
       const agentOrBackground = isAgentOrBackground();
+      const presenter = presentPersonDialog();
       // BR-DIALOG-01: Agent/background tabs auto-accept alert so automation never stalls.
       // Person-owned tabs NEVER auto-accept confirm/prompt/beforeunload, and delegate to dialog UI when wired.
-      const autoAccept = type === "alert" && (agentOrBackground || presentPersonDialog === undefined);
+      const autoAccept = type === "alert" && (agentOrBackground || presenter === undefined);
       const record: JavaScriptDialogRecord = {
         type,
         message,
@@ -202,11 +209,11 @@ export function createBrowserJavaScriptDialogs(deps?: {
         return;
       }
       openDialogs.set(guestId, { guest, dialog: record, callback, settled: false });
-      if (!agentOrBackground && presentPersonDialog) {
+      if (!agentOrBackground && presenter) {
         try {
-          presentPersonDialog({
+          presenter({
             webContentsId: guestId,
-            ...(installOptions?.tabId !== undefined ? { tabId: installOptions.tabId } : {}),
+            ...(activeOptions?.tabId !== undefined ? { tabId: activeOptions.tabId } : {}),
             dialog: record,
             answer: (reply) => settleOpen(guestId, reply.accept, reply.promptText ?? ""),
           });
@@ -274,7 +281,19 @@ export function createBrowserJavaScriptDialogs(deps?: {
     guest.on("did-start-navigation", onDidStartNavigation);
     guest.once("destroyed", onDestroyed);
 
-    installed.set(guestId, { guest, dispose });
+    installed.set(guestId, {
+      guest,
+      dispose,
+      updateOptions: (next) => {
+        if (!next) return;
+        activeOptions = {
+          ...(activeOptions?.tabId !== undefined ? { tabId: activeOptions.tabId } : {}),
+          ...(activeOptions?.isAgentOrBackground !== undefined ? { isAgentOrBackground: activeOptions.isAgentOrBackground } : {}),
+          ...(activeOptions?.onPersonDialog !== undefined ? { onPersonDialog: activeOptions.onPersonDialog } : {}),
+          ...next,
+        };
+      },
+    });
     return dispose;
   };
 

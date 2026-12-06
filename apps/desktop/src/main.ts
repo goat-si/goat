@@ -131,6 +131,7 @@ import {
   installBrowserPermissions,
   type BrowserPermissionResponseDecision,
 } from "./preview/BrowserPermissions.ts";
+import { createBrowserPromptBridge } from "./preview/BrowserPromptBridge.ts";
 import { applyGlobalBrowserUserAgent, installBrowserClientHints } from "./preview/BrowserClientHints.ts";
 import { createBrowserSessionManager } from "./preview/BrowserSession.ts";
 import { createBrowserDownloadManager } from "./preview/Downloads.ts";
@@ -141,6 +142,9 @@ import {
   PREVIEW_PERMISSION_REQUEST_CHANNEL,
   PREVIEW_PERMISSION_RESPOND_CHANNEL,
   PREVIEW_PERMISSION_SETTLED_CHANNEL,
+  PREVIEW_PROMPT_READY_CHANNEL,
+  PREVIEW_PROMPT_REQUEST_CHANNEL,
+  PREVIEW_PROMPT_SETTLED_CHANNEL,
 } from "./preview/channels.ts";
 import { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.ts";
 import {
@@ -303,7 +307,22 @@ const previewManager = createPreviewManager(
   },
   {
     backgroundThrottling,
-    onPersonDialog: ({ dialog: info, answer }) => {
+    onPersonDialog: ({ webContentsId, tabId, dialog: info, answer }) => {
+      if (info.type === "prompt") {
+        // B-P0-2: Route user-owned window.prompt() to the renderer input dialog bridge;
+        // fails closed ({ accept: false }) when cancelled or when no renderer prompt listener is active.
+        void promptBridge
+          .requestPrompt({
+            webContentsId,
+            ...(tabId !== undefined ? { tabId } : {}),
+            origin: info.origin,
+            message: info.message,
+            defaultPromptText: info.defaultPromptText,
+          })
+          .then((res) => answer(res.accepted ? { accept: true, promptText: res.value ?? "" } : { accept: false }))
+          .catch(() => answer({ accept: false }));
+        return;
+      }
       const win = mainWindow();
       const parent = win && !win.isDestroyed() ? win : undefined;
       const isConfirm = info.type === "confirm" || info.type === "beforeunload";
@@ -354,7 +373,11 @@ const cuaHostFeed = new ComputerUseHostFeed({
     activateDesktopApp(appName, { platform: process.platform, env: process.env, log }),
   focusBrowserTab: (target) => {
     if (target.threadId) {
-      pickTrayAction({ kind: "open-thread", threadId: target.threadId });
+      pickTrayAction({
+        kind: "open-thread",
+        threadId: target.threadId,
+        ...(target.tabId ? { tabId: target.tabId } : {}),
+      });
     } else {
       activateTrayWindow();
     }
@@ -1213,6 +1236,31 @@ const permissionDock = createBrowserPermissionDockBridge({
     }
   },
 });
+const promptReadyContents = new Set<Electron.WebContents>();
+const livePromptContents = (): Electron.WebContents[] => {
+  const live: Electron.WebContents[] = [];
+  for (const contents of promptReadyContents) {
+    if (contents.isDestroyed()) {
+      promptReadyContents.delete(contents);
+      continue;
+    }
+    if (isAppUrl(contents.getURL())) live.push(contents);
+  }
+  return live;
+};
+const promptBridge = createBrowserPromptBridge({
+  hasPromptListener: () => livePromptContents().length > 0,
+  onRequest: (request) => {
+    for (const contents of livePromptContents()) {
+      contents.send(PREVIEW_PROMPT_REQUEST_CHANNEL, request);
+    }
+  },
+  onSettled: (event) => {
+    for (const contents of livePromptContents()) {
+      contents.send(PREVIEW_PROMPT_SETTLED_CHANNEL, event);
+    }
+  },
+});
 // BD-205: Person-owned tabs keep Electron's native Save dialog; agent/background tabs save headlessly
 // to a sanitized unique path without deadlocking on an OS Save sheet.
 const browserDownloads = createBrowserDownloadManager({
@@ -1264,6 +1312,7 @@ installPreviewIpc({
   manager: previewManager,
   sessions: browserSessions,
   downloads: browserDownloads,
+  prompts: promptBridge,
   isTrustedAppFrame: trustedInvoke,
   log,
 });
@@ -1288,6 +1337,20 @@ ipcMain.on(PREVIEW_PERMISSION_DOCK_READY_CHANNEL, (event, payload: unknown) => {
     permissionDockReadyContents.add(event.sender);
   } else if (permissionDockReadyContents.delete(event.sender) && livePermissionDockContents().length === 0) {
     permissionDock.cancelPending();
+  }
+});
+ipcMain.on(PREVIEW_PROMPT_READY_CHANNEL, (event, payload: unknown) => {
+  if (!trustedInvoke(event)) return;
+  const active =
+    typeof payload === "object" &&
+    payload !== null &&
+    !Array.isArray(payload) &&
+    (payload as Record<string, unknown>)["active"] === true;
+  trackRendererLifecycle(event.sender);
+  if (active) {
+    promptReadyContents.add(event.sender);
+  } else if (promptReadyContents.delete(event.sender) && livePromptContents().length === 0) {
+    promptBridge.cancelPending("no-listener");
   }
 });
 const VALID_PERMISSION_RESPONSE_DECISIONS: ReadonlySet<string> = new Set([
@@ -1383,6 +1446,9 @@ function trackRendererLifecycle(contents: Electron.WebContents): void {
     openFileReadyContents.delete(contents);
     if (permissionDockReadyContents.delete(contents) && livePermissionDockContents().length === 0) {
       permissionDock.cancelPending();
+    }
+    if (promptReadyContents.delete(contents) && livePromptContents().length === 0) {
+      promptBridge.cancelPending("no-listener");
     }
     powerGuard.releaseOwner(ownerId);
   };

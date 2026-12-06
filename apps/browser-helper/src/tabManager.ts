@@ -614,6 +614,9 @@ export class TabManager {
         }
         this.contexts.set(threadKey, created);
         this.receiptLedger.markThreadActive(threadKey);
+        created.onPopup?.((popupPage) => {
+          this.registerPopupPage(threadKey, popupPage);
+        });
         return created;
       })
       .finally(() => {
@@ -926,72 +929,63 @@ export class TabManager {
       value: { owner: threadKey, url: chosen.summary.url, title: chosen.summary.title },
     };
   }
+  private registerPopupPage(threadKey: string, page: PageLike): void {
+    if (this.disposed || page.isClosed()) return;
+    if (this.tabs.size + this.pendingOpensTotal >= this.maxTabsTotal || this.countTabsForThread(threadKey) + (this.pendingOpensByThread.get(threadKey) ?? 0) >= this.maxTabsPerThread) {
+      void page.close().catch(() => undefined);
+      return;
+    }
+    const tabId = `tab-${this.epoch.slice(0, 8)}-${this.nextTabSeq}`;
+    this.nextTabSeq += 1;
+    const initialUrl = page.url() || "about:blank";
+    const tab: ManagedTab = {
+      tabId, threadKey, generation: 1, page, surfaceGeneration: 1, navPhase: "loaded",
+      lastUrl: initialUrl, lastTitle: "", history: [initialUrl], historyIndex: 0,
+      navigatingByHelper: false, kept: false, keptAt: 0, keptReason: undefined,
+      pendingDialog: null, logs: [], nextLogSeq: 1, droppedLogs: 0,
+      lastUsedAt: this.wallNow(), closed: false, opChain: Promise.resolve(),
+    };
+    this.wirePageEvents(tab);
+    this.tabs.set(tabId, tab);
+    void page.title().then((title) => { if (!tab.closed && title) tab.lastTitle = title; }).catch(() => undefined);
+  }
   private toLiveTabHandle(tab: ManagedTab): LiveTabHandle {
     const wallNow = this.wallNow;
     const buildSummary = () => this.buildSummary(tab);
+    const allowLoopbackEgress = this.allowLoopbackEgress;
     return {
       ref: { threadId: tab.threadKey, tabId: tab.tabId, generation: tab.generation },
       page: tab.page,
-      get surfaceGeneration() {
-        return tab.surfaceGeneration;
-      },
-      get navPhase() {
-        return tab.navPhase;
-      },
-      get canGoBack() {
-        return tab.historyIndex > 0;
-      },
-      get canGoForward() {
-        return tab.historyIndex < tab.history.length - 1;
-      },
-      get kept() {
-        return tab.kept;
-      },
-      get keptReason() {
-        return tab.keptReason;
-      },
-      get pendingDialog() {
-        return tab.pendingDialog;
-      },
-      get logs() {
-        return tab.logs;
-      },
-      get droppedLogs() {
-        return tab.droppedLogs;
-      },
-      touch() {
-        tab.lastUsedAt = wallNow();
-      },
+      allowLoopbackEgress,
+      get surfaceGeneration() { return tab.surfaceGeneration; },
+      get navPhase() { return tab.navPhase; },
+      get canGoBack() { return tab.historyIndex > 0; },
+      get canGoForward() { return tab.historyIndex < tab.history.length - 1; },
+      get kept() { return tab.kept; },
+      get keptReason() { return tab.keptReason; },
+      get pendingDialog() { return tab.pendingDialog; },
+      get logs() { return tab.logs; },
+      get droppedLogs() { return tab.droppedLogs; },
+      touch() { tab.lastUsedAt = wallNow(); },
       setNavState(phase, url, title) {
-        tab.navPhase = phase;
-        tab.navigatingByHelper = phase === "loading";
+        tab.navPhase = phase; tab.navigatingByHelper = phase === "loading";
         if (url !== undefined) tab.lastUrl = url;
         if (title !== undefined) tab.lastTitle = title;
       },
       recordNavigation(url) {
-        tab.surfaceGeneration += 1;
-        tab.history = tab.history.slice(0, tab.historyIndex + 1);
+        tab.surfaceGeneration += 1; tab.history = tab.history.slice(0, tab.historyIndex + 1);
         tab.history.push(url);
         if (tab.history.length > 512) tab.history.shift();
         tab.historyIndex = tab.history.length - 1;
       },
       stepHistory(direction, url) {
         tab.surfaceGeneration += 1;
-        if (direction === "back" && tab.historyIndex > 0) {
-          tab.historyIndex -= 1;
-        } else if (direction === "forward" && tab.historyIndex < tab.history.length - 1) {
-          tab.historyIndex += 1;
-        }
+        if (direction === "back" && tab.historyIndex > 0) tab.historyIndex -= 1;
+        else if (direction === "forward" && tab.historyIndex < tab.history.length - 1) tab.historyIndex += 1;
         tab.history[tab.historyIndex] = url;
       },
-      setKept(reason) {
-        tab.kept = true;
-        tab.keptAt = wallNow();
-        tab.keptReason = reason;
-      },
-      clearPendingDialog() {
-        tab.pendingDialog = null;
-      },
+      setKept(reason) { tab.kept = true; tab.keptAt = wallNow(); tab.keptReason = reason; },
+      clearPendingDialog() { tab.pendingDialog = null; },
       getSummary: buildSummary,
     };
   }

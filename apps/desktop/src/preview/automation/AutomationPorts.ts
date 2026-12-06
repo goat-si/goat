@@ -1,28 +1,8 @@
-// The automation port implementation, slice I1 (lane P3-B; factory agreed with P3-S 2026-11-30): agent tabs, navigation,
-// history, receipts and state events. One createAutomationPorts per desktop process owns the epoch, the receipt ledger
-// and the agent tab registry; P3-S's authenticated channel calls portFor(threadKey) with the canonical scoped thread
-// key "<environmentId>:<threadId>" it resolved itself, and gets a fresh AutomationPort per call. dispose() ends only
-// that port's subscriptions; the ledger and the tabs survive, so a new port for the same thread reattaches them and an
-// old channel's dispose never touches a newer port.
-//
-// An agent tab is a Browser tab of the thread's right panel: openAgentTab asks the renderer (AgentTabRenderer) to add
-// it in the background and host its guest; the open settles when the tab's guest is attached. Closing the Browser
-// surface (the person, or closeAgentTab) closes the tab: a state event with reset "closed".
-// I2: cdp(ref) leases the tab's shared debugger: every send passes admitLeaseCall (thread, generation, controller,
-// closed params) and sends only the rebuilt params; effecting methods go through the ledger; results and the allowed
-// events are projected (projectCdpResult / projectCdpEvent) and events reach only the leasing port. A lease ends with
-// lease_lost on debugger detach (DevTools, a crash), a replaced guest, a closed tab, the person taking over, end() or
-// dispose().
-// I3a: observe(ref) reads DOMSnapshot / AX tree / frame tree / cookies through internal debugger calls, builds the
-// draft (ObservationDraftBuilder.ts), remembers the sensitive values and cookies in the thread's delivery session,
-// finalizes with lowered-only limits and admits the result (DeliverySession.ts). Agent tabs live in memory only, so
-// strict mode (tabs restored after a restart) never applies to them.
-// I3b: each agent tab collects its logs from its debugger (Runtime + Network enabled for agent tabs only) into a ring
-// of LOG_BUFFER entries: console text from primitive arguments (objects only as their CDP description), exception
-// text, failed requests and HTTP >= 400 responses with method / status / URL. logs(ref, since) finalizes (URLs
-// scrubbed, masked) and admits through the thread's delivery session.
-// Not yet (refused method_not_allowed until their slice): capture / fillSecret / requestHandoff (I4).
+// The automation port implementation (lane P3-B / P3-S): agent tabs, navigation, history, receipts, state events,
+// leased CDP calls (admitLeaseCall + closed param/result schemas), observe() snapshots, ring logs, and popup adoption.
+// dispose() ends only one port's subscriptions; the ledger and tabs survive across reconnects.
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import { agentInputOptionsForCdp, type AgentInputInjectionOptions, type RemoteInputEcho } from "../Input.ts";
 import type { RedactedCaptureOptions } from "../Screencast.ts";
 import type { DomElementProbe, DomFetchError, DomFetchOk, DomFillOutcome } from "./AutomationDomHelpers.ts";
@@ -48,6 +28,7 @@ import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNod
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
+import { createAutomationPopupActions } from "./AutomationPopupBridge.ts";
 import {
   admitLeaseCall,
   AUTOMATION_PORT_VERSION,
@@ -141,6 +122,9 @@ export interface AutomationTabSource {
   fillSecretField?(runtimeTabId: string, backendNodeId: number | undefined, value: string, expectedOrigin: string, kind?: "secret" | "one_time_code"): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
   fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
   fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
+  listPopups?(openerTabId?: string): ReadonlyArray<ManagedPopupTabRecord>;
+  getPopup?(popupTabId: string): ManagedPopupTabRecord | undefined;
+  adoptPopup?(popupTabId: string): boolean;
 }
 
 /** The scoped thread key's parts, or null (the same split as the web's parseScopedThreadKey). */
@@ -657,6 +641,12 @@ export function createAutomationPorts(deps: {
           `close|${ref.tabId}`,
           ref,
           async () => {
+            const popup = deps.tabs.getPopup?.(ref.tabId);
+            if (popup) {
+              checked.tab.closed = true;
+              popup.close();
+              return;
+            }
             if (deps.renderer.close({ threadKey, tabId: checked.tab.tabId, ...(deadlineAt === undefined ? {} : { deadlineAt }) }) === false)
               throw new DispatchExpiredError();
           },
@@ -910,6 +900,7 @@ export function createAutomationPorts(deps: {
         return { ...logs, delivery };
       },
       ...actions,
+      ...createAutomationPopupActions({ threadKey, isDisposed: () => disposed || destroyed, agentTabs, sessions, refOf, ...(deps.tabs.listPopups ? { listPopups: deps.tabs.listPopups } : {}), ...(deps.tabs.getPopup ? { getPopup: deps.tabs.getPopup } : {}), ...(deps.tabs.adoptPopup ? { adoptPopup: deps.tabs.adoptPopup } : {}) }, actions),
       humanTakeControl: liveControl.humanTakeControl,
       humanReleaseControl: liveControl.humanReleaseControl,
       humanInput: liveControl.humanInput,
