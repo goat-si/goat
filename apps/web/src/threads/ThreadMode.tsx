@@ -24,7 +24,7 @@ import { keyMachine, resolveLauncherOwnerKey, resolveThreadOpenKey, THREAD_LINK_
 import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, stopParentBackgroundWork, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import { composerStopButtonProps, usePersistentComposerStop } from "./usePersistentComposerStop.ts";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
-import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
+import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
@@ -83,7 +83,7 @@ import type { AgentEntry } from "../agents/model.ts";
 import { INITIAL_COMPUTER_USE_STATE, type HostClient } from "../host/client.ts";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { shortcutActionToast } from "@v1/surfaces";
-import { isDesktopComputerUseCursor } from "../host/agentCursor.ts";
+import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
 import { notifyDeleteReceiptsChanged, showThreadDeletedUndoToast } from "@v1/surfaces";
 import { parseStandaloneComposerSlashCommand } from "../v1/seam/composer-logic.ts";
@@ -878,76 +878,6 @@ export function WorkFold({ e, nowIso }: { e: Extract<TranscriptEntry, { kind: "w
 /** A fenced thread streams nothing (one object, so the timeline memo holds). */
 const NO_STREAMING: Readonly<Record<string, string>> = {};
 const NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
-
-interface DesktopCursorStatus {
-  readonly targetId: string;
-  readonly phase: AgentCursorPhase;
-  readonly needsYou: boolean;
-  readonly label: string | null;
-}
-
-const NOOP_CURSOR_UNSUBSCRIBE = () => {};
-const NOOP_CURSOR_SUBSCRIBE = () => NOOP_CURSOR_UNSUBSCRIBE;
-
-interface ThreadCursorSubscriptionEntry {
-  readonly subscribe: (listener: () => void) => () => void;
-  last: DesktopCursorStatus | null;
-}
-
-const desktopCursorEntries = new WeakMap<HostClient, Map<string, ThreadCursorSubscriptionEntry>>();
-
-function getDesktopCursorEntry(client: HostClient, threadId: string): ThreadCursorSubscriptionEntry {
-  let byThread = desktopCursorEntries.get(client);
-  if (!byThread) {
-    byThread = new Map();
-    desktopCursorEntries.set(client, byThread);
-  }
-  let entry = byThread.get(threadId);
-  if (!entry) {
-    entry = {
-      subscribe: (listener: () => void) => client.subscribeThreadAgentCursor(threadId, listener),
-      last: null,
-    };
-    byThread.set(threadId, entry);
-  }
-  return entry;
-}
-
-function useDesktopAgentCursor(client: HostClient, threadId: string | null): DesktopCursorStatus | null {
-  const entry = threadId ? getDesktopCursorEntry(client, threadId) : null;
-
-  const read = (): DesktopCursorStatus | null => {
-    if (!threadId || !entry) return null;
-    const raw =
-      typeof client.getThreadDesktopAgentCursor === "function"
-        ? client.getThreadDesktopAgentCursor(threadId)
-        : client.getThreadAgentCursor(threadId);
-    if (!raw || !isDesktopComputerUseCursor(raw)) {
-      entry.last = null;
-      return null;
-    }
-    const next: DesktopCursorStatus = {
-      targetId: raw.identity.targetId,
-      phase: raw.phase,
-      needsYou: raw.needsYou === true,
-      label: raw.label ?? null,
-    };
-    const prev = entry.last;
-    if (
-      prev !== null &&
-      prev.targetId === next.targetId &&
-      prev.phase === next.phase &&
-      prev.needsYou === next.needsYou &&
-      prev.label === next.label
-    ) {
-      return prev;
-    }
-    entry.last = next;
-    return next;
-  };
-
-  return useSyncExternalStore(entry ? entry.subscribe : NOOP_CURSOR_SUBSCRIBE, read, () => null);
-}
 
 export async function executeReturnToBotAction(args: {
   readonly cardId: string | null;
@@ -1922,8 +1852,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 emergencyReason={snap.computerUseState.reason}
                 stoppedAt={snap.computerUseState.stoppedAt}
                 cursorPhase={desktopCursor?.phase ?? null}
+                cursorTargetId={desktopCursor?.targetId ?? null}
                 cursorNeedsYou={desktopCursor?.needsYou === true}
                 dockState={dock.cuaState}
+                hasActiveDockDrawer={dock.active !== null}
                 botName={bot?.name ?? desktopCursor?.label ?? null}
                 onStopComputerUse={(reason) => client.stopComputerUse(reason)}
                 onResumeComputerUse={() => client.resumeComputerUse()}

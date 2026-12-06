@@ -106,11 +106,10 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
     };
   }, [mode]);
 
-  // The badge (PRD part6/health.md 알림) is everything waiting on the person across all cards, the thread bell's rule
-  // (requests/needsYouCount.ts, docs/structure/71 §5); the rail's inbox lists at most 200 waiting threads
-  // (inbox/InboxBridge.tsx), so on a very full desk the badge can be the larger number. Shown while desktop notifications
-  // are on (v1 ties its badge to them, :725-733). Kept from the card watcher, so it follows the cards while the app is
-  // hidden, when a dock badge matters most (S19: animation frames, and so React, stop then).
+  // The OS dock/taskbar badge (PRD part6/health.md 알림) tracks everything waiting on the person across all cards while
+  // desktop notifications are enabled (v1 ties its dock badge to them, :725-733). Turning off desktop notifications
+  // clears only the OS dock badge; the system tray menu (desktop/trayMenuFeed.ts) reads host card needs-you counts
+  // independently so "Needs you N" in the tray is never zeroed when OS banners are muted.
   useEffect(() => {
     if (!v1Notifications.hasDesktopNotifications(mode)) {
       setNotificationBadge(0);

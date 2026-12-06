@@ -25,6 +25,10 @@ export interface ComputerUseStatusPillProps {
   readonly pausedByHumanInput?: boolean;
   /** Disables action buttons while a state transition is in flight. */
   readonly busy?: boolean;
+  /** Renders as a borderless 1-line attached composer cap row instead of a standalone pill cluster. */
+  readonly attached?: boolean;
+  /** Suppresses Resume / Open settings buttons already owned by an active composer request drawer. */
+  readonly hideDuplicateActions?: boolean;
   readonly onReturnToBot?: () => void;
   readonly onResume?: () => void;
   readonly onStop?: () => void;
@@ -39,6 +43,17 @@ const PILL_CONTAINER_STYLE: CSSProperties = {
   flexWrap: "wrap",
   gap: 8,
   minWidth: 0,
+};
+
+const ATTACHED_CONTAINER_STYLE: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  flexWrap: "nowrap",
+  gap: 8,
+  width: "100%",
+  minWidth: 0,
+  minHeight: 30,
 };
 
 const PILL_STYLE: CSSProperties = {
@@ -57,6 +72,20 @@ const PILL_STYLE: CSSProperties = {
   whiteSpace: "nowrap",
 };
 
+const ATTACHED_LABEL_STYLE: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+  minWidth: 0,
+  color: "var(--goat2-ink, #0D0D0D)",
+  fontSize: 12,
+  fontWeight: 500,
+  lineHeight: "16px",
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+};
+
 const ACTION_BUTTON_STYLE: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
@@ -73,6 +102,14 @@ const ACTION_BUTTON_STYLE: CSSProperties = {
   lineHeight: "16px",
   cursor: "pointer",
   whiteSpace: "nowrap",
+  flexShrink: 0,
+};
+
+const ATTACHED_ACTION_BUTTON_STYLE: CSSProperties = {
+  ...ACTION_BUTTON_STYLE,
+  height: 22,
+  padding: "0 8px",
+  borderRadius: 6,
 };
 
 const ESC_HINT_STYLE: CSSProperties = {
@@ -136,6 +173,8 @@ export function ComputerUseStatusPill({
   botName,
   pausedByHumanInput = false,
   busy = false,
+  attached = false,
+  hideDuplicateActions = false,
   onReturnToBot,
   onResume,
   onStop,
@@ -146,17 +185,18 @@ export function ComputerUseStatusPill({
   const copy = useCuaCopy(locale);
   const resolvedBot = botName && botName.trim().length > 0 ? botName.trim() : "GOAT";
   const label = copy.statusPills.labels[status];
+  const buttonStyle = attached ? ATTACHED_ACTION_BUTTON_STYLE : ACTION_BUTTON_STYLE;
 
   return (
     <div
       data-cua-status-container=""
       data-cua-status={status}
       className={className}
-      style={PILL_CONTAINER_STYLE}
+      style={attached ? ATTACHED_CONTAINER_STYLE : PILL_CONTAINER_STYLE}
     >
-      <span role="status" data-cua-status-pill={status} style={PILL_STYLE}>
+      <span role="status" data-cua-status-pill={status} style={attached ? ATTACHED_LABEL_STYLE : PILL_STYLE}>
         <StatusGlyph status={status} />
-        <span>{label}</span>
+        <span style={attached ? { overflow: "hidden", textOverflow: "ellipsis" } : undefined}>{label}</span>
       </span>
 
       {status === "agent_controlling" ? (
@@ -168,7 +208,7 @@ export function ComputerUseStatusPill({
             disabled={busy}
             onClick={onStop}
             style={{
-              ...ACTION_BUTTON_STYLE,
+              ...buttonStyle,
               color: "var(--goat2-muted, #5D5D5D)",
               opacity: busy ? 0.55 : 1,
               cursor: busy ? "default" : "pointer",
@@ -191,7 +231,7 @@ export function ComputerUseStatusPill({
           disabled={busy || !onReturnToBot}
           onClick={onReturnToBot}
           style={{
-            ...ACTION_BUTTON_STYLE,
+            ...buttonStyle,
             opacity: busy || !onReturnToBot ? 0.55 : 1,
             cursor: busy || !onReturnToBot ? "default" : "pointer",
           }}
@@ -200,7 +240,7 @@ export function ComputerUseStatusPill({
         </button>
       ) : null}
 
-      {status === "private_paused" && pausedByHumanInput ? (
+      {status === "private_paused" && pausedByHumanInput && !hideDuplicateActions ? (
         <span
           data-cua-human-paused=""
           style={{
@@ -209,6 +249,8 @@ export function ComputerUseStatusPill({
             gap: 6,
             fontSize: 12,
             color: "var(--goat2-muted, #5D5D5D)",
+            minWidth: 0,
+            flexShrink: 0,
           }}
         >
           <span>{copy.statusPills.humanPausedPrefix}</span>
@@ -219,7 +261,7 @@ export function ComputerUseStatusPill({
             disabled={busy || !onResume}
             onClick={onResume}
             style={{
-              ...ACTION_BUTTON_STYLE,
+              ...buttonStyle,
               opacity: busy || !onResume ? 0.55 : 1,
               cursor: busy || !onResume ? "default" : "pointer",
             }}
@@ -229,14 +271,14 @@ export function ComputerUseStatusPill({
         </span>
       ) : null}
 
-      {status === "permission_needed" && onOpenSettings ? (
+      {status === "permission_needed" && onOpenSettings && !hideDuplicateActions ? (
         <button
           type="button"
           data-cua-open-settings-pill=""
           disabled={busy}
           onClick={onOpenSettings}
           style={{
-            ...ACTION_BUTTON_STYLE,
+            ...buttonStyle,
             opacity: busy ? 0.55 : 1,
             cursor: busy ? "default" : "pointer",
           }}

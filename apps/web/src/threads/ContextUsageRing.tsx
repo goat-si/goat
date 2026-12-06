@@ -121,9 +121,17 @@ export function ContextUsageRing(props: {
   // ratchet-allow react-effect-hooks -- Subscribe to Escape and clean up the close timer.
   useEffect(() => {
     if (open) {
-      const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { anchor.current?.querySelector("button")?.focus(); setOpen(false); } };
-      document.addEventListener("keydown", onKey);
-      return () => { document.removeEventListener("keydown", onKey); cancelClose(); };
+      const onKey = (event: KeyboardEvent) => {
+        if (event.isComposing || event.key === "Process" || event.keyCode === 229) return;
+        if (event.key === "Escape" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+          event.preventDefault();
+          event.stopPropagation();
+          anchor.current?.querySelector("button")?.focus();
+          setOpen(false);
+        }
+      };
+      document.addEventListener("keydown", onKey, true);
+      return () => { document.removeEventListener("keydown", onKey, true); cancelClose(); };
     }
     return cancelClose;
   }, [open]);

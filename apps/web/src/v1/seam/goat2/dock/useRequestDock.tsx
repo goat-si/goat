@@ -23,22 +23,18 @@ import {
   type ProviderApprovalDecision,
   type RuntimeRequestId,
 } from "@goat/contracts";
-import type { SecretRequestAnswer } from "@goat2/contracts-rs";
+import type { MachineRef, SecretRequestAnswer } from "@goat2/contracts-rs";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
 } from "@goat/client-runtime/state/user-input-draft";
-import {
-  seedUserInputDraftAnswers,
-  type ThreadPendingApproval,
-  type ThreadPendingUserInput,
-} from "@goat/client-runtime/state/thread-requests";
+import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-requests";
 import { readComputerUsePermissions } from "../../../../host/computerUsePermissions.ts";
 import { isHelperUnreachable } from "../../../../host/computerUseViewModel.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { useWebT, webT, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { useWebT, webT } from "../../../../i18n/index.ts";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
 import { composerPlaceholder } from "../../../composerPlaceholder.ts";
 import { keptDocks, type DockDrafts } from "./keptDocks.ts";
@@ -47,13 +43,17 @@ import { ComposerPendingApprovalPanel } from "../../../components/chat/ComposerP
 import { ComposerPendingApprovalActions } from "../../../components/chat/ComposerPendingApprovalActions.tsx";
 import { ComposerPendingUserInputPanel } from "../../../components/chat/ComposerPendingUserInputPanel.tsx";
 import { ComposerPrimaryActions } from "../../../components/chat/ComposerPrimaryActions.tsx";
+import { ShieldIcon } from "../../../components/solar/index.tsx";
 import {
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  ExternalLinkIcon,
-  LockIcon,
-  ShieldIcon,
-} from "../../../components/solar/index.tsx";
+  buildUnifiedDockQueue,
+  DOCK_QUEUE_TYPE_LABEL_KEYS,
+  DockDeferredCap,
+  DockExpandedStack,
+  DockQueueHeader,
+  DockSigninDrawer,
+  openDefaultComputerUseSettings,
+  type DockQueueEntry,
+} from "./DockQueueChrome.tsx";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { HandoffCard, type HandoffResolveAction } from "../../components/chat/HandoffCard.tsx";
 import { SecretRequestCard } from "../../components/chat/SecretRequestCard.tsx";
@@ -71,9 +71,6 @@ import {
   dockRequests,
   KNOWN_APPROVAL_DECISIONS,
   resolveBody,
-  type ComputerUsePermissionDockItem,
-  type ComputerUseResumeDockItem,
-  type Goat2DockRequests,
   SINGLE_CALL_APPROVAL_DECISIONS,
   type Goat2OpenRequest,
   type Goat2Resolve,
@@ -91,6 +88,8 @@ export type Goat2ResolveRequest = { readonly requestId: string } & (
 
 export interface V1RequestDockInput {
   readonly threadId: string | null;
+  /** Target machine for remote thread commands (answer_secret_request, handoff_take_over, stop_thread). */
+  readonly machine?: MachineRef;
   /** Where typed answers are kept across a remount; the thread id when absent (a remote thread adds its machine). */
   readonly draftScope?: string | null;
   readonly openRequests: ReadonlyArray<Goat2OpenRequest>;
@@ -155,59 +154,6 @@ export interface V1RequestDock {
 }
 
 type Drafts = DockDrafts;
-type UserInputQueueKind = "secret" | "handoff" | "signin" | "decision" | "resend" | "question" | "request";
-type DockQueueKind = "permission" | "resume" | "approval" | UserInputQueueKind;
-type DockQueueEntry =
-  | { readonly kind: "permission"; readonly requestId: RuntimeRequestId; readonly item: ComputerUsePermissionDockItem }
-  | { readonly kind: "resume"; readonly requestId: RuntimeRequestId; readonly item: ComputerUseResumeDockItem }
-  | { readonly kind: "approval"; readonly requestId: RuntimeRequestId; readonly item: ThreadPendingApproval }
-  | { readonly kind: UserInputQueueKind; readonly requestId: RuntimeRequestId; readonly item: ThreadPendingUserInput };
-
-const DOCK_QUEUE_TYPE_LABEL_KEYS: Readonly<Record<DockQueueKind, WebTranslationKey>> = {
-  permission: "dock.pager.type.permission", resume: "dock.pager.type.resume",
-  approval: "dock.approval.header", secret: "dock.secret.header",
-  handoff: "dock.handoff.header", signin: "dock.pager.type.signin",
-  decision: "dock.decision.header", resend: "dock.pager.type.resend",
-  question: "dock.question.header", request: "dock.request.header",
-};
-const USER_INPUT_PRIORITY: Readonly<Record<UserInputQueueKind, number>> = {
-  secret: 3, handoff: 4, signin: 5, decision: 6, resend: 7, question: 8, request: 9,
-};
-
-function classifyUserInputKind(requestId: string, dock: Goat2DockRequests): UserInputQueueKind {
-  if (dock.secretRequests.has(requestId)) return "secret";
-  if (dock.handoffRequests.has(requestId)) return "handoff";
-  if (dock.signinRequests.has(requestId)) return "signin";
-  if (dock.decisionOptionIds.has(requestId)) return "decision";
-  if (dock.resendRequests.has(requestId)) return "resend";
-  return dock.unloaded.has(requestId) ? "request" : "question";
-}
-
-function buildUnifiedDockQueue(dock: Goat2DockRequests): ReadonlyArray<DockQueueEntry> {
-  const sortedInputs = dock.userInputs
-    .map((item, order) => {
-      const kind = classifyUserInputKind(item.requestId, dock);
-      return { kind, requestId: item.requestId, item, priority: USER_INPUT_PRIORITY[kind], order };
-    })
-    .sort((a, b) => a.priority - b.priority || a.order - b.order);
-  return [
-    ...dock.computerUsePermissions.map((item) => ({ kind: "permission" as const, requestId: item.requestId, item })),
-    ...dock.computerUseResumes.map((item) => ({ kind: "resume" as const, requestId: item.requestId, item })),
-    ...dock.approvals.map((item) => ({ kind: "approval" as const, requestId: item.requestId, item })),
-    ...sortedInputs.map(({ kind, requestId, item }) => ({ kind, requestId, item })),
-  ];
-}
-
-function openDefaultComputerUseSettings(): void {
-  const desktop = typeof window !== "undefined" ? window.goat2Desktop : undefined;
-  if (typeof desktop?.openPermissionGuide === "function") {
-    void desktop.openPermissionGuide("accessibility");
-    return;
-  }
-  if (typeof desktop?.openSystemSettings === "function") {
-    void desktop.openSystemSettings("accessibility");
-  }
-}
 
 export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const { threadId, resolve, draft, setDraft } = input;
@@ -239,6 +185,15 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     readonly threadId: string | null;
     readonly requestId: string | null;
   }>({ threadId, requestId: null });
+  const [expandedAllState, setExpandedAllState] = useState<{
+    readonly threadId: string | null;
+    readonly expanded: boolean;
+  }>({ threadId, expanded: false });
+  const [deferState, setDeferState] = useState<{
+    readonly threadId: string | null;
+    readonly reason: "manual" | "typing" | null;
+    readonly knownIds: ReadonlyArray<string>;
+  }>({ threadId, reason: null, knownIds: [] });
   const activeIndexRef = useRef(0);
   const prevPagerBtnRef = useRef<HTMLButtonElement | null>(null);
   const nextPagerBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -247,6 +202,32 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(new Set<string>());
   const checkSeqRef = useRef(0);
+
+  const queueIds = queue.map((entry) => entry.requestId);
+  const hasNewSinceDefer =
+    deferState.reason !== null &&
+    queueIds.some((id) => !deferState.knownIds.includes(id));
+  const typingDraftCleared =
+    deferState.reason === "typing" && draft.trim().length === 0;
+  if (
+    deferState.reason !== null &&
+    (deferState.threadId !== threadId ||
+      queue.length === 0 ||
+      hasNewSinceDefer ||
+      typingDraftCleared)
+  ) {
+    setDeferState({ threadId, reason: null, knownIds: [] });
+  }
+  const isDeferred =
+    queue.length > 0 &&
+    deferState.threadId === threadId &&
+    deferState.reason !== null &&
+    !hasNewSinceDefer &&
+    !typingDraftCleared;
+  const expandedAll =
+    queue.length > 1 &&
+    expandedAllState.threadId === threadId &&
+    expandedAllState.expanded;
 
   const scopedSelection =
     selection.threadId === threadId ? selection : { threadId, requestId: null };
@@ -293,12 +274,15 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   // Who owns the composer text: the person's message (null), the active question's answer (its key), or something else
   // for now (suspended, sign-in confirmation, masked secret form, or handoff drawer). Entering a question keeps the
   // message aside; leaving brings it back; secret and handoff drawers never touch the composer draft.
-  const mode =
-    suspended || isSpecialDrawer
-      ? "suspended"
-      : requestKey && activeQuestion
-        ? `${keepKey ?? ""}|${requestKey}:${activeQuestion.id}` // another thread's question is another owner
-        : null;
+  const mode = suspended
+    ? "suspended"
+    : isDeferred
+      ? null
+      : isSpecialDrawer
+        ? "suspended"
+        : requestKey && activeQuestion
+          ? `${keepKey ?? ""}|${requestKey}:${activeQuestion.id}` // another thread's question is another owner
+          : null;
   // ratchet-allow react-effect-hooks -- swaps composer draft buffer when entering/leaving an active pending question
   useEffect(() => {
     swapComposerText();
@@ -344,8 +328,26 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   };
 
   const onInput = (text: string) => {
+    if (isDeferred) {
+      setDraft(text);
+      if (
+        !suspended &&
+        !userInput &&
+        text.trim().length === 0 &&
+        deferState.threadId === threadId &&
+        deferState.reason === "typing"
+      ) {
+        setDeferState({ threadId, reason: null, knownIds: [] });
+      }
+      return;
+    }
     if (isSpecialDrawer) return;
     setDraft(text);
+    // Composer typing deferral: when a non-question drawer is open and the user starts typing in the composer,
+    // fold the drawer into a quiet 1-line cap without stealing focus; clearing text unfolds a typing-deferred dock.
+    if (!suspended && !userInput && queue.length > 0 && text.trim().length > 0) {
+      setDeferState({ threadId, reason: "typing", knownIds: queueIds });
+    }
     if (suspended || !userInput || !activeQuestion) return;
     const key = userInput.requestId;
     const apply = (d: Drafts): Drafts => {
@@ -371,12 +373,13 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   };
 
   const onRespondToCuaApproval = (requestId: string, decision: ComputerUseApprovalDecision) => {
-    if (!cuaApprovalMeta || cuaApprovalMeta.requestId !== requestId) return;
+    const meta = dock.computerUseApprovals.get(requestId);
+    if (!meta) return;
     const outcome: ProviderApprovalDecision =
       decision === "allow_once"
         ? "accept"
         : decision === "always_allow"
-          ? cuaApprovalMeta.acceptAlwaysDecision
+          ? meta.acceptAlwaysDecision
           : "decline";
     const allowedDecisions = dock.codeCellApprovals.has(requestId)
       ? SINGLE_CALL_APPROVAL_DECISIONS
@@ -485,6 +488,13 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     await send({ requestId: userInput.requestId, outcome: "accept" });
   };
 
+  const resolvedMachine =
+    input.machine ??
+    (threadId && hostClient && typeof hostClient.getSnapshot === "function"
+      ? hostClient.getSnapshot().state.cards[threadId]?.machine
+      : undefined);
+  const machinePatch = resolvedMachine ? { machine: resolvedMachine } : {};
+
   const submitSecretAnswer = async (answer: SecretRequestAnswer) => {
     const failureMessage =
       answer.type === "decline" ? t("secret.error.decline") : t("dock.error.secretUnavailable");
@@ -507,12 +517,14 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
               threadId,
               requestId: targetRequestId,
               answer,
+              ...machinePatch,
             })
           : await hostClient.command({
               type: "answer_secret_request",
               threadId,
               requestId: targetRequestId,
               answer,
+              ...machinePatch,
             });
       if (!result.ok) {
         throw new Error(result.error?.message || failureMessage);
@@ -541,11 +553,13 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         ? await hostClient.handoffTakeOver({
             threadId,
             requestId: userInput.requestId,
+            ...machinePatch,
           })
         : await hostClient.command({
             type: "handoff_take_over",
             threadId,
             requestId: userInput.requestId,
+            ...machinePatch,
           });
     if (!result.ok) {
       throw new Error(result.error?.message || t("dock.error.handoffTakeOverFailed"));
@@ -572,7 +586,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     input.onInterrupt ??
     (threadId !== null && hostClient !== null && typeof hostClient.command === "function"
       ? () => {
-          void hostClient.command({ type: "stop_thread", threadId });
+          void hostClient.command({ type: "stop_thread", threadId, ...machinePatch });
         }
       : undefined);
   const effectiveImplementPlanInNewThread = input.onImplementPlanInNewThread;
@@ -580,7 +594,6 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const threadRef = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
   const signinPrompt = activeQuestion?.question ?? t("dock.signin.defaultPrompt");
   const signinUrl = isSignin ? extractSafeHttpsUrl(signinPrompt) : null;
-  const activeCodeCellMeta = approval ? (dock.codeCellApprovals.get(approval.requestId) ?? null) : null;
   const canTakeOverHandoff = Boolean(
     handoffEntry &&
       threadId !== null &&
@@ -603,68 +616,131 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const canPagePrev = activeIndex > 0;
   const canPageNext = activeIndex >= 0 && activeIndex < queue.length - 1;
   const handlePagerKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      if (canPagePrev) selectQueueIndex(activeIndex - 1, "prev");
-    } else if (event.key === "ArrowRight") {
-      event.preventDefault();
-      if (canPageNext) selectQueueIndex(activeIndex + 1, "next");
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      selectQueueIndex(0, "prev");
-    } else if (event.key === "End") {
-      event.preventDefault();
-      selectQueueIndex(queue.length - 1, "next");
-    }
+    const key = event.key;
+    if (key === "ArrowLeft" && canPagePrev) { event.preventDefault(); selectQueueIndex(activeIndex - 1, "prev"); }
+    else if (key === "ArrowRight" && canPageNext) { event.preventDefault(); selectQueueIndex(activeIndex + 1, "next"); }
+    else if (key === "Home") { event.preventDefault(); selectQueueIndex(0, "prev"); }
+    else if (key === "End") { event.preventDefault(); selectQueueIndex(queue.length - 1, "next"); }
   };
-  const pagerBtnClass =
-    "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
+  const activeTypeLabel = activeEntry ? t(DOCK_QUEUE_TYPE_LABEL_KEYS[activeEntry.kind]) : "";
+  const deferCurrent = () => setDeferState({ threadId, reason: "manual", knownIds: queueIds });
+  const unfoldDeferred = () => setDeferState({ threadId, reason: null, knownIds: [] });
+  const toggleExpandAll = () =>
+    setExpandedAllState((prev) => ({
+      threadId,
+      expanded: prev.threadId === threadId ? !prev.expanded : true,
+    }));
   const pagerHeader =
-    queue.length > 1 && activeEntry !== null ? (
-      <div
-        role="group"
-        aria-label={t("dock.pager.aria")}
-        data-dock-pager=""
-        data-dock-pager-index={String(activeIndex + 1)}
-        data-dock-pager-total={String(queue.length)}
+    activeEntry !== null ? (
+      <DockQueueHeader
+        activeIndex={activeIndex}
+        total={queue.length}
+        activeTypeLabel={activeTypeLabel}
+        expandedAll={expandedAll}
+        showDeferButton={queue.length > 1 || permissionRequest === null}
+        canPagePrev={canPagePrev}
+        canPageNext={canPageNext}
+        prevBtnRef={prevPagerBtnRef}
+        nextBtnRef={nextPagerBtnRef}
         onKeyDown={handlePagerKeyDown}
-        className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5 text-xs text-muted-foreground"
-      >
-        <button
-          ref={prevPagerBtnRef}
-          type="button"
-          data-dock-pager-prev=""
-          aria-label={t("dock.pager.prevAria")}
-          disabled={!canPagePrev}
-          onClick={() => selectQueueIndex(activeIndex - 1, "prev")}
-          className={pagerBtnClass}
-        >
-          <ChevronLeftIcon aria-hidden="true" className="size-3.5" />
-        </button>
-        <span
-          data-dock-pager-label=""
-          aria-live="polite"
-          className="min-w-0 truncate font-medium tabular-nums text-foreground/90"
-        >
-          {t("dock.pager.label", {
-            index: activeIndex + 1,
-            total: queue.length,
-            type: t(DOCK_QUEUE_TYPE_LABEL_KEYS[activeEntry.kind]),
-          })}
-        </span>
-        <button
-          ref={nextPagerBtnRef}
-          type="button"
-          data-dock-pager-next=""
-          aria-label={t("dock.pager.nextAria")}
-          disabled={!canPageNext}
-          onClick={() => selectQueueIndex(activeIndex + 1, "next")}
-          className={pagerBtnClass}
-        >
-          <ChevronRightIcon aria-hidden="true" className="size-3.5" />
-        </button>
-      </div>
+        onPrev={() => selectQueueIndex(activeIndex - 1, "prev")}
+        onNext={() => selectQueueIndex(activeIndex + 1, "next")}
+        onToggleExpandAll={toggleExpandAll}
+        onDefer={deferCurrent}
+        t={t}
+      />
     ) : null;
+
+  const renderInlineEntry = (entry: DockQueueEntry): ReactNode | null => {
+    if (entry.kind === "permission") {
+      return (
+        <ComputerUsePermissionDock
+          request={{
+            requestId: entry.item.requestId,
+            missingPermissions: entry.item.missingPermissions,
+            helperUnreachable: entry.item.helperUnreachable,
+            detail: entry.item.detail,
+          }}
+          disabled={disabled}
+          responding={responding.includes(entry.item.requestId) || checkingPermissions}
+          onOpenSettings={() => {
+            if (input.onOpenComputerUseSettings) input.onOpenComputerUseSettings();
+            else openDefaultComputerUseSettings();
+          }}
+          onCheckAgain={() => void handleCheckAgain(entry.item.requestId)}
+          onNotNow={() => onDismiss(entry.item.requestId)}
+          {...(input.locale ? { locale: input.locale } : {})}
+        />
+      );
+    }
+    if (entry.kind === "resume") {
+      return (
+        <ComputerUseResumeDock
+          request={{
+            requestId: entry.item.requestId,
+            summary: entry.item.summary,
+            detail: entry.item.detail,
+          }}
+          disabled={disabled}
+          responding={responding.includes(entry.item.requestId)}
+          onResume={(id) => void send({ requestId: id, outcome: "accept" })}
+          onKeepPaused={(id) => void send({ requestId: id, outcome: "decline" })}
+          {...(input.locale ? { locale: input.locale } : {})}
+        />
+      );
+    }
+    if (entry.kind === "approval") {
+      const meta = dock.computerUseApprovals.get(entry.item.requestId) ?? null;
+      if (meta) {
+        return (
+          <ComputerUseApprovalDock
+            request={{
+              requestId: meta.requestId,
+              category: meta.category,
+              botName: resolvedBotName,
+              target: meta.target,
+              actionLabel: meta.actionLabel,
+              detail: meta.detail,
+              allowAlways: meta.allowAlways,
+              ...(meta.inputMode !== undefined ? { inputMode: meta.inputMode } : {}),
+              pendingCount: 1,
+            }}
+            disabled={disabled}
+            responding={responding.includes(entry.item.requestId)}
+            onDecision={onRespondToCuaApproval}
+            {...(input.locale ? { locale: input.locale } : {})}
+          />
+        );
+      }
+      const codeCellMeta = dock.codeCellApprovals.get(entry.item.requestId) ?? null;
+      return (
+        <>
+          <ComposerBanner.Row layout="approval" data-chat-composer-collapsed-controls="true">
+            <ComposerBanner.Icon><ShieldIcon /></ComposerBanner.Icon>
+            <ComposerBanner.Content>
+              <ComposerPendingApprovalPanel approval={entry.item} pendingCount={1} />
+            </ComposerBanner.Content>
+            <ComposerBanner.Actions>
+              <ComposerPendingApprovalActions
+                requestId={entry.item.requestId}
+                disabled={disabled}
+                isResponding={responding.includes(entry.item.requestId)}
+                {...(entry.item.options && entry.item.options.length > 0 ? { options: entry.item.options } : {})}
+                canRespond={entry.item.responseCapability === "live"}
+                onRespondToApproval={onRespondToApproval}
+              />
+            </ComposerBanner.Actions>
+          </ComposerBanner.Row>
+          {codeCellMeta && input.renderCodeCellApproval ? (
+            <div data-code-cell-approval-drawer="" style={{ paddingInline: 12, paddingBottom: 10 }}>
+              {input.renderCodeCellApproval(codeCellMeta)}
+            </div>
+          ) : null}
+        </>
+      );
+    }
+    return null;
+  };
 
   const wrapDrawer = (
     body: ReactNode,
@@ -677,112 +753,63 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     <ComposerBanner.Attachment>
       <ComposerBanner.Root
         data-chat-composer-top-drawer="true"
-        variant={opts.variant}
-        density={opts.density ?? "spacious"}
+        variant={isDeferred ? "default" : opts.variant}
+        density={isDeferred ? "default" : (opts.density ?? "spacious")}
         {...opts.attrs}
       >
-        {pagerHeader}
-        {body}
+        {isDeferred ? (
+          <DockDeferredCap
+            count={queue.length}
+            activeTypeLabel={activeTypeLabel}
+            onReview={unfoldDeferred}
+            t={t}
+          />
+        ) : (
+          <>
+            {pagerHeader}
+            {expandedAll ? (
+              <DockExpandedStack
+                items={queue.map((entry, idx) => ({
+                  requestId: entry.requestId,
+                  index: idx,
+                  typeLabel: t(DOCK_QUEUE_TYPE_LABEL_KEYS[entry.kind]),
+                  summary:
+                    entry.kind === "approval"
+                      ? (entry.item.detail ?? entry.item.reason ?? "")
+                      : entry.kind === "permission"
+                        ? (entry.item.missingPermissions ?? entry.item.detail ?? "")
+                        : entry.kind === "resume"
+                          ? entry.item.summary
+                          : (entry.item.questions[0]?.question.split("\n")[0] ?? ""),
+                  active: idx === activeIndex,
+                  content: idx === activeIndex ? body : renderInlineEntry(entry),
+                }))}
+                onSelect={(idx) => {
+                  selectQueueIndex(idx);
+                  setExpandedAllState({ threadId, expanded: false });
+                }}
+                t={t}
+              />
+            ) : (
+              body
+            )}
+          </>
+        )}
       </ComposerBanner.Root>
     </ComposerBanner.Attachment>
   );
 
-  const drawer = permissionRequest
-    ? wrapDrawer(
-        <ComputerUsePermissionDock
-          request={{
-            requestId: permissionRequest.requestId,
-            missingPermissions: permissionRequest.missingPermissions,
-            helperUnreachable: permissionRequest.helperUnreachable,
-            detail: permissionRequest.detail,
-          }}
-          disabled={disabled}
-          responding={responding.includes(permissionRequest.requestId) || checkingPermissions}
-          onOpenSettings={() => {
-            if (input.onOpenComputerUseSettings) {
-              input.onOpenComputerUseSettings();
-            } else {
-              openDefaultComputerUseSettings();
-            }
-          }}
-          onCheckAgain={() => {
-            void handleCheckAgain(permissionRequest.requestId);
-          }}
-          onNotNow={() => onDismiss(permissionRequest.requestId)}
-          {...(input.locale ? { locale: input.locale } : {})}
-        />,
-        { variant: "default", attrs: { "data-goat2-cua-dock": "permission" } },
-      )
-    : resumeRequest
-      ? wrapDrawer(
-          <ComputerUseResumeDock
-            request={{
-              requestId: resumeRequest.requestId,
-              summary: resumeRequest.summary,
-              detail: resumeRequest.detail,
-            }}
-            disabled={disabled}
-            responding={responding.includes(resumeRequest.requestId)}
-            onResume={(requestId) => void send({ requestId, outcome: "accept" })}
-            onKeepPaused={(requestId) => void send({ requestId, outcome: "decline" })}
-            {...(input.locale ? { locale: input.locale } : {})}
-          />,
-          { variant: "default", attrs: { "data-goat2-cua-dock": "resume" } },
-        )
-      : approval && cuaApprovalMeta
-        ? wrapDrawer(
-            <ComputerUseApprovalDock
-              request={{
-                requestId: cuaApprovalMeta.requestId,
-                category: cuaApprovalMeta.category,
-                botName: resolvedBotName,
-                target: cuaApprovalMeta.target,
-                actionLabel: cuaApprovalMeta.actionLabel,
-                detail: cuaApprovalMeta.detail,
-                allowAlways: cuaApprovalMeta.allowAlways,
-                ...(cuaApprovalMeta.inputMode !== undefined ? { inputMode: cuaApprovalMeta.inputMode } : {}),
-                pendingCount: queue.length > 1 ? 1 : dock.approvals.length,
-              }}
-              disabled={disabled}
-              responding={responding.includes(approval.requestId)}
-              onDecision={onRespondToCuaApproval}
-              {...(input.locale ? { locale: input.locale } : {})}
-            />,
-            { variant: "default", attrs: { "data-goat2-cua-dock": "approval" } },
-          )
-        : approval
-          ? wrapDrawer(
-              <>
-              <ComposerBanner.Row layout="approval" data-chat-composer-collapsed-controls="true">
-                <ComposerBanner.Icon>
-                  <ShieldIcon />
-                </ComposerBanner.Icon>
-                <ComposerBanner.Content>
-                  <ComposerPendingApprovalPanel
-                    approval={approval}
-                    pendingCount={queue.length > 1 ? 1 : dock.approvals.length}
-                  />
-                </ComposerBanner.Content>
-                <ComposerBanner.Actions>
-                  <ComposerPendingApprovalActions
-                    requestId={approval.requestId}
-                    disabled={disabled}
-                    isResponding={responding.includes(approval.requestId)}
-                    {...(approval.options && approval.options.length > 0 ? { options: approval.options } : {})}
-                    canRespond={approval.responseCapability === "live"}
-                    onRespondToApproval={onRespondToApproval}
-                  />
-                </ComposerBanner.Actions>
-              </ComposerBanner.Row>
-              {activeCodeCellMeta && input.renderCodeCellApproval ? (
-                <div data-code-cell-approval-drawer="" style={{ paddingInline: 12, paddingBottom: 10 }}>
-                  {input.renderCodeCellApproval(activeCodeCellMeta)}
-                </div>
-              ) : null}
-              </>,
-              { variant: "warning" },
-            )
-          : userInput && secretEntry
+  const activeEntryBody = activeEntry ? renderInlineEntry(activeEntry) : null;
+  const drawer =
+    permissionRequest && activeEntryBody
+      ? wrapDrawer(activeEntryBody, { variant: "default", attrs: { "data-goat2-cua-dock": "permission" } })
+      : resumeRequest && activeEntryBody
+        ? wrapDrawer(activeEntryBody, { variant: "default", attrs: { "data-goat2-cua-dock": "resume" } })
+        : approval && cuaApprovalMeta && activeEntryBody
+          ? wrapDrawer(activeEntryBody, { variant: "default", attrs: { "data-goat2-cua-dock": "approval" } })
+          : approval && activeEntryBody
+            ? wrapDrawer(activeEntryBody, { variant: "warning" })
+            : userInput && secretEntry
             ? wrapDrawer(
                 <SecretRequestCard
                   key={userInput.requestId}
@@ -813,51 +840,15 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
                 )
               : userInput && isSignin
                 ? wrapDrawer(
-                    <div className="flex w-full flex-col gap-2 px-3 py-2.5">
-                      <div className="flex items-start gap-2">
-                        <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
-                          <LockIcon className="size-4" aria-hidden />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-medium text-foreground">{t("dock.signin.header")}</p>
-                          <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-muted-foreground">
-                            {signinPrompt}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {signinUrl ? (
-                          <a
-                            href={signinUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            data-signin-open-url=""
-                            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          >
-                            <ExternalLinkIcon className="size-3.5" aria-hidden />
-                            <span>{t("dock.signin.openPage")}</span>
-                          </a>
-                        ) : null}
-                        <button
-                          type="button"
-                          data-signin-accept=""
-                          disabled={disabled || isResponding}
-                          onClick={() => void acceptSignin()}
-                          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-foreground bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {isResponding ? t("dock.signin.continuing") : t("dock.signin.continue")}
-                        </button>
-                        <button
-                          type="button"
-                          data-signin-cancel=""
-                          disabled={disabled || isResponding}
-                          onClick={() => onDismiss(userInput.requestId)}
-                          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          {t("dock.signin.cancel")}
-                        </button>
-                      </div>
-                    </div>,
+                    <DockSigninDrawer
+                      prompt={signinPrompt}
+                      url={signinUrl}
+                      disabled={disabled}
+                      isResponding={isResponding}
+                      onAccept={() => void acceptSignin()}
+                      onCancel={() => onDismiss(userInput.requestId)}
+                      t={t}
+                    />,
                     { variant: "info", attrs: { "data-chat-composer-signin-drawer": "true" } },
                   )
                 : userInput && threadRef
@@ -878,28 +869,30 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
                     )
                   : null;
 
-  const placeholder = isSecret
-    ? t("dock.secret.placeholder")
-    : isHandoff
-      ? t("dock.handoff.placeholder")
-      : isSignin
-        ? t("dock.signin.placeholder")
-        : approval || activeQuestion
-          ? decodeMsg(
-              composerPlaceholder({
-                approval: approval ? { supportsFeedback: approval.supportsFeedback ?? false } : null,
-                question: activeQuestion,
-                planFollowUp: false,
-                projectSelectionRequired: false,
-                showProviderUnavailable: false,
-              }),
-            )
-          : null;
+  const placeholder = isDeferred
+    ? null
+    : isSecret
+      ? t("dock.secret.placeholder")
+      : isHandoff
+        ? t("dock.handoff.placeholder")
+        : isSignin
+          ? t("dock.signin.placeholder")
+          : approval || activeQuestion
+            ? decodeMsg(
+                composerPlaceholder({
+                  approval: approval ? { supportsFeedback: approval.supportsFeedback ?? false } : null,
+                  question: activeQuestion,
+                  planFollowUp: false,
+                  projectSelectionRequired: false,
+                  showProviderUnavailable: false,
+                }),
+              )
+            : null;
 
   // v1's primary button is type="submit": v1 ChatComposer's <form onSubmit> runs onSubmitMessage. GOAT 2's composer has no
   // form, so the dock brings one (display: contents, no box) around the actions.
   const primary =
-    userInput && progress && !isSpecialDrawer ? (
+    !isDeferred && userInput && progress && !isSpecialDrawer ? (
       <form
         style={{ display: "contents" }}
         onSubmit={(event) => {
@@ -941,30 +934,24 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     ) : null;
 
   const submit = async (text: string = draft) => {
-    if (permissionRequest) {
+    const redirectTarget = permissionRequest
+      ? { requestId: permissionRequest.requestId, outcome: "cancel" as const }
+      : resumeRequest
+        ? { requestId: resumeRequest.requestId, outcome: "decline" as const }
+        : approval
+          ? { requestId: approval.requestId, outcome: "decline" as const }
+          : null;
+    if (redirectTarget) {
+      // Typing while an approval / pause / permission request is open resolves it and redirects with the typed text.
       if (text.trim().length === 0 || disabled) return false;
-      return send({ requestId: permissionRequest.requestId, outcome: "cancel" });
+      const ok = await send(redirectTarget);
+      if (ok && deferState.reason !== null) setDeferState({ threadId, reason: null, knownIds: [] });
+      return ok;
     }
-    if (resumeRequest) {
-      if (text.trim().length === 0 || disabled) return false;
-      return send({ requestId: resumeRequest.requestId, outcome: "decline" });
-    }
-    if (approval) {
-      // Typing while an approval is open declines it and redirects the agent with the typed text.
-      if (text.trim().length === 0 || disabled) return false;
-      return send({ requestId: approval.requestId, outcome: "decline" });
-    }
-    if (isSecret || isHandoff) {
-      return false;
-    }
-    if (isSignin) {
-      if (!disabled) await acceptSignin();
-      return false;
-    }
-    if (userInput) {
-      if (!disabled) onAdvance();
-      return false;
-    }
+    if (isDeferred) return true;
+    if (isSecret || isHandoff) return false;
+    if (isSignin) { if (!disabled) await acceptSignin(); return false; }
+    if (userInput) { if (!disabled) onAdvance(); return false; }
     return true;
   };
 
@@ -979,11 +966,13 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         : "idle";
 
   return {
-    active: permissionRequest || resumeRequest || approval ? "approval" : userInput ? "question" : null,
+    active: permissionRequest || resumeRequest || approval ? "approval" : userInput && !isDeferred ? "question" : null,
     activeRequestId,
     drawer,
     placeholder,
-    inputDisabled: isSpecialDrawer || (activeQuestion !== null && activeQuestion.allowCustomAnswer === false),
+    inputDisabled: isDeferred
+      ? false
+      : isSpecialDrawer || (activeQuestion !== null && activeQuestion.allowCustomAnswer === false),
     primary,
     onInput,
     submit,

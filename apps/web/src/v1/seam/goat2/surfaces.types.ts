@@ -874,6 +874,8 @@ export type V1DockResolve = { readonly requestId: string } & (
  */
 export declare function useV1RequestDock(input: {
   readonly threadId: string | null;
+  /** Target machine for remote thread commands (answer_secret_request, handoff_take_over, stop_thread). */
+  readonly machine?: import("@goat2/contracts-rs").MachineRef;
   /** Where typed answers are kept across a remount (P1-04.1); the thread id when absent. */
   readonly draftScope?: string | null;
   readonly openRequests: ReadonlyArray<V1DockRequest>;
@@ -1777,8 +1779,10 @@ export interface ThreadComputerUseStripProps {
   readonly emergencyReason?: string | null;
   readonly stoppedAt?: number | null;
   readonly cursorPhase?: import("@goat2/contracts-rs").AgentCursorPhase | null;
+  readonly cursorTargetId?: string | null;
   readonly cursorNeedsYou?: boolean;
   readonly dockState?: ThreadComputerUseDockState;
+  readonly hasActiveDockDrawer?: boolean;
   readonly botName?: string | null;
   readonly onStopComputerUse: (reason?: string) => void | Promise<unknown>;
   readonly onResumeComputerUse: () => void | Promise<unknown>;
@@ -1793,6 +1797,7 @@ export declare const ThreadComputerUseStrip: ComponentType<ThreadComputerUseStri
 export declare function hasActiveComputerUseStrip(input: {
   readonly emergencyStopped: boolean;
   readonly cursorPhase?: import("@goat2/contracts-rs").AgentCursorPhase | null;
+  readonly cursorTargetId?: string | null;
   readonly cursorNeedsYou?: boolean;
   readonly dockState?: ThreadComputerUseDockState;
 }): boolean;

@@ -4,7 +4,7 @@ import { isDesktopComputerUseCursor } from '../host/agentCursor.ts';
 import type { HostClient } from '../host/client.ts';
 import type { UiStore } from '../ui-state/uiState.ts';
 import { openThreadPatch } from '../notifications/ThreadNotifications.tsx';
-import { watchNotificationBadge } from '../notifications/badge.ts';
+import { cardNeedsYouCount } from '../requests/needsYouCount.ts';
 import { botRows, cardsSettled, type ThreadView } from '../host/store.ts';
 import { threadKey } from '../host/threadIdentity.ts';
 import type { DesktopTrayBot, DesktopTrayComputerUse, Goat2DesktopBridge } from '../env.d.ts';
@@ -273,7 +273,6 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
   const setTrayMenu = bridge.setTrayMenu;
   const onTrayAction = bridge.onTrayAction;
   if (!setTrayMenu || !onTrayAction) return () => {};
-  let needsYou = 0;
   let sent = '';
   let timer: ReturnType<typeof setTimeout> | undefined;
   let dirty = false;
@@ -356,6 +355,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     const computerUseEmergencyStopped = snapshot.computerUseState?.emergencyStopped === true;
     const activeDesktopCursorThreadIds = ready ? collectDesktopCursorThreadIds(cards) : undefined;
     lastCuaSignature = computeCuaReadinessSignature(snapshot, activeDesktopCursorThreadIds);
+    const needsYou = ready ? cards.reduce((sum, c) => sum + cardNeedsYouCount(c), 0) : 0;
     const menu = deriveTrayMenu(cards, needsYou, {
       bots: ready ? snapshot.state.bots : {},
       pinnedBotIds: uiState?.pinned ?? [],
@@ -395,10 +395,6 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
 
   // The action listener is registered before the first payload tells main that this renderer is ready.
   const offAction = onTrayAction((action) => routeTrayAction(action, ui, client));
-  const offBadge = watchNotificationBadge((count) => {
-    needsYou = count;
-    schedule();
-  });
   const offCards = client.watchCards(schedule);
   const offClient = typeof client.subscribe === 'function'
     ? client.subscribe(scheduleIfCuaChanged)
@@ -436,6 +432,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
       })
     : () => {};
   const offUi = typeof ui.subscribe === 'function' ? ui.subscribe(schedule) : () => {};
+  schedule();
 
   return () => {
     disposed = true;
@@ -445,7 +442,6 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     offAgentCursor();
     offClient();
     offCards();
-    offBadge();
     offAction();
     syncingWatches = true;
     try {

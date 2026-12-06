@@ -1,0 +1,373 @@
+// Unified request dock queue chrome:
+// 1. Pager bar (1 / N) with Show all <-> One at a time toggle and quiet Not now deferral.
+// 2. Deferred 1-line cap when the user clicks Not now or types in the composer (zero focus steal).
+// 3. Expanded stack container for viewing / jumping across all queued requests without nested cards.
+import type { KeyboardEvent, ReactNode, RefObject } from "react";
+import type { RuntimeRequestId } from "@goat/contracts";
+import type { ThreadPendingApproval, ThreadPendingUserInput } from "@goat/client-runtime/state/thread-requests";
+import { ChevronLeftIcon, ChevronRightIcon, ExternalLinkIcon, LockIcon } from "../../../components/solar/index.tsx";
+import type { WebTranslationKey } from "../../../../i18n/index.ts";
+import type {
+  ComputerUsePermissionDockItem,
+  ComputerUseResumeDockItem,
+  Goat2DockRequests,
+} from "./requests.ts";
+
+export type UserInputQueueKind = "secret" | "handoff" | "signin" | "decision" | "resend" | "question" | "request";
+export type DockQueueKind = "permission" | "resume" | "approval" | UserInputQueueKind;
+export type DockQueueEntry =
+  | { readonly kind: "permission"; readonly requestId: RuntimeRequestId; readonly item: ComputerUsePermissionDockItem }
+  | { readonly kind: "resume"; readonly requestId: RuntimeRequestId; readonly item: ComputerUseResumeDockItem }
+  | { readonly kind: "approval"; readonly requestId: RuntimeRequestId; readonly item: ThreadPendingApproval }
+  | { readonly kind: UserInputQueueKind; readonly requestId: RuntimeRequestId; readonly item: ThreadPendingUserInput };
+
+export const DOCK_QUEUE_TYPE_LABEL_KEYS: Readonly<Record<DockQueueKind, WebTranslationKey>> = {
+  permission: "dock.pager.type.permission",
+  resume: "dock.pager.type.resume",
+  approval: "dock.approval.header",
+  secret: "dock.secret.header",
+  handoff: "dock.handoff.header",
+  signin: "dock.pager.type.signin",
+  decision: "dock.decision.header",
+  resend: "dock.pager.type.resend",
+  question: "dock.question.header",
+  request: "dock.request.header",
+};
+
+const USER_INPUT_PRIORITY: Readonly<Record<UserInputQueueKind, number>> = {
+  secret: 3,
+  handoff: 4,
+  signin: 5,
+  decision: 6,
+  resend: 7,
+  question: 8,
+  request: 9,
+};
+
+function classifyUserInputKind(requestId: string, dock: Goat2DockRequests): UserInputQueueKind {
+  if (dock.secretRequests.has(requestId)) return "secret";
+  if (dock.handoffRequests.has(requestId)) return "handoff";
+  if (dock.signinRequests.has(requestId)) return "signin";
+  if (dock.decisionOptionIds.has(requestId)) return "decision";
+  if (dock.resendRequests.has(requestId)) return "resend";
+  return dock.unloaded.has(requestId) ? "request" : "question";
+}
+
+export function buildUnifiedDockQueue(dock: Goat2DockRequests): ReadonlyArray<DockQueueEntry> {
+  const sortedInputs = dock.userInputs
+    .map((item, order) => {
+      const kind = classifyUserInputKind(item.requestId, dock);
+      return { kind, requestId: item.requestId, item, priority: USER_INPUT_PRIORITY[kind], order };
+    })
+    .sort((a, b) => a.priority - b.priority || a.order - b.order);
+  return [
+    ...dock.computerUsePermissions.map((item) => ({ kind: "permission" as const, requestId: item.requestId, item })),
+    ...dock.computerUseResumes.map((item) => ({ kind: "resume" as const, requestId: item.requestId, item })),
+    ...dock.approvals.map((item) => ({ kind: "approval" as const, requestId: item.requestId, item })),
+    ...sortedInputs.map(({ kind, requestId, item }) => ({ kind, requestId, item })),
+  ];
+}
+
+export function openDefaultComputerUseSettings(): void {
+  const desktop = typeof window !== "undefined" ? window.goat2Desktop : undefined;
+  if (typeof desktop?.openPermissionGuide === "function") {
+    void desktop.openPermissionGuide("accessibility");
+    return;
+  }
+  if (typeof desktop?.openSystemSettings === "function") {
+    void desktop.openSystemSettings("accessibility");
+  }
+}
+
+type Translate = (key: WebTranslationKey, vars?: Readonly<Record<string, string | number>>) => string;
+
+const PAGER_BTN_CLASS =
+  "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
+
+const UTILITY_BTN_CLASS =
+  "inline-flex h-6 shrink-0 cursor-pointer items-center rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
+
+export interface DockQueueHeaderProps {
+  readonly activeIndex: number;
+  readonly total: number;
+  readonly activeTypeLabel: string;
+  readonly expandedAll: boolean;
+  readonly showDeferButton: boolean;
+  readonly canPagePrev: boolean;
+  readonly canPageNext: boolean;
+  readonly prevBtnRef: RefObject<HTMLButtonElement | null>;
+  readonly nextBtnRef: RefObject<HTMLButtonElement | null>;
+  readonly onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
+  readonly onPrev: () => void;
+  readonly onNext: () => void;
+  readonly onToggleExpandAll: () => void;
+  readonly onDefer: () => void;
+  readonly t: Translate;
+}
+
+export function DockQueueHeader({
+  activeIndex,
+  total,
+  activeTypeLabel,
+  expandedAll,
+  showDeferButton,
+  canPagePrev,
+  canPageNext,
+  prevBtnRef,
+  nextBtnRef,
+  onKeyDown,
+  onPrev,
+  onNext,
+  onToggleExpandAll,
+  onDefer,
+  t,
+}: DockQueueHeaderProps) {
+  if (total <= 1) {
+    if (!showDeferButton) return null;
+    return (
+      <div
+        data-dock-utility-bar=""
+        className="flex h-7 items-center justify-end gap-1 border-b border-border/50 px-2.5 text-xs text-muted-foreground"
+      >
+        <button
+          type="button"
+          data-dock-defer=""
+          onClick={onDefer}
+          className={UTILITY_BTN_CLASS}
+        >
+          {t("dock.defer.notNow")}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      role="group"
+      aria-label={t("dock.pager.aria")}
+      data-dock-pager=""
+      data-dock-pager-index={String(activeIndex + 1)}
+      data-dock-pager-total={String(total)}
+      onKeyDown={onKeyDown}
+      className="flex items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1 text-xs text-muted-foreground"
+    >
+      <div className="flex min-w-0 items-center gap-1">
+        <button
+          ref={prevBtnRef}
+          type="button"
+          data-dock-pager-prev=""
+          aria-label={t("dock.pager.prevAria")}
+          disabled={!canPagePrev}
+          onClick={onPrev}
+          className={PAGER_BTN_CLASS}
+        >
+          <ChevronLeftIcon aria-hidden="true" className="size-3.5" />
+        </button>
+        <span
+          data-dock-pager-label=""
+          aria-live="polite"
+          className="min-w-0 truncate px-1 font-medium tabular-nums text-foreground/90"
+        >
+          {t("dock.pager.label", {
+            index: activeIndex + 1,
+            total,
+            type: activeTypeLabel,
+          })}
+        </span>
+        <button
+          ref={nextBtnRef}
+          type="button"
+          data-dock-pager-next=""
+          aria-label={t("dock.pager.nextAria")}
+          disabled={!canPageNext}
+          onClick={onNext}
+          className={PAGER_BTN_CLASS}
+        >
+          <ChevronRightIcon aria-hidden="true" className="size-3.5" />
+        </button>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          data-dock-expand-toggle=""
+          aria-pressed={expandedAll}
+          onClick={onToggleExpandAll}
+          className={UTILITY_BTN_CLASS}
+        >
+          {expandedAll ? t("dock.pager.collapseAll") : t("dock.pager.expandAll")}
+        </button>
+        {showDeferButton ? (
+          <button
+            type="button"
+            data-dock-defer=""
+            onClick={onDefer}
+            className={UTILITY_BTN_CLASS}
+          >
+            {t("dock.defer.notNow")}
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export interface DockDeferredCapProps {
+  readonly count: number;
+  readonly activeTypeLabel: string;
+  readonly onReview: () => void;
+  readonly t: Translate;
+}
+
+export function DockDeferredCap({ count, activeTypeLabel, onReview, t }: DockDeferredCapProps) {
+  const label =
+    count > 1
+      ? t("dock.defer.capMany", { count, type: activeTypeLabel })
+      : t("dock.defer.capOne", { type: activeTypeLabel });
+  return (
+    <div
+      data-dock-deferred-cap=""
+      className="flex h-8 w-full min-w-0 items-center justify-between gap-2 px-3 text-xs text-muted-foreground"
+    >
+      <span className="flex min-w-0 items-center gap-2 truncate">
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full"
+          style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
+        />
+        <span className="truncate font-medium text-foreground/90">{label}</span>
+      </span>
+      <button
+        type="button"
+        data-dock-defer-expand=""
+        onClick={onReview}
+        className="inline-flex h-6 shrink-0 cursor-pointer items-center rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {t("dock.defer.review")}
+      </button>
+    </div>
+  );
+}
+
+export interface DockExpandedStackItem {
+  readonly requestId: string;
+  readonly index: number;
+  readonly typeLabel: string;
+  readonly summary: string;
+  readonly active: boolean;
+  readonly content: ReactNode | null;
+}
+
+export function DockExpandedStack({
+  items,
+  onSelect,
+  t,
+}: {
+  readonly items: ReadonlyArray<DockExpandedStackItem>;
+  readonly onSelect: (index: number) => void;
+  readonly t: Translate;
+}) {
+  return (
+    <div
+      data-dock-expanded-list=""
+      className="max-h-72 overflow-y-auto divide-y divide-border/60"
+    >
+      {items.map((item) => (
+        <div
+          key={item.requestId}
+          data-dock-expanded-item={item.requestId}
+          data-dock-expanded-active={item.active ? "true" : undefined}
+          className="min-w-0"
+        >
+          {item.content ? (
+            item.content
+          ) : (
+            <button
+              type="button"
+              data-dock-expanded-select={item.requestId}
+              onClick={() => onSelect(item.index)}
+              className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span className="flex min-w-0 items-center gap-2 truncate">
+                <span className="shrink-0 font-medium tabular-nums text-muted-foreground">
+                  {item.index + 1}.
+                </span>
+                <span className="shrink-0 font-medium text-foreground">{item.typeLabel}</span>
+                <span className="min-w-0 truncate text-muted-foreground">{item.summary}</span>
+              </span>
+              <span className="shrink-0 font-medium text-foreground/80">
+                {t("dock.defer.review")}
+              </span>
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function DockSigninDrawer({
+  prompt,
+  url,
+  disabled,
+  isResponding,
+  onAccept,
+  onCancel,
+  t,
+}: {
+  readonly prompt: string;
+  readonly url: string | null;
+  readonly disabled: boolean;
+  readonly isResponding: boolean;
+  readonly onAccept: () => void;
+  readonly onCancel: () => void;
+  readonly t: Translate;
+}) {
+  return (
+    <div className="flex w-full flex-col gap-2 px-3 py-2.5">
+      <div className="flex items-start gap-2">
+        <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+          <LockIcon className="size-4" aria-hidden />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-medium text-foreground">{t("dock.signin.header")}</p>
+          <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-muted-foreground">
+            {prompt}
+          </p>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {url ? (
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-signin-open-url=""
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ExternalLinkIcon className="size-3.5" aria-hidden />
+            <span>{t("dock.signin.openPage")}</span>
+          </a>
+        ) : null}
+        <button
+          type="button"
+          data-signin-accept=""
+          disabled={disabled || isResponding}
+          onClick={onAccept}
+          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-foreground bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {isResponding ? t("dock.signin.continuing") : t("dock.signin.continue")}
+        </button>
+        <button
+          type="button"
+          data-signin-cancel=""
+          disabled={disabled || isResponding}
+          onClick={onCancel}
+          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {t("dock.signin.cancel")}
+        </button>
+      </div>
+    </div>
+  );
+}
+

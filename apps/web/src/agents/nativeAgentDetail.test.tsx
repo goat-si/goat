@@ -5,6 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry } from "./model.ts";
 import { AgentDetail, type AgentDetailData, type LoadAgentDetail } from "./AgentDetail.tsx";
 import { loadNativeAgentDetail } from "./loadNativeDetail.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { HostClient } from "../host/client.ts";
+import { FakeHost } from "../host/fakeHost.ts";
+import { demoWorld } from "../host/demoWorld.ts";
+import { memoryStorage } from "../host/outbox.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -26,12 +31,26 @@ vi.mock("@v1/surfaces", async () => {
     V1AgentProviderIcon: () => null,
     V1BotFaceAt: () => null,
     V1Boundary: ({ children }: { children?: unknown }) => createElement("div", null, children as never),
-    V1ThreadComposer: ({ input, picker, send, statusStrip }: {
+    V1ThreadComposer: ({ input, picker, send, statusStrip, drawer }: {
       input?: unknown;
       picker?: unknown;
       send?: unknown;
       statusStrip?: unknown;
-    }) => createElement("div", { "data-goat2-composer": "" }, statusStrip as never, input as never, picker as never, send as never),
+      drawer?: unknown;
+    }) => createElement("div", { "data-goat2-composer": "" }, statusStrip as never, drawer as never, input as never, picker as never, send as never),
+    useV1RequestDock: ({ openRequests }: { openRequests: ReadonlyArray<{ readonly requestId: string; readonly summary: string }> }) => ({
+      active: openRequests.length > 0 ? "approval" : null,
+      activeRequestId: openRequests[0]?.requestId ?? null,
+      drawer: openRequests.length > 0 ? createElement("div", { "data-child-inline-dock": openRequests[0]?.requestId }, openRequests[0]?.summary) : null,
+      placeholder: null,
+      inputDisabled: false,
+      primary: null,
+      onInput: () => {},
+      submit: async () => true,
+      missingItems: false,
+      error: null,
+      cuaState: "idle" as const,
+    }),
     V1ComposerEditor: React.forwardRef(function MockComposerEditor(
       { value, placeholder, ariaLabel, disabled, onChange }: {
         value: string;
@@ -292,5 +311,50 @@ describe("AgentDetail native refresh without loading flicker", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("mounts the inline request dock drawer for app-owned child threads inside HostProvider", async () => {
+    const world = demoWorld();
+    const childKey = Object.keys(world.threads).find((id) =>
+      world.threads[id]?.lines.some((line) => line.type === "request.opened"),
+    );
+    expect(childKey).toBeDefined();
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const loadDetail = vi.fn<LoadAgentDetail>(async () => ({
+      kind: "available",
+      activity: "Waiting for approval",
+      finalResponse: null,
+    }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      client.close();
+      container.remove();
+    };
+    act(() => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(AgentDetail, {
+            agent: makeNativeAgent({
+              origin: "app_owned",
+              childThreadId: childKey!,
+              canOpenDetail: true,
+            }),
+            visible: true,
+            loadDetail,
+            onBack: vi.fn(),
+            onOpenThread: vi.fn(),
+            sendMessage: vi.fn(async () => {}),
+          }),
+        }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-child-inline-dock]")).not.toBeNull();
+    });
   });
 });

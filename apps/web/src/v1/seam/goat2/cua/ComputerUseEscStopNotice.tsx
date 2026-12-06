@@ -19,6 +19,29 @@ export interface UseEscEmergencyStopOptions {
   readonly capture?: boolean;
 }
 
+const MODAL_OR_POPUP_SELECTOR = [
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[contenteditable="true"]',
+  '[data-slot="popover-popup"]',
+  '[data-slot$="popup"]:not([data-slot="tooltip-popup"])',
+  "[data-context-usage-popover]",
+].join(", ");
+
+const OPEN_DISMISSIBLE_POPUP_SELECTOR = [
+  '[data-slot="popover-popup"]:not([data-closed])',
+  '[data-slot="menu-popup"]:not([data-closed])',
+  '[data-slot="dialog-popup"]:not([data-closed])',
+  '[data-slot="alert-dialog-popup"]:not([data-closed])',
+  '[data-slot="select-popup"]:not([data-closed])',
+  '[data-slot="combobox-popup"]:not([data-closed])',
+  '[data-slot="context-menu-popup"]:not([data-closed])',
+  '[data-slot$="popup"]:not([data-slot="tooltip-popup"]):not([data-closed])',
+  "[data-context-usage-popover]",
+].join(", ");
+
 function isFocusedInModalOrInput(eventTarget: EventTarget | null): boolean {
   if (typeof Element === "undefined" || !(eventTarget instanceof Element)) {
     return false;
@@ -30,14 +53,30 @@ function isFocusedInModalOrInput(eventTarget: EventTarget | null): boolean {
   if (eventTarget instanceof HTMLElement && eventTarget.isContentEditable) {
     return true;
   }
-  if (
-    eventTarget.closest(
-      '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [contenteditable="true"]',
-    ) !== null
-  ) {
+  if (eventTarget.closest(MODAL_OR_POPUP_SELECTOR) !== null) {
     return true;
   }
   return false;
+}
+
+function hasOpenDismissiblePopup(eventTarget: EventTarget | null): boolean {
+  const doc =
+    typeof Element !== "undefined" && eventTarget instanceof Element
+      ? eventTarget.ownerDocument
+      : typeof document !== "undefined"
+        ? document
+        : null;
+  if (!doc) return false;
+  return doc.querySelector(OPEN_DISMISSIBLE_POPUP_SELECTOR) !== null;
+}
+
+function isUnconditionalPanicChord(event: KeyboardEvent): boolean {
+  return (
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    (event.key === "." || event.code === "Period")
+  );
 }
 
 /**
@@ -62,11 +101,18 @@ export function useEscEmergencyStop({
 
     const handleKeyDown = (event: Event) => {
       if (!(event instanceof KeyboardEvent)) return;
+      if (isUnconditionalPanicChord(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        onStopRef.current("keyboard");
+        return;
+      }
       if (event.defaultPrevented) return;
       if (event.isComposing || event.key === "Process" || event.keyCode === 229) return;
       if (event.key !== "Escape") return;
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       if (isFocusedInModalOrInput(event.target)) return;
+      if (hasOpenDismissiblePopup(event.target)) return;
       event.preventDefault();
       onStopRef.current("keyboard");
     };
