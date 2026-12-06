@@ -31,12 +31,12 @@ const (
 	accountRoomTagPrefix       = "pen-account-room-tag-v1\x00"
 	accountRoomAEADInfoPrefix  = "pen-account-room-presence-v1\x00"
 	accountRoomMaxPayload      = 64 << 10
-	accountRoomMinBackoff     = 250 * time.Millisecond
-	accountRoomMaxBackoff     = 15 * time.Second
-	accountRoomAuthTimeout    = 10 * time.Second
-	accountRoomMaxEarlyFrames = 64
-	accountRoomMaxEarlyBytes  = 512 << 10
-	accountRoomMaxPresence    = 512
+	accountRoomMinBackoff      = 250 * time.Millisecond
+	accountRoomMaxBackoff      = 15 * time.Second
+	accountRoomAuthTimeout     = 10 * time.Second
+	accountRoomMaxEarlyFrames  = 64
+	accountRoomMaxEarlyBytes   = 512 << 10
+	accountRoomMaxPresence     = 512
 )
 
 var (

@@ -316,4 +316,3 @@ func TestAccountRoomPongTimeoutDetectsHalfOpenSocket(t *testing.T) {
 		t.Fatalf("expected reconnect after pong timeout, connCount=%d", got)
 	}
 }
-
