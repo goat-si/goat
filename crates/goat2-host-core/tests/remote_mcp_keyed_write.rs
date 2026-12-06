@@ -9,6 +9,7 @@ use goat2_host_core::stall::StallRecorder;
 use goat2_host_core::store::LaneAStore;
 use goat2_host_kit::auth::{RemoteExternalMcp, RemoteMcpScope};
 use goat2_host_mcp::RemoteMcpDispatcher;
+use goat2_host_testkit as _;
 use serde_json::{Value, json};
 
 fn open_test_host(dir: &std::path::Path) -> Host {
