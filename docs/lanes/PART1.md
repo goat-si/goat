@@ -198,9 +198,19 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 - **Fast merge = `scripts/lane-merge.sh` (owner rule 2026-11-29 ~21:00 KST, use it from now on).** From your clean lane
   worktree, after the fresh review PASS and with `goat2_<lane>` pushed:
   `scripts/lane-merge.sh goat2_<lane> "<what; review PASS sha>"`. It
+  0. **owns its checkout for the whole run** (2026-12-07): before it reads or moves the checkout it takes
+     `<git dir of the checkout>/goat2-lane-merge.lock` (owner file: pid, host, start time, what it lands) and keeps it
+     through squash, gate, push, post-push checks and replant, until its exit trap has put the checkout back (also on
+     failure and Ctrl-C). A second run in the same checkout prints `waiting: another landing owns this checkout ...`
+     and touches nothing until then; with `--no-wait` (`GOAT2_MERGE_NO_WAIT=1`) it prints `BUSY: ...` and exits 7.
+     A holder whose pid is gone (or reused) is taken over. Other worktrees are not affected. The machine lock below
+     covers only the push, so a free `/tmp/goat2-merge.lock` never meant the checkout was idle: on mac-studio two
+     landings in `~/Developer/goat2` at once moved HEAD under each other's gate. In a merge checkout land only
+     through `lane-merge.sh`; never `git checkout`/`rebase` there by hand: a gate whose HEAD moved under it stops
+     with `CHECKOUT CHANGED UNDER THE GATE` (exit 1, nothing pushed, checkout left as found);
   1. **squash-merges**: one commit `goat2_<lane>: <what> (squash of goat2_<lane>@<sha>)` on top of origin/goat2
      (no merge commits; a branch that does not merge cleanly stops: merge origin/goat2 into it, fix, push, rerun);
-  2. runs **the diff-scoped smart gate with no lock held** in your own worktree (Speed rule 2 above;
+  2. runs **the diff-scoped smart gate with no push lock held** in your own worktree (Speed rule 2 above;
      `--full-tests` for the whole workspace), so every machine gates in parallel;
   3. takes this machine's lock + the cross-machine ref lock **only to push** (seconds). If goat2 moved meanwhile and
      the new commits share **no path** with yours, no manifest of the same class on both sides (Rust: `Cargo.toml`,
@@ -287,7 +297,8 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 - **Lanes run on several machines (owner rule 2026-11-28 ~23:45 KST):** this Mac was overloaded (load 57 on 18
   cores), so lanes are spread over `mac-studio` and `macbookpro2` (both have `~/Developer/goat2` and
   `~/Developer/goat` with v1 `916b5ccc`). Each machine merges in its own
-  `~/Developer/goat2` checkout under its own `/tmp/goat2-merge.lock`; across machines the **non-force push** is the
+  `~/Developer/goat2` checkout (one landing at a time: `lane-merge.sh`'s checkout lock, step 0 of "Fast merge")
+  under its own `/tmp/goat2-merge.lock` for the push; across machines the **non-force push** is the
   lock (GitHub accepts only a fast-forward of `goat2`). Never `--force`/`--force-with-lease` on `goat2`.
   Heavy commands (cargo test --workspace, pnpm build, Playwright) run on the lane's own machine only.
 - **Public repo hygiene** (owner rule 2026-11-29): this `goat2` repo is public — never put third-party/proprietary source analysis here or deploy internal UI prototypes to a public host; keep those in the design PRD.

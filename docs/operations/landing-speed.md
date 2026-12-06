@@ -177,7 +177,11 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    A red binary is never a reason to restart: every red binary (up to 6; more means a real breakage) has its failing
    tests rerun alone three times on the desk with nothing else running, three greens make it a `FLAKE (not blamed)`
    and the round stays green.
-5. **Push once**, plain (never force), under the merge locks (PART1 manual fallback shows them). If `goat2` moved
+5. **Push once**, plain (never force), under the merge locks (PART1 manual fallback shows them). The push locks cover
+   the push only; the whole round (squash, gate, push, post-push checks) runs under `lane-merge.sh`'s checkout lock
+   (PART1 "Fast merge" step 0), so a second train or lane landing started in the same desk checkout waits
+   (`--no-wait`: exits 7) instead of moving HEAD under the running gate. Never run git by hand in a desk checkout
+   while a train gates there. If `goat2` moved
    since `BASE` and the new commits share no path, manifest or contracts with the train, rebase onto it and push
    without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate, except for the following desk rule.
    If `goat2` moves during a Rust gate only through TS/docs-only squashes (no `crates/`, `Cargo.*`, or

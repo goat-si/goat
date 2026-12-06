@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Fast lane merge into goat2 (owner rule 2026-11-29 ~21:00 KST): squash, gates OUTSIDE the lock, lock only to push.
+# Fast lane merge into goat2 (owner rule 2026-11-29 ~21:00 KST): squash, gates OUTSIDE the push lock, push lock only to
+# push; one landing owns its checkout for the whole run (checkout lock, 2026-12-07).
 #
 # usage (from your lane worktree, clean, branch pushed):
-#   scripts/lane-merge.sh [--full-tests] goat2_<lane> "<what, one line; name the review PASS sha>"
+#   scripts/lane-merge.sh [--full-tests] [--no-wait] goat2_<lane> "<what, one line; name the review PASS sha>"
 #   --full-tests (or GOAT2_MERGE_FULL=1): whole-workspace gate (fmt, clippy, cargo test --workspace); for the
 #   coordinator's periodic batch runs on lidge (Linux) and mac-studio (macOS), or when a lane wants it.
+#   --no-wait (or GOAT2_MERGE_NO_WAIT=1): when another landing owns this checkout, exit 7 at once (touching nothing)
+#   instead of waiting for it. Every mode (single, --batch, --precheck, --on-candidate) takes the checkout lock.
 # batch train (the desk, from any clean worktree; owner 2026-12-04):
 #   scripts/lane-merge.sh [--full-tests] --batch goat2_<a>@<sha> "<what a>" goat2_<b>@<sha> "<what b>" ...
 #   Squashes each approved commit, in the order given, as its own commit on top of origin/goat2, gates the combined
@@ -40,9 +43,14 @@
 #   train runs the same per-binary stage with one slot on this machine (local:1).
 #
 # What it does:
+#  0. Checkout lock (mac-studio 2026-12-07): before anything reads or moves this checkout, the run takes
+#     <git dir of this checkout>/goat2-lane-merge.lock and keeps it through squash, gates, push, post-push checks and
+#     replant, until its EXIT trap has put the checkout back. A second run in the same checkout waits (message every
+#     minute) or, with --no-wait, exits 7; other worktrees are not affected, so lanes still gate in parallel.
 #  1. Squash candidate: detached origin/goat2 + `git merge --squash origin/goat2_<lane>` -> one commit
 #     "goat2_<lane>: <what>". Conflict with goat2 -> stop (rebase/merge goat2 into your branch first).
-#  2. Smart gate on that candidate (owner 2026-12-01, Option A), in YOUR worktree, with NO lock held:
+#  2. Smart gate on that candidate (owner 2026-12-01, Option A), in YOUR worktree, with no push lock held (only the
+#     checkout lock of step 0):
 #     - no Rust change (nothing under crates/, no Cargo.toml/Cargo.lock): no cargo at all; pnpm -r typecheck when
 #       TS changed, pnpm check:ratchets, the v1 lift check when apps/web/src/v1/ or the lift lists changed, conflict markers;
 #     - Rust changed: cargo fmt --check, cargo check --workspace --all-targets --locked, then clippy + cargo test
@@ -97,10 +105,12 @@ BATCH=""
 PRECHECK=""
 ON_CAND=""; ON_CAND_SET=""; PUBLISH=""; PUBLISH_SET=""
 SHARD=${GOAT2_MERGE_SHARD:-}
+NO_WAIT=${GOAT2_MERGE_NO_WAIT:-}
 ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --full-tests) FULL=1 ;;
+    --no-wait) NO_WAIT=1 ;;
     --batch) BATCH=1 ;;
     --precheck) PRECHECK=1 ;;
     --on-candidate) ON_CAND_SET=1; ON_CAND=${2:-}; [ $# -gt 1 ] && shift ;;
@@ -147,6 +157,66 @@ SKIPARGS=()
 if [ -n "$WAIVED" ]; then SKIPARGS=(--); for t in $WAIVED; do SKIPARGS+=(--skip "$t"); done; fi
 ROOT=$(git rev-parse --show-toplevel) || exit 1
 cd "$ROOT" || exit 1
+ME="$BR $$ $(hostname -s)"; [ -n "$BATCH" ] && ME="batch(${SQBR[*]}) $$ $(hostname -s)"
+# Interrupts end the run through the EXIT trap (locks released, checkout put back). Bash also defers these until a
+# foreground gate returns, so a Ctrl-C during a gate ends the landing instead of reading as a red gate.
+trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
+# Checkout lock (step 0 above; mac-studio 2026-12-07). The machine lock $L and the ref lock below cover only the push,
+# so a free $L never meant the checkout was idle: two landings in ~/Developer/goat2 at once moved HEAD under each
+# other's gate and left unresolved paths. This lock lives in this checkout's own git dir (one per worktree) and holds
+# an owner file: pid, host, the pid's start time and what it lands. A holder on this host whose pid is gone, or now
+# names a process started at another time (pid reuse), is stale and taken over; an owner file still missing a minute
+# after the directory appeared (a run killed between mkdir and write) is stale too.
+CO_LOCK="$(git rev-parse --absolute-git-dir)/goat2-lane-merge.lock"; CO_ME=""
+pid_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'; }
+co_gone() {  # $1 = owner file text: true when the landing that wrote it no longer runs
+  local pid host start
+  pid=$(sed -n 's/^pid=//p' <<<"$1"); host=$(sed -n 's/^host=//p' <<<"$1"); start=$(sed -n 's/^start=//p' <<<"$1")
+  [ "$host" = "$(hostname -s)" ] || return 1   # another machine's run (a shared disk): never judged from here
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  ps -p "$pid" -o pid= >/dev/null 2>&1 || return 0
+  [ -z "$start" ] || [ "$(pid_start "$pid")" = "$start" ] || return 0
+  return 1
+}
+co_lock() {
+  local owner said waited=0 next=0 poll=${GOAT2_MERGE_CHECKOUT_POLL:-5} stale
+  [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=5
+  CO_ME=$(printf 'pid=%s\nhost=%s\nstart=%s\nwhat=%s' "$$" "$(hostname -s)" "$(pid_start $$)" "$ME")
+  until mkdir "$CO_LOCK" 2>/dev/null; do
+    owner=$(cat "$CO_LOCK/owner" 2>/dev/null)
+    said=$(sed -n 's/^what=//p' <<<"$owner"); said="${said:-a landing} (pid $(sed -n 's/^pid=//p' <<<"$owner") on $(sed -n 's/^host=//p' <<<"$owner"))"
+    if { [ -n "$owner" ] && co_gone "$owner"; } ||
+       { [ -z "$owner" ] && [ -n "$(find "$CO_LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }; then
+      # Take it by rename (atomic: one waiter wins), then make sure the renamed lock is the stale one we judged.
+      stale="$CO_LOCK.stale.$$"
+      if mv "$CO_LOCK" "$stale" 2>/dev/null; then
+        if [ "$(cat "$stale/owner" 2>/dev/null)" = "$owner" ]; then
+          echo "checkout lock: $said no longer runs; taking over its lock on $ROOT"
+          rm -rf "$stale"
+        elif [ ! -e "$CO_LOCK" ]; then mv "$stale" "$CO_LOCK" 2>/dev/null || true   # a live holder's: put it back
+        fi
+      fi
+      continue
+    fi
+    if [ -n "$NO_WAIT" ]; then
+      echo "BUSY: another landing owns this checkout $ROOT: $said. Nothing was touched (--no-wait); rerun when it ends, or rerun without --no-wait to wait."
+      exit 7
+    fi
+    if [ "$waited" -ge "$next" ]; then
+      echo "waiting: another landing owns this checkout $ROOT: $said. This run touches nothing until it ends (${waited}s so far; Ctrl-C stops waiting)."
+      next=$((next + 60))
+    fi
+    sleep "$poll"; waited=$((waited + poll))
+  done
+  printf '%s\n' "$CO_ME" > "$CO_LOCK/owner.tmp" && mv "$CO_LOCK/owner.tmp" "$CO_LOCK/owner"
+  [ "$waited" = 0 ] || echo "checkout lock: $ROOT is free after ${waited}s; going on"
+}
+co_unlock() {  # only our own lock, never one taken over from us
+  [ -n "$CO_ME" ] && [ "$(cat "$CO_LOCK/owner" 2>/dev/null)" = "$CO_ME" ] && rm -rf "$CO_LOCK"
+  CO_ME=""
+}
+co_lock
+trap 'co_unlock' EXIT
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "worktree not clean: commit or stash first"; exit 1; }
 ORIG_REF=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
 [ -x scripts/disk-preflight.sh ] && { scripts/disk-preflight.sh || exit 1; }
@@ -167,7 +237,6 @@ if [ -n "$SHARD" ]; then
   echo "sharded long stage: hosts '$SHARD' (this machine always takes part)"
 fi
 
-ME="$BR $$ $(hostname -s)"; [ -n "$BATCH" ] && ME="batch(${SQBR[*]}) $$ $(hostname -s)"
 L=/tmp/goat2-merge.lock; [ -n "${GOAT2_MERGE_DRY:-}" ] && L=/tmp/goat2-merge-dry.lock
 RL=refs/locks/goat2-merge; [ -n "$DRY" ] && RL=refs/locks/goat2-merge-dry
 RLV=""
@@ -226,7 +295,20 @@ stage_pass() {
   if [ "${3:-}" = any ]; then : > "$tmp"; else skips_now > "$tmp"; fi && mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp"
   return 0
 }
-back() { git checkout -q "$ORIG_REF" 2>/dev/null || true; }
+FOREIGN=""   # set when something outside this run moved HEAD: the checkout is then left exactly as found
+back() { [ -n "$FOREIGN" ] && return 0; git checkout -q "$ORIG_REF" 2>/dev/null || true; }
+# The gate's background child (the --shard run). GATE_CHILD is a plain variable of the gate subshell, never `local`:
+# when SIGINT interrupts the `wait` builtin, bash (3.2 and 5) unwinds the function frames before the subshell's EXIT
+# trap runs, so a trap reading a local died with "shard_pid: unbound variable", left the shard run (which ignores
+# SIGINT, as every background job of a script does) running, and returned 129 to a main script that took it for a red
+# gate (mac-studio 2026-12-07). Now INT/TERM reap the child and exit 130/143, and the main script's traps end the run.
+GATE_CHILD=""
+reap_gate_child() { [ -n "${GATE_CHILD:-}" ] || return 0; kill -TERM "$GATE_CHILD" 2>/dev/null; wait "$GATE_CHILD" 2>/dev/null; GATE_CHILD=""; }
+gate_child_start() {  # gate_child_start <command...>: runs it in the background as the gate's child
+  "$@" & GATE_CHILD=$!
+  trap 'reap_gate_child' EXIT; trap 'reap_gate_child; exit 130' INT; trap 'reap_gate_child; exit 143' TERM
+}
+gate_child_wait() { local r=0; wait "$GATE_CHILD" || r=$?; GATE_CHILD=""; return "$r"; }
 markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design' && return 1; return 0; }
 # pen/ (Pen 2, Go, own go.mod): gofmt + vet + test, only when the candidate changes pen/ (R-D, ~40 s).
 pen_gate() {
@@ -383,7 +465,15 @@ gate_budget() {
   echo "gate budget: CARGO_BUILD_JOBS=$jobs RUST_TEST_THREADS=$threads ($cores cores, $mem_gb GB RAM)"
 }
 gates() {
-  [ -n "$SKIP" ] && { echo "(gates skipped: GOAT2_MERGE_SKIP_GATES)"; markers; return; }
+  if [ -n "$SKIP" ]; then
+    echo "(gates skipped: GOAT2_MERGE_SKIP_GATES)"
+    # GOAT2_MERGE_TEST_GATE_HOOK (fixture tests only): a command run as the gate's background child, held and reaped
+    # like the --shard run, so a test can keep a landing inside its gate, interrupt it there or move HEAD under it.
+    if [ -n "${GOAT2_MERGE_TEST_GATE_HOOK:-}" ]; then
+      ( gate_child_start bash -c "$GOAT2_MERGE_TEST_GATE_HOOK"; gate_child_wait ) || return
+    fi
+    markers; return
+  fi
   (
   scrub_self_hosting_env
   local scope mode crates pkgs=() changed
@@ -417,8 +507,8 @@ gates() {
   fi
   # --shard: stage 3's tests run through scripts/lib/shard_gate.py. It starts now, so the shard hosts build and run
   # test binaries while this machine is in stages 1-2 and clippy; this machine's own slots start after clippy (the go
-  # file). A red stage before that stops it (the EXIT trap reaps it and every worker).
-  local shard_pid="" shard_dir="" shard_sel=()
+  # file). A red stage before that, or an interrupt, stops it (gate_child_start's traps reap it and every worker).
+  local shard_dir="" shard_sel=()
   if [ -n "$SHARD" ] && [ -z "$CHECK_ONLY$CHEAP_ONLY" ]; then
     if [ "$mode" = FULL ]; then shard_sel=(--workspace)
     elif { [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; } && [ -n "$crates" ]; then
@@ -428,10 +518,8 @@ gates() {
   if [ "${#shard_sel[@]}" -gt 0 ]; then
     shard_dir="/tmp/goat2-shard-$(git rev-parse --short=12 HEAD)"
     rm -rf "$shard_dir" && mkdir -p "$shard_dir" || return 6
-    python3 "$SHARD_TOOL" run --sha "$(git rev-parse HEAD)" --root "$PWD" --hosts "$SHARD" --out "$shard_dir" \
-      --go-file "$shard_dir/go" "${shard_sel[@]}" ${cache_args[@]+"${cache_args[@]}"} -- ${SKIPARGS[@]+"${SKIPARGS[@]:1}"} > "$shard_dir/run.log" 2>&1 &
-    shard_pid=$!
-    trap '[ -n "$shard_pid" ] && { kill -TERM "$shard_pid" 2>/dev/null; wait "$shard_pid" 2>/dev/null; }' EXIT
+    gate_child_start python3 "$SHARD_TOOL" run --sha "$(git rev-parse HEAD)" --root "$PWD" --hosts "$SHARD" --out "$shard_dir" \
+      --go-file "$shard_dir/go" "${shard_sel[@]}" ${cache_args[@]+"${cache_args[@]}"} -- ${SKIPARGS[@]+"${SKIPARGS[@]:1}"} > "$shard_dir/run.log" 2>&1
     echo "shard: long stage across '$SHARD' starts now (live log: $shard_dir/run.log)"
   fi
   # Stage 1, compile: a squash that does not build fails here in minutes (exit 3), and the bisect then compiles only.
@@ -456,15 +544,14 @@ gates() {
     stage_pass clippy "$lk" any
   }
   # Stage 3, clippy and the long tests; then the Pen and mobile gates (exit 1).
-  if [ -n "$shard_pid" ]; then
+  if [ -n "$GATE_CHILD" ]; then
     if [ "$mode" = FULL ]; then clippy --workspace || return 1
     else
       for c in $crates; do pkgs+=(-p "$c"); done
       clippy "${pkgs[@]}" || return 1
     fi
     : > "$shard_dir/go"
-    local sr=0; wait "$shard_pid" || sr=$?
-    shard_pid=""
+    local sr=0; gate_child_wait || sr=$?
     cat "$shard_dir/run.log"
     # 1 = a red test binary (or the test binaries do not build here); 6 = this machine could not run the stage.
     [ "$sr" = 0 ] || { [ "$sr" = 6 ] && return 6; return 1; }
@@ -555,7 +642,8 @@ cand_wait() {
     sleep "$poll"; waited=$((waited + poll))
   done
 }
-trap 'release; unpublish_cand final; back; [ -n "$SHARD_TMP" ] && rm -rf "$SHARD_TMP"' EXIT
+# The checkout lock goes last: it covers putting the checkout back.
+trap 'release; unpublish_cand final; back; [ -n "$SHARD_TMP" ] && rm -rf "$SHARD_TMP"; co_unlock' EXIT
 push_goat2() { if [ -n "$DRY" ]; then git push --dry-run origin HEAD:goat2; else git push -q origin HEAD:goat2; fi; }
 
 WAIVER=""
@@ -678,6 +766,13 @@ PY
   else echo "round $round: gating ${#SQUASHES[@]} squashes (tip $CAND) on goat2 $BASE (no lock held)"; fi
   publish_cand
   gates; rc=$?
+  # Only this run moves HEAD while it holds the checkout lock. A gate whose tree changed under it proves nothing
+  # (mac-studio 2026-12-07: another agent's rebase moved HEAD under a running gate): stop, push nothing, touch nothing.
+  if [ "$(git rev-parse HEAD 2>/dev/null)" != "$CAND" ]; then
+    FOREIGN=1
+    echo "CHECKOUT CHANGED UNDER THE GATE: HEAD is now $(git rev-parse --short=11 HEAD 2>/dev/null), the gate ran on ${CAND:0:11}. Something outside this landing used $ROOT while it held the checkout lock (in a merge checkout, land only through lane-merge.sh; never git checkout/rebase there by hand). Nothing pushed; the checkout is left as it is."
+    unpublish_cand; exit 1
+  fi
   if [ "$rc" = 6 ]; then
     echo "GATE COULD NOT RUN on $CAND: this machine lacks what a check needs (see above). No squash is blamed and nothing is bisected; fix the machine (e.g. GOAT_V1_LIFT_SOURCE=<a GOAT 1 checkout>) or run on another one."
     unpublish_cand; git reset -q --hard "$BASE"; exit 1

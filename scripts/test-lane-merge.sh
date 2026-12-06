@@ -710,6 +710,87 @@ grep -q "passed before" <<<"$OUT" && fail "resume: a stage counted as passed wit
 chmod 700 "$D/rocache"
 unset CARGO_LOG FAKE_EXE FAKE_RED_DIR FAKE_FLAKY_DIR
 
+# ---- checkout lock: one landing owns its checkout for the whole run (mac-studio 2026-12-07) ----------------------
+# GOAT2_MERGE_TEST_GATE_HOOK holds a landing inside its (skipped) gate as the gate's background child, the way the
+# --shard run is held, until the test drops the go file. A second run in the same checkout must not touch it.
+D=$WORK/colock; mkdir -p "$D"; fixture "$D"
+DESK=$D/desk; HOLD=$D/hold; mkdir -p "$HOLD"
+COL="$(git -C "$DESK" rev-parse --absolute-git-dir)/goat2-lane-merge.lock"
+export GOAT2_MERGE_CHECKOUT_POLL=1
+HOOK="echo \$\$ > '$HOLD/child'; : > '$HOLD/started'; while [ ! -e '$HOLD/go' ]; do sleep 0.1; done"
+wait_file() { local i=0; until [ -e "$1" ]; do sleep 0.1; i=$((i + 1)); [ "$i" -lt 600 ] || return 1; done; }
+desk_state() { git -C "$DESK" rev-parse HEAD; git -C "$DESK" reflog | wc -l; git -C "$DESK" status --porcelain; }
+gone() { local i=0; while ps -p "$1" -o pid= >/dev/null 2>&1; do sleep 0.1; i=$((i + 1)); [ "$i" -lt 50 ] || return 1; done; }
+
+(cd "$DESK" && GOAT2_MERGE_TEST_GATE_HOOK="$HOOK" exec bash "$NEW_SCRIPT" goat2_a "a") > "$D/first.out" 2>&1 &
+P1=$!
+wait_file "$HOLD/started" && ok "lock: first landing is inside its gate" || fail "lock: first landing never reached its gate"
+[ -d "$COL" ] && grep -q "^pid=$P1\$" "$COL/owner" && ok "lock: the owner file names the gating run" ||
+  fail "lock: no owner file naming pid $P1 while it gates"
+BEFORE=$(desk_state)
+run "$D" "$NEW_SCRIPT" "$DESK" --no-wait goat2_b "b"
+expect "lock: --no-wait exits 7 while another landing owns the checkout" 7 "^BUSY: another landing owns this checkout .*goat2_a"
+(cd "$DESK" && exec bash "$NEW_SCRIPT" goat2_b "b") > "$D/second.out" 2>&1 &
+P2=$!
+sleep 4   # four lock polls
+grep -q '^waiting: another landing owns this checkout .*goat2_a' "$D/second.out" &&
+  ok "lock: a second run says it waits and for whom" || { fail "lock: second run did not report waiting:"; sed 's/^/    /' "$D/second.out"; }
+[ "$(desk_state)" = "$BEFORE" ] && ok "lock: HEAD, reflog and files untouched while the first run gates" ||
+  fail "lock: the checkout changed while another landing held it"
+: > "$HOLD/go"
+set +e; wait "$P1"; R1=$?; wait "$P2"; R2=$?; set -e
+[ "$R1" = 0 ] && grep -q '^MERGED goat2_a' "$D/first.out" && ok "lock: the first run lands" ||
+  { fail "lock: first run rc=$R1:"; sed 's/^/    /' "$D/first.out"; }
+[ "$R2" = 0 ] && grep -q '^MERGED goat2_b' "$D/second.out" && ok "lock: the waiting run lands after it" ||
+  { fail "lock: second run rc=$R2:"; sed 's/^/    /' "$D/second.out"; }
+[ "$(git -C "$D/origin.git" log --format=%s -2 goat2 | cut -d: -f1 | tr '\n' ' ')" = "goat2_b goat2_a " ] &&
+  ok "lock: goat2 got a, then b on top" || fail "lock: goat2 order: $(git -C "$D/origin.git" log --format=%s -2 goat2)"
+[ ! -e "$COL" ] && ok "lock: released after success" || fail "lock: still held after both runs succeeded"
+
+# Failure (red gate) releases it.
+run "$D" "$NEW_SCRIPT" "$DESK" goat2_bad "bad"
+expect "lock: a red gate fails the run" 1 "GATE FAILED"
+[ ! -e "$COL" ] && ok "lock: released after a red gate" || fail "lock: still held after a red gate"
+
+# SIGINT (Ctrl-C to the run's process group) inside the gate's wait: the child is reaped, no "unbound variable", no
+# red-gate handling, the lock is released and the checkout is back on its branch, nothing pushed.
+rm -f "$HOLD"/*; G0=$(sha "$D" goat2)
+set -m
+(cd "$DESK" && GOAT2_MERGE_TEST_GATE_HOOK="$HOOK" exec bash "$NEW_SCRIPT" goat2_c "c") > "$D/int.out" 2>&1 &
+P3=$!
+set +m
+wait_file "$HOLD/started" || fail "lock: interrupted run never reached its gate"
+CHILD=$(cat "$HOLD/child")
+kill -INT -- "-$P3"
+set +e; wait "$P3"; R3=$?; set -e
+[ "$R3" = 130 ] && ok "lock: SIGINT ends the run with 130" || { fail "lock: SIGINT rc=$R3, want 130:"; sed 's/^/    /' "$D/int.out"; }
+grep -Eq 'unbound variable|GATE FAILED|bisect' "$D/int.out" && { fail "lock: SIGINT output:"; sed 's/^/    /' "$D/int.out"; } ||
+  ok "lock: SIGINT shows no unbound variable and no red-gate handling"
+gone "$CHILD" && ok "lock: SIGINT reaps the gate's child" || { fail "lock: gate child $CHILD survived SIGINT"; kill "$CHILD" 2>/dev/null || true; }
+[ ! -e "$COL" ] && ok "lock: released after SIGINT" || fail "lock: still held after SIGINT"
+[ "$(git -C "$DESK" symbolic-ref -q --short HEAD)" = goat2 ] && [ -z "$(git -C "$DESK" status --porcelain)" ] &&
+  ok "lock: SIGINT puts the checkout back on its branch, clean" || fail "lock: checkout not restored after SIGINT"
+[ "$(sha "$D" goat2)" = "$G0" ] && ok "lock: SIGINT pushed nothing" || fail "lock: goat2 moved after SIGINT"
+
+# A lock left by a run that died (its pid is gone) is taken over.
+sleep 0 & DEAD=$!; wait "$DEAD" || true
+mkdir "$COL"; printf 'pid=%s\nhost=%s\nstart=x\nwhat=goat2_dead\n' "$DEAD" "$(hostname -s)" > "$COL/owner"
+run "$D" "$NEW_SCRIPT" "$DESK" goat2_c "c"
+expect "lock: a dead holder's lock is taken over" 0 "checkout lock: goat2_dead .* no longer runs; taking over"
+expect "lock: the run after the takeover lands" 0 "^MERGED goat2_c"
+[ ! -e "$COL" ] && ok "lock: released after the takeover run" || fail "lock: still held after the takeover run"
+
+# Something outside the landing moves HEAD under the gate (here: back to goat2, the squash's parent): the run stops, pushes nothing, leaves the checkout alone.
+G0=$(sha "$D" goat2); git -C "$DESK" checkout -q goat2; git -C "$DESK" reset -q --hard origin/goat2
+GOAT2_MERGE_TEST_GATE_HOOK="git checkout -q --detach HEAD~1" run "$D" "$NEW_SCRIPT" "$DESK" goat2_late "late"
+expect "lock: HEAD moved under the gate stops the run" 1 "^CHECKOUT CHANGED UNDER THE GATE"
+[ "$(sha "$D" goat2)" = "$G0" ] && ok "lock: nothing pushed after HEAD moved" || fail "lock: goat2 moved after a foreign HEAD move"
+[ "$(git -C "$DESK" rev-parse HEAD)" = "$G0" ] && ok "lock: the moved checkout is left as found" ||
+  fail "lock: the run changed the checkout after a foreign HEAD move"
+[ ! -e "$COL" ] && ok "lock: released after a foreign HEAD move" || fail "lock: still held after a foreign HEAD move"
+unset GOAT2_MERGE_CHECKOUT_POLL
+
+
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-lane-merge: $FAILS failure(s)"; exit 1; fi
 echo "test-lane-merge: all passed"
