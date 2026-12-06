@@ -12,6 +12,9 @@ import { ThreadMode } from '../../../../threads/ThreadMode'
 import { DEFAULT_UI } from '../../../../ui-state/uiState'
 import { useRightPanelStore } from '../../../rightPanelStore'
 import { rightPanelThreadRef } from '../rightPanel/V1ThreadRightPanel'
+import '../../../../app.css'
+import '../../../index.css'
+import '../../v1-entry.css'
 
 async function fixture() {
   const world = demoWorld()

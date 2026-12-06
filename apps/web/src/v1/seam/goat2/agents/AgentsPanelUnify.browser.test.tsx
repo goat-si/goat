@@ -170,10 +170,10 @@ it('renders a single-column Agents panel without duplicate headings, uses the st
     expect(host.textContent).not.toContain('All agents (3)')
     expect(host.textContent).not.toContain('Agents (3)')
 
-    // Full View is a compact icon button (no visible text label), keeping its accessible name.
+    // Full View displays its label alongside the icon and retains its accessible name.
     const fullViewButton = host.querySelector<HTMLButtonElement>('button[aria-label="Full View"]')
     expect(fullViewButton).not.toBeNull()
-    expect(fullViewButton?.textContent?.trim()).toBe('')
+    expect(fullViewButton?.textContent?.trim()).toBe('Full View')
     expect(fullViewButton?.querySelector('svg')).not.toBeNull()
 
     // 4. Standard V1ThreadComposer + V1ComposerEditor is mounted (no hand-rolled textarea), hiding inapplicable controls.
