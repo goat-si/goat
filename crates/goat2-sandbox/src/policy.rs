@@ -552,6 +552,16 @@ fn validate_policy_path(
                 reason: "filesystem or drive root is forbidden for write access",
             });
         }
+        if is_unix {
+            let normalized = crate::unix_paths::normalize_lexical_unix(raw);
+            if crate::unix_paths::is_static_forbidden_write_root(&normalized) {
+                return Err(SandboxError::InvalidPath {
+                    field,
+                    path: raw.to_string(),
+                    reason: "system or top-level root is forbidden for write access",
+                });
+            }
+        }
     }
 
     Ok(())

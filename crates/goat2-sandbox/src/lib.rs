@@ -7,6 +7,7 @@ pub mod limits;
 pub mod linux;
 pub mod macos;
 pub mod policy;
+mod unix_paths;
 pub mod windows;
 
 pub use error::SandboxError;
@@ -35,6 +36,49 @@ pub use linux::apply_linux;
 pub use macos::apply_seatbelt;
 #[cfg(windows)]
 pub use windows::{WindowsJobGuard, apply_windows_job, apply_windows_job_to_process};
+
+/// Pre-validate and compile the native OS sandbox plan for the current Unix
+/// platform without applying kernel restrictions yet.
+///
+/// Called by `goat2-sandbox-exec` before `clear_process_environment()` so
+/// environment-aware checks (such as `$HOME` forbidden-write-root protection)
+/// run with the inherited environment still intact, while [`apply_os_sandbox`]
+/// re-validates post-clear with `getpwuid_r` defense-in-depth right before
+/// kernel enforcement.
+#[cfg(unix)]
+pub fn validate_os_sandbox_plan(policy: &SandboxPolicy) -> Result<(), SandboxError> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = macos::compile_seatbelt_profile(policy)?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        #[cfg(target_arch = "x86_64")]
+        let arch = linux::SeccompArch::X86_64;
+        #[cfg(target_arch = "aarch64")]
+        let arch = linux::SeccompArch::Aarch64;
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            let _ = policy;
+            return Err(SandboxError::PlatformUnsupported(
+                "seccomp filter is only supported on x86_64 and aarch64 Linux",
+            ));
+        }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let _ = linux::build_linux_plan_for_pid(policy, arch, Some(std::process::id()))?;
+            Ok(())
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = policy;
+        Err(SandboxError::PlatformUnsupported(
+            "OS sandbox enforcement is only implemented for macOS, Linux, and Windows",
+        ))
+    }
+}
 
 /// Apply the native OS sandbox restriction to the current Unix process.
 ///

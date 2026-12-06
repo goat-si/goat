@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use crate::error::SandboxError;
 use crate::policy::{NetworkPolicy, SandboxPolicy, is_unix_absolute};
+use crate::unix_paths::{canonicalize_unix_path, normalize_lexical_unix, validate_unix_write_path};
 
 // Linux Landlock FS access rights (UAPI ABI v1-v3).
 pub const LANDLOCK_ACCESS_FS_EXECUTE: u64 = 1 << 0;
@@ -263,6 +264,8 @@ pub mod syscalls {
                 311, // process_vm_writev
                 62,  // kill
                 200, // tkill
+                129, // rt_sigqueueinfo
+                297, // rt_tgsigqueueinfo
                 424, // pidfd_send_signal
                 425, // io_uring_setup
                 426, // io_uring_enter
@@ -289,6 +292,8 @@ pub mod syscalls {
                 271, // process_vm_writev
                 129, // kill
                 130, // tkill
+                138, // rt_sigqueueinfo
+                240, // rt_tgsigqueueinfo
                 424, // pidfd_send_signal
                 425, // io_uring_setup
                 426, // io_uring_enter
@@ -397,7 +402,10 @@ pub fn build_linux_plan_for_pid(
     let write_access = read_access | LANDLOCK_FS_WRITE_SAFE;
 
     // Collect write paths first so a path listed in both read_paths and
-    // write_paths receives a single merged read-write rule.
+    // write_paths receives a single merged read-write rule. Validate both
+    // lexical and canonicalized targets against forbidden Unix write roots
+    // so symlinks to `/`, `/etc`, `$HOME`, etc. fail closed at plan time.
+    let mut normalized_write_paths = Vec::with_capacity(policy.write_paths.len());
     let mut write_set = BTreeSet::new();
     for path in &policy.write_paths {
         let raw = path.to_str().ok_or_else(|| SandboxError::InvalidPath {
@@ -412,7 +420,12 @@ pub fn build_linux_plan_for_pid(
                 reason: "Linux Landlock paths must be Unix absolute paths starting with '/'",
             });
         }
-        write_set.insert(path.clone());
+        let normalized = normalize_lexical_unix(raw);
+        let canonical = canonicalize_unix_path("write_paths", raw, &normalized)?;
+        validate_unix_write_path("write_paths", raw, &normalized, &canonical)?;
+        let norm_path = PathBuf::from(&normalized);
+        write_set.insert(norm_path.clone());
+        normalized_write_paths.push(norm_path);
     }
 
     let mut path_rules = Vec::new();
@@ -431,20 +444,21 @@ pub fn build_linux_plan_for_pid(
                 reason: "Linux Landlock paths must be Unix absolute paths starting with '/'",
             });
         }
-        if seen.insert(path.clone()) {
-            let writable = write_set.contains(path);
+        let norm_path = PathBuf::from(normalize_lexical_unix(raw));
+        if seen.insert(norm_path.clone()) {
+            let writable = write_set.contains(&norm_path);
             path_rules.push(LandlockPathRule {
-                path: path.clone(),
+                path: norm_path,
                 allowed_access: if writable { write_access } else { read_access },
                 writable,
             });
         }
     }
 
-    for path in &policy.write_paths {
-        if seen.insert(path.clone()) {
+    for norm_path in normalized_write_paths {
+        if seen.insert(norm_path.clone()) {
             path_rules.push(LandlockPathRule {
-                path: path.clone(),
+                path: norm_path,
                 allowed_access: write_access,
                 writable: true,
             });
@@ -682,6 +696,9 @@ pub fn apply_linux(policy: &SandboxPolicy) -> Result<(), SandboxError> {
             stage: "linux_landlock_canonicalize_path",
             source,
         })?;
+        if rule.writable {
+            crate::unix_paths::validate_resolved_write_path(&resolved)?;
+        }
         let c_path = CString::new(resolved.as_os_str().as_bytes()).map_err(|_| {
             SandboxError::InvalidPath {
                 field: "path_rules",
@@ -689,7 +706,12 @@ pub fn apply_linux(policy: &SandboxPolicy) -> Result<(), SandboxError> {
                 reason: "path contains NUL byte",
             }
         })?;
-        let raw_fd = unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+        let open_flags = if rule.writable {
+            libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW
+        } else {
+            libc::O_PATH | libc::O_CLOEXEC
+        };
+        let raw_fd = unsafe { libc::open(c_path.as_ptr(), open_flags) };
         if raw_fd < 0 {
             return Err(SandboxError::Io {
                 stage: "linux_landlock_open_path",
@@ -703,6 +725,19 @@ pub fn apply_linux(policy: &SandboxPolicy) -> Result<(), SandboxError> {
                 stage: "linux_landlock_fstat_path",
                 source: io::Error::last_os_error(),
             });
+        }
+        if rule.writable {
+            if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                return Err(SandboxError::InvalidPath {
+                    field: "write_paths",
+                    path: resolved.to_string_lossy().into_owned(),
+                    reason: "writable path was swapped to a symlink before open",
+                });
+            }
+            if let Ok(fd_path) = std::fs::read_link(format!("/proc/self/fd/{}", parent.as_raw_fd()))
+            {
+                crate::unix_paths::validate_resolved_write_path(&fd_path)?;
+            }
         }
         let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
         let allowed_access =
@@ -886,7 +921,7 @@ mod tests {
                 SECCOMP_RET_ERRNO_EPERM
             );
 
-            // kill, tkill, pidfd_send_signal are unconditionally denied.
+            // kill, tkill, rt_sigqueueinfo, rt_tgsigqueueinfo, pidfd_send_signal are unconditionally denied.
             let kill_nr = match arch {
                 SeccompArch::X86_64 => 62,
                 SeccompArch::Aarch64 => 129,
@@ -895,13 +930,100 @@ mod tests {
                 SeccompArch::X86_64 => 200,
                 SeccompArch::Aarch64 => 130,
             };
-            for nr in [kill_nr, tkill_nr, 424] {
+            let rt_sigqueueinfo_nr = match arch {
+                SeccompArch::X86_64 => 129,
+                SeccompArch::Aarch64 => 138,
+            };
+            let rt_tgsigqueueinfo_nr = match arch {
+                SeccompArch::X86_64 => 297,
+                SeccompArch::Aarch64 => 240,
+            };
+            for nr in [
+                kill_nr,
+                tkill_nr,
+                rt_sigqueueinfo_nr,
+                rt_tgsigqueueinfo_nr,
+                424,
+            ] {
                 assert_eq!(
                     eval_seccomp_bpf(ins, arch.audit_arch(), nr, 4242),
-                    SECCOMP_RET_ERRNO_EPERM
+                    SECCOMP_RET_ERRNO_EPERM,
+                    "expected EPERM for signal syscall {nr} on {arch:?}"
                 );
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn landlock_write_paths_reject_forbidden_roots_and_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // Direct lexical forbidden roots in write_paths must fail closed.
+        for forbidden in ["/etc", "/usr", "/bin", "/sbin", "/home", "/root"] {
+            let mut policy = SandboxPolicy::default();
+            policy.write_paths.push(PathBuf::from(forbidden));
+            assert!(
+                matches!(
+                    build_linux_plan_for_pid(&policy, SeccompArch::X86_64, Some(4242)),
+                    Err(SandboxError::InvalidPath {
+                        field: "write_paths",
+                        ..
+                    })
+                ),
+                "expected direct forbidden write_paths entry {forbidden:?} to fail closed"
+            );
+        }
+
+        // Symlinks resolving to `/`, `/etc`, `/root` (even if dangling), and `$HOME`
+        // in write_paths must fail closed.
+        let mut symlink_targets = vec![
+            ("link_root", PathBuf::from("/")),
+            ("link_etc", PathBuf::from("/etc")),
+            ("link_root_home", PathBuf::from("/root")),
+        ];
+        if let Some(home_os) = std::env::var_os("HOME")
+            && !home_os.is_empty()
+        {
+            let home_path = PathBuf::from(home_os);
+            if home_path.is_absolute() {
+                symlink_targets.push(("link_home", home_path));
+            }
+        }
+
+        for (name, target) in symlink_targets {
+            let link = dir.path().join(name);
+            symlink(&target, &link).unwrap();
+            let mut policy = SandboxPolicy::default();
+            policy.write_paths.push(link);
+            assert!(
+                matches!(
+                    build_linux_plan_for_pid(&policy, SeccompArch::X86_64, Some(4242)),
+                    Err(SandboxError::InvalidPath {
+                        field: "write_paths",
+                        ..
+                    })
+                ),
+                "expected write_paths symlink to {target:?} to fail closed in build_linux_plan_for_pid"
+            );
+        }
+
+        // Symlink loop in write_paths must also fail closed.
+        let loop_a = dir.path().join("loop_a");
+        let loop_b = dir.path().join("loop_b");
+        symlink(&loop_b, &loop_a).unwrap();
+        symlink(&loop_a, &loop_b).unwrap();
+        let mut loop_policy = SandboxPolicy::default();
+        loop_policy.write_paths.push(loop_a);
+        assert!(matches!(
+            build_linux_plan_for_pid(&loop_policy, SeccompArch::X86_64, Some(4242)),
+            Err(SandboxError::InvalidPath {
+                field: "write_paths",
+                ..
+            })
+        ));
     }
 
     #[test]
