@@ -161,10 +161,24 @@ export function UpdateEverythingDialog({
         setRowProgress(cleaned);
       }
     }
-    const answer = await fleetUpdateProbe(client).request(opts?.force ? { force: true, ...(opts.hosts ? { hosts: opts.hosts } : {}) } : undefined);
-    if (seq !== checkSeqRef.current) return;
-    forcedCheckRef.current = false;
-    applyAnswer(answer, opts);
+    try {
+      const answer = await fleetUpdateProbe(client).request(opts?.force ? { force: true, ...(opts.hosts ? { hosts: opts.hosts } : {}) } : undefined);
+      if (seq !== checkSeqRef.current) return;
+      applyAnswer(answer, opts);
+    } catch (cause) {
+      if (seq !== checkSeqRef.current) return;
+      setLoadingCheck(false);
+      const raw = cause instanceof Error ? cause.message : "";
+      setCheckError(
+        raw ||
+          (opts?.silent
+            ? t("fleetUpdates.dialog.checkingMoreFailed")
+            : t("fleetUpdates.dialog.checkError")),
+      );
+      if (opts?.silent) setPollStopped(true);
+    } finally {
+      if (seq === checkSeqRef.current) forcedCheckRef.current = false;
+    }
   };
 
   const applyAnswer = (answer: FleetUpdateCheckAnswer, opts?: { readonly silent?: boolean; readonly hosts?: ReadonlyArray<string> }) => {
@@ -360,9 +374,25 @@ export function UpdateEverythingDialog({
       return next;
     });
 
-    const answer = await client.fleetUpdateApply(payload);
-    applyingRef.current = false;
-    setIsApplying(false);
+    let answer: Awaited<ReturnType<typeof client.fleetUpdateApply>>;
+    try {
+      answer = await client.fleetUpdateApply(payload);
+    } catch (cause) {
+      const message = (cause instanceof Error && cause.message) || t("fleetUpdates.dialog.applyError");
+      setApplyError(message);
+      setRowProgress((prev) => {
+        const next: Record<string, RowProgressState> = { ...prev };
+        for (const id of payload.itemIds) {
+          next[id] = { status: "failed", error: message };
+        }
+        rowProgressRef.current = next;
+        return next;
+      });
+      return;
+    } finally {
+      applyingRef.current = false;
+      setIsApplying(false);
+    }
 
     if (!answer.ok) {
       if (answer.error?.code === "unknown_outcome") {
@@ -458,10 +488,21 @@ export function UpdateEverythingDialog({
       return next;
     });
 
-    const answer = await client.sshHostPrepare({
-      host: item.sshHost ?? item.hostId,
-      hostId: item.hostId,
-    });
+    let answer: Awaited<ReturnType<typeof client.sshHostPrepare>>;
+    try {
+      answer = await client.sshHostPrepare({
+        host: item.sshHost ?? item.hostId,
+        hostId: item.hostId,
+      });
+    } catch (cause) {
+      const message = (cause instanceof Error && cause.message) || t("fleetUpdates.dialog.applyError");
+      setRowProgress((prev) => {
+        const next: RowProgressMap = { ...prev, [item.id]: { status: "failed", error: message } };
+        rowProgressRef.current = next;
+        return next;
+      });
+      return;
+    }
 
     if (!answer.ok) {
       const message = answer.error?.message || t("fleetUpdates.dialog.applyError");
@@ -512,15 +553,20 @@ export function UpdateEverythingDialog({
   const handleSyncOpenCodex = async () => {
     if (!client || syncState.status === "syncing") return;
     setSyncState({ status: "syncing" });
-    const answer = await client.openCodexSync();
-    if (!answer.ok) {
-      setSyncState({
-        status: "failed",
-        message: (answer.error?.message ? localizeHostError(answer.error.message) : null) || t("fleetUpdates.dialog.syncError"),
-      });
-      return;
+    try {
+      const answer = await client.openCodexSync();
+      if (!answer.ok) {
+        setSyncState({
+          status: "failed",
+          message: (answer.error?.message ? localizeHostError(answer.error.message) : null) || t("fleetUpdates.dialog.syncError"),
+        });
+        return;
+      }
+      setSyncState({ status: "succeeded", result: answer.value });
+    } catch (cause) {
+      const raw = cause instanceof Error && cause.message ? localizeHostError(cause.message) : "";
+      setSyncState({ status: "failed", message: raw || t("fleetUpdates.dialog.syncError") });
     }
-    setSyncState({ status: "succeeded", result: answer.value });
   };
 
   return (

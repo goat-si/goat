@@ -1270,6 +1270,7 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
   const latestContentRef = useRef({ html: props.html, isFinal: props.isFinal });
   const latestThemeScriptRef = useRef("");
   const lastInjectedThemeScriptRef = useRef("");
+  const callbacksRef = useRef({ onReady, onHeightChange, onError, onFollowUp });
   const crashCountRef = useRef(0);
   const generationRef = useRef(0);
   const runtimeInjectedGenRef = useRef(-1);
@@ -1290,6 +1291,10 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
   useEffect(() => {
     latestThemeScriptRef.current = themeScript;
   }, [themeScript]);
+
+  useEffect(() => {
+    callbacksRef.current = { onReady, onHeightChange, onError, onFollowUp };
+  }, [onReady, onHeightChange, onError, onFollowUp]);
 
   // 1-time static bootstrap shell per (bridgeSecret, generation); streaming chunks NEVER change `source`.
   // Crash recovery bumps `generation`, which must hand the remounted WebView a fresh `source` object.
@@ -1432,7 +1437,7 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
   const handleProcessTerminated = useCallback(() => {
     crashCountRef.current += 1;
     if (crashCountRef.current > LIVE_VISUAL_MAX_CRASH_RECOVERIES) {
-      onError?.({
+      callbacksRef.current.onError?.({
         kind: "runtime",
         message: "Visual process terminated repeatedly.",
       });
@@ -1444,26 +1449,32 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
     setOverflow({ x: false, y: false });
     generationRef.current += 1;
     setGeneration(generationRef.current);
-  }, [onError]);
+  }, []);
 
   const handleMessage = useCallback(
     (event: WebViewMessageEvent) => {
       const message = parseLiveVisualBridgeMessage(event.nativeEvent.data, bridgeSecret);
       if (message === null) return;
+      const {
+        onReady: readyCb,
+        onHeightChange: heightChangeCb,
+        onError: errorCb,
+        onFollowUp: followUpCb,
+      } = callbacksRef.current;
       switch (message.type) {
         case "goat/ready":
           setReady(true);
-          onReady?.(message.height);
+          readyCb?.(message.height);
           break;
         case "goat/size":
           setReady(true);
-          onHeightChange?.(message.height, message.isFinal);
+          heightChangeCb?.(message.height, message.isFinal);
           break;
         case "goat/overflow":
           setOverflow({ x: message.x, y: message.y });
           break;
         case "goat/error":
-          onError?.({
+          errorCb?.({
             kind: message.kind,
             message: message.message,
             line: message.line,
@@ -1476,12 +1487,12 @@ function LiveVisualWebViewSurface(props: LiveVisualWebViewSurfaceProps) {
           break;
         case "goat/follow-up":
           if (isRecentNativeTouch(lastTouchEndAtRef.current)) {
-            onFollowUp?.(message.prompt, message.title);
+            followUpCb?.(message.prompt, message.title);
           }
           break;
       }
     },
-    [bridgeSecret, onReady, onHeightChange, onError, onFollowUp],
+    [bridgeSecret],
   );
 
   // Gesture arbitration:
@@ -1579,8 +1590,38 @@ export const LiveVisualWebView = memo(function LiveVisualWebView(props: LiveVisu
       getCachedWidgetHeight(props.id) ??
       clampLiveVisualHeight(props.initialHeight ?? LIVE_VISUAL_DEFAULT_HEIGHT),
   );
+  const heightRef = useRef(height);
+  const isFinalRef = useRef(props.isFinal);
+  const prevIdRef = useRef(props.id);
   const heightDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingHeightRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    heightRef.current = height;
+  }, [height]);
+
+  useEffect(() => {
+    isFinalRef.current = props.isFinal;
+  }, [props.isFinal]);
+
+  // Reset recycled cell state whenever LegendList rebinds this component to a different visual id.
+  useEffect(() => {
+    if (prevIdRef.current === props.id) return;
+    prevIdRef.current = props.id;
+    if (heightDebounceRef.current !== null) {
+      clearTimeout(heightDebounceRef.current);
+      heightDebounceRef.current = null;
+    }
+    pendingHeightRef.current = null;
+    const nextHeight =
+      pool.getCachedHeight(props.id) ??
+      getCachedWidgetHeight(props.id) ??
+      clampLiveVisualHeight(props.initialHeight ?? LIVE_VISUAL_DEFAULT_HEIGHT);
+    heightRef.current = nextHeight;
+    setHeight(nextHeight);
+    setRuntimeError(null);
+    setFullscreenOpen(false);
+  }, [props.id, pool, props.initialHeight]);
 
   const active = useWidgetWebViewSlot(props.id, {
     visible: effectiveVisible && !fullscreenOpen,
@@ -1600,6 +1641,7 @@ export const LiveVisualWebView = memo(function LiveVisualWebView(props: LiveVisu
 
   const commitHeight = useCallback(
     (nextHeight: number) => {
+      heightRef.current = nextHeight;
       setHeight(nextHeight);
       pool.setCachedHeight(props.id, nextHeight);
       if (pool !== mobileWidgetWebViewLru) {
@@ -1612,28 +1654,30 @@ export const LiveVisualWebView = memo(function LiveVisualWebView(props: LiveVisu
   const handleReady = useCallback(
     (measuredHeight: number) => {
       if (measuredHeight <= 0) return;
-      const next = computeSteppedStreamHeight(height, measuredHeight, props.isFinal);
-      if (next !== height) {
+      const currentHeight = heightRef.current;
+      const next = computeSteppedStreamHeight(currentHeight, measuredHeight, isFinalRef.current);
+      if (next !== currentHeight) {
         commitHeight(next);
       }
     },
-    [commitHeight, height, props.isFinal],
+    [commitHeight],
   );
 
   const handleHeightChange = useCallback(
     (measuredHeight: number, isFinal: boolean) => {
+      const currentHeight = heightRef.current;
       if (isFinal) {
         if (heightDebounceRef.current !== null) {
           clearTimeout(heightDebounceRef.current);
           heightDebounceRef.current = null;
         }
         pendingHeightRef.current = null;
-        const exact = computeSteppedStreamHeight(height, measuredHeight, true);
+        const exact = computeSteppedStreamHeight(currentHeight, measuredHeight, true);
         commitHeight(exact);
         return;
       }
-      const stepped = computeSteppedStreamHeight(height, measuredHeight, false);
-      if (stepped === height) return;
+      const stepped = computeSteppedStreamHeight(currentHeight, measuredHeight, false);
+      if (stepped === currentHeight) return;
       pendingHeightRef.current = stepped;
       if (heightDebounceRef.current === null) {
         heightDebounceRef.current = setTimeout(() => {
@@ -1645,7 +1689,7 @@ export const LiveVisualWebView = memo(function LiveVisualWebView(props: LiveVisu
         }, LIVE_VISUAL_HEIGHT_DEBOUNCE_MS);
       }
     },
-    [commitHeight, height],
+    [commitHeight],
   );
 
   const title = props.title?.trim() || "Live Visual";
@@ -1682,6 +1726,7 @@ export const LiveVisualWebView = memo(function LiveVisualWebView(props: LiveVisu
       >
         {active ? (
           <LiveVisualWebViewSurface
+            key={props.id}
             html={props.html}
             isFinal={props.isFinal}
             title={title}
@@ -1765,6 +1810,7 @@ export const LiveVisualWebView = memo(function LiveVisualWebView(props: LiveVisu
               </Pressable>
             </View>
             <LiveVisualWebViewSurface
+              key={props.id}
               html={props.html}
               isFinal={props.isFinal}
               title={title}

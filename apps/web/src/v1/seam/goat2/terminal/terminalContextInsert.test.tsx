@@ -241,4 +241,57 @@ describe("terminalContextInsert", () => {
       "Terminal context (Build line 42):\n```\nTS2322: Type mismatch\n```\n",
     ]);
   });
+
+  it("reads existing composer draft across non-English locales (TipTap editor and textarea) without hardcoding aria-label=Message (P1-2)", () => {
+    const selection: TerminalContextSelection = {
+      terminalId: "term-ko",
+      terminalLabel: "Build",
+      lineStart: 5,
+      lineEnd: 5,
+      text: "error: failed",
+    };
+
+    // 1. TipTap main composer in Korean locale (aria-label="메시지") with side-chat appearing earlier in DOM
+    document.body.innerHTML = `
+      <div data-side-chat-surface="side-1">
+        <div data-goat2-composer-editor="true" role="textbox" aria-label="메시지"></div>
+      </div>
+      <div data-chat-column="">
+        <div data-chat-composer-area="">
+          <div data-goat2-composer-editor="true" role="textbox" aria-label="메시지">기존 초안</div>
+        </div>
+      </div>
+    `;
+    const insertedEditor: string[] = [];
+    expect(
+      insertTerminalContextIntoComposer(
+        { blocked: null, send: vi.fn().mockResolvedValue(true), insert: (text) => insertedEditor.push(text) },
+        selection,
+      ),
+    ).toBe(true);
+    expect(insertedEditor).toEqual([
+      "\n\nTerminal context (Build line 5):\n```\nerror: failed\n```\n",
+    ]);
+
+    // 2. Fallback textarea in Japanese locale (aria-label="メッセージ")
+    document.body.innerHTML = `
+      <div data-chat-column="">
+        <div data-chat-composer-area="">
+          <textarea aria-label="メッセージ"></textarea>
+        </div>
+      </div>
+    `;
+    const textarea = document.querySelector<HTMLTextAreaElement>("textarea")!;
+    textarea.value = "確認してください";
+    const insertedTextarea: string[] = [];
+    expect(
+      insertTerminalContextIntoComposer(
+        { blocked: null, send: vi.fn().mockResolvedValue(true), insert: (text) => insertedTextarea.push(text) },
+        selection,
+      ),
+    ).toBe(true);
+    expect(insertedTextarea).toEqual([
+      "\n\nTerminal context (Build line 5):\n```\nerror: failed\n```\n",
+    ]);
+  });
 });

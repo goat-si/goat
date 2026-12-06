@@ -52,14 +52,26 @@ export function extractQuotedReplyText(response: unknown): string | null {
   return null;
 }
 
-function queryActiveComposerInput(): HTMLElement | null {
+const ACTIVE_COMPOSER_SELECTORS = [
+  '[data-chat-column] [data-chat-composer-area] [data-goat2-composer-editor="true"]',
+  '[data-chat-column] [data-chat-composer-area] [role="textbox"]',
+  '[data-chat-column] [data-chat-composer-area] textarea',
+  '[data-chat-column] [data-goat2-composer-editor="true"]',
+  '[data-chat-column] [role="textbox"]',
+  '[data-chat-column] textarea.goat2-input',
+  '[data-chat-column] textarea',
+  '[data-goat2-composer-editor="true"]',
+  "textarea.goat2-input",
+] as const;
+
+export function queryActiveComposerInput(): HTMLElement | null {
   if (typeof document === "undefined") return null;
-  return (
-    document.querySelector<HTMLElement>('[data-chat-column] [role="textbox"][aria-label="Message"]') ??
-    document.querySelector<HTMLElement>('[data-chat-column] textarea[aria-label="Message"]') ??
-    document.querySelector<HTMLElement>('[data-goat2-composer-editor="true"]') ??
-    document.querySelector<HTMLTextAreaElement>("textarea.goat2-input")
-  );
+  for (const selector of ACTIVE_COMPOSER_SELECTORS) {
+    for (const candidate of document.querySelectorAll<HTMLElement>(selector)) {
+      if (!candidate.closest("[data-side-chat-surface]")) return candidate;
+    }
+  }
+  return null;
 }
 
 function focusActiveComposerInput(): void {

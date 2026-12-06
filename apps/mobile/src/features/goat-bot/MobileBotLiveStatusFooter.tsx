@@ -12,7 +12,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 
-import { useReduceMotionEnabled } from "../../lib/appState";
+import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
 
@@ -85,6 +85,7 @@ export function MobileBotLiveStatusFooter(props: {
   readonly inView?: boolean;
   readonly onOpenWork: () => void;
 }) {
+  const appActive = useAppActive();
   const reducedMotion = useReduceMotionEnabled();
   const label = useScaledTextRole("label");
   const status = props.status;
@@ -109,7 +110,7 @@ export function MobileBotLiveStatusFooter(props: {
     );
   }
 
-  const animate = !reducedMotion && props.inView !== false;
+  const animate = appActive && !reducedMotion && props.inView !== false;
   return (
     <View
       testID="goat-bot-live-status"

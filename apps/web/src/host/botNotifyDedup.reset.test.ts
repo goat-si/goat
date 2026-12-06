@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Fold } from "@goat2/contracts-rs";
 import { botAnswers } from "../bot-home/botChatText.ts";
 import { botDeliveredResultAt } from "../bot-home/BotLiveStatusFooter.tsx";
+import { createBotResultWatermarks } from "./botNotifyDedup.ts";
 import { blankCard, item, line } from "./fakeHost.ts";
 import { MAX_LIVE_THREAD_LINES } from "./liveLineWindow.ts";
 import { apply, emptyState, emptyThread, type HostState } from "./store.ts";
@@ -76,5 +77,34 @@ describe("bot result watermark across a thread_reset", () => {
   it("keeps no seed for a thread whose log never had a user.notified line", () => {
     const s = run(withSub(), ev(head[0]!), ev(head[1]!), { type: "thread_reset", subId: "s1", threadId: "t", reason: "too_far_behind", epoch: "e" });
     expect(s.threads.t!.botResultSeed).toBeUndefined();
+  });
+
+  it("P1-6: hides closing chatter when thread_reset replays lines with seq <= seed.throughSeq and direct hides() settles", () => {
+    // Before reset: thread saw result(3), checkpoint(4), AND closing chatter answer(5), so seed.throughSeq === 5.
+    let s = run(withSub(), ...head.map(ev), ...replay.map(ev));
+    // thread_reset replays from checkpoint(4): [checkpoint(4), answer(5)] — all seq <= throughSeq (5)!
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "too_far_behind", epoch: "e" }, ...replay.map(ev));
+    const view = s.threads.t!;
+    expect(view.botResultSeed?.throughSeq).toBe(5);
+    expect(view.lines.map((l) => l.seq)).toEqual([4, 5]);
+    expect(createBotResultWatermarks(view.botResultSeed).hides("r-1")).toBe(true);
+    expect(botAnswers(view.lines, view.botResultSeed).map((a) => a.text)).not.toContain("전송했습니다.");
+    expect(botDeliveredResultAt(view.lines, view.botResultSeed)).toBe(RESULT_AT);
+  });
+
+  it("P1-6: keeps pre-result assistant_message visible when <= throughSeq replay starts before user.notified (no steer)", () => {
+    const preAndPost: LogLine[] = [
+      line(3, AT, { type: "checkpoint", card, fold }),
+      line(4, AT, { type: "item.completed", runId: "r-1", engineLocator: null, item: item("t", "r-1", "a-4", AT, { type: "assistant_message", messageId: "m-a-4", text: "확인하고 있어요.", streaming: false }) }),
+      line(5, RESULT_AT, { type: "user.notified", runId: "r-1", kind: "result", source: "session", text: "안녕하세요! GOAT입니다." } as never),
+      line(6, AT, { type: "item.completed", runId: "r-1", engineLocator: null, item: item("t", "r-1", "a-6", AT, { type: "assistant_message", messageId: "m-a-6", text: "전송했습니다.", streaming: false }) }),
+    ];
+    let s = run(withSub(), ...head.slice(0, 2).map(ev), ...preAndPost.map(ev));
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "too_far_behind", epoch: "e" }, ...preAndPost.map(ev));
+    const view = s.threads.t!;
+    const texts = botAnswers(view.lines, view.botResultSeed).map((a) => a.text);
+    expect(texts).toContain("확인하고 있어요.");
+    expect(texts).toContain("안녕하세요! GOAT입니다.");
+    expect(texts).not.toContain("전송했습니다.");
   });
 });

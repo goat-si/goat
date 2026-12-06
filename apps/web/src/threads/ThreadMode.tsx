@@ -236,6 +236,26 @@ const visits = new ReadVisits<ReadPosition>();
 /** Refusal reasons meaning the host does not serve mark_read at all (lane C: unavailable/not_available; the demo host). */
 const HOST_WITHOUT_READ_STATE = new Set(["not_available", "fake_host_unsupported"]);
 
+const MAIN_COMPOSER_SELECTORS = [
+  '[data-chat-column] [data-chat-composer-area] [data-goat2-composer-editor="true"]',
+  '[data-chat-column] [data-chat-composer-area] [role="textbox"]',
+  '[data-chat-column] [data-chat-composer-area] textarea',
+  '[data-chat-column] [data-goat2-composer-editor="true"]',
+  '[data-chat-column] [role="textbox"]',
+  '[data-chat-column] textarea.goat2-input',
+  '[data-chat-column] textarea',
+] as const;
+
+export function queryMainComposerInput(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  for (const selector of MAIN_COMPOSER_SELECTORS) {
+    for (const candidate of document.querySelectorAll<HTMLElement>(selector)) {
+      if (!candidate.closest("[data-side-chat-surface]")) return candidate;
+    }
+  }
+  return null;
+}
+
 export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, sidebarOpen: sidebarOpenProp, sidebarOverlay = false, onDismissOverlay, sidebarWidth: sidebarWidthProp, bellCount: bellCountProp, activityActive: activityActiveProp, onToggleActivity: onToggleActivityProp, activityShortcutLabel: activityShortcutLabelProp }: {
   ui: UiState; setUi: (p: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void; rail: ReactNode; lights: ReactNode; stamp: ReactNode; toggleSidebar: () => void;
   sidebarOpen?: boolean; sidebarOverlay?: boolean; onDismissOverlay?: () => void;
@@ -421,9 +441,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       if (key === "focus-main") {
         // PRD part3/side-chat.md section 6 (shift+Esc): from anywhere in a side chat tab back to the main composer.
         const at = document.activeElement;
-        const main =
-          document.querySelector<HTMLElement>('[data-chat-column] [role="textbox"][aria-label="Message"]') ??
-          document.querySelector<HTMLTextAreaElement>('[data-chat-column] textarea[aria-label="Message"]');
+        const main = queryMainComposerInput();
         if (!(at instanceof Element) || !at.closest("[data-side-chat-surface]") || !main) return;
         event.preventDefault();
         main.focus();
