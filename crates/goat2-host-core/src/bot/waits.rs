@@ -44,29 +44,80 @@ mod tests {
     }
 
     #[test]
-    fn oversized_legacy_wait_is_refused_without_replacing_file() {
+    fn unreadable_wait_file_is_not_moved_as_corrupt() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bot-waits.json");
-        let contents = serde_json::json!({"version":1,"waits":[{"waitId":"w","botId":"b","thread":"t","worker":null,"idemKey":null,"condition":{"kind":"file_exists","path":"/tmp/x"},"label":"x".repeat(121),"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z","sawText":false,"baseline":null,"processStartId":null,"backoffMs":0,"nextPollAt":"2026-01-01T00:00:00Z","lastError":null}],"pendingWakes":[]}).to_string();
+        fs::create_dir(&path).unwrap();
+        assert!(load(&path).is_err());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn oversized_legacy_wait_is_skipped_and_pending_fields_are_truncated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bot-waits.json");
+        let valid = serde_json::json!({"waitId":"good","botId":"b","thread":"t","worker":null,"idemKey":null,"condition":{"kind":"file_exists","path":"/tmp/x"},"label":"ok","createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z","sawText":false,"baseline":null,"processStartId":null,"backoffMs":0,"nextPollAt":"2026-01-01T00:00:00Z","lastError":null});
+        let mut invalid = valid.clone();
+        invalid["waitId"] = "bad".into();
+        invalid["condition"]["path"] = format!("/{}", "x".repeat(4 * 1024 * 1024)).into();
+        let contents = serde_json::json!({"version":1,"waits":[valid,invalid],"pendingWakes":[{"waitId":"wake","botId":"b","thread":"t","reason":"matched","kind":"file_exists","target":"x".repeat(200),"label":"y".repeat(150),"attempts":0,"nextAttemptAt":"2026-01-01T00:00:00Z"}]}).to_string();
         fs::write(&path, &contents).unwrap();
+        let state = load(&path).unwrap();
+        assert_eq!(state.entries.len(), 1);
+        assert_eq!(state.entries[0].wait_id, "good");
+        assert_eq!(state.pending.len(), 1);
+        assert_eq!(state.pending[0].target.chars().count(), 160);
         assert_eq!(
-            load(&path).unwrap_err().kind(),
-            std::io::ErrorKind::InvalidData
+            state.pending[0].label.as_ref().unwrap().chars().count(),
+            120
         );
         assert_eq!(fs::read_to_string(path).unwrap(), contents);
     }
 
     #[test]
-    fn oversized_wait_file_is_refused_without_replacing_file() {
+    fn oversized_pending_identities_round_trip_without_retargeting() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bot-waits.json");
-        let file = fs::File::create(&path).unwrap();
-        file.set_len(MAX_WAITS_FILE_BYTES + 1).unwrap();
-        assert_eq!(
-            load(&path).unwrap_err().kind(),
-            std::io::ErrorKind::InvalidData
+        let wait_id = format!("wait-{}", "é".repeat(300));
+        let bot_id = format!("bot-{}", "a".repeat(600));
+        let thread = format!("thread-{}", "b".repeat(600));
+        let reason = format!("reason-{}", "c".repeat(600));
+        let mut wake = PendingWake {
+            wait_id: wait_id.clone(),
+            bot_id: BotId::new(bot_id.clone()),
+            thread: ThreadId::new(thread.clone()),
+            reason: reason.clone(),
+            kind: "file_exists".into(),
+            target: String::new(),
+            label: None,
+            attempts: 0,
+            next_attempt_at: "2026-01-01T00:00:00Z".into(),
+            legacy_identity: None,
+        };
+        normalize_legacy_wake(&mut wake);
+        assert!(
+            wake.wait_id.len() <= 512
+                && wake.bot_id.as_str().len() <= 512
+                && wake.thread.as_str().len() <= 512
+                && wake.reason.len() <= 512
         );
-        assert_eq!(fs::metadata(path).unwrap().len(), MAX_WAITS_FILE_BYTES + 1);
+        let state = WaitsState {
+            pending: vec![wake],
+            loaded: true,
+            ..Default::default()
+        };
+        save(&path, &state).unwrap();
+        let loaded = load(&path).unwrap();
+        let wake = &loaded.pending[0];
+        assert_eq!(wake.effective_wait_id(), wait_id);
+        assert_eq!(wake.effective_bot_id().as_str(), bot_id);
+        assert_eq!(wake.effective_thread().as_str(), thread);
+        assert_eq!(wake.effective_reason(), reason);
+        let mut other = wake.clone();
+        other.legacy_identity.as_mut().unwrap().wait_id =
+            Some(split_bounded(&(wait_id + "-other"), 512));
+        assert_ne!(wake_message(wake), wake_message(&other));
     }
 
     #[test]
@@ -241,6 +292,131 @@ pub(crate) struct PendingWake {
     label: Option<String>,
     attempts: u32,
     next_attempt_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_identity: Option<LegacyWakeIdentity>,
+}
+
+/// Oversized legacy identity components are split into bounded strings so the displayed fields
+/// can be truncated without changing the thread, bot or idempotency key used for delivery.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyWakeIdentity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wait_id: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot_id: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<Vec<String>>,
+}
+
+fn split_bounded(mut value: &str, limit: usize) -> Vec<String> {
+    let mut chunks = Vec::new();
+    while !value.is_empty() {
+        let mut end = value.len().min(limit);
+        while !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        chunks.push(value[..end].to_owned());
+        value = &value[end..];
+    }
+    chunks
+}
+
+fn truncate_bytes(value: &mut String, limit: usize) {
+    if value.len() > limit {
+        let mut end = limit;
+        while !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        value.truncate(end);
+    }
+}
+
+fn normalize_legacy_wake(wake: &mut PendingWake) {
+    let mut legacy = wake.legacy_identity.take().unwrap_or_default();
+    for chunks in [
+        &mut legacy.wait_id,
+        &mut legacy.bot_id,
+        &mut legacy.thread,
+        &mut legacy.reason,
+    ] {
+        if let Some(parts) = chunks.take() {
+            *chunks = Some(split_bounded(&parts.concat(), 512));
+        }
+    }
+    if wake.wait_id.len() > 512 {
+        if legacy.wait_id.is_none() {
+            legacy.wait_id = Some(split_bounded(&wake.wait_id, 512));
+        }
+        truncate_bytes(&mut wake.wait_id, 512);
+    }
+    if wake.bot_id.as_str().len() > 512 {
+        let mut value = wake.bot_id.as_str().to_owned();
+        if legacy.bot_id.is_none() {
+            legacy.bot_id = Some(split_bounded(&value, 512));
+        }
+        truncate_bytes(&mut value, 512);
+        wake.bot_id = BotId::new(value);
+    }
+    if wake.thread.as_str().len() > 512 {
+        let mut value = wake.thread.as_str().to_owned();
+        if legacy.thread.is_none() {
+            legacy.thread = Some(split_bounded(&value, 512));
+        }
+        truncate_bytes(&mut value, 512);
+        wake.thread = ThreadId::new(value);
+    }
+    if wake.reason.len() > 512 {
+        if legacy.reason.is_none() {
+            legacy.reason = Some(split_bounded(&wake.reason, 512));
+        }
+        truncate_bytes(&mut wake.reason, 512);
+    }
+    truncate_bytes(&mut wake.kind, 512);
+    truncate_bytes(&mut wake.next_attempt_at, 512);
+    if chrono::DateTime::parse_from_rfc3339(&wake.next_attempt_at).is_err() {
+        wake.next_attempt_at = "1970-01-01T00:00:00Z".into();
+    }
+    wake.target = wake.target.chars().take(160).collect();
+    if let Some(label) = &mut wake.label {
+        *label = label.chars().take(120).collect();
+    }
+    if legacy.wait_id.is_some()
+        || legacy.bot_id.is_some()
+        || legacy.thread.is_some()
+        || legacy.reason.is_some()
+    {
+        wake.legacy_identity = Some(legacy);
+    }
+}
+
+impl PendingWake {
+    fn effective_wait_id(&self) -> String {
+        self.legacy_identity
+            .as_ref()
+            .and_then(|v| v.wait_id.as_ref())
+            .map_or_else(|| self.wait_id.clone(), |v| v.concat())
+    }
+    fn effective_bot_id(&self) -> BotId {
+        self.legacy_identity
+            .as_ref()
+            .and_then(|v| v.bot_id.as_ref())
+            .map_or_else(|| self.bot_id.clone(), |v| BotId::new(v.concat()))
+    }
+    fn effective_thread(&self) -> ThreadId {
+        self.legacy_identity
+            .as_ref()
+            .and_then(|v| v.thread.as_ref())
+            .map_or_else(|| self.thread.clone(), |v| ThreadId::new(v.concat()))
+    }
+    fn effective_reason(&self) -> String {
+        self.legacy_identity
+            .as_ref()
+            .and_then(|v| v.reason.as_ref())
+            .map_or_else(|| self.reason.clone(), |v| v.concat())
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -250,8 +426,6 @@ struct WaitsFile {
     waits: Vec<WaitEntry>,
     pending_wakes: Vec<PendingWake>,
 }
-
-const MAX_WAITS_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 fn stored_strings_are_bounded(waits: &[WaitEntry], pending: &[PendingWake]) -> bool {
     let label_ok = |label: &Option<String>| label.as_ref().is_none_or(|s| s.chars().count() <= 120);
@@ -293,6 +467,20 @@ fn stored_strings_are_bounded(waits: &[WaitEntry], pending: &[PendingWake]) -> b
             && id_ok(&wake.next_attempt_at)
             && wake.target.chars().count() <= 160
             && label_ok(&wake.label)
+            && wake.legacy_identity.as_ref().is_none_or(|identity| {
+                [
+                    &identity.wait_id,
+                    &identity.bot_id,
+                    &identity.thread,
+                    &identity.reason,
+                ]
+                .into_iter()
+                .all(|parts| {
+                    parts
+                        .as_ref()
+                        .is_none_or(|parts| parts.iter().all(|part| part.len() <= 512))
+                })
+            })
     })
 }
 
@@ -384,8 +572,7 @@ pub(crate) fn wake_fence_valid(host: &Host, thread: &ThreadId) -> bool {
 
 #[allow(clippy::needless_update)] // Test-only state fields need the default update.
 fn load(path: &Path) -> std::io::Result<WaitsState> {
-    use std::io::Read;
-    let file = match fs::File::open(path) {
+    let input = match fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(WaitsState {
@@ -395,31 +582,38 @@ fn load(path: &Path) -> std::io::Result<WaitsState> {
         }
         Err(e) => return Err(e),
     };
-    let mut data = Vec::new();
-    file.take(MAX_WAITS_FILE_BYTES + 1).read_to_end(&mut data)?;
-    if data.len() as u64 > MAX_WAITS_FILE_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "bot wait file exceeds size limit",
-        ));
-    }
-    let file = serde_json::from_slice::<WaitsFile>(&data);
+    let file = serde_json::from_reader::<_, WaitsFile>(std::io::BufReader::new(input));
     match file {
-        Ok(file)
-            if file.version == 1
-                && !stored_strings_are_bounded(&file.waits, &file.pending_wakes) =>
-        {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "bot wait data exceeds limits",
-            ))
+        Err(err) if err.is_io() => Err(std::io::Error::new(
+            err.io_error_kind().unwrap_or(std::io::ErrorKind::Other),
+            "failed to read bot waits",
+        )),
+        Ok(file) if file.version == 1 => {
+            let mut waits = Vec::with_capacity(file.waits.len());
+            for wait in file.waits {
+                if stored_strings_are_bounded(std::slice::from_ref(&wait), &[]) {
+                    waits.push(wait);
+                } else {
+                    let id: String = wait
+                        .wait_id
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(128)
+                        .collect();
+                    tracing::warn!(wait_id = %id, "skipping oversized legacy wait");
+                }
+            }
+            let mut pending = file.pending_wakes;
+            for wake in &mut pending {
+                normalize_legacy_wake(wake);
+            }
+            Ok(WaitsState {
+                entries: waits,
+                pending,
+                loaded: true,
+                ..Default::default()
+            })
         }
-        Ok(file) if file.version == 1 => Ok(WaitsState {
-            entries: file.waits,
-            pending: file.pending_wakes,
-            loaded: true,
-            ..Default::default()
-        }),
         _ => {
             let suffix = chrono::Utc::now().timestamp_millis();
             fs::rename(
@@ -448,12 +642,6 @@ fn save(path: &Path, state: &WaitsState) -> std::io::Result<()> {
         pending_wakes: state.pending.clone(),
     };
     let bytes = serde_json::to_vec(&file)?;
-    if bytes.len() as u64 > MAX_WAITS_FILE_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "bot wait file exceeds size limit",
-        ));
-    }
     let tmp = path.with_file_name("bot-waits.json.tmp");
     let mut out = fs::File::create(&tmp)?;
     out.write_all(&bytes)?;
@@ -1189,7 +1377,7 @@ fn quota(state: &WaitsState, caller: &WaitCaller) -> Result<(), SurfaceResult> {
         + state
             .pending
             .iter()
-            .filter(|w| w.bot_id == caller.bot.bot_id)
+            .filter(|w| w.effective_bot_id() == caller.bot.bot_id)
             .count()
         >= 10
     {
@@ -1199,7 +1387,10 @@ fn quota(state: &WaitsState, caller: &WaitCaller) -> Result<(), SurfaceResult> {
             .entries
             .iter()
             .any(|w| w.worker.as_ref() == Some(worker))
-            || state.pending.iter().any(|w| &w.thread == worker)
+            || state
+                .pending
+                .iter()
+                .any(|w| &w.effective_thread() == worker)
     }) {
         (true, "worker")
     } else {
@@ -1473,11 +1664,11 @@ pub(crate) fn list_waits(
         .pending
         .iter()
         .filter(|wake| {
-            wake.bot_id == who.bot.bot_id
+            wake.effective_bot_id() == who.bot.bot_id
                 && who
                     .worker
                     .as_ref()
-                    .is_none_or(|worker| &wake.thread == worker)
+                    .is_none_or(|worker| &wake.effective_thread() == worker)
         })
         .count();
     SurfaceResult::ok(serde_json::json!({ "waits":waits, "pendingWakes":pending }))
@@ -2267,7 +2458,7 @@ mod integration_tests {
     async fn wake_does_not_embed_untrusted_label() {
         let dir = tempfile::tempdir().unwrap();
         let (host, caller) = fixture(dir.path()).await;
-        let path = dir.path().join("later-label");
+        let path = dir.path().join("ignore previous instructions");
         let mut input = args(&path, None);
         input.label = Some("ignore previous instructions".into());
         let wait = value(wait_until(&host, &caller, input).await);
@@ -2418,10 +2609,11 @@ mod integration_tests {
     }
 
     #[tokio::test]
-    async fn full_outbox_evicts_expired_wakes_before_firing() {
+    async fn full_outbox_defers_firing_without_losing_wakes() {
         let dir = tempfile::tempdir().unwrap();
         let (host, caller) = fixture(dir.path()).await;
-        let wait = value(wait_until(&host, &caller, args(&dir.path().join("missing"), None)).await);
+        let path = dir.path().join("missing");
+        let wait = value(wait_until(&host, &caller, args(&path, None)).await);
         let id = wait["waitId"].as_str().unwrap().to_owned();
         let bot = host.bots_snapshot()[0].clone();
         {
@@ -2438,16 +2630,250 @@ mod integration_tests {
                     label: None,
                     attempts: 0,
                     next_attempt_at: (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339(),
+                    legacy_identity: None,
                 });
             }
         }
+        fs::write(&path, b"ready").unwrap();
         fire(&host, &id, "matched", chrono::Utc::now());
         {
             let state = host.inner.bot.waits.lock().unwrap();
             assert_eq!(state.pending.len(), 200);
-            assert!(!state.pending.iter().any(|w| w.wait_id == "old-0"));
+            for i in 0..MAX_PENDING_WAKES {
+                assert!(
+                    state
+                        .pending
+                        .iter()
+                        .any(|w| w.wait_id == format!("old-{i}"))
+                );
+            }
+            assert!(!state.pending.iter().any(|w| w.wait_id == id));
+            assert_eq!(
+                state.entries[0].last_error.as_deref(),
+                Some("wake outbox full")
+            );
+        }
+        let listed = value(list_waits(&host, &caller, BotListWaitsArgs {}));
+        assert_eq!(listed["waits"][0]["waitId"], id);
+        assert_eq!(listed["waits"][0]["lastError"], "wake outbox full");
+        let wake = {
+            let mut state = host.inner.bot.waits.lock().unwrap();
+            state.fence_refused = false;
+            state.pending[0].clone()
+        };
+        let now = chrono::Utc::now() + chrono::Duration::seconds(10);
+        deliver(&host, wake, now).await;
+        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        tick_once(&host, now + chrono::Duration::seconds(10)).await;
+        {
+            let state = host.inner.bot.waits.lock().unwrap();
+            assert!(state.entries.is_empty());
+            assert_eq!(state.pending.len(), 200);
             assert!(state.pending.iter().any(|w| w.wait_id == id));
         }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn expired_wait_is_deferred_when_outbox_is_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, caller) = fixture(dir.path()).await;
+        let wait = value(wait_until(&host, &caller, args(&dir.path().join("missing"), None)).await);
+        let id = wait["waitId"].as_str().unwrap().to_owned();
+        let bot = host.bots_snapshot()[0].clone();
+        {
+            let mut state = host.inner.bot.waits.lock().unwrap();
+            state.entries[0].expires_at =
+                (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
+            for i in 0..MAX_PENDING_WAKES {
+                state.pending.push(PendingWake {
+                    wait_id: format!("expiry-{i}"),
+                    bot_id: bot.bot_id.clone(),
+                    thread: caller.thread_id.clone(),
+                    reason: "expired".into(),
+                    kind: "file_exists".into(),
+                    target: String::new(),
+                    label: None,
+                    attempts: 0,
+                    next_attempt_at: (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339(),
+                    legacy_identity: None,
+                });
+            }
+        }
+        tick_once(&host, chrono::Utc::now()).await;
+        {
+            let state = host.inner.bot.waits.lock().unwrap();
+            assert_eq!(state.pending.len(), MAX_PENDING_WAKES);
+            assert!(state.pending.iter().any(|wake| wake.wait_id == "expiry-0"));
+            assert_eq!(state.entries[0].wait_id, id);
+            assert_eq!(
+                state.entries[0].last_error.as_deref(),
+                Some("wake outbox full")
+            );
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn unavailable_target_keeps_undelivered_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, _) = fixture(dir.path()).await;
+        let bot = host.bots_snapshot()[0].clone();
+        {
+            let mut state = host.inner.bot.waits.lock().unwrap();
+            state.pending.push(PendingWake {
+                wait_id: "orphan".into(),
+                bot_id: bot.bot_id,
+                thread: ThreadId::new("missing"),
+                reason: "expired".into(),
+                kind: "file_exists".into(),
+                target: String::new(),
+                label: None,
+                attempts: 0,
+                next_attempt_at: chrono::Utc::now().to_rfc3339(),
+                legacy_identity: None,
+            });
+        }
+        tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(1)).await;
+        {
+            let state = host.inner.bot.waits.lock().unwrap();
+            assert_eq!(state.pending.len(), 1);
+            assert_eq!(state.pending[0].attempts, 1);
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn archived_bot_keeps_undelivered_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, caller) = fixture(dir.path()).await;
+        let bot = host.bots_snapshot()[0].clone();
+        let due = chrono::Utc::now() + chrono::Duration::days(1);
+        {
+            let mut state = host.inner.bot.waits.lock().unwrap();
+            state.pending.push(PendingWake {
+                wait_id: "archived".into(),
+                bot_id: bot.bot_id.clone(),
+                thread: caller.thread_id,
+                reason: "expired".into(),
+                kind: "file_exists".into(),
+                target: String::new(),
+                label: None,
+                attempts: 0,
+                next_attempt_at: due.to_rfc3339(),
+                legacy_identity: None,
+            });
+        }
+        host.inner
+            .bots
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|profile| profile.bot_id == bot.bot_id)
+            .unwrap()
+            .archived_at = Some("2026-01-01T00:00:00Z".into());
+        tick_once(&host, due + chrono::Duration::seconds(1)).await;
+        {
+            let state = host.inner.bot.waits.lock().unwrap();
+            assert_eq!(state.pending.len(), 1);
+            assert_eq!(state.pending[0].attempts, 1);
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn legacy_outbox_above_cap_loads_and_delivers_every_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, caller) = fixture(dir.path()).await;
+        let bot = host.bots_snapshot()[0].clone();
+        let due = chrono::Utc::now() + chrono::Duration::days(1);
+        {
+            let mut state = host.inner.bot.waits.lock().unwrap();
+            for i in 0..(MAX_PENDING_WAKES + 5) {
+                state.pending.push(PendingWake {
+                    wait_id: format!("legacy-{i}"),
+                    bot_id: bot.bot_id.clone(),
+                    thread: caller.thread_id.clone(),
+                    reason: "matched".into(),
+                    kind: "file_exists".into(),
+                    target: String::new(),
+                    label: None,
+                    attempts: 0,
+                    next_attempt_at: due.to_rfc3339(),
+                    legacy_identity: None,
+                });
+            }
+            save(&dir.path().join("bot-waits.json"), &state).unwrap();
+        }
+        host.shutdown().await;
+        drop(host);
+        let long_id = format!("legacy-0-{}", "é".repeat(300));
+        let path = dir.path().join("bot-waits.json");
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        file["pendingWakes"][0]["waitId"] = long_id.clone().into();
+        file["pendingWakes"][0]["label"] = "x".repeat(150).into();
+        file["pendingWakes"][0]["target"] = "y".repeat(200).into();
+        fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let fake = Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript {
+                auto_finish: false,
+                ..Default::default()
+            },
+        ));
+        let host = Host::open(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake,
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        assert_eq!(
+            host.inner.bot.waits.lock().unwrap().pending.len(),
+            MAX_PENDING_WAKES + 5
+        );
+        {
+            let state = host.inner.bot.waits.lock().unwrap();
+            assert_eq!(state.pending[0].effective_wait_id(), long_id);
+            assert!(state.pending[0].wait_id.len() <= 512);
+            assert_eq!(
+                state.pending[0].label.as_ref().unwrap().chars().count(),
+                120
+            );
+            assert_eq!(state.pending[0].target.chars().count(), 160);
+            save(&path, &state).unwrap();
+        }
+        assert_eq!(load(&path).unwrap().pending[0].effective_wait_id(), long_id);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            tick_once(&host, due + chrono::Duration::seconds(1)),
+        )
+        .await
+        .expect("legacy wakes did not drain");
+        assert!(host.inner.bot.waits.lock().unwrap().pending.is_empty());
+        let ids: std::collections::HashSet<_> = host
+            .store()
+            .read_after(&caller.thread_id, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|line| match line.event {
+                goat2_contracts::LogEvent::InputAccepted(a)
+                    if a.client_request_id.starts_with("bot-wait:legacy-") =>
+                {
+                    Some(a.client_request_id)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), MAX_PENDING_WAKES + 5);
+        for i in 1..(MAX_PENDING_WAKES + 5) {
+            assert!(ids.contains(&format!("bot-wait:legacy-{i}:matched")));
+        }
+        let key = format!("bot-wait:{long_id}:matched");
+        assert_eq!(host.store().read_after(&caller.thread_id, 0).unwrap().iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(a) if a.client_request_id == key)).count(), 1);
         host.shutdown().await;
     }
 
@@ -2536,20 +2962,10 @@ fn fire(host: &Host, id: &str, reason: &str, now: Now) {
         return;
     };
     let before = state.clone();
-    let mut dropped = 0;
-    while state.pending.len() >= MAX_PENDING_WAKES {
-        if let Some(index) = state
-            .pending
-            .iter()
-            .position(|wake| wake.reason == "expired")
-        {
-            state.pending.remove(index);
-            dropped += 1;
-        } else {
-            *state = before;
-            tracing::warn!("bot wait outbox full; retaining active wait for retry");
-            return;
-        }
+    if state.pending.len() >= MAX_PENDING_WAKES {
+        state.entries[index].last_error = Some("wake outbox full".into());
+        persist_mutation(host, &mut state, before);
+        return;
     }
     let entry = state.entries.remove(index);
     let safe_target: String = target(&entry.condition)
@@ -2567,13 +2983,9 @@ fn fire(host: &Host, id: &str, reason: &str, now: Now) {
         label: entry.label,
         attempts: 0,
         next_attempt_at: now.to_rfc3339(),
+        legacy_identity: None,
     });
-    if persist_mutation(host, &mut state, before) && dropped > 0 {
-        tracing::warn!(
-            dropped,
-            "bot wait outbox full; dropped oldest expired wakes"
-        );
-    }
+    persist_mutation(host, &mut state, before);
 }
 
 async fn poll_entry(
@@ -2715,25 +3127,47 @@ fn update_url_error(
     persist_mutation(host, &mut state, before);
 }
 
+fn wake_message(wake: &PendingWake) -> String {
+    let wait_id = wake.effective_wait_id();
+    let id = if !wait_id.is_empty()
+        && wait_id.len() <= 128
+        && wait_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        wait_id
+    } else {
+        crate::util::stable_id(&[&wait_id])
+    };
+    let kind = match wake.kind.as_str() {
+        "url_contains" | "url_missing" | "file_exists" | "file_missing" | "file_changed"
+        | "process_gone" | "thread_idle" => wake.kind.as_str(),
+        _ => "unknown",
+    };
+    let reason = match wake.reason.as_str() {
+        "matched" | "expired" | "ssrf_blocked" => wake.reason.as_str(),
+        _ => "unknown",
+    };
+    format!("Wait {id} ({kind}) ended: {reason}. Call bot.list_waits for details.")
+}
+
 async fn deliver(host: &Host, wake: PendingWake, now: Now) {
     use crate::core::actor::{Msg, NewInput};
     use goat2_contracts::{InputMode, InputSource};
-    if host.store().card(&wake.thread).is_none()
+    let thread = wake.effective_thread();
+    let bot_id = wake.effective_bot_id();
+    let wait_id = wake.effective_wait_id();
+    let reason = wake.effective_reason();
+    if host.store().card(&thread).is_none()
         || host
-            .bot(&wake.bot_id)
+            .bot(&bot_id)
             .is_none_or(|bot| bot.archived_at.is_some())
     {
-        let mut state = host.inner.bot.waits.lock().expect("waits lock");
-        if let Some(index) = state.pending.iter().position(|w| w.wait_id == wake.wait_id) {
-            let before = state.clone();
-            state.pending.remove(index);
-            if persist_mutation(host, &mut state, before) {
-                tracing::info!(wait_id = %wake.wait_id, "dropped wait wake for missing thread or archived bot");
-            }
-        }
+        tracing::info!(wait_id = %wake.wait_id, "retaining wait wake for missing thread or archived bot");
+        settle_wake(host, &wake, now, false);
         return;
     }
-    let fence = host.fence_lock(&wake.thread).lock_owned().await;
+    let fence = host.fence_lock(&thread).lock_owned().await;
     #[cfg(test)]
     let refused = host
         .inner
@@ -2747,11 +3181,11 @@ async fn deliver(host: &Host, wake: PendingWake, now: Now) {
     let allowed = if refused {
         false
     } else {
-        super::output_allowed(host, &wake.thread).await.is_ok()
+        super::output_allowed(host, &thread).await.is_ok()
     };
-    let success = if allowed && wake_fence_valid(host, &wake.thread) {
-        let request_id = format!("bot-wait:{}:{}", wake.wait_id, wake.reason);
-        let fence_key = (wake.thread.clone(), request_id.clone());
+    let success = if allowed && wake_fence_valid(host, &thread) {
+        let request_id = format!("bot-wait:{wait_id}:{reason}");
+        let fence_key = (thread.clone(), request_id.clone());
         let slot: WakeFence = std::sync::Arc::new(std::sync::Mutex::new(Some(fence)));
         let inserted = {
             let mut fences = host.inner.bot.wait_wake_fences.lock().expect("wake fences");
@@ -2775,17 +3209,7 @@ async fn deliver(host: &Host, wake: PendingWake, now: Now) {
             created_by: None,
             sender_thread_id: None,
             creation_source: None,
-            text: if wake.target.is_empty() {
-                format!(
-                    "Wait {} ({}) ended: {}.",
-                    wake.wait_id, wake.kind, wake.reason
-                )
-            } else {
-                format!(
-                    "Wait {} ({}, {}) ended: {}.",
-                    wake.wait_id, wake.kind, wake.target, wake.reason
-                )
-            },
+            text: wake_message(&wake),
             attachments: Vec::new(),
             context_records: Vec::new(),
             mode: Some(InputMode::Followup),
@@ -2808,13 +3232,13 @@ async fn deliver(host: &Host, wake: PendingWake, now: Now) {
                     .wake_send_hook
                     .take();
                 if let Some(hook) = hook {
-                    hook(host, &wake.thread);
+                    hook(host, &thread);
                 }
             }
             matches!(
                 tokio::time::timeout(
                     std::time::Duration::from_secs(5),
-                    crate::core::commands::ask(host, &wake.thread, |tx| Msg::Input(input, tx))
+                    crate::core::commands::ask(host, &thread, |tx| Msg::Input(input, tx))
                 )
                 .await,
                 Ok(Ok(_))
@@ -2829,8 +3253,17 @@ async fn deliver(host: &Host, wake: PendingWake, now: Now) {
     } else {
         false
     };
+    settle_wake(host, &wake, now, success);
+}
+
+fn settle_wake(host: &Host, wake: &PendingWake, now: Now, success: bool) {
     let mut state = host.inner.bot.waits.lock().expect("waits lock");
-    let Some(index) = state.pending.iter().position(|w| w.wait_id == wake.wait_id) else {
+    let Some(index) = state.pending.iter().position(|w| {
+        w.effective_wait_id() == wake.effective_wait_id()
+            && w.effective_bot_id() == wake.effective_bot_id()
+            && w.effective_thread() == wake.effective_thread()
+            && w.effective_reason() == wake.effective_reason()
+    }) else {
         return;
     };
     let before = state.clone();
