@@ -27,11 +27,22 @@ import (
 
 // Service limits (contract "Services").
 const (
-	maxServices   = 8
-	maxDeliveries = 128
+	maxServices      = 8
+	maxDeliveries    = 512
+	maxDeliveriesCap = 1024
 	// answerCap bounds line 2 up to its LF; a well-formed line 2 is 88 bytes.
 	answerCap = 128
 )
+
+func clampMaxDeliveries(v int) int {
+	if v <= 0 {
+		return maxDeliveries
+	}
+	if v > maxDeliveriesCap {
+		return maxDeliveriesCap
+	}
+	return v
+}
 
 // Local delivery deadlines (variables for tests).
 var (
@@ -110,13 +121,21 @@ type serviceReg struct {
 
 // serviceBook holds the registrations. Its mutex is a leaf: nothing is called while it is held.
 type serviceBook struct {
-	mu       sync.Mutex
-	byName   map[string]*serviceReg
-	inflight int
-	logged   map[string]time.Time
+	mu            sync.Mutex
+	byName        map[string]*serviceReg
+	inflight      int
+	maxDeliveries int
+	logged        map[string]time.Time
 	// phones are the held phone slots (phoneslots.go); onPhones is the PhoneSlots test hook.
 	phones   phoneCounts
 	onPhones func(total int)
+}
+
+func (b *serviceBook) deliveryLimit() int {
+	if b.maxDeliveries > 0 {
+		return b.maxDeliveries
+	}
+	return maxDeliveries
 }
 
 var errTooManyServices = fmt.Errorf("this node already holds %d service names", maxServices)
@@ -193,7 +212,7 @@ func (b *serviceBook) uncommit(reg *serviceReg, c net.Conn) {
 func (b *serviceBook) acquire() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.inflight >= maxDeliveries {
+	if b.inflight >= b.deliveryLimit() {
 		return false
 	}
 	b.inflight++

@@ -34,7 +34,7 @@ const (
 	FirstMessageMax = 4096
 	RelayHeadroom   = 64 << 10
 	PendingMax      = 128
-	ActiveMax       = 256
+	ActiveMax       = 512
 	challengeLen    = 32
 	answerLen       = 96
 	// queueSlack is what a socket's outbound queue may hold past the contract windows (pongs).
@@ -250,7 +250,7 @@ type Server struct {
 // Default caps.
 const (
 	DefaultMaxSockets         = 4096
-	DefaultMaxPerIP           = 512
+	DefaultMaxPerIP           = 1024
 	DefaultMaxUnauthPerNode   = 4
 	DefaultMaxQueued          = 192 << 20
 	DefaultMaxQueuedPerSource = 16 << 20

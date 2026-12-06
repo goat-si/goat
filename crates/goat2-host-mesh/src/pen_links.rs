@@ -33,7 +33,7 @@ use goat2_contracts::{
 };
 use goat2_fleet::admission::DrainState;
 use goat2_fleet::{FleetMachineTelemetry, RelayTrafficCounters};
-use goat2_mesh::connect::DialRank;
+use goat2_mesh::connect::{DialRank, slots_for_mesh_size};
 use goat2_mesh::link::{CardConn, CardSource, LinkError, SourceFrame};
 use goat2_mesh::pen::{
     DirectClass, PathWatch, PenChannel, PenNode, PenPath, ServiceTarget, SnapshotMember,
@@ -1246,6 +1246,9 @@ struct PeerRelayState {
     bytes_in: u64,
     bytes_out: u64,
     active_path: Option<MachinePath>,
+    /// Most recently observed local path (direct vs relay), preserved across disconnects as a
+    /// `DialRank` hint for subsequent reconnects/probes without affecting active link telemetry.
+    last_known_path: Option<MachinePath>,
     active_relay_url: Option<String>,
     /// The address class of a direct active path, when Pen named one.
     active_direct_route: Option<DirectRoute>,
@@ -1932,6 +1935,7 @@ impl PenLinks {
             && entry.active_path != Some(MachinePath::Direct)
         {
             entry.active_path = Some(MachinePath::Relay);
+            entry.last_known_path = Some(MachinePath::Relay);
             entry.active_relay_url = Some(url);
         }
     }
@@ -1952,9 +1956,11 @@ impl PenLinks {
         let entry = map.entry(pen_node_id.to_owned()).or_default();
         if relayed {
             entry.active_path = Some(MachinePath::Relay);
+            entry.last_known_path = Some(MachinePath::Relay);
             entry.active_relay_url = relay_url.filter(|u| !u.trim().is_empty());
         } else {
             entry.active_path = Some(MachinePath::Direct);
+            entry.last_known_path = Some(MachinePath::Direct);
             entry.active_relay_url = None;
         }
         entry.active_direct_route = None;
@@ -1972,17 +1978,60 @@ impl PenLinks {
         match path {
             PenPath::Relay(url) => {
                 entry.active_path = Some(MachinePath::Relay);
+                entry.last_known_path = Some(MachinePath::Relay);
                 entry.active_relay_url = url.clone().filter(|u| !u.trim().is_empty());
                 entry.active_direct_route = None;
             }
             PenPath::Direct(class) => {
                 entry.active_path = Some(MachinePath::Direct);
+                entry.last_known_path = Some(MachinePath::Direct);
                 entry.active_relay_url = None;
                 entry.active_direct_route = match class {
                     DirectClass::Lan => Some(DirectRoute::Lan),
                     DirectClass::Tailscale => Some(DirectRoute::Tailscale),
                     DirectClass::Other => None,
                 };
+            }
+        }
+    }
+
+    /// Record a probe-observed path hint for `DialRank` prioritization without mutating active
+    /// link telemetry counters.
+    fn record_observed_path_hint(&self, pen_node_id: &str, path: &PenPath) {
+        let mut map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let entry = map.entry(pen_node_id.to_owned()).or_default();
+        entry.last_known_path = Some(match path {
+            PenPath::Relay(_) => MachinePath::Relay,
+            PenPath::Direct(_) => MachinePath::Direct,
+        });
+    }
+
+    /// Dial priority for a Pen node: known-relayed peers yield to direct/unknown peers behind the
+    /// shared [`DialGate`] so LAN/Tailscale peers are not starved behind slower relayed setups.
+    pub fn dial_rank_for_node(&self, pen_node_id: &str) -> DialRank {
+        let map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = map.get(pen_node_id) else {
+            return DialRank::Direct;
+        };
+        match entry
+            .active_path
+            .as_ref()
+            .or(entry.last_known_path.as_ref())
+        {
+            Some(MachinePath::Relay) => DialRank::Relayed,
+            Some(MachinePath::Direct) => DialRank::Direct,
+            Some(MachinePath::Unknown(_)) | None => {
+                if entry.reported_relay_url.is_some() {
+                    DialRank::Relayed
+                } else {
+                    DialRank::Direct
+                }
             }
         }
     }
@@ -2338,6 +2387,16 @@ impl PenLinks {
             if self.stopped.load(Ordering::SeqCst) {
                 return;
             }
+            let peer_count = {
+                let mut unique = HashSet::with_capacity(members.len());
+                for m in members {
+                    if m.node_id != self.self_id {
+                        unique.insert(m.node_id.as_str());
+                    }
+                }
+                unique.len()
+            };
+            self.links.gate().resize(slots_for_mesh_size(peer_count));
             let (gone, rotated, current_nodes) = {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
                 let now: HashMap<&str, &SnapshotMember> = members
@@ -2380,6 +2439,7 @@ impl PenLinks {
                                 Arc::downgrade(self),
                                 info.clone(),
                                 existing.member_gen,
+                                peer_count,
                             ));
                             if let Some(device) = self.bindings.device_of(node) {
                                 self.links.remove(&device);
@@ -2397,8 +2457,12 @@ impl PenLinks {
                         let seq = self.next_activity_seq();
                         let member_gen = self.next_gen();
                         let link_gen = self.next_gen();
-                        let task =
-                            tokio::spawn(member(Arc::downgrade(self), info.clone(), member_gen));
+                        let task = tokio::spawn(member(
+                            Arc::downgrade(self),
+                            info.clone(),
+                            member_gen,
+                            peer_count,
+                        ));
                         held.insert(
                             node.to_owned(),
                             Member {
@@ -4400,7 +4464,8 @@ impl PenLinks {
             link_gen,
             pen_links: Arc::downgrade(self),
         };
-        if let Err(err) = self.links.add(machine, source, DialRank::Direct) {
+        let rank = self.dial_rank_for_node(&info.node_id);
+        if let Err(err) = self.links.add(machine, source, rank) {
             match err {
                 AttachError::Attached => tracing::warn!(
                     node = %info.node_id,
@@ -4819,7 +4884,12 @@ impl PenLinks {
             for (node_id, m) in held.iter_mut().filter(|(n, _)| nodes.contains(&n.as_str())) {
                 m.member_gen = self.next_gen();
                 m.task.abort();
-                m.task = tokio::spawn(member(Arc::downgrade(self), m.info.clone(), m.member_gen));
+                m.task = tokio::spawn(member(
+                    Arc::downgrade(self),
+                    m.info.clone(),
+                    m.member_gen,
+                    nodes.len(),
+                ));
                 updated.push((node_id.clone(), m.member_gen));
             }
         }
@@ -5304,14 +5374,81 @@ async fn unlinked_probe_loop(
     }
 }
 
+/// Upper bound on an unbound `member()` probe's randomized initial jitter.
+///
+/// Small meshes (`peers < 4`) return `Duration::ZERO` so interactive single-peer pairing stays
+/// immediate; larger fleets spread simultaneous probes over `0..=FIRST_DIAL_JITTER * min(peers/4, 16)`
+/// (up to 4 s at 64+ peers) to avoid stampeding `DialGate`.
+fn member_probe_initial_jitter_max(peer_count: usize) -> Duration {
+    let scale = (peer_count / 4).min(16) as u32;
+    goat2_mesh::link::FIRST_DIAL_JITTER.saturating_mul(scale)
+}
+
+fn member_probe_initial_jitter(peer_count: usize, random: f64) -> Duration {
+    let max = member_probe_initial_jitter_max(peer_count);
+    if max.is_zero() {
+        return Duration::ZERO;
+    }
+    let r = if random.is_nan() {
+        0.0
+    } else {
+        random.clamp(0.0, 1.0)
+    };
+    max.mul_f64(r)
+}
+
 /// One member: learn and check its machine (a probe dial through the gate, unless its binding is known);
 /// once bound, reconcile against UI interest (a refused member is tried again later and stays refused until forgotten).
 /// Holds only a [Weak] reference across sleeps so it never prevents [PenLinks] from dropping.
-async fn member(weak: Weak<PenLinks>, info: SnapshotMember, member_gen: u64) {
+async fn member(weak: Weak<PenLinks>, info: SnapshotMember, member_gen: u64, peer_count: usize) {
     let target = ServiceTarget {
         node_id: info.node_id.clone(),
         noise_pub: info.noise_pub.clone(),
     };
+    let initial_wait = weak.upgrade().and_then(|links| {
+        if links.stopped.load(Ordering::SeqCst) || links.bindings.device_of(&info.node_id).is_some()
+        {
+            return None;
+        }
+        let jitter = member_probe_initial_jitter(peer_count, rand::random());
+        if jitter.is_zero() {
+            None
+        } else {
+            Some((jitter, links.state_tx.subscribe()))
+        }
+    });
+    if let Some((jitter, mut changed)) = initial_wait {
+        let sleep = tokio::time::sleep(jitter);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                _ = &mut sleep => break,
+                res = changed.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                    let Some(links) = weak.upgrade() else {
+                        return;
+                    };
+                    if links.stopped.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let still_current = links
+                        .members
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get(&info.node_id)
+                        .is_some_and(|m| m.member_gen == member_gen);
+                    if !still_current {
+                        return;
+                    }
+                    if links.bindings.device_of(&info.node_id).is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
     let mut failures = 0u32;
     loop {
         let sleep_for = {
@@ -5327,11 +5464,23 @@ async fn member(weak: Weak<PenLinks>, info: SnapshotMember, member_gen: u64) {
                 return;
             }
             let probe = async {
-                let _slot = links.links.gate().admit(DialRank::Direct).await;
-                let mut socket = dial_path(&links.transport, &target, PEER_CARDS_PATH)
-                    .await
-                    .ok()?;
-                read_hello(&mut socket, &HelloCheck::default()).await.ok()
+                let rank = links.dial_rank_for_node(&info.node_id);
+                let _slot = links.links.gate().admit(rank).await;
+                tokio::time::timeout(OPEN_MACHINE_TIMEOUT, async {
+                    let (mut socket, session_path) =
+                        dial_path_with(&links.transport, &target, PEER_CARDS_PATH)
+                            .await
+                            .ok()?;
+                    if let Some(path_watch) = session_path
+                        && let Some(seen) = path_watch.borrow().clone()
+                    {
+                        links.record_observed_path_hint(&info.node_id, &seen);
+                    }
+                    read_hello(&mut socket, &HelloCheck::default()).await.ok()
+                })
+                .await
+                .ok()
+                .flatten()
             };
             match probe.await {
                 Some(hello) => {

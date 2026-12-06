@@ -358,3 +358,185 @@ async fn dial_gate_for_mesh_size_scales_slots_for_100_to_1000_peers() {
     drop(held);
     assert_eq!(gate.in_flight(), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn dial_gate_resize_grows_for_100_peers_and_wakes_waiters_by_rank() {
+    let gate = DialGate::default();
+    assert_eq!(gate.capacity(), DIAL_SLOTS);
+    let mut held = Vec::new();
+    for _ in 0..DIAL_SLOTS {
+        held.push(gate.admit(DialRank::Relayed).await);
+    }
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let spawn_waiter = |rank, label: &'static str| {
+        let (gate, order) = (gate.clone(), order.clone());
+        tokio::spawn(async move {
+            let slot = gate.admit(rank).await;
+            order.lock().unwrap().push(label);
+            slot
+        })
+    };
+    let r1 = spawn_waiter(DialRank::Relayed, "r1");
+    tokio::task::yield_now().await;
+    let r2 = spawn_waiter(DialRank::Relayed, "r2");
+    tokio::task::yield_now().await;
+    let d1 = spawn_waiter(DialRank::Direct, "d1");
+    tokio::task::yield_now().await;
+    let d2 = spawn_waiter(DialRank::Direct, "d2");
+    tokio::task::yield_now().await;
+    assert_eq!(gate.queued(), 4);
+
+    // Growing 4 -> 7 (100 peers) immediately wakes 3 waiters in rank+FIFO order: d1, d2, r1.
+    gate.resize(slots_for_mesh_size(100));
+    assert_eq!(gate.capacity(), 7);
+    let s_d1 = tokio::time::timeout(MS(1), d1)
+        .await
+        .expect("d1 wakes on resize")
+        .unwrap();
+    let s_d2 = tokio::time::timeout(MS(1), d2)
+        .await
+        .expect("d2 wakes on resize")
+        .unwrap();
+    let s_r1 = tokio::time::timeout(MS(1), r1)
+        .await
+        .expect("r1 wakes on resize")
+        .unwrap();
+    assert_eq!(*order.lock().unwrap(), vec!["d1", "d2", "r1"]);
+    assert_eq!(gate.in_flight(), 7);
+    assert_eq!(gate.max_in_flight(), 7);
+    assert_eq!(gate.queued(), 1);
+
+    drop(held);
+    drop((s_d1, s_d2, s_r1));
+    let s_r2 = tokio::time::timeout(MS(1), r2)
+        .await
+        .expect("r2 wakes after releases")
+        .unwrap();
+    drop(s_r2);
+    assert_eq!(gate.in_flight(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dial_gate_resize_shrink_absorbs_excess_without_underflow_or_leak() {
+    let gate = DialGate::for_mesh_size(100);
+    assert_eq!(gate.capacity(), 7);
+    let mut held = Vec::new();
+    for _ in 0..7 {
+        held.push(gate.admit(DialRank::Direct).await);
+    }
+    let w1 = {
+        let gate = gate.clone();
+        tokio::spawn(async move { gate.admit(DialRank::Direct).await })
+    };
+    tokio::task::yield_now().await;
+    let w2 = {
+        let gate = gate.clone();
+        tokio::spawn(async move { gate.admit(DialRank::Direct).await })
+    };
+    tokio::task::yield_now().await;
+    assert_eq!(gate.queued(), 2);
+
+    // Shrink 7 -> 4 while 7 are in flight.
+    gate.resize(DIAL_SLOTS);
+    assert_eq!(gate.capacity(), DIAL_SLOTS);
+    assert_eq!(gate.in_flight(), 7);
+
+    // First 3 drops are absorbed by the shrink; no waiter wakes yet.
+    for expected in [6, 5, 4] {
+        drop(held.pop());
+        tokio::task::yield_now().await;
+        assert_eq!(gate.in_flight(), expected);
+        assert_eq!(gate.queued(), 2);
+    }
+
+    // 4th drop brings in_flight below 4, waking w1 only.
+    drop(held.pop());
+    let s_w1 = tokio::time::timeout(MS(1), w1)
+        .await
+        .expect("w1 wakes once in_flight < capacity")
+        .unwrap();
+    assert_eq!(gate.in_flight(), 4);
+    assert_eq!(gate.queued(), 1);
+
+    // Drop remaining slots and let hold timers expire: no underflow, no double-free.
+    drop(held);
+    drop(s_w1);
+    let s_w2 = tokio::time::timeout(MS(1), w2)
+        .await
+        .expect("w2 wakes")
+        .unwrap();
+    drop(s_w2);
+    tokio::time::advance(DIAL_HOLD * 2).await;
+    tokio::task::yield_now().await;
+    assert_eq!(gate.in_flight(), 0);
+
+    // Verify exact capacity is still 4.
+    let mut fresh = Vec::new();
+    for _ in 0..4 {
+        fresh.push(gate.admit(DialRank::Direct).await);
+    }
+    assert!(
+        tokio::time::timeout(MS(1), gate.admit(DialRank::Direct))
+            .await
+            .is_err(),
+        "capacity stays exactly 4 after shrink and hold-timer expiry"
+    );
+    drop(fresh);
+    assert_eq!(gate.in_flight(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dial_gate_resize_handles_cancelled_waiters_and_bounds() {
+    let gate = DialGate::new(2, DIAL_HOLD);
+    let s1 = gate.admit(DialRank::Direct).await;
+    let s2 = gate.admit(DialRank::Direct).await;
+
+    let mut waiters = Vec::new();
+    for _ in 0..4 {
+        let gate = gate.clone();
+        waiters.push(tokio::spawn(
+            async move { gate.admit(DialRank::Direct).await },
+        ));
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(gate.queued(), 4);
+
+    // Abort the first two waiters right before growing the gate by 2 slots.
+    let w1 = waiters.remove(0);
+    let w2 = waiters.remove(0);
+    w1.abort();
+    w2.abort();
+    let _ = w1.await;
+    let _ = w2.await;
+
+    gate.resize(4);
+    let s3 = tokio::time::timeout(MS(1), waiters.remove(0))
+        .await
+        .expect("w3 wakes despite cancelled earlier waiters")
+        .unwrap();
+    let s4 = tokio::time::timeout(MS(1), waiters.remove(0))
+        .await
+        .expect("w4 wakes despite cancelled earlier waiters")
+        .unwrap();
+    assert_eq!(gate.in_flight(), 4);
+    assert_eq!(gate.queued(), 0);
+
+    // Clamping bounds: resize(0) clamps to 1 (never deadlocks); resize(huge) clamps to MAX_DIAL_SLOTS.
+    gate.resize(0);
+    assert_eq!(gate.capacity(), 1);
+    drop((s1, s2, s3, s4));
+    assert_eq!(gate.in_flight(), 0);
+    let only = tokio::time::timeout(MS(1), gate.admit(DialRank::Direct))
+        .await
+        .expect("clamped capacity 1 still admits");
+    assert!(
+        tokio::time::timeout(MS(1), gate.admit(DialRank::Direct))
+            .await
+            .is_err(),
+        "clamped at 1 slot"
+    );
+    drop(only);
+
+    gate.resize(10_000);
+    assert_eq!(gate.capacity(), MAX_DIAL_SLOTS);
+}

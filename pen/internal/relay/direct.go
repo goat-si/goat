@@ -28,8 +28,8 @@ const (
 	DirectMaxPending = 64
 	// DirectMaxPendingPerAddr keeps one address from holding every pending slot.
 	DirectMaxPendingPerAddr = DirectMaxPending / 2
-	DirectMaxSessions       = 256
-	DirectMaxConns          = 512
+	DirectMaxSessions       = 512
+	DirectMaxConns          = 1024
 	DirectMaxPerAddr        = DirectMaxSessions + DirectMaxPendingPerAddr
 	DirectPendingTimeout    = 10 * time.Second
 	// DirectFirstMessageTimeout bounds how long an upgraded socket may stay silent before the client's first message

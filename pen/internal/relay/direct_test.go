@@ -70,7 +70,7 @@ func open(t *testing.T, ctx context.Context, url string, accept chan Conn) (*web
 // back whichever side closes.
 func TestDirectCapsAnsweredSessionsAndGivesEverySlotBack(t *testing.T) {
 	// The contract's numbers ("Direct listener"); a change here is a contract change.
-	if DirectMaxSessions != 256 || DirectMaxPending != 64 || DirectMaxPendingPerAddr != 32 || DirectMaxPerAddr != 288 || DirectMaxConns != 512 || DirectHandshakeBurst != 64 || DirectGlobalHandshakeBurst != 256 || DirectFirstMessage != 4096 {
+	if DirectMaxSessions != 512 || DirectMaxPending != 64 || DirectMaxPendingPerAddr != 32 || DirectMaxPerAddr != 544 || DirectMaxConns != 1024 || DirectHandshakeBurst != 64 || DirectGlobalHandshakeBurst != 256 || DirectFirstMessage != 4096 {
 		t.Fatal("the direct listener's caps differ from the contract")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
