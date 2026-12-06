@@ -692,6 +692,19 @@ pub(crate) fn run_ps(format: &str) -> Result<PsOutput, String> {
     })
 }
 
+/// Parse a bounded `ps` run into [`ProcessRow`] entries, failing closed when the output hit
+/// [`MAX_PS_OUTPUT_BYTES`].
+///
+/// A truncated process table may omit a live launcher/parent PID, which would cause
+/// [`classify_candidate_in_table`] to treat a live child as detached and risk signaling it.
+#[cfg(unix)]
+pub(crate) fn parse_ps_output(output: &PsOutput) -> Result<Vec<ProcessRow>, String> {
+    if output.truncated {
+        return Err("ps output exceeded 8 MiB limit; refusing partial stray scan".to_owned());
+    }
+    Ok(parse_ps_rows(&output.stdout))
+}
+
 impl ProcessInspector for SystemProcessInspector {
     fn supported(&self) -> bool {
         cfg!(unix)
@@ -713,7 +726,7 @@ impl ProcessInspector for SystemProcessInspector {
         #[cfg(unix)]
         {
             let output = run_ps("pid=,ppid=,uid=,lstart=,command=")?;
-            Ok(parse_ps_rows(&output.stdout))
+            parse_ps_output(&output)
         }
         #[cfg(not(unix))]
         {
@@ -1261,4 +1274,110 @@ fn format_epoch_ms(ms: i64) -> String {
     DateTime::<Utc>::from_timestamp_millis(ms)
         .unwrap_or_else(Utc::now)
         .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+#[cfg(all(test, unix))]
+mod unit_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct PsOutputInspector {
+        uid: u32,
+        output: PsOutput,
+        term_calls: AtomicUsize,
+        kill_calls: AtomicUsize,
+    }
+
+    impl ProcessInspector for PsOutputInspector {
+        fn supported(&self) -> bool {
+            true
+        }
+
+        fn self_uid(&self) -> Option<u32> {
+            Some(self.uid)
+        }
+
+        fn list_processes(&self) -> Result<Vec<ProcessRow>, String> {
+            parse_ps_output(&self.output)
+        }
+
+        fn send_term(&self, _pid: u32) -> Result<(), String> {
+            self.term_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn send_kill(&self, _pid: u32) -> Result<(), String> {
+            self.kill_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn is_alive(&self, _pid: u32) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn parse_ps_output_fails_closed_when_truncated_producing_zero_candidates_and_signals() {
+        let root = tempfile::tempdir().unwrap();
+        let self_data_dir = root.path().join("self-home");
+        fs::create_dir_all(&self_data_dir).unwrap();
+        let missing_home = root.path().join("deleted-home");
+
+        // Live child (ppid=4242) whose parent row 4242 was truncated away from ps output.
+        let stdout = format!(
+            "72341  4242   501 Sun Oct 19 08:20:11 2026 /usr/local/bin/goat2-host serve --data-dir {}\n",
+            missing_home.display()
+        );
+
+        // Non-truncated output parses normally.
+        let ok_rows = parse_ps_output(&PsOutput {
+            stdout: stdout.clone(),
+            truncated: false,
+        })
+        .expect("non-truncated ps output must parse");
+        assert_eq!(ok_rows.len(), 1);
+        assert_eq!(ok_rows[0].pid, 72341);
+
+        // Truncated output MUST fail closed with an error.
+        let err = parse_ps_output(&PsOutput {
+            stdout: stdout.clone(),
+            truncated: true,
+        })
+        .expect_err("truncated ps output must fail closed");
+        assert!(
+            err.contains("8 MiB") || err.contains("partial"),
+            "unexpected error message: {err}"
+        );
+
+        // End-to-end through StrayProcessMonitor: 0 stray candidates and 0 signals.
+        let inspector = Arc::new(PsOutputInspector {
+            uid: 501,
+            output: PsOutput {
+                stdout,
+                truncated: true,
+            },
+            term_calls: AtomicUsize::new(0),
+            kill_calls: AtomicUsize::new(0),
+        });
+        let monitor = StrayProcessMonitor::with_inspector(
+            self_data_dir,
+            inspector.clone(),
+            999,
+            Duration::from_millis(20),
+            Duration::from_millis(5),
+        );
+
+        let report = monitor.scan();
+        assert!(report.supported);
+        assert!(report.strays.is_empty(), "expected 0 strays: {report:?}");
+        assert!(report.error.is_some(), "expected scan error: {report:?}");
+
+        let cleanup = monitor.cleanup(false, None);
+        assert_eq!(cleanup.attempted, 0);
+        assert_eq!(cleanup.stopped, 0);
+        assert_eq!(cleanup.failed, 0);
+        assert!(cleanup.entries.is_empty());
+        assert_eq!(inspector.term_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(inspector.kill_calls.load(Ordering::SeqCst), 0);
+    }
 }

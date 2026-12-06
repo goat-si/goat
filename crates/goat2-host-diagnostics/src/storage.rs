@@ -7,8 +7,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -27,6 +28,11 @@ pub const DEFAULT_TICKET_TTL_SECS: u64 = 60 * 60;
 /// Filename inside `<data_dir>` used to atomically persist diagnostic consent tickets.
 pub const CONSENT_TICKETS_FILENAME: &str = "diagnostics-consent-tickets.json";
 const CONSENT_TICKETS_SCHEMA_VERSION: u32 = 1;
+
+/// Maximum number of active pending consent tickets retained in memory and on disk.
+pub const MAX_PENDING_TICKETS: usize = 64;
+/// Maximum persisted consent ticket file size accepted on load (2 MiB).
+const MAX_TICKET_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 const MAX_WALK_DEPTH: usize = 32;
 const MAX_WALK_ENTRIES: usize = 100_000;
@@ -180,7 +186,9 @@ pub enum StorageCompactionOutcome {
 #[derive(Clone)]
 struct StoredTicket {
     ticket: StorageConsentTicket,
+    created_at_dt: DateTime<Utc>,
     expires_at_dt: DateTime<Utc>,
+    insertion_seq: u64,
 }
 
 type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -193,6 +201,7 @@ struct Inner {
     scan_lock: Mutex<()>,
     latest_report: Mutex<Option<StorageUsageReport>>,
     tickets: Mutex<HashMap<String, StoredTicket>>,
+    next_ticket_seq: AtomicU64,
 }
 
 /// Scans `<data_dir>` usage and enforces person-approved, digest-bound compaction consent.
@@ -219,7 +228,9 @@ impl StorageConsentGuard {
         ticket_ttl: Duration,
         clock: ClockFn,
     ) -> Self {
-        let loaded = load_persisted_tickets(&data_dir.join(CONSENT_TICKETS_FILENAME));
+        let now = (clock)();
+        let (loaded, next_seq) =
+            load_persisted_tickets(&data_dir.join(CONSENT_TICKETS_FILENAME), now);
         Self {
             inner: Arc::new(Inner {
                 data_dir,
@@ -229,6 +240,7 @@ impl StorageConsentGuard {
                 scan_lock: Mutex::new(()),
                 latest_report: Mutex::new(None),
                 tickets: Mutex::new(loaded),
+                next_ticket_seq: AtomicU64::new(next_seq),
             }),
         }
     }
@@ -600,16 +612,20 @@ impl StorageConsentGuard {
 
             {
                 let mut tickets = self.inner.tickets.lock().unwrap_or_else(|e| e.into_inner());
-                prune_old_tickets(&mut tickets, now);
+                let prev_tickets = tickets.clone();
+                prune_old_tickets(&mut tickets, now, MAX_PENDING_TICKETS.saturating_sub(1));
+                let insertion_seq = self.inner.next_ticket_seq.fetch_add(1, Ordering::Relaxed);
                 tickets.insert(
                     ticket.approval_id.clone(),
                     StoredTicket {
                         ticket: ticket.clone(),
+                        created_at_dt: now,
                         expires_at_dt,
+                        insertion_seq,
                     },
                 );
                 if let Err(err) = persist_tickets_atomic(&self.tickets_path(), &tickets) {
-                    tickets.remove(&ticket.approval_id);
+                    *tickets = prev_tickets;
                     return StorageCompactionOutcome::Refused {
                         code: "ticket_persist_failed".to_owned(),
                         message: format!("Could not persist storage approval ticket: {err}"),
@@ -1184,42 +1200,115 @@ fn build_approval_summary(items: &[StorageUsageItem], total_bytes: u64) -> Strin
     lines.join("\n")
 }
 
-fn prune_old_tickets(tickets: &mut HashMap<String, StoredTicket>, now: DateTime<Utc>) {
-    // Retain recently expired/consumed/revoked tickets briefly if map is small; bound total size.
-    if tickets.len() >= 128 {
-        tickets.retain(|_, stored| {
-            !stored.ticket.consumed && !stored.ticket.revoked && now <= stored.expires_at_dt
-        });
+fn is_pending_ticket(stored: &StoredTicket, now: DateTime<Utc>) -> bool {
+    !stored.ticket.consumed && !stored.ticket.revoked && now <= stored.expires_at_dt
+}
+
+fn prune_old_tickets(
+    tickets: &mut HashMap<String, StoredTicket>,
+    now: DateTime<Utc>,
+    max_pending: usize,
+) {
+    // Retain recently expired/consumed/revoked tickets briefly while the table is below capacity
+    // so replay/revoke/expiry calls return specific refusal codes; once at capacity, drop
+    // inactive entries first before evicting any live pending ticket.
+    if tickets.len() >= MAX_PENDING_TICKETS {
+        tickets.retain(|_, stored| is_pending_ticket(stored, now));
+    }
+
+    let pending_count = tickets
+        .values()
+        .filter(|stored| is_pending_ticket(stored, now))
+        .count();
+    if pending_count <= max_pending {
+        return;
+    }
+
+    // Evict oldest unapproved pending tickets first, then oldest approved pending tickets,
+    // keeping both memory and persisted JSON strictly O(1) bounded.
+    let mut pending_keys: Vec<(bool, DateTime<Utc>, u64, String)> = tickets
+        .iter()
+        .filter(|(_, stored)| is_pending_ticket(stored, now))
+        .map(|(id, stored)| {
+            (
+                stored.ticket.approved,
+                stored.created_at_dt,
+                stored.insertion_seq,
+                id.clone(),
+            )
+        })
+        .collect();
+    pending_keys.sort();
+
+    let to_evict = pending_count - max_pending;
+    for (_, _, _, id) in pending_keys.into_iter().take(to_evict) {
+        tickets.remove(&id);
     }
 }
 
-fn load_persisted_tickets(path: &Path) -> HashMap<String, StoredTicket> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(_) => return HashMap::new(),
+fn load_persisted_tickets(path: &Path, now: DateTime<Utc>) -> (HashMap<String, StoredTicket>, u64) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return (HashMap::new(), 0);
     };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_TICKET_FILE_BYTES {
+        return (HashMap::new(), 0);
+    }
+
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(_) => return (HashMap::new(), 0),
+    };
+    let Ok(fd_meta) = file.metadata() else {
+        return (HashMap::new(), 0);
+    };
+    if !fd_meta.is_file() || fd_meta.len() > MAX_TICKET_FILE_BYTES {
+        return (HashMap::new(), 0);
+    }
+
+    let mut bytes = Vec::with_capacity((fd_meta.len() as usize).min(64 * 1024));
+    let mut limited = file.take(MAX_TICKET_FILE_BYTES + 1);
+    if limited.read_to_end(&mut bytes).is_err() || (bytes.len() as u64) > MAX_TICKET_FILE_BYTES {
+        return (HashMap::new(), 0);
+    }
+
     let store: PersistedTicketStore = match serde_json::from_slice(&bytes) {
         Ok(store) => store,
-        Err(_) => return HashMap::new(),
+        Err(_) => return (HashMap::new(), 0),
     };
     if store.version != CONSENT_TICKETS_SCHEMA_VERSION {
-        return HashMap::new();
+        return (HashMap::new(), 0);
     }
-    let mut map = HashMap::with_capacity(store.tickets.len());
+    let mut map = HashMap::with_capacity(store.tickets.len().min(MAX_PENDING_TICKETS));
+    let mut next_seq = 0u64;
     for ticket in store.tickets {
         let Ok(parsed_exp) = DateTime::parse_from_rfc3339(&ticket.expires_at) else {
             continue;
         };
         let expires_at_dt = parsed_exp.with_timezone(&Utc);
+        let created_at_dt = DateTime::parse_from_rfc3339(&ticket.created_at)
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or(expires_at_dt);
+        let insertion_seq = next_seq;
+        next_seq = next_seq.saturating_add(1);
         map.insert(
             ticket.approval_id.clone(),
             StoredTicket {
                 ticket,
+                created_at_dt,
                 expires_at_dt,
+                insertion_seq,
             },
         );
     }
-    map
+    prune_old_tickets(&mut map, now, MAX_PENDING_TICKETS);
+    (map, next_seq)
 }
 
 fn persist_tickets_atomic(
@@ -1449,4 +1538,173 @@ fn safe_remove_dir_recursive(
         partial: total,
     })?;
     Ok(total)
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn make_removable_data_dir(dir: &Path) {
+        fs::create_dir_all(dir.join("logs")).unwrap();
+        fs::write(dir.join("logs/host.jsonl"), "{\"ok\":true}\n").unwrap();
+        fs::write(dir.join("logs/host.jsonl.1"), "rotated-data\n").unwrap();
+    }
+
+    #[test]
+    fn pending_tickets_stay_bounded_within_ttl_by_evicting_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        make_removable_data_dir(dir.path());
+
+        let base_time = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
+        let clock = Arc::new(Mutex::new(base_time));
+        let clock_ref = clock.clone();
+        let guard = StorageConsentGuard::with_ttl_and_clock(
+            dir.path().to_path_buf(),
+            "env-bound".to_owned(),
+            Duration::from_secs(DEFAULT_TICKET_TTL_SECS),
+            Arc::new(move || *clock_ref.lock().unwrap()),
+        );
+
+        let report = guard.scan();
+        let rotated = report
+            .items
+            .iter()
+            .find(|i| i.id == "rotated_logs:logs/host.jsonl.1")
+            .unwrap()
+            .clone();
+        let sel = vec![StorageCleanSelection {
+            id: rotated.id.clone(),
+            token: rotated.token.clone(),
+        }];
+
+        let cap = MAX_PENDING_TICKETS;
+        let total_issued = cap + 5;
+        let mut issued_ids = Vec::with_capacity(total_issued);
+        for i in 0..total_issued {
+            *clock.lock().unwrap() = base_time + chrono::Duration::seconds(i as i64);
+            match guard.request_or_execute(false, Some(sel.clone()), None, "agent", None) {
+                StorageCompactionOutcome::NeedsConsent { ticket } => {
+                    issued_ids.push(ticket.approval_id);
+                }
+                other => panic!("expected NeedsConsent on issue {i}, got {other:?}"),
+            }
+        }
+
+        let in_mem_count = guard.inner.tickets.lock().unwrap().len();
+        assert!(
+            in_mem_count <= cap,
+            "pending tickets in memory must stay <= {cap}, got {in_mem_count}"
+        );
+
+        let raw = fs::read(guard.tickets_path()).unwrap();
+        let persisted: PersistedTicketStore = serde_json::from_slice(&raw).unwrap();
+        assert!(
+            persisted.tickets.len() <= cap,
+            "persisted pending tickets must stay <= {cap}, got {}",
+            persisted.tickets.len()
+        );
+
+        // Oldest 5 tickets must have been evicted; newest `cap` tickets must still exist.
+        for evicted_id in &issued_ids[..5] {
+            assert!(
+                guard.get_ticket(evicted_id).is_none(),
+                "oldest ticket {evicted_id} should have been evicted"
+            );
+        }
+        for retained_id in &issued_ids[5..] {
+            assert!(
+                guard.get_ticket(retained_id).is_some(),
+                "recent ticket {retained_id} should still be retained"
+            );
+        }
+
+        // An approved pending ticket must survive an unapproved ticket burst within TTL.
+        let approved_id = issued_ids[5].clone();
+        guard.approve_ticket(&approved_id).unwrap();
+        for i in 0..10 {
+            *clock.lock().unwrap() =
+                base_time + chrono::Duration::seconds((total_issued + i) as i64);
+            assert!(matches!(
+                guard.request_or_execute(false, Some(sel.clone()), None, "agent", None),
+                StorageCompactionOutcome::NeedsConsent { .. }
+            ));
+        }
+        assert!(
+            guard.get_ticket(&approved_id).is_some(),
+            "approved pending ticket should be retained over older unapproved tickets"
+        );
+        assert!(guard.inner.tickets.lock().unwrap().len() <= cap);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_persisted_tickets_rejects_symlink_ticket_file() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::tempdir().unwrap();
+        let data_dir = outer.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let outside_file = outer.path().join("outside-tickets.json");
+        let now = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
+        let payload = PersistedTicketStore {
+            version: CONSENT_TICKETS_SCHEMA_VERSION,
+            tickets: vec![StorageConsentTicket {
+                approval_id: "stg_symlink_target".to_owned(),
+                binding_digest: "0".repeat(64),
+                environment_id: "env-sym".to_owned(),
+                items: Vec::new(),
+                total_bytes: 0,
+                summary: "symlink test".to_owned(),
+                created_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+                expires_at: (now + chrono::Duration::hours(1))
+                    .to_rfc3339_opts(SecondsFormat::Millis, true),
+                approved: true,
+                consumed: false,
+                revoked: false,
+            }],
+        };
+        fs::write(&outside_file, serde_json::to_vec(&payload).unwrap()).unwrap();
+        symlink(&outside_file, data_dir.join(CONSENT_TICKETS_FILENAME)).unwrap();
+
+        let guard = StorageConsentGuard::new(data_dir, "env-sym".to_owned());
+        assert!(
+            guard.get_ticket("stg_symlink_target").is_none(),
+            "symlinked consent ticket file must be rejected"
+        );
+    }
+
+    #[test]
+    fn load_persisted_tickets_rejects_oversized_file_above_2mib() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
+        let padding = "x".repeat(2 * 1024 * 1024 + 4096);
+        let payload = PersistedTicketStore {
+            version: CONSENT_TICKETS_SCHEMA_VERSION,
+            tickets: vec![StorageConsentTicket {
+                approval_id: "stg_oversized".to_owned(),
+                binding_digest: "0".repeat(64),
+                environment_id: "env-big".to_owned(),
+                items: Vec::new(),
+                total_bytes: 0,
+                summary: padding,
+                created_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+                expires_at: (now + chrono::Duration::hours(1))
+                    .to_rfc3339_opts(SecondsFormat::Millis, true),
+                approved: true,
+                consumed: false,
+                revoked: false,
+            }],
+        };
+        let encoded = serde_json::to_vec(&payload).unwrap();
+        assert!(encoded.len() > 2 * 1024 * 1024);
+        fs::write(dir.path().join(CONSENT_TICKETS_FILENAME), encoded).unwrap();
+
+        let guard = StorageConsentGuard::new(dir.path().to_path_buf(), "env-big".to_owned());
+        assert!(
+            guard.get_ticket("stg_oversized").is_none(),
+            "ticket file exceeding 2 MiB must be refused/ignored"
+        );
+    }
 }
