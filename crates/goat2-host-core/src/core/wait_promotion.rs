@@ -1,6 +1,10 @@
 //! Signals that release waits when a person queues a new bot input.
 
 use std::collections::HashMap;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use goat2_contracts::{InputId, RunId, ThreadId};
 use tokio::sync::oneshot;
@@ -31,6 +35,8 @@ struct RegisteredWait {
     id: u64,
     run_id: RunId,
     _kind: InflightWaitKind,
+    child: Option<ThreadId>,
+    detached: Arc<AtomicBool>,
     tx: oneshot::Sender<PromotionSignal>,
 }
 
@@ -44,6 +50,13 @@ pub(crate) struct InflightWaitGuard {
     host: Host,
     caller: ThreadId,
     id: u64,
+    detached: Arc<AtomicBool>,
+}
+
+impl InflightWaitGuard {
+    pub(crate) fn detached_flag(&self) -> Arc<AtomicBool> {
+        self.detached.clone()
+    }
 }
 
 impl Drop for InflightWaitGuard {
@@ -69,8 +82,10 @@ impl Host {
         caller: &ThreadId,
         run: &RunId,
         kind: InflightWaitKind,
+        child: Option<&ThreadId>,
     ) -> (InflightWaitGuard, oneshot::Receiver<PromotionSignal>) {
         let (tx, rx) = oneshot::channel();
+        let detached = Arc::new(AtomicBool::new(false));
         let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
         let id = hub.next_id;
         hub.next_id = hub.next_id.checked_add(1).expect("wait id overflow");
@@ -81,6 +96,8 @@ impl Host {
                 id,
                 run_id: run.clone(),
                 _kind: kind,
+                child: child.cloned(),
+                detached: detached.clone(),
                 tx,
             });
         (
@@ -88,6 +105,7 @@ impl Host {
                 host: self.clone(),
                 caller: caller.clone(),
                 id,
+                detached,
             },
             rx,
         )
@@ -104,6 +122,7 @@ impl Host {
             return 0;
         };
         let mut promoted = 0;
+        let mut children = Vec::new();
         waits.retain_mut(|wait| {
             if &wait.run_id != run {
                 return true;
@@ -119,11 +138,19 @@ impl Host {
                 .is_ok()
             {
                 promoted += 1;
+                wait.detached.store(true, Ordering::Release);
+                if let Some(child) = &wait.child {
+                    children.push(child.clone());
+                }
             }
             false
         });
         if waits.is_empty() {
             hub.by_caller.remove(caller);
+        }
+        drop(hub);
+        for child in children {
+            self.detach_wait_mode_child(run, &child);
         }
         promoted
     }

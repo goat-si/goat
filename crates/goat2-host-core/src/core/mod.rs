@@ -750,6 +750,7 @@ pub struct ChildOutcome {
 pub struct Waiter {
     pub parent_run: RunId,
     pub tx: oneshot::Sender<ChildOutcome>,
+    detached: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A running engine process: (process generation, session).
@@ -4601,8 +4602,11 @@ impl Host {
             .expect("waiters")
             .iter()
             .filter(|(_, ws)| {
-                ws.iter()
-                    .any(|w| &w.parent_run == parent_run && !w.tx.is_closed())
+                ws.iter().any(|w| {
+                    &w.parent_run == parent_run
+                        && !w.tx.is_closed()
+                        && !w.detached.load(std::sync::atomic::Ordering::Acquire)
+                })
             })
             .map(|(child, _)| child.clone())
             .collect();
@@ -4702,7 +4706,9 @@ impl Host {
     /// Release every waiter of a parent run without a result (Stop / interrupt).
     pub(crate) fn drop_waiters_of(&self, parent_run: &RunId) {
         for ws in self.inner.waiters.lock().expect("waiters").values_mut() {
-            ws.retain(|w| &w.parent_run != parent_run);
+            ws.retain(|w| {
+                &w.parent_run != parent_run || w.detached.load(std::sync::atomic::Ordering::Acquire)
+            });
         }
     }
 
@@ -4714,10 +4720,11 @@ impl Host {
         }
     }
 
-    pub(crate) fn add_waiter(
+    pub(crate) fn add_waiter_with_detached(
         &self,
         child: &ThreadId,
         parent_run: RunId,
+        detached: Arc<std::sync::atomic::AtomicBool>,
     ) -> oneshot::Receiver<ChildOutcome> {
         let (tx, rx) = oneshot::channel();
         self.inner
@@ -4726,7 +4733,11 @@ impl Host {
             .expect("waiters")
             .entry(child.clone())
             .or_default()
-            .push(Waiter { parent_run, tx });
+            .push(Waiter {
+                parent_run,
+                tx,
+                detached,
+            });
         rx
     }
 

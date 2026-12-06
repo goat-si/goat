@@ -903,6 +903,7 @@ impl Host {
             &caller.thread_id,
             &caller.run_id,
             super::wait_promotion::InflightWaitKind::RunEnd,
+            None,
         );
         // Give up the run slot before any wait: the watched thread may need it to start.
         let parked = self.park_caller(caller);
@@ -1195,6 +1196,7 @@ impl Host {
             &caller.thread_id,
             &caller.run_id,
             super::wait_promotion::InflightWaitKind::Reply,
+            None,
         );
         let parked = self.park_caller(caller);
         let mut promoted = None;
@@ -2122,8 +2124,10 @@ impl Host {
             &caller.thread_id,
             &caller.run_id,
             super::wait_promotion::InflightWaitKind::Child,
+            Some(child),
         );
-        let mut rx = self.add_waiter(child, caller.run_id.clone());
+        let mut rx =
+            self.add_waiter_with_detached(child, caller.run_id.clone(), _guard.detached_flag());
         if !self.runtime_of(child).is_some_and(|rt| rt.busy) {
             drop(rx);
             self.prune_waiters(child);
@@ -2523,9 +2527,14 @@ impl Host {
                 &caller.thread_id,
                 &caller.run_id,
                 super::wait_promotion::InflightWaitKind::StartWait,
+                Some(&child.id),
             );
             (
-                self.add_waiter(&child.id, caller.run_id.clone()),
+                self.add_waiter_with_detached(
+                    &child.id,
+                    caller.run_id.clone(),
+                    guard.detached_flag(),
+                ),
                 guard,
                 promotion,
             )
@@ -5691,9 +5700,14 @@ impl McpHost for Host {
                 &caller.thread_id,
                 &caller.run_id,
                 super::wait_promotion::InflightWaitKind::StartWait,
+                Some(&child.id),
             );
             (
-                self.add_waiter(&child.id, caller.run_id.clone()),
+                self.add_waiter_with_detached(
+                    &child.id,
+                    caller.run_id.clone(),
+                    guard.detached_flag(),
+                ),
                 guard,
                 promotion,
             )
@@ -13846,26 +13860,6 @@ mod mcp3b_contract_tests {
         host.record_wait_mode(&caller.run_id, &child);
         let mut child_wait = Box::pin(host.wait_child(&caller, &child, Some(10_000)));
         assert!(futures_util::poll!(&mut child_wait).is_pending());
-        ask(&host, &bot, |tx| {
-            Msg::Input(
-                input(
-                    "child-followup-again",
-                    InputSource::User,
-                    InputMode::Followup,
-                ),
-                tx,
-            )
-        })
-        .await
-        .unwrap();
-        let SurfaceResult::Ok { value, .. } =
-            tokio::time::timeout(Duration::from_secs(1), &mut child_wait)
-                .await
-                .expect("child wait promoted")
-        else {
-            panic!("child wait failed")
-        };
-        assert_eq!(value["released"], "promoted_to_background");
         let control = make_child(&host, &dir, &bot, "control", None);
         ask(&host, &control, |tx| {
             Msg::Input(
@@ -13883,6 +13877,19 @@ mod mcp3b_contract_tests {
         .await
         .expect("control child started");
         host.record_wait_mode(&caller.run_id, &control);
+        ask(&host, &bot, |tx| {
+            Msg::Input(
+                input(
+                    "child-followup-again",
+                    InputSource::User,
+                    InputMode::Followup,
+                ),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        // Do not poll child_wait: the actor must detach before processing the next input.
         let mut interrupt_wait = Box::pin(host.wait_run_end(&caller, &target, None, Some(10_000)));
         assert!(futures_util::poll!(&mut interrupt_wait).is_pending());
         ask(&host, &bot, |tx| {
@@ -13905,6 +13912,14 @@ mod mcp3b_contract_tests {
             .unwrap();
         assert!(!fake.calls().iter().any(|call| matches!(call, crate::engine::fake::FakeCall::Interrupt { thread_id, .. } if thread_id == &child)));
         assert!(host.runtime_of(&child).is_some_and(|rt| rt.busy));
+        let SurfaceResult::Ok { value, .. } =
+            tokio::time::timeout(Duration::from_secs(1), &mut child_wait)
+                .await
+                .expect("child wait promoted")
+        else {
+            panic!("child wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
 
         let worker = tokio::time::timeout(Duration::from_secs(10), async {
             loop {

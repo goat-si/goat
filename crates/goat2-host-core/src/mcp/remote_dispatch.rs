@@ -3899,6 +3899,7 @@ pub async fn thread_wait_remote(
         &caller.thread_id,
         &caller.run_id,
         crate::core::wait_promotion::InflightWaitKind::RemoteReply,
+        None,
     );
     // Give up the run slot while the peer waits, as a local wait does.
     let parked = host.park_caller(caller);
