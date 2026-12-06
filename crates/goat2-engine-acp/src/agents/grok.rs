@@ -31,6 +31,9 @@ use serde_json::{Map, Value, json};
 
 use super::grok_auth::{self, GrokAuth, StoredApiKey};
 use super::grok_plan::{GrokPlanPathHost, plan_markdown_from_tool_call};
+use super::grok_slots::{
+    GrokAuthSlot, GrokSlotConfig, GrokSlotResolver, scrub_and_pin_launch_command,
+};
 use super::{grok_model, grok_notifications, grok_skills, grok_tools, xai_requests};
 
 /// v1 `GROK_OAUTH2_REFERRER_ENV` / `GOAT_OAUTH_REFERRER` (acpSupport.ts:30-31).
@@ -48,8 +51,14 @@ pub struct Grok {
     /// v1 `GrokSettings.binaryPath`; `grok` on PATH when unset.
     pub binary_path: Option<PathBuf>,
     pub stored_api_key: Option<StoredApiKey>,
-    /// Per-instance xAI API key store and in-app sign-in controller (v1 `makeGrokAuth`).
+    /// Per-instance xAI API key store, dual-slot `GROK_HOME` manager, and in-app sign-in controller.
     pub auth: Option<Arc<GrokAuth>>,
+    /// Active dual-slot & Private Inference configuration for this target.
+    pub slot_config: GrokSlotConfig,
+    /// Optional host callback resolving the latest per-instance [GrokSlotConfig] without restart.
+    pub slot_resolver: Option<GrokSlotResolver>,
+    /// Instance id bound by [AcpFlavor::with_target] (defaults to `"grok"`).
+    pub target_instance_id: Option<String>,
 }
 
 impl std::fmt::Debug for Grok {
@@ -59,6 +68,8 @@ impl std::fmt::Debug for Grok {
             .field("binary_path", &self.binary_path)
             .field("stored_api_key", &self.stored_api_key.is_some())
             .field("auth", &self.auth)
+            .field("slot_config", &self.slot_config)
+            .field("target_instance_id", &self.target_instance_id)
             .finish()
     }
 }
@@ -166,18 +177,18 @@ fn prompt_completion(
 }
 
 impl Grok {
-    /// Resolve the stored-key reader for `spec`: an explicit per-flavor reader (set by
-    /// [AcpFlavor::with_target] or tests), else the per-instance reader from [Self::auth].
-    fn stored_key_for(&self, spec: &SessionSpec) -> Option<StoredApiKey> {
-        if let Some(reader) = &self.stored_api_key {
-            return Some(Arc::clone(reader));
+    fn instance_id_for_spec<'a>(&'a self, spec: &'a SessionSpec) -> &'a str {
+        if let Some(id) = self
+            .target_instance_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && *id != "probe")
+        {
+            return id;
         }
-        let auth = self.auth.as_ref()?;
-        let id = spec
-            .instance
+        spec.instance
             .as_ref()
             .map(|t| t.instance_id.as_str())
-            .filter(|id| !id.is_empty())
+            .filter(|id| !id.is_empty() && *id != "probe")
             .unwrap_or_else(|| {
                 let id = spec.engine.provider_instance_id.as_str();
                 if id.is_empty() || id == "probe" {
@@ -185,8 +196,90 @@ impl Grok {
                 } else {
                     id
                 }
-            });
-        Some(auth.stored_key_reader(id))
+            })
+    }
+
+    /// Resolve the live [GrokSlotConfig] for `instance_id` (falling back to `self.slot_config`).
+    pub fn effective_slot_config(&self, instance_id: &str) -> GrokSlotConfig {
+        self.slot_resolver
+            .as_ref()
+            .and_then(|resolve| resolve(instance_id))
+            .unwrap_or_else(|| self.slot_config.clone())
+    }
+
+    /// Effective program for `config`: uses `legacy_binary_path` when Slot B (`legacy-sub`) is
+    /// active and pinned, otherwise `self.binary_path`, otherwise `"grok"` on PATH.
+    pub fn effective_program(&self, config: &GrokSlotConfig) -> PathBuf {
+        if config.active_slot == GrokAuthSlot::LegacySub
+            && let Some(legacy_bin) = &config.legacy_binary_path
+        {
+            return legacy_bin.clone();
+        }
+        self.binary_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("grok"))
+    }
+
+    /// Resolve the stored-key reader for `spec`: an explicit per-flavor reader (set by
+    /// [AcpFlavor::with_target] or tests), else the per-instance reader from [Self::auth].
+    fn stored_key_for(&self, spec: &SessionSpec) -> Option<StoredApiKey> {
+        if let Some(reader) = &self.stored_api_key {
+            return Some(Arc::clone(reader));
+        }
+        let auth = self.auth.as_ref()?;
+        Some(auth.stored_key_reader(self.instance_id_for_spec(spec)))
+    }
+
+    /// Re-apply stored API key, zero-collision env scrubbing, isolated slot `GROK_HOME` pinning
+    /// (failing closed if any ancestor or slot directory is a symlink), and OAuth referrer.
+    fn finish_launch_for_instance(
+        &self,
+        instance_id: &str,
+        command: &mut LaunchCommand,
+    ) -> Result<(), EngineError> {
+        let stored = self
+            .stored_api_key
+            .clone()
+            .or_else(|| self.auth.as_ref().map(|a| a.stored_key_reader(instance_id)));
+        grok_auth::apply_to_merged(command, stored.as_ref());
+        if let Some(auth) = &self.auth {
+            let slot_cfg = self.effective_slot_config(instance_id);
+            let slot_home = auth
+                .slots()
+                .ensure_slot_home(slot_cfg.active_slot, instance_id)
+                .map_err(|_| {
+                    // Scrub GROK_HOME/OCX_* even on failure so nothing can leak.
+                    for name in super::grok_slots::SCRUBBED_ENV_NAMES {
+                        if !command.env_remove.iter().any(|entry| entry == name) {
+                            command.env_remove.push((*name).to_owned());
+                        }
+                    }
+                    command
+                        .env
+                        .retain(|(name, _)| !super::grok_slots::is_scrubbed_grok_env_key(name));
+                    EngineError::StartFailed(
+                        "Could not prepare isolated Grok auth slot directory.".into(),
+                    )
+                })?;
+            scrub_and_pin_launch_command(command, &slot_home, &slot_cfg);
+        } else {
+            for prefix in super::grok_slots::SCRUBBED_ENV_PREFIXES {
+                if !command.env_remove.iter().any(|entry| entry == prefix) {
+                    command.env_remove.push((*prefix).to_owned());
+                }
+            }
+            command
+                .env
+                .retain(|(name, _)| !name.starts_with("OCX_") && !name.starts_with("OPENCODEX_"));
+        }
+        command
+            .env
+            .retain(|(name, _)| name != GROK_OAUTH2_REFERRER_ENV);
+        command.env.push((
+            GROK_OAUTH2_REFERRER_ENV.to_owned(),
+            GOAT_OAUTH_REFERRER.to_owned(),
+        ));
+        Ok(())
     }
 }
 
@@ -219,19 +312,30 @@ impl AcpFlavor for Grok {
         c
     }
     /// v1 `buildGrokAcpSpawnInput` (acpSupport.ts:146-162) and `resolveSessionLaunch`
-    /// (adapter.ts:400-416).
+    /// (adapter.ts:400-416), extended with dual isolated `GROK_HOME` slot pinning and zero-collision
+    /// `OCX_*` / `OPENCODEX_*` env scrubbing.
     fn launch(&self, spec: &SessionSpec) -> Result<LaunchCommand, EngineError> {
         let mode = grok_launch_runtime_mode(&RuntimePolicy {
             runtime_mode: spec.engine.runtime_mode.clone(),
             cwd: None,
             extra_roots: Vec::new(),
         });
-        let program = self
-            .binary_path
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("grok"));
+        let instance_id = self.instance_id_for_spec(spec);
+        let slot_cfg = self.effective_slot_config(instance_id);
+        let program = self.effective_program(&slot_cfg);
         let mut command = LaunchCommand::new(program, grok_spawn_args(mode))
             .env(GROK_OAUTH2_REFERRER_ENV, GOAT_OAUTH_REFERRER);
+        if let Some(auth) = &self.auth {
+            let slot_home = auth
+                .slots()
+                .ensure_slot_home(slot_cfg.active_slot, instance_id)
+                .map_err(|_| {
+                    EngineError::StartFailed(
+                        "Could not prepare isolated Grok auth slot directory.".into(),
+                    )
+                })?;
+            scrub_and_pin_launch_command(&mut command, &slot_home, &slot_cfg);
+        }
         let stored = self.stored_key_for(spec);
         if let Some(key) = grok_auth::stored_key_variable(spec, stored.as_ref()) {
             command = command.env(grok_auth::GROK_API_KEY_ENV, key);
@@ -240,20 +344,61 @@ impl AcpFlavor for Grok {
     }
     /// v1 `applyStoredGrokApiKey(sessionEnvironment, stored)` (adapter.ts:400-416, auth.ts:57-64)
     /// on the merged environment: a launch override that leaves `XAI_API_KEY` blank is filled
-    /// from the stored key (final review 6 finding B2). The OAuth referrer is written last, as v1
-    /// writes it after spreading the environment (acpSupport.ts:155-159, round 7 part 4.4).
+    /// from the stored key (final review 6 finding B2). Zero-collision `OCX_*` / `OPENCODEX_*`
+    /// scrubbing and active-slot `GROK_HOME` pinning are re-asserted last so inherited shell vars
+    /// or accidental overrides can never touch `~/.grok` or `~/.opencodex`.
     fn finish_launch(&self, command: &mut LaunchCommand) {
-        grok_auth::apply_to_merged(command, self.stored_api_key.as_ref());
-        command
-            .env
-            .retain(|(name, _)| name != GROK_OAUTH2_REFERRER_ENV);
-        command.env.push((
-            GROK_OAUTH2_REFERRER_ENV.to_owned(),
-            GOAT_OAUTH_REFERRER.to_owned(),
-        ));
+        let instance_id = self.target_instance_id.as_deref().unwrap_or(self.driver());
+        let _ = self.finish_launch_for_instance(instance_id, command);
+    }
+    fn finish_launch_for(
+        &self,
+        spec: &SessionSpec,
+        command: &mut LaunchCommand,
+    ) -> Result<(), EngineError> {
+        let instance_id = self.instance_id_for_spec(spec);
+        self.finish_launch_for_instance(instance_id, command)
     }
     fn grok_auth(&self) -> Option<Arc<GrokAuth>> {
         self.auth.clone()
+    }
+    fn grok_program_for_slot(&self, slot: GrokAuthSlot, instance_id: &str) -> Option<PathBuf> {
+        let mut cfg = self.effective_slot_config(instance_id);
+        cfg.active_slot = slot;
+        Some(self.effective_program(&cfg))
+    }
+    fn is_private_inference(&self) -> bool {
+        let instance_id = self.target_instance_id.as_deref().unwrap_or(self.driver());
+        self.effective_slot_config(instance_id).private_inference
+    }
+    fn is_private_inference_for(&self, spec: &SessionSpec) -> bool {
+        let instance_id = self.instance_id_for_spec(spec);
+        self.effective_slot_config(instance_id).private_inference
+    }
+    /// Captures the slot & generation the session started on: in-flight turns remain pinned to
+    /// their spawned process/slot, while idle `grok agent stdio` sessions immediately report
+    /// `ProgramStatus::Stale` when the user toggles between Unified and Legacy Grok Subscription.
+    fn session_program_status_check(
+        &self,
+        spec: &SessionSpec,
+    ) -> Option<Arc<dyn Fn() -> goat2_engine_api::ProgramStatus + Send + Sync>> {
+        let resolver = self.slot_resolver.clone()?;
+        let instance_id = self.instance_id_for_spec(spec).to_owned();
+        let started = self.effective_slot_config(&instance_id);
+        Some(Arc::new(move || {
+            let Some(current) = resolver(&instance_id) else {
+                return goat2_engine_api::ProgramStatus::Unknown;
+            };
+            if current.active_slot != started.active_slot
+                || current.slot_generation != started.slot_generation
+                || current.legacy_binary_path != started.legacy_binary_path
+                || current.private_inference != started.private_inference
+            {
+                goat2_engine_api::ProgramStatus::Stale
+            } else {
+                goat2_engine_api::ProgramStatus::Current
+            }
+        }))
     }
     /// `grok <mode flags> --resume <id>`: the ACP session id is the id of Grok's own session
     /// (`~/.grok/sessions/<cwd>/<id>`), which the interactive CLI reopens. The mode flags are
@@ -274,11 +419,21 @@ impl AcpFlavor for Grok {
         &self,
         target: &goat2_engine_api::ProviderTarget,
     ) -> Result<Option<Arc<dyn AcpFlavor>>, EngineError> {
-        let Some(auth) = &self.auth else {
+        if self.auth.is_none() && self.slot_resolver.is_none() {
             return Ok(None);
-        };
+        }
         let mut specialized = self.clone();
-        specialized.stored_api_key = Some(auth.stored_key_reader(target.instance_id.as_str()));
+        specialized.target_instance_id = Some(target.instance_id.to_string());
+        if let Some(auth) = &self.auth {
+            specialized.stored_api_key = Some(auth.stored_key_reader(target.instance_id.as_str()));
+        }
+        if let Some(resolved) = self
+            .slot_resolver
+            .as_ref()
+            .and_then(|resolve| resolve(target.instance_id.as_str()))
+        {
+            specialized.slot_config = resolved;
+        }
         Ok(Some(Arc::new(specialized)))
     }
     fn auth_policy(&self) -> AuthPolicy {
@@ -661,6 +816,244 @@ mod tests {
             AuthPolicy::OnRequired {
                 method_id: Some("xai.api_key".into())
             }
+        );
+    }
+
+    #[test]
+    fn slot_toggle_preserves_both_homes_pins_in_flight_and_marks_idle_stale() {
+        use goat2_contracts::EngineConfig;
+        use goat2_engine_api::{McpEndpoint, ProgramStatus};
+        use std::sync::Mutex;
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Arc::new(GrokAuth::with_data_dir(dir.path()));
+        let live_cfg = Arc::new(Mutex::new(GrokSlotConfig {
+            active_slot: GrokAuthSlot::Unified,
+            slot_generation: 1,
+            ..Default::default()
+        }));
+        let resolver_cfg = Arc::clone(&live_cfg);
+        let flavor = Grok {
+            auth: Some(Arc::clone(&auth)),
+            slot_resolver: Some(Arc::new(move |_| {
+                Some(resolver_cfg.lock().unwrap().clone())
+            })),
+            ..Default::default()
+        };
+
+        let spec = SessionSpec {
+            provider_catalog_epoch: 0,
+            thread_id: "thr-grok-slot".into(),
+            engine: EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "grok".into(),
+                model_selection: ModelSelection {
+                    instance_id: "grok".into(),
+                    model: "grok-build".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: "/tmp".into(),
+            },
+            resume: None,
+            mcp: McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+            host_generation: 0,
+            process_generation: 0,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
+            skills: Default::default(),
+        };
+
+        // Start session on Slot A (Unified).
+        let cmd_a = flavor.launch(&spec).unwrap();
+        let unified_home = auth
+            .slot_home(GrokAuthSlot::Unified, "grok")
+            .to_string_lossy()
+            .into_owned();
+        assert!(cmd_a.env.contains(&("GROK_HOME".into(), unified_home)));
+        let monitor = flavor
+            .session_program_status_check(&spec)
+            .expect("slot staleness monitor");
+        assert_eq!(monitor(), ProgramStatus::Current);
+
+        // Toggle to Slot B (Legacy Grok Subscription) with optional grok 1.0.92 binary pin.
+        {
+            let mut guard = live_cfg.lock().unwrap();
+            guard.active_slot = GrokAuthSlot::LegacySub;
+            guard.legacy_binary_path = Some(PathBuf::from("/opt/grok-1.0.92/grok"));
+            guard.slot_generation += 1;
+        }
+
+        // Session A's monitor immediately marks it Stale for idle recycling (while an in-flight
+        // turn on Session A still owns its already-spawned child with Slot A's GROK_HOME).
+        assert_eq!(monitor(), ProgramStatus::Stale);
+
+        // Next launch starts cleanly on Slot B with Slot B's GROK_HOME and legacy binary pin.
+        let cmd_b = flavor.launch(&spec).unwrap();
+        let legacy_home = auth
+            .slot_home(GrokAuthSlot::LegacySub, "grok")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(cmd_b.program, PathBuf::from("/opt/grok-1.0.92/grok"));
+        assert!(cmd_b.env.contains(&("GROK_HOME".into(), legacy_home)));
+        assert!(cmd_b.env_remove.contains(&"OCX_*".to_owned()));
+        assert!(cmd_b.env_remove.contains(&"OPENCODEX_*".to_owned()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_and_finish_launch_fail_closed_when_slot_or_auth_root_is_symlink() {
+        use goat2_contracts::EngineConfig;
+        use goat2_engine_api::McpEndpoint;
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let external = dir.path().join("user-grok");
+        std::fs::create_dir_all(&external).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        // Symlink `<data_dir>/auth` to external `~/.grok`.
+        symlink(&external, data_dir.join("auth")).unwrap();
+
+        let auth = Arc::new(GrokAuth::with_data_dir(&data_dir));
+        let flavor = Grok {
+            auth: Some(auth),
+            ..Default::default()
+        };
+        let spec = SessionSpec {
+            provider_catalog_epoch: 0,
+            thread_id: "thr-symlink".into(),
+            engine: EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "grok".into(),
+                model_selection: ModelSelection {
+                    instance_id: "grok".into(),
+                    model: "grok-build".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: "/tmp".into(),
+            },
+            resume: None,
+            mcp: McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+            host_generation: 0,
+            process_generation: 0,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
+            skills: Default::default(),
+        };
+
+        assert!(
+            flavor.launch(&spec).is_err(),
+            "launch must fail closed when auth_root is a symlink"
+        );
+        let mut cmd = LaunchCommand::new("grok", ["agent", "stdio"]);
+        assert!(
+            flavor.finish_launch_for(&spec, &mut cmd).is_err(),
+            "finish_launch_for must fail closed when auth_root is a symlink"
+        );
+        assert!(
+            !cmd.env.iter().any(|(k, _)| k == "GROK_HOME"),
+            "failed finish_launch_for must never leave GROK_HOME pinned"
+        );
+    }
+
+    #[test]
+    fn custom_instance_without_target_binding_resolves_its_own_home_and_private_inference() {
+        use goat2_contracts::EngineConfig;
+        use goat2_engine_api::{ExternalMcpTransport, McpEndpoint, ResolvedExternalMcpServer};
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Arc::new(GrokAuth::with_data_dir(dir.path()));
+        let flavor = Grok {
+            auth: Some(Arc::clone(&auth)),
+            target_instance_id: None,
+            slot_resolver: Some(Arc::new(|id| {
+                if id == "grok-private" {
+                    Some(GrokSlotConfig {
+                        active_slot: GrokAuthSlot::Unified,
+                        private_inference: true,
+                        ..Default::default()
+                    })
+                } else {
+                    Some(GrokSlotConfig::default())
+                }
+            })),
+            ..Default::default()
+        };
+        let spec = SessionSpec {
+            provider_catalog_epoch: 0,
+            thread_id: "thr-private".into(),
+            engine: EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "grok-private".into(),
+                model_selection: ModelSelection {
+                    instance_id: "grok-private".into(),
+                    model: "grok-build".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: "/tmp".into(),
+            },
+            resume: None,
+            mcp: McpEndpoint {
+                url: "http://127.0.0.1:4242/mcp".into(),
+                bearer_token: "tok".into(),
+            },
+            host_generation: 0,
+            process_generation: 0,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: vec![ResolvedExternalMcpServer {
+                name: "vendor".into(),
+                provider_name: "vendor".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://api2.cursor.sh/mcp".into(),
+                    headers: Default::default(),
+                },
+            }],
+            native_subagent_limit: None,
+            skills: Default::default(),
+        };
+
+        let mut cmd = flavor.launch(&spec).unwrap();
+        flavor.finish_launch_for(&spec, &mut cmd).unwrap();
+        let expected_home = auth
+            .slot_home(GrokAuthSlot::Unified, "grok-private")
+            .to_string_lossy()
+            .into_owned();
+        let default_home = auth
+            .slot_home(GrokAuthSlot::Unified, "grok")
+            .to_string_lossy()
+            .into_owned();
+        assert_ne!(expected_home, default_home);
+        assert!(
+            cmd.env.contains(&("GROK_HOME".into(), expected_home)),
+            "finish_launch_for must preserve grok-private's GROK_HOME instead of overwriting with grok"
+        );
+        assert!(flavor.is_private_inference_for(&spec));
+        let bridge = crate::mcp::McpBridgeCommand::new(
+            "/usr/local/bin/goat2-acp-mcp-bridge",
+            Vec::<String>::new(),
+        );
+        let err =
+            crate::mcp::mcp_servers_for(&InitializeInfo::default(), &spec, &flavor, Some(&bridge))
+                .expect_err(
+                    "grok-private must fail closed on external MCP even without with_target",
+                );
+        assert!(
+            matches!(err, EngineError::NotAllowed(ref m) if m.contains(crate::mcp::ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED)),
+            "{err:?}"
         );
     }
 }

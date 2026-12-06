@@ -37,6 +37,7 @@ use goat2_host_ports::mcp::{docs, environment};
 pub mod extra_dispatch;
 pub(crate) use goat2_host_ports::mcp::outbound;
 pub mod part5_ops;
+pub mod private_inference_guard;
 pub(crate) use goat2_host_ports::mcp::workspace_path;
 use goat2_host_ports::mcp::{remote_dispatch, schedule};
 

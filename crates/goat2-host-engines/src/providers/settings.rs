@@ -32,6 +32,17 @@ pub const DISTRIBUTION: &str = "distribution";
 pub const READ_MINIMAX_CODE_QUOTA: &str = "readMiniMaxCodeQuota";
 /// Per-provider Universal Code Mode preference (`"auto"` or `"off"`, D-2026-12-01-R).
 pub const CODE_MODE: &str = "codeMode";
+// Grok Build × Cursor dual-slot auth & Private Inference settings (Q1=A-1, Q2-Q6=A).
+/// Toggle Slot B (`"true"` = `grok-legacy-sub`, `"false"`/absent = `grok-unified`).
+pub const GROK_LEGACY_SUB: &str = "grokLegacySub";
+/// Optional binary pin override for Slot B (e.g. `grok 1.0.96 [stable]`).
+pub const GROK_LEGACY_BINARY_PATH: &str = "grokLegacyBinaryPath";
+/// Toggle Private Inference / AWS Bedrock mode (`"true"` enforces fail-closed MCP guard).
+pub const GROK_PRIVATE_INFERENCE: &str = "grokPrivateInference";
+/// Optional Private Inference / AWS Bedrock base URL.
+pub const GROK_PRIVATE_ENDPOINT: &str = "grokPrivateEndpoint";
+/// Optional read-only OpenCodex (`ocx`) loopback passthrough opt-in (`"true"` | `"false"`).
+pub const GROK_OCX_PASSTHROUGH: &str = "grokOcxPassthrough";
 /// Namespace prefix inside `provider-secrets.json` (0600) for secret config values so they are
 /// never stored in `provider-instances.json` and never passed to child process environments.
 pub const SECRET_CONFIG_PREFIX: &str = "__config__:";
@@ -82,6 +93,16 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             GCP_LOCATION,
             CODE_MODE,
         ],
+        "grok" => &[
+            BINARY_PATH,
+            LAUNCH_ARGS,
+            CODE_MODE,
+            GROK_LEGACY_SUB,
+            GROK_LEGACY_BINARY_PATH,
+            GROK_PRIVATE_INFERENCE,
+            GROK_PRIVATE_ENDPOINT,
+            GROK_OCX_PASSTHROUGH,
+        ],
         "acpRegistry" => &[
             BINARY_PATH,
             LAUNCH_ARGS,
@@ -110,7 +131,10 @@ pub fn code_mode_of(config: &BTreeMap<String, String>) -> goat2_contracts::Provi
 }
 
 fn is_path_key(key: &str) -> bool {
-    matches!(key, BINARY_PATH | HOME_PATH | SHADOW_HOME_PATH)
+    matches!(
+        key,
+        BINARY_PATH | HOME_PATH | SHADOW_HOME_PATH | GROK_LEGACY_BINARY_PATH
+    )
 }
 
 /// The instance's config after `patch` (null removes a key, an empty value clears it as v1's
@@ -245,6 +269,20 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
                 Err(format!("config key {key}: must be true or false"))
             }
         }
+        ("grok", GROK_LEGACY_SUB | GROK_PRIVATE_INFERENCE | GROK_OCX_PASSTHROUGH) => {
+            if value.eq_ignore_ascii_case("true") {
+                Ok("true".to_owned())
+            } else if value.eq_ignore_ascii_case("false") {
+                Ok("false".to_owned())
+            } else {
+                Err(format!("config key {key}: must be true or false"))
+            }
+        }
+        ("grok", GROK_PRIVATE_ENDPOINT) => {
+            validate_opencode_server_url(value)
+                .map_err(|why| format!("config key {key}: {why}"))?;
+            Ok(value.to_owned())
+        }
         (_, CODE_MODE) => {
             if value.eq_ignore_ascii_case("auto") {
                 Ok("auto".to_owned())
@@ -352,6 +390,8 @@ fn reserved(name: &str) -> bool {
                 | "GEMINI_HOME"
                 | "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
                 | "AGY_ACP_FORCE_FILE_STORAGE"
+                | "GROK_HOME"
+                | "GROK_AUTH_PATH"
                 | "PATH"
         )
 }
@@ -792,6 +832,97 @@ mod tests {
         let err =
             apply_config("codex", true, &BTreeMap::new(), &patch(Some("300000"))).unwrap_err();
         assert!(err.contains(AUTO_COMPACT_WINDOW), "{err}");
+    }
+
+    #[test]
+    fn grok_dual_slot_and_private_inference_settings_validate_and_reserve_grok_home() {
+        let patch = |pairs: &[(&str, Option<&str>)]| {
+            ProviderConfigPatch(
+                pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), v.map(str::to_owned)))
+                    .collect(),
+            )
+        };
+        let applied = apply_config(
+            "grok",
+            true,
+            &BTreeMap::new(),
+            &patch(&[
+                (GROK_LEGACY_SUB, Some("TRUE")),
+                (GROK_LEGACY_BINARY_PATH, Some("/opt/grok-legacy/grok")),
+                (GROK_PRIVATE_INFERENCE, Some("true")),
+                (
+                    GROK_PRIVATE_ENDPOINT,
+                    Some("https://bedrock-proxy.internal/v1"),
+                ),
+                (GROK_OCX_PASSTHROUGH, Some("false")),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            applied.get(GROK_LEGACY_SUB).map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            applied.get(GROK_LEGACY_BINARY_PATH).map(String::as_str),
+            Some("/opt/grok-legacy/grok")
+        );
+        assert_eq!(
+            applied.get(GROK_PRIVATE_INFERENCE).map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            applied.get(GROK_PRIVATE_ENDPOINT).map(String::as_str),
+            Some("https://bedrock-proxy.internal/v1")
+        );
+        assert_eq!(
+            applied.get(GROK_OCX_PASSTHROUGH).map(String::as_str),
+            Some("false")
+        );
+
+        // Path traversal in grokLegacyBinaryPath and embedded credentials in endpoint are refused.
+        assert!(
+            apply_config(
+                "grok",
+                true,
+                &BTreeMap::new(),
+                &patch(&[(GROK_LEGACY_BINARY_PATH, Some("/opt/../bin/grok"))])
+            )
+            .is_err()
+        );
+        assert!(
+            apply_config(
+                "grok",
+                true,
+                &BTreeMap::new(),
+                &patch(&[(
+                    GROK_PRIVATE_ENDPOINT,
+                    Some("https://user:pass@bedrock.internal/v1")
+                )])
+            )
+            .is_err()
+        );
+
+        // Reserved host/driver auth-isolation env vars (Grok + Antigravity) cannot be overridden.
+        for name in [
+            "GEMINI_HOME",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+            "AGY_ACP_FORCE_FILE_STORAGE",
+            "GROK_HOME",
+            "GROK_AUTH_PATH",
+        ] {
+            let err = apply_environment(
+                &BTreeMap::new(),
+                &[ProviderEnvironmentPatch {
+                    name: name.to_owned(),
+                    value: Some("/tmp/hijack".to_owned()),
+                    sensitive: None,
+                }],
+            )
+            .unwrap_err();
+            assert!(err.contains(name), "{err}");
+        }
     }
 
     #[test]

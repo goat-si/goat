@@ -420,6 +420,12 @@ impl Providers {
                     &instance.instance_id,
                     &full_config,
                 );
+            } else if instance.driver == crate::engine::acp::GROK {
+                crate::engine::acp::update_grok_config(
+                    data_dir,
+                    &instance.instance_id,
+                    &instance.config,
+                );
             }
         }
         Self {
@@ -1812,6 +1818,12 @@ impl Providers {
                     &next.instance_id,
                     &full_config,
                 );
+            } else if next.driver == crate::engine::acp::GROK {
+                crate::engine::acp::update_grok_config(
+                    &self.data_dir,
+                    &next.instance_id,
+                    &full_config,
+                );
             }
             if !next.enabled {
                 state.probes.insert(
@@ -1924,6 +1936,12 @@ impl Providers {
                     &next.instance_id,
                     &full_config,
                 );
+            } else if next.driver == crate::engine::acp::GROK {
+                crate::engine::acp::update_grok_config(
+                    &self.data_dir,
+                    &next.instance_id,
+                    &full_config,
+                );
             }
             if !next.enabled {
                 state.probes.insert(
@@ -2005,6 +2023,12 @@ impl Providers {
                 }
                 if instance.driver == crate::engine::acp::ANTIGRAVITY {
                     crate::engine::acp::update_antigravity_auth(
+                        &self.data_dir,
+                        &instance.instance_id,
+                        &instance.config,
+                    );
+                } else if instance.driver == crate::engine::acp::GROK {
+                    crate::engine::acp::update_grok_config(
                         &self.data_dir,
                         &instance.instance_id,
                         &instance.config,
@@ -2126,12 +2150,18 @@ impl Providers {
             let _ = std::fs::remove_dir_all(&home);
         }
         if removed.driver == crate::engine::acp::GROK {
-            let grok_auth = goat2_engine_acp::agents::grok_auth::GrokAuth::new(
-                self.data_dir
-                    .join("providers")
-                    .join(crate::engine::acp::GROK),
-            );
+            crate::engine::acp::remove_grok_config(&self.data_dir, instance_id);
+            let grok_auth =
+                goat2_engine_acp::agents::grok_auth::GrokAuth::with_data_dir(&self.data_dir);
             let _ = grok_auth.remove_key(instance_id);
+            let _ = grok_auth.slots().clear_slot(
+                goat2_engine_acp::agents::grok_slots::GrokAuthSlot::Unified,
+                instance_id,
+            );
+            let _ = grok_auth.slots().clear_slot(
+                goat2_engine_acp::agents::grok_slots::GrokAuthSlot::LegacySub,
+                instance_id,
+            );
         }
         if removed.driver == crate::engine::acp::ANTIGRAVITY {
             let dirs = goat2_engine_acp::agents::antigravity_auth::instance_directories(
@@ -2634,12 +2664,33 @@ impl Providers {
                         .config
                         .iter()
                         .filter(|(k, v)| {
-                            k.as_str() != settings::READ_MINIMAX_CODE_QUOTA
-                                || v.trim().eq_ignore_ascii_case("true")
+                            !matches!(
+                                k.as_str(),
+                                settings::READ_MINIMAX_CODE_QUOTA
+                                    | settings::GROK_LEGACY_SUB
+                                    | settings::GROK_PRIVATE_INFERENCE
+                                    | settings::GROK_OCX_PASSTHROUGH
+                            ) || v.trim().eq_ignore_ascii_case("true")
                         })
                         .map(|(k, _)| k.clone())
                         .collect();
                     names.extend(instance.secret_config.iter().cloned());
+                    if instance.driver == crate::engine::acp::GROK {
+                        let slot_store =
+                            goat2_engine_acp::agents::grok_slots::GrokSlotStore::under_data_dir(
+                                &self.data_dir,
+                            );
+                        let dual = slot_store.dual_status(&instance.instance_id);
+                        if dual.unified.signed_in {
+                            names.insert("grokSlotUnifiedSignedIn".to_owned());
+                        }
+                        if dual.legacy_sub.signed_in {
+                            names.insert("grokSlotLegacySubSignedIn".to_owned());
+                        }
+                        if goat2_engine_acp::agents::grok_slots::probe_running_ocx(None).is_some() {
+                            names.insert("grokOcxDetected".to_owned());
+                        }
+                    }
                     names.into_iter().collect()
                 },
                 environment: instance

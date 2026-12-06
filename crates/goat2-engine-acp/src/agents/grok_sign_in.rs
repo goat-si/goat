@@ -6,6 +6,8 @@
 //! atomically in the instance's private 0600 credential file. Sign-out deletes the stored key.
 //! The key is never echoed in logs, auth state, or error messages.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -13,16 +15,23 @@ use goat2_contracts::{
     ProviderAuthResponse, ProviderAuthState, ProviderCredentialField, ProviderSetup,
 };
 use goat2_engine_api::{EngineError, ProviderTarget};
+use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc;
 
-use super::grok_auth::{GROK_API_KEY_ENV, resolve_key};
+use super::grok_auth::{GROK_API_KEY_ENV, GrokAuth, resolve_key};
+use super::grok_slots::{GrokAuthSlot, GrokSlotConfig, scrub_and_pin_env_map};
 use crate::engine::AcpEngineFactory;
 
 /// v1 `auth.ts:23-24`.
 pub const API_KEY_METHOD_ID: &str = "api-key";
 pub const API_KEY_FIELD: &str = "apiKey";
+/// Slot A (`<data_dir>/auth/grok-unified/`): official `grok login` for unified Grok Build / Cursor.
+pub const UNIFIED_OAUTH_METHOD_ID: &str = "grok-unified-oauth";
+/// Slot B (`<data_dir>/auth/grok-legacy-sub/`): official `grok login` for legacy Grok subscription.
+pub const LEGACY_SUB_OAUTH_METHOD_ID: &str = "grok-legacy-sub-oauth";
 
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(15);
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const ENV_OVERRIDES_START: &str =
     "Remove XAI_API_KEY from this provider's environment before saving a key here.";
 const ENV_OVERRIDES_SAVING: &str = "XAI_API_KEY overrides this key; remove it before saving.";
@@ -43,18 +52,53 @@ pub fn setup() -> ProviderSetup {
     }
 }
 
-/// v1 `makeGrokAuth` methods (`auth.ts:118-125`).
+/// Advertised Grok sign-in methods:
+/// - `api-key` stays first for backward compatibility with existing flows/tests.
+/// - `grok-unified-oauth` signs into isolated Slot A (`<data_dir>/auth/grok-unified/`) via `grok login`.
+/// - `grok-legacy-sub-oauth` signs into isolated Slot B (`<data_dir>/auth/grok-legacy-sub/`) via `grok login`.
 pub fn methods() -> Vec<ProviderAuthMethod> {
-    vec![ProviderAuthMethod {
-        id: API_KEY_METHOD_ID.to_owned(),
-        account_email: None,
-        can_remove: None,
-        name: "xAI API key".to_owned(),
-        description: Some(
-            "Paste an API key from the xAI console. It stays on this server.".to_owned(),
-        ),
-        r#type: ProviderAuthMethodType::Credentials,
-    }]
+    vec![
+        ProviderAuthMethod {
+            id: API_KEY_METHOD_ID.to_owned(),
+            account_email: None,
+            can_remove: None,
+            name: "xAI API key".to_owned(),
+            description: Some(
+                "Paste an API key from the xAI console. It stays on this server.".to_owned(),
+            ),
+            r#type: ProviderAuthMethodType::Credentials,
+        },
+        ProviderAuthMethod {
+            id: UNIFIED_OAUTH_METHOD_ID.to_owned(),
+            account_email: None,
+            can_remove: None,
+            name: "Grok Build / Cursor (Unified)".to_owned(),
+            description: Some(
+                "Sign in via official `grok login` in GOAT 2's isolated unified slot.".to_owned(),
+            ),
+            r#type: ProviderAuthMethodType::Agent,
+        },
+        ProviderAuthMethod {
+            id: LEGACY_SUB_OAUTH_METHOD_ID.to_owned(),
+            account_email: None,
+            can_remove: None,
+            name: "Legacy Grok subscription".to_owned(),
+            description: Some(
+                "Sign in via official `grok login` in GOAT 2's isolated legacy subscription slot."
+                    .to_owned(),
+            ),
+            r#type: ProviderAuthMethodType::Agent,
+        },
+    ]
+}
+
+/// Map an OAuth sign-in method id to its isolated [GrokAuthSlot].
+pub fn slot_for_method_id(method_id: &str) -> Option<GrokAuthSlot> {
+    match method_id {
+        UNIFIED_OAUTH_METHOD_ID => Some(GrokAuthSlot::Unified),
+        LEGACY_SUB_OAUTH_METHOD_ID => Some(GrokAuthSlot::LegacySub),
+        _ => None,
+    }
 }
 
 /// True when the instance's effective environment (instance variables over host environment)
@@ -68,7 +112,10 @@ pub(crate) fn merged_env_has_key(target: &ProviderTarget) -> bool {
     resolve_key(set, std::env::var(GROK_API_KEY_ENV).ok(), None).0
 }
 
-/// Start an in-app xAI API key sign-in flow for `target` (v1 `makeGrokAuth`, `auth.ts:127-208`).
+/// Start an in-app Grok sign-in flow for `target`:
+/// - `None` or `Some("api-key")`: xAI API key credentials flow (v1 `makeGrokAuth`).
+/// - `Some("grok-unified-oauth")`: official `grok login` inside isolated Slot A.
+/// - `Some("grok-legacy-sub-oauth")`: official `grok login` inside isolated Slot B.
 pub fn start(
     factory: &AcpEngineFactory,
     target: &ProviderTarget,
@@ -79,6 +126,9 @@ pub fn start(
         .flavor()
         .grok_auth()
         .ok_or_else(|| EngineError::Unsupported("auth_start".into()))?;
+    if let Some(slot) = method_id.as_deref().and_then(slot_for_method_id) {
+        return start_slot_oauth(factory, auth, target, slot, updates);
+    }
     if method_id
         .as_deref()
         .is_some_and(|id| id != API_KEY_METHOD_ID)
@@ -162,7 +212,8 @@ pub fn cancel(
     auth.flows().cancel(target.instance_id.as_str(), flow_id)
 }
 
-/// Remove the instance's stored xAI API key (v1 `makeGrokAuth.logout`, `auth.ts:209-237`).
+/// Remove the instance's stored xAI API key and/or active isolated slot credentials.
+/// Never touches `~/.grok`, `~/.opencodex`, or the non-active slot.
 pub fn logout(
     factory: &AcpEngineFactory,
     target: &ProviderTarget,
@@ -174,12 +225,19 @@ pub fn logout(
     let instance_id = target.instance_id.as_str();
     auth.flows().end(instance_id);
     let has_stored = auth.has_key(instance_id);
+    let active_slot = active_slot_for(factory, target);
+    let has_slot = auth.slot_status(active_slot, instance_id).signed_in;
     let has_env = merged_env_has_key(target);
-    if !has_stored && has_env {
+    if !has_stored && !has_slot && has_env {
         return Err(EngineError::Unavailable(LOGOUT_ENV_ONLY.to_owned()));
     }
     if has_stored {
         auth.remove_key(instance_id)
+            .map_err(|_| EngineError::Unavailable(LOGOUT_REMOVE_FAILED.to_owned()))?;
+    }
+    if has_slot {
+        auth.slots()
+            .clear_slot(active_slot, instance_id)
             .map_err(|_| EngineError::Unavailable(LOGOUT_REMOVE_FAILED.to_owned()))?;
     }
     Ok(ProviderAuthState {
@@ -197,6 +255,228 @@ pub fn logout(
         interaction: None,
         credential_owner: Some(CredentialOwner::T3),
     })
+}
+
+fn active_slot_for(factory: &AcpEngineFactory, target: &ProviderTarget) -> GrokAuthSlot {
+    let Ok(scoped) = crate::probe::instance_factory(factory, target) else {
+        return GrokAuthSlot::Unified;
+    };
+    let cwd = crate::probe::support::safe_process_cwd().unwrap_or_else(|| PathBuf::from("."));
+    let Ok(cmd) = crate::probe::effective_command(&scoped, scoped.probe_config(), &cwd) else {
+        return GrokAuthSlot::Unified;
+    };
+    cmd.env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == super::grok_slots::GROK_SLOT_NAMESPACE_ENV)
+        .map(|(_, v)| {
+            if v == super::grok_slots::GROK_LEGACY_SUB_KEYCHAIN_NAMESPACE {
+                GrokAuthSlot::LegacySub
+            } else {
+                GrokAuthSlot::Unified
+            }
+        })
+        .unwrap_or(GrokAuthSlot::Unified)
+}
+
+fn resolve_grok_login_program(
+    factory: &AcpEngineFactory,
+    target: &ProviderTarget,
+    slot: GrokAuthSlot,
+) -> (PathBuf, BTreeMap<String, String>) {
+    let cwd = crate::probe::support::safe_process_cwd().unwrap_or_else(|| PathBuf::from("."));
+    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    let mut program = PathBuf::from("grok");
+    if let Ok(scoped) = crate::probe::instance_factory(factory, target) {
+        if let Some(slot_program) = scoped
+            .flavor()
+            .grok_program_for_slot(slot, target.instance_id.as_str())
+        {
+            program = slot_program;
+        }
+        if let Ok(cmd) = crate::probe::effective_command(&scoped, scoped.probe_config(), &cwd) {
+            if program == Path::new("grok") {
+                program = cmd.program;
+            }
+            for (k, v) in cmd.env {
+                env.insert(k, v);
+            }
+        }
+    }
+    if let Some(launch) = &target.launch {
+        if let Some(bin) = &launch.binary
+            && slot != GrokAuthSlot::LegacySub
+        {
+            program = bin.clone();
+        }
+        for (k, v) in &launch.env {
+            env.insert(k.clone(), v.clone());
+        }
+    }
+    (program, env)
+}
+
+fn start_slot_oauth(
+    factory: &AcpEngineFactory,
+    auth: std::sync::Arc<GrokAuth>,
+    target: &ProviderTarget,
+    slot: GrokAuthSlot,
+    updates: mpsc::UnboundedSender<ProviderAuthState>,
+) -> Result<ProviderAuthState, EngineError> {
+    let instance_id = target.instance_id.clone();
+    let (program, mut base_env) = resolve_grok_login_program(factory, target, slot);
+    let slot_home = auth
+        .slots()
+        .ensure_slot_home(slot, instance_id.as_str())
+        .map_err(|_| {
+            EngineError::Unavailable("Could not prepare isolated Grok auth slot.".into())
+        })?;
+    let slot_cfg = GrokSlotConfig {
+        active_slot: slot,
+        ..Default::default()
+    };
+    scrub_and_pin_env_map(&mut base_env, &slot_home, &slot_cfg);
+    base_env.insert("GROK_DISABLE_AUTOUPDATER".to_owned(), "1".to_owned());
+
+    let flows = auth.flows();
+    let flow_instance_id = instance_id.clone();
+    Ok(flows.start_with_owner(
+        &instance_id,
+        methods(),
+        Some(CredentialOwner::T3),
+        updates,
+        move |flow| async move {
+            run_official_grok_login(&program, &base_env, &flow).await?;
+            flow.verifying();
+            let status = auth.slot_status(slot, flow_instance_id.as_str());
+            auth.slots()
+                .save_slot_record(
+                    slot,
+                    flow_instance_id.as_str(),
+                    Some(slot.label().to_owned()),
+                    status.account_email,
+                )
+                .map_err(|_| "Could not persist Grok slot login state.".to_owned())?;
+            Ok(())
+        },
+    ))
+}
+
+async fn run_official_grok_login(
+    program: &Path,
+    env: &BTreeMap<String, String>,
+    flow: &crate::sign_in::FlowHandle,
+) -> Result<(), String> {
+    run_official_grok_login_with_timeout(program, env, flow, LOGIN_TIMEOUT).await
+}
+
+fn truncate_utf8_bytes(s: &mut String, max_bytes: usize) {
+    if s.len() > max_bytes {
+        let mut cut = max_bytes;
+        while cut > 0 && !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s.truncate(cut);
+    }
+}
+
+async fn run_official_grok_login_with_timeout(
+    program: &Path,
+    env: &BTreeMap<String, String>,
+    flow: &crate::sign_in::FlowHandle,
+    timeout: Duration,
+) -> Result<(), String> {
+    let resolved =
+        crate::process::resolve_program(program, env.get("PATH").map(std::ffi::OsStr::new), None)
+            .map_err(|_| "Grok CLI (`grok`) was not found on PATH.".to_owned())?;
+    let mut cmd = tokio::process::Command::new(resolved);
+    cmd.arg("login")
+        .env_clear()
+        .envs(env)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = crate::process::spawn_retrying_text_busy(&mut cmd)
+        .map_err(|_| "Could not start `grok login`.".to_owned())?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
+    const MAX_LOGIN_OUTPUT_LINES: usize = 512;
+    const MAX_LOGIN_LINE_BYTES: usize = 4096;
+    if let Some(out) = stdout {
+        let tx = line_tx.clone();
+        tokio::spawn(async move {
+            let mut lines = tokio::io::BufReader::new(out).lines();
+            let mut forwarded = 0usize;
+            // Always drain to EOF so a verbose `grok login` child never receives SIGPIPE;
+            // cap forwarded lines & line byte length to bound memory.
+            while let Ok(Some(mut line)) = lines.next_line().await {
+                if forwarded < MAX_LOGIN_OUTPUT_LINES {
+                    forwarded += 1;
+                    truncate_utf8_bytes(&mut line, MAX_LOGIN_LINE_BYTES);
+                    let _ = tx.send(line);
+                }
+            }
+        });
+    }
+    if let Some(err) = stderr {
+        let tx = line_tx.clone();
+        tokio::spawn(async move {
+            let mut lines = tokio::io::BufReader::new(err).lines();
+            let mut forwarded = 0usize;
+            while let Ok(Some(mut line)) = lines.next_line().await {
+                if forwarded < MAX_LOGIN_OUTPUT_LINES {
+                    forwarded += 1;
+                    truncate_utf8_bytes(&mut line, MAX_LOGIN_LINE_BYTES);
+                    let _ = tx.send(line);
+                }
+            }
+        });
+    }
+    drop(line_tx);
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut seen_url: Option<String> = None;
+    let mut seen_code: Option<String> = None;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err("Grok login timed out. Start sign-in again.".to_owned());
+            }
+            maybe_line = line_rx.recv() => {
+                if let Some(line) = maybe_line {
+                    if let Some(url) = crate::sign_in::stderr_sign_in_url(&line) {
+                        seen_url = Some(url);
+                    }
+                    if let Some(code) = crate::sign_in::device_code(&line) {
+                        seen_code = Some(code);
+                    }
+                    if let Some(url) = &seen_url {
+                        flow.sign_in_link(url, seen_code.as_deref());
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    let status = match tokio::time::timeout_at(deadline, child.wait()).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(_)) => return Err("Grok login process failed.".to_owned()),
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err("Grok login timed out. Start sign-in again.".to_owned());
+        }
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Grok login did not complete. Check your browser or try again.".to_owned())
+    }
 }
 
 /// Verify `key` with `GET <endpoint>` + `Authorization: Bearer <key>` (v1 `driver.ts:192-219`).
@@ -217,5 +497,121 @@ pub(crate) async fn verify_api_key(endpoint: &str, key: &str) -> Result<(), Stri
         Ok(())
     } else {
         Err(VERIFY_FAILED.to_owned())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body).expect("write mock grok login script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod script");
+        path
+    }
+
+    #[tokio::test]
+    async fn verbose_login_child_is_drained_without_sigpipe() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = write_script(
+            dir.path(),
+            "grok-verbose",
+            "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 700 ]; do\n  echo \"stdout-line-$i\"\n  echo \"stderr-line-$i\" >&2\n  i=$((i + 1))\ndone\nexit 0\n",
+        );
+        let flows = std::sync::Arc::new(crate::sign_in::SignInFlows::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let script_clone = script.clone();
+        let _ = flows.start_with_owner(
+            &goat2_contracts::ProviderInstanceId::from("grok"),
+            methods(),
+            Some(CredentialOwner::T3),
+            tx,
+            move |flow| async move {
+                let mut env = BTreeMap::new();
+                env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
+                run_official_grok_login_with_timeout(
+                    &script_clone,
+                    &env,
+                    &flow,
+                    Duration::from_secs(10),
+                )
+                .await
+            },
+        );
+        let mut final_phase = ProviderAuthPhase::Idle;
+        while let Some(state) = rx.recv().await {
+            final_phase = state.phase;
+            if matches!(
+                final_phase,
+                ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
+            ) {
+                break;
+            }
+        }
+        assert_eq!(
+            final_phase,
+            ProviderAuthPhase::Succeeded,
+            "verbose login child (>512 lines) must be drained without SIGPIPE"
+        );
+    }
+
+    #[tokio::test]
+    async fn hanging_login_child_after_pipe_close_is_killed_on_timeout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = write_script(
+            dir.path(),
+            "grok-hang",
+            "#!/bin/sh\nexec 1>&- 2>&-\nsleep 15\nexit 0\n",
+        );
+        let flows = std::sync::Arc::new(crate::sign_in::SignInFlows::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let script_clone = script.clone();
+        let started = std::time::Instant::now();
+        let _ = flows.start_with_owner(
+            &goat2_contracts::ProviderInstanceId::from("grok"),
+            methods(),
+            Some(CredentialOwner::T3),
+            tx,
+            move |flow| async move {
+                let mut env = BTreeMap::new();
+                env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
+                run_official_grok_login_with_timeout(
+                    &script_clone,
+                    &env,
+                    &flow,
+                    Duration::from_millis(250),
+                )
+                .await
+            },
+        );
+        let mut final_state = None;
+        while let Some(state) = rx.recv().await {
+            if matches!(
+                state.phase,
+                ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
+            ) {
+                final_state = Some(state);
+                break;
+            }
+        }
+        let elapsed = started.elapsed();
+        let state = final_state.expect("timeout must terminate sign-in flow");
+        assert_eq!(state.phase, ProviderAuthPhase::Failed);
+        assert!(
+            state
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("timed out"),
+            "unexpected message: {:?}",
+            state.message
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "hanging child was not killed promptly on timeout ({elapsed:?})"
+        );
     }
 }

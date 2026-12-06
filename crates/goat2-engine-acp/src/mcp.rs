@@ -117,15 +117,45 @@ fn external_stdio_servers(servers: &[ResolvedExternalMcpServer]) -> Vec<McpServe
         .collect()
 }
 
+/// Canonical fail-closed rejection code when external-vendor MCP servers are configured under
+/// Private Inference / AWS Bedrock mode (Owner Decision Q6=A).
+pub const ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED: &str =
+    "ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED";
+
+/// Enforce fail-closed rejection of external MCP servers when running under Private Inference or
+/// AWS Bedrock mode. Built-in loopback `"goat"` MCP remains permitted; every external server is
+/// hard-refused before `session/new` is ever sent.
+pub fn enforce_private_inference_mcp(
+    is_private_inference: bool,
+    servers: &[ResolvedExternalMcpServer],
+) -> Result<(), EngineError> {
+    if !is_private_inference {
+        return Ok(());
+    }
+    if let Some(first) = servers.first() {
+        return Err(EngineError::NotAllowed(format!(
+            "{ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED}: external MCP server '{}' is refused in Private Inference / Bedrock mode",
+            first.name
+        )));
+    }
+    Ok(())
+}
+
 /// The `mcpServers` of `session/new`, `session/load` and `session/resume`.
 ///
 /// Built-in `"goat"` is always placed FIRST, followed by external stdio MCP servers.
+/// Under Private Inference / Bedrock mode, any configured external MCP server fails closed with
+/// `ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED`.
 pub fn mcp_servers_for(
     init: &InitializeInfo,
     spec: &SessionSpec,
     flavor: &dyn AcpFlavor,
     bridge: Option<&McpBridgeCommand>,
 ) -> Result<Vec<McpServer>, EngineError> {
+    enforce_private_inference_mcp(
+        flavor.is_private_inference_for(spec),
+        &spec.external_mcp_servers,
+    )?;
     let mut servers = Vec::new();
     if !spec.mcp.url.is_empty() {
         let builtin = if init.mcp_http && flavor.prefers_http_mcp() {
@@ -339,5 +369,84 @@ mod tests {
         assert_eq!(http_servers.len(), 2);
         assert!(matches!(&http_servers[0], McpServer::Http(s) if s.name == SERVER_NAME));
         assert!(matches!(&http_servers[1], McpServer::Stdio(s) if s.name == "fs_goat"));
+    }
+
+    struct PrivateInferenceFlavor;
+
+    impl AcpFlavor for PrivateInferenceFlavor {
+        fn driver(&self) -> &'static str {
+            "grok"
+        }
+
+        fn engine_driver(&self) -> EngineDriver {
+            EngineDriver::Grok
+        }
+
+        fn launch(&self, _spec: &SessionSpec) -> Result<crate::flavor::LaunchCommand, EngineError> {
+            Err(EngineError::Unsupported("dummy".into()))
+        }
+
+        fn is_private_inference(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn private_inference_fails_closed_on_external_vendor_mcp_servers() {
+        let bridge =
+            McpBridgeCommand::new("/usr/local/bin/goat2-acp-mcp-bridge", Vec::<String>::new());
+
+        // Built-in GOAT MCP alone is permitted under Private Inference / Bedrock.
+        let clean_spec = test_spec(Vec::new());
+        let allowed = mcp_servers_for(
+            &InitializeInfo::default(),
+            &clean_spec,
+            &PrivateInferenceFlavor,
+            Some(&bridge),
+        )
+        .expect("built-in goat MCP must remain allowed");
+        assert_eq!(allowed.len(), 1);
+
+        // External vendor HTTP or stdio MCP servers are hard-rejected fail-closed.
+        let vendor_http_spec = test_spec(vec![ResolvedExternalMcpServer {
+            name: "cursor-hosted".into(),
+            provider_name: "cursor_hosted".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://api2.cursor.sh/mcp".into(),
+                headers: Default::default(),
+            },
+        }]);
+        let err = mcp_servers_for(
+            &InitializeInfo::default(),
+            &vendor_http_spec,
+            &PrivateInferenceFlavor,
+            Some(&bridge),
+        )
+        .expect_err("external vendor HTTP MCP must fail closed");
+        assert!(
+            matches!(err, EngineError::NotAllowed(ref msg) if msg.contains(ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED)),
+            "expected ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED, got {err:?}"
+        );
+
+        let vendor_stdio_spec = test_spec(vec![ResolvedExternalMcpServer {
+            name: "xai-mcp".into(),
+            provider_name: "xai_mcp".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec!["-y".into(), "@xai/grok-mcp".into()],
+                env: Default::default(),
+            },
+        }]);
+        let err = mcp_servers_for(
+            &InitializeInfo::default(),
+            &vendor_stdio_spec,
+            &PrivateInferenceFlavor,
+            Some(&bridge),
+        )
+        .expect_err("external vendor stdio MCP must fail closed");
+        assert!(
+            matches!(err, EngineError::NotAllowed(ref msg) if msg.contains(ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED)),
+            "expected ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED, got {err:?}"
+        );
     }
 }
