@@ -1,6 +1,6 @@
 # Hosted Browser Workspace deploy (M6): lightweight static web build + SRI + Cloudflare Pages deploy.
 # Never builds Rust, Electron, or Windows targets; runs in ~2 minutes on ubuntu-latest.
-# - workflow_dispatch (channel=nightly) or prerelease tag (goat2-v*-*) -> nightly.app.trygoat.ai (project: goat2-web, branch: nightly)
+# - workflow_dispatch (channel=nightly) or prerelease tag (goat2-v*-*) -> nightly.app.trygoat.ai (project: goat2-web, branch: goat2)
 # - workflow_dispatch (channel=production) or clean stable tag (goat2-vX.Y.Z) -> app.trygoat.ai (project: goat2-web, branch: production)
 name: Web App Deploy
 
@@ -93,7 +93,7 @@ jobs:
             domain="app.trygoat.ai"
           else
             project="${CF_PAGES_PROJECT_NIGHTLY:-goat2-web}"
-            branch="nightly"
+            branch="goat2"
             domain="nightly.app.trygoat.ai"
           fi
 
