@@ -110,8 +110,7 @@ fn attach_cors_and_headers(guard: &HttpGuard, headers: &HeaderMap, response: &mu
 }
 
 fn error_response(
-    host: &Host,
-    guard: &HttpGuard,
+    state: &ReplControlState,
     headers: &HeaderMap,
     status: StatusCode,
     code: &str,
@@ -132,9 +131,9 @@ fn error_response(
         },
         "elapsedMs": elapsed_ms,
     });
-    redact_host_value(host, &mut payload);
+    redact_host_value(&state.host, &mut payload);
     let mut resp = (status, axum::Json(payload)).into_response();
-    attach_cors_and_headers(guard, headers, &mut resp);
+    attach_cors_and_headers(&state.http_guard, headers, &mut resp);
     resp
 }
 
@@ -171,8 +170,7 @@ async fn post_run(
     let expected = WsHost::ui_token(&state.host);
     if !bearer_authorized(&headers, &expected) {
         return error_response(
-            &state.host,
-            &state.http_guard,
+            &state,
             &headers,
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -186,8 +184,7 @@ async fn post_run(
         Ok(bytes) => bytes,
         Err(_) => {
             return error_response(
-                &state.host,
-                &state.http_guard,
+                &state,
                 &headers,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "body_too_large",
@@ -202,8 +199,7 @@ async fn post_run(
         Ok(req) => req,
         Err(err) => {
             return error_response(
-                &state.host,
-                &state.http_guard,
+                &state,
                 &headers,
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
@@ -219,8 +215,7 @@ async fn post_run(
 
     if req.code.trim().is_empty() {
         return error_response(
-            &state.host,
-            &state.http_guard,
+            &state,
             &headers,
             StatusCode::BAD_REQUEST,
             "invalid_argument",
@@ -231,8 +226,7 @@ async fn post_run(
     }
     if req.code.len() > goat2_contracts::SCREEN_SOURCE_BYTES as usize {
         return error_response(
-            &state.host,
-            &state.http_guard,
+            &state,
             &headers,
             StatusCode::BAD_REQUEST,
             "source_limit_exceeded",
@@ -244,8 +238,7 @@ async fn post_run(
 
     if req.thread_id.is_some() && req.session_id.is_some() {
         return error_response(
-            &state.host,
-            &state.http_guard,
+            &state,
             &headers,
             StatusCode::BAD_REQUEST,
             "invalid_argument",
@@ -258,8 +251,7 @@ async fn post_run(
     if let Some(tid) = req.thread_id.as_deref() {
         if !is_valid_identifier(tid) {
             return error_response(
-                &state.host,
-                &state.http_guard,
+                &state,
                 &headers,
                 StatusCode::BAD_REQUEST,
                 "invalid_argument",
@@ -270,8 +262,7 @@ async fn post_run(
         }
         if tid.starts_with(REPL_SESSION_PREFIX) {
             return error_response(
-                &state.host,
-                &state.http_guard,
+                &state,
                 &headers,
                 StatusCode::BAD_REQUEST,
                 "invalid_argument",
@@ -285,8 +276,7 @@ async fn post_run(
         && !is_valid_identifier(sid)
     {
         return error_response(
-            &state.host,
-            &state.http_guard,
+            &state,
             &headers,
             StatusCode::BAD_REQUEST,
             "invalid_argument",
@@ -301,8 +291,7 @@ async fn post_run(
         .unwrap_or(goat2_contracts::SCREEN_CELL_WALL_MS);
     if !(REPL_MIN_TIMEOUT_MS..=REPL_MAX_TIMEOUT_MS).contains(&timeout_ms) {
         return error_response(
-            &state.host,
-            &state.http_guard,
+            &state,
             &headers,
             StatusCode::BAD_REQUEST,
             "invalid_argument",
@@ -316,8 +305,7 @@ async fn post_run(
         let thread_id = ThreadId::from(tid.as_str());
         let Some(card) = state.host.inner.store.card(&thread_id) else {
             return error_response(
-                &state.host,
-                &state.http_guard,
+                &state,
                 &headers,
                 StatusCode::NOT_FOUND,
                 "thread_not_found",
@@ -328,8 +316,7 @@ async fn post_run(
         };
         if card.kind != ThreadKind::User {
             return error_response(
-                &state.host,
-                &state.http_guard,
+                &state,
                 &headers,
                 StatusCode::FORBIDDEN,
                 "unauthorized_thread",
@@ -359,8 +346,7 @@ async fn post_run(
         Ok(ticket) => ticket,
         Err(err) => {
             return error_response(
-                &state.host,
-                &state.http_guard,
+                &state,
                 &headers,
                 StatusCode::CONFLICT,
                 "screen_pending_limit",
