@@ -1,4 +1,5 @@
 {
+  ".github/scripts/pr-evidence.cjs::unicorn(prefer-string-starts-ends-with)": 1,
   "apps/browser-helper/src/contextEgressGuard.ts::unicorn(no-useless-spread)": 1,
   "apps/browser-helper/src/contextEgressGuard.ts::unicorn(prefer-string-starts-ends-with)": 4,
   "apps/browser-helper/src/egressPolicy.ts::eslint(no-control-regex)": 2,
