@@ -3867,6 +3867,17 @@ impl Actor {
         runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
         child_report: Option<(&ChildOutcome, &str)>,
     ) -> Result<InputAck, Refusal> {
+        if matches!(input.from, InputSource::System)
+            && let Some(origin) = input
+                .client_request_id
+                .strip_prefix("guard:fake-async-promise:")
+            && crate::bot::guards::nudge_is_stale(&self.host, &self.id, &RunId::new(origin))
+        {
+            return Err(Refusal::passing(
+                Reason::NotAllowed,
+                "promise guard superseded by a human message",
+            ));
+        }
         // A mode this build does not know never reaches the log, from any sender.
         if matches!(input.mode, Some(InputMode::Unknown(_))) {
             return Err(unknown_send_mode());
@@ -5605,11 +5616,11 @@ impl Actor {
                 if self.session.is_some() {
                     self.stop_session("provider switched").await;
                 }
-                self.finish_run_inner(
+                Box::pin(self.finish_run_inner(
                     RunOutcome::Interrupted,
                     Some("provider switched".to_owned()),
                     false,
-                )
+                ))
                 .await;
             }
         }
@@ -9621,7 +9632,7 @@ impl Actor {
 
     /// End the active run: `run.finished`, engine requests closed, checkpoint, child report.
     async fn finish_run(&mut self, outcome: RunOutcome, reason: Option<String>) {
-        self.finish_run_inner(outcome, reason, true).await;
+        Box::pin(self.finish_run_inner(outcome, reason, true)).await;
     }
 
     async fn finish_run_inner(
@@ -10037,10 +10048,10 @@ impl Actor {
         drop(fenced);
         if let Some(answer) = promise_answer {
             // A Pool quorum check or a busy fence must not hold this actor indefinitely.
-            if tokio::time::timeout(
+            if Box::pin(tokio::time::timeout(
                 std::time::Duration::from_secs(5),
                 crate::bot::guards::check_promise(&self.host, &self.id, &run.run_id, &answer),
-            )
+            ))
             .await
             .is_err()
             {
@@ -10253,7 +10264,11 @@ impl Actor {
     }
 
     /// Parent side: record `child.reported` first, then wake with an input (PRD runtime.md).
-    async fn child_result(&mut self, outcome: ChildOutcome, _delivered_in_wait: bool) {
+    async fn child_result(&mut self, outcome: ChildOutcome, delivered_in_wait: bool) {
+        Box::pin(self.child_result_inner(outcome, delivered_in_wait)).await;
+    }
+
+    async fn child_result_inner(&mut self, outcome: ChildOutcome, _delivered_in_wait: bool) {
         let child_title = self
             .host
             .inner

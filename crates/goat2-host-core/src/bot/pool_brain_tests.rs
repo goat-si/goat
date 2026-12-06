@@ -42,6 +42,49 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
         .session_thread_id;
     crate::bot::guards::watch(&host, &thread, &goat2_contracts::InputId::new("human"));
     let run = goat2_contracts::RunId::new("test-run");
+    host.append(
+        &thread,
+        vec![
+            goat2_contracts::LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                input_id: goat2_contracts::InputId::new("human"),
+                from: goat2_contracts::InputSource::User,
+                mode: goat2_contracts::InputMode::Followup,
+                text: "check".into(),
+                attachments: vec![],
+                context_records: vec![],
+                client_request_id: "human".into(),
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                kind: None,
+                source: None,
+                request_hash: None,
+                starts_run: true,
+                model_override: None,
+            }),
+            goat2_contracts::LogEvent::RunStarted(goat2_contracts::RunStarted {
+                run_id: run.clone(),
+                input_ids: vec![goat2_contracts::InputId::new("human")],
+                generation: 1,
+                engine_ref: None,
+            }),
+            goat2_contracts::LogEvent::InputDelivered(goat2_contracts::InputDelivered {
+                input_id: goat2_contracts::InputId::new("human"),
+                run_id: run.clone(),
+                delivered_as: goat2_contracts::DeliveredAs::Turn,
+                outcome: goat2_contracts::DeliveryOutcome::Accepted,
+            }),
+            goat2_contracts::LogEvent::RunFinished(goat2_contracts::RunFinished {
+                run_id: run.clone(),
+                outcome: goat2_contracts::RunOutcome::Completed,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+                model_unavailable: None,
+            }),
+        ],
+    )
+    .unwrap();
     crate::bot::guards::check_promise(&host, &thread, &run, "I'll check later.").await;
     tokio::time::timeout(Duration::from_secs(10), async {
         while !host.store().read_after(&thread, 0).unwrap().iter().any(|line| {

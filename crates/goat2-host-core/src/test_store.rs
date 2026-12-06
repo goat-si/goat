@@ -51,6 +51,7 @@ pub(crate) fn filler(n: usize) -> Vec<LogEvent> {
 pub(crate) struct Counting {
     pub inner: LaneAStore,
     pub lines_read: AtomicUsize,
+    pub fail_fallback_appends: AtomicUsize,
     /// Runs once, right after the next `read_after` returned: a thread replaced between a
     /// reader's read and its decision.
     #[allow(clippy::type_complexity)]
@@ -62,6 +63,7 @@ impl Counting {
         Counting {
             inner: LaneAStore::open(dir).unwrap().0,
             lines_read: AtomicUsize::new(0),
+            fail_fallback_appends: AtomicUsize::new(0),
             after_read: std::sync::Mutex::new(None),
         }
     }
@@ -84,6 +86,11 @@ impl ThreadStore for Counting {
         self.inner.create(id, created)
     }
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+        if events.iter().any(|event| matches!(event, LogEvent::UserNotified(n) if n.source == Some(goat2_contracts::NotificationSource::Fallback)))
+            && self.fail_fallback_appends.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+        {
+            return Err(crate::store::StoreError::Io(std::io::Error::other("injected fallback append failure")));
+        }
         self.inner.append(id, events)
     }
     fn append_if(
