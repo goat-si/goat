@@ -70,6 +70,11 @@ export interface SlackChannelOption {
   readonly isMember: boolean;
 }
 
+/** The bot's Slack channels for the picker (`list_channels`); `unavailable` leaves the page on manual channel IDs. */
+export type SlackChannelList =
+  | { readonly kind: "listed"; readonly channels: readonly SlackChannelOption[] }
+  | { readonly kind: "unavailable"; readonly message?: string | undefined };
+
 export interface SlackLinkedUser {
   readonly slackUserId: string;
   readonly displayName?: string | undefined;
@@ -99,6 +104,8 @@ export interface SlackSettingsPageProps {
   readonly loadError?: string | null | undefined;
   readonly availableBots?: ReadonlyArray<SlackBotOption> | undefined;
   readonly availableChannels?: ReadonlyArray<SlackChannelOption> | undefined;
+  /** Lists the bot's channels from the host (`list_channels`) once connected; the result fills the channel pickers. */
+  readonly onListChannels?: ((connectionId: string) => Promise<SlackChannelList>) | undefined;
   readonly linkedUsers?: ReadonlyArray<SlackLinkedUser> | undefined;
   readonly onSave?: ((patch: SlackSettingsSavePayload) => Promise<void> | void) | undefined;
   readonly onTestPing?: ((connectionId: string) => Promise<SlackPingResult>) | undefined;

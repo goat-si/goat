@@ -779,7 +779,7 @@ export function subscribeGoat2Thread(
         // result is turn-closing chatter the projection leaves out, so the direct item events leave it out too.
         let botThread = false;
         const hidesBotAssistantText = (runId: string | null) =>
-          botThread && runId !== null && goat2PostResultRunIds(state.lines, state.checkpointFold).has(runId);
+          botThread && runId !== null && goat2PostResultRunIds(state.lines, state.checkpointFold, state.resultWatermarkSeed).has(runId);
 
         const next = () => ++sequence;
         const emit = (item: OrchestrationV2ThreadStreamItem) => {

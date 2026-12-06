@@ -14,9 +14,11 @@ vi.mock("../../native/SelectableMarkdownText", () => ({
   SelectableMarkdownText: (props: { markdown: string }) => <p data-markdown="">{props.markdown}</p>,
 }));
 vi.mock("../threads/LiveVisualWebView", () => ({
-  LiveVisualWebView: (props: { id: string; html: string; isFinal: boolean; mode?: string }) => (
-    <div data-visual={props.id} data-final={String(props.isFinal)} data-mode={props.mode}>
+  LiveVisualWebView: (props: { id: string; html: string; isFinal: boolean; mode?: string; onFollowUp?: (prompt: string, title?: string) => void }) => (
+    <div data-visual={props.id} data-final={String(props.isFinal)} data-mode={props.mode} data-follow-up={String(props.onFollowUp !== undefined)}>
       {props.html}
+      {/* Stands in for the page's goat-viz followUp bridge message. */}
+      <button type="button" data-follow-up-button="" onClick={() => props.onFollowUp?.("Show March in detail", "March")} />
     </div>
   ),
 }));
@@ -106,4 +108,20 @@ it("leaves a reply without a visual to the Markdown renderer whole", async () =>
   const view = await draw(<GoatBotMarkdown {...base} text={"Plain **reply** with ```html\n<b>code</b>\n```"} />);
   expect(view.querySelector("[data-visual]")).toBeNull();
   expect(view.querySelectorAll("[data-markdown]")).toHaveLength(1);
+});
+
+it("sends a live-html visual's follow-up button to the bot as a message", async () => {
+  const sent: string[] = [];
+  const view = await draw(
+    <GoatBotMarkdown {...base} text={reply} visualScopeId="goat-bot:a-2" onVisualFollowUp={(prompt) => sent.push(prompt)} />,
+  );
+  const visual = view.querySelector<HTMLElement>("[data-visual]");
+  expect(visual?.dataset.followUp).toBe("true");
+  await act(async () => visual?.querySelector<HTMLButtonElement>("[data-follow-up-button]")?.click());
+  expect(sent).toEqual(["Show March in detail"]);
+});
+
+it("offers no follow-up when the chat cannot send", async () => {
+  const view = await draw(<GoatBotMarkdown {...base} text={reply} visualScopeId="goat-bot:a-3" />);
+  expect(view.querySelector<HTMLElement>("[data-visual]")?.dataset.followUp).toBe("false");
 });

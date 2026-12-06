@@ -338,31 +338,95 @@ fn create_bot_chosen_by(
     } else {
         BotId::new(new_id("bot"))
     };
+    create_bot_with_id_chosen_by(
+        host,
+        bot_id,
+        name,
+        purpose,
+        face,
+        model_selection,
+        role,
+        None,
+        chosen_by,
+    )
+}
+
+/// A proposal uses a durable ID so a retry after a partially completed create reuses its bot.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_bot_with_id(
+    host: &Host,
+    bot_id: BotId,
+    name: String,
+    purpose: String,
+    face: BotFace,
+    model_selection: ModelSelection,
+    role: BotRole,
+    instructions: Option<String>,
+) -> Result<BotProfile, StoreError> {
+    create_bot_with_id_chosen_by(
+        host,
+        bot_id,
+        name,
+        purpose,
+        face,
+        model_selection,
+        role,
+        instructions,
+        ModelChooser::Person,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_bot_with_id_chosen_by(
+    host: &Host,
+    bot_id: BotId,
+    name: String,
+    purpose: String,
+    face: BotFace,
+    model_selection: ModelSelection,
+    role: BotRole,
+    instructions: Option<String>,
+    chosen_by: ModelChooser,
+) -> Result<BotProfile, StoreError> {
+    if role != BotRole::Main
+        && let Some(existing) = host.bot(&bot_id)
+    {
+        return Ok(existing);
+    }
     // The main bot's id is fixed: never write over a profile with it (a Pool join's archive).
     if role == BotRole::Main && (host.bot(&bot_id).is_some() || bot_path(host, &bot_id).exists()) {
         let taken = std::io::Error::new(std::io::ErrorKind::AlreadyExists, "main bot id taken");
         return Err(taken.into());
     }
-    let card = create_thread(
-        host,
-        None,
-        NewThread {
-            project_id: None,
-            kind: ThreadKind::Bot,
-            title: name.clone(),
-            bot_id: Some(bot_id.clone()),
-            parent: None,
-            launched_by: None,
-            side_chat_of: None,
-            // A bot thread has no parent: the owner's default (full-access, docs/DECISIONS.md).
-            engine: engine_config(
-                &model_selection,
-                start_runtime_mode(None, None),
-                host.options().default_cwd.clone(),
-            ),
-            bot_work_kind: None,
-        },
-    )?;
+    let existing_card = host
+        .store()
+        .cards()
+        .into_iter()
+        .find(|c| c.bot_id.as_ref() == Some(&bot_id));
+    let card = if let Some(card) = existing_card {
+        card
+    } else {
+        create_thread(
+            host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::Bot,
+                title: name.clone(),
+                bot_id: Some(bot_id.clone()),
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                // A bot thread has no parent: the owner's default (full-access, docs/DECISIONS.md).
+                engine: engine_config(
+                    &model_selection,
+                    start_runtime_mode(None, None),
+                    host.options().default_cwd.clone(),
+                ),
+                bot_work_kind: None,
+            },
+        )?
+    };
     let face = face_for(&role, face);
     let _write = WRITES.lock().expect("bot writes");
     let profile = BotProfile {
@@ -374,7 +438,7 @@ fn create_bot_chosen_by(
         role,
         session_thread_id: card.id,
         default_model_selection: model_selection,
-        instructions: None,
+        instructions,
         archived_at: None,
         exclude_shared_memory: false,
         approved_fallbacks: Vec::new(),

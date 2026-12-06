@@ -7,8 +7,11 @@
 //! value and a second create fails with `AlreadyExists` (:292-330); `remove` of a missing name is
 //! fine (:384-402); a name with a path separator or NUL is refused (:219-223).
 //!
+//! On Windows `set` retries a refused rename like v1 `lockedRenameRetry` (:19-22, see
+//! [replace_file]).
+//!
 //! Not carried: v1's directory watch and revision counter (:196-217) feed v1's settings cache,
-//! which GOAT 2 does not have; v1's Windows rename retry (:19-22) waits for Windows work.
+//! which GOAT 2 does not have.
 
 use std::collections::HashMap;
 use std::fs;
@@ -166,7 +169,7 @@ impl SecretStore for FileSecretStore {
         // write is replacing because it was used (final review 5).
         let result = write_exclusive(&temp, value, false)
             .and_then(|()| self.remove_temporaries_except(&path, Some(&temp)))
-            .and_then(|()| fs::rename(&temp, &path));
+            .and_then(|()| replace_file(&temp, &path));
         result.map_err(|e| {
             let _ = fs::remove_file(&temp);
             StoreError::Persist(e)
@@ -276,6 +279,42 @@ pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 #[cfg(not(unix))]
 pub fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
+}
+
+/// v1 `lockedRenameRetry` (`ServerSecretStore.ts` :19-22) and `isWindowsRenameLock`
+/// (`atomicWrite.ts`): Windows refuses to replace a file while another handle holds it open
+/// without delete sharing (a virus scanner or the search indexer reading a value just written,
+/// a reader in another process), with ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION or
+/// ERROR_LOCK_VIOLATION. Every 100 ms, up to 20 retries (about two seconds), so a denial that
+/// never clears still reaches the caller. Each failed attempt leaves the old value in place.
+#[cfg(windows)]
+pub(crate) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    const LOCKED_RENAME_RETRIES: u32 = 20;
+    const LOCKED_RENAME_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    let is_lock = |e: &io::Error| {
+        matches!(
+            e.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        )
+    };
+    let mut result = fs::rename(from, to);
+    for _ in 0..LOCKED_RENAME_RETRIES {
+        match &result {
+            Err(e) if is_lock(e) => {}
+            _ => break,
+        }
+        std::thread::sleep(LOCKED_RENAME_RETRY_DELAY);
+        result = fs::rename(from, to);
+    }
+    result
+}
+
+#[cfg(not(windows))]
+pub(crate) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
 }
 
 impl FileSecretStore {

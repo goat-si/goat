@@ -17,6 +17,7 @@
 //! with the same CORS, published into the thread's blobs and this service's index.
 
 pub mod app_icons;
+mod dimensions;
 mod html_list;
 mod thread_media;
 pub use thread_media::is_absolute_media_path;
@@ -28,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use goat2_contracts::mcp_app::AssetUrl;
+use goat2_contracts::mcp_app::{AssetUrl, ImageDimensions};
 use goat2_contracts::{BlobRef, ThreadId};
 use serde::{Deserialize, Serialize};
 
@@ -950,22 +951,25 @@ impl AssetService {
         Ok((mime, blob))
     }
 
-    /// The kept file's type from the index alone (minting reads no bytes; serving checks the file).
-    fn thread_blob_mime(
-        &self,
-        thread_id: &ThreadId,
-        attachment_id: &str,
-    ) -> Result<String, AssetError> {
-        if !valid_attachment_id(attachment_id) {
-            return Err(AssetError::InvalidId);
-        }
-        let path = self.index_path(thread_id)?;
-        let _guard = self.index_lock.lock().expect("asset index");
-        Self::read_index(&path)?
-            .attachments
-            .get(attachment_id)
-            .map(|e| e.mime.clone())
-            .ok_or(AssetError::NotFound)
+    fn inspect_opened_asset_metadata(
+        file: &mut std::fs::File,
+        mime: &str,
+    ) -> (Option<ImageDimensions>, Option<String>) {
+        let file_revision = file
+            .metadata()
+            .ok()
+            .and_then(|meta| strong_etag_from_metadata(&meta))
+            .map(|etag| etag.trim_matches('"').to_owned())
+            .filter(|rev| !rev.is_empty());
+        let image_dimensions = if matches!(
+            mime,
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/apng"
+        ) {
+            dimensions::sniff_image_dimensions_from_file(file)
+        } else {
+            None
+        };
+        (image_dimensions, file_revision)
     }
 
     /// An attachment upload's blob, already published into the thread's blobs (uploads.rs), kept
@@ -1073,45 +1077,57 @@ impl AssetService {
         Ok((bytes, mime))
     }
 
-    fn workspace_file(&self, cwd: &str, relative_path: &str) -> Result<PathBuf, AssetError> {
-        crate::files::file_io::resolve_asset_file(cwd, relative_path, self.internal_dir.as_deref())
-            .map_err(|_| AssetError::Outside)
-    }
-
     /// A URL for this source, valid for [TOKEN_TTL]. The source must exist now; it is checked
     /// again when served.
     pub fn mint(&self, source: AssetSource) -> Result<AssetUrl, AssetError> {
-        let name = match &source {
+        let (name, mut file, mime) = match &source {
             AssetSource::ThreadMediaFile { thread_id, path } => {
-                self.open_thread_media_file(thread_id, path)?;
-                Path::new(path)
+                let (file, mime) = self.open_thread_media_file(thread_id, path)?;
+                let name = Path::new(path)
                     .file_name()
                     .and_then(|s| s.to_str())
                     .ok_or(AssetError::Outside)?
-                    .to_owned()
+                    .to_owned();
+                (name, file, mime)
             }
             AssetSource::ThreadBlob {
                 thread_id,
                 attachment_id,
             } => {
-                let mime = self.thread_blob_mime(thread_id, attachment_id)?;
-                format!("{attachment_id}.{}", extension_for(&mime))
+                let (file, mime) = self.open_thread_blob_file(thread_id, attachment_id)?;
+                let name = format!("{attachment_id}.{}", extension_for(&mime));
+                (name, file, mime)
             }
             AssetSource::WorkspaceFile { cwd, relative_path } => {
-                let path = self.workspace_file(cwd, relative_path)?;
-                path.file_name()
+                let (file, path) = crate::files::file_io::open_asset_file(
+                    cwd,
+                    relative_path,
+                    self.internal_dir.as_deref(),
+                )
+                .map_err(|_| AssetError::Outside)?;
+                let mime = content_type_for_path(&path).to_string();
+                let name = path
+                    .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("file")
-                    .to_string()
+                    .to_string();
+                (name, file, mime)
             }
             AssetSource::NativeAppIcon { cache_filename } => {
                 if !app_icons::valid_icon_cache_filename(cache_filename) {
                     return Err(AssetError::InvalidId);
                 }
-                let _ = open_blob_no_follow(self.app_icons.cache_dir(), cache_filename)?;
-                "native-app-icon.png".to_string()
+                let file = open_blob_no_follow(self.app_icons.cache_dir(), cache_filename)?;
+                (
+                    "native-app-icon.png".to_string(),
+                    file,
+                    "image/png".to_string(),
+                )
             }
         };
+        let (image_dimensions, file_revision) =
+            Self::inspect_opened_asset_metadata(&mut file, &mime);
+        drop(file);
         let now = now_ms();
         let encoded_name = url::form_urlencoded::byte_serialize(name.as_bytes())
             .collect::<String>()
@@ -1128,6 +1144,8 @@ impl AssetService {
                 return Ok(AssetUrl {
                     relative_url: format!("{ROUTE_PREFIX}/{existing_token}/{encoded_name}"),
                     expires_at: existing_claim.expires_at_ms,
+                    image_dimensions,
+                    file_revision,
                 });
             }
         }
@@ -1158,6 +1176,8 @@ impl AssetService {
         Ok(AssetUrl {
             relative_url: format!("{ROUTE_PREFIX}/{token}/{encoded_name}"),
             expires_at: expires_at_ms,
+            image_dimensions,
+            file_revision,
         })
     }
 
@@ -2431,5 +2451,137 @@ mod tests {
             saw_error,
             "expected stream_file_range to abort when underlying file changed in place mid-transfer"
         );
+    }
+
+    #[test]
+    fn mint_populates_image_dimensions_and_file_revision_and_updates_on_edit() {
+        use crate::store::{LaneAStore, ThreadStore};
+        use goat2_contracts::{EngineConfig, FollowUpMode, ThreadCreated, ThreadKind};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let thread_id = ThreadId::new("thr-s3-meta");
+        let ws = tempfile::tempdir().unwrap();
+        let cwd = ws.path().to_str().unwrap().to_owned();
+        let engine: EngineConfig = serde_json::from_value(serde_json::json!({
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test"},
+            "runtimeMode": "full-access",
+            "cwd": cwd
+        }))
+        .unwrap();
+        store
+            .create(
+                &thread_id,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "s3".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
+                },
+            )
+            .unwrap();
+
+        let assets = AssetService::new(
+            dir.path().join("threads"),
+            store,
+            Some(dir.path().to_path_buf()),
+        );
+
+        let make_png = |w: u32, h: u32| -> Vec<u8> {
+            let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            out.extend_from_slice(&13u32.to_be_bytes());
+            out.extend_from_slice(b"IHDR");
+            out.extend_from_slice(&w.to_be_bytes());
+            out.extend_from_slice(&h.to_be_bytes());
+            out.extend_from_slice(&[8, 6, 0, 0, 0]);
+            out
+        };
+
+        // Workspace image gets dimensions + revision; editing updates both.
+        let shot = ws.path().join("shot.png");
+        std::fs::write(&shot, make_png(640, 360)).unwrap();
+        let first = assets
+            .mint(AssetSource::WorkspaceFile {
+                cwd: cwd.clone(),
+                relative_path: "shot.png".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            first.image_dimensions,
+            Some(ImageDimensions {
+                width: 640,
+                height: 360
+            })
+        );
+        assert!(
+            first
+                .file_revision
+                .as_deref()
+                .is_some_and(|r| !r.is_empty())
+        );
+
+        std::fs::write(&shot, [make_png(1280, 720), vec![0u8; 32]].concat()).unwrap();
+        let edited = assets
+            .mint(AssetSource::WorkspaceFile {
+                cwd: cwd.clone(),
+                relative_path: "shot.png".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            edited.image_dimensions,
+            Some(ImageDimensions {
+                width: 1280,
+                height: 720
+            })
+        );
+        assert_ne!(edited.file_revision, first.file_revision);
+
+        // Non-image workspace file omits image_dimensions but still carries file_revision.
+        std::fs::write(ws.path().join("clip.mp4"), b"0123456789").unwrap();
+        let video = assets
+            .mint(AssetSource::WorkspaceFile {
+                cwd: cwd.clone(),
+                relative_path: "clip.mp4".into(),
+            })
+            .unwrap();
+        assert_eq!(video.image_dimensions, None);
+        assert!(video.file_revision.is_some());
+
+        // ThreadBlob image also carries sniffed dimensions + file_revision.
+        assets
+            .put_thread_blob(&thread_id, "att-img", "image/png", &make_png(300, 200))
+            .unwrap();
+        let blob = assets
+            .mint(AssetSource::ThreadBlob {
+                thread_id: thread_id.clone(),
+                attachment_id: "att-img".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            blob.image_dimensions,
+            Some(ImageDimensions {
+                width: 300,
+                height: 200
+            })
+        );
+        assert!(blob.file_revision.is_some());
+
+        // mint_remote preserves image_dimensions and file_revision from the owner AssetUrl.
+        let relayed = assets.mint_remote("peer-node-1", &blob).unwrap();
+        assert_eq!(relayed.image_dimensions, blob.image_dimensions);
+        assert_eq!(relayed.file_revision, blob.file_revision);
     }
 }

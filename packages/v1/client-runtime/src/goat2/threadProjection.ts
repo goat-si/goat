@@ -63,8 +63,11 @@ import {
 } from "./threadProjectionSubagents.ts";
 import {
   createGoat2ResultWatermarks,
+  goat2ResultWatermarkSeed,
+  isHostNotice,
   isSessionResult,
   selectProjectedUserNotified,
+  type Goat2ResultWatermarkSeed,
   type Goat2UserNotifiedDraft,
 } from "./threadProjectionUserNotified.ts";
 
@@ -112,6 +115,8 @@ export interface Goat2ThreadState {
   readonly checkpointCard: ThreadCard | null;
   readonly checkpointFold: Fold | null;
   readonly checkpointFoldSeq?: number | null | undefined;
+  /** Bot threads: what the result watermarks learned from lines no longer held (a trim, or before a thread_reset). */
+  readonly resultWatermarkSeed?: Goat2ResultWatermarkSeed | undefined;
   readonly nativeAgents?: ReadonlyArray<NativeAgentSummary>;
   readonly streaming: Readonly<Record<string, string>>;
   readonly streamKinds: Readonly<Record<string, ContentStreamKind>>;
@@ -391,15 +396,17 @@ const capLines = (
   checkpointCard: ThreadCard | null = null,
   checkpointFold: Fold | null = null,
   checkpointFoldSeq: number | null = null,
+  resultWatermarkSeed: Goat2ResultWatermarkSeed | undefined = undefined,
 ): {
   readonly lines: ReadonlyArray<LogLine>;
   readonly evicted: boolean;
   readonly retainedMeta: Goat2RetainedMeta | undefined;
   readonly checkpointFold: Fold | null;
   readonly checkpointFoldSeq: number | null;
+  readonly resultWatermarkSeed: Goat2ResultWatermarkSeed | undefined;
 } => {
   if (lines.length <= maxLines) {
-    return { lines, evicted: false, retainedMeta, checkpointFold, checkpointFoldSeq };
+    return { lines, evicted: false, retainedMeta, checkpointFold, checkpointFoldSeq, resultWatermarkSeed };
   }
   const cut = lines.length - maxLines;
   const tid = nonBlank(threadId, "thread");
@@ -433,6 +440,8 @@ const capLines = (
     retainedMeta: nextMeta,
     checkpointFold: nextFold,
     checkpointFoldSeq: nextFoldSeq,
+    // An evicted result still hides its run's closing words (threadProjectionUserNotified.ts).
+    resultWatermarkSeed: goat2ResultWatermarkSeed(resultWatermarkSeed, checkpointFold, lines.slice(0, cut)),
   };
 };
 
@@ -467,7 +476,15 @@ export function emptyThreadState(threadId: string): Goat2ThreadState {
 }
 
 export function applyThreadReset(state: Goat2ThreadState, frame: FrameOf<HostFrame, "thread_reset">): Goat2ThreadState {
-  return frame.threadId !== state.threadId ? state : { ...emptyThreadState(state.threadId), resetCount: state.resetCount + 1 };
+  if (frame.threadId !== state.threadId) return state;
+  // The replay starts at a checkpoint, which says nothing about results: keep what the dropped lines showed, so a run
+  // that already delivered its result still hides its closing words (threadProjectionUserNotified.ts).
+  const resultWatermarkSeed = goat2ResultWatermarkSeed(state.resultWatermarkSeed, state.checkpointFold, state.lines);
+  return {
+    ...emptyThreadState(state.threadId),
+    resetCount: state.resetCount + 1,
+    ...(resultWatermarkSeed !== undefined ? { resultWatermarkSeed } : {}),
+  };
 }
 
 /** Merges a batch of log lines in a single O(N) pass, capping once and applying transitions in order. */
@@ -503,6 +520,7 @@ export function applyThreadEvents(
     state.checkpointCard,
     state.checkpointFold,
     state.checkpointFoldSeq ?? state.cursor?.seq ?? null,
+    state.resultWatermarkSeed,
   );
   const lines = capped.lines;
   const oldestSeq = lines[0]?.seq ?? null;
@@ -615,6 +633,7 @@ export function applyThreadEvents(
     checkpointCard,
     checkpointFold,
     checkpointFoldSeq,
+    ...(capped.resultWatermarkSeed !== undefined ? { resultWatermarkSeed: capped.resultWatermarkSeed } : {}),
     running,
     streaming,
     streamKinds,
@@ -713,6 +732,7 @@ export function applyThreadPage(
     state.checkpointCard,
     state.checkpointFold,
     state.checkpointFoldSeq ?? state.cursor?.seq ?? null,
+    state.resultWatermarkSeed,
   );
   const lines = capped.lines;
   const oldestSeq = lines[0]?.seq ?? null;
@@ -742,6 +762,7 @@ export function applyThreadPage(
     checkpointCard,
     checkpointFold,
     checkpointFoldSeq,
+    ...(capped.resultWatermarkSeed !== undefined ? { resultWatermarkSeed: capped.resultWatermarkSeed } : {}),
   };
 }
 
@@ -820,6 +841,7 @@ export function projectGoat2Thread(
   // Bot threads: completed assistant messages met after their run's delivered result (threadProjectionUserNotified.ts).
   const resultWatermarks = createGoat2ResultWatermarks();
   // A trimmed log's fold (capLines) or a subscription's checkpoint still names the active run and its messages.
+  if (state.resultWatermarkSeed !== undefined) resultWatermarks.restore(state.resultWatermarkSeed);
   if (state.checkpointFold !== null) resultWatermarks.seedFold(state.checkpointFold);
   const postResultCompletedKeys = new Set<string>();
   const childCardsById = new Map<string, ThreadCard>(
@@ -1129,6 +1151,7 @@ export function projectGoat2Thread(
             runId: line.runId,
             kind: line.kind,
             ...(line.source !== undefined ? { source: line.source } : {}),
+            ...(line.stall ? { stall: { threadId: line.stall.threadId, runId: line.stall.runId, lastActivityAt: line.stall.lastActivityAt } } : {}),
             text,
             at,
             ...(isSessionResult(line) && resultWatermarks.hides(line.runId) ? { answersRun: true } : {}),
@@ -1258,6 +1281,8 @@ export function projectGoat2Thread(
   // After a run's delivered result its assistant text is turn-closing chatter: completed ones met after the result,
   // and live ones while the run's result stands (no steer since).
   const hiddenAfterResult = (key: string) => isBotThread && postResultCompletedKeys.has(key);
+  // Every line is in: a carried seed the replay never passed joins now (threadProjectionUserNotified.ts).
+  resultWatermarks.settle();
   const liveAfterResult = (runId: string | null) => isBotThread && resultWatermarks.hides(runId);
   const completedAssistantTextsByRun = new Map<string, Array<string>>();
   const activeStreamingTexts: Array<string> = [];
@@ -1365,23 +1390,28 @@ export function projectGoat2Thread(
     } else if (entry.kind === "user_notified") {
       const itemId = allocId(`user-notified:${entry.seq}`, entry.notified.runId);
       maxOrdinal += 1;
+      const base = makeBaseItem(
+        itemId,
+        threadId,
+        entry.notified.runId,
+        maxOrdinal,
+        "completed",
+        entry.notified.at,
+        entry.notified.at,
+        entry.notified.at,
+      );
       const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
-        ...makeBaseItem(
-          itemId,
-          threadId,
-          entry.notified.runId,
-          maxOrdinal,
-          "completed",
-          entry.notified.at,
-          entry.notified.at,
-          entry.notified.at,
-        ),
-        type: "assistant_message",
-        messageId: itemId,
-        text: entry.notified.text,
-        streaming: false,
-        // The result that answers the run in full is its final answer (v1 marks it `final_answer`; zen keeps it).
-        ...(entry.notified.answersRun === true ? { phase: "final_answer" } : {}),
+        ...base,
+        ...(isHostNotice(entry.notified)
+          ? { type: "system_notice", message: entry.notified.text, severity: "info" }
+          : {
+              type: "assistant_message",
+              messageId: itemId,
+              text: entry.notified.text,
+              streaming: false,
+              // The result that answers the run in full is its final answer (v1 marks it `final_answer`; zen keeps it).
+              ...(entry.notified.answersRun === true ? { phase: "final_answer" } : {}),
+            }),
       });
       if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: true });
     } else if (entry.kind === "child") {

@@ -303,6 +303,7 @@ mod tests {
 
         let pressure = HostPressure {
             level: HostPressureLevel::Elevated,
+            hard_hold: None,
             since: now_rfc3339(),
             reasons: vec![HostPressureReason {
                 signal: HostPressureSignal::Load,

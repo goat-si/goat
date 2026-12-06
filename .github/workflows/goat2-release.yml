@@ -808,14 +808,15 @@ jobs:
             --platform "$PLATFORM" --arch "$ARCH" \
             --out "$RUNNER_TEMP/server-runtime" --cache-dir "$RUNNER_TEMP/server-runtime-downloads"
 
+      # Linux skips the bundle until a glibc 2.28 cua-driver-rs build exists (CUA_DRIVER_BUNDLE_PLATFORMS in
+      # scripts/release/server-archive-layout.ts); the packager then stages no CUA files for Linux.
       - name: Fetch pinned cua-driver
+        if: matrix.platform == 'windows'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           case "${PLATFORM}-${ARCH}" in
-            linux-x64) cua_platform=linux-x86_64 ;;
-            linux-arm64) cua_platform=linux-arm64 ;;
             windows-x64) cua_platform=windows-x86_64 ;;
             windows-arm64) cua_platform=windows-arm64 ;;
             *) echo "::error::unsupported cua-driver target ${PLATFORM}-${ARCH}" >&2; exit 1 ;;
@@ -835,8 +836,8 @@ jobs:
             --bin-dir "target/${RUST_TARGET}/release"
             --output-dir release-platform
             --server-runtime-dir "$RUNNER_TEMP/server-runtime"
-            --cua-driver-dir "$RUNNER_TEMP/cua-driver"
           )
+          [ "$PLATFORM" != "windows" ] || pkg_args+=(--cua-driver-dir "$RUNNER_TEMP/cua-driver")
           if [ -n "${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}" ] && [ -f "$GOAT2_RELEASE_PUBLIC_KEY_FILE" ]; then
             pkg_args+=(--public-key-file "$GOAT2_RELEASE_PUBLIC_KEY_FILE")
           elif [ -f "apps/desktop/resources/release-public-key.pem" ]; then

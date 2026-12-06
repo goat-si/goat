@@ -769,6 +769,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   footer?: import("react").ReactNode;
   /** S5c-C2: a caption under bot replies (what each ran on, confirmed facts only), by assistant message id. */
   replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
+  /** Bot threads: what the lines a thread_reset dropped showed about delivered results (host/botNotifyDedup.ts). */
+  botResultSeed?: import("../../../host/botNotifyDedup.ts").BotResultWatermarkSeed | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;

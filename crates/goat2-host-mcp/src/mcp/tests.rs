@@ -969,6 +969,14 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("bot.notes_read");
         SurfaceResult::ok(json!({}))
     }
+    async fn bot_proposals(&self, _: &api::Caller, _: api::BotProposalsArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.proposals");
+        SurfaceResult::ok(json!({"botProposals": []}))
+    }
+    async fn bot_propose(&self, _: &api::Caller, _: api::BotProposeArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.propose");
+        SurfaceResult::ok(json!({"proposalId": "proposal"}))
+    }
     async fn bot_notes_change(&self, _: &api::Caller, _: api::BotNotesChangeArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("bot.notes_change");
         SurfaceResult::ok(json!({}))
@@ -1847,6 +1855,8 @@ fn registry_examples_decode() {
                     serde_json::from_value::<goat2_contracts::DecisionEscalateInput>(a).map(|_| ())
                 }
                 "bot.notes_read" => serde_json::from_value::<api::BotNotesReadArgs>(a).map(|_| ()),
+                "bot.propose" => serde_json::from_value::<api::BotProposeArgs>(a).map(|_| ()),
+                "bot.proposals" => serde_json::from_value::<api::BotProposalsArgs>(a).map(|_| ()),
                 "bot.notes_change" => {
                     serde_json::from_value::<api::BotNotesChangeArgs>(a).map(|_| ())
                 }
@@ -2061,6 +2071,41 @@ fn registry_examples_decode() {
             assert!(decoded.is_ok(), "{}: {decoded:?}", e["path"]);
         }
     }
+}
+
+#[tokio::test]
+async fn bot_proposal_paths_dispatch_through_mcp() {
+    let (url, host) = serve().await;
+    let created = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path":"bot.propose", "args":{
+            "name":"Helper", "purpose":"Help", "reason":"Useful", "clientRequestId":"proposal-1"
+        }}),
+    )
+    .await;
+    assert_eq!(created["status"], "ok", "{created}");
+    let listed = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path":"bot.proposals", "args":{"clientRequestId":"proposal-1"}}),
+    )
+    .await;
+    assert_eq!(listed["status"], "ok", "{listed}");
+    for path in ["bot.propose", "bot.proposals"] {
+        let described = call(&url, "good", "goat_describe", json!({"path":path})).await;
+        assert_eq!(described["value"]["entry"]["available"]["now"], false);
+        assert!(
+            described["value"]["entry"]["available"]["reason"]
+                .as_str()
+                .is_some()
+        );
+    }
+    let routes = host.routes.lock().unwrap();
+    assert!(routes.contains(&"bot.propose"));
+    assert!(routes.contains(&"bot.proposals"));
 }
 
 /// thread.send names only the modes this build knows: an unknown one (`queue`, P0 "An invalid
@@ -2399,6 +2444,7 @@ fn registry_schema_fields_match_structs() {
                 assert_eq!(actual, expected, "handoff.create");
             }
             "bot.notes_read" => fields::<api::BotNotesReadArgs>(e),
+            "bot.propose" => fields::<api::BotProposeArgs>(e),
             "bot.notes_change" => fields::<api::BotNotesChangeArgs>(e),
             "memory.search" => fields::<api::MemorySearchArgs>(e),
             "memory.read" => fields::<api::MemoryReadArgs>(e),
@@ -2577,6 +2623,7 @@ fn registry_schema_fields_match_structs() {
                 e["inputSchema"],
                 goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>()
             ),
+            "bot.proposals" => fields::<api::BotProposalsArgs>(e),
             // The meta tools have no dedicated serde input structs.
             "surface.describe" | "surface.call" => (),
             path => panic!("no schema comparison for {path}"),
@@ -2831,6 +2878,15 @@ async fn every_canonical_example_reaches_a_handler() {
                 "workspace.write" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
+                }
+                "bot.propose" | "bot.proposals" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[path]);
+                    if path == "bot.propose" {
+                        assert_eq!(result["value"]["proposalId"], "proposal");
+                    } else {
+                        assert_eq!(result["value"]["botProposals"], json!([]));
+                    }
                 }
                 "html.list" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
@@ -4532,6 +4588,8 @@ async fn control_plane_paths_are_discoverable_via_describe() {
         (
             "bot",
             vec![
+                "bot.propose",
+                "bot.proposals",
                 "bot.notes_read",
                 "bot.notes_change",
                 "bot.list",

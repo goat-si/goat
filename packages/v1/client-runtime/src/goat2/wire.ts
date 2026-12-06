@@ -34,6 +34,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   appearance_updated: true,
   attention: true,
   bot_changed: true,
+  bot_proposal_changed: true,
   bot_removed: true,
   bot_work_changed: true,
   card_changed: true,
@@ -371,7 +372,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     const subId = newId();
     yield* Effect.acquireRelease(Effect.sync(() => {
       subscriptions.set(subId, { receive: frame => {
-        if (frame.type === "error") { subscriptions.delete(subId); Queue.failCauseUnsafe(queue, Cause.fail(new Goat2SubscriptionError({ code: frame.code, message: frame.message }))); }
+        if (frame.type === "error" && !(body.type === "subscribe_thread" && frame.code === "owner_stream_lagged")) { subscriptions.delete(subId); Queue.failCauseUnsafe(queue, Cause.fail(new Goat2SubscriptionError({ code: frame.code, message: frame.message }))); }
         else Queue.offerUnsafe(queue, frame);
       }, close: e => { Queue.failCauseUnsafe(queue, Cause.fail(e)); } });
     }), () => Effect.sync(() => { pendingSubscriptions.delete(subId); subscriptions.delete(subId); if (!closedError) sendNow({ type: "unsubscribe", subId }); }));

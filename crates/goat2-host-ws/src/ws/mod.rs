@@ -2215,9 +2215,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
-                            ClientFrame::ScreenTabEvent { thread_key, tab_ref, kind, reset, controller, .. } => {
+                            ClientFrame::ScreenTabEvent { thread_key, tab_ref, kind, reset, controller, title, url, .. } => {
                                 match (app.host.screen_relay(), relay_seq) {
-                                    (Some(relay), Some(seq)) => { relay.event_with_controller(seq, &thread_key, &tab_ref, &kind, reset.as_ref(), controller.as_ref()); }
+                                    (Some(relay), Some(seq)) => { relay.event_with_metadata(seq, &thread_key, &tab_ref, &kind, reset.as_ref(), controller.as_ref(), title.as_deref().zip(url.as_deref())); }
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
@@ -2255,7 +2255,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 include_inherited,
                             } => {
                                 subs.remove(&sub_id);
-                                let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes}; let local_ui = phone.is_none();
+                                let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
                                 let budget = TailBudget::from_subscribe(compact_window, max_turns, max_bytes);
                                 let accept_batches = accept_batches == Some(true);
                                 // The open thread is the connection's focus: its card is never held (push/1).
@@ -2264,7 +2264,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     if remote_thread::is_remote(&*host, machine.as_ref()) {
                                         let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited };
                                         remote_thread::forward(host,tx,machine.expect("remote machine"),frame,Some(resync_rx)).await;
-                                    } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,local_ui).await }
+                                    } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,true).await }
                                 }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live).with_focus(focus));
                             }
                             ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); subs.remove(&sub_id); }
@@ -2568,13 +2568,26 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     }
                                 });
                             }
+                            ClientFrame::ClientSettingsGet { req_id, .. } => {
+                                let reply = match app.host.read_client_preferences() {
+                                    Ok(value) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue {
+                                        onboarding_started_at: value.onboarding_started_at,
+                                        onboarding_completed_at: value.onboarding_completed_at,
+                                        default_model_selection: value.default_model_selection,
+                                        main_bot_model_chosen_by_person: app.host.main_bot_model_chosen_by_person(),
+                                        ..Default::default()
+                                    }),
+                                    Err(error) => HostFrame::command_err(req_id, *error),
+                                };
+                                send(&tx, reply);
+                            }
                             ClientFrame::MeasureStorage { req_id, .. } => {
                                 let host = app.host.clone();
                                 let tx = tx.clone();
                                 tokio::spawn(async move {
                                     let reply = match storage_measure::measure(host.storage_measure_dir()).await {
                                         Ok(measurement) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue {
-                                            storage_measurement: Some(measurement),
+                                            storage_measurement: Some(Box::new(measurement)),
                                             ..Default::default()
                                         }),
                                         Err(error) => HostFrame::command_err(req_id, error),
@@ -3722,6 +3735,7 @@ async fn host_status(
                         // P3-S: the desktop attaches only when this host serves the relay (the switch).
                         screen_relay: host.screen_relay().is_some_and(|relay| relay.serves()),
                         screen_relay_ready: value.screen_relay_ready,
+                        screen_relay_owner_metadata: false,
                         // P3-G: forge/PR capability switch (true when this host has a forge service).
                         forge: host.serves_forge(),
                         // Live VCS status/branch subscriptions + isolated upstream refresh.
@@ -3741,6 +3755,7 @@ async fn host_status(
                         bot_work_ledger: host.serves_bot_work_ledger(),
                         // Add a machine over SSH (lane goat2_ssh_fleet_connect): ssh_hosts_list / ssh_connect / ssh_forget.
                         ssh_connect: host.serves_ssh_connect(),
+                        bot_proposals: host.serves_bot_proposals(),
                         // This tailnet's machines not in this fleet (Part 10 #2a): tailnet_peers_list.
                         tailnet_peers: host.serves_tailnet_peers(),
                         // Joining with a six-digit code (Part 10 #2b, Pen v1.10): the start/finish/answer commands, and
@@ -4319,6 +4334,16 @@ async fn cards(
                         HostFrame::BotChanged {
                             sub_id: sub_id.clone(),
                             bot: Box::new((*bot).clone()),
+                        },
+                    );
+                }
+                Some(Ok(CardUpdate::BotProposalChanged(proposal))) => {
+                    client.flush_held(&tx, &sub_id);
+                    send(
+                        &tx,
+                        HostFrame::BotProposalChanged {
+                            sub_id: sub_id.clone(),
+                            proposal: Box::new((*proposal).clone()),
                         },
                     );
                 }
@@ -6536,6 +6561,8 @@ fn send_owner(tx: &Tx, sub: &str, thread: &ThreadId, record: crate::screen::rela
             generation: record.tab_ref.generation,
             owner: record.owner,
             sequence: record.sequence,
+            title: None,
+            url: None,
             closed: record.closed,
         },
     );
@@ -7971,10 +7998,10 @@ mod tests {
             role: goat2_contracts::BotRole::Member,
             session_thread_id: "t".into(),
             default_model_selection: test_selection(),
+            approved_fallbacks: Vec::new(),
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
-            approved_fallbacks: Vec::new(),
             tools: None,
         };
         let idle = BotProfile {
@@ -14888,6 +14915,53 @@ mod tests {
         assert!(frames[0].get("gap").is_none(), "{}", frames[0]);
     }
 
+    #[tokio::test]
+    async fn browser_owner_metadata_is_never_forwarded() {
+        let (_dir, host, url) = setup().await;
+        host.screen_relay.set_environment("env".into());
+        let credential = host.screen_relay.credential_for_host_json().to_owned();
+        let mut desktop = connect(&url).await;
+        write(&mut desktop, json!({"type":"desktop_screen_attach","reqId":"a","version":2,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":credential})).await;
+        assert_eq!(
+            read_until(&mut desktop, |f| f["type"] == "command_result").await["ok"],
+            true
+        );
+        let mut subscriber = connect(&url).await;
+        write(
+            &mut subscriber,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        read_until(&mut subscriber, |f| {
+            f["type"] == "browser_tab_owners_caught_up"
+        })
+        .await;
+        for (controller, owner) in [("agent", "agent"), ("human", "person"), ("none", "unknown")] {
+            write(&mut desktop, json!({"type":"screen_tab_event", "threadKey":"env:t", "tabRef":{"threadId":"env:t", "tabId":"tab", "generation":1}, "kind":"state", "controller":controller, "title":"Example", "url":"https://example.test/"})).await;
+            let received = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let message = subscriber.next().await.unwrap().unwrap();
+                    let frame: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                    if frame["type"] == "browser_tab_owner" {
+                        break frame;
+                    }
+                }
+            })
+            .await;
+            assert!(
+                received.is_ok(),
+                "desktop owner event must reach the subscriber"
+            );
+            let received = received.unwrap();
+            assert_eq!(received["owner"], owner);
+            assert!(
+                received.get("title").is_none(),
+                "live owner must omit title"
+            );
+            assert!(received.get("url").is_none(), "live owner must omit URL");
+        }
+    }
+
     /// P3-S relay: desktop_screen_attach is answered from the raw frame, credential first and
     /// then version (a missing credential is not_authorized, never a parse error), and nothing of
     /// the frame is echoed. Replies count only from the attached connection, and a newer attach
@@ -15081,6 +15155,7 @@ mod tests {
                 heavy_slots: 2,
                 pressure: goat2_contracts::HostPressure {
                     level: goat2_contracts::HostPressureLevel::Ok,
+                    hard_hold: None,
                     since: "2026-12-01T12:00:00Z".into(),
                     reasons: Vec::new(),
                     load_per_core: Some(0.5),

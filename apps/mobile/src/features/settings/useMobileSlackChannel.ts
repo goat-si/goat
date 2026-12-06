@@ -6,7 +6,6 @@ import {
   GOAT2_SLACK_CHANNEL_METHODS,
   type Goat2SlackAvailability,
   type Goat2SlackOpResult,
-  type SlackChannelOp,
 } from "@goat/client-runtime/goat2/slack-channel";
 import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId } from "@goat/contracts";
@@ -20,8 +19,10 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import { useEnvironments } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
+  isMobileSlackPhoneOp,
   mobileSlackAvailabilityState,
   mobileSlackReadyState,
+  type MobileSlackPhoneOp,
   type MobileSlackState,
 } from "./mobileSlackChannel";
 
@@ -41,6 +42,11 @@ export const callGoat2SlackChannelCommand = createEnvironmentCommand(connectionA
 });
 
 const UNREACHABLE: Goat2SlackOpResult = { ok: false, reason: "unreachable", message: "Couldn't reach the computer. Try again." };
+const DESKTOP_ONLY_OP: Goat2SlackOpResult = {
+  ok: false,
+  reason: "desktop_only",
+  message: "Slack tokens and Disconnect are in the GOAT desktop app: Settings › Channels › Slack.",
+};
 
 function asOpResult(value: unknown): Goat2SlackOpResult {
   return typeof value === "object" && value !== null && "ok" in value ? (value as Goat2SlackOpResult) : UNREACHABLE;
@@ -54,8 +60,8 @@ export interface MobileSlackChannel {
   readonly state: MobileSlackState | null;
   /** Reads Slack on the computer again. */
   readonly refresh: () => void;
-  /** Sends one op; a success replaces the shown state with the connection it answers with. */
-  readonly run: (op: SlackChannelOp) => Promise<Goat2SlackOpResult>;
+  /** Sends one phone-safe op; a success replaces the shown state with the connection it answers with. */
+  readonly run: (op: MobileSlackPhoneOp) => Promise<Goat2SlackOpResult>;
 }
 
 /** Slack on one computer (the GOAT Bot's home), read while mounted and after each refresh. */
@@ -105,8 +111,10 @@ export function useMobileSlackChannel(environmentId: EnvironmentId | null): Mobi
           ? read.state
           : { kind: "checking", computer };
 
-  const run = async (op: SlackChannelOp): Promise<Goat2SlackOpResult> => {
+  const run = async (op: MobileSlackPhoneOp): Promise<Goat2SlackOpResult> => {
     if (environmentId === null || key === null) return UNREACHABLE;
+    // The phone socket refuses token ops (phone.rs slack_channel_policy); never send one, whatever the caller.
+    if (!isMobileSlackPhoneOp(op)) return DESKTOP_ONLY_OP;
     const answer = await call({ environmentId, input: { method: GOAT2_SLACK_CHANNEL_METHODS.op, payload: op } });
     const result = AsyncResult.isSuccess(answer) ? asOpResult(answer.value) : UNREACHABLE;
     if (result.ok) setRead({ key, state: mobileSlackReadyState(computer, result.result) });

@@ -20,7 +20,9 @@ use goat2_contracts::{
 use serde::{Deserialize, Serialize};
 
 use super::requests::Clock;
-use super::store::{FileSecretStore, SecretStore, StoreError, set_mode, write_exclusive};
+use super::store::{
+    FileSecretStore, SecretStore, StoreError, replace_file, set_mode, write_exclusive,
+};
 
 /// Metadata index filename inside `<data_dir>/secrets`.
 const INDEX_FILENAME: &str = "managed-secrets.json";
@@ -403,12 +405,15 @@ fn write_index_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     set_mode(dir, 0o700)?;
     let tmp = dir.join(format!("{INDEX_FILENAME}.{}.tmp", uuid::Uuid::new_v4()));
-    let write_res = write_exclusive(&tmp, bytes, true).and_then(|()| fs::rename(&tmp, path));
+    let write_res = write_exclusive(&tmp, bytes, true).and_then(|()| replace_file(&tmp, path));
     if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
-    fs::File::open(dir)?.sync_all()
+    // Windows cannot open a folder as a file (ERROR_ACCESS_DENIED), and NTFS journals the rename.
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]

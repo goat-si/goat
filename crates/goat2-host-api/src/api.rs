@@ -309,6 +309,7 @@ pub enum CardUpdate {
     },
     Reset(ResetReason),
     BotChanged(Arc<BotProfile>),
+    BotProposalChanged(Arc<goat2_contracts::BotProposal>),
     /// The same card version served again with host-derived state changed (`unread` after
     /// `mark_read`, `fenced` when the thread's actor trips its write fence): cardSeq does not
     /// move, so it goes only to subscribers that already have this version (CardsSeen::has); one

@@ -93,7 +93,7 @@ function rawNavUrlAndTitle(state: DesktopPreviewTabState, fallbackUrl: string | 
   return { url: state.navStatus.url, title: state.navStatus.title };
 }
 
-function maskAndAdmitStrings(
+export function maskAndAdmitStrings(
   sessions: ReturnType<typeof createDeliverySessions>,
   threadKey: string,
   values: ReadonlyArray<string>,

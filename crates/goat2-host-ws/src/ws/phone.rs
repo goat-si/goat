@@ -961,6 +961,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ListWorktrees { .. }
         | ClientFrame::GetThreadWorkspaceStatus { .. }
         | ClientFrame::ListScheduledTasks { .. }
+        | ClientFrame::ListBotProposals { .. }
         | ClientFrame::ListBotWork { .. } => PhoneFramePolicy::Scope("orchestration:read"),
 
         // orchestration:operate (includes remote-thread writes routed to bound peers)
@@ -1003,6 +1004,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PromoteToSteer { .. }
         | ClientFrame::MarkRead { .. }
         | ClientFrame::CreateBot { .. }
+        | ClientFrame::ResolveBotProposal { .. }
         | ClientFrame::UpdateBot { .. }
         | ClientFrame::ArchiveBot { .. }
         | ClientFrame::RestoreBot { .. }
@@ -1153,6 +1155,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // - Host-local settings, MCP, global skill deletion, and raw secret vault CRUD
         | ClientFrame::UpdateSettings { .. }
         // - This machine's keyboard shortcuts (desktop Settings > Shortcuts; phones have none, PRD part9)
+        | ClientFrame::ClientSettingsGet { .. }
+        | ClientFrame::ClientSettingsUpdate { .. }
         | ClientFrame::KeybindingsGet { .. }
         | ClientFrame::MeasureStorage { .. }
         | ClientFrame::KeybindingsSave { .. }

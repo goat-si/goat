@@ -133,12 +133,17 @@ pub(crate) fn handle(
             thread_id,
             ..
         } => {
-            let (service, tx, host) = (host.files(), tx.clone(), host.clone());
+            let (service, internal, tx, host) = (
+                host.files(),
+                host.files_internal_dir(),
+                tx.clone(),
+                host.clone(),
+            );
             tokio::spawn(async move {
                 let listed = tokio::task::spawn_blocking(move || {
                     check_thread_read_cwd(host.as_ref(), thread_id.as_ref(), &cwd)?;
                     service
-                        .list(&cwd, &directory_path)
+                        .list_excluding(&cwd, &directory_path, internal.as_deref())
                         .map_err(|e| Box::new(e.to_command_error()))
                 })
                 .await;

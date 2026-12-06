@@ -17,13 +17,16 @@ pub enum FilesError {
     RootNotDirectory(String),
     #[error("Failed to stat workspace root '{0}': {1}")]
     RootStat(String, io::Error),
-    #[error("Failed to read workspace directory '{parent}' while browsing '{partial}': {cause}")]
-    ReadDirectory {
-        partial: String,
-        parent: String,
-        cause: String,
-        missing: bool,
-    },
+    #[error("The directory does not exist.")]
+    DirectoryNotFound,
+    #[error("The path is not a directory.")]
+    NotADirectory,
+    #[error("The directory cannot be read.")]
+    DirectoryReadFailed,
+    #[error("Permission denied reading the directory.")]
+    PermissionDenied,
+    #[error("Access to this directory is restricted.")]
+    DirectoryRestricted,
     /// `workspace_git_status`: git could not start, failed, or ran past its bounds (10 s, 16 MiB).
     #[error("git could not report the workspace's status")]
     GitStatus,
@@ -36,7 +39,11 @@ impl FilesError {
             Self::RootNotFound(_) => "workspace_root_not_found",
             Self::RootNotDirectory(_) => "workspace_root_not_directory",
             Self::RootStat(..) => "workspace_root_stat_failed",
-            Self::ReadDirectory { .. } => "directory_list_failed",
+            Self::DirectoryNotFound | Self::NotADirectory | Self::DirectoryReadFailed => {
+                "directory_list_failed"
+            }
+            Self::PermissionDenied => "permission_denied",
+            Self::DirectoryRestricted => "workspace_path_outside_root",
             Self::GitStatus => "git_status_failed",
         }
     }
@@ -44,9 +51,11 @@ impl FilesError {
     pub fn to_command_error(&self) -> CommandError {
         let code = match self {
             Self::RootNotAbsolute(_) => AgentSurfaceErrorCode::InvalidRequest,
-            Self::RootNotFound(_) => AgentSurfaceErrorCode::NotFound,
-            Self::ReadDirectory { missing: true, .. } => AgentSurfaceErrorCode::NotFound,
-            Self::RootNotDirectory(_) | Self::ReadDirectory { .. } => {
+            Self::RootNotFound(_) | Self::DirectoryNotFound => AgentSurfaceErrorCode::NotFound,
+            Self::PermissionDenied | Self::DirectoryRestricted => {
+                AgentSurfaceErrorCode::PermissionDenied
+            }
+            Self::RootNotDirectory(_) | Self::NotADirectory | Self::DirectoryReadFailed => {
                 AgentSurfaceErrorCode::FailedPrecondition
             }
             Self::RootStat(..) => AgentSurfaceErrorCode::Internal,

@@ -169,6 +169,7 @@ vi.mock("../persistence/namespaced-secure-store", () => ({
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => globalThis.crypto.randomUUID() }));
 vi.mock("@react-navigation/native", async () => ({
+  useIsFocused: () => true,
   useFocusEffect: (callback: () => void | (() => void)) => {
     const { useEffect } = React;
     useEffect(() => {

@@ -1696,6 +1696,50 @@
     }
   },
   {
+    "path": "bot.propose",
+    "name": "goat_bot_propose",
+    "summary": "Propose a member bot",
+    "description": "Propose a member bot for a person to accept or dismiss. Only bot sessions can propose.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Creates a proposal for a person to review.",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "face": {"type": "object", "properties": {"shape": {"type": "string"}, "color": {"type": "string"}, "goat": {"type": "boolean"}}, "required": ["shape", "color", "goat"], "additionalProperties": false},
+        "purpose": {"type": "string"},
+        "instructions": {"type": "string"},
+        "reason": {"type": "string"},
+        "clientRequestId": {"type": "string"}
+      },
+      "required": ["name", "purpose", "reason", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [{"title": "Propose a helper", "args": {"name": "Helper", "purpose": "Help with work", "reason": "The team needs help", "clientRequestId": "proposal-1"}}],
+    "guide": "A person reviews the proposal before a bot is created.",
+    "annotations": {"idempotentHint": true, "openWorldHint": false},
+    "parameters": {"name": "Proposed bot name.", "face": "Optional face.", "purpose": "Bot purpose.", "instructions": "Optional bot instructions.", "reason": "Why this bot is useful.", "clientRequestId": "Identifies retries."},
+    "idempotency": "domain",
+    "idempotencyReason": "The proposal store binds each bot thread and request key to its proposal until expiry.",
+    "keyRequired": true,
+    "reconcile": "bot.proposals"
+  },
+  {
+    "path": "bot.proposals",
+    "name": "goat_bot_proposals",
+    "summary": "List recent bot proposals",
+    "description": "Read the calling bot's unexpired proposal and decision for a request key.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {"type": "object", "properties": {"clientRequestId": {"type": "string"}}, "required": ["clientRequestId"], "additionalProperties": false},
+    "examples": [{"title": "Find a proposal", "args": {"clientRequestId": "proposal-1"}}],
+    "guide": "Use the original clientRequestId to reconcile a proposal request.",
+    "annotations": {"idempotentHint": true, "openWorldHint": false},
+    "parameters": {"clientRequestId": "The original proposal request key."}
+  },
+  {
     "path": "bot.notes_read",
     "name": "goat_bot_notes_read",
     "summary": "Read your bot notes",
