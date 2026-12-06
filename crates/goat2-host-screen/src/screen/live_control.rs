@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use goat2_contracts::screen_relay::{
@@ -128,7 +128,7 @@ struct ControlLease {
 }
 
 type TabControlKey = (String, String);
-type TabOpLockMap = HashMap<TabControlKey, Arc<tokio::sync::Mutex<()>>>;
+type TabOpLockMap = HashMap<TabControlKey, Weak<tokio::sync::Mutex<()>>>;
 type PendingReleasesMap = HashMap<TabControlKey, Vec<(ThreadId, ScreenTabRef)>>;
 
 /// Exclusive per-tab paired-person takeover lease registry embedded in [BrowserLiveFramesHub].
@@ -137,7 +137,8 @@ pub(crate) struct LiveControlTable {
     next_lease_id: AtomicU64,
     leases: Mutex<HashMap<TabControlKey, ControlLease>>,
     /// Per-tab async serialization lock ordering take/input/release strictly FIFO on each tab.
-    tab_op_locks: Mutex<TabOpLockMap>,
+    /// Stores `Weak` handles so closed/idle tabs are pruned automatically once in-flight ops drop.
+    tab_op_locks: Arc<Mutex<TabOpLockMap>>,
     /// Pending `HumanReleaseControl` dispatches queued by synchronous revocation/disconnect paths,
     /// drained under `tab_op_lock` BEFORE any subsequent `HumanTakeControl` on the same tab.
     pending_releases: Mutex<PendingReleasesMap>,
@@ -150,9 +151,27 @@ impl Default for LiveControlTable {
             next_conn_id: AtomicU64::new(1 << 48),
             next_lease_id: AtomicU64::new(1),
             leases: Mutex::new(HashMap::new()),
-            tab_op_locks: Mutex::new(HashMap::new()),
+            tab_op_locks: Arc::new(Mutex::new(HashMap::new())),
             pending_releases: Mutex::new(HashMap::new()),
         }
+    }
+}
+
+fn prune_dead_tab_op_locks(locks: &Mutex<TabOpLockMap>) {
+    let mut map = locks.lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, weak| weak.strong_count() > 0);
+    if map.is_empty() && map.capacity() > 64 {
+        map.shrink_to_fit();
+    }
+}
+
+/// Drops dead `Weak` entries from `tab_op_locks` after the operation's `OwnedMutexGuard` is dropped
+/// (declared before `_tab_guard` so Rust reverse drop order releases the `Arc` first).
+struct PruneTabOpLocksOnDrop<'a>(&'a Mutex<TabOpLockMap>);
+
+impl Drop for PruneTabOpLocksOnDrop<'_> {
+    fn drop(&mut self) {
+        prune_dead_tab_op_locks(self.0);
     }
 }
 
@@ -188,11 +207,17 @@ impl LiveControlTable {
 
     fn tab_op_lock(&self, key: &(String, String)) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.tab_op_locks.lock().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(
-            locks
-                .entry(key.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-        )
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = locks.get(key).and_then(Weak::upgrade) {
+            return existing;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(key.clone(), Arc::downgrade(&lock));
+        lock
+    }
+
+    fn prune_tab_op_locks(&self) {
+        prune_dead_tab_op_locks(&self.tab_op_locks);
     }
 
     async fn drain_pending_releases_locked(
@@ -226,12 +251,16 @@ impl LiveControlTable {
         if keys.is_empty() {
             return;
         }
+        let tab_op_locks = Arc::clone(&self.tab_op_locks);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 for key in keys {
-                    let lock = hub.control_tab_lock(&key);
-                    let _guard = lock.lock_owned().await;
-                    hub.drain_pending_control_releases(&key).await;
+                    {
+                        let _prune = PruneTabOpLocksOnDrop(&tab_op_locks);
+                        let lock = hub.control_tab_lock(&key);
+                        let _guard = lock.lock_owned().await;
+                        hub.drain_pending_control_releases(&key).await;
+                    }
                 }
             });
         }
@@ -274,6 +303,7 @@ impl LiveControlTable {
             thread_id.as_str().to_owned(),
             tab_ref.tab_id.as_str().to_owned(),
         );
+        let _prune = PruneTabOpLocksOnDrop(&self.tab_op_locks);
         let tab_lock = self.tab_op_lock(&key);
         let _tab_guard = tab_lock.lock_owned().await;
         // Complete any pending async release on this tab BEFORE acquiring a new takeover lease so
@@ -503,6 +533,7 @@ impl LiveControlTable {
         let mut last_vp = (None, None);
         let mut released_any = false;
         for key in keys {
+            let _prune = PruneTabOpLocksOnDrop(&self.tab_op_locks);
             let lock = self.tab_op_lock(&key);
             let _tab_guard = lock.lock_owned().await;
             let lease = {
@@ -615,6 +646,7 @@ impl LiveControlTable {
             hub.notify_worker();
             self.spawn_pending_release_drain(hub, release_keys);
         }
+        self.prune_tab_op_locks();
         LiveViewControlState {
             thread_id: thread_id.clone(),
             surface: PreviewFrameSurface::Browser,
@@ -674,10 +706,12 @@ impl LiveControlTable {
             out
         };
         if removed.is_empty() {
+            self.prune_tab_op_locks();
             return;
         }
         hub.notify_worker();
         self.spawn_pending_release_drain(hub, release_keys);
+        self.prune_tab_op_locks();
     }
 
     /// Revokes any active lease matching `tab_ref` (thread key + tab id) after tab close or
@@ -722,6 +756,7 @@ impl LiveControlTable {
         };
         self.notify_revoked_leases(&hub, removed);
         self.spawn_pending_release_drain(hub, release_keys);
+        self.prune_tab_op_locks();
     }
 
     /// Revokes any active lease on `tab_ref` whose generation is older than the new tab generation
@@ -745,6 +780,7 @@ impl LiveControlTable {
             keys.into_iter().filter_map(|k| leases.remove(&k)).collect()
         };
         self.notify_revoked_leases(hub, removed);
+        self.prune_tab_op_locks();
     }
 
     /// Fail-closed revocation of every active lease after desktop owner broadcast lag, spawning
@@ -772,6 +808,7 @@ impl LiveControlTable {
         };
         self.notify_revoked_leases(&hub, removed);
         self.spawn_pending_release_drain(hub, release_keys);
+        self.prune_tab_op_locks();
     }
 
     fn notify_revoked_leases(&self, hub: &BrowserLiveFramesHub, removed: Vec<ControlLease>) {
@@ -852,6 +889,7 @@ impl LiveControlTable {
         };
 
         // Serialize per-tab input strictly FIFO with take/release.
+        let _prune = PruneTabOpLocksOnDrop(&self.tab_op_locks);
         let lock = self.tab_op_lock(&key);
         let _tab_guard = lock.lock_owned().await;
 
@@ -1457,5 +1495,54 @@ mod tests {
             .unwrap_err();
         assert_eq!(cancelled.code, "not_in_control");
         assert_eq!(port.sent_ops.lock().unwrap().len(), before);
+    }
+
+    #[tokio::test]
+    async fn tab_op_locks_prunes_closed_and_released_tabs_without_breaking_serialization() {
+        let port = ControlFakePort::new(None);
+        let hub = BrowserLiveFramesHub::new(port);
+        let table = LiveControlTable::default();
+        let conn = table.alloc_conn_id();
+        let alive = ControlAlive::from(Arc::new(AtomicBool::new(true)));
+
+        // While a tab lock is actively held, concurrent callers for the same tab get the same Arc.
+        let key_active = ("t-active".to_owned(), "tab-active".to_owned());
+        let l1 = table.tab_op_lock(&key_active);
+        let l2 = table.tab_op_lock(&key_active);
+        assert!(
+            Arc::ptr_eq(&l1, &l2),
+            "concurrent callers on same tab must share the exact same serialization mutex"
+        );
+        drop(l1);
+        drop(l2);
+
+        // Create and close/release 20 distinct tabs across threads.
+        for i in 0..20 {
+            let tid = ThreadId::new(format!("t-prune-{i}"));
+            let tab = format!("tab-{i}");
+            table
+                .take_control(&hub, conn, alive.clone(), &tid, Some(&tab), None)
+                .await
+                .expect("take_control");
+            if i % 2 == 0 {
+                table
+                    .release_control(&hub, conn, &tid, Some(&tab))
+                    .await
+                    .expect("release_control");
+            } else {
+                let tab_ref = ScreenTabRef {
+                    thread_id: ThreadId::new(format!("env:t-prune-{i}")),
+                    tab_id: ScreenRelayTabId::new(&tab).unwrap(),
+                    generation: 1,
+                };
+                table.revoke_by_tab_ref(hub.clone(), &tab_ref, false);
+            }
+        }
+
+        let remaining = table.tab_op_locks.lock().unwrap().len();
+        assert_eq!(
+            remaining, 0,
+            "closed/released tabs must be pruned from tab_op_locks instead of leaking ({remaining} entries left)"
+        );
     }
 }
