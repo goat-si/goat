@@ -1,3 +1,5 @@
+use goat2_host_testkit as _;
+
 use goat2_host_ports::untrusted::*;
 
 #[test]
