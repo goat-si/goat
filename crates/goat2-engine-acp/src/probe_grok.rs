@@ -328,15 +328,30 @@ pub async fn acp_initialize_only(
     let mut child = crate::process::spawn_retrying_text_busy(&mut command)
         .map_err(|e| format!("spawn: {e}"))?;
     let mut group = crate::probe::support::GroupGuard::new(child.id());
+    #[cfg(all(test, unix))]
+    if tests::HOLD_WRITE_UNTIL_EXIT
+        .try_with(|hold| *hold)
+        .unwrap_or(false)
+    {
+        tests::wait_for_exit_without_reaping(child.id()).await;
+    }
     let init_result = async {
         let mut stdin = child.stdin.take().ok_or_else(|| "no stdin".to_owned())?;
         let stdout = child.stdout.take().ok_or_else(|| "no stdout".to_owned())?;
         let request = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params});
-        stdin
-            .write_all(format!("{request}\n").as_bytes())
-            .await
-            .map_err(|e| format!("write: {e}"))?;
-        stdin.flush().await.map_err(|e| format!("write: {e}"))?;
+        let written = async {
+            stdin.write_all(format!("{request}\n").as_bytes()).await?;
+            stdin.flush().await
+        }
+        .await;
+        // A child that exits before reading closes its stdin, and the write fails with a broken
+        // pipe. Its exit status says more than the write error, so read on: stdout then ends and
+        // the exit-status path below reports it.
+        if let Err(e) = written
+            && e.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            return Err(format!("write: {e}"));
+        }
         let mut reader = tokio::io::BufReader::new(stdout);
         while let Some(line) = crate::engine::read_frame(&mut reader)
             .await
@@ -825,6 +840,34 @@ async fn probe_grok_binary_drift(
 mod tests {
     use super::*;
 
+    tokio::task_local! {
+        /// Set by a test: `acp_initialize_only` writes `initialize` only after the child exited.
+        pub(super) static HOLD_WRITE_UNTIL_EXIT: bool;
+    }
+
+    /// Blocks until the child exited, leaving it unreaped (WNOWAIT) for `Child::wait`.
+    #[cfg(unix)]
+    pub(super) async fn wait_for_exit_without_reaping(pid: Option<u32>) {
+        let pid = pid.expect("child pid") as libc::id_t;
+        tokio::task::spawn_blocking(move || {
+            // SAFETY: zeroed siginfo_t is a valid out-parameter for waitid.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            loop {
+                // SAFETY: waits for our own child; WNOWAIT keeps it for tokio to reap.
+                let rc = unsafe {
+                    libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT)
+                };
+                if rc == 0 {
+                    return;
+                }
+                let err = std::io::Error::last_os_error();
+                assert_eq!(err.kind(), std::io::ErrorKind::Interrupted, "waitid: {err}");
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     #[test]
     fn models_output_reads_login_and_bullets() {
         let parsed = parse_grok_models_cli_output(
@@ -946,6 +989,32 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":3}}'"#;
         )
         .await;
         let error = result.expect_err("exiting child must fail initialize probe");
+        assert!(
+            error.contains("exited before answering initialize") && error.contains("42"),
+            "{error}"
+        );
+    }
+
+    /// A child that is already gone when `initialize` is written (its stdin closed, so the write
+    /// hits a broken pipe) is still reported by its exit status, not as a write error.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn initialize_probe_reports_exit_status_when_child_exited_before_the_write() {
+        let env: BTreeMap<String, String> =
+            [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
+        let result = HOLD_WRITE_UNTIL_EXIT
+            .scope(
+                true,
+                acp_initialize_only(
+                    Path::new("/bin/sh"),
+                    &["-c".to_owned(), "exit 42".to_owned()],
+                    &env,
+                    None,
+                    grok_initialize_params(),
+                ),
+            )
+            .await;
+        let error = result.expect_err("exited child must fail initialize probe");
         assert!(
             error.contains("exited before answering initialize") && error.contains("42"),
             "{error}"
