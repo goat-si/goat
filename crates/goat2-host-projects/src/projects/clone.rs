@@ -19,15 +19,65 @@ use goat2_contracts::{
 };
 use regex::Regex;
 
-/// v1 CLONE_ENV (SourceControlRepositoryService.ts:82-88): piped progress at once, no credential
-/// prompt that would hang without a terminal, English messages.
-const CLONE_ENV: [(&str, &str); 3] = [
+/// v1 CLONE_ENV (SourceControlRepositoryService.ts:82-88) + `worktree/git.rs` NON_INTERACTIVE_ENV:
+/// piped progress at once, no credential/askpass prompt that would hang without a terminal,
+/// English messages.
+const CLONE_ENV: [(&str, &str); 7] = [
+    ("GCM_INTERACTIVE", "never"),
+    ("GIT_ASKPASS", ""),
     ("GIT_PROGRESS_DELAY", "0"),
     ("GIT_TERMINAL_PROMPT", "0"),
     ("LANGUAGE", "C"),
+    ("SSH_ASKPASS", ""),
+    ("SSH_ASKPASS_REQUIRE", "never"),
 ];
+/// Inherited Git repository selectors that would redirect `git clone` away from the pinned
+/// destination folder (matching `worktree/git.rs` and `projects/named.rs`).
+const REPOSITORY_SELECTORS: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_QUARANTINE_PATH",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
+/// Default stderr-silence stall timeout for `git clone`. Active clones that emit progress reset
+/// this deadline; wedged/silent clones abort cleanly and release the `CLAIMED` permit.
+pub const DEFAULT_CLONE_STALL_TIMEOUT: Duration = Duration::from_secs(180);
 /// Non-progress stderr lines kept for the failure text (v1 :373-376).
 const STDERR_TAIL: usize = 4;
+
+fn should_scrub_clone_env_key(key: &std::ffi::OsStr) -> bool {
+    let text = key.to_string_lossy();
+    CLONE_ENV
+        .iter()
+        .any(|(name, _)| text.eq_ignore_ascii_case(name))
+        || REPOSITORY_SELECTORS
+            .iter()
+            .any(|name| text.eq_ignore_ascii_case(name))
+        || goat2_engine_api::process::is_host_runtime_env_key(&text)
+        || text
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("GOAT2_"))
+        || text.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
+}
+
+fn build_clone_env(
+    inherited: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = inherited
+        .into_iter()
+        .filter(|(key, _)| !should_scrub_clone_env_key(key))
+        .collect();
+    for (name, value) in CLONE_ENV {
+        env.push((
+            std::ffi::OsString::from(name),
+            std::ffi::OsString::from(value),
+        ));
+    }
+    env
+}
 
 /// A single redraw from Git's clone progress stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,20 +251,42 @@ impl CloneError {
     }
 }
 
-/// How long a clone may run; `None` = no deadline (v1's MCP handler passes `timeoutMs: null`,
-/// apps/server/src/mcp/toolkits/project/handlers.ts:237).
-#[derive(Clone, Default)]
+/// How long a clone may run; `timeout: None` = no total deadline (v1's MCP handler passes
+/// `timeoutMs: null`, apps/server/src/mcp/toolkits/project/handlers.ts:237), while `stall_timeout`
+/// defaults to [`DEFAULT_CLONE_STALL_TIMEOUT`] so wedged clones abort cleanly and release the
+/// `CLAIMED` destination permit.
+#[derive(Clone)]
 pub struct CloneOptions {
     pub timeout: Option<Duration>,
+    /// Maximum silence without stderr bytes before aborting a stalled clone.
+    pub stall_timeout: Option<Duration>,
     /// The git program; `None` = `git` on PATH (tests use a stub).
     pub git: Option<PathBuf>,
     pub on_progress: Option<std::sync::Arc<dyn Fn(GitCloneProgressLine) + Send + Sync>>,
+    /// Test-only readiness gate so fake-child stall tests wait for child startup before arming
+    /// a short deadline.
+    #[cfg(test)]
+    pub(crate) stall_arm: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+impl Default for CloneOptions {
+    fn default() -> Self {
+        Self {
+            timeout: None,
+            stall_timeout: Some(DEFAULT_CLONE_STALL_TIMEOUT),
+            git: None,
+            on_progress: None,
+            #[cfg(test)]
+            stall_arm: None,
+        }
+    }
 }
 
 impl std::fmt::Debug for CloneOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CloneOptions")
             .field("timeout", &self.timeout)
+            .field("stall_timeout", &self.stall_timeout)
             .field("git", &self.git)
             .field("on_progress", &self.on_progress.is_some())
             .finish()
@@ -699,16 +771,11 @@ impl PinnedFolder {
             .map(c)
             .collect::<Result<_, _>>()?;
         let mut env = Vec::new();
-        for (key, value) in std::env::vars_os() {
-            if !CLONE_ENV.iter().any(|(name, _)| OsStr::new(name) == key) {
-                let mut pair = key.into_vec();
-                pair.push(b'=');
-                pair.extend(value.into_vec());
-                env.push(CString::new(pair).map_err(nul)?);
-            }
-        }
-        for (name, value) in CLONE_ENV {
-            env.push(CString::new(format!("{name}={value}")).map_err(nul)?);
+        for (key, value) in build_clone_env(std::env::vars_os()) {
+            let mut pair = key.into_vec();
+            pair.push(b'=');
+            pair.extend(value.into_vec());
+            env.push(CString::new(pair).map_err(nul)?);
         }
         let pointers = |list: &[CString]| -> Vec<*mut libc::c_char> {
             list.iter()
@@ -807,7 +874,8 @@ impl PinnedFolder {
         let mut child = std::process::Command::new(program)
             .args(args)
             .current_dir(&self.path)
-            .envs(CLONE_ENV)
+            .env_clear()
+            .envs(build_clone_env(std::env::vars_os()))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -1327,9 +1395,11 @@ fn settle_git(child: GitChild, abort: bool) -> Option<std::process::ExitStatus> 
 }
 
 /// Read git's stderr to its end, blocking: the redacted tail and the raw text (bounded) for the SSH check.
+/// Signals `activity` whenever bytes arrive so the progress-aware stall timer resets.
 fn read_stderr(
     mut stderr: impl std::io::Read,
     callback: Option<std::sync::Arc<dyn Fn(GitCloneProgressLine) + Send + Sync>>,
+    activity: tokio::sync::watch::Sender<u64>,
 ) -> (Vec<String>, String) {
     let mut tail = Vec::new();
     let mut all = String::new();
@@ -1371,6 +1441,7 @@ fn read_stderr(
         match stderr.read(&mut bytes) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
+                activity.send_modify(|ticks| *ticks = ticks.wrapping_add(1));
                 for &byte in &bytes[..n] {
                     if byte == b'\r' || byte == b'\n' {
                         consume(&pending);
@@ -1384,6 +1455,45 @@ fn read_stderr(
     }
     consume(&pending);
     (tail, all)
+}
+
+/// Resolves after `limit` elapses with no stderr activity ticks. Each tick resets the deadline;
+/// if `activity` closes (stderr EOF), the timer keeps counting until `limit` so a wedged process
+/// that closed stderr early is still stopped.
+async fn wait_for_stall(
+    limit: Duration,
+    mut activity: tokio::sync::watch::Receiver<u64>,
+    #[cfg(test)] mut arm: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Duration {
+    #[cfg(test)]
+    if let Some(arm_rx) = arm.as_mut() {
+        while !*arm_rx.borrow_and_update() {
+            if arm_rx.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+        }
+        let _ = activity.borrow_and_update();
+    }
+    let mut deadline = tokio::time::Instant::now() + limit;
+    let mut eof = false;
+    loop {
+        tokio::select! {
+            biased;
+            changed = activity.changed(), if !eof => {
+                match changed {
+                    Ok(()) => {
+                        deadline = tokio::time::Instant::now() + limit;
+                    }
+                    Err(_) => {
+                        eof = true;
+                    }
+                }
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                return limit;
+            }
+        }
+    }
 }
 
 /// Wait until git has exited, leaving it unreaped on Unix.
@@ -1472,22 +1582,46 @@ async fn run_clone(
     })?;
     process.child = Some(child);
     let callback = options.on_progress.clone();
-    let reader = tokio::task::spawn_blocking(move || read_stderr(stderr, callback));
-    let wait = async {
+    let (activity_tx, activity_rx) = tokio::sync::watch::channel(0u64);
+    let reader = tokio::task::spawn_blocking(move || read_stderr(stderr, callback, activity_tx));
+    enum WaitOutcome {
+        Exited,
+        TimedOut(Duration),
+        Stalled(Duration),
+        Cancelled,
+    }
+    let total_wait = async {
         match options.timeout {
-            Some(limit) => tokio::time::timeout(limit, git_exited(process))
-                .await
-                .is_err(),
-            None => {
-                git_exited(process).await;
-                false
+            Some(limit) => {
+                tokio::time::sleep(limit).await;
+                limit
             }
+            None => std::future::pending().await,
+        }
+    };
+    #[cfg(test)]
+    let stall_arm = options.stall_arm.clone();
+    let stall_wait = async {
+        match options.stall_timeout {
+            Some(limit) => {
+                #[cfg(test)]
+                {
+                    wait_for_stall(limit, activity_rx, stall_arm).await
+                }
+                #[cfg(not(test))]
+                {
+                    wait_for_stall(limit, activity_rx).await
+                }
+            }
+            None => std::future::pending().await,
         }
     };
     let outcome = tokio::select! {
         biased;
-        timed_out = wait => if timed_out { Some(ProjectCloneFailureReason::Timeout) } else { None },
-        _ = async {
+        () = git_exited(process) => WaitOutcome::Exited,
+        limit = total_wait => WaitOutcome::TimedOut(limit),
+        limit = stall_wait => WaitOutcome::Stalled(limit),
+        () = async {
             if let Some(rx) = cancel.as_mut() {
                 loop {
                     if *rx.borrow() { return; }
@@ -1495,22 +1629,37 @@ async fn run_clone(
                 }
             }
             std::future::pending::<()>().await
-        } => Some(ProjectCloneFailureReason::Cancelled),
+        } => WaitOutcome::Cancelled,
     };
-    let status = process.settle(outcome.is_some()).await;
+    let abort = !matches!(outcome, WaitOutcome::Exited);
+    let status = process.settle(abort).await;
     if status.is_some_and(|s| s.success()) {
         return Ok(());
     }
-    if let Some(reason) = outcome {
-        let detail = if reason == ProjectCloneFailureReason::Cancelled {
-            "The clone was cancelled.".to_owned()
-        } else {
-            format!(
+    match outcome {
+        WaitOutcome::Cancelled => {
+            return Err(CloneError::unknown("The clone was cancelled.")
+                .with_reason(ProjectCloneFailureReason::Cancelled));
+        }
+        WaitOutcome::TimedOut(limit) => {
+            return Err(CloneError::unknown(format!(
                 "The clone timed out after {}s.",
-                options.timeout.unwrap_or_default().as_secs()
-            )
-        };
-        return Err(CloneError::unknown(detail).with_reason(reason));
+                limit.as_secs()
+            ))
+            .with_reason(ProjectCloneFailureReason::Timeout));
+        }
+        WaitOutcome::Stalled(limit) => {
+            let detail = if limit.as_secs() > 0 {
+                format!("The clone stalled with no output for {}s.", limit.as_secs())
+            } else {
+                format!(
+                    "The clone stalled with no output for {}ms.",
+                    limit.as_millis()
+                )
+            };
+            return Err(CloneError::unknown(detail).with_reason(ProjectCloneFailureReason::Timeout));
+        }
+        WaitOutcome::Exited => {}
     }
     // The group is gone, so stderr has closed unless a helper left the group; do not wait on such a helper forever.
     let (tail, all) = tokio::time::timeout(Duration::from_secs(5), reader)
@@ -2135,6 +2284,140 @@ mod redaction_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod env_and_stall_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+
+    #[test]
+    fn build_clone_env_scrubs_selectors_and_host_vars_and_sets_non_interactive() {
+        let inherited = vec![
+            ("PATH", "/usr/bin:/bin"),
+            ("HOME", "/Users/dev"),
+            ("GIT_SSH_COMMAND", "ssh -i /tmp/key"),
+            ("GIT_SSL_CAINFO", "/etc/ssl/ca.pem"),
+            ("GIT_DIR", "/wrong/.git"),
+            ("git_work_tree", "/wrong"),
+            ("GIT_COMMON_DIR", "/wrong/.git"),
+            ("GIT_INDEX_FILE", "/wrong/index"),
+            ("GIT_OBJECT_DIRECTORY", "/wrong/objects"),
+            ("GIT_QUARANTINE_PATH", "/wrong/quarantine"),
+            ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "/wrong/alt"),
+            ("GOAT2_HOST_TOKEN", "secret-host-token"),
+            ("GOAT2_DATA_DIR", "/tmp/goat2-data"),
+            ("goat2_passkey_bridge_token", "secret-passkey"),
+            ("GOAT2_CUSTOM_INTERNAL", "secret-custom"),
+            ("ELECTRON_RUN_AS_NODE", "1"),
+            ("GCM_INTERACTIVE", "always"),
+            ("GIT_ASKPASS", "/usr/bin/askpass"),
+            ("SSH_ASKPASS", "/usr/bin/ssh-askpass"),
+            ("SSH_ASKPASS_REQUIRE", "force"),
+            ("GIT_TERMINAL_PROMPT", "1"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+
+        let built = build_clone_env(inherited);
+        let map: HashMap<String, String> = built
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+
+        // No duplicate keys for overridden non-interactive variables.
+        assert_eq!(
+            built.len(),
+            map.len(),
+            "clone env must not contain duplicate keys"
+        );
+
+        // Preserved user environment (zero UX friction).
+        assert_eq!(map.get("PATH").map(String::as_str), Some("/usr/bin:/bin"));
+        assert_eq!(map.get("HOME").map(String::as_str), Some("/Users/dev"));
+        assert_eq!(
+            map.get("GIT_SSH_COMMAND").map(String::as_str),
+            Some("ssh -i /tmp/key")
+        );
+        assert_eq!(
+            map.get("GIT_SSL_CAINFO").map(String::as_str),
+            Some("/etc/ssl/ca.pem")
+        );
+
+        // Scrubbed Git repository selectors and GOAT2/Electron host runtime vars.
+        for scrubbed in [
+            "GIT_DIR",
+            "git_work_tree",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_QUARANTINE_PATH",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GOAT2_HOST_TOKEN",
+            "GOAT2_DATA_DIR",
+            "goat2_passkey_bridge_token",
+            "GOAT2_CUSTOM_INTERNAL",
+            "ELECTRON_RUN_AS_NODE",
+        ] {
+            assert!(
+                !map.contains_key(scrubbed),
+                "{scrubbed} must be scrubbed from clone environment"
+            );
+        }
+
+        // Enforced non-interactive variables.
+        assert_eq!(
+            map.get("GCM_INTERACTIVE").map(String::as_str),
+            Some("never")
+        );
+        assert_eq!(map.get("GIT_ASKPASS").map(String::as_str), Some(""));
+        assert_eq!(map.get("GIT_PROGRESS_DELAY").map(String::as_str), Some("0"));
+        assert_eq!(
+            map.get("GIT_TERMINAL_PROMPT").map(String::as_str),
+            Some("0")
+        );
+        assert_eq!(map.get("LANGUAGE").map(String::as_str), Some("C"));
+        assert_eq!(map.get("SSH_ASKPASS").map(String::as_str), Some(""));
+        assert_eq!(
+            map.get("SSH_ASKPASS_REQUIRE").map(String::as_str),
+            Some("never")
+        );
+        assert_eq!(
+            CloneOptions::default().stall_timeout,
+            Some(DEFAULT_CLONE_STALL_TIMEOUT)
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_for_stall_resets_on_activity_and_fires_on_silence_or_eof() {
+        let limit = Duration::from_millis(200);
+        let (tx, rx) = tokio::sync::watch::channel(0u64);
+        let task = tokio::spawn(wait_for_stall(limit, rx, None));
+
+        // Four activity ticks spaced 75ms apart (300ms total > 200ms limit) must keep resetting the timer.
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(75)).await;
+            assert!(
+                !task.is_finished(),
+                "stall timer must not fire while activity ticks arrive"
+            );
+            tx.send_modify(|n| *n += 1);
+        }
+
+        // Dropping stderr sender (EOF) must still let the stall timer fire after `limit`.
+        drop(tx);
+        let elapsed_limit = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("stall timer must fire after EOF")
+            .unwrap();
+        assert_eq!(elapsed_limit, limit);
+    }
+}
 #[cfg(all(test, unix))]
 mod spawn_tests {
     use super::*;
@@ -2161,8 +2444,10 @@ mod spawn_tests {
         // No deadline: the fake exits by itself (AGENTS.md rule for fake children and deadlines).
         let options = CloneOptions {
             timeout: None,
+            stall_timeout: None,
             git: Some(git),
             on_progress: None,
+            stall_arm: None,
         };
         let claim = std::sync::Arc::new(Claim(u64::MAX));
         let mut process = GitProcess { child: None, claim };
@@ -2197,6 +2482,203 @@ mod spawn_tests {
         .await
         .unwrap_err();
         assert_eq!(error.reason, ProjectCloneFailureReason::GitUnavailable);
+    }
+
+    #[tokio::test]
+    async fn spawn_git_sets_non_interactive_askpass_and_gcm_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("dest");
+        std::fs::create_dir(&destination).unwrap();
+        let (folder, _) = PinnedFolder::open(&destination).unwrap();
+        let git = dir.path().join("fake-git");
+        let script = "#!/bin/sh\n\
+            printf 'GCM=%s\\nGIT_ASKPASS=%s:%s\\nSSH_ASKPASS=%s:%s\\nSSH_ASKPASS_REQUIRE=%s\\nGIT_TERMINAL_PROMPT=%s\\n' \
+            \"${GCM_INTERACTIVE:-<unset>}\" \
+            \"${GIT_ASKPASS+set}\" \"${GIT_ASKPASS:-}\" \
+            \"${SSH_ASKPASS+set}\" \"${SSH_ASKPASS:-}\" \
+            \"${SSH_ASKPASS_REQUIRE:-<unset>}\" \
+            \"${GIT_TERMINAL_PROMPT:-<unset>}\" > env.txt\n\
+            exit 0\n";
+        std::fs::write(&git, script).unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = CloneOptions {
+            timeout: None,
+            stall_timeout: None,
+            git: Some(git),
+            on_progress: None,
+            stall_arm: None,
+        };
+        let claim = std::sync::Arc::new(Claim(u64::MAX - 10));
+        let mut process = GitProcess { child: None, claim };
+        run_clone(
+            &folder,
+            "https://example.com/o/r.git",
+            &options,
+            &mut process,
+            None,
+        )
+        .await
+        .unwrap();
+        let report = std::fs::read_to_string(destination.join("env.txt")).unwrap();
+        assert_eq!(
+            report,
+            "GCM=never\nGIT_ASKPASS=set:\nSSH_ASKPASS=set:\nSSH_ASKPASS_REQUIRE=never\nGIT_TERMINAL_PROMPT=0\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_clone_aborts_kills_helpers_and_releases_claimed_permit() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("clones");
+        std::fs::create_dir_all(&parent).unwrap();
+        let dest = parent.join("hung-app");
+        let pid_file = dir.path().join("helper.pid");
+        let stub = dir.path().join("git-stub");
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\necho 'Receiving objects:  10% (1/10)' >&2\nwait\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let args: ProjectCloneInput = serde_json::from_value(serde_json::json!({
+            "remoteUrl": "https://example.invalid/o/r.git",
+            "destinationPath": dest.display().to_string(),
+        }))
+        .unwrap();
+        let permit = admit_clone(&args, None).unwrap();
+        let (arm_tx, arm_rx) = tokio::sync::watch::channel(false);
+        let options = CloneOptions {
+            timeout: None,
+            stall_timeout: Some(Duration::from_millis(150)),
+            git: Some(stub),
+            on_progress: None,
+            stall_arm: Some(arm_rx),
+        };
+        let task = tokio::spawn(execute_admitted_clone(permit, options));
+
+        // Wait (bounded, up to 10s) for fake git + background helper to prove startup before arming deadline.
+        let mut waited = 0;
+        while !pid_file.exists()
+            || std::fs::read_to_string(&pid_file)
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
+        {
+            assert!(waited < 500, "fake git never started");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            waited += 1;
+        }
+        let helper: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        // While running, the destination permit is held in CLAIMED.
+        assert_eq!(
+            admit_clone(&args, None).unwrap_err().reason,
+            ProjectCloneFailureReason::CloneInProgress
+        );
+
+        // Arm the short stall deadline now that the child is running and silent.
+        arm_tx.send_replace(true);
+        let err = task.await.unwrap().unwrap_err();
+        assert_eq!(err.reason, ProjectCloneFailureReason::Timeout);
+        assert!(
+            err.detail.contains("stalled"),
+            "expected stall error detail, got: {}",
+            err.detail
+        );
+        // Helper process group is killed before returning.
+        // SAFETY: signal 0 only checks whether the process exists.
+        assert_ne!(
+            unsafe { libc::kill(helper, 0) },
+            0,
+            "stalled clone left a helper running"
+        );
+        // CLAIMED permit is released immediately once the stalled clone settles.
+        let re_admitted = admit_clone(&args, None).expect("CLAIMED permit must be released");
+        drop(re_admitted);
+    }
+
+    #[tokio::test]
+    async fn active_progress_resets_stall_timeout_and_completes() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("clones");
+        std::fs::create_dir_all(&parent).unwrap();
+        let dest = parent.join("active-app");
+        let started_file = dir.path().join("started");
+        let tick1_file = dir.path().join("tick1");
+        let tick2_file = dir.path().join("tick2");
+        let finish_file = dir.path().join("finish");
+        let stub = dir.path().join("git-stub");
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\n\
+                 touch '{started}'\n\
+                 while [ ! -f '{tick1}' ]; do sleep 0.02; done\n\
+                 echo 'Receiving objects:  33% (1/3)' >&2\n\
+                 while [ ! -f '{tick2}' ]; do sleep 0.02; done\n\
+                 echo 'Receiving objects:  66% (2/3)' >&2\n\
+                 while [ ! -f '{finish}' ]; do sleep 0.02; done\n\
+                 echo 'Receiving objects: 100% (3/3), done.' >&2\n\
+                 exit 0\n",
+                started = started_file.display(),
+                tick1 = tick1_file.display(),
+                tick2 = tick2_file.display(),
+                finish = finish_file.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let args: ProjectCloneInput = serde_json::from_value(serde_json::json!({
+            "remoteUrl": "https://example.invalid/o/r.git",
+            "destinationPath": dest.display().to_string(),
+        }))
+        .unwrap();
+        let permit = admit_clone(&args, None).unwrap();
+        let (arm_tx, arm_rx) = tokio::sync::watch::channel(false);
+        let (progress_tx, mut progress_rx) = tokio::sync::watch::channel(0u32);
+        let options = CloneOptions {
+            timeout: None,
+            stall_timeout: Some(Duration::from_millis(600)),
+            git: Some(stub),
+            on_progress: Some(std::sync::Arc::new(move |_| {
+                progress_tx.send_modify(|n| *n += 1);
+            })),
+            stall_arm: Some(arm_rx),
+        };
+        let task = tokio::spawn(execute_admitted_clone(permit, options));
+
+        let mut waited = 0;
+        while !started_file.exists() {
+            assert!(waited < 500, "fake git never started");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            waited += 1;
+        }
+        arm_tx.send_replace(true);
+
+        // Emit three progress pulses spaced 220ms apart (> 600ms total runtime, each gap < 600ms).
+        for (expected, gate) in [(1, &tick1_file), (2, &tick2_file), (3, &finish_file)] {
+            tokio::time::sleep(Duration::from_millis(220)).await;
+            std::fs::write(gate, "").unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while *progress_rx.borrow_and_update() < expected {
+                    progress_rx.changed().await.unwrap();
+                }
+            })
+            .await
+            .expect("progress tick observed");
+        }
+
+        let result = task.await.unwrap().expect("active clone must not stall");
+        assert_eq!(result.cwd.as_str(), dest.display().to_string());
     }
 
     /// A bare git found through a relative PATH entry is run by its absolute path, never relative to the pinned

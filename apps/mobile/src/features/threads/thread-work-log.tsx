@@ -25,7 +25,7 @@ import { type AppSymbolName, SymbolView } from "../../components/ui/AppSymbol";
 import { MaskedView } from "@expo/ui/community/masked-view";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
-import { useIsFocused } from "@react-navigation/native";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
 import {
   useContext,
   useEffect,
@@ -75,6 +75,7 @@ import {
 import { commandCodeText, ReplCodeText } from "./ReplCodeText";
 import { parseScreenCellEntry } from "./screenCellPresentation";
 import { threadComputerUseEntry } from "./threadComputerUseEntry";
+import type { ScreenCellLiveViewAction } from "./ThreadScreenCellCard";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { GoatWordmark } from "../../components/GoatWordmark";
@@ -454,6 +455,10 @@ interface ThreadWorkLogProps {
   readonly renderImage: MarkdownImageRenderer;
   readonly renderReasoning: (text: string) => ReactNode;
   readonly onPressPreview: (source: FilePreviewSource) => void;
+  readonly onOpenLiveView?: (target: {
+    readonly surface: "browser" | "desktop";
+    readonly threadId: ThreadId;
+  }) => void;
 }
 
 export function ThreadWorkLog(props: ThreadWorkLogProps) {
@@ -473,6 +478,7 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
       renderImage={props.renderImage}
       renderReasoning={props.renderReasoning}
       onPressPreview={props.onPressPreview}
+      {...(props.onOpenLiveView === undefined ? {} : { onOpenLiveView: props.onOpenLiveView })}
       themeAppearance={props.themeAppearance}
     />
   );
@@ -870,6 +876,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
 ) {
   const { row, expanded } = props;
   const openLinkedThread = useOpenLinkedThread();
+  const navigation = useNavigation();
   const streamsOutput =
     useCommandOutputStreaming(props.environmentId) &&
     row.projectedItem.item.type === "command_execution";
@@ -972,7 +979,36 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       : undefined;
   const hasHistory = hasComputerUseHistory(row.projectedItem.item);
   const screenCell = parseScreenCellEntry(row.projectedItem.item, row.workEntry.toolLifecycleStatus);
-  const inlineScreenCell = screenCell !== null && screenCell.images.length > 0;
+  const screenCellLiveView: ScreenCellLiveViewAction | undefined =
+    screenCell !== null && screenCell.status === "running"
+      ? {
+          active: true,
+          kind:
+            screenCell.targetKind === "site" || screenCell.targetKind === "browser"
+              ? "browser"
+              : "desktop",
+          onOpenLiveView: () => {
+            const surface =
+              screenCell.targetKind === "site" || screenCell.targetKind === "browser"
+                ? "browser"
+                : "desktop";
+            if (props.onOpenLiveView) {
+              props.onOpenLiveView({
+                surface,
+                threadId: row.projectedItem.sourceThreadId,
+              });
+              return;
+            }
+            navigation.navigate("ThreadBrowserPreview", {
+              environmentId: String(props.environmentId),
+              threadId: String(row.projectedItem.sourceThreadId),
+              surface,
+            });
+          },
+        }
+      : undefined;
+  const inlineScreenCell =
+    screenCell !== null && (screenCell.images.length > 0 || screenCellLiveView?.active === true);
   const canExpand =
     (inlineScreenCell ? false : row.canExpand || hasHistory || screenCell !== null) &&
     notifiedSubagentThreadId === undefined;
@@ -1228,6 +1264,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             row.workEntry.toolLifecycleStatus,
             expanded,
             props.onPressPreview,
+            screenCellLiveView,
           )
         : null}
       {expanded &&

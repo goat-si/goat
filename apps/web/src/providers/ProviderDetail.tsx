@@ -10,6 +10,7 @@ import { CLOUD, DRIVERS } from "./catalogMeta.ts";
 import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
 import { CodeModeSection } from "./CodeModeSection.tsx";
+import { GrokAuthSection } from "./GrokAuthSection.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { getWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
@@ -117,6 +118,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       {state.need === "install" && !state.busy && e.enabled ? <InstallCard e={e} onInstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
       <AccountSection e={e} onAddAccount={e.driver === "acpRegistry" ? null : addAccount} />
+      <GrokAuthSection e={e} />
       <UsageSection e={e} now={now} />
       <ModelsSection key={e.instanceId} e={e} />
       <CodeModeSection e={e} />

@@ -8,7 +8,11 @@ import {
   redactText as redactSharedText,
 } from "@goat2/secret-redaction";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
-import { isSensitiveField as isObservationSensitiveField, redactText as redactObservedText } from "./observation.ts";
+import {
+  containsLuhnCardNumber,
+  isSensitiveField as isObservationSensitiveField,
+  redactText as redactObservedText,
+} from "./observation.ts";
 import {
   SCREENSHOT_REDACTION_PAGE_SCRIPT,
   type CollectedFrame,
@@ -52,17 +56,26 @@ export function decideScreenshotFrame(collected: CollectedFrame): FrameDecision 
       ...(field.id !== null ? { id: field.id } : {}),
       ...(field.ariaLabel !== null ? { ariaLabel: field.ariaLabel } : {}),
       ...(field.placeholder !== null ? { placeholder: field.placeholder } : {}),
+      ...(field.title !== undefined && field.title !== null ? { title: field.title } : {}),
+      ...(field.labelTexts && field.labelTexts.length > 0 ? { labelTexts: field.labelTexts } : {}),
+      value: field.value,
       maskedByCss: field.maskedByCss,
     });
     const valueContainsSecret =
-      redactSharedText(field.value) !== field.value || redactObservedText(field.value) !== field.value;
+      redactSharedText(field.value) !== field.value ||
+      redactObservedText(field.value) !== field.value ||
+      containsLuhnCardNumber(field.value);
     if (!sharedSensitive && !observedSensitive && !valueContainsSecret) {
       show.push(field.index);
     }
   }
   const mask: number[] = [];
   for (const text of collected.texts) {
-    if (redactSharedText(text.text) !== text.text || redactObservedText(text.text) !== text.text) {
+    if (
+      redactSharedText(text.text) !== text.text ||
+      redactObservedText(text.text) !== text.text ||
+      containsLuhnCardNumber(text.text)
+    ) {
       mask.push(text.index);
     }
   }

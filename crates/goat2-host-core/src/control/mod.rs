@@ -18,6 +18,7 @@ pub mod machine;
 pub(crate) mod provider;
 pub(crate) mod provider_diagnosis;
 pub(crate) mod remote_settings;
+pub mod repl;
 pub(crate) mod settings;
 #[cfg(test)]
 mod tests;

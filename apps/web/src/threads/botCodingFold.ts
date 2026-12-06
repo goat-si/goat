@@ -3,10 +3,11 @@
 // of the Threads list while "Show bot conversations in Threads" is off (settings/bot/botThreadsVisibility.ts).
 //
 // Only the host's explicit kind decides (ThreadCard.botWorkKind, S1b): a coding thread is one the host recorded as
-// "coding", running means an active run (activeRunId), never a status, title or provider that looks like it.
+// "coding", running means an active run (activeRunId), never a status, title or provider that looks like it. A thread
+// whose run ended stays in the fold for BOT_CODING_HOLD_MS, so a gap between two turns does not move it to the list.
 import type { BotProfile } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../host/wire.ts";
-import { LOCAL_HOST_ENVIRONMENT_ID, threadKey } from "../host/threadIdentity.ts";
+import { LOCAL_HOST_ENVIRONMENT_ID, threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 
 type Cards = Readonly<Record<string, ThreadCard | undefined>>;
 type Bots = Readonly<Record<string, BotProfile | undefined>>;
@@ -14,9 +15,25 @@ type Bots = Readonly<Record<string, BotProfile | undefined>>;
 /** Deeper lineages are not walked (a broken or hostile chain must not stall the list). */
 const MAX_LINEAGE_DEPTH = 32;
 
-/** A bot's coding work with an active run: what the fold counts. Archived threads stay out, as in the list. */
-export function inBotCodingFold(card: ThreadCard): boolean {
+/** A bot's coding work with an active run. Archived threads stay out, as in the list. */
+export function runsAsBotCoding(card: ThreadCard): boolean {
   return card.botWorkKind === "coding" && card.activeRunId != null && !card.archivedAt;
+}
+
+/**
+ * How long a coding thread whose run ended stays in the fold (and out of the list). Between two turns, or while a launch
+ * settles, activeRunId clears for a moment; without the hold the thread jumped from the fold to Priority and back.
+ */
+export const BOT_CODING_HOLD_MS = 2500;
+
+/**
+ * Whether the fold shows this card. foldKeys is the one membership set the fold and the list both read
+ * (useBotCodingFoldKeys: running now, or ran less than BOT_CODING_HOLD_MS ago), so a thread is never in both and never
+ * in neither. Without it (a caller outside Threads) only a running card counts.
+ */
+export function inBotCodingFold(card: ThreadCard, foldKeys?: ReadonlySet<string>): boolean {
+  if (foldKeys === undefined) return runsAsBotCoding(card);
+  return card.botWorkKind === "coding" && !card.archivedAt && foldKeys.has(threadKey(card.id, card.machine));
 }
 
 /** The thread one step up a card's lineage: its parent (subagent), else its launcher, else the main thread of a side chat. */
@@ -65,48 +82,108 @@ export function botWorkOwnerOf(card: ThreadCard, cards: Cards): BotWorkOwner | n
  * Whether the Threads list leaves this card out while bot conversations are hidden: a bot's own thread and everything
  * under it except coding work; coding work (with its subagents) only while it runs, as the fold shows it then.
  */
-export function hiddenAsBotConversation(card: ThreadCard, cards: Cards): boolean {
+export function hiddenAsBotConversation(card: ThreadCard, cards: Cards, foldKeys?: ReadonlySet<string>): boolean {
   const owner = botWorkOwnerOf(card, cards);
   if (owner === null) return false;
-  return owner.kind === "coding" ? inBotCodingFold(owner.card) : true;
+  return owner.kind === "coding" ? inBotCodingFold(owner.card, foldKeys) : true;
 }
 
 export type BotCodingRow = {
   readonly key: string;
   readonly title: string;
-  /** The bot whose work it is, when this client knows its profile. */
+  /** The bot that dispatched the work (dispatchingBotOf); null when this client cannot tell. */
+  readonly botId: string | null;
   readonly botName: string | null;
+  readonly botRole: BotProfile["role"] | null;
   /** The machine it runs on; null for this host. */
   readonly machineName: string | null;
+  /** The project it is filed under, when known. */
+  readonly projectName: string | null;
 };
 
-function botNameOf(card: ThreadCard, cards: Cards, bots: Bots): string | null {
-  const own = card.botId ? bots[card.botId]?.name : undefined;
-  if (own) return own;
-  const up = upKey(card, cards);
-  const owner = up === null ? undefined : cards[up];
-  const botCard = owner === undefined ? null : botWorkOwnerOf(owner, cards)?.card ?? null;
-  return botCard?.botId ? bots[botCard.botId]?.name ?? null : null;
+function botById(botId: string | null | undefined, bots: Bots): BotProfile | null {
+  return botId ? bots[botId] ?? null : null;
+}
+
+function botBySession(threadId: string, bots: Bots): BotProfile | null {
+  for (const id in bots) {
+    const bot = bots[id];
+    if (bot?.sessionThreadId === threadId) return bot;
+  }
+  return null;
+}
+
+/**
+ * The bot that dispatched this work: the first card up its lineage (itself first) whose botId names a bot this client
+ * knows, or whose thread is a bot's session thread. A launcher this client does not hold (another machine, a card not
+ * loaded yet) still names its bot when its thread id is that bot's sessionThreadId. Null when nothing names one.
+ */
+export function dispatchingBotOf(card: ThreadCard, cards: Cards, bots: Bots): BotProfile | null {
+  let current: ThreadCard | undefined = card;
+  const seen = new Set<string>();
+  for (let depth = 0; current !== undefined && depth < MAX_LINEAGE_DEPTH; depth++) {
+    const key = threadKey(current.id, current.machine);
+    if (seen.has(key)) return null;
+    seen.add(key);
+    const own = botById(current.botId, bots) ?? botBySession(current.id, bots);
+    if (own) return own;
+    const up = upKey(current, cards);
+    if (up === null) return null;
+    const next: ThreadCard | undefined = cards[up];
+    if (next === undefined) return botBySession(threadKeyParts(up)?.threadId ?? up, bots);
+    current = next;
+  }
+  return null;
 }
 
 const NO_ROWS: readonly BotCodingRow[] = [];
-// Rows per cards map (a new map only when a card changed), so a store notice for anything else costs a lookup.
-const rowsCache = new WeakMap<Cards, { readonly bots: Bots; readonly rows: readonly BotCodingRow[] }>();
+const NO_PROJECTS: Readonly<Record<string, string>> = Object.freeze({});
 
-/** The fold's rows: running coding work of every bot, newest run first. */
-export function runningBotCodingRows(cards: Cards, bots: Bots): readonly BotCodingRow[] {
-  const hit = rowsCache.get(cards);
-  if (hit && hit.bots === bots) return hit.rows;
-  const running: ThreadCard[] = [];
+/** The fold's running keys from the live cards, sorted: compared by value, so a streaming frame changes nothing. */
+export function runningBotCodingKeys(cards: Cards): readonly string[] {
+  const hit = keysCache.get(cards);
+  if (hit) return hit;
+  const keys: string[] = [];
   for (const key in cards) {
     const card = cards[key];
-    if (card !== undefined && inBotCodingFold(card)) running.push(card);
+    if (card !== undefined && runsAsBotCoding(card)) keys.push(threadKey(card.id, card.machine));
   }
-  const rows = running.length === 0 ? NO_ROWS : running
+  keys.sort();
+  keysCache.set(cards, keys);
+  return keys;
+}
+const keysCache = new WeakMap<Cards, readonly string[]>();
+
+export function sameKeys(a: readonly string[], b: readonly string[]): boolean {
+  return a === b || (a.length === b.length && a.every((key, i) => key === b[i]));
+}
+
+/**
+ * The fold's rows: the cards in foldKeys (running, or held for BOT_CODING_HOLD_MS after their run ended), newest run
+ * first, each with the bot that dispatched it. Without foldKeys, the running cards.
+ */
+export function runningBotCodingRows(cards: Cards, bots: Bots, foldKeys?: ReadonlySet<string>, projectNames: Readonly<Record<string, string>> = NO_PROJECTS): readonly BotCodingRow[] {
+  const shown: ThreadCard[] = [];
+  if (foldKeys === undefined) {
+    for (const key of runningBotCodingKeys(cards)) { const card = cards[key]; if (card) shown.push(card); }
+  } else {
+    for (const key of foldKeys) {
+      const card = cards[key];
+      if (card !== undefined && inBotCodingFold(card, foldKeys)) shown.push(card);
+    }
+  }
+  if (shown.length === 0) return NO_ROWS;
+  return shown
     .sort((a, b) => (b.activeRunStartedAt ?? "").localeCompare(a.activeRunStartedAt ?? "") || threadKey(a.id, a.machine).localeCompare(threadKey(b.id, b.machine)))
-    .map((card) => ({ key: threadKey(card.id, card.machine), title: card.title, botName: botNameOf(card, cards, bots), machineName: card.machine?.name ?? null }));
-  rowsCache.set(cards, { bots, rows });
-  return rows;
+    .map((card) => {
+      const bot = dispatchingBotOf(card, cards, bots);
+      return {
+        key: threadKey(card.id, card.machine), title: card.title,
+        botId: bot?.botId ?? null, botName: bot?.name ?? null, botRole: bot?.role ?? null,
+        machineName: card.machine?.name ?? null,
+        projectName: card.projectId ? projectNames[card.projectId] ?? null : null,
+      };
+    });
 }
 
 /** Equal rows by value: the fold re-renders only when what it draws changed. */
@@ -115,6 +192,8 @@ export function sameBotCodingRows(a: readonly BotCodingRow[], b: readonly BotCod
   if (a.length !== b.length) return false;
   return a.every((row, i) => {
     const other = b[i];
-    return other !== undefined && row.key === other.key && row.title === other.title && row.botName === other.botName && row.machineName === other.machineName;
+    return other !== undefined && row.key === other.key && row.title === other.title && row.botId === other.botId &&
+      row.botName === other.botName && row.botRole === other.botRole && row.machineName === other.machineName && row.projectName === other.projectName;
   });
 }
+

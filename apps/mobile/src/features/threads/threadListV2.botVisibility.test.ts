@@ -49,6 +49,32 @@ const SESSION = "goat-bot-session:conversation";
 const pinned = (key: string) => ({ pinnedAt: "2026-06-01T00:00:00.000Z", pinOrderKey: key });
 
 describe("threadListV2 with GOAT Bot threads", () => {
+  it("lists bot coding subagents after the fold releases them", () => {
+    const base = makeThread("coding-child");
+    const coding = { ...base, source: { ...base.source, botWorkKind: "coding" }, lineage: { ...base.lineage, relationshipToParent: "subagent" as const, parentThreadId: ThreadId.make("thr_main") } };
+    const build = (hiddenBotThreadKeys: ReadonlySet<string>) => buildThreadListV2Items({ threads: [coding], environmentId: null, searchQuery: "", now: NOW, hiddenBotThreadKeys }).items.map((item) => String(item.thread.id));
+    expect(build(new Set([`${environmentId}:coding-child`]))).toEqual([]);
+    expect(build(new Set())).toEqual(["coding-child"]);
+  });
+  it("hides GOAT 2 bot sessions and their general work when bot conversations are off", () => {
+    const session = (id: string, botId: string) => {
+      const base = makeThread(id);
+      return { ...base, source: { ...base.source, botSession: true, botId } };
+    };
+    const general = makeThread("general");
+    const threads = [session("thr_main", "main"), session("thr_member", "member"),
+      { ...general, source: { ...general.source, botWorkKind: "general" } },
+      makeThread("child", {}, { by: "thr_member", via: "delegate_task" }),
+      makeThread("coding", {}, { by: "thr_member", via: "thread_launch" }), makeThread("mine")];
+    const hidden = goatBotObservationThreadKeys({ threads });
+    expect([...hidden].sort()).toEqual(["environment-1:child", "environment-1:general", "environment-1:thr_main", "environment-1:thr_member"]);
+    const ids = (keys?: ReadonlySet<string>) => buildThreadListV2Items({ threads, environmentId: null, searchQuery: "", now: NOW, hiddenBotThreadKeys: keys }).items.map((item) => String(item.thread.id)).sort();
+    expect(ids(hidden)).toEqual(["coding", "mine"]);
+    expect(ids()).toContain("thr_main");
+    expect(ids()).toContain("thr_member");
+    expect(ids()).toContain("general");
+    expect(ids()).toContain("child");
+  });
   const threads = [
     makeThread("mine"),
     makeThread(SESSION),

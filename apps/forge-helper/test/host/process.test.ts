@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import * as path from "node:path";
 import * as Effect from "effect/Effect";
-import { makeProcess, processEnvironment } from "../../src/host/process.ts";
+import { keyedSemaphoreCount, makeProcess, processEnvironment } from "../../src/host/process.ts";
 
 const port = makeProcess();
 const node = (script: string, extra = {}) => ({ operation: "test", command: process.execPath, args: ["-e", script], cwd: process.cwd(), ...extra });
@@ -320,4 +320,52 @@ test("Git environment clears inherited selectors and supplies hardened config wi
   assert.equal(env.GIT_CONFIG_KEY_1, "safe.bareRepository"); assert.equal(env.GIT_CONFIG_VALUE_1, "explicit");
   assert.equal(env.GIT_CONFIG_KEY_2, "maintenance.auto"); assert.equal(env.GIT_CONFIG_KEY_3, "gc.auto");
   assert.equal(inherited.GIT_DIR, "/wrong"); assert.equal(inherited.GIT_CONFIG_COUNT, "1");
+});
+
+test("idle keyed semaphores are evicted once active callers finish", async () => {
+  const localPort = makeProcess();
+  const root = path.join(process.env.HOME!, ".cache/goat2/scratch/forge/host-process-keyed-evict-test", String(process.pid));
+  await rm(root, { recursive: true, force: true }); await mkdir(root, { recursive: true });
+  try {
+    // Constructing an unexecuted Effect must not allocate a map entry.
+    void localPort.run(node('process.stdout.write("unused")', { concurrency: { key: "never-run", limit: 1 } }));
+    assert.equal(keyedSemaphoreCount(localPort), 0);
+
+    // First run registers key with limit 1 and finishes; entry must be evicted afterward.
+    await Effect.runPromise(localPort.run(node('process.stdout.write("first")', { concurrency: { key: "ephemeral-repo", limit: 1 } })));
+    assert.equal(keyedSemaphoreCount(localPort), 0);
+
+    // Failures also evict idle entries.
+    const failed = await Effect.runPromise(Effect.result(localPort.run(node("process.exit(3)", { concurrency: { key: "failing-repo", limit: 1 } }))));
+    assert.equal(failed._tag, "Failure");
+    assert.equal(keyedSemaphoreCount(localPort), 0);
+
+    // Interrupted callers also evict idle entries once settled.
+    const ready = pidReady();
+    const controller = new AbortController();
+    const pending = Effect.runPromise(
+      localPort.run(node('process.stdout.write(String(process.pid)+"\\n");setInterval(()=>{},1000)', { concurrency: { key: "aborted-repo", limit: 1 }, onStdoutChunk: ready.onStdoutChunk })),
+      { signal: controller.signal },
+    );
+    void pending.catch(() => {});
+    try {
+      await within(ready.promise, "aborted keyed child readiness");
+      assert.equal(keyedSemaphoreCount(localPort), 1);
+      controller.abort();
+      await within(assert.rejects(pending), "aborted keyed child exit");
+    } finally { controller.abort(); await pending.catch(() => {}); }
+    assert.equal(keyedSemaphoreCount(localPort), 0);
+
+    // Sequential ephemeral keys never accumulate.
+    for (let i = 0; i < 8; i++) {
+      await Effect.runPromise(localPort.run(node('process.stdout.write("ok")', { concurrency: { key: `ephemeral-${i}`, limit: 1 } })));
+    }
+    assert.equal(keyedSemaphoreCount(localPort), 0);
+
+    // Because the idle entry was evicted on the shared test port too, a subsequent batch with limit 2 runs 2 concurrently instead of sticking to the stale limit-1 semaphore.
+    await run(node('process.stdout.write("first")', { concurrency: { key: "ephemeral-repo", limit: 1 } }));
+    assert.equal(keyedSemaphoreCount(port), 0);
+    await concurrencyBatch(root, "evicted-key", Array(4).fill(false), 2, { key: "ephemeral-repo", limit: 2 });
+    assert.equal(keyedSemaphoreCount(port), 0);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

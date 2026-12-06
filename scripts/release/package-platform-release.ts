@@ -254,7 +254,9 @@ export function buildWindowsNsisScript(params: {
     `OutFile "${outputExePath}"`,
     `InstallDir "$LOCALAPPDATA\\Programs\\${appName}"`,
     "RequestExecutionLevel user",
-    "SetCompressor /SOLID lzma",
+    // Nightly builds use solid zlib (~45s vs ~8.8m for single-threaded solid lzma on hosted Windows runners);
+    // stable releases retain solid lzma for smallest installer size.
+    params.channel === "stable" ? "SetCompressor /SOLID lzma" : "SetCompressor /SOLID zlib",
     "",
     'Section "Install"',
     '  SetRegView 64',

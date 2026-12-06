@@ -3112,3 +3112,108 @@ fn cjk_upgrade_migrates_cached_messages_when_thread_backfill_stalls() {
     assert_eq!(result.matches[0].thread_id.as_str(), "cached");
     index.stop_backfill();
 }
+
+#[test]
+fn adversarial_large_query_is_bounded_and_does_not_fail_sqlite() {
+    let mut w = World::new();
+    let id = w.thread("needle-thread", "word0000 word0001 needle", None);
+    w.say(&id, "word0000 word0001 word0002 needle body", None);
+
+    // 1. Adversarial query with 1,500 distinct tokens (> SQLITE_MAX_EXPR_DEPTH=1000).
+    let huge_words: String = (0..1500)
+        .map(|i| format!("word{i:04}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let tokens = rules::message_search_tokens(&huge_words);
+    assert!(
+        tokens.words.len() <= 32 && tokens.long.len() <= 32 && tokens.short.len() <= 32,
+        "expected bounded tokens, got words={} long={} short={}",
+        tokens.words.len(),
+        tokens.long.len(),
+        tokens.short.len()
+    );
+    let res = w.index().search(&SearchRequest {
+        query: huge_words,
+        limit: 50,
+        ..SearchRequest::default()
+    });
+    assert!(
+        res.is_ok(),
+        "adversarial large query must not fail SQLite: {res:?}"
+    );
+
+    // 2. Adversarial query with many distinct short non-ASCII tokens (each expands to multiple spellings).
+    let non_ascii_short: String = format!(
+        "needle {}",
+        (0..400)
+            .map(|i| format!("é{}", (b'a' + (i % 26) as u8) as char))
+            .chain((0..400).map(|i| format!("à{}", (b'0' + (i % 10) as u8) as char)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let res2 = w.index().search(&SearchRequest {
+        query: non_ascii_short,
+        limit: 50,
+        ..SearchRequest::default()
+    });
+    assert!(
+        res2.is_ok(),
+        "non-ASCII short-token query must not fail SQLite: {res2:?}"
+    );
+
+    // 3. Adversarial multi-kilobyte short-only query (takes short_title_matches branch).
+    let huge_short_only = "a ".repeat(4000);
+    let res3 = w.index().search(&SearchRequest {
+        query: huge_short_only,
+        limit: 50,
+        ..SearchRequest::default()
+    });
+    assert!(res3.is_ok(), "huge short-only query failed: {res3:?}");
+
+    // 4. UTF-8 multibyte boundary safety at MAX_QUERY_BYTES.
+    let multibyte = "한글".repeat(400); // 2400 bytes, 3 bytes per char
+    let bounded = rules::bound_query(&multibyte);
+    assert!(bounded.len() <= rules::MAX_QUERY_BYTES);
+    assert!(bounded.is_char_boundary(bounded.len()));
+
+    // 5. Deduplication keeps unique terms bounded while normal queries still match.
+    let repeated = format!("{} needle", "word0000 ".repeat(100));
+    let rep_tokens = rules::message_search_tokens(&repeated);
+    assert_eq!(rep_tokens.long, vec!["word0000", "needle"]);
+    assert_eq!(rep_tokens.words.len(), rules::MAX_QUERY_TOKENS);
+}
+
+#[test]
+fn search_query_deadline_interrupts_and_leaves_read_conn_clean() {
+    let mut w = World::new();
+    for i in 0..20 {
+        let id = w.thread(&format!("thr-{i}"), &format!("deadline test {i}"), None);
+        w.say(&id, &format!("searchable deadline body item {i}"), None);
+    }
+
+    let req = SearchRequest {
+        query: "searchable deadline".into(),
+        limit: 50,
+        ..SearchRequest::default()
+    };
+    let interrupted = w
+        .index()
+        .search_with_budget(&req, std::time::Duration::ZERO, 1);
+    assert!(
+        matches!(
+            interrupted,
+            Err(super::SearchError::Sql(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error {
+                    code: rusqlite::ErrorCode::OperationInterrupted,
+                    ..
+                },
+                _
+            )))
+        ),
+        "expected OperationInterrupted on expired deadline, got: {interrupted:?}"
+    );
+
+    // Subsequent normal search must succeed immediately (progress handler cleared & snapshot rolled back).
+    let ok = w.index().search(&req).unwrap();
+    assert_eq!(ok.total, 20);
+}

@@ -4,6 +4,8 @@ import { Platform } from "react-native";
 import type { GoatBotRow } from "@goat/client-runtime/goatBot";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
+
 import {
   bot,
   keyboard,

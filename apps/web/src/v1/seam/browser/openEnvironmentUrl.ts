@@ -3,9 +3,14 @@
 import type { EnvironmentLoopbackUrl } from "../../packages/client-runtime/src/connection/environmentLoopbackUrl.ts";
 import type { EnvironmentId } from "@goat/contracts";
 import { resolveProtocolRelativeMediaUrl } from "../../components/media/mediaContent.ts";
+import { isElectronRenderer } from "../../env.ts";
 
 export function readEnvironmentMediaConnection(_environmentId: EnvironmentId) {
-  return { connection: null, isDesktopRenderer: false, normalizeUri: resolveProtocolRelativeMediaUrl };
+  return {
+    connection: null,
+    isDesktopRenderer: isElectronRenderer(),
+    normalizeUri: resolveProtocolRelativeMediaUrl,
+  };
 }
 
 export function readEnvironmentMediaRoute(_environmentId: EnvironmentId | null, url: string): EnvironmentLoopbackUrl {
@@ -17,6 +22,7 @@ export function isEnvironmentUrlUnreachableError(_error: unknown): _error is { r
 }
 
 export async function openEnvironmentUrlExternally(_environmentId: EnvironmentId, url: string): Promise<void> {
+  if (typeof window === "undefined") return;
   window.open(url, "_blank", "noopener,noreferrer");
 }
 

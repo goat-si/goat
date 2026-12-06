@@ -2225,6 +2225,51 @@ fn extract_peer_req_id(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Whether an already-admitted `/mesh/rpc` request mutates remote state and must finish settling
+/// its durable dedupe/receipt record even if the peer stream disconnects before the reply is sent.
+///
+/// Exhaustive match (no wildcard arm) so new mutating UI RPCs cannot be accidentally aborted on
+/// stream teardown.
+fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool {
+    use crate::mcp::remote_dispatch::PeerRpcBody;
+    match body {
+        PeerRpcBody::UiStartThread { .. }
+        | PeerRpcBody::UiThreadControl { .. }
+        | PeerRpcBody::UiPatchProviderInstance { .. }
+        // A chunk hands bytes to an upload in progress: it finishes (bounded by its own timeouts)
+        // so the transfer it belongs to ends with its PUT, never left waiting for its idle timeout
+        // by a stream that closed under it.
+        | PeerRpcBody::UiAttachmentChunk { .. }
+        // Holds this machine's admission until OpenCodex ends: never cut by a closing stream.
+        | PeerRpcBody::OpencodexChildSync { .. } => true,
+        PeerRpcBody::UiThreadPanel { frame } => super::remote_panel::is_mutating_panel_frame(frame),
+        PeerRpcBody::UiSettings { frame } => {
+            goat2_host_peer::remote_settings::is_mutating_settings_frame(frame)
+        }
+        PeerRpcBody::UiNewThreadOptions {}
+        | PeerRpcBody::UiListRefs { .. }
+        | PeerRpcBody::UiAttachmentOffer { .. }
+        | PeerRpcBody::UiAssetOpen { .. }
+        | PeerRpcBody::UiAssetRead { .. }
+        | PeerRpcBody::LaunchThread { .. }
+        | PeerRpcBody::SendThread { .. }
+        | PeerRpcBody::ReadThread { .. }
+        | PeerRpcBody::ReadThreadOptions { .. }
+        | PeerRpcBody::ListThreads { .. }
+        | PeerRpcBody::StatusThread { .. }
+        | PeerRpcBody::WaitThread { .. }
+        | PeerRpcBody::StopThread { .. }
+        | PeerRpcBody::CancelThread { .. }
+        | PeerRpcBody::InterruptThread { .. }
+        | PeerRpcBody::OrganizeThread { .. }
+        | PeerRpcBody::ResendThread { .. }
+        | PeerRpcBody::DecisionList { .. }
+        | PeerRpcBody::DecisionRead { .. }
+        | PeerRpcBody::DecisionAnswer { .. }
+        | PeerRpcBody::DeliverOriginReport { .. } => false,
+    }
+}
+
 async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
     use crate::mcp::remote_dispatch::{PeerRpcRequest, PeerRpcResponse};
     let (mut sink, mut stream) = socket.split();
@@ -2317,56 +2362,13 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                                 continue;
                             }
                         };
-                        // Person-origin thread control and panel operations need ControlThreads (full peers only);
-                        // settings/provider operations need ManageSettings (full peers only);
-                        // agent-origin operations keep the remote-dispatch gate.
-                        let is_ui_settings = matches!(
-                            &req.body,
-                            crate::mcp::remote_dispatch::PeerRpcBody::UiSettings { .. }
-                                | crate::mcp::remote_dispatch::PeerRpcBody::UiPatchProviderInstance { .. }
-                        );
-                        let is_ui_control = matches!(
-                            &req.body,
-                            crate::mcp::remote_dispatch::PeerRpcBody::UiThreadControl { .. }
-                                | crate::mcp::remote_dispatch::PeerRpcBody::UiThreadPanel { .. }
-                                // A person's attachments for this host's threads, sent before the input naming them.
-                                | crate::mcp::remote_dispatch::PeerRpcBody::UiAttachmentOffer { .. }
-                                | crate::mcp::remote_dispatch::PeerRpcBody::UiAttachmentChunk { .. }
-                                // A person's view of this host's thread files (H3).
-                                | crate::mcp::remote_dispatch::PeerRpcBody::UiAssetOpen { .. }
-                                | crate::mcp::remote_dispatch::PeerRpcBody::UiAssetRead { .. }
-                        );
-                        let is_mutating_ui_control = match &req.body {
-                            crate::mcp::remote_dispatch::PeerRpcBody::UiThreadControl { .. } => true,
-                            crate::mcp::remote_dispatch::PeerRpcBody::UiThreadPanel { frame } => {
-                                super::remote_panel::is_mutating_panel_frame(frame)
-                            }
-                            crate::mcp::remote_dispatch::PeerRpcBody::UiSettings { frame } => {
-                                goat2_host_peer::remote_settings::is_mutating_settings_frame(frame)
-                            }
-                            crate::mcp::remote_dispatch::PeerRpcBody::UiPatchProviderInstance { .. } => true,
-                            // A chunk hands bytes to an upload in progress: it finishes (bounded by
-                            // its own timeouts) so the transfer it belongs to ends with its PUT, never
-                            // left waiting for its idle timeout by a stream that closed under it.
-                            crate::mcp::remote_dispatch::PeerRpcBody::UiAttachmentChunk { .. } => true,
-                            // Holds this machine's admission until OpenCodex ends: never cut by a closing stream.
-                            crate::mcp::remote_dispatch::PeerRpcBody::OpencodexChildSync { .. } => true,
-                            _ => false,
-                        };
-                        // A Home's fenced OpenCodex Child sync (P1-03.1) is fleet maintenance: full peers only.
-                        let is_child_sync = matches!(
-                            &req.body,
-                            crate::mcp::remote_dispatch::PeerRpcBody::OpencodexChildSync { .. }
-                        );
-                        let capability = if is_child_sync {
-                            PeerCapability::RemoteUpdate
-                        } else if is_ui_settings {
-                            PeerCapability::ManageSettings
-                        } else if is_ui_control {
-                            PeerCapability::ControlThreads
-                        } else {
-                            PeerCapability::RemoteDispatch
-                        };
+                        // Exhaustive capability classification: person-origin UI launch/discovery/
+                        // control/panel/attachment/asset operations require ControlThreads,
+                        // settings/provider operations require ManageSettings, fleet child sync
+                        // requires RemoteUpdate, and agent-origin operations require RemoteDispatch.
+                        let capability =
+                            goat2_host_peer::access::required_peer_rpc_capability(&req.body);
+                        let is_mutating_ui_control = is_mutating_peer_rpc(&req.body);
                         if !app
                             .access
                             .peer_may(&peer.node_id, capability)
@@ -2385,7 +2387,8 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                             }
                             tracing::info!(
                                 node = %peer.node_id,
-                                "peer lost remote_dispatch access before frame dispatch: closing rpc stream"
+                                ?capability,
+                                "peer lacks required capability before frame dispatch: closing rpc stream"
                             );
                             break;
                         }
@@ -3051,3 +3054,7 @@ mod peer_terminal_gate_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "peer_rpc_security_tests.rs"]
+mod peer_rpc_security_tests;

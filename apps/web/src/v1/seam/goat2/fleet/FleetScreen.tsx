@@ -27,7 +27,7 @@ import { FleetRaftRecoveryBanner } from "./FleetRaftRecoveryBanner";
 import { FleetSummaryStrip } from "./FleetSummaryStrip";
 import { fleetMachineVersions } from "./fleetVersions";
 
-export type FleetTab = "table" | "analysis";
+export type FleetTab = "table" | "devices" | "routing" | "analysis";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -134,7 +134,13 @@ function summaryLine(view: Goat2FleetView, live: boolean, tr: WebTranslate): str
   return parts.join(" · ");
 }
 
-function Tabs(props: { readonly tab: FleetTab; readonly onTab: (tab: FleetTab) => void; readonly analysis: boolean }) {
+function Tabs(props: {
+  readonly tab: FleetTab;
+  readonly onTab: (tab: FleetTab) => void;
+  readonly analysis: boolean;
+  readonly showDevices: boolean;
+  readonly showRouting: boolean;
+}) {
   const tr = useWebT();
   const tab = (id: FleetTab, label: string, enabled: boolean) => {
     const active = props.tab === id;
@@ -162,7 +168,7 @@ function Tabs(props: { readonly tab: FleetTab; readonly onTab: (tab: FleetTab) =
                 boxShadow: "var(--goat2-shadow-pill, #0000000F 0px 1px 2px)",
               }
             : {}),
-          ...text(12, 17, active ? INK : MUTED, 500),
+          ...text(12, 17, active ? INK : MUTED, active ? 600 : 500),
           opacity: enabled ? 1 : 0.5,
         }}
       >
@@ -179,10 +185,13 @@ function Tabs(props: { readonly tab: FleetTab; readonly onTab: (tab: FleetTab) =
         borderRadius: 8,
         boxSizing: "border-box",
         display: "flex",
+        flexWrap: "wrap",
         padding: 2,
       }}
     >
       {tab("table", tr("fleet.tabs.table"), true)}
+      {props.showDevices ? tab("devices", tr("fleet.tabs.devices"), true) : null}
+      {props.showRouting ? tab("routing", tr("fleet.tabs.routing"), true) : null}
       {tab("analysis", tr("fleet.tabs.analysis"), props.analysis)}
     </div>
   );
@@ -217,8 +226,16 @@ export interface FleetScreenProps {
    * the Update dialog reads, refreshed every 30 minutes). null: no check yet.
    */
   readonly updateCheck?: FleetUpdateCheckResult | null;
-  /** Drawn beside the Table | Analysis tabs (Add a machine). */
+  /** Drawn beside the Table | Devices | Routing | Analysis tabs (Add a machine). */
   readonly headerAction?: ReactNode;
+  /** Compact full-width hairline Control Band beneath the Fleet header. */
+  readonly controlBand?: ReactNode;
+  /** Devices tab panel content (Physical iOS/Android + Paired Mobile Devices). */
+  readonly devicesPanel?: ReactNode;
+  /** Routing tab panel content (Tailscale Proxy Routing + Runtime Tiers). */
+  readonly routingPanel?: ReactNode;
+  /** Compact non-table bottom strip beneath FleetMachinesTable. */
+  readonly tableFooter?: ReactNode;
 }
 
 const NO_SUBSCRIBE = () => () => {};
@@ -410,7 +427,15 @@ export function FleetScreen(props: FleetScreenProps) {
           unavailable={props.unavailable}
           alerts={props.alerts}
           raftBanner={raftBanner}
-          tabs={<Tabs tab={props.tab} onTab={props.onTab} analysis />}
+          tabs={
+            <Tabs
+              tab={props.tab}
+              onTab={props.onTab}
+              analysis
+              showDevices={props.devicesPanel !== undefined}
+              showRouting={props.routingPanel !== undefined}
+            />
+          }
           hostControls={hostControls}
           statusNotice={statusNotice}
           statusNoticeIsError={statusNoticeIsError}
@@ -458,10 +483,36 @@ export function FleetScreen(props: FleetScreenProps) {
             </div>
           </div>
           {props.headerAction}
-          <Tabs tab={props.tab} onTab={props.onTab} analysis />
+          <Tabs
+            tab={props.tab}
+            onTab={props.onTab}
+            analysis
+            showDevices={props.devicesPanel !== undefined}
+            showRouting={props.routingPanel !== undefined}
+          />
         </div>
 
-        {view === null ? (
+        {props.controlBand}
+
+        {props.tab === "devices" && props.devicesPanel !== undefined ? (
+          <div
+            role="tabpanel"
+            id="fleet-devices-panel"
+            aria-labelledby="fleet-tab-devices"
+            style={{ display: "flex", flexDirection: "column", gap: 20, width: "100%" }}
+          >
+            {props.devicesPanel}
+          </div>
+        ) : props.tab === "routing" && props.routingPanel !== undefined ? (
+          <div
+            role="tabpanel"
+            id="fleet-routing-panel"
+            aria-labelledby="fleet-tab-routing"
+            style={{ display: "flex", flexDirection: "column", gap: 20, width: "100%" }}
+          >
+            {props.routingPanel}
+          </div>
+        ) : view === null ? (
           <>
             {raftBanner}
             {props.unavailable !== null ? <Message>{props.unavailable}</Message> : null}
@@ -508,6 +559,7 @@ export function FleetScreen(props: FleetScreenProps) {
               dotOf={dotOf}
               machineLine={(v, m, isLive) => machineLine(v, m, isLive, tr)}
             />
+            {props.tableFooter}
           </div>
         )}
       </div>
@@ -523,6 +575,8 @@ export interface FleetSidebarProps {
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (machineId: string | null) => void;
   readonly onOpenSettings: () => void;
+  readonly onOpenDevices?: (() => void) | undefined;
+  readonly devicesActive?: boolean | undefined;
 }
 
 /** Machines sidebar: search, Overview with need-you count, This machine, Your machines, Machine settings…. */
@@ -683,6 +737,36 @@ export function FleetSidebar(props: FleetSidebarProps) {
           <>
             {group(tr("fleet.sidebar.yourMachines"))}
             {others.map((m) => row(m, machineLine(view, m, props.live, tr)))}
+          </>
+        ) : null}
+        {props.onOpenDevices ? (
+          <>
+            {group(tr("fleet.tabs.devices"))}
+            <button
+              type="button"
+              data-fleet-sidebar-devices=""
+              aria-pressed={props.devicesActive === true}
+              onClick={props.onOpenDevices}
+              style={{
+                all: "unset",
+                cursor: "pointer",
+                alignItems: "center",
+                backgroundColor: props.devicesActive ? "var(--goat2-row-selected, #ECECEC)" : undefined,
+                borderRadius: 8,
+                boxSizing: "border-box",
+                display: "flex",
+                flexShrink: 0,
+                gap: 10,
+                height: 36,
+                paddingInline: 8,
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
+                <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" fill="none" stroke={INK} strokeWidth="1.5" />
+                <path d="M10.5 18.5h3" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+              <div style={{ ...text(13, 18, INK, 500), flex: "1 1 0%" }}>{tr("fleet.sidebar.devicesEntry")}</div>
+            </button>
           </>
         ) : null}
       </div>

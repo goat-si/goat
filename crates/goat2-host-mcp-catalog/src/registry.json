@@ -731,6 +731,11 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 60000
+        },
+        "replyTo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
         }
       },
       "required": [
@@ -771,7 +776,8 @@
       "text": "The message, up to 64 KB. message is accepted as its alias.",
       "mode": "steer adds it to the running turn, followup and collect queue it for the next turn, interrupt stops the running turn and starts a new one with this message (it never only stops).",
       "waitForReply": "Wait for the reply to this message and return it as reply.",
-      "waitTimeoutMs": "With waitForReply: how long to wait, at most 60000 milliseconds. A timeout leaves the run going."
+      "waitTimeoutMs": "With waitForReply: how long to wait, at most 60000 milliseconds. A timeout leaves the run going.",
+      "replyTo": "Outside MCP clients only: peerId from mailbox.register to grant reply permission and mirror the final answer."
     }
   },
   {

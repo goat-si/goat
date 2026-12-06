@@ -91,7 +91,6 @@ describe("BotLiveStatusFooter (4 states + reduced motion)", () => {
         running: true,
         hasActiveTool: true,
         hasStreamedAssistantText: false,
-        backgroundActiveCount: 2,
       }),
     );
     expect(host.querySelector("[data-bot-live-status]")).toBeNull();
@@ -104,7 +103,6 @@ describe("BotLiveStatusFooter (4 states + reduced motion)", () => {
         running: true,
         hasActiveTool: false,
         hasStreamedAssistantText: false,
-        backgroundActiveCount: 0,
       }),
     );
     const row = host.querySelector<HTMLElement>('[data-bot-live-status="thinking"]');
@@ -120,7 +118,6 @@ describe("BotLiveStatusFooter (4 states + reduced motion)", () => {
         running: true,
         hasActiveTool: false,
         hasStreamedAssistantText: false,
-        backgroundActiveCount: 0,
       }),
       { reducedMotion: true },
     );
@@ -137,7 +134,6 @@ describe("BotLiveStatusFooter (4 states + reduced motion)", () => {
         running: true,
         hasActiveTool: true,
         hasStreamedAssistantText: false,
-        backgroundActiveCount: 0,
       }),
     );
     const row = host.querySelector<HTMLElement>('[data-bot-live-status="working"]');
@@ -154,7 +150,6 @@ describe("BotLiveStatusFooter (4 states + reduced motion)", () => {
         running: true,
         hasActiveTool: false,
         hasStreamedAssistantText: true,
-        backgroundActiveCount: 1,
       }),
     );
     const enRow = enHost.querySelector<HTMLElement>('[data-bot-live-status="wrapping"]');
@@ -169,30 +164,9 @@ describe("BotLiveStatusFooter (4 states + reduced motion)", () => {
         running: true,
         hasActiveTool: false,
         hasStreamedAssistantText: true,
-        backgroundActiveCount: 0,
       }),
     );
     expect(koHost.querySelector('[data-bot-live-status="wrapping"]')?.textContent).toContain("마무리하는 중");
-  });
-
-  it("shows subtle clickable Working · N / 작업 중 · N trigger when chat is idle and background work is active", () => {
-    act(() => setWebLocaleForTest("ko"));
-    const onOpenWork = vi.fn();
-    const host = renderStandalone(
-      createElement(BotLiveStatusFooter, {
-        awaitingUser: false,
-        running: false,
-        hasActiveTool: false,
-        hasStreamedAssistantText: false,
-        backgroundActiveCount: 3,
-        onOpenWork,
-      }),
-    );
-    const btn = host.querySelector<HTMLButtonElement>('button[data-bot-live-status="background"]');
-    expect(btn).not.toBeNull();
-    expect(btn?.textContent).toContain("작업 중 · 3");
-    act(() => btn?.click());
-    expect(onOpenWork).toHaveBeenCalledTimes(1);
   });
 });
 

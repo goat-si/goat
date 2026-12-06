@@ -19,7 +19,7 @@ import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import { sanitizeProviderEntries } from "../providers/sanitize.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, DecisionItem, InboxUnreadable, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
@@ -96,6 +96,18 @@ export interface ProjectClonesFeed { readonly clones: ReadonlyArray<ProjectClone
  * until the next snapshot replaces it, never cleared), or the host's refusal. Null snapshot only before the first one.
  */
 export type FleetFeed = { readonly snapshot: FleetSnapshot | null; readonly unavailable: string | null };
+/** The host's canonical decision inbox (subscribe_inbox, B-F09): whole or reassembled split snapshots. */
+export interface InboxFeed {
+  readonly loaded: boolean;
+  readonly items: ReadonlyArray<DecisionItem>;
+  readonly unreadable?: InboxUnreadable;
+  readonly unavailable: string | null;
+}
+const INBOX_MAX_RESYNC_ATTEMPTS = 5;
+const INBOX_RESYNC_BACKOFF_MS: ReadonlyArray<number> = [25, 50, 100, 200, 250];
+export const MAX_INBOX_PARTS = 256;
+export const MAX_INBOX_ITEMS = 50_000;
+export const INBOX_PARTIAL_STALL_MS = 10_000;
 /** Latest `open_machine` dial outcome for a remote machine on the current connection. */
 export type MachineOpenState =
   | { readonly status: "idle" }
@@ -377,10 +389,20 @@ export type PreviewFrameSubscribeInput = {
   readonly threadId: ThreadId;
   /** The thread's machine when the caller knows it (a remote card); otherwise resolved from the thread. */
   readonly machine?: MachineRef | null;
+  /** Live surface to watch (`"desktop"` default when absent, or `"browser"`). */
+  readonly surface?: import("@goat2/contracts-rs").PreviewFrameSurface;
+  /** Optional browser tab id when `surface === "browser"`; absent watches the thread's active tab. */
+  readonly tabId?: import("@goat2/contracts-rs").ScreenRelayTabId;
   readonly bundleId?: string;
   readonly target?: string;
   readonly maxWidth?: number;
   readonly frameIntervalMs?: number;
+};
+export type LiveViewTargetInput = {
+  readonly threadId: ThreadId;
+  readonly machine?: MachineRef | null;
+  readonly surface: import("@goat2/contracts-rs").PreviewFrameSurface;
+  readonly tabId?: import("@goat2/contracts-rs").ScreenRelayTabId;
 };
 type PreviewFrameWatch = PreviewFrameSubscribeInput & {
   subId: string | null;
@@ -444,6 +466,13 @@ export class HostClient {
   private fleetWatchers = new Set<(feed: FleetFeed) => void>();
   private fleetSubId: string | null = null;
   private lastFleet: FleetFeed | null = null;
+  private inboxWatchers = new Set<(feed: InboxFeed) => void>();
+  private inboxSubId: string | null = null;
+  private lastInbox: InboxFeed | null = null;
+  private inboxPartial: { readonly snapshotId: string; nextIndex: number; readonly items: DecisionItem[] } | null = null;
+  private inboxPartialStallTimer: ReturnType<typeof setTimeout> | null = null;
+  private inboxResyncAttempts = 0;
+  private inboxResyncTimer: ReturnType<typeof setTimeout> | null = null;
   /** Ref-counted CLI usage ledger subscription (subscribe_usage / query_usage). */
   private usageWatchers = 0;
   private usageSubId: string | null = null;
@@ -553,6 +582,7 @@ export class HostClient {
   private readonly vcsBranchSubs = new Map<string, VcsBranchWatch>();
   private readonly previewFrameWatches = new Set<PreviewFrameWatch>();
   private readonly previewFrameSubs = new Map<string, PreviewFrameWatch>();
+  private readonly liveViewControlListeners = new Set<(control: import("@goat2/contracts-rs").LiveViewControlState) => void>();
   private previewDisconnectEpoch = 0;
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
@@ -1000,6 +1030,10 @@ export class HostClient {
       if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.projectCloneWatchers.size > 0) this.subscribeProjectClones();
       if (this.fleetWatchers.size > 0) this.subscribeFleet();
+      if (this.inboxWatchers.size > 0) {
+        this.inboxResyncAttempts = 0;
+        this.subscribeInbox();
+      }
       if (this.usageWatchers > 0) this.subscribeUsage();
       this.phonesFeed.onOpen();
       this.memoryFeed.onOpen();
@@ -1017,6 +1051,10 @@ export class HostClient {
     } else if (s === "closed") {
       this.cleanupSubId = null;
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
+      this.inboxSubId = null;
+      this.clearInboxPartial();
+      this.inboxResyncAttempts = 0;
+      this.clearInboxResyncTimer();
       this.usageSubId = null;
       for (const waiter of this.usagePending.values()) {
         clearTimeout(waiter.timer);
@@ -1417,6 +1455,112 @@ export class HostClient {
       this.publishFleet({ snapshot: frame.snapshot, unavailable: null });
       return;
     }
+    // Canonical inbox feed (subscribe_inbox, B-F09 / C5-20 / C5-31): supports whole and split snapshots.
+    if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.inboxSubId) {
+      if (frame.code === "store_error") {
+        this.scheduleInboxResync(frame.message || frame.code);
+      } else {
+        this.inboxSubId = null;
+        this.clearInboxPartial();
+        this.clearInboxResyncTimer();
+        this.publishInbox({ loaded: false, items: [], unavailable: frame.message || frame.code });
+      }
+      return;
+    }
+    if (frame.type === "inbox") {
+      if (frame.subId !== this.inboxSubId) return; // a stale subscription's snapshot
+      if (!Array.isArray(frame.items)) {
+        this.scheduleInboxResync("Received malformed inbox frame: items must be an array.");
+        return;
+      }
+      if (frame.part === undefined) {
+        if (this.inboxPartial !== null) {
+          this.scheduleInboxResync("Received whole inbox frame during an incomplete split snapshot.");
+          return;
+        }
+        if (frame.items.length > MAX_INBOX_ITEMS) {
+          this.scheduleInboxResync(`Inbox snapshot exceeded item cap (${MAX_INBOX_ITEMS}).`);
+          return;
+        }
+        this.inboxResyncAttempts = 0;
+        this.publishInbox({
+          loaded: true,
+          items: frame.items,
+          ...(frame.unreadable !== undefined ? { unreadable: frame.unreadable } : {}),
+          unavailable: null,
+        });
+        return;
+      }
+      const { part } = frame;
+      if (
+        !part ||
+        typeof part !== "object" ||
+        Array.isArray(part) ||
+        typeof part.snapshotId !== "string" ||
+        part.snapshotId.length === 0 ||
+        typeof part.index !== "number" ||
+        !Number.isSafeInteger(part.index) ||
+        part.index < 0 ||
+        typeof part.last !== "boolean" ||
+        (!part.last && frame.unreadable !== undefined)
+      ) {
+        this.scheduleInboxResync("Received invalid split inbox part metadata.");
+        return;
+      }
+      if (part.index >= MAX_INBOX_PARTS) {
+        this.scheduleInboxResync(`Split inbox snapshot exceeded part cap (${MAX_INBOX_PARTS}).`);
+        return;
+      }
+      if (this.inboxPartial === null) {
+        if (part.index !== 0) {
+          this.scheduleInboxResync(`Expected first inbox part index 0, received ${part.index}.`);
+          return;
+        }
+        if (frame.items.length > MAX_INBOX_ITEMS) {
+          this.scheduleInboxResync(`Split inbox snapshot exceeded item cap (${MAX_INBOX_ITEMS}).`);
+          return;
+        }
+        if (part.last) {
+          this.inboxResyncAttempts = 0;
+          this.publishInbox({
+            loaded: true,
+            items: frame.items,
+            ...(frame.unreadable !== undefined ? { unreadable: frame.unreadable } : {}),
+            unavailable: null,
+          });
+          return;
+        }
+        const items: DecisionItem[] = [];
+        for (const item of frame.items) items.push(item);
+        this.inboxPartial = { snapshotId: part.snapshotId, nextIndex: 1, items };
+        this.armInboxPartialStallTimer(part.snapshotId, frame.subId);
+        return;
+      }
+      if (part.snapshotId !== this.inboxPartial.snapshotId || part.index !== this.inboxPartial.nextIndex) {
+        this.scheduleInboxResync(`Out-of-order inbox part ${part.snapshotId}#${part.index}.`);
+        return;
+      }
+      if (this.inboxPartial.items.length + frame.items.length > MAX_INBOX_ITEMS) {
+        this.scheduleInboxResync(`Split inbox snapshot exceeded item cap (${MAX_INBOX_ITEMS}).`);
+        return;
+      }
+      for (const item of frame.items) this.inboxPartial.items.push(item);
+      this.inboxPartial.nextIndex += 1;
+      if (!part.last) {
+        this.armInboxPartialStallTimer(part.snapshotId, frame.subId);
+        return;
+      }
+      const completedItems = this.inboxPartial.items;
+      this.clearInboxPartial();
+      this.inboxResyncAttempts = 0;
+      this.publishInbox({
+        loaded: true,
+        items: completedItems,
+        ...(frame.unreadable !== undefined ? { unreadable: frame.unreadable } : {}),
+        unavailable: null,
+      });
+      return;
+    }
     // Usage ledger (subscribe_usage / query_usage): tolerate older hosts gracefully without breaking the WS connection.
     if (frame.type === "usage") {
       if (frame.subId === this.usageSubId) {
@@ -1582,6 +1726,10 @@ export class HostClient {
     }
     if (frame.type === "preview_frame") {
       this.previewFrameSubs.get(frame.subId)?.cb(frame.event);
+      return;
+    }
+    if (frame.type === "live_view_control_changed") {
+      this.notifyLiveViewControlListeners(frame.control);
       return;
     }
     if (frame.type === "git_action_progress") {
@@ -3055,6 +3203,95 @@ export class HostClient {
     for (const cb of this.fleetWatchers) cb(feed);
   }
 
+  /**
+   * The host's canonical decision inbox (`subscribe_inbox`, `acceptParts: true`). Shared across watchers,
+   * renewed on reconnect, and unsubscribed cleanly when the last watcher leaves.
+   */
+  watchInbox(cb: (feed: InboxFeed) => void): () => void {
+    this.inboxWatchers.add(cb);
+    if (this.inboxWatchers.size === 1 && this.inboxSubId === null && this.snapshot.connection === "open") {
+      this.inboxResyncAttempts = 0;
+      this.subscribeInbox();
+    }
+    if (this.lastInbox !== null) cb(this.lastInbox);
+    return () => {
+      this.inboxWatchers.delete(cb);
+      if (this.inboxWatchers.size > 0) return;
+      this.clearInboxResyncTimer();
+      this.clearInboxPartial();
+      this.inboxResyncAttempts = 0;
+      this.lastInbox = null;
+      if (this.inboxSubId && this.snapshot.connection === "open") {
+        this.send({ type: "unsubscribe", subId: this.inboxSubId });
+      }
+      this.inboxSubId = null;
+    };
+  }
+  private clearInboxPartialStallTimer() {
+    if (this.inboxPartialStallTimer !== null) {
+      clearTimeout(this.inboxPartialStallTimer);
+      this.inboxPartialStallTimer = null;
+    }
+  }
+  private clearInboxPartial() {
+    this.clearInboxPartialStallTimer();
+    this.inboxPartial = null;
+  }
+  private armInboxPartialStallTimer(snapshotId: string, subId: string) {
+    this.clearInboxPartialStallTimer();
+    this.inboxPartialStallTimer = setTimeout(() => {
+      this.inboxPartialStallTimer = null;
+      if (
+        this.inboxPartial !== null &&
+        this.inboxPartial.snapshotId === snapshotId &&
+        this.inboxSubId === subId
+      ) {
+        this.scheduleInboxResync(`Timed out waiting for next inbox snapshot part for ${snapshotId}.`);
+      }
+    }, INBOX_PARTIAL_STALL_MS);
+  }
+  private clearInboxResyncTimer() {
+    if (this.inboxResyncTimer !== null) {
+      clearTimeout(this.inboxResyncTimer);
+      this.inboxResyncTimer = null;
+    }
+  }
+  private subscribeInbox() {
+    this.clearInboxResyncTimer();
+    this.clearInboxPartial();
+    this.inboxSubId = `inbox-${++this.subCounter}`;
+    this.send({ type: "subscribe_inbox", subId: this.inboxSubId, acceptParts: true });
+  }
+  private scheduleInboxResync(reason: string) {
+    this.clearInboxResyncTimer();
+    this.clearInboxPartial();
+    const staleSubId = this.inboxSubId;
+    this.inboxSubId = null;
+    if (staleSubId && this.snapshot.connection === "open") {
+      this.send({ type: "unsubscribe", subId: staleSubId });
+    }
+    if (this.inboxWatchers.size === 0 || this.snapshot.connection !== "open") return;
+    this.inboxResyncAttempts += 1;
+    if (this.inboxResyncAttempts > INBOX_MAX_RESYNC_ATTEMPTS) {
+      this.publishInbox({ loaded: false, items: [], unavailable: reason });
+      return;
+    }
+    const delayMs =
+      INBOX_RESYNC_BACKOFF_MS[Math.min(this.inboxResyncAttempts - 1, INBOX_RESYNC_BACKOFF_MS.length - 1)] ?? 250;
+    this.inboxResyncTimer = setTimeout(() => {
+      this.inboxResyncTimer = null;
+      if (this.inboxWatchers.size > 0 && this.snapshot.connection === "open" && this.inboxSubId === null) {
+        this.subscribeInbox();
+      }
+    }, delayMs);
+  }
+  private publishInbox(feed: InboxFeed) {
+    this.lastInbox = feed;
+    for (const cb of [...this.inboxWatchers]) {
+      if (this.inboxWatchers.has(cb)) cb(feed);
+    }
+  }
+
   /** Connect or reuse a remote machine's Pen 2 link and fetch its status. */
   openMachine(machine: MachineRef, clientRequestId = newId()): Promise<CommandResult> {
     const nodeId = machine.nodeId;
@@ -3494,6 +3731,8 @@ export class HostClient {
     const watch: PreviewFrameWatch = {
       threadId: target.threadId,
       remoteMachine: target.machine ?? null,
+      ...(input.surface !== undefined ? { surface: input.surface } : {}),
+      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
       ...(input.bundleId !== undefined ? { bundleId: input.bundleId } : {}),
       ...(input.target !== undefined ? { target: input.target } : {}),
       ...(input.maxWidth !== undefined ? { maxWidth: input.maxWidth } : {}),
@@ -3523,10 +3762,109 @@ export class HostClient {
       subId,
       threadId: watch.threadId,
       ...(watch.remoteMachine ? { machine: watch.remoteMachine } : {}),
+      ...(watch.surface !== undefined ? { surface: watch.surface } : {}),
+      ...(watch.tabId !== undefined ? { tabId: watch.tabId } : {}),
       ...(watch.bundleId !== undefined ? { bundleId: watch.bundleId } : {}),
       ...(watch.target !== undefined ? { target: watch.target } : {}),
       ...(watch.maxWidth !== undefined ? { maxWidth: watch.maxWidth } : {}),
       ...(watch.frameIntervalMs !== undefined ? { frameIntervalMs: watch.frameIntervalMs } : {}),
+    });
+  }
+  /** Subscribe to authoritative `live_view_control_changed` updates pushed by the host. */
+  subscribeLiveViewControl(
+    cb: (control: import("@goat2/contracts-rs").LiveViewControlState) => void,
+  ): () => void {
+    this.liveViewControlListeners.add(cb);
+    return () => {
+      this.liveViewControlListeners.delete(cb);
+    };
+  }
+  private notifyLiveViewControlListeners(control: import("@goat2/contracts-rs").LiveViewControlState): void {
+    for (const cb of this.liveViewControlListeners) {
+      try { cb(control); }
+      catch (error) { console.error("live_view_control_changed listener threw:", error); }
+    }
+  }
+  /** Explicitly take interactive control of a live-view desktop or browser surface. */
+  async liveViewTakeControl(input: LiveViewTargetInput): Promise<CommandResult> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
+    const result = await this.command({
+      type: "live_view_take_control",
+      threadId: target.threadId,
+      ...(target.machine ? { machine: target.machine } : {}),
+      surface: input.surface,
+      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
+    });
+    if (result.ok && result.value?.liveViewControl) {
+      this.notifyLiveViewControlListeners(result.value.liveViewControl);
+    }
+    return result;
+  }
+  /** Release interactive control of a live-view desktop or browser surface ("Give back"). */
+  async liveViewReleaseControl(input: LiveViewTargetInput): Promise<CommandResult> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
+    const result = await this.command({
+      type: "live_view_release_control",
+      threadId: target.threadId,
+      ...(target.machine ? { machine: target.machine } : {}),
+      surface: input.surface,
+      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
+    });
+    if (result.ok && result.value?.liveViewControl) {
+      this.notifyLiveViewControlListeners(result.value.liveViewControl);
+    }
+    return result;
+  }
+  /** Dispatch one interactive mouse/wheel/key/text/history/reload event while holding live-view control. */
+  liveViewInput(
+    input: LiveViewTargetInput & { readonly event: import("@goat2/contracts-rs").LiveViewInputEvent },
+  ): Promise<CommandResult> {
+    const reqId = newId();
+    if (this.snapshot.connection !== "open") {
+      return Promise.resolve({
+        type: "command_result",
+        reqId,
+        ok: false,
+        error: {
+          code: "unavailable",
+          reason: "disconnected",
+          message: "Lost the connection to the host before it answered.",
+          retryable: true,
+        },
+      });
+    }
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
+    return new Promise<CommandResult>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.pending.delete(reqId)) return;
+        this.pendingReadOnly.delete(reqId);
+        resolve({
+          type: "command_result",
+          reqId,
+          ok: false,
+          error: {
+            code: "timeout",
+            reason: "client_timeout",
+            message: "Timed out waiting for live view input acknowledgement.",
+            retryable: true,
+          },
+        });
+      }, this.commandTimeoutMs);
+      this.pendingReadOnly.add(reqId);
+      this.pending.set(reqId, (result) => {
+        clearTimeout(timer);
+        this.pendingReadOnly.delete(reqId);
+        resolve(result);
+      });
+      this.send({
+        type: "live_view_input",
+        reqId,
+        threadId: target.threadId,
+        ...(target.machine ? { machine: target.machine } : {}),
+        surface: input.surface,
+        ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
+        event: input.event,
+      });
     });
   }
   /** The host's live pressure, disk and run admission (host_status); the latest frame is replayed, null while unknown. */
@@ -4504,6 +4842,9 @@ export class HostClient {
 
   close() {
     this.intentionallyClosed = true;
+    this.clearInboxResyncTimer();
+    this.clearInboxPartial();
+    this.inboxSubId = null;
     this.clearAllAgentCursorsInternal();
     this.clearBrowserOwners(null);
     if (this.snapshot.intentionallyClosed !== true) {

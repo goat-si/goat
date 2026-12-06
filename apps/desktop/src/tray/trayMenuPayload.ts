@@ -20,7 +20,7 @@ export interface TrayMenuPayload {
 }
 export type TrayAction =
   | { kind: 'inbox' | 'new-thread' | 'stop-all-computer-use' }
-  | { kind: 'open-thread'; threadId: string }
+  | { kind: 'open-thread'; threadId: string; tabId?: string }
   | { kind: 'open-bot'; botId: string; threadId: string };
 
 const MAX_SAFE_COUNT = 2_147_483_647;

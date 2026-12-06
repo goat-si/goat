@@ -70,7 +70,7 @@ import { useThreadVisibleTurnItems } from "../../state/use-thread-detail";
 import { useServerConfigs, useThreadShell } from "../../state/entities";
 import { useEnvironmentShellReadiness } from "../../state/shell";
 import { useReplying } from "./useReplying";
-import { deriveSessionLiveStatus } from "./mobileBotLiveStatus";
+import { deriveSessionLiveStatus, mobileBotActiveWork } from "./mobileBotLiveStatus";
 import { goatBotWorkRevision } from "./goatBotWorkRevision";
 import { markMobileGoatBotMember, mobileGoatBotMemberActive } from "./mobileGoatBotMembers";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
@@ -450,8 +450,10 @@ export function useMobileGoatBotSession(
   member: BotProfile | null = null,
 ) {
   const home = useMobileGoatBotHomeMode();
-  const environment = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef);
+  const environment = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
   const environmentId = environment?.environmentId ?? null;
+  // The computer the bot belongs to even while this device does not list it.
+  const savedEnvironmentId = home.botRef?.environmentId ?? home.pickedEnvironmentId;
   const configs = useServerConfigs();
   const capabilities =
     environmentId === null ? undefined : configs.get(environmentId)?.environment.capabilities;
@@ -847,14 +849,16 @@ export function useMobileGoatBotSession(
             : { shell: workerShell?.source ?? null, projection: workerProjection },
       })
     : null;
+  // The tasks GOAT Bot left running, for the chat's Active Work pill; recomputed only when the list or chips change.
+  const activeWork = useMemo(() => mobileBotActiveWork(keptWork, taskChips), [keptWork, taskChips]);
   const liveStatus = deriveSessionLiveStatus({
     visible, chatShell, historyProjection, visibleTurnItems,
     streamingReplyCount: streamingReplyIds.size, reading,
-    turnsWaitingCount: turnsWaiting.length, keptWork, taskChips, activity,
+    turnsWaitingCount: turnsWaiting.length, activeWork, activity, connected,
   });
   const resolved: GoatBotAvailability =
-    !selection.supported && environment === null && home.botRef !== null
-      ? { kind: "offline", environmentId: home.botRef.environmentId }
+    !selection.supported && environment === null && savedEnvironmentId !== null
+      ? { kind: "offline", environmentId: savedEnvironmentId }
       : resolveGoatBotAvailability({
           environments: selection.supported ? home.environments : environment ? [environment] : [],
           botRef: home.botRef,
@@ -974,6 +978,8 @@ export function useMobileGoatBotSession(
     replyingSince,
     activity,
     liveStatus,
+    /** The tasks GOAT Bot left running (Active Work pill), each once. */
+    activeWork,
     /** The bot's own turns asking a question in this chat, which the task list never shows. */
     turnsWaiting,
     canSend,

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -175,6 +176,46 @@ describe("MobileAutomationStrip (U4)", () => {
     expect(
       host.querySelector('[data-testid="mobile-automation-strip-stopped"]')?.textContent,
     ).toContain("Computer use stopped");
+
+    act(() => root.unmount());
+  });
+
+  it("forwards remote machine target when stopping a remote thread and ignores local gateway hostState", async () => {
+    mocks.stopCommand.mockResolvedValue(AsyncResult.success({ stopped: true }));
+    mocks.hostComputerUseState = { emergencyStopped: true };
+    const remoteThreadId = ThreadId.make(
+      encodeRemoteMachineThreadId("node-mac-studio", "thread-remote-7"),
+    );
+    const host = document.createElement("div");
+    const root = createRoot(host);
+
+    act(() => {
+      root.render(
+        <MobileAutomationStrip
+          environmentId={ENV}
+          threadId={remoteThreadId}
+          feed={makeComputerUseFeed("running")}
+        />,
+      );
+    });
+
+    // Must show the active remote stop strip rather than falsely showing the local gateway's stopped state.
+    const stopBtn = host.querySelector(
+      '[data-testid="mobile-automation-strip-stop"]',
+    ) as HTMLButtonElement | null;
+    expect(stopBtn).not.toBeNull();
+
+    await act(async () => {
+      stopBtn?.click();
+    });
+
+    expect(mocks.stopCommand).toHaveBeenCalledWith({
+      environmentId: ENV,
+      input: {
+        machine: { nodeId: "node-mac-studio", name: "node-mac-studio" },
+        threadId: remoteThreadId,
+      },
+    });
 
     act(() => root.unmount());
   });

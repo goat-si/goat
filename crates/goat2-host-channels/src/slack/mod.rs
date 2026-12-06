@@ -18,6 +18,7 @@ mod tests_support;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -45,8 +46,12 @@ pub use self::chunk::{SLACK_CHUNK_UTF16_UNITS, chunk_slack_text};
 
 pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
 pub(super) const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
+pub(super) const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 pub(super) const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
 pub(super) const SLACK_MAINTENANCE_WRITE_INTERVAL: u64 = 128;
+/// Minimum interval between automatic periodic pruning sweeps triggered by lease heartbeats or
+/// outbox flushes (15 minutes).
+pub const SLACK_PERIODIC_PRUNE_INTERVAL_MS: u64 = 15 * 60 * 1000;
 const AUTO_VACUUM_MIGRATION_MAX_BYTES: i64 = 256 * 1024 * 1024;
 
 fn configure_auto_vacuum(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
@@ -78,6 +83,7 @@ pub(super) fn configure_sqlite_connection(
     if wal {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
+        conn.pragma_update(None, "journal_size_limit", SQLITE_JOURNAL_SIZE_LIMIT_BYTES)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
     }
     Ok(())
@@ -428,6 +434,14 @@ impl StoredSlackConnection {
     }
 }
 
+/// Counts of rows removed during one [`SlackChannelManager::prune_and_maintain`] pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SlackMaintenanceReport {
+    pub dedup_pruned: usize,
+    pub link_codes_pruned: usize,
+    pub outbox_pruned: usize,
+}
+
 /// Coordinates Slack connections, write-only secrets, control leases, 24h multi-key dedup, durable
 /// outbox replies, and `linked`-default identity authorization.
 pub struct SlackChannelManager {
@@ -439,6 +453,7 @@ pub struct SlackChannelManager {
     config_store: Option<Arc<SlackConfigStore>>,
     token_verifier: Option<Arc<dyn SlackTokenVerifier>>,
     connections: Mutex<BTreeMap<String, StoredSlackConnection>>,
+    last_maintenance_at_ms: AtomicU64,
 }
 
 impl SlackChannelManager {
@@ -458,6 +473,7 @@ impl SlackChannelManager {
             config_store: None,
             token_verifier: None,
             connections: Mutex::new(BTreeMap::new()),
+            last_maintenance_at_ms: AtomicU64::new(0),
         }
     }
 
@@ -498,6 +514,7 @@ impl SlackChannelManager {
             config_store: Some(config_store),
             token_verifier: None,
             connections: Mutex::new(restored),
+            last_maintenance_at_ms: AtomicU64::new(0),
         })
     }
 
@@ -527,6 +544,46 @@ impl SlackChannelManager {
     /// incremental vacuum + non-blocking WAL checkpoint. Never stalls event ingestion or leases.
     pub fn maintain_sqlite(&self, truncate: bool) {
         self.dedup.maintain(truncate);
+    }
+
+    /// Prunes expired dedup keys, expired/consumed link codes, and terminal outbox rows older
+    /// than [`outbox::SLACK_OUTBOX_TERMINAL_RETENTION_MS`], then runs [`Self::maintain_sqlite`].
+    pub fn prune_and_maintain(
+        &self,
+        now_ms: u64,
+        truncate: bool,
+    ) -> Result<SlackMaintenanceReport, SlackManagerError> {
+        let dedup_pruned = self.dedup.prune_expired(now_ms)?;
+        let link_codes_pruned = self.auth.prune_expired_link_codes(now_ms)?;
+        let outbox_pruned = match now_ms.checked_sub(outbox::SLACK_OUTBOX_TERMINAL_RETENTION_MS) {
+            Some(cutoff) => self.outbox.prune_terminal(cutoff)?,
+            None => 0,
+        };
+        self.maintain_sqlite(truncate);
+        self.last_maintenance_at_ms
+            .store(now_ms.max(1), Ordering::Relaxed);
+        Ok(SlackMaintenanceReport {
+            dedup_pruned,
+            link_codes_pruned,
+            outbox_pruned,
+        })
+    }
+
+    fn maybe_prune_periodic(&self, now_ms: u64) {
+        let last = self.last_maintenance_at_ms.load(Ordering::Relaxed);
+        if last != 0 && now_ms < last.saturating_add(SLACK_PERIODIC_PRUNE_INTERVAL_MS) {
+            return;
+        }
+        if self
+            .last_maintenance_at_ms
+            .compare_exchange(last, now_ms.max(1), Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        if let Err(err) = self.prune_and_maintain(now_ms, false) {
+            tracing::warn!(%err, "periodic slack sqlite maintenance failed");
+        }
     }
 
     /// Issues a one-time DM link code (`link <CODE>`) for `(connection_id, goat_account_id)`
@@ -883,6 +940,7 @@ impl SlackChannelManager {
                     )?;
                     let stored =
                         self.set_status(connection_id, SlackConnectionStatus::Connected, None)?;
+                    self.maybe_prune_periodic(now_ms);
                     self.build_public_config(&stored, now_ms)
                 })();
                 match post_acquire {
@@ -927,6 +985,7 @@ impl SlackChannelManager {
         {
             Ok(state) => {
                 self.set_status(connection_id, SlackConnectionStatus::Connected, None)?;
+                self.maybe_prune_periodic(now_ms);
                 Ok(SlackLeaseRenewOutcome::Renewed(state))
             }
             Err(err) => {
@@ -1471,12 +1530,14 @@ impl SlackChannelManager {
         let secrets = self.connection_secret_values(connection_id);
         let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
         let mut results = Vec::new();
+        let mut last_now: Option<u64> = None;
 
         // One row is claimed right before it is sent: a stop (lease loss, error, crash) between
         // sends leaves the rows not yet sent pending, and only the row in the sender's hands can
         // become ambiguous.
         for _ in 0..limit {
             let claim_now = clock();
+            last_now = Some(claim_now);
             self.leases
                 .verify_fence(connection_id, holder_machine_id, lease_seq, claim_now)?;
             let Some(entry) = self
@@ -1490,6 +1551,7 @@ impl SlackChannelManager {
             // that expired during an earlier send stops the batch before this row is taken.
             let delivery = deliver(&entry);
             let outcome_now = clock();
+            last_now = Some(outcome_now);
             let updated = match delivery {
                 SlackDeliveryResult::Delivered { slack_message_ts } => self.outbox.mark_delivered(
                     &entry.outbox_id,
@@ -1512,6 +1574,7 @@ impl SlackChannelManager {
                     self.record_delivery_error(
                         connection_id,
                         "retryable_delivery_error",
+                        &secret_refs,
                         Some(entry.reply_address.channel_id.clone()),
                         outcome_now,
                     );
@@ -1528,6 +1591,7 @@ impl SlackChannelManager {
                     self.record_delivery_error(
                         connection_id,
                         "ambiguous",
+                        &secret_refs,
                         Some(entry.reply_address.channel_id.clone()),
                         outcome_now,
                     );
@@ -1544,6 +1608,7 @@ impl SlackChannelManager {
                     self.record_delivery_error(
                         connection_id,
                         &code,
+                        &secret_refs,
                         Some(entry.reply_address.channel_id.clone()),
                         outcome_now,
                     );
@@ -1551,6 +1616,9 @@ impl SlackChannelManager {
                 }
             };
             results.push(updated);
+        }
+        if let Some(now_ms) = last_now {
+            self.maybe_prune_periodic(now_ms);
         }
         Ok(results)
     }
@@ -1727,9 +1795,18 @@ impl SlackChannelManager {
         &self,
         connection_id: &str,
         code: &str,
+        secret_refs: &[&str],
         channel_id: Option<String>,
         now_ms: u64,
     ) {
+        let mut live_secrets = self.connection_secret_values(connection_id);
+        for secret in secret_refs {
+            if !secret.is_empty() && !live_secrets.iter().any(|s| s == secret) {
+                live_secrets.push((*secret).to_owned());
+            }
+        }
+        let all_secret_refs: Vec<&str> = live_secrets.iter().map(String::as_str).collect();
+        let redacted_code = redact_slack_error(code, &all_secret_refs);
         let updated = {
             let mut map = self
                 .connections
@@ -1740,7 +1817,7 @@ impl SlackChannelManager {
                     .map(|dt| dt.to_rfc3339())
                     .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_owned());
                 conn.last_delivery_error = Some(SlackDeliveryError {
-                    code: redact_slack_error(code, &[]),
+                    code: redacted_code,
                     at,
                     channel_id,
                 });

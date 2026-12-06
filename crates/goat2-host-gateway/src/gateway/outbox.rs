@@ -78,6 +78,7 @@ impl GatewayStore {
             params![delivery_id],
         )
         .map_err(|_| GatewayStoreError::Sqlite)?;
+        self.maybe_maintain_locked(&conn);
         drop(conn);
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
@@ -145,6 +146,7 @@ impl GatewayStore {
             tx.execute("INSERT INTO webhook_replay_nonces (webhook_id, replay_key, expires_at_ms) VALUES (?1, ?2, ?3)", params![delivery.webhook_id, key, expires]).map_err(|_| GatewayStoreError::Sqlite)?;
         }
         tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
+        self.maybe_maintain_locked(&conn);
         drop(conn);
         tighten_sqlite_files_best_effort(&self.path);
         Ok(true)

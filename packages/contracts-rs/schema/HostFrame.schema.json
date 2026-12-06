@@ -2218,6 +2218,10 @@
           ],
           "description": "Result of `rescan_global_skills` and `remove_global_skill` (W4-3)."
         },
+        "goalControl": {
+          "$ref": "#/$defs/GoalControlResult",
+          "description": "Result of `goal_control`: updated native thread goal and clear flag."
+        },
         "identity": {
           "$ref": "#/$defs/MachineIdentity",
           "description": "Result of `identity_read` and `identity_set`."
@@ -6745,6 +6749,21 @@
       ],
       "type": "object"
     },
+    "GoalControlResult": {
+      "description": "Result of `goal_control`: the updated native thread goal (when still present) and whether a\nclear removed an existing goal.",
+      "properties": {
+        "cleared": {
+          "type": "boolean"
+        },
+        "goal": {
+          "$ref": "#/$defs/ProviderGoal"
+        }
+      },
+      "required": [
+        "cleared"
+      ],
+      "type": "object"
+    },
     "GoalUpdated": {
       "description": "A session-level provider goal change. Null clears the goal.",
       "properties": {
@@ -7253,6 +7272,18 @@
           "description": "This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;\nv1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates\nitself. An OpenCodex Child follows its Home's switch.",
           "type": "boolean"
         },
+        "cliProxyEnabled": {
+          "default": false,
+          "description": "Whether the optional secondary CLI proxy is enabled on this host. Strictly isolated from\nOpenCodex, which remains primary and never receives CLI proxy env vars. Default false.",
+          "type": "boolean"
+        },
+        "cliProxyEndpoint": {
+          "description": "Optional loopback or Tailscale endpoint URL for the secondary CLI proxy. Default None.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "computerUseEnabled": {
           "default": true,
           "description": "Whether computer use is enabled on this host (default true; persisted in settings.json).\nWhen false, computer use requests fail closed without launching or touching desktop apps.\nOptional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay\nsource-compatible; the host always serializes it and older files decode it as true.",
@@ -7423,6 +7454,11 @@
             "worktreeUnchanged": false
           },
           "description": "Worktree cleanup policy; an older settings file receives the owner defaults."
+        },
+        "tailscaleProxyRouting": {
+          "default": false,
+          "description": "Opt-in flag permitting Tailscale tailnet addresses (`100.64.0.0/10`, `*.ts.net`) for the\noptional secondary CLI proxy. Managed relays always keep `allowProxy: false`. Default false.",
+          "type": "boolean"
         },
         "textGenerationModelSelection": {
           "$ref": "#/$defs/ModelSelection",

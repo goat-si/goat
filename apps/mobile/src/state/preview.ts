@@ -3,21 +3,24 @@ import { parseScopedThreadKey, scopedThreadKey } from "@goat/client-runtime/envi
 import { PREVIEW_STREAM_BASE_PATH } from "@goat/client-runtime/preview/server-browser-stream";
 import { createPreviewEnvironmentAtoms } from "@goat/client-runtime/state/preview";
 import { resolveDeviceHubAccess } from "@goat/client-runtime/state/deviceHubAccess";
-import type {
-  EnvironmentId,
-  PreviewEvent,
-  PreviewListResult,
-  PreviewSessionSnapshot,
-  ThreadId,
+import {
+  PreviewTabId,
+  type EnvironmentId,
+  type PreviewEvent,
+  type PreviewListResult,
+  type PreviewSessionSnapshot,
+  type ThreadId,
 } from "@goat/contracts";
+import type { BrowserOwnersState } from "@goat/client-runtime/goat2/browser-owners";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "./atom-registry";
+import { useGoat2BrowserOwners } from "./goat2PhoneCapabilities";
 import { useEnvironmentQuery } from "./query";
-import { environmentSession, usePreparedConnection } from "./session";
+import { environmentSession, useEnvironmentIsGoat2Pen, usePreparedConnection } from "./session";
 
 export const previewEnvironment = createPreviewEnvironmentAtoms(connectionAtomRuntime);
 
@@ -150,18 +153,53 @@ const serverBrowserTabCountAtom = Atom.family((threadKey: string) =>
 );
 const noServerBrowserTabsAtom = Atom.make(0);
 
+/**
+ * Projects GOAT 2 browser owner state into Rule-6-safe `PreviewSessionSnapshot` entries
+ * (never copying raw page URL or title into mobile snapshots).
+ */
+export function goat2OwnersToBrowserTabs(
+  threadId: ThreadId,
+  owners: BrowserOwnersState | null,
+): ServerBrowserTabs {
+  if (!owners || !owners.ready) {
+    return { tabs: [], loaded: false };
+  }
+  const tabs: Array<PreviewSessionSnapshot> = [];
+  for (const tab of Object.values(owners.tabs)) {
+    if (tab.owner !== "agent") continue;
+    tabs.push({
+      threadId,
+      tabId: PreviewTabId.make(tab.tabId),
+      navStatus: { _tag: "Idle" },
+      canGoBack: false,
+      canGoForward: false,
+      runtime: "server",
+      serverRendered: true,
+      automationOwner: "agent",
+      updatedAt: "",
+    });
+  }
+  return { tabs, loaded: true };
+}
+
 export function useThreadServerBrowserTabs(input: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly enabled: boolean;
 }): ServerBrowserTabs {
-  return useAtomValue(
-    input.enabled
+  const isGoat2 = useEnvironmentIsGoat2Pen(input.environmentId);
+  const legacy = useAtomValue(
+    input.enabled && !isGoat2
       ? serverBrowserTabsAtom(
           scopedThreadKey({ environmentId: input.environmentId, threadId: input.threadId }),
         )
       : emptyServerBrowserTabsAtom,
   );
+  const owners = useGoat2BrowserOwners(input.environmentId, input.threadId, input.enabled && isGoat2);
+  if (isGoat2) {
+    return input.enabled ? goat2OwnersToBrowserTabs(input.threadId, owners) : { tabs: [], loaded: false };
+  }
+  return legacy;
 }
 
 /** How many server browser tabs the thread has, for screens that only show the count. */
@@ -170,13 +208,20 @@ export function useThreadServerBrowserTabCount(input: {
   readonly threadId: ThreadId;
   readonly enabled: boolean;
 }): number {
-  return useAtomValue(
-    input.enabled
+  const isGoat2 = useEnvironmentIsGoat2Pen(input.environmentId);
+  const legacyCount = useAtomValue(
+    input.enabled && !isGoat2
       ? serverBrowserTabCountAtom(
           scopedThreadKey({ environmentId: input.environmentId, threadId: input.threadId }),
         )
       : noServerBrowserTabsAtom,
   );
+  const owners = useGoat2BrowserOwners(input.environmentId, input.threadId, input.enabled && isGoat2);
+  if (isGoat2) {
+    if (!input.enabled || !owners?.ready) return 0;
+    return Object.values(owners.tabs).filter((tab) => tab.owner === "agent").length;
+  }
+  return legacyCount;
 }
 
 // The earliest time the next access request may go out.
@@ -191,7 +236,9 @@ const previewStreamAccessAtom = Atom.family((environmentId: EnvironmentId) =>
         get(environmentSession.preparedConnectionValueAtom(environmentId)),
       );
       const notBefore = get(previewStreamNotBeforeAtom(environmentId));
-      if (prepared === null) return Effect.never;
+      if (prepared === null || prepared.target._tag === "Goat2PenConnectionTarget") {
+        return Effect.never;
+      }
       const resolve = resolveDeviceHubAccess({ prepared, hubBasePath: PREVIEW_STREAM_BASE_PATH });
       // A recompute interrupts the wait, so only the newest retry resolves.
       const wait = notBefore - Date.now();
@@ -205,9 +252,21 @@ function retryPreviewStreamAccess(environmentId: EnvironmentId, delayMs: number)
   appAtomRegistry.set(previewStreamNotBeforeAtom(environmentId), Date.now() + delayMs);
 }
 
+const NOOP_REFRESH = () => {};
+const NOOP_RETRY = (_delayMs: number) => {};
+
 export function usePreviewStreamAccess(environmentId: EnvironmentId) {
+  const isGoat2 = useEnvironmentIsGoat2Pen(environmentId);
   const prepared = usePreparedConnection(environmentId);
-  const query = useEnvironmentQuery(previewStreamAccessAtom(environmentId));
+  const query = useEnvironmentQuery(isGoat2 ? null : previewStreamAccessAtom(environmentId));
+  if (isGoat2) {
+    return {
+      access: null,
+      error: null,
+      refresh: NOOP_REFRESH,
+      retryAfter: NOOP_RETRY,
+    };
+  }
   const access = query.data && query.error === null && Option.isSome(prepared) ? query.data : null;
   return {
     access,

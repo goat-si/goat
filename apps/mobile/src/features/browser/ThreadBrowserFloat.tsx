@@ -36,7 +36,14 @@ export function ThreadBrowserFloat(props: {
   return goat2 ? (props.goat2Enabled === false ? null : <Goat2BrowserFloat {...props} />) : <LegacyBrowserFloat {...props} />;
 }
 
-function Goat2BrowserFloat(props: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId; readonly top: number; readonly connected?: boolean; readonly hasBrowserWork?: boolean }) {
+function Goat2BrowserFloat(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly top: number;
+  readonly onOpen: (tabId: string) => void;
+  readonly connected?: boolean;
+  readonly hasBrowserWork?: boolean;
+}) {
   const gt = useSafeGT();
   const focused = useIsFocused();
   const connected = props.connected !== false;
@@ -58,16 +65,29 @@ function Goat2BrowserFloat(props: { readonly environmentId: EnvironmentId; reado
         const cursor = agent && tab ? owners?.cursors[tab.tabId] : undefined;
         const point = cursor?.point;
         const showCursor = cursor && cursor.phase !== "hidden" && cursor.phase !== "yielded" && point && Number.isFinite(point.fx) && Number.isFinite(point.fy) && point.fx >= 0 && point.fx <= 1 && point.fy >= 0 && point.fy <= 1;
-        return (
-          <View key={tab?.tabId ?? "unknown"} className="overflow-hidden rounded-2xl border border-border bg-sheet-solid p-3" style={{ minHeight: 112 }}>
-            {agent ? <>
+        if (agent && tab !== null) {
+          return (
+            <Pressable
+              key={tab.tabId}
+              testID="goat2-browser-float-open"
+              accessibilityRole="button"
+              accessibilityLabel={gt("Open live view")}
+              onPress={() => props.onOpen(tab.tabId)}
+              className="overflow-hidden rounded-2xl border border-border bg-sheet-solid p-3 active:opacity-80"
+              style={{ minHeight: 112 }}
+            >
               <View className="flex-row items-center gap-2"><SymbolView name="globe" size={18} type="monochrome" /><Text numberOfLines={1} className="font-goat-medium text-sm text-foreground">{gt("Browser")}</Text></View>
               <View className="mt-2 max-w-full flex-row flex-wrap self-start rounded-full border border-border px-2 py-0.5">
                 <Text className="text-xs text-foreground-muted">{gt("in GOAT browser")}</Text>
                 {owners?.machine ? <Text className="text-xs text-foreground-muted">{" · "}{owners.machine}</Text> : null}
               </View>
               {showCursor ? <View pointerEvents="none" style={{ position: "absolute", left: `${point.fx * 100}%`, top: `${point.fy * 100}%` }}><SymbolView name="cursorarrow" size={16} type="monochrome" accessibilityLabel={gt("Agent cursor")} /></View> : null}
-            </> : <View className="flex-1 items-center justify-center gap-2"><SymbolView name={person ? "person.crop.circle" : "lock"} size={18} type="monochrome" /><Text className="text-center text-xs text-foreground-muted">{person ? gt("A person is in control") : gt("Hidden: GOAT can't tell yet who is using this page")}</Text></View>}
+            </Pressable>
+          );
+        }
+        return (
+          <View key={tab?.tabId ?? "unknown"} className="overflow-hidden rounded-2xl border border-border bg-sheet-solid p-3" style={{ minHeight: 112 }}>
+            <View className="flex-1 items-center justify-center gap-2"><SymbolView name={person ? "person.crop.circle" : "lock"} size={18} type="monochrome" /><Text className="text-center text-xs text-foreground-muted">{person ? gt("A person is in control") : gt("Hidden: GOAT can't tell yet who is using this page")}</Text></View>
           </View>
         );
       })}

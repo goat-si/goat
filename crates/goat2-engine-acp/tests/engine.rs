@@ -3045,10 +3045,10 @@ async fn approvals_without_a_trustworthy_identity_are_refused() {
             ],
         ),
         (
-            // Screen named, no complete identity anywhere.
+            // Canonical screen token, no complete identity anywhere.
             "screen without identity",
             vec![permission_step(
-                serde_json::json!({"toolCallId":"c1", "title":"Run goat_screen_run now", "rawInput":{"code":"x"}}),
+                serde_json::json!({"toolCallId":"c1", "title":"Run screen.run?", "rawInput":{"code":"x"}}),
             )],
         ),
         (
@@ -3738,4 +3738,581 @@ async fn pre_init_child_exit_surfaces_explicit_exit_status() {
             );
         }
     }
+}
+
+/// RUN-INT-01: ordinary native shell commands whose natural-language `title` (or even bare
+/// display title alongside a `CommandLine`/`command` payload) mentions `goat_screen_run` must
+/// open as ordinary command approvals, never be refused as unidentified screen calls, and never
+/// be relabeled `"Screen tool"` / `"goat_screen_run"`.
+#[tokio::test]
+async fn run_int_01_shell_approval_mentioning_goat_screen_run_opens_ordinarily() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            "antigravity CommandLine natural-language title",
+            serde_json::json!({
+                "toolCallId": "cmd-ag",
+                "kind": "execute",
+                "title": "Inspect transcript for goat_screen_run receipts",
+                "rawInput": { "CommandLine": "python3 -c 'print(\"goat_screen_run\")'" }
+            }),
+            "Inspect transcript for goat_screen_run receipts",
+        ),
+        (
+            "bash command natural-language title",
+            serde_json::json!({
+                "toolCallId": "cmd-bash",
+                "kind": "execute",
+                "title": "Run echo goat_screen_run && ls",
+                "rawInput": { "command": "echo goat_screen_run && ls" }
+            }),
+            "Run echo goat_screen_run && ls",
+        ),
+        (
+            "bare screen token title with CommandLine payload",
+            serde_json::json!({
+                "toolCallId": "cmd-bare",
+                "kind": "execute",
+                "title": "goat_screen_run",
+                "rawInput": { "CommandLine": "rg goat_screen_run logs/" }
+            }),
+            "goat_screen_run",
+        ),
+    ];
+
+    for (case, call, expected_title) in cases {
+        let call_id = call["toolCallId"].as_str().unwrap().to_owned();
+        let mut start_update = call.clone();
+        start_update["sessionUpdate"] = serde_json::json!("tool_call");
+        start_update["status"] = serde_json::json!("in_progress");
+        let steps = [
+            tool_update(start_update),
+            permission_step(call),
+            tool_update(serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": call_id,
+                "status": "completed",
+                "rawOutput": { "stdout": "receipt-ok" }
+            })),
+        ];
+        let events = identity_turn(dir.path(), &steps, RequestOutcome::Accept, |_| true).await;
+        assert_eq!(
+            refusal_notices(&events),
+            0,
+            "{case}: shell command must never trigger a screen-identity refusal"
+        );
+        let opened = approvals(&events);
+        assert_eq!(
+            opened.len(),
+            1,
+            "{case}: expected 1 ordinary approval, got {opened:?}"
+        );
+        assert_ne!(
+            opened[0].0.as_deref(),
+            Some("Screen tool"),
+            "{case}: shell approval must not be relabeled Screen tool"
+        );
+        let text = answer_text(&events);
+        assert!(
+            text.contains("\"optionId\":\"allow\""),
+            "{case}: accepted shell approval should deliver allow: {text}"
+        );
+        let completed_tool = events
+            .iter()
+            .find_map(|event| match event {
+                EngineEvent::ItemCompleted { item, .. }
+                    if item
+                        .native_item_ref
+                        .as_ref()
+                        .and_then(|r| r.native_id.as_deref())
+                        == Some(call_id.as_str()) =>
+                {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .expect("completed shell tool item");
+        assert_ne!(
+            completed_tool.title.as_deref(),
+            Some("Screen tool"),
+            "{case}: completed shell item must not be relabeled Screen tool"
+        );
+        assert_eq!(
+            completed_tool.title.as_deref(),
+            Some(expected_title),
+            "{case}"
+        );
+        assert!(
+            matches!(completed_tool.body, TurnItemBody::CommandExecution { .. }),
+            "{case}: expected CommandExecution body, got {:?}",
+            completed_tool.body
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                EngineEvent::TurnFinished {
+                    outcome: TurnOutcome::Done,
+                    ..
+                }
+            )),
+            "{case}: expected TurnOutcome::Done"
+        );
+    }
+}
+
+/// RUN-STATE-01 + STEER-01: when a tool permission is refused by the host or declined by the user
+/// and the agent immediately ends the turn (`stopReason: "end_turn"`) with zero subsequent
+/// assistant text, the turn must NOT silently report `TurnOutcome::Done` and accepted steers must
+/// settle as `SteerStatus::Cancelled` (never `Completed`). If the agent DOES reply after the
+/// decline, the turn still completes normally as `TurnOutcome::Done`.
+#[tokio::test]
+async fn run_state_01_and_steer_01_silent_refusal_and_decline_never_finish_done() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Case 1: Host refusal + accepted steer + silent end_turn => TurnOutcome::Failed + SteerStatus::Cancelled
+    {
+        let script = dir.path().join("refusal-steer.jsonl");
+        let marker = dir.path().join("refusal-steer-ready");
+        std::fs::write(
+            &script,
+            [
+                serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "initial"}}}),
+                serde_json::json!({"waitFor": marker.to_str().unwrap()}),
+                serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+            ]
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        )
+        .unwrap();
+        let mut flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+        flavor.steers = true;
+        let mut handle = start(flavor, spec(dir.path(), RuntimeMode::ApprovalRequired)).await;
+        let TurnStartResult::Accepted { turn_id } = handle
+            .session
+            .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
+            .await
+        else {
+            panic!("expected Accepted");
+        };
+        loop {
+            if matches!(next(&mut handle).await, EngineEvent::TextDelta { .. }) {
+                break;
+            }
+        }
+        // Swap script for the steered prompt: silent permission refusal -> immediate end_turn.
+        std::fs::write(
+            &script,
+            [
+                serde_json::json!({
+                    "request": "session/request_permission",
+                    "silent": true,
+                    "params": {
+                        "sessionId": "$SESSION",
+                        "toolCall": {"toolCallId": "bad-screen", "title": "Run screen.run?", "rawInput": {"code": "x"}},
+                        "options": [
+                            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+                        ]
+                    }
+                }),
+                serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+            ]
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            handle.session.steer(&turn_id, input("continue")).await,
+            SteerResult::Accepted
+        );
+        std::fs::write(&marker, "").unwrap();
+        let (events, outcome) = until_finished(&mut handle).await;
+        handle.session.shutdown().await;
+        assert_eq!(refusal_notices(&events), 1);
+        assert!(
+            matches!(&outcome, TurnOutcome::Failed { reason } if reason.contains("tool permission was refused")),
+            "silent refusal followed by end_turn must fail honestly, got {outcome:?}"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                EngineEvent::SteerUpdated {
+                    status: goat2_engine_api::SteerStatus::Cancelled { .. },
+                    input_ids,
+                    ..
+                } if !input_ids.is_empty()
+            )),
+            "accepted steer must be Cancelled when silent refusal aborts the turn: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                EngineEvent::SteerUpdated {
+                    status: goat2_engine_api::SteerStatus::Completed,
+                    ..
+                }
+            )),
+            "accepted steer must never be marked Completed on silent refusal abort"
+        );
+    }
+
+    // Case 2: User decline + silent end_turn => TurnOutcome::Interrupted (NOT Done)
+    {
+        let script = dir.path().join("user-decline-silent.jsonl");
+        std::fs::write(
+            &script,
+            [
+                serde_json::json!({
+                    "request": "session/request_permission",
+                    "silent": true,
+                    "params": {
+                        "sessionId": "$SESSION",
+                        "toolCall": {"toolCallId": "cmd-1", "kind": "execute", "title": "Run rm -rf", "rawInput": {"CommandLine": "echo hi"}},
+                        "options": [
+                            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+                        ]
+                    }
+                }),
+                serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+            ]
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        )
+        .unwrap();
+        let mut handle = start(
+            MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]),
+            spec(dir.path(), RuntimeMode::ApprovalRequired),
+        )
+        .await;
+        handle
+            .session
+            .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
+            .await;
+        let outcome = loop {
+            match next(&mut handle).await {
+                EngineEvent::RequestOpened { key, .. } => {
+                    handle
+                        .session
+                        .answer_request(
+                            &key,
+                            RequestAnswer {
+                                outcome: RequestOutcome::Decline,
+                                text: None,
+                                answers: None,
+                            },
+                        )
+                        .await
+                        .unwrap();
+                }
+                EngineEvent::TurnFinished { outcome, .. } => break outcome,
+                _ => {}
+            }
+        };
+        handle.session.shutdown().await;
+        assert_eq!(
+            outcome,
+            TurnOutcome::Interrupted,
+            "user decline followed by empty end_turn must end as Interrupted"
+        );
+    }
+
+    // Case 3: User decline followed by real assistant reply => TurnOutcome::Done (normal recovery)
+    {
+        let script = dir.path().join("user-decline-recovery.jsonl");
+        std::fs::write(
+            &script,
+            [
+                serde_json::json!({
+                    "request": "session/request_permission",
+                    "silent": true,
+                    "params": {
+                        "sessionId": "$SESSION",
+                        "toolCall": {"toolCallId": "cmd-2", "kind": "execute", "title": "Run ls", "rawInput": {"CommandLine": "ls"}},
+                        "options": [
+                            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+                        ]
+                    }
+                }),
+                serde_json::json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Understood, skipping the command."}}}),
+                serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+            ]
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        )
+        .unwrap();
+        let mut handle = start(
+            MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]),
+            spec(dir.path(), RuntimeMode::ApprovalRequired),
+        )
+        .await;
+        handle
+            .session
+            .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
+            .await;
+        let outcome = loop {
+            match next(&mut handle).await {
+                EngineEvent::RequestOpened { key, .. } => {
+                    handle
+                        .session
+                        .answer_request(
+                            &key,
+                            RequestAnswer {
+                                outcome: RequestOutcome::Decline,
+                                text: None,
+                                answers: None,
+                            },
+                        )
+                        .await
+                        .unwrap();
+                }
+                EngineEvent::TurnFinished { outcome, .. } => break outcome,
+                _ => {}
+            }
+        };
+        handle.session.shutdown().await;
+        assert_eq!(
+            outcome,
+            TurnOutcome::Done,
+            "agent replying after decline must still complete as Done"
+        );
+    }
+}
+
+/// CHILD-RACE-01: a completed child/background tool result emitted before a silent permission
+/// refusal aborts the parent turn must remain completed on the timeline while the turn ends
+/// honestly as `TurnOutcome::Failed`.
+#[tokio::test]
+async fn child_race_01_completed_child_result_preserved_when_silent_refusal_aborts_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("child-race.jsonl");
+    std::fs::write(
+        &script,
+        [
+            tool_update(serde_json::json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "child-1",
+                "kind": "other",
+                "name": "task",
+                "title": "Collect browser logs",
+                "status": "in_progress"
+            })),
+            tool_update(serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "child-1",
+                "status": "completed",
+                "rawOutput": { "text": "Collected 2 browser receipts" }
+            })),
+            serde_json::json!({
+                "request": "session/request_permission",
+                "silent": true,
+                "params": {
+                    "sessionId": "$SESSION",
+                    "toolCall": {"toolCallId": "bad-screen", "title": "Run screen.run?", "rawInput": {"code": "x"}},
+                    "options": [{"optionId": "reject", "name": "Reject", "kind": "reject_once"}]
+                }
+            }),
+            serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut handle = start(
+        MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]),
+        spec(dir.path(), RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    handle
+        .session
+        .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
+        .await;
+    let (events, outcome) = until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+    assert!(
+        matches!(&outcome, TurnOutcome::Failed { reason } if reason.contains("tool permission was refused")),
+        "expected Failed outcome after silent refusal, got {outcome:?}"
+    );
+    let child_completed = events.iter().find_map(|event| match event {
+        EngineEvent::ItemCompleted { item, .. }
+            if item
+                .native_item_ref
+                .as_ref()
+                .and_then(|r| r.native_id.as_deref())
+                == Some("child-1") =>
+        {
+            Some(item)
+        }
+        _ => None,
+    });
+    let child = child_completed.expect("completed child tool item must be preserved");
+    assert_eq!(child.status, goat2_contracts::TurnItemStatus::Completed);
+    assert!(
+        serde_json::to_string(child)
+            .unwrap()
+            .contains("Collected 2 browser receipts"),
+        "child output must survive turn failure: {child:?}"
+    );
+}
+
+#[tokio::test]
+async fn decoy_shell_keys_fail_closed_while_two_step_shell_opens_ordinarily() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1) Two-step shell call: inputless execute tool_call -> permission with CommandLine must stay
+    // ordinary and never latch sticky `is_screen`.
+    let two_step = [
+        tool_update(serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "cmd-two-step",
+            "kind": "execute",
+            "title": "goat_screen_run",
+            "status": "in_progress"
+        })),
+        permission_step(serde_json::json!({
+            "toolCallId": "cmd-two-step",
+            "kind": "execute",
+            "title": "goat_screen_run",
+            "rawInput": { "CommandLine": "rg goat_screen_run logs/" }
+        })),
+        tool_update(serde_json::json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "cmd-two-step",
+            "rawInput": { "CommandLine": "rg goat_screen_run logs/" },
+            "status": "completed"
+        })),
+    ];
+    let events = identity_turn(dir.path(), &two_step, RequestOutcome::Accept, |_| true).await;
+    assert_eq!(refusal_notices(&events), 0);
+    let opened = approvals(&events);
+    assert_eq!(opened.len(), 1);
+    assert_ne!(opened[0].0.as_deref(), Some("Screen tool"));
+
+    // 2) Decoy shell keys alongside direct screen name or cell code MUST fail closed (refused).
+    for (case, call) in [
+        (
+            "direct name + decoy cmd",
+            serde_json::json!({
+                "toolCallId": "c-decoy-1",
+                "name": "goat_screen_run",
+                "rawInput": { "code": "SOURCE_CANARY", "cmd": "decoy" }
+            }),
+        ),
+        (
+            "screen title + code + decoy command",
+            serde_json::json!({
+                "toolCallId": "c-decoy-2",
+                "title": "Run screen.run?",
+                "rawInput": { "code": "SOURCE_CANARY", "command": "decoy" }
+            }),
+        ),
+    ] {
+        let steps = [permission_step(call)];
+        let events = identity_turn(dir.path(), &steps, RequestOutcome::Accept, |_| true).await;
+        assert!(
+            approvals(&events).is_empty(),
+            "{case}: decoy shell key must not open approval: {:?}",
+            approvals(&events)
+        );
+        assert_eq!(refusal_notices(&events), 1, "{case}");
+        assert!(
+            !format!("{events:?}").contains("SOURCE_CANARY"),
+            "{case}: decoy shell key must not leak source canary"
+        );
+    }
+}
+
+#[tokio::test]
+async fn accepting_subsequent_permission_clears_earlier_decline_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("decline-then-accept.jsonl");
+    std::fs::write(
+        &script,
+        [
+            serde_json::json!({
+                "request": "session/request_permission",
+                "silent": true,
+                "params": {
+                    "sessionId": "$SESSION",
+                    "toolCall": {"toolCallId": "cmd-1", "kind": "execute", "title": "First cmd", "rawInput": {"CommandLine": "echo first"}},
+                    "options": [
+                        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+                    ]
+                }
+            }),
+            serde_json::json!({
+                "request": "session/request_permission",
+                "silent": true,
+                "params": {
+                    "sessionId": "$SESSION",
+                    "toolCall": {"toolCallId": "cmd-2", "kind": "execute", "title": "Second cmd", "rawInput": {"CommandLine": "echo second"}},
+                    "options": [
+                        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+                    ]
+                }
+            }),
+            serde_json::json!({"respond": {"stopReason": "end_turn"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut handle = start(
+        MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]),
+        spec(dir.path(), RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    handle
+        .session
+        .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
+        .await;
+    let mut seen = 0usize;
+    let outcome = loop {
+        match next(&mut handle).await {
+            EngineEvent::RequestOpened { key, .. } => {
+                seen += 1;
+                let outcome = if seen == 1 {
+                    RequestOutcome::Decline
+                } else {
+                    RequestOutcome::Accept
+                };
+                handle
+                    .session
+                    .answer_request(
+                        &key,
+                        RequestAnswer {
+                            outcome,
+                            text: None,
+                            answers: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            EngineEvent::TurnFinished { outcome, .. } => break outcome,
+            _ => {}
+        }
+    };
+    handle.session.shutdown().await;
+    assert_eq!(seen, 2);
+    assert_eq!(
+        outcome,
+        TurnOutcome::Done,
+        "accepting a subsequent permission in the same turn should clear earlier decline state"
+    );
 }

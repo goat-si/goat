@@ -385,6 +385,8 @@ function shell(
     ...(card.providerWait && !card.fenced ? { providerWait: card.providerWait } : {}),
     // A malformed kind from a broken peer drops the kind; the thread still projects.
     ...(typeof card.botWorkKind === "string" ? { botWorkKind: card.botWorkKind } : {}),
+    ...(typeof card.botId === "string" && card.botId.trim() ? { botId: card.botId } : {}),
+    ...(card.kind === "bot" ? { botSession: true } : {}),
     latestRunId: null, activeRunId: card.fenced ? null : card.activeRunId ?? null,
     activityRunStartedAt: card.fenced ? null : date(card.activeRunStartedAt),
     latestRunCompletedAt: date(card.latestRunCompletedAt), status,

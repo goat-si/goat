@@ -26,6 +26,7 @@ import { Switch } from "../../../components/ui/switch";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import {
   deviceEnvironment,
+  readBlockSensitiveApps,
   readDevicePhysicalMeta,
   readProjectAgentAccess,
   useDeviceState,
@@ -39,7 +40,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { FallbackToastProviders } from "../V1AppRootOverlay";
 
 type Props = import("react").ComponentProps<typeof Api.DeviceSettingsScreen>;
-type Pending = "hub" | "check" | "agent" | `project:${string}`;
+type Pending = "hub" | "check" | "agent" | "sensitive" | `project:${string}`;
 type PhysicalLoadState = "idle" | "loading" | "ready" | "error";
 
 interface PhysicalDeviceRow {
@@ -236,6 +237,7 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
   };
 
   const physicalDevices = enabled ? collectPhysicalDevices(state, physicalIos) : [];
+  const blockSensitiveApps = readBlockSensitiveApps(state);
   const status = loadError || state.hostStatus === "failed" ? t("settings.deviceSettings.attention") : !loaded || busy || pending === "check" ? t("settings.deviceSettings.checking") : !enabled ? t("settings.deviceSettings.off") : t("settings.deviceSettings.ready");
   const iosCount = state.devices.filter((d) => d.platform === "ios" && !d.physical).length;
   const androidCount = state.devices.filter((d) => d.platform === "android").length;
@@ -387,6 +389,7 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
     </SettingsSection>
     <SettingsSection title={t("settings.deviceSettings.agentCardTitle")}>
       <SettingsRow id="agent-device-access" title={t("settings.deviceSettings.agentToggleTitle")} description={t("settings.deviceSettings.agentDescription")} status={badge(!enabled ? t("settings.deviceSettings.needsSupport") : state.agentAccessEnabled ? t("settings.deviceSettings.ready") : t("settings.deviceSettings.off"), enabled && state.agentAccessEnabled)} control={<Switch className="relative before:absolute before:inset-1/2 before:size-6 before:-translate-x-1/2 before:-translate-y-1/2" checked={enabled && state.agentAccessEnabled} disabled={!canConfigure || !enabled || busy || pending !== null} aria-label={t("settings.deviceSettings.agentToggleTitle")} onCheckedChange={(checked) => void update("agent", { enableAgentDeviceAccess: Boolean(checked) })} />} />
+      <SettingsRow id="device-block-sensitive-apps" title={t("settings.deviceSettings.blockSensitiveAppsTitle")} description={t("settings.deviceSettings.blockSensitiveAppsDescription")} status={badge(blockSensitiveApps ? t("settings.deviceSettings.blockSensitiveAppsOn") : t("settings.deviceSettings.blockSensitiveAppsOff"), blockSensitiveApps)} control={<Switch className="relative before:absolute before:inset-1/2 before:size-6 before:-translate-x-1/2 before:-translate-y-1/2" checked={blockSensitiveApps} disabled={!canConfigure || !enabled || busy || pending !== null} aria-label={t("settings.deviceSettings.blockSensitiveAppsTitle")} onCheckedChange={(checked) => void update("sensitive", { blockSensitiveApps: Boolean(checked) })} />} />
       <SettingsRow title={t("settings.deviceSettings.autoReclaim")} description={t("settings.deviceSettings.autoReclaimNote")} status={badge(t("settings.deviceSettings.ready"), true)} />
       {overrides.length ? <div id="device-project-overrides" tabIndex={-1}><p className="px-3 pt-3 text-xs font-medium sm:px-4">{t("settings.deviceSettings.overridesTitle")}</p>{overrides.map(([projectId, allowed]) => <SettingsRow key={projectId} data-device-project-override={projectId} title={projectTitles[projectId] ?? t("settings.deviceSettings.unknownProject", { id: projectId })} description={allowed ? t("settings.deviceSettings.overrideAllowed") : t("settings.deviceSettings.overrideBlocked")} control={<Button size="sm" variant="outline" disabled={!canConfigure || pending !== null} onClick={() => void update(`project:${projectId}`, { projectAgentAccess: { [projectId]: allowed && state.agentAccessEnabled ? false : null } })}>{allowed ? t("settings.deviceSettings.revoke") : t("settings.deviceSettings.useMachineSetting")}</Button>} />)}</div> : <div id="device-project-overrides" tabIndex={-1} className="sr-only" />}
     </SettingsSection>

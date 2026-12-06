@@ -142,7 +142,7 @@ import {
   claimWorkspaceBasenameLookup,
   workspaceLinkLookupQuery,
 } from "@goat/client-runtime/workspace-basename-lookup";
-import { findChatFileLinkMatch } from "./chatMarkdownFileLinks";
+import { findChatFileLinkMatch, resolveCrossProjectLocalMediaCwd } from "./chatMarkdownFileLinks";
 import { resolvePullRequestPreviewTarget } from "@goat/client-runtime/change-request-links";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
@@ -444,10 +444,19 @@ function useChatMarkdownState({
     clickedImage?: HTMLImageElement | null,
   ) => {
     const requestId = ++mediaRequestId.current;
+    // BD-217: When clicking a local image/media link whose absolute path belongs to another registered
+    // local project on the same environment, validate containment safely (never raw startsWith).
+    const effectiveMediaCwd = resolveCrossProjectLocalMediaCwd({
+      resolvedFilePath,
+      cwd,
+      mode: remoteOpen.state.mode,
+      environmentId,
+      projects,
+    });
     void resolveMarkdownMediaPreview({
       source,
       resolvedFilePath,
-      cwd,
+      cwd: effectiveMediaCwd,
       threadRef,
       // Read the connection on click; reconnect replaces it, and subscriptions would refresh every markdown
       // context.
@@ -474,11 +483,45 @@ function useChatMarkdownState({
       },
       (error: unknown) => {
         if (mediaRequestId.current !== requestId) return;
+        const isLocalExec = remoteOpen.state.mode === "local-exec";
+        const localFallbackPath =
+          resolvedFilePath ??
+          (isAssetNotFoundError(error) && error.resource._tag === "media-file"
+            ? (error.checkedPath ?? error.resource.path)
+            : undefined);
+        const outsideWorkspace =
+          localFallbackPath !== undefined &&
+          isHostPath(localFallbackPath) &&
+          (!effectiveMediaCwd || !workspaceRelativeFilePath(localFallbackPath, effectiveMediaCwd));
+        if (isLocalExec && outsideWorkspace && canUseShellActions && localFallbackPath) {
+          void revealFileInFileManager(localFallbackPath).then((result) => {
+            if (result._tag === "Success") {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "info",
+                  title: "Opened outside workspace",
+                  description: `File is outside the current workspace. Revealed ${localFallbackPath} in ${revealInFileManagerLabel}.`,
+                }),
+              );
+            } else {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: "Media unavailable",
+                  description: `File is outside the current workspace (${localFallbackPath}) and could not be opened in ${revealInFileManagerLabel}.`,
+                }),
+              );
+            }
+          });
+          return;
+        }
         let description =
           error instanceof Error
             ? error.message
             : "The file could not be loaded. It may have been moved or deleted.";
-        if (
+        if (outsideWorkspace && localFallbackPath) {
+          description = `This file (${localFallbackPath}) is outside the current workspace${effectiveMediaCwd ? ` (${effectiveMediaCwd})` : ""} and cannot be previewed inline.`;
+        } else if (
           isAssetNotFoundError(error) &&
           error.resource._tag === "media-file" &&
           environmentId !== null

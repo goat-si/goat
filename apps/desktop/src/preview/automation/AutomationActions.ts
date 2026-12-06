@@ -26,6 +26,7 @@ import type { createDeliverySessions } from "./DeliverySession.ts";
 import { DEFAULT_OBSERVATION_LIMITS, maskAndCapSlots, type Slot } from "./Observation.ts";
 import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
 import type { AutomationTabSource } from "./AutomationPorts.ts";
+import type { AutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { createDocIdentityReader, createSecretFillActions, liveOriginOf, type SecretFence } from "./AutomationSecretFence.ts";
 
 const MAX_EVALUATE_CHARS = 16_384;
@@ -69,6 +70,7 @@ export interface ActionContext {
   readonly agentTabs: ReadonlyMap<string, ActionTabRecord>;
   readonly sessions: ReturnType<typeof createDeliverySessions>;
   readonly fence: SecretFence;
+  readonly collabGuards?: AutomationCollabGuards;
   readonly now: () => number;
   readonly isDisposed: () => boolean;
   readonly refOf: (runtimeTabId: string, tab: ActionTabRecord) => AgentTabRef;
@@ -85,6 +87,7 @@ export interface ActionContext {
     ref: AgentTabRef,
     run: () => Promise<void>,
     deadlineAt?: number,
+    skipCollabGuard?: boolean,
   ) => Promise<AutomationReceipt>;
 }
 
@@ -231,7 +234,7 @@ function mapDomStatus(
   return refusal("unavailable", "The page action could not be completed; try again.");
 }
 
-export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "fillSecret" | "fillLogin" | "fillCard"> & {
+export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "probeDraggable" | "fillSecret" | "fillLogin" | "fillCard"> & {
   scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
 } {
   const refreshSecrets = async (ref: AgentTabRef): Promise<AutomationRefusal | null> => {
@@ -563,7 +566,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       if (tab.generation !== ref.generation) {
         return { receipt: refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`) };
       }
-      if (state.controller === "human" || tab.remoteHumanTakeover === true) {
+      if (state.controller === "human" || tab.remoteHumanTakeover === true || ctx.tabs.isExplicitHumanTakeover?.(ref.tabId) === true) {
         return { receipt: refusal("user_in_control", "The person has control of this tab.") };
       }
       const receipt = await ctx.effect(
@@ -571,9 +574,14 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
         `claim|${ref.tabId}`,
         ref,
         async () => {
+          if (tab.controller === "human") {
+            tab.surfaceGeneration += 1;
+            ctx.collabGuards?.markNeedsFreshObserve(ref.tabId);
+          }
           tab.controller = "agent";
         },
         options?.deadlineAt,
+        true,
       );
       // Replayed successful claims refresh the host after reattach. If a person took control
       // during settlement, that episode already reported human; do not report it twice.
@@ -598,6 +606,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
           if (reason !== undefined) checked.tab.keptReason = reason;
         },
         options?.deadlineAt,
+        true,
       );
       return receipt.kind === "dispatched"
         ? { receipt, kept: true, ...(reason !== undefined ? { reason } : {}) }
@@ -653,16 +662,8 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       if ("kind" in checked) return checked;
       const validValues =
         options.values === undefined ||
-        (Array.isArray(options.values) &&
-          options.values.length >= 1 &&
-          options.values.length <= MAX_SELECT_VALUES &&
-          options.values.every((item) => typeof item === "string"));
-      if (
-        !Number.isSafeInteger(backendNodeId) ||
-        backendNodeId <= 0 ||
-        !validValues ||
-        (options.value === undefined && options.label === undefined && options.values === undefined)
-      ) {
+        (Array.isArray(options.values) && options.values.length >= 1 && options.values.length <= MAX_SELECT_VALUES && options.values.every((item) => typeof item === "string"));
+      if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0 || !validValues || (options.value === undefined && options.label === undefined && options.values === undefined)) {
         return refusal("params_not_allowed", "select requires a valid element and value, label, or 1..64 values.");
       }
       if (!ctx.tabs.selectOption) return refusal("unavailable", "select is not wired on this desktop build.");
@@ -676,12 +677,15 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       }
       const rechecked = ctx.live(ref);
       if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
+      const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
+      if (blocked) return ctx.ledger().settle(requestId, blocked);
       try {
         const status = await ctx.tabs.selectOption(ref.tabId, backendNodeId, options);
         const mapped = mapDomStatus(status, ref.tabId);
         if (mapped) return ctx.ledger().settle(requestId, mapped);
         return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
       } catch {
+        ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "selectOption", ctx.now());
         return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
       }
     },
@@ -703,12 +707,15 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       }
       const rechecked = ctx.live(ref);
       if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
+      const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
+      if (blocked) return ctx.ledger().settle(requestId, blocked);
       try {
         const status = await ctx.tabs.selectTextInNode(ref.tabId, backendNodeId, options);
         const mapped = mapDomStatus(status, ref.tabId);
         if (mapped) return ctx.ledger().settle(requestId, mapped);
         return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
       } catch {
+        ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "selectText", ctx.now());
         return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
       }
     },
@@ -716,21 +723,8 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
     async uploadFiles(requestId, ref, backendNodeId, files, options) {
       const checked = ctx.live(ref);
       if ("kind" in checked) return checked;
-      if (
-        !Number.isSafeInteger(backendNodeId) ||
-        backendNodeId <= 0 ||
-        !Array.isArray(files) ||
-        files.length === 0 ||
-        files.length > MAX_UPLOAD_FILES ||
-        files.some(
-          (file) =>
-            typeof file !== "string" ||
-            file.length === 0 ||
-            file.length > MAX_UPLOAD_PATH_CHARS ||
-            CONTROL_CHAR_PATTERN.test(file) ||
-            !path.isAbsolute(file),
-        )
-      ) {
+      const invalidFile = (file: unknown) => typeof file !== "string" || file.length === 0 || file.length > MAX_UPLOAD_PATH_CHARS || CONTROL_CHAR_PATTERN.test(file) || !path.isAbsolute(file);
+      if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0 || !Array.isArray(files) || files.length === 0 || files.length > MAX_UPLOAD_FILES || files.some(invalidFile)) {
         return refusal("params_not_allowed", "upload requires 1..16 valid absolute file paths on a file input.");
       }
       if (!ctx.tabs.uploadFiles) return refusal("unavailable", "upload is not wired on this desktop build.");
@@ -750,12 +744,15 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       }
       const rechecked = ctx.live(ref);
       if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
+      const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
+      if (blocked) return ctx.ledger().settle(requestId, blocked);
       try {
         const status = await ctx.tabs.uploadFiles(ref.tabId, backendNodeId, files);
         const mapped = mapDomStatus(status, ref.tabId);
         if (mapped) return ctx.ledger().settle(requestId, mapped);
         return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
       } catch {
+        ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "uploadFiles", ctx.now());
         return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
       }
     },
@@ -794,6 +791,8 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
         }
         const rechecked = ctx.live(ref);
         if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
+        const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
+        if (blocked) return { receipt: ctx.ledger().settle(requestId, blocked) };
         const evalOrigin = liveOriginOf(rechecked.state, rechecked.tab.url);
         if (evalOrigin !== initialOrigin) {
           return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "The tab navigated to a different origin before evaluate ran; retry the call.")) };
@@ -817,9 +816,10 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
         const requestedTimeout = Math.min(Math.max(100, Math.floor(options?.timeoutMs ?? MAX_EVALUATE_TIMEOUT_MS)), MAX_EVALUATE_TIMEOUT_MS);
         const remainingMs = options?.deadlineAt !== undefined ? Math.max(100, Math.floor(options.deadlineAt - deadlineClock())) : requestedTimeout;
         const effectiveTimeoutMs = Math.min(requestedTimeout, remainingMs);
-        const unknownAfterDispatch = () => ({
-          receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }),
-        });
+        const unknownAfterDispatch = () => {
+          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "evaluate", ctx.now());
+          return { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }) };
+        };
         try {
           const evalFn = ctx.tabs.evaluateExpression;
           if (!evalFn) return unknownAfterDispatch();
@@ -966,7 +966,20 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
         if (probed !== null && typeof probed === "object") target = probed;
       }
       const dialogOpen = options?.readDialog && ctx.tabs.hasOpenDialog ? ctx.tabs.hasOpenDialog(ref.tabId) : undefined;
+      ctx.collabGuards?.clearUnknownEffect(ref.tabId);
       return { urlHash, surfaceGeneration: checked.tab.surfaceGeneration, navPhase, ...(dialogOpen !== undefined ? { dialogOpen } : {}), ...(target !== undefined ? { target } : {}) };
+    },
+    async probeDraggable(ref, point, options) {
+      const checked = ctx.live(ref);
+      if ("kind" in checked) return checked;
+      if (!ctx.tabs.probeDraggableAtPoint) return { draggable: false, text: "" };
+      const left = options?.deadlineAt !== undefined ? Math.floor(options.deadlineAt - deadlineClock()) : undefined;
+      if (left !== undefined && left <= 0) return refusal("expired", "The deadline passed before the browser acted.");
+      const timeoutMs = Math.min(options?.timeoutMs ?? 400, left ?? 400);
+      const probed = await ctx.tabs.probeDraggableAtPoint(ref.tabId, point.x, point.y, timeoutMs);
+      if (probed === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+      if (probed === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
+      return probed === "unavailable" ? refusal("unavailable", "Draggable probe unavailable.") : probed;
     },
     async scrollAtPoint(ref, input) {
       const checked = ctx.live(ref);

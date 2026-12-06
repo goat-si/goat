@@ -56,6 +56,7 @@ import {
   openEnvironmentUrlExternally,
 } from "~/browser/openEnvironmentUrl";
 import { useOpenLink } from "~/browser/useOpenLink";
+import { useLiveVisualFollowUp } from "./liveVisualFollowUp";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { cn } from "~/lib/utils";
@@ -160,6 +161,7 @@ interface VisualRuntimeError {
 
 export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFrameProps) {
   const t = useWebT();
+  const onFollowUp = useLiveVisualFollowUp(props.onFollowUp);
   const mode: WidgetDisplayMode = props.mode === "wide" ? "wide" : "inline";
   const compact = props.compact === true;
   const displayTitle = props.title?.trim() || t("chat.liveVisual");
@@ -360,7 +362,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
     }
     const followUpMsg = readGoatVizFollowUp(event.data);
     if (followUpMsg !== undefined) {
-      props.onFollowUp?.({ prompt: followUpMsg.prompt, title: followUpMsg.title });
+      onFollowUp?.({ prompt: followUpMsg.prompt, title: followUpMsg.title });
     }
   });
 
@@ -700,7 +702,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
           htmlRender={{ attachmentId: props.id, title: displayTitle, height, mode }}
           onOpenLink={openExternal}
           onFixVisual={dispatchFixVisual}
-          onFollowUp={props.onFollowUp}
+          onFollowUp={onFollowUp}
           onClose={() => setExpanded(false)}
         />
       ) : null}

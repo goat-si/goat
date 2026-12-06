@@ -169,6 +169,65 @@ it("records the accepted phone identity without blocking readiness", async () =>
   expect(calls).toEqual([["note", "node", "ref", "abcdefghijklmnopqrstuvwxyz"]]);
 });
 
+it("hands the hello's push advertisement to the machine identity service", async () => {
+  const { Goat2MachineIdentity } = await import("./machineIdentity.ts");
+  const pushes: unknown[] = [];
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"),
+    label: "Machine",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "key",
+    relays: [],
+    phoneKeyRef: "ref",
+  });
+  const hello = {
+    type: "phone_hello",
+    environmentId: "machine",
+    label: "Machine",
+    phoneId: "abcdefghijklmnopqrstuvwxyz",
+    hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "v" },
+    push: { baseUrl: "https://push.example.test", accountId: "acct" },
+  };
+  for (const [frame, expected] of [
+    [hello, { baseUrl: "https://push.example.test", accountId: "acct" }],
+    [{ ...hello, push: undefined }, null],
+  ] as const) {
+    pushes.length = 0;
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(
+            {
+              environmentId: target.environmentId,
+              label: target.label,
+              target,
+              httpBaseUrl: "http://pen.invalid",
+              socketUrl: "ws://pen.invalid/ws",
+              httpAuthorization: null,
+            },
+            makeHostDouble({ hello: frame }).socket,
+          ).pipe(
+            Effect.provideService(Goat2MachineIdentity, {
+              completeMachineIdentity: async () => undefined,
+              noteMachineSession: async () => undefined,
+              notePushTarget: async (...args) => {
+                pushes.push(args);
+              },
+              isBusyError: () => false,
+            }),
+          );
+          yield* session.ready;
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+        }),
+      ),
+    );
+    expect(pushes).toEqual([["machine", "ref", expected]]);
+  }
+});
+
 it("fails unsupported unary and stream RPCs without sending frames", async () => {
   const { WS_METHODS } = await import("@goat/contracts");
   const Stream = await import("effect/Stream");

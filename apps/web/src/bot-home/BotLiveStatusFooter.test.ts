@@ -46,7 +46,7 @@ describe("botDeliveredResultAt", () => {
 });
 
 describe("post-result footer", () => {
-  const base = { awaitingUser: false, running: true, hasStreamedAssistantText: false, backgroundActiveCount: 0 };
+  const base = { awaitingUser: false, running: true, hasStreamedAssistantText: false };
   it("stays quiet after the delivered result instead of Thinking or Wrapping up", () => {
     expect(deriveBotLiveStatus({ ...base, hasActiveTool: false, resultDelivered: true })).toEqual({ kind: "quiet" });
     expect(deriveBotLiveStatus({ ...base, hasActiveTool: false, hasStreamedAssistantText: true, resultDelivered: true })).toEqual({ kind: "quiet" });

@@ -338,6 +338,7 @@ export interface DesktopPreviewBridge {
   setZoomFactor: (tabId: string, zoomFactor: number) => Promise<void>;
   hardReload: (tabId: string) => Promise<void>;
   setAudioMuted: (tabId: string, audioMuted: boolean) => Promise<void>;
+  setExplicitHumanTakeover?: (tabId: string, active: boolean) => Promise<void>;
   openDevTools: (tabId: string) => Promise<void>;
   findInPage: (input: DesktopPreviewFindInput) => Promise<void>;
   stopFindInPage: (tabId: string) => Promise<void>;
@@ -389,6 +390,40 @@ export interface DesktopPreviewBridge {
     cancel: (downloadId: string) => Promise<boolean>;
     onUpdate: (listener: (record: DesktopPreviewDownloadRecord) => void) => () => void;
   };
+  prompts?: {
+    respond: (requestId: string, response: DesktopPreviewPromptResponse) => Promise<boolean>;
+    listPending: () => Promise<ReadonlyArray<DesktopPreviewPromptRequest>>;
+    onRequest: (listener: (request: DesktopPreviewPromptRequest) => void) => () => void;
+    onSettled: (listener: (event: DesktopPreviewPromptSettledEvent) => void) => () => void;
+  };
+}
+
+export interface DesktopPreviewPromptRequest {
+  readonly requestId: string;
+  readonly webContentsId: number;
+  readonly tabId?: string;
+  readonly origin: string;
+  readonly message: string;
+  readonly defaultPromptText: string;
+  readonly createdAt: number;
+}
+
+export interface DesktopPreviewPromptResponse {
+  readonly accepted: boolean;
+  readonly value?: string;
+}
+
+export type DesktopPreviewPromptSettledReason =
+  | "accepted"
+  | "cancelled"
+  | "timeout"
+  | "no-listener"
+  | "requester-closed"
+  | "destroyed";
+
+export interface DesktopPreviewPromptSettledEvent {
+  readonly requestId: string;
+  readonly reason: DesktopPreviewPromptSettledReason;
 }
 
 export type DesktopPreviewPermissionDecision = "allow-once" | "allow-origin" | "block";

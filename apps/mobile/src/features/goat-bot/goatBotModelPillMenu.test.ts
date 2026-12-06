@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vite-plus/test";
 
-import { ProviderInstanceId } from "@goat/contracts";
+import { EnvironmentId, ProviderInstanceId } from "@goat/contracts";
 
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 
@@ -11,7 +11,11 @@ const main = {
   next: null,
   items: [],
   disabled: false,
+  saving: false,
   select: vi.fn(),
+  selectSelection: vi.fn(),
+  environmentId: EnvironmentId.make("env"),
+  selection: { instanceId: ProviderInstanceId.make("codex"), model: "luna" },
 };
 
 it("never offers the main bot's model in a member's chat whose own model is not known yet", () => {
@@ -35,8 +39,12 @@ it("names the main bot's next model in a member chat on the main bot's model", (
     provider: null,
     title: "Scout's model",
     canChange: true,
+    saving: false,
     items: [],
     select: vi.fn(),
+    selectSelection: vi.fn(),
+    environmentId: EnvironmentId.make("env"),
+    selection: null,
     followsMain: true,
     next: null,
   };

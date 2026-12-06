@@ -45,4 +45,21 @@ describe("botChatRows (owner: the bot chat shows messages and decision items onl
     const rows = [row("message", "m1"), event("handoff", "handoff"), event("asks", "human_handoff"), event("secret", "secret_request")];
     expect(botChatRows(rows).map((r) => r.id)).toEqual(["m1", "asks", "secret"]);
   });
+  it("leaves out what other threads sent the bot (owner 2026-12-06), keeping the person's own and Slack messages", () => {
+    const message = (id: string, fields: Record<string, unknown>) => row("message", id, { message: { role: "user", text: "hi", ...fields } });
+    const rows = [
+      message("mine", { createdBy: "user", text: "How is the release going?" }),
+      message("slack", { createdBy: "user", creationSource: "slack", text: "from Slack" }),
+      message("child", { createdBy: "agent", text: "Child finished: tests pass." }),
+      message("sender", { createdBy: "user", senderThreadId: "t-other", text: "sent from another thread" }),
+      message("reports", { text: "\n<remote_reports>\n\nReports from threads this thread launched\n</remote_reports>" }),
+      message("peer", { text: '[GOAT: the agent in GOAT thread "t-9" on linked environment "mac" sent this message, not the user.]\n\nhello' }),
+      row("message", "answer", { message: { role: "assistant", text: "<remote_reports> quoted by the bot" } }),
+      work("wake", { itemType: "notification", tone: "info", structuredPayload: { type: "notification", source: { kind: "delegated_task", taskIds: ["t-c"] } } }),
+      work("system-reports", { itemType: "system_notice", tone: "info", label: "<remote_reports>", structuredPayload: { type: "system_notice", message: "<remote_reports>\n..." } }),
+      work("routine", { itemType: "system_notice", tone: "info", label: "Daily check ran", structuredPayload: { type: "system_notice", message: "Daily check ran" } }),
+      work("notice", { itemType: "notification", tone: "info", structuredPayload: { type: "notification", source: { kind: "routine" } } }),
+    ];
+    expect(botChatRows(rows).map((r) => r.id)).toEqual(["mine", "slack", "answer", "routine", "notice"]);
+  });
 });

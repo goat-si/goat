@@ -25,6 +25,7 @@ export interface SpeechTranscribeRequest {
   readonly audioBase64: string;
   readonly sampleRateHz: number;
   readonly locale?: string;
+  readonly signal?: AbortSignal;
 }
 
 export type SpeechTranscribeResponse =
@@ -101,6 +102,7 @@ function parseCapability(raw: unknown): ComposerSpeechCapability | null {
 export async function transcribeSpeechAudio(
   input: SpeechTranscribeRequest,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<SpeechTranscribeResponse> {
   const base = hostHttpBase();
   if (!base) {
@@ -118,9 +120,11 @@ export async function transcribeSpeechAudio(
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
   }
+  const effectiveSignal = signal ?? input.signal;
   const response = await fetchImpl(`${base}/api/speech/transcribe`, {
     method: "POST",
     headers,
+    ...(effectiveSignal !== undefined ? { signal: effectiveSignal } : {}),
     body: JSON.stringify({
       audioBase64: input.audioBase64,
       sampleRateHz: input.sampleRateHz,

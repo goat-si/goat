@@ -10,7 +10,7 @@ import { CheckIcon, ChevronRightIcon } from "../../../components/solar";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { decisionInbox } from "../../state/decisionInbox";
 import { useThreadShell } from "../../state/entities";
-import { inboxCardRows, type InboxCardRow } from "./feed";
+import { hostInboxMachineForThread, inboxCardRows, type InboxCardRow } from "./feed";
 import { inboxSourceAtom } from "./source";
 import {
   DECISION_QUESTION_ID,
@@ -100,7 +100,7 @@ function InboxLoadingSkeleton() {
 function InboxItem({ item, onOpen }: { readonly item: DecisionItem; readonly onOpen: () => void }) {
   const t = useWebT();
   const source = useAtomValue(inboxSourceAtom);
-  const machine = source.cards[item.ref.threadId]?.machine;
+  const machine = source.cards[item.ref.threadId]?.machine ?? hostInboxMachineForThread(source, item.ref.threadId);
   const shell = useThreadShell(item.ref);
   const parentShell = useThreadShell(item.routing.parentRef ?? null);
   const parentTitle = parentShell?.title || item.routing.parentTitle;

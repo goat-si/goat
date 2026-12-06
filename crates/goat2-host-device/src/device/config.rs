@@ -26,6 +26,9 @@ pub(super) struct PersistedDeviceConfig {
     pub(super) enable_agent_device_access: bool,
     #[serde(default, alias = "deviceOnboardingCompleted")]
     pub(super) onboarding_completed: bool,
+    /// Opt-in sensitive-app blocking for physical phone control (default false for hands-free).
+    #[serde(default)]
+    pub(super) block_sensitive_apps: bool,
     /// Per-project override for agent device access (v1 `resolveProjectSettings` parity).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) project_agent_access: BTreeMap<String, bool>,

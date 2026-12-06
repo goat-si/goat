@@ -27,6 +27,8 @@ export interface PreviewMoreMenuActions {
   readonly zoomOut: () => void;
   readonly resetZoom: () => void;
   readonly toggleAudioMuted: () => void;
+  readonly clearCookies?: (() => void) | undefined;
+  readonly clearCache?: (() => void) | undefined;
 }
 
 interface PreviewMoreMenuProps {
@@ -85,6 +87,21 @@ export function PreviewMoreMenu({
         <MenuItem onClick={actions.toggleAudioMuted} disabled={disabled}>
           {audioMuted ? t("browser.preview.unmuteTab") : t("browser.preview.muteTab")}
         </MenuItem>
+        {actions.clearCookies || actions.clearCache ? (
+          <>
+            <MenuSeparator />
+            {actions.clearCookies ? (
+              <MenuItem onClick={actions.clearCookies} disabled={disabled}>
+                {t("browser.preview.clearCookies")}
+              </MenuItem>
+            ) : null}
+            {actions.clearCache ? (
+              <MenuItem onClick={actions.clearCache} disabled={disabled}>
+                {t("browser.preview.clearCache")}
+              </MenuItem>
+            ) : null}
+          </>
+        ) : null}
         <MenuSeparator />
         <MenuItem
           closeOnClick={false}

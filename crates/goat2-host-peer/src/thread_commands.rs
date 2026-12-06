@@ -97,7 +97,8 @@ macro_rules! forwarded {
                 $body(ThreadCommandKind::SideChatFork)
             }
             ClientFrame::ReorderPinnedThread { machine: $bind, .. }
-            | ClientFrame::StopHeldTurn { machine: $bind, .. } => {
+            | ClientFrame::StopHeldTurn { machine: $bind, .. }
+            | ClientFrame::GoalControl { machine: $bind, .. } => {
                 $body(ThreadCommandKind::MoreCommand)
             }
             ClientFrame::GetThreadWorkspaceStatus { machine: $bind, .. }
@@ -209,6 +210,10 @@ mod tests {
             (
                 serde_json::json!({"type":"memory_turn_receipt","reqId":"r","clientRequestId":"c","threadId":"t","turnId":"turn","machine":machine}),
                 ThreadCommandKind::MergeReceipts,
+            ),
+            (
+                serde_json::json!({"type": "goal_control", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "action": "resume"}),
+                ThreadCommandKind::MoreCommand,
             ),
         ] {
             let mut f = frame(json);

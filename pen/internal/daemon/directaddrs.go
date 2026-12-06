@@ -36,7 +36,7 @@ func (d *Daemon) admitAddrs(remote []byte, conn relay.Conn) (addrsAdmission, err
 	if _, listed := reg.clients[key]; !listed {
 		return addrsAdmission{}, errNotAdmitted
 	}
-	slot, ok := d.svc.reservePhoneLocked(relayOf(conn), key)
+	slot, ok := d.svc.reservePhoneLocked(conn, key)
 	if !ok {
 		return addrsAdmission{}, errNoPhoneSlot
 	}

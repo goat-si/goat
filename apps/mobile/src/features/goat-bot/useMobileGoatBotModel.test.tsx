@@ -278,3 +278,16 @@ it("alerts when saving a main bot provider switch fails", async () => {
     "Try again in a moment.",
   );
 });
+
+it("saves explicit effort on the inherited model only after selection", async () => {
+  harness.canWrite = false;
+  harness.mayUpdateBot = true;
+  harness.supportsBotModelEdit = true;
+  harness.mainDefaultModelSelection = null;
+  harness.updateBot.mockClear();
+  const menu = await renderMenu();
+  expect(harness.updateBot).not.toHaveBeenCalled();
+  const selection = { instanceId: codex, model: "luna", options: [{ id: "reasoningEffort", value: "high" }] };
+  await act(async () => (menu as unknown as { selectSelection: (s: unknown) => void }).selectSelection(selection));
+  expect(harness.updateBot).toHaveBeenCalledWith({ environmentId: envId, input: { botId: "main", defaultModelSelection: selection } });
+});

@@ -446,8 +446,9 @@ class GoatPenModule : Module() {
           val platform = options["platform"] as String
           val pushToken = options["pushToken"] as String
           val environment = (options["environment"] as? String) ?: ""
+          val entitlement = (options["entitlement"] as? String) ?: ""
           val timeoutMs = ((options["timeoutMs"] as? Number) ?: 15000).toLong()
-          val reg = Penbridge.registerPushDevice(identity, baseUrl, accountId, deviceId, platform, pushToken, environment, timeoutMs)
+          val reg = Penbridge.registerPushDevice(identity, baseUrl, accountId, deviceId, platform, pushToken, environment, entitlement, timeoutMs)
           promise.resolve(mapOf(
             "deviceId" to reg.deviceID(),
             "statusCode" to reg.statusCode(),
@@ -466,8 +467,9 @@ class GoatPenModule : Module() {
           val baseUrl = options["baseUrl"] as String
           val accountId = options["accountId"] as String
           val deviceId = options["deviceId"] as String
+          val entitlement = (options["entitlement"] as? String) ?: ""
           val timeoutMs = ((options["timeoutMs"] as? Number) ?: 15000).toLong()
-          Penbridge.unregisterPushDevice(identity, baseUrl, accountId, deviceId, timeoutMs)
+          Penbridge.unregisterPushDevice(identity, baseUrl, accountId, deviceId, entitlement, timeoutMs)
           promise.resolve(null)
         } catch (e: Exception) {
           promise.reject("ERR_PEN_PUSH", e.message, e)

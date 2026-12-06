@@ -101,6 +101,9 @@ import {
   MobileBotSvgIcon,
 } from "./MobileBotSvgChips";
 import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
+import { SafeGTContext } from "../../i18n/safeGT";
+import { hashSource } from "generaltranslation/id";
+import ko from "../../i18n/translations/ko.json";
 import { GoatBotReplyExecutionCaption } from "./GoatBotModelDock";
 
 let cleanup: (() => Promise<void>) | null = null;
@@ -127,6 +130,35 @@ it("classifies all 6 monochrome file-type icons cleanly", () => {
   expect(classifyLibraryFileIcon("reports/q4.pdf")).toBe("file-text");
   expect(classifyLibraryFileIcon("bundles/release.tar.gz")).toBe("archive");
   expect(classifyLibraryFileIcon("misc/blob.bin")).toBe("file");
+});
+
+it("localizes starter labels and seeded drafts in Korean", async () => {
+  const selected = vi.fn(() => true);
+  const translate = (source: string, options?: Readonly<Record<string, unknown>>) => {
+    const context = options?.$context as string | undefined;
+    const key = hashSource({ source, ...(context ? { context } : {}), dataFormat: "ICU" });
+    return (ko as Record<string, string>)[key] ?? source;
+  };
+  const container = await renderNode(
+    <SafeGTContext value={translate}>
+      <GoatBotEmptyChat title="GOAT" taskView={false} availability="ready" historyLoading={false} refusedBy={null} onSelectStarter={selected} />
+    </SafeGTContext>,
+  );
+  const button = container.querySelector<HTMLButtonElement>('[data-testid="goat-bot-starter-research"]')!;
+  expect(button.textContent).toBe("조사 및 요약");
+  await act(async () => button.click());
+  expect(selected).toHaveBeenCalledWith("조사하고 요약해 주세요: ");
+});
+
+it("shows a static connecting line even when history is loading", async () => {
+  const container = await renderNode(<GoatBotEmptyChat title="GOAT" taskView={false} availability="connecting" historyLoading refusedBy={null} />);
+  expect(container.textContent).toContain("Connecting to machine…");
+  expect(container.querySelector('[aria-label="Loading messages"]')).toBeNull();
+  expect(container.textContent).not.toContain("Loading messages…");
+  await unmountCurrent();
+  const offline = await renderNode(<GoatBotEmptyChat title="GOAT" taskView={false} availability="offline" historyLoading refusedBy={null} />);
+  expect(offline.textContent).toContain("computer is back online");
+  expect(offline.textContent).not.toContain("Loading messages…");
 });
 
 it("renders standardized 24x24 strokeWidth 1.75 monochrome SVG icons and hairline chips", async () => {
@@ -163,12 +195,13 @@ it("renders role-aware SVG starter chips on ready empty chat and hides them duri
   );
   expect(mainContainer.querySelector('[data-testid="empty-hero-face"]')).not.toBeNull();
   const mainButtons = [...mainContainer.querySelectorAll("button")];
+  expect(mainButtons[0]?.textContent).toBe("Research & summarize");
   expect(mainButtons.length).toBeGreaterThanOrEqual(3);
   expect(mainButtons.length).toBeLessThanOrEqual(4);
   expect(mainButtons.every((btn) => btn.querySelector("svg") !== null)).toBe(true);
   await act(async () => mainButtons[0]?.click());
   expect(onSelectStarter).toHaveBeenCalledTimes(1);
-  expect(typeof onSelectStarter.mock.calls[0]?.[0]).toBe("string");
+  expect(onSelectStarter.mock.calls[0]?.[0]).toBe("Research and summarize ");
 
   // Member bot gets role-aware starter prompts distinct from main bot.
   await unmountCurrent();

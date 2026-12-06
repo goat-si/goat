@@ -33,6 +33,11 @@ fn sample_device(id: &str, host_id: &str, platform: DevicePlatform, booted: bool
         version: "18.0".to_owned(),
         booted,
         physical: false,
+        transport: None,
+        paused: None,
+        allow_control: None,
+        locked: None,
+        wait_auth: None,
     }
 }
 
@@ -79,6 +84,7 @@ fn sample_state(devices: Vec<DeviceSummary>, sessions: Vec<DeviceSession>) -> De
         booted_by: None,
         onboarding_completed: true,
         agent_access_enabled: true,
+        block_sensitive_apps: false,
         project_agent_access: None,
         hub_base_path: DEVICE_HUB_ROUTE_PREFIX.to_owned(),
         revision: 1,

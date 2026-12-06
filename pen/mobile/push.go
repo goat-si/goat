@@ -34,10 +34,28 @@ const (
 	// MaxBadgeCount bounds unreadCount and needsYouCount in SilentBadgeSync.
 	MaxBadgeCount = 1000000
 
-	maxPushDeviceIDLen = 128
-	maxPushTokenLen    = 512
-	maxPushRespBytes   = 64 << 10
+	maxPushDeviceIDLen  = 128
+	maxPushTokenLen     = 512
+	maxPushRespBytes    = 64 << 10
+	maxPushErrBodyBytes = 512
 )
+
+func newPushHTTPClient(timeoutMs int) *http.Client {
+	return &http.Client{
+		Timeout: time.Duration(timeoutMs) * time.Millisecond,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return errors.New("mobile: push gateway redirects are refused")
+		},
+	}
+}
+
+func truncatePushErrBody(body []byte) string {
+	s := strings.TrimSpace(string(body))
+	if len(s) > maxPushErrBodyBytes {
+		return s[:maxPushErrBodyBytes] + "...(truncated)"
+	}
+	return s
+}
 
 func validPushDeviceID(id string) bool {
 	if len(id) < 1 || len(id) > maxPushDeviceIDLen || strings.Contains(id, "..") {
@@ -137,6 +155,13 @@ type pushRegisterResponse struct {
 // RegisterPushDevice registers or refreshes deviceID at PUT /v1/push/devices/{deviceId},
 // signed with id's Ed25519 key over the canonical request payload and millisecond timestamp.
 func RegisterPushDevice(id *Identity, baseURL, accountID, deviceID, platform, pushToken, environment string, timeoutMs int) (*PushRegistrationResult, error) {
+	return RegisterPushDeviceWithEntitlement(id, baseURL, accountID, deviceID, platform, pushToken, environment, "", timeoutMs)
+}
+
+// RegisterPushDeviceWithEntitlement is RegisterPushDevice with a relay entitlement JWT sent as
+// Authorization: Bearer. A Pen relay serves push only to requests whose entitlement names
+// accountID; an empty entitlement sends none.
+func RegisterPushDeviceWithEntitlement(id *Identity, baseURL, accountID, deviceID, platform, pushToken, environment, entitlement string, timeoutMs int) (*PushRegistrationResult, error) {
 	if id == nil || id.id == nil {
 		return nil, errors.New("mobile: identity is required")
 	}
@@ -198,8 +223,11 @@ func RegisterPushDevice(id *Identity, baseURL, accountID, deviceID, platform, pu
 	req.Header.Set("X-Pen-Timestamp", strconv.FormatInt(tsMs, 10))
 	req.Header.Set("X-Pen-Signature", sigB64)
 	req.Header.Set("X-Pen-Sign-Pub", signPubB64)
+	if ent := strings.TrimSpace(entitlement); ent != "" {
+		req.Header.Set("Authorization", "Bearer "+ent)
+	}
 
-	hc := &http.Client{Timeout: time.Duration(timeoutMs) * time.Millisecond}
+	hc := newPushHTTPClient(timeoutMs)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
@@ -214,7 +242,7 @@ func RegisterPushDevice(id *Identity, baseURL, accountID, deviceID, platform, pu
 			DeviceID:   deviceID,
 			StatusCode: resp.StatusCode,
 			Registered: false,
-		}, fmt.Errorf("mobile: push register answered %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		}, fmt.Errorf("mobile: push register answered %d: %s", resp.StatusCode, truncatePushErrBody(respBody))
 	}
 	res := &PushRegistrationResult{
 		DeviceID:       deviceID,
@@ -237,6 +265,12 @@ func RegisterPushDevice(id *Identity, baseURL, accountID, deviceID, platform, pu
 // UnregisterPushDevice removes deviceID at DELETE /v1/push/devices/{deviceId}, signed with id's
 // Ed25519 key. HTTP 200, 204, and 404 (already removed) succeed idempotently.
 func UnregisterPushDevice(id *Identity, baseURL, accountID, deviceID string, timeoutMs int) error {
+	return UnregisterPushDeviceWithEntitlement(id, baseURL, accountID, deviceID, "", timeoutMs)
+}
+
+// UnregisterPushDeviceWithEntitlement is UnregisterPushDevice with a relay entitlement JWT sent
+// as Authorization: Bearer (empty sends none).
+func UnregisterPushDeviceWithEntitlement(id *Identity, baseURL, accountID, deviceID, entitlement string, timeoutMs int) error {
 	if id == nil || id.id == nil {
 		return errors.New("mobile: identity is required")
 	}
@@ -270,8 +304,11 @@ func UnregisterPushDevice(id *Identity, baseURL, accountID, deviceID string, tim
 	req.Header.Set("X-Pen-Timestamp", strconv.FormatInt(tsMs, 10))
 	req.Header.Set("X-Pen-Signature", sigB64)
 	req.Header.Set("X-Pen-Sign-Pub", signPubB64)
+	if ent := strings.TrimSpace(entitlement); ent != "" {
+		req.Header.Set("Authorization", "Bearer "+ent)
+	}
 
-	hc := &http.Client{Timeout: time.Duration(timeoutMs) * time.Millisecond}
+	hc := newPushHTTPClient(timeoutMs)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return err
@@ -284,7 +321,7 @@ func UnregisterPushDevice(id *Identity, baseURL, accountID, deviceID string, tim
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound {
 		return nil
 	}
-	return fmt.Errorf("mobile: push unregister answered %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	return fmt.Errorf("mobile: push unregister answered %d: %s", resp.StatusCode, truncatePushErrBody(respBody))
 }
 
 // SilentBadgeSync is the silent push contract carrying unread and needs-you badge counts.

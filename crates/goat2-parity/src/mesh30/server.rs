@@ -279,9 +279,15 @@ pub async fn start(cfg: HostConfig) -> std::io::Result<Running> {
         .route("/ws", get(ws_upgrade))
         .with_state(shared.clone())
         .merge(
-            goat2_host_kit::auth::ws_ticket::router(token.clone(), tickets).layer(
-                axum::middleware::from_fn_with_state(guard, goat2_host_kit::http_guard::middleware),
-            ),
+            goat2_host_kit::auth::ws_ticket::router_with_guard(
+                token.clone(),
+                tickets,
+                guard.clone(),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                guard,
+                goat2_host_kit::http_guard::middleware,
+            )),
         );
     let control_app = control_router(shared.clone());
     tokio::spawn(async move {

@@ -1,0 +1,1418 @@
+//! Local-UI HTTP routes for GOAT cloud account auth and early-access redemption (`#264` / Lane B2).
+//!
+//! All routes mount behind the host's `http_guard::middleware` (`Host`, `Origin`, `Sec-Fetch-Site`)
+//! AND verify the local `ui_token` Bearer credential in constant time before reading request bodies.
+//! Raw JWTs / entitlement tokens / assertions are NEVER returned to the browser.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+
+use crate::http_guard::HttpGuard;
+
+pub const DEFAULT_LOGIN_URL: &str = "https://auth.trygoat.ai";
+const MAX_BODY_BYTES: usize = 64 * 1024;
+const PEN_ANSWER_CAP: u64 = 64 * 1024;
+const PEN_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+const PEN_MUTATION_TIMEOUT: Duration = Duration::from_secs(15);
+const PEN_LOGIN_COMPLETE_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Parse a boolean env-var value (`1`, `true`, `yes`, `on`, case-insensitive).
+pub fn env_truthy_str(raw: Option<&str>) -> bool {
+    raw.map(str::trim)
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
+pub fn env_truthy(name: &str) -> bool {
+    env_truthy_str(std::env::var(name).ok().as_deref())
+}
+
+/// Injectable environment configuration for deterministic testing without process-env races.
+#[derive(Clone)]
+pub struct AccountHttpEnv {
+    auth_gate_disabled: Option<bool>,
+    github_enabled: Option<bool>,
+    default_login_url: Option<String>,
+}
+
+impl AccountHttpEnv {
+    pub fn from_process_env() -> Self {
+        Self {
+            auth_gate_disabled: None,
+            github_enabled: None,
+            default_login_url: None,
+        }
+    }
+
+    pub fn for_test(
+        auth_gate_disabled: bool,
+        github_enabled: bool,
+        default_login_url: impl Into<String>,
+    ) -> Self {
+        Self {
+            auth_gate_disabled: Some(auth_gate_disabled),
+            github_enabled: Some(github_enabled),
+            default_login_url: Some(default_login_url.into()),
+        }
+    }
+
+    fn is_auth_gate_disabled(&self) -> bool {
+        self.auth_gate_disabled
+            .unwrap_or_else(|| env_truthy("GOAT2_DISABLE_AUTH_GATE"))
+    }
+
+    fn is_github_enabled(&self) -> bool {
+        self.github_enabled
+            .unwrap_or_else(|| env_truthy("GOAT2_OAUTH_GITHUB_ENABLED"))
+    }
+
+    fn resolved_default_login_url(&self) -> String {
+        if let Some(url) = &self.default_login_url {
+            return url.clone();
+        }
+        for key in ["GOAT2_PEN_LOGIN", "GOAT2_LOGIN_URL"] {
+            if let Ok(raw) = std::env::var(key)
+                && let Ok(valid) = validate_login_url(&raw)
+            {
+                return valid;
+            }
+        }
+        DEFAULT_LOGIN_URL.to_owned()
+    }
+}
+
+#[derive(Debug)]
+pub enum PenAccountError {
+    Unavailable(String),
+    Refused(String),
+    Protocol(String),
+}
+
+/// Narrow transport abstraction over Pen's `control.sock` JSON-lines protocol.
+#[async_trait]
+pub trait PenAccountClient: Send + Sync + 'static {
+    async fn call(&self, request: Value, timeout: Duration) -> Result<Value, PenAccountError>;
+}
+
+/// Production Pen client talking directly to this host's channel-verified `control.sock`.
+pub struct SocketPenAccountClient {
+    data_dir: PathBuf,
+}
+
+impl SocketPenAccountClient {
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self { data_dir }
+    }
+}
+
+#[async_trait]
+impl PenAccountClient for SocketPenAccountClient {
+    async fn call(&self, request: Value, timeout: Duration) -> Result<Value, PenAccountError> {
+        let node = goat2_host_peer::pen::pen_node(&self.data_dir);
+        let mut payload = serde_json::to_vec(&request)
+            .map_err(|_| PenAccountError::Protocol("failed to encode Pen request".to_owned()))?;
+        payload.push(b'\n');
+
+        let fut = async move {
+            let stream = goat2_mesh::pen::connect(&node).await.map_err(|e| match e {
+                goat2_mesh::pen::ControlError::NoNode(_)
+                | goat2_mesh::pen::ControlError::Node(_)
+                | goat2_mesh::pen::ControlError::Unsupported => {
+                    PenAccountError::Unavailable("Pen daemon is not running.".to_owned())
+                }
+                goat2_mesh::pen::ControlError::Timeout => {
+                    PenAccountError::Unavailable("Pen daemon timed out.".to_owned())
+                }
+                goat2_mesh::pen::ControlError::Refused(msg) => PenAccountError::Refused(msg),
+                _ => PenAccountError::Unavailable("Pen control socket error.".to_owned()),
+            })?;
+            let mut reader = BufReader::new(stream);
+            reader
+                .get_mut()
+                .write_all(&payload)
+                .await
+                .map_err(|_| PenAccountError::Unavailable("Pen socket write failed.".to_owned()))?;
+            let mut line = Vec::new();
+            let n = reader
+                .take(PEN_ANSWER_CAP + 1)
+                .read_until(b'\n', &mut line)
+                .await
+                .map_err(|_| PenAccountError::Unavailable("Pen socket read failed.".to_owned()))?;
+            if n == 0 || line.len() as u64 > PEN_ANSWER_CAP || line.last() != Some(&b'\n') {
+                return Err(PenAccountError::Protocol(
+                    "Pen returned an invalid control reply.".to_owned(),
+                ));
+            }
+            let val: Value = serde_json::from_slice(&line).map_err(|_| {
+                PenAccountError::Protocol("Pen returned malformed JSON.".to_owned())
+            })?;
+            if let Some(err) = val.get("error").and_then(Value::as_str) {
+                return Err(PenAccountError::Refused(sanitize_pen_error(err)));
+            }
+            Ok(val)
+        };
+
+        tokio::time::timeout(timeout, fut)
+            .await
+            .map_err(|_| PenAccountError::Unavailable("Pen request timed out.".to_owned()))?
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountProvidersPayload {
+    pub google: &'static str,
+    pub github: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountIdentityPayload {
+    pub account_id: String,
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EarlyAccessPayload {
+    pub status: String,
+    pub relay_allowed: bool,
+    pub tier: String,
+    pub hosts_used: u32,
+    pub max_hosts: u32,
+    pub phones_used: u32,
+    pub max_phones: u32,
+    pub allow_proxy: bool,
+    pub monthly_cap_bytes: u64,
+}
+
+impl Default for EarlyAccessPayload {
+    fn default() -> Self {
+        Self {
+            status: "waitlist".to_owned(),
+            relay_allowed: false,
+            tier: "waitlist".to_owned(),
+            hosts_used: 0,
+            max_hosts: 0,
+            phones_used: 0,
+            max_phones: 0,
+            allow_proxy: false,
+            monthly_cap_bytes: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountStatusPayload {
+    pub authenticated: bool,
+    pub auth_gate_required: bool,
+    pub status: String,
+    pub login_url: String,
+    pub providers: AccountProvidersPayload,
+    pub account: Option<AccountIdentityPayload>,
+    pub early_access: Option<EarlyAccessPayload>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLoginStartPayload {
+    pub provider: String,
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_at_ms: i64,
+    pub interval_sec: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRedeemPayload {
+    pub early_access: EarlyAccessPayload,
+    pub message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginRequestBody {
+    provider: String,
+    #[serde(default)]
+    login_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginCompleteRequestBody {
+    provider: String,
+    device_code: String,
+    #[serde(default)]
+    login_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RedeemRequestBody {
+    code: String,
+    #[serde(default)]
+    login_url: Option<String>,
+}
+
+#[derive(Clone)]
+struct AccountHttpState {
+    client: Arc<dyn PenAccountClient>,
+    env: AccountHttpEnv,
+    ui_token: String,
+    http_guard: HttpGuard,
+    redeemed_cache: Arc<Mutex<Option<(String, EarlyAccessPayload)>>>,
+}
+
+/// Mount `/api/account/{status,login,login/complete,redeem,logout}` with Bearer `ui_token` auth
+/// and `http_guard` CORS/Origin enforcement.
+pub fn router(data_dir: PathBuf, ui_token: String, http_guard: HttpGuard) -> Router {
+    router_with_client(
+        Arc::new(SocketPenAccountClient::new(data_dir)),
+        AccountHttpEnv::from_process_env(),
+        ui_token,
+        http_guard,
+    )
+}
+
+pub fn router_with_client(
+    client: Arc<dyn PenAccountClient>,
+    env: AccountHttpEnv,
+    ui_token: String,
+    http_guard: HttpGuard,
+) -> Router {
+    let state = AccountHttpState {
+        client,
+        env,
+        ui_token,
+        http_guard,
+        redeemed_cache: Arc::new(Mutex::new(None)),
+    };
+    Router::new()
+        .route(
+            "/api/account/status",
+            get(get_status).options(preflight_get),
+        )
+        .route(
+            "/api/account/login",
+            post(post_login).options(preflight_post),
+        )
+        .route(
+            "/api/account/login/complete",
+            post(post_login_complete).options(preflight_post),
+        )
+        .route(
+            "/api/account/redeem",
+            post(post_redeem).options(preflight_post),
+        )
+        .route(
+            "/api/account/logout",
+            post(post_logout).options(preflight_post),
+        )
+        .with_state(state)
+}
+
+pub(crate) fn auth_ok(headers: &HeaderMap, ui_token: &str) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|given| crate::util::token_eq(given, ui_token))
+}
+
+pub(crate) fn attach_origin_cors(guard: &HttpGuard, headers: &HeaderMap, response: &mut Response) {
+    if let Some(origin) = guard.allowed_origin_header(headers) {
+        response
+            .headers_mut()
+            .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        response
+            .headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Origin"));
+    }
+}
+
+pub(crate) fn attach_no_store_headers(response: &mut Response) {
+    let h = response.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+}
+
+pub(crate) fn cors_preflight_response(
+    guard: &HttpGuard,
+    headers: &HeaderMap,
+    allow_methods: &'static str,
+    allow_headers: &'static str,
+) -> Response {
+    if headers.contains_key(header::ORIGIN) && guard.allowed_origin_header(headers).is_none() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    attach_origin_cors(guard, headers, &mut response);
+    let h = response.headers_mut();
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static(allow_methods),
+    );
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static(allow_headers),
+    );
+    h.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("600"),
+    );
+    response
+}
+
+pub(crate) fn json_response(status: StatusCode, body: impl Serialize) -> Response {
+    let mut resp = (status, axum::Json(body)).into_response();
+    attach_no_store_headers(&mut resp);
+    resp
+}
+
+pub(crate) async fn read_bounded_body(
+    headers: &HeaderMap,
+    body: Body,
+    max_bytes: usize,
+) -> Result<axum::body::Bytes, Box<Response>> {
+    if headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .is_some_and(|len| len > max_bytes)
+    {
+        return Err(Box::new(json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({
+                "error": "payload_too_large",
+                "message": "request body exceeds size limit"
+            }),
+        )));
+    }
+    axum::body::to_bytes(body, max_bytes).await.map_err(|_| {
+        Box::new(json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({
+                "error": "payload_too_large",
+                "message": "request body exceeds size limit"
+            }),
+        ))
+    })
+}
+
+async fn preflight_get(State(state): State<AccountHttpState>, headers: HeaderMap) -> Response {
+    cors_preflight_response(
+        &state.http_guard,
+        &headers,
+        "GET, OPTIONS",
+        "authorization, content-type",
+    )
+}
+
+async fn preflight_post(State(state): State<AccountHttpState>, headers: HeaderMap) -> Response {
+    cors_preflight_response(
+        &state.http_guard,
+        &headers,
+        "POST, OPTIONS",
+        "authorization, content-type",
+    )
+}
+
+fn providers_payload(env: &AccountHttpEnv) -> AccountProvidersPayload {
+    AccountProvidersPayload {
+        google: "enabled",
+        github: if env.is_github_enabled() {
+            "enabled"
+        } else {
+            "disabled"
+        },
+    }
+}
+
+fn validate_login_url(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        return Err("loginUrl must be a valid https URL under 256 characters");
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| "loginUrl must be a valid URL")?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err("loginUrl must not contain credentials, query, or fragment");
+    }
+    match parsed.scheme() {
+        "https" => {}
+        "http" => {
+            let is_loopback = match parsed.host() {
+                Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
+                Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
+                Some(url::Host::Domain(d)) => d == "localhost",
+                None => false,
+            };
+            if !is_loopback {
+                return Err("http loginUrl is only allowed for loopback hosts");
+            }
+        }
+        _ => return Err("loginUrl must use https"),
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn normalize_early_access_code(raw: &str) -> Option<String> {
+    let code = raw.trim().to_ascii_uppercase();
+    let bytes = code.as_bytes();
+    if bytes.len() != 14 || !code.starts_with("GOAT-") || bytes[9] != b'-' {
+        return None;
+    }
+    let seg_ok = |seg: &[u8]| {
+        seg.len() == 4
+            && seg
+                .iter()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    };
+    (seg_ok(&bytes[5..9]) && seg_ok(&bytes[10..14])).then_some(code)
+}
+
+fn clean_str(val: Option<&Value>, max_len: usize) -> Option<String> {
+    val.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= max_len && !s.chars().any(char::is_control))
+        .map(str::to_owned)
+}
+
+fn sanitize_pen_error(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "Pen rejected the account request.".to_owned();
+    }
+    // Redact anything resembling a JWT (three dot-separated base64url segments).
+    if trimmed.contains("eyJ") && trimmed.matches('.').count() >= 2 {
+        return "Pen rejected the account request.".to_owned();
+    }
+    trimmed
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(240)
+        .collect()
+}
+
+fn extract_early_access(val: &Value) -> Option<EarlyAccessPayload> {
+    let src = val.get("earlyAccess").unwrap_or(val);
+    let has_any = src.get("relayAllowed").is_some()
+        || src.get("tier").is_some()
+        || src.get("status").is_some()
+        || src.get("maxHosts").is_some()
+        || src.get("maxPhones").is_some()
+        || src.get("monthlyCapBytes").is_some()
+        || src.get("capBytes").is_some();
+    if !has_any {
+        return None;
+    }
+    let relay_allowed = src
+        .get("relayAllowed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let raw_tier = clean_str(src.get("tier"), 32)
+        .unwrap_or_else(|| {
+            if relay_allowed {
+                "early_access".to_owned()
+            } else {
+                "waitlist".to_owned()
+            }
+        })
+        .to_ascii_lowercase();
+    let status = if !relay_allowed || raw_tier == "waitlist" {
+        "waitlist".to_owned()
+    } else {
+        match src
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+        {
+            "active" => "active".to_owned(),
+            "early_access" | "earlyAccess" | "" => "earlyAccess".to_owned(),
+            _ => "waitlist".to_owned(),
+        }
+    };
+    let to_u32 = |v: Option<&Value>| {
+        v.and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0)
+    };
+    let hosts_used = to_u32(src.get("hostsUsed").or_else(|| src.get("activeHosts")));
+    let max_hosts = to_u32(src.get("maxHosts"));
+    let phones_used = to_u32(src.get("phonesUsed").or_else(|| src.get("activePhones")));
+    let max_phones = to_u32(src.get("maxPhones"));
+    let monthly_cap_bytes = src
+        .get("monthlyCapBytes")
+        .or_else(|| src.get("capBytes"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    Some(EarlyAccessPayload {
+        status,
+        relay_allowed,
+        tier: raw_tier,
+        hosts_used,
+        max_hosts,
+        phones_used,
+        max_phones,
+        // Managed relays NEVER allow proxy traffic.
+        allow_proxy: false,
+        monthly_cap_bytes,
+    })
+}
+
+fn build_status_payload(
+    state: &AccountHttpState,
+    raw: Option<&Value>,
+    fallback_login_url: Option<&str>,
+) -> AccountStatusPayload {
+    let default_login = fallback_login_url
+        .and_then(|u| validate_login_url(u).ok())
+        .unwrap_or_else(|| state.env.resolved_default_login_url());
+    let providers = providers_payload(&state.env);
+
+    let Some(v) = raw else {
+        let authenticated = false;
+        return AccountStatusPayload {
+            authenticated,
+            auth_gate_required: !state.env.is_auth_gate_disabled() && !authenticated,
+            status: "anonymous".to_owned(),
+            login_url: default_login,
+            providers,
+            account: None,
+            early_access: None,
+        };
+    };
+
+    // Pen may return top-level AccountStatus or wrap it inside `{ "account": { ... } }`.
+    let acct_src = v.get("account").filter(|a| a.is_object()).unwrap_or(v);
+    let login_url = clean_str(acct_src.get("loginUrl").or_else(|| v.get("loginUrl")), 256)
+        .and_then(|u| validate_login_url(&u).ok())
+        .unwrap_or(default_login);
+
+    let account_id = clean_str(
+        acct_src.get("accountId").or_else(|| acct_src.get("sub")),
+        128,
+    );
+    let bound = acct_src
+        .get("bound")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let deleting = acct_src
+        .get("deleting")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let authenticated = account_id.is_some() || bound;
+
+    if !authenticated {
+        if let Ok(mut cache) = state.redeemed_cache.lock() {
+            *cache = None;
+        }
+        return AccountStatusPayload {
+            authenticated: false,
+            auth_gate_required: !state.env.is_auth_gate_disabled(),
+            status: if deleting {
+                "deleting".to_owned()
+            } else {
+                "anonymous".to_owned()
+            },
+            login_url,
+            providers,
+            account: None,
+            early_access: None,
+        };
+    }
+
+    let identities = acct_src
+        .get("account_identities")
+        .or_else(|| acct_src.get("identities"))
+        .and_then(Value::as_array);
+    let first_identity = identities.and_then(|arr| arr.first());
+    let provider = clean_str(
+        acct_src
+            .get("provider")
+            .or_else(|| first_identity.and_then(|id| id.get("provider"))),
+        32,
+    )
+    .map(|p| p.to_ascii_lowercase())
+    .unwrap_or_else(|| "google".to_owned());
+    let email = clean_str(
+        acct_src
+            .get("email")
+            .or_else(|| first_identity.and_then(|id| id.get("email"))),
+        254,
+    );
+    let display_name = clean_str(
+        acct_src
+            .get("displayName")
+            .or_else(|| first_identity.and_then(|id| id.get("displayName"))),
+        128,
+    );
+    let canonical_id = account_id.unwrap_or_default();
+
+    let early_access = extract_early_access(v)
+        .or_else(|| extract_early_access(acct_src))
+        .or_else(|| {
+            state.redeemed_cache.lock().ok().and_then(|guard| {
+                guard
+                    .as_ref()
+                    .filter(|(cached_id, _)| cached_id.is_empty() || *cached_id == canonical_id)
+                    .map(|(_, ea)| ea.clone())
+            })
+        })
+        .unwrap_or_default();
+
+    AccountStatusPayload {
+        authenticated: true,
+        auth_gate_required: false,
+        status: if deleting {
+            "deleting".to_owned()
+        } else {
+            "signed_in".to_owned()
+        },
+        login_url,
+        providers,
+        account: Some(AccountIdentityPayload {
+            account_id: canonical_id,
+            email,
+            display_name,
+            provider,
+        }),
+        early_access: Some(early_access),
+    }
+}
+
+fn pen_error_response(err: PenAccountError) -> Response {
+    match err {
+        PenAccountError::Unavailable(msg) => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "pen_unavailable", "message": msg }),
+        ),
+        PenAccountError::Protocol(msg) => json_response(
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": "pen_protocol_error", "message": msg }),
+        ),
+        PenAccountError::Refused(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            let (status, code) = if lower.contains("not configured") || lower.contains("disabled") {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "oauth_provider_not_configured",
+                )
+            } else if lower.contains("deleting") {
+                (StatusCode::CONFLICT, "account_deleting")
+            } else if lower.contains("invalid")
+                || lower.contains("expired")
+                || lower.contains("exhausted")
+                || lower.contains("revoked")
+                || lower.contains("already")
+            {
+                (StatusCode::BAD_REQUEST, "account_request_rejected")
+            } else {
+                (StatusCode::BAD_GATEWAY, "pen_request_refused")
+            };
+            json_response(status, json!({ "error": code, "message": msg }))
+        }
+    }
+}
+
+async fn get_status(State(state): State<AccountHttpState>, headers: HeaderMap) -> Response {
+    let mut resp = if !auth_ok(&headers, &state.ui_token) {
+        let mut unauth = StatusCode::UNAUTHORIZED.into_response();
+        attach_no_store_headers(&mut unauth);
+        unauth
+    } else {
+        let pen_res = state
+            .client
+            .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+            .await;
+        let payload = match pen_res {
+            Ok(val) => build_status_payload(&state, Some(&val), None),
+            Err(_) => build_status_payload(&state, None, None),
+        };
+        json_response(StatusCode::OK, payload)
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut resp);
+    resp
+}
+
+fn validate_provider(raw: &str, env: &AccountHttpEnv) -> Result<&'static str, Box<Response>> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "google" => Ok("google"),
+        "github" => {
+            if !env.is_github_enabled() {
+                return Err(Box::new(json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({
+                        "error": "oauth_provider_not_configured",
+                        "message": "GitHub sign-in is not configured on this host."
+                    }),
+                )));
+            }
+            Ok("github")
+        }
+        _ => Err(Box::new(json_response(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "unsupported_provider",
+                "message": "Supported providers are google and github."
+            }),
+        ))),
+    }
+}
+
+async fn post_login(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let mut resp = if !auth_ok(&headers, &state.ui_token) {
+        let mut unauth = StatusCode::UNAUTHORIZED.into_response();
+        attach_no_store_headers(&mut unauth);
+        unauth
+    } else {
+        match read_bounded_body(&headers, body, MAX_BODY_BYTES).await {
+            Err(r) => *r,
+            Ok(bytes) => match serde_json::from_slice::<LoginRequestBody>(&bytes) {
+                Err(_) => json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": "invalid_json", "message": "request body must be valid JSON" }),
+                ),
+                Ok(req) => match validate_provider(&req.provider, &state.env) {
+                    Err(r) => *r,
+                    Ok(provider) => {
+                        let login_url = match req.login_url.as_deref() {
+                            Some(raw) if !raw.trim().is_empty() => match validate_login_url(raw) {
+                                Ok(u) => u,
+                                Err(msg) => {
+                                    let mut r = json_response(
+                                        StatusCode::BAD_REQUEST,
+                                        json!({ "error": "invalid_login_url", "message": msg }),
+                                    );
+                                    attach_origin_cors(&state.http_guard, &headers, &mut r);
+                                    return r;
+                                }
+                            },
+                            _ => state.env.resolved_default_login_url(),
+                        };
+                        let pen_req = json!({
+                            "op": "account.login",
+                            "provider": provider,
+                            "loginUrl": login_url,
+                            "wait": false,
+                        });
+                        match state.client.call(pen_req, PEN_MUTATION_TIMEOUT).await {
+                            Err(err) => pen_error_response(err),
+                            Ok(val) => {
+                                let device_code = clean_str(val.get("deviceCode"), 512);
+                                let user_code = clean_str(val.get("userCode"), 64);
+                                let verification_uri = clean_str(val.get("verificationUri"), 512)
+                                    .filter(|u| {
+                                        url::Url::parse(u)
+                                            .is_ok_and(|p| matches!(p.scheme(), "https" | "http"))
+                                    });
+                                match (device_code, user_code, verification_uri) {
+                                    (
+                                        Some(device_code),
+                                        Some(user_code),
+                                        Some(verification_uri),
+                                    ) => {
+                                        let now_ms = SystemTime::now()
+                                            .duration_since(UNIX_EPOCH)
+                                            .map(|d| d.as_millis() as i64)
+                                            .unwrap_or(0);
+                                        let expires_at_ms = val
+                                            .get("expiresAtMs")
+                                            .or_else(|| val.get("expiresAt"))
+                                            .and_then(Value::as_i64)
+                                            .filter(|&ms| ms > 0)
+                                            .unwrap_or_else(|| {
+                                                let secs = val
+                                                    .get("expiresIn")
+                                                    .and_then(Value::as_i64)
+                                                    .filter(|&s| s > 0)
+                                                    .unwrap_or(600);
+                                                now_ms.saturating_add(secs.saturating_mul(1000))
+                                            });
+                                        let interval_sec = val
+                                            .get("intervalSec")
+                                            .or_else(|| val.get("interval"))
+                                            .and_then(Value::as_u64)
+                                            .and_then(|n| u32::try_from(n).ok())
+                                            .filter(|&n| n > 0)
+                                            .unwrap_or(5);
+                                        let resp_provider = clean_str(val.get("provider"), 32)
+                                            .map(|p| p.to_ascii_lowercase())
+                                            .unwrap_or_else(|| provider.to_owned());
+                                        json_response(
+                                            StatusCode::OK,
+                                            AccountLoginStartPayload {
+                                                provider: resp_provider,
+                                                device_code,
+                                                user_code,
+                                                verification_uri,
+                                                expires_at_ms,
+                                                interval_sec,
+                                            },
+                                        )
+                                    }
+                                    _ => json_response(
+                                        StatusCode::BAD_GATEWAY,
+                                        json!({
+                                            "error": "incomplete_device_flow",
+                                            "message": "Pen did not return a complete device authorization flow."
+                                        }),
+                                    ),
+                                }
+                            }
+                        }
+                    }
+                },
+            },
+        }
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut resp);
+    resp
+}
+
+async fn post_login_complete(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let mut resp = if !auth_ok(&headers, &state.ui_token) {
+        let mut unauth = StatusCode::UNAUTHORIZED.into_response();
+        attach_no_store_headers(&mut unauth);
+        unauth
+    } else {
+        match read_bounded_body(&headers, body, MAX_BODY_BYTES).await {
+            Err(r) => *r,
+            Ok(bytes) => match serde_json::from_slice::<LoginCompleteRequestBody>(&bytes) {
+                Err(_) => json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": "invalid_json", "message": "request body must be valid JSON" }),
+                ),
+                Ok(req) => match validate_provider(&req.provider, &state.env) {
+                    Err(r) => *r,
+                    Ok(provider) => {
+                        let device_code = req.device_code.trim();
+                        if device_code.is_empty()
+                            || device_code.len() > 512
+                            || device_code.chars().any(char::is_control)
+                        {
+                            let mut r = json_response(
+                                StatusCode::BAD_REQUEST,
+                                json!({
+                                    "error": "invalid_device_code",
+                                    "message": "deviceCode is required"
+                                }),
+                            );
+                            attach_origin_cors(&state.http_guard, &headers, &mut r);
+                            return r;
+                        }
+                        let login_url = match req.login_url.as_deref() {
+                            Some(raw) if !raw.trim().is_empty() => match validate_login_url(raw) {
+                                Ok(u) => u,
+                                Err(msg) => {
+                                    let mut r = json_response(
+                                        StatusCode::BAD_REQUEST,
+                                        json!({ "error": "invalid_login_url", "message": msg }),
+                                    );
+                                    attach_origin_cors(&state.http_guard, &headers, &mut r);
+                                    return r;
+                                }
+                            },
+                            _ => state.env.resolved_default_login_url(),
+                        };
+                        let pen_req = json!({
+                            "op": "account.login.complete",
+                            "provider": provider,
+                            "deviceCode": device_code,
+                            "loginUrl": login_url,
+                        });
+                        match state.client.call(pen_req, PEN_LOGIN_COMPLETE_TIMEOUT).await {
+                            Err(err) => pen_error_response(err),
+                            Ok(val) => {
+                                let payload =
+                                    build_status_payload(&state, Some(&val), Some(&login_url));
+                                json_response(StatusCode::OK, payload)
+                            }
+                        }
+                    }
+                },
+            },
+        }
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut resp);
+    resp
+}
+
+async fn post_redeem(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let mut resp = if !auth_ok(&headers, &state.ui_token) {
+        let mut unauth = StatusCode::UNAUTHORIZED.into_response();
+        attach_no_store_headers(&mut unauth);
+        unauth
+    } else {
+        match read_bounded_body(&headers, body, MAX_BODY_BYTES).await {
+            Err(r) => *r,
+            Ok(bytes) => match serde_json::from_slice::<RedeemRequestBody>(&bytes) {
+                Err(_) => json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": "invalid_json", "message": "request body must be valid JSON" }),
+                ),
+                Ok(req) => match normalize_early_access_code(&req.code) {
+                    None => json_response(
+                        StatusCode::BAD_REQUEST,
+                        json!({
+                            "error": "invalid_early_access_code",
+                            "message": "Invalid invite code. Expected GOAT-XXXX-XXXX."
+                        }),
+                    ),
+                    Some(code) => {
+                        let mut pen_req = json!({
+                            "op": "account.early_access.redeem",
+                            "code": code,
+                        });
+                        if let Some(raw) = req.login_url.as_deref().filter(|s| !s.trim().is_empty())
+                        {
+                            match validate_login_url(raw) {
+                                Ok(u) => {
+                                    pen_req["loginUrl"] = Value::String(u);
+                                }
+                                Err(msg) => {
+                                    let mut r = json_response(
+                                        StatusCode::BAD_REQUEST,
+                                        json!({ "error": "invalid_login_url", "message": msg }),
+                                    );
+                                    attach_origin_cors(&state.http_guard, &headers, &mut r);
+                                    return r;
+                                }
+                            }
+                        }
+                        match state.client.call(pen_req, PEN_MUTATION_TIMEOUT).await {
+                            Err(err) => pen_error_response(err),
+                            Ok(val) => {
+                                let ea = extract_early_access(&val).unwrap_or_default();
+                                let acct_id =
+                                    clean_str(val.get("accountId"), 128).unwrap_or_default();
+                                if let Ok(mut cache) = state.redeemed_cache.lock() {
+                                    *cache = Some((acct_id, ea.clone()));
+                                }
+                                let message = if ea.relay_allowed {
+                                    format!("Early access unlocked ({} tier).", ea.tier)
+                                } else {
+                                    format!("Early access status updated ({}).", ea.status)
+                                };
+                                json_response(
+                                    StatusCode::OK,
+                                    AccountRedeemPayload {
+                                        early_access: ea,
+                                        message,
+                                    },
+                                )
+                            }
+                        }
+                    }
+                },
+            },
+        }
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut resp);
+    resp
+}
+
+async fn post_logout(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let mut resp = if !auth_ok(&headers, &state.ui_token) {
+        let mut unauth = StatusCode::UNAUTHORIZED.into_response();
+        attach_no_store_headers(&mut unauth);
+        unauth
+    } else {
+        match read_bounded_body(&headers, body, MAX_BODY_BYTES).await {
+            Err(r) => *r,
+            Ok(_) => {
+                if let Ok(mut cache) = state.redeemed_cache.lock() {
+                    *cache = None;
+                }
+                match state
+                    .client
+                    .call(json!({ "op": "account.logout" }), PEN_MUTATION_TIMEOUT)
+                    .await
+                {
+                    Err(err) => pen_error_response(err),
+                    Ok(_) => {
+                        let payload = build_status_payload(&state, None, None);
+                        json_response(StatusCode::OK, payload)
+                    }
+                }
+            }
+        }
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut resp);
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+
+    struct MockPenClient {
+        handler: Box<dyn Fn(Value) -> Result<Value, PenAccountError> + Send + Sync>,
+    }
+
+    #[async_trait]
+    impl PenAccountClient for MockPenClient {
+        async fn call(&self, request: Value, _timeout: Duration) -> Result<Value, PenAccountError> {
+            (self.handler)(request)
+        }
+    }
+
+    async fn spawn_guarded_app(
+        client: Arc<dyn PenAccountClient>,
+        env: AccountHttpEnv,
+        token: &str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr: SocketAddr = listener.local_addr().unwrap();
+        let guard = HttpGuard::for_server(addr.port());
+        let app = router_with_client(client, env, token.to_owned(), guard.clone()).layer(
+            axum::middleware::from_fn_with_state(guard, crate::http_guard::middleware),
+        );
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), handle)
+    }
+
+    fn http_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_and_cross_origin_requests_are_rejected() {
+        let client = Arc::new(MockPenClient {
+            handler: Box::new(|_| Ok(json!({}))),
+        });
+        let (base, handle) = spawn_guarded_app(
+            client,
+            AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+            "secret-ui-token",
+        )
+        .await;
+        let http = http_client();
+
+        // 1. Missing Bearer token -> 401
+        let resp = http
+            .get(format!("{base}/api/account/status"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 2. Disallowed cross-origin Origin header -> 403 by HttpGuard
+        let resp = http
+            .get(format!("{base}/api/account/status"))
+            .header("origin", "https://evil.example")
+            .bearer_auth("secret-ui-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 3. Cross-site Sec-Fetch-Site without allowlisted Origin -> 403
+        let resp = http
+            .post(format!("{base}/api/account/logout"))
+            .header("sec-fetch-site", "cross-site")
+            .bearer_auth("secret-ui-token")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn status_auth_gate_flag_and_disabled_github_provider_503() {
+        let client = Arc::new(MockPenClient {
+            handler: Box::new(|_| Ok(json!({ "bound": false }))),
+        });
+        let (base, handle) = spawn_guarded_app(
+            client.clone(),
+            AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let http = http_client();
+
+        let resp = http
+            .get(format!("{base}/api/account/status"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["authenticated"], false);
+        assert_eq!(body["authGateRequired"], true);
+        assert_eq!(body["status"], "anonymous");
+        assert_eq!(body["loginUrl"], DEFAULT_LOGIN_URL);
+        assert_eq!(body["providers"]["google"], "enabled");
+        assert_eq!(body["providers"]["github"], "disabled");
+        assert!(body["account"].is_null());
+        assert!(body["earlyAccess"].is_null());
+
+        // Disabled GitHub returns 503 oauth_provider_not_configured.
+        let resp = http
+            .post(format!("{base}/api/account/login"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body(r#"{"provider":"github"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        let err_body: Value = resp.json().await.unwrap();
+        assert_eq!(err_body["error"], "oauth_provider_not_configured");
+        handle.abort();
+
+        // GOAT2_DISABLE_AUTH_GATE=1 flips authGateRequired -> false.
+        let (base_dis, handle_dis) = spawn_guarded_app(
+            client,
+            AccountHttpEnv::for_test(true, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let body: Value = http
+            .get(format!("{base_dis}/api/account/status"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["authenticated"], false);
+        assert_eq!(body["authGateRequired"], false);
+        handle_dis.abort();
+    }
+
+    #[tokio::test]
+    async fn login_redeem_logout_flow_strips_raw_jwts_and_enforces_allow_proxy_false() {
+        let signed_in = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signed_in_cb = signed_in.clone();
+        let client = Arc::new(MockPenClient {
+            handler: Box::new(move |req| match req.get("op").and_then(Value::as_str) {
+                Some("account.login") => Ok(json!({
+                    "provider": "google",
+                    "deviceCode": "dev_123",
+                    "userCode": "ABCD-EFGH",
+                    "verificationUri": "https://auth.trygoat.ai/device?code=ABCD-EFGH",
+                    "expiresAt": 1796560000000_i64,
+                    "interval": 5,
+                    "entitlement": "eyJhbGciOiJFZERTQSJ9.secret.sig"
+                })),
+                Some("account.login.complete") => {
+                    signed_in_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(json!({
+                        "provider": "google",
+                        "loginUrl": "https://auth.trygoat.ai",
+                        "entitlement": "eyJhbGciOiJFZERTQSJ9.secret.sig",
+                        "account": {
+                            "bound": true,
+                            "accountId": "acct_42",
+                            "provider": "google",
+                            "account_identities": [{
+                                "provider": "google",
+                                "email": "jun@trygoat.ai",
+                                "displayName": "Jun"
+                            }]
+                        }
+                    }))
+                }
+                Some("account.early_access.redeem") => Ok(json!({
+                    "accountId": "acct_42",
+                    "status": "early_access",
+                    "relayAllowed": true,
+                    "tier": "pro",
+                    "maxHosts": 15,
+                    "maxPhones": 5,
+                    "allowProxy": true,
+                    "capBytes": 1073741824000_u64,
+                    "entitlement": "eyJhbGciOiJFZERTQSJ9.rawjwt.shouldneverleak"
+                })),
+                Some("account.status") => {
+                    if signed_in_cb.load(std::sync::atomic::Ordering::SeqCst) {
+                        Ok(json!({
+                            "bound": true,
+                            "accountId": "acct_42",
+                            "provider": "google",
+                            "account_identities": [{
+                                "provider": "google",
+                                "email": "jun@trygoat.ai",
+                                "displayName": "Jun"
+                            }]
+                        }))
+                    } else {
+                        Ok(json!({ "bound": false }))
+                    }
+                }
+                Some("account.logout") => {
+                    signed_in_cb.store(false, std::sync::atomic::Ordering::SeqCst);
+                    Ok(json!({ "signedOut": true }))
+                }
+                other => Err(PenAccountError::Refused(format!("unexpected op {other:?}"))),
+            }),
+        });
+        let (base, handle) = spawn_guarded_app(
+            client,
+            AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let http = http_client();
+
+        // 1. Start device login
+        let resp = http
+            .post(format!("{base}/api/account/login"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body(r#"{"provider":"google"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let text_start = resp.text().await.unwrap();
+        assert!(!text_start.contains("eyJ"));
+        let start: Value = serde_json::from_str(&text_start).unwrap();
+        assert_eq!(start["deviceCode"], "dev_123");
+        assert_eq!(start["userCode"], "ABCD-EFGH");
+        assert_eq!(start["intervalSec"], 5);
+        assert_eq!(start["expiresAtMs"], 1796560000000_i64);
+
+        // 2. Complete device login
+        let resp = http
+            .post(format!("{base}/api/account/login/complete"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body(r#"{"provider":"google","deviceCode":"dev_123"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let text_complete = resp.text().await.unwrap();
+        assert!(!text_complete.contains("eyJ"));
+        let complete: Value = serde_json::from_str(&text_complete).unwrap();
+        assert_eq!(complete["authenticated"], true);
+        assert_eq!(complete["authGateRequired"], false);
+        assert_eq!(complete["account"]["accountId"], "acct_42");
+        assert_eq!(complete["account"]["email"], "jun@trygoat.ai");
+        assert_eq!(complete["earlyAccess"]["allowProxy"], false);
+
+        // 3. Redeem invite code (malformed rejected, valid succeeds with allowProxy=false & zero JWT)
+        let bad = http
+            .post(format!("{base}/api/account/redeem"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body(r#"{"code":"NOT-A-CODE"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let resp = http
+            .post(format!("{base}/api/account/redeem"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body(r#"{"code":"goat-ab12-cd34"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let text_redeem = resp.text().await.unwrap();
+        assert!(!text_redeem.contains("eyJ"));
+        let redeem: Value = serde_json::from_str(&text_redeem).unwrap();
+        assert_eq!(redeem["earlyAccess"]["status"], "earlyAccess");
+        assert_eq!(redeem["earlyAccess"]["relayAllowed"], true);
+        assert_eq!(redeem["earlyAccess"]["tier"], "pro");
+        assert_eq!(redeem["earlyAccess"]["maxHosts"], 15);
+        assert_eq!(redeem["earlyAccess"]["maxPhones"], 5);
+        assert_eq!(redeem["earlyAccess"]["allowProxy"], false);
+        assert_eq!(redeem["earlyAccess"]["monthlyCapBytes"], 1073741824000_u64);
+
+        // 4. Subsequent GET /api/account/status reflects redeemed early access
+        let status_after: Value = http
+            .get(format!("{base}/api/account/status"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status_after["earlyAccess"]["relayAllowed"], true);
+        assert_eq!(status_after["earlyAccess"]["allowProxy"], false);
+
+        // 5. Logout resets authenticated -> false
+        let resp = http
+            .post(format!("{base}/api/account/logout"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let logged_out: Value = resp.json().await.unwrap();
+        assert_eq!(logged_out["authenticated"], false);
+        assert_eq!(logged_out["authGateRequired"], true);
+        assert!(logged_out["account"].is_null());
+        assert!(logged_out["earlyAccess"].is_null());
+        handle.abort();
+    }
+}

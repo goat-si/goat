@@ -176,6 +176,7 @@ export interface GuardedContextHandle {
   readonly agentNavPages: WeakSet<Page>;
   beginAgentNavigation(page: Page, targetUrl?: string): () => void;
   attachPageGuard(page: Page): Promise<void>;
+  createHelperPage(): Promise<Page>;
   close(): Promise<void>;
 }
 
@@ -184,13 +185,16 @@ export async function createGuardedPlaywrightContext(
   options: {
     readonly viewport: { readonly width: number; readonly height: number };
     readonly allowLoopback: boolean;
+    readonly onPopupPage?: (popup: Page) => void;
   },
 ): Promise<GuardedContextHandle> {
-  const { allowLoopback } = options;
+  const { allowLoopback, onPopupPage } = options;
   const agentNavPages = new WeakSet<Page>();
   const pagesWithLoopbackHistory = new WeakSet<Page>();
   const authorizedLoopbackPorts = new Set<number>();
   let inFlightLoopbackNavs = 0;
+  const helperCreatedPages = new WeakSet<Page>();
+  const inFlightHelperPages = new Set<Promise<void>>();
   let context: BrowserContext | null = null;
 
   const hasAuthorizedLoopbackInContext = (): boolean => {
@@ -515,14 +519,46 @@ export async function createGuardedPlaywrightContext(
   };
 
   // Automatically guard page-created popups (window.open / target="_blank"); closes popup on failure.
-  // Helper-created pages share the exact same WeakMap setup promise and await it before returning.
+  // Distinguishes helper-created pages via exact object identity + opener() check (no counter race).
   activeContext.on("page", (popup) => {
-    void attachPageGuard(popup, true);
+    const guardPromise = attachPageGuard(popup, true);
+    void (async () => {
+      const opener = typeof popup.opener === "function" ? await popup.opener().catch(() => null) : null;
+      if (opener === null && inFlightHelperPages.size > 0) {
+        await Promise.all([...inFlightHelperPages]);
+      }
+      if (helperCreatedPages.has(popup)) return;
+      await guardPromise;
+      if (!guardClosed && !popup.isClosed()) {
+        try {
+          onPopupPage?.(popup);
+        } catch {
+          // Popup observer failure must never leave guard listeners broken.
+        }
+      }
+    })();
   });
 
   return {
     context: activeContext,
     agentNavPages,
+    async createHelperPage() {
+      let settled: () => void = () => undefined;
+      const inflight = new Promise<void>((resolve) => {
+        settled = resolve;
+      });
+      inFlightHelperPages.add(inflight);
+      let page: Page;
+      try {
+        page = await activeContext.newPage();
+        helperCreatedPages.add(page);
+      } finally {
+        inFlightHelperPages.delete(inflight);
+        settled();
+      }
+      await attachPageGuard(page, false);
+      return page;
+    },
     beginAgentNavigation(page, targetUrl) {
       agentNavPages.add(page);
       const loopbackPort = targetUrl !== undefined ? extractExplicitLoopbackPort(targetUrl) : null;

@@ -4448,6 +4448,32 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    /// Direct non-chat 1-click control of a thread's native provider goal (ChatGPT.app parity:
+    /// `thread/goal/set { origin: "user", status: "active" | "paused" }` and
+    /// `thread/goal/clear { origin: "user" }`). Never injects a user chat message, never sends
+    /// an empty `turn/start`, and never writes a synthetic assistant turn.
+    #[serde(deserialize_with = "closed_goal_control")]
+    #[schemars(extend("additionalProperties" = false))]
+    GoalControl {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        action: crate::GoalControlAction,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteMoreThreadCommands`; a host before it refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     /// Stop chosen agents of `threadId` (the parent): app-owned child threads and provider-native
     /// subagents, each fenced by the run the client saw (P3-A agents view). Closed like the other
     /// closed frames, with 1..=256 `targets`, each agent named once (a repeat refuses the frame).
@@ -6956,6 +6982,9 @@ impl ClientFrame {
             | Self::StopHeldTurn {
                 client_request_id, ..
             }
+            | Self::GoalControl {
+                client_request_id, ..
+            }
             | Self::StopAgents {
                 client_request_id, ..
             }
@@ -7959,6 +7988,17 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "StopHeldTurnOutcome")]
     pub stop_held_turn_outcome: Option<StopHeldTurnOutcome>,
+    // Boxed like the other struct payloads here: `CommandValue` is held by value in many debug
+    // async frames on the command path, so every inline byte costs stack ~180 times over.
+    /// Result of `goal_control`: updated native thread goal and clear flag.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::GoalControlResult")]
+    pub goal_control: Option<Box<crate::GoalControlResult>>,
     /// Result of `memory_list_files`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -10932,6 +10972,10 @@ closed_frame!(closed_stop_held_turn, (String, String, ThreadId, String, Option<c
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(deserialize_with = "client_frame_id")] native_turn_id: String,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.native_turn_id, r.machine));
+closed_frame!(closed_goal_control, (String, String, ThreadId, crate::GoalControlAction, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, action: crate::GoalControlAction,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.action, r.machine));
 closed_frame!(closed_stop_agents, (String, String, ThreadId, Option<crate::MachineRef>, Vec<crate::StopAgentTarget>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(deserialize_with = "crate::stop_agents::targets")] targets: Vec<crate::StopAgentTarget>

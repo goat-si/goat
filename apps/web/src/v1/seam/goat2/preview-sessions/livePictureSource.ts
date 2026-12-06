@@ -5,10 +5,13 @@ import {
   PREVIEW_FRAME_MAX_WIDTH,
   PREVIEW_FRAME_MIN_INTERVAL_MS,
   type AgentCursorSnapshot,
+  type LiveViewControlState,
   type PreviewFrameEvent,
+  type PreviewFrameSurface,
 } from "@goat2/contracts-rs";
 import type { PreviewSessionFrameEvent } from "@goat/contracts";
 import type { HostClient } from "../../../../host/client.ts";
+import { hostAuthToken, hostHttpBase } from "../../../../host/hostHttpBase.ts";
 
 const MAX_PRIVATE_CARDS = 256;
 /** Remembers cards that received a `private` refusal across stack unmount/remount cycles. */
@@ -88,6 +91,8 @@ export function useDocumentVisible(doc: Document | undefined = typeof document =
 export interface LivePreviewTarget {
   readonly cardId?: string | undefined;
   readonly threadId: string;
+  readonly surface?: PreviewFrameSurface | undefined;
+  readonly tabId?: string | undefined;
   readonly bundleId?: string | undefined;
   readonly target?: string | undefined;
 }
@@ -117,11 +122,15 @@ export function useLiveDesktopFrame(
   const [state, setState] = useState(EMPTY_FRAME_STATE);
   const cardId = target?.cardId;
   const threadId = target?.threadId ?? null;
+  const surface = target?.surface;
+  const tabId = target?.tabId;
   const bundleId = target?.bundleId;
   const label = target?.target;
   const maxWidth = options.maxWidth ?? PREVIEW_FRAME_MAX_WIDTH;
   const frameIntervalMs = options.frameIntervalMs ?? PREVIEW_FRAME_MIN_INTERVAL_MS;
-  const key = target ? `${cardId ?? ""}\0${target.threadId}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}` : null;
+  const key = target
+    ? `${cardId ?? ""}\0${target.threadId}\0${surface ?? ""}\0${tabId ?? ""}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}`
+    : null;
   const subKey = watching && client && threadId && typeof client.subscribePreviewFrames === "function" ? key : null;
 
   // oxlint-disable-next-line goat/react-effect-budget -- subscribes to external host preview_frame WebSocket stream while visible
@@ -131,6 +140,8 @@ export function useLiveDesktopFrame(
     const unsubscribe = client.subscribePreviewFrames(
       {
         threadId,
+        ...(surface === "browser" ? { surface } : {}),
+        ...(surface === "browser" && tabId ? { tabId } : {}),
         ...(bundleId ? { bundleId } : {}),
         ...(label ? { target: label } : {}),
         maxWidth,
@@ -151,7 +162,7 @@ export function useLiveDesktopFrame(
       unsubscribe();
       setState((prev) => (prev.client === client && prev.subKey === subKey ? EMPTY_FRAME_STATE : prev));
     };
-  }, [client, subKey, cardId, threadId, bundleId, label, maxWidth, frameIntervalMs]);
+  }, [client, subKey, cardId, threadId, surface, tabId, bundleId, label, maxWidth, frameIntervalMs]);
 
   return subKey !== null && state.subKey === subKey && state.client === client ? state.event : null;
 }
@@ -316,4 +327,379 @@ export function useObservedCursorTimestamp(snapshot: AgentCursorSnapshot | null)
   }, [snapshot]);
 
   return tracked.snapshot === snapshot ? tracked.observedAt : null;
+}
+
+export interface LiveViewControlTarget {
+  readonly threadId: string;
+  readonly surface: PreviewFrameSurface;
+  readonly tabId?: string | undefined;
+}
+
+interface LiveViewControlBucket {
+  readonly listeners: Set<() => void>;
+  readonly states: Map<string, LiveViewControlState>;
+  readonly subscribe: (listener: () => void) => () => void;
+  offControl: (() => void) | null;
+  offConn: (() => void) | null;
+  lastEpoch: number;
+}
+
+const liveViewBuckets = new WeakMap<HostClient, LiveViewControlBucket>();
+
+function liveViewControlKey(threadId: string, surface: PreviewFrameSurface, tabId?: string): string {
+  return `${threadId}\0${surface}\0${tabId ?? ""}`;
+}
+
+function getLiveViewBucket(client: HostClient): LiveViewControlBucket {
+  let bucket = liveViewBuckets.get(client);
+  if (!bucket) {
+    const created: LiveViewControlBucket = {
+      listeners: new Set(),
+      states: new Map(),
+      offControl: null,
+      offConn: null,
+      lastEpoch: typeof client.getPreviewDisconnectEpoch === "function" ? client.getPreviewDisconnectEpoch() : 0,
+      subscribe: (listener) => {
+        if (typeof client.subscribeLiveViewControl !== "function") return () => undefined;
+        created.listeners.add(listener);
+        if (created.offControl === null) {
+          created.offControl = client.subscribeLiveViewControl((control) => {
+            const controlKey = liveViewControlKey(control.threadId, control.surface, control.tabId);
+            created.states.set(controlKey, control);
+            notifyLiveViewBucket(created);
+          });
+          created.offConn = client.subscribe(() => {
+            const epoch = typeof client.getPreviewDisconnectEpoch === "function" ? client.getPreviewDisconnectEpoch() : 0;
+            const open = client.getSnapshot().connection === "open";
+            if (!open || epoch !== created.lastEpoch) {
+              created.lastEpoch = epoch;
+              if (created.states.size > 0) {
+                created.states.clear();
+                notifyLiveViewBucket(created);
+              }
+            }
+          });
+        }
+        return () => {
+          created.listeners.delete(listener);
+          if (created.listeners.size === 0) {
+            created.offControl?.();
+            created.offConn?.();
+            created.offControl = null;
+            created.offConn = null;
+          }
+        };
+      },
+    };
+    liveViewBuckets.set(client, created);
+    bucket = created;
+  }
+  return bucket;
+}
+
+function notifyLiveViewBucket(bucket: LiveViewControlBucket): void {
+  for (const listener of bucket.listeners) listener();
+}
+
+/**
+ * External-store subscription to authoritative `live_view_control_changed` updates for one
+ * `(threadId, surface, tabId)` target (0 useEffect hooks; resets cleanly on WS disconnect).
+ */
+export function useLiveViewControl(
+  client: HostClient | null,
+  target: LiveViewControlTarget | null,
+): LiveViewControlState | null {
+  const key = target ? liveViewControlKey(target.threadId, target.surface, target.tabId) : null;
+  const subscribe = client && key ? getLiveViewBucket(client).subscribe : noopSubscribe;
+  return useSyncExternalStore(
+    subscribe,
+    () => {
+      if (!client || !key) return null;
+      const bucket = liveViewBuckets.get(client);
+      if (!bucket) return null;
+      return (
+        bucket.states.get(key) ??
+        (target?.tabId ? bucket.states.get(liveViewControlKey(target.threadId, target.surface)) : undefined) ??
+        null
+      );
+    },
+    () => null,
+  );
+}
+
+export interface LiveDevicePreviewTarget {
+  readonly deviceId: string;
+  readonly hostId?: string | undefined;
+  readonly platform?: "ios" | "android" | undefined;
+  readonly physical?: boolean | undefined;
+}
+
+export interface LiveDeviceFrame {
+  readonly src: string;
+  readonly capturedAt: number;
+}
+
+const DEVICE_PREVIEW_INTERVAL_MS = 1_500;
+const DEVICE_PREVIEW_MAX_FAILURES = 3;
+export const DEVICE_PREVIEW_FETCH_TIMEOUT_MS = 10_000;
+const EMPTY_LIVE_DEVICE_FRAME: LiveDeviceFrame | null = null;
+
+interface DeviceFrameBucket {
+  readonly key: string;
+  readonly target: LiveDevicePreviewTarget;
+  readonly listeners: Set<() => void>;
+  frame: LiveDeviceFrame | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  abort: AbortController | null;
+  running: boolean;
+  consecutiveFailures: number;
+  generation: number;
+}
+
+const deviceFrameBuckets = new Map<string, DeviceFrameBucket>();
+
+function revokeObjectUrl(url: string | null | undefined): void {
+  if (url && url.startsWith("blob:") && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function deviceFrameKey(target: LiveDevicePreviewTarget): string {
+  return `${target.hostId ?? "local"}\0${target.platform ?? "ios"}\0${target.physical ? "1" : "0"}\0${target.deviceId}`;
+}
+
+export function buildDevicePreviewScreenshotRequest(
+  httpBase: string,
+  target: LiveDevicePreviewTarget,
+): { readonly url: string; readonly method: "GET" | "POST" } {
+  const base = httpBase.replace(/\/+$/u, "");
+  if (target.physical && (target.platform ?? "ios") === "ios") {
+    return {
+      url: `${base}/api/device/physical-ios/${encodeURIComponent(target.deviceId)}/screenshot`,
+      method: "GET",
+    };
+  }
+  const vendor = (target.platform ?? "ios") === "ios" ? "serve-sim" : "serve-emu";
+  return {
+    url: `${base}/api/device-hub/vendor/${vendor}/api/screenshot?device=${encodeURIComponent(target.deviceId)}`,
+    method: "POST",
+  };
+}
+
+function notifyDeviceBucket(bucket: DeviceFrameBucket): void {
+  for (const listener of bucket.listeners) listener();
+}
+
+function stopDeviceBucket(bucket: DeviceFrameBucket): void {
+  bucket.generation += 1;
+  bucket.running = false;
+  if (bucket.timer !== null) {
+    clearTimeout(bucket.timer);
+    bucket.timer = null;
+  }
+  if (bucket.abort !== null) {
+    bucket.abort.abort();
+    bucket.abort = null;
+  }
+  if (bucket.frame !== null) {
+    revokeObjectUrl(bucket.frame.src);
+    bucket.frame = null;
+  }
+  bucket.consecutiveFailures = 0;
+}
+
+function scheduleDevicePoll(bucket: DeviceFrameBucket, gen: number): void {
+  if (!bucket.running || bucket.generation !== gen || bucket.listeners.size === 0) return;
+  bucket.timer = setTimeout(() => {
+    bucket.timer = null;
+    void pollDeviceOnce(bucket, gen);
+  }, DEVICE_PREVIEW_INTERVAL_MS);
+}
+
+async function pollDeviceOnce(bucket: DeviceFrameBucket, gen: number): Promise<void> {
+  if (!bucket.running || bucket.generation !== gen || bucket.listeners.size === 0) return;
+  const httpBase = hostHttpBase();
+  if (!httpBase || typeof fetch !== "function") {
+    scheduleDevicePoll(bucket, gen);
+    return;
+  }
+  const token = hostAuthToken();
+  const req = buildDevicePreviewScreenshotRequest(httpBase, bucket.target);
+  const outerAbort = typeof AbortController === "function" ? new AbortController() : null;
+  bucket.abort = outerAbort;
+  const requestAbort = typeof AbortController === "function" ? new AbortController() : null;
+  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearTimeoutTimer = () => {
+    if (timeoutTimer !== null) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+  };
+  const onOuterAbort = () => {
+    clearTimeoutTimer();
+    requestAbort?.abort(outerAbort?.signal.reason);
+  };
+  if (outerAbort && requestAbort) {
+    if (outerAbort.signal.aborted) {
+      requestAbort.abort(outerAbort.signal.reason);
+    } else {
+      outerAbort.signal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+  }
+  if (requestAbort && !requestAbort.signal.aborted) {
+    timeoutTimer = setTimeout(() => {
+      timeoutTimer = null;
+      requestAbort.abort(new Error("Device preview screenshot request timed out"));
+    }, DEVICE_PREVIEW_FETCH_TIMEOUT_MS);
+  }
+  try {
+    const response = await fetch(req.url, {
+      method: req.method,
+      ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+      ...(requestAbort ? { signal: requestAbort.signal } : {}),
+    });
+    if (!bucket.running || bucket.generation !== gen) return;
+    if (!response.ok) {
+      bucket.consecutiveFailures += 1;
+      if (bucket.consecutiveFailures >= DEVICE_PREVIEW_MAX_FAILURES && bucket.frame !== null) {
+        revokeObjectUrl(bucket.frame.src);
+        bucket.frame = null;
+        notifyDeviceBucket(bucket);
+      }
+      scheduleDevicePoll(bucket, gen);
+      return;
+    }
+    const contentType = response.headers.get("content-type") ?? "image/png";
+    const bytes = await response.arrayBuffer();
+    if (!bucket.running || bucket.generation !== gen) return;
+    if (bytes.byteLength === 0) {
+      scheduleDevicePoll(bucket, gen);
+      return;
+    }
+    const blob = new Blob([bytes], { type: contentType.startsWith("image/") ? contentType : "image/png" });
+    const nextUrl = typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+      ? URL.createObjectURL(blob)
+      : null;
+    if (!nextUrl) {
+      scheduleDevicePoll(bucket, gen);
+      return;
+    }
+    const prevUrl = bucket.frame?.src;
+    bucket.consecutiveFailures = 0;
+    bucket.frame = { src: nextUrl, capturedAt: Date.now() };
+    revokeObjectUrl(prevUrl);
+    notifyDeviceBucket(bucket);
+  } catch {
+    if (!bucket.running || bucket.generation !== gen) return;
+    bucket.consecutiveFailures += 1;
+    if (bucket.consecutiveFailures >= DEVICE_PREVIEW_MAX_FAILURES && bucket.frame !== null) {
+      revokeObjectUrl(bucket.frame.src);
+      bucket.frame = null;
+      notifyDeviceBucket(bucket);
+    }
+  } finally {
+    clearTimeoutTimer();
+    outerAbort?.signal.removeEventListener("abort", onOuterAbort);
+    if (bucket.abort === outerAbort) bucket.abort = null;
+  }
+  scheduleDevicePoll(bucket, gen);
+}
+
+function subscribeDeviceFrame(
+  key: string,
+  target: LiveDevicePreviewTarget,
+  listener: () => void,
+): () => void {
+  let bucket = deviceFrameBuckets.get(key);
+  if (!bucket) {
+    bucket = {
+      key,
+      target,
+      listeners: new Set(),
+      frame: null,
+      timer: null,
+      abort: null,
+      running: false,
+      consecutiveFailures: 0,
+      generation: 0,
+    };
+    deviceFrameBuckets.set(key, bucket);
+  }
+  bucket.listeners.add(listener);
+  if (!bucket.running) {
+    bucket.running = true;
+    const gen = ++bucket.generation;
+    void pollDeviceOnce(bucket, gen);
+  }
+  return () => {
+    bucket.listeners.delete(listener);
+    if (bucket.listeners.size === 0) {
+      stopDeviceBucket(bucket);
+      if (deviceFrameBuckets.get(key) === bucket) {
+        deviceFrameBuckets.delete(key);
+      }
+    }
+  };
+}
+
+function createDeviceFrameSubscriber(
+  key: string,
+  target: LiveDevicePreviewTarget,
+): (listener: () => void) => () => void {
+  const snapshotTarget: LiveDevicePreviewTarget = {
+    deviceId: target.deviceId,
+    hostId: target.hostId,
+    platform: target.platform,
+    physical: target.physical,
+  };
+  return (listener) => subscribeDeviceFrame(key, snapshotTarget, listener);
+}
+
+/**
+ * Streams live portrait device screenshots for a visible local device preview card via
+ * `useSyncExternalStore` (0 useEffect hooks; pure render/snapshot reads without mutating
+ * module state before commit; aborts and revokes blob URLs on unmount/hide).
+ */
+export function useLiveDeviceFrame(
+  target: LiveDevicePreviewTarget | null,
+  watching: boolean,
+): LiveDeviceFrame | null {
+  const activeTarget =
+    watching &&
+    target &&
+    target.deviceId.length > 0 &&
+    (target.hostId === undefined || target.hostId === "local")
+      ? target
+      : null;
+  const key = activeTarget ? deviceFrameKey(activeTarget) : null;
+  const [subState, setSubState] = useState<{
+    readonly key: string | null;
+    readonly subscribe: (listener: () => void) => () => void;
+  }>(() => ({
+    key,
+    subscribe: activeTarget && key !== null ? createDeviceFrameSubscriber(key, activeTarget) : noopSubscribe,
+  }));
+  let subscribe = subState.subscribe;
+  if (subState.key !== key) {
+    subscribe = activeTarget && key !== null ? createDeviceFrameSubscriber(key, activeTarget) : noopSubscribe;
+    setSubState({ key, subscribe });
+  }
+  return useSyncExternalStore(
+    subscribe,
+    () => (key !== null ? (deviceFrameBuckets.get(key)?.frame ?? EMPTY_LIVE_DEVICE_FRAME) : EMPTY_LIVE_DEVICE_FRAME),
+    () => EMPTY_LIVE_DEVICE_FRAME,
+  );
+}
+
+/** Reset module-level live device preview buckets between unit tests. */
+export function resetLiveDeviceFramesForTests(): void {
+  for (const bucket of deviceFrameBuckets.values()) {
+    stopDeviceBucket(bucket);
+  }
+  deviceFrameBuckets.clear();
+}
+
+/** Read-only count of active module-level device frame buckets for unit tests. */
+export function getLiveDeviceFrameBucketCountForTests(): number {
+  return deviceFrameBuckets.size;
 }

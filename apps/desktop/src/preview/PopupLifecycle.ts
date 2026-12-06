@@ -27,6 +27,8 @@
  * SOFTWARE.
  */
 
+import { attachAgentEgressGuard, checkAgentPopupOpenUrl, type AgentEgressOptions } from "./automation/egressGuard.ts";
+
 const MAX_LIVE_POPUPS = 4;
 const MAX_POPUP_DEPTH = 4;
 const MAX_POPUPS_PER_DOCUMENT = 16;
@@ -236,6 +238,12 @@ export interface PreviewPopupLifecycleOptions {
   readonly openerTabId?: string;
   /** Returns true when the opener tab is agent-owned or backgrounded (never steal OS focus). */
   readonly isAgentOrBackground?: () => boolean;
+  /** Returns true when the opener tab is agent-owned (enforces full egress guard on popup open/nav/subresources). */
+  readonly isAgent?: () => boolean;
+  /** Authorized canonical loopback origin for same-origin loopback gating on agent popups. */
+  readonly getAllowedLoopbackOrigin?: () => string | null;
+  readonly egress?: Pick<AgentEgressOptions, "lookup" | "failClosedOnDnsError">;
+  readonly onEgressBlocked?: (url: string, reason: string) => void;
   /** Registry exposing managed child popups to listTabs()/tab(). */
   readonly registry?: ManagedPopupRegistry;
   /**
@@ -386,6 +394,14 @@ export const createPreviewPopupLifecycle = (
       // origins for provider -> consent -> callback; Chromium enforces SOP.
       if (!isBlankPopupUrl(url) && !popupWebOrigin(url)) event.preventDefault();
     };
+    const disposeEgress = attachAgentEgressGuard(contents as never, {
+      isAgent: () => options?.isAgent?.() === true,
+      ...(options?.getAllowedLoopbackOrigin ? { getAllowedLoopbackOrigin: options.getAllowedLoopbackOrigin } : {}),
+      fallbackOriginUrl: inheritedOrigin,
+      ...(options?.egress?.lookup ? { lookup: options.egress.lookup } : {}),
+      failClosedOnDnsError: options?.egress?.failClosedOnDnsError ?? true,
+      ...(options?.onEgressBlocked ? { onBlocked: options.onEgressBlocked } : {}),
+    });
     const closed = () => {
       const current = popups.get(tabId);
       if (!current) return;
@@ -403,6 +419,11 @@ export const createPreviewPopupLifecycle = (
       }
     };
     const detach = () => {
+      try {
+        disposeEgress();
+      } catch {
+        // Ignore egress detach errors on destroyed popup WebContents.
+      }
       try {
         contents.off("will-navigate", blockUnsafeNavigation);
         contents.off("will-redirect", blockUnsafeNavigation);
@@ -480,6 +501,17 @@ export const createPreviewPopupLifecycle = (
       creations >= MAX_POPUPS_PER_DOCUMENT
     ) {
       return { action: "deny" };
+    }
+    if (options?.isAgent?.() === true && !isBlankPopupUrl(details.url)) {
+      const sourceUrl = isBlankPopupUrl(source.getURL()) ? (inheritedOrigin ?? "") : source.getURL();
+      const verdict = checkAgentPopupOpenUrl(details.url, {
+        sourceUrl,
+        allowedLoopbackOrigin: options.getAllowedLoopbackOrigin?.() ?? null,
+      });
+      if (!verdict.allowed) {
+        options.onEgressBlocked?.(details.url, verdict.reason);
+        return { action: "deny" };
+      }
     }
     creations += 1;
     const hidden = options?.isAgentOrBackground?.() === true;

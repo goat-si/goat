@@ -51,6 +51,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@goat2/bot-face": "workspace:*",
     "@clerk/expo": "catalog:",
     "@clerk/expo-native-components": "0.4.0",
     "@codemirror/commands": "6.11.1",

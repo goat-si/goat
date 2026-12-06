@@ -61,11 +61,12 @@ export type ThreadSettingsSessionProps = {
   readonly onPromptChange: (prompt: string) => void;
   readonly reportedModelSelection?: ModelSelection | null;
   readonly onSelectModel: (option: ModelOption) => void;
+  readonly inheritedModelChoice?: { readonly label: string; readonly selected: boolean; readonly select: () => void } | undefined;
   readonly restoreSelection?: (selection: ModelSelection) => ModelSelection;
   readonly optionDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
-  readonly runtimeMode: RuntimeMode;
-  readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  readonly runtimeMode: RuntimeMode | null;
+  readonly onUpdateRuntimeMode?: ((mode: RuntimeMode) => void) | undefined;
   readonly interactionMode?: ProviderInteractionMode;
   readonly onUpdateInteractionMode?: ((mode: ProviderInteractionMode) => void) | undefined;
 };
@@ -84,9 +85,9 @@ export type ThreadSettingsSessionValue = {
   readonly pendingHiddenKeys: ReadonlySet<string>;
   readonly manageHidden: boolean;
   readonly setManageHidden: (value: boolean) => void;
-  readonly runtimeMode: RuntimeMode;
+  readonly runtimeMode: RuntimeMode | null;
   readonly runtimeModeChoices: ReturnType<typeof runtimeModeChoicesForSupportedModes>;
-  readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  readonly onUpdateRuntimeMode?: ((mode: RuntimeMode) => void) | undefined;
   readonly interactionMode?: ProviderInteractionMode;
   readonly onUpdateInteractionMode?: ((mode: ProviderInteractionMode) => void) | undefined;
   readonly descriptors: ReadonlyArray<ProviderOptionDescriptor>;
@@ -102,6 +103,7 @@ export type ThreadSettingsSessionValue = {
   readonly isApplied: (option: ModelOption) => boolean;
   /** Applies the model now; false when it cannot be used. */
   readonly selectModel: (option: ModelOption) => boolean;
+  readonly inheritedModelChoice?: ThreadSettingsSessionProps["inheritedModelChoice"];
   readonly setFavoritesOnly: (favoritesOnly: boolean) => void;
   readonly setProviderFilter: (providerKey: string | null) => void;
   readonly setSearchQuery: (query: string) => void;
@@ -284,13 +286,15 @@ export function ThreadSettingsSessionProvider(
   const [providerExpansionOverrides, setProviderExpansionOverrides] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const isApplied = (option: ModelOption) =>
+  const matchesSelection = (option: ModelOption) =>
     option.selection.instanceId === props.selectedModel?.instanceId &&
     option.selection.model === props.selectedModel.model;
+  const isApplied = (option: ModelOption) =>
+    !props.inheritedModelChoice?.selected && matchesSelection(option);
   const descriptors = props.optionDescriptors;
   const promptTraits = getPromptControlledTraits(descriptors, props.prompt);
   const findApplied = (groups: ReadonlyArray<ProviderGroup>) =>
-    groups.flatMap((group) => group.models).find((option) => isApplied(option));
+    groups.flatMap((group) => group.models).find((option) => matchesSelection(option));
   const appliedModel =
     findApplied(providerGroups) ??
     (config && props.selectedModel
@@ -310,7 +314,7 @@ export function ThreadSettingsSessionProvider(
   const runtimeModeChoices = runtimeModeChoicesForSupportedModes(
     appliedModel?.supportedRuntimeModes,
   );
-  const compatibleRuntimeMode = compatibleRuntimeModeForChoices(
+  const compatibleRuntimeMode = props.runtimeMode === null ? null : compatibleRuntimeModeForChoices(
     props.runtimeMode,
     runtimeModeChoices,
   );
@@ -379,7 +383,7 @@ export function ThreadSettingsSessionProvider(
     setManageHidden,
     toggleHidden,
     pendingHiddenKeys,
-    runtimeMode: compatibleRuntimeMode,
+    runtimeMode: props.onUpdateRuntimeMode ? compatibleRuntimeMode : props.runtimeMode,
     runtimeModeChoices,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
     interactionMode: props.interactionMode,
@@ -398,6 +402,7 @@ export function ThreadSettingsSessionProvider(
     applyOptionChange,
     isApplied,
     selectModel,
+    inheritedModelChoice: props.inheritedModelChoice,
     setFavoritesOnly,
     setProviderFilter,
     setSearchQuery,

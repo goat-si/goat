@@ -5,8 +5,10 @@ import {
   effectiveHomeMode,
   mobileGoatBotKnown,
   mobileGoatBotDetailOpen,
+  mobileGoatBotSelection,
   mobileGoatBotWorkspaceVisible,
   pickMobileGoatBotEnvironment,
+  pickMobileGoatBotFailoverTarget,
   pickMobileGoatBotHomeEnvironment,
 } from "./goatBotHomeMode";
 
@@ -111,6 +113,72 @@ describe("mobile GOAT Bot home mode", () => {
     expect(picked).toBe(pickGoatBotEnvironment([older, newer], botRef));
     // With no Home-capable computer, the saved bot keeps its computer as before.
     expect(pickMobileGoatBotHomeEnvironment([older, environment("other")], botRef)).toBe(older);
+  });
+});
+
+describe("mobile GOAT Bot offline failover", () => {
+  const pro = environment("cached", { label: "MacBook Pro", connected: false });
+  const studio = environment("studio", { label: "Mac Studio" });
+  const mini = environment("mini", { label: "Mac mini" });
+
+  it("offers a connected bot computer when the bot's own computer is offline", () => {
+    expect(pickMobileGoatBotFailoverTarget([pro, studio, mini], pro.environmentId)).toBe(mini);
+    expect(pickMobileGoatBotFailoverTarget([pro, studio], pro.environmentId)).toBe(studio);
+  });
+
+  it("prefers the Pool's active brain when the fleet advertises one", () => {
+    expect(
+      pickMobileGoatBotFailoverTarget([pro, studio, mini], pro.environmentId, studio.environmentId),
+    ).toBe(studio);
+    // A brain that is offline or cannot run the bot is no target; the usual choice stands.
+    const oldBrain = environment("old", { label: "A", supportsChannelLedger: false });
+    expect(
+      pickMobileGoatBotFailoverTarget([pro, oldBrain, mini], pro.environmentId, oldBrain.environmentId),
+    ).toBe(mini);
+  });
+
+  it("offers nothing while the bot's computer is connected or no other can take it", () => {
+    const online = environment("cached", { label: "MacBook Pro" });
+    expect(pickMobileGoatBotFailoverTarget([online, studio], online.environmentId)).toBeNull();
+    const refused = environment("refused", { refused: true });
+    const unsupported = environment("old", { supportsChannelLedger: false });
+    const offline = environment("asleep", { connected: false });
+    expect(
+      pickMobileGoatBotFailoverTarget([pro, refused, unsupported, offline], pro.environmentId),
+    ).toBeNull();
+    expect(pickMobileGoatBotFailoverTarget([studio], null)).toBeNull();
+  });
+
+  it("lets a hand-picked computer win over the saved bot until a bot is confirmed there", () => {
+    // Switched away from the offline MacBook Pro: its chat is not handed to the Mac Studio.
+    expect(
+      mobileGoatBotSelection({ goatBotRef: botRef, goatBotEnvironmentId: studio.environmentId }),
+    ).toEqual({ botRef: null, pickedEnvironmentId: studio.environmentId });
+    // Once the Mac Studio confirms its own bot, that bot is the saved one again.
+    const studioBot = { ...botRef, environmentId: studio.environmentId };
+    expect(
+      mobileGoatBotSelection({ goatBotRef: studioBot, goatBotEnvironmentId: studio.environmentId }),
+    ).toEqual({ botRef: studioBot, pickedEnvironmentId: null });
+    expect(mobileGoatBotSelection({ goatBotRef: botRef })).toEqual({
+      botRef,
+      pickedEnvironmentId: null,
+    });
+    expect(mobileGoatBotSelection({})).toEqual({ botRef: null, pickedEnvironmentId: null });
+  });
+
+  it("opens the hand-picked computer, even while it reconnects, and only on explicit pick", () => {
+    const offlineStudio = environment("studio", { label: "Mac Studio", connected: false });
+    expect(pickMobileGoatBotEnvironment([pro, mini, offlineStudio], null, studio.environmentId)).toBe(
+      offlineStudio,
+    );
+    expect(
+      pickMobileGoatBotHomeEnvironment([pro, mini, studio], null, studio.environmentId),
+    ).toBe(studio);
+    // A pick this device does not list (removed, or the catalog still loading after a restart)
+    // owns the bot like a saved one: no other computer is chosen, and none would save its bot.
+    expect(pickMobileGoatBotEnvironment([pro, mini], null, studio.environmentId)).toBeNull();
+    expect(pickMobileGoatBotEnvironment([], null, studio.environmentId)).toBeNull();
+    expect(pickMobileGoatBotHomeEnvironment([pro, mini], null, studio.environmentId)).toBeNull();
   });
 });
 

@@ -535,7 +535,14 @@ async fn an_approval_card_is_answered_once_by_an_allowed_person_in_its_own_threa
         .iter()
         .map(|b| b["action_id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["goat_request_approve", "goat_request_deny"]);
+    assert_eq!(
+        ids,
+        [
+            "goat_request_approve",
+            "goat_request_approve_session",
+            "goat_request_deny"
+        ]
+    );
     let value = buttons[0]["value"].as_str().unwrap().to_owned();
     let request_id = serde_json::from_str::<Value>(&value).unwrap()["r"]
         .as_str()
@@ -628,6 +635,182 @@ async fn an_approval_card_is_answered_once_by_an_allowed_person_in_its_own_threa
     ));
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(h.calls("slack/update_message").len(), 1);
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approval_cards_omit_and_refuse_session_grant_when_disallowed() {
+    let (h, rt, lease_seq) = connected(held()).await;
+
+    // 1. Engine approval whose ApprovalRequest.options explicitly excludes AcceptForSession.
+    let root_opts = "1700000801.000100";
+    let thread_opts = ask_bot(&h, &rt, lease_seq, "EvCardNoSess1", root_opts).await;
+    let turn_id = turn_of(&h, &thread_opts).await;
+    let item_id = ItemId::new("item-approval-no-session");
+    let mut item = assistant_item(&thread_opts, &item_id, &turn_id, "");
+    item.body = TurnItemBody::ApprovalRequest {
+        request_id: RequestId::new("rq-no-session"),
+        request_kind: goat2_contracts::ProviderRequestKind::McpElicitation,
+        prompt: Some("Approve single MCP action".into()),
+        reason: None,
+        options: Some(vec![
+            goat2_contracts::ApprovalOption {
+                decision: goat2_contracts::ApprovalDecision::Accept,
+                label: "Approve".into(),
+                warning: None,
+            },
+            goat2_contracts::ApprovalOption {
+                decision: goat2_contracts::ApprovalDecision::Decline,
+                label: "Decline".into(),
+                warning: None,
+            },
+        ]),
+    };
+    assert!(h.engine.emit(
+        &thread_opts,
+        EngineEvent::RequestOpened {
+            turn_id,
+            key: "k-no-session".into(),
+            item_id: Some(item_id),
+            kind: RequestKind::Approval,
+            summary: "Approve single MCP action".into(),
+            item: Some(Box::new(item)),
+        },
+    ));
+    let card_opts = wait_for(|| {
+        h.calls("slack/post")
+            .into_iter()
+            .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root_opts)
+    })
+    .await;
+    let buttons = card_opts["blocks"][1]["elements"].as_array().unwrap();
+    let ids: Vec<&str> = buttons
+        .iter()
+        .map(|b| b["action_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["goat_request_approve", "goat_request_deny"]);
+    let value_opts = buttons[0]["value"].as_str().unwrap().to_owned();
+    let req_opts = serde_json::from_str::<Value>(&value_opts).unwrap()["r"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for(|| rt.agent.card(&req_opts)).await;
+
+    // A forged AcceptForSession click is refused without marking the open request stale.
+    let card_ts = "1700000500.000100";
+    h.emit(click(
+        lease_seq,
+        "U0ALICE",
+        "goat_request_approve_session",
+        &value_opts,
+        root_opts,
+        card_ts,
+    ));
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        h.calls("slack/update_message").is_empty(),
+        "disallowed session click must not mark card stale or resolve it"
+    );
+    assert_eq!(
+        open_requests(&h, &thread_opts),
+        std::slice::from_ref(&req_opts)
+    );
+
+    // Standard single-call Approve still resolves cleanly.
+    h.emit(click(
+        lease_seq,
+        "U0ALICE",
+        "goat_request_approve",
+        &value_opts,
+        root_opts,
+        card_ts,
+    ));
+    wait_for(|| open_requests(&h, &thread_opts).is_empty().then_some(())).await;
+    let resolved_opts = lines(&h, &thread_opts)
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::RequestResolved(r) if r.request_id.as_str() == req_opts => Some(r),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(resolved_opts.outcome, RequestOutcome::Accept);
+
+    // 2. Code-cell approval (`code_cell_approval: Some(...)`) also omits & refuses session grant.
+    let root_cell = "1700000802.000100";
+    let thread_cell = ask_bot(&h, &rt, lease_seq, "EvCardNoSess2", root_cell).await;
+    let req_cell_id = RequestId::new("req-code-cell-1");
+    let opened_cell: goat2_contracts::RequestOpened = serde_json::from_value(json!({
+        "requestId": req_cell_id.as_str(),
+        "kind": "approval",
+        "summary": "Run single code cell action",
+        "codeCellApproval": {
+            "cellId": "cell-1",
+            "lineageId": "lin-1",
+            "blockedStep": 1,
+            "blockedPath": "goat_run"
+        }
+    }))
+    .unwrap();
+    h.host
+        .inner
+        .store
+        .append(&thread_cell, vec![LogEvent::RequestOpened(opened_cell)])
+        .unwrap();
+    super::super::flow::scan_thread(&h.host, &rt, thread_cell.as_str()).await;
+
+    let card_cell = wait_for(|| {
+        h.calls("slack/post")
+            .into_iter()
+            .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root_cell)
+    })
+    .await;
+    let cell_buttons = card_cell["blocks"][1]["elements"].as_array().unwrap();
+    let cell_ids: Vec<&str> = cell_buttons
+        .iter()
+        .map(|b| b["action_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(cell_ids, ["goat_request_approve", "goat_request_deny"]);
+    let value_cell = cell_buttons[0]["value"].as_str().unwrap().to_owned();
+    wait_for(|| rt.agent.card(req_cell_id.as_str())).await;
+
+    let updates_before = h.calls("slack/update_message").len();
+    h.emit(click(
+        lease_seq,
+        "U0ALICE",
+        "goat_request_approve_session",
+        &value_cell,
+        root_cell,
+        card_ts,
+    ));
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(
+        h.calls("slack/update_message").len(),
+        updates_before,
+        "code_cell_approval session click must be refused rather than overwriting card as stale"
+    );
+    assert_eq!(
+        open_requests(&h, &thread_cell),
+        vec![req_cell_id.as_str().to_owned()]
+    );
+
+    h.emit(click(
+        lease_seq,
+        "U0ALICE",
+        "goat_request_approve",
+        &value_cell,
+        root_cell,
+        card_ts,
+    ));
+    wait_for(|| open_requests(&h, &thread_cell).is_empty().then_some(())).await;
+    let resolved_cell = lines(&h, &thread_cell)
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::RequestResolved(r) if r.request_id == req_cell_id => Some(r),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(resolved_cell.outcome, RequestOutcome::Accept);
+
     h.host.shutdown().await;
 }
 
@@ -1155,4 +1338,260 @@ async fn stream_answer(h: &Harness, thread: &ThreadId, item: &str, head: &str, t
         })
     })
     .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_unlinked_user_cannot_stop_full_access_session() {
+    let h = harness_with(held()).await;
+    handle_command(
+        &h.host,
+        SlackChannelOp::Configure {
+            connection_id: None,
+            enabled: true,
+            auth_mode: SlackAuthMode::Workspace,
+            unlinked_runtime_mode_ceiling: goat2_contracts::RuntimeMode::ApprovalRequired,
+            channel_scope: SlackChannelScope::All,
+            allowed_channel_ids: Vec::new(),
+            bot_bindings: Vec::new(),
+            credentials: Some(SlackCredentialsInput {
+                app_token: Some(APP_TOKEN.into()),
+                bot_token: Some(BOT_TOKEN.into()),
+                signing_secret: None,
+                clear_credentials: false,
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    let rt = runtime(&h.host).unwrap();
+    let lease_seq = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    rt.manager()
+        .auth()
+        .link_user_with_ceiling(
+            DEFAULT_CONNECTION_ID,
+            "T0123",
+            "U0ALICE",
+            "owner",
+            goat2_contracts::RuntimeMode::FullAccess,
+            1,
+        )
+        .unwrap();
+
+    let root = "1700001500.000100";
+    let thread = ask_bot(&h, &rt, lease_seq, "EvWsStop1", root).await;
+    turn_of(&h, &thread).await;
+    // Elevate the conversation thread to FullAccess (e.g. from desktop GOAT UI).
+    h.host
+        .append(
+            &thread,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    let active = |h: &Harness| {
+        h.host
+            .inner
+            .store
+            .card(&thread)
+            .and_then(|c| c.active_run_id)
+    };
+    wait_for(|| active(&h)).await;
+    assert_eq!(
+        h.host
+            .inner
+            .store
+            .card(&thread)
+            .unwrap()
+            .engine
+            .runtime_mode,
+        goat2_contracts::RuntimeMode::FullAccess
+    );
+
+    // Unlinked Workspace user (capped at approval-required) tries to Stop Alice's full-access run.
+    h.emit(stop_event(lease_seq, root, "U0UNLINKED"));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        active(&h).is_some(),
+        "unlinked workspace user must not interrupt a full-access session"
+    );
+    assert!(h.engine.active_turn(&thread).is_some());
+
+    // Linked owner with full-access ceiling CAN stop it.
+    h.emit(stop_event(lease_seq, root, "U0ALICE"));
+    wait_for(|| active(&h).is_none().then_some(())).await;
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unlinked_user_notices_are_rate_limited_and_do_not_flood_outbox() {
+    let (h, rt, lease_seq) = connected(FakeScript::default()).await;
+    // Pause flush by pointing outbox check directly after inbound acks; we check durable outbox count.
+    for idx in 0..5 {
+        let ev = format!("EvSpam-{idx}");
+        let ts = format!("170000160{idx}.000100");
+        let handoff = format!("h-spam-{idx}");
+        h.emit(SlackBridgeEvent::Inbound {
+            connection_id: DEFAULT_CONNECTION_ID.into(),
+            handoff_id: handoff.clone(),
+            envelope: mention(&ev, &ts, "U0SPAMMER", lease_seq),
+        });
+        let ans = wait_for(|| {
+            h.calls("slack/inbound_result")
+                .into_iter()
+                .find(|p| p["handoffId"] == handoff.as_str())
+        })
+        .await;
+        assert_eq!(ans["ok"], true, "{ans}");
+    }
+    let rows = rt
+        .manager()
+        .outbox()
+        .list_by_connection(DEFAULT_CONNECTION_ID)
+        .unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "repeated unlinked-user messages within cooldown must enqueue at most one notice: {rows:?}"
+    );
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn existing_conversation_does_not_route_messages_to_archived_bot() {
+    let h = harness_with(FakeScript::default()).await;
+    let bot_id = goat2_contracts::BotId::new("bot_slack_arch_test");
+    crate::bot::registry::create_bot_with_id(
+        &h.host,
+        bot_id.clone(),
+        "Archive Me".into(),
+        "Test archived routing".into(),
+        goat2_contracts::BotFace {
+            shape: "squircle".into(),
+            color: "zinc".into(),
+            goat: false,
+        },
+        crate::bot::registry::initial_main_bot_selection(&h.host),
+        goat2_contracts::BotRole::Member,
+        None,
+    )
+    .unwrap();
+
+    handle_command(
+        &h.host,
+        SlackChannelOp::Configure {
+            connection_id: None,
+            enabled: true,
+            auth_mode: SlackAuthMode::Linked,
+            unlinked_runtime_mode_ceiling: goat2_contracts::RuntimeMode::ApprovalRequired,
+            channel_scope: SlackChannelScope::All,
+            allowed_channel_ids: Vec::new(),
+            bot_bindings: vec![goat2_contracts::SlackBotBinding {
+                channel_id: CHANNEL.into(),
+                bot_id: bot_id.clone(),
+            }],
+            credentials: Some(SlackCredentialsInput {
+                app_token: Some(APP_TOKEN.into()),
+                bot_token: Some(BOT_TOKEN.into()),
+                signing_secret: None,
+                clear_credentials: false,
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    let rt = runtime(&h.host).unwrap();
+    let lease_seq = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    rt.manager()
+        .auth()
+        .link_user(DEFAULT_CONNECTION_ID, "T0123", "U0ALICE", "owner", 1)
+        .unwrap();
+
+    let root = "1700001700.000100";
+    let thread = ask_bot(&h, &rt, lease_seq, "EvArch1", root).await;
+    let inputs_before = lines(&h, &thread)
+        .into_iter()
+        .filter(|l| matches!(l.event, LogEvent::InputAccepted(_)))
+        .count();
+    assert_eq!(inputs_before, 1);
+
+    // Archive the bound bot.
+    let archived = crate::bot::commands::archive_bot(&h.host, &bot_id).await;
+    assert!(archived.is_ok(), "{archived:?}");
+
+    // Send a follow-up in the exact same Slack thread.
+    let handoff = "h-EvArch2";
+    h.emit(SlackBridgeEvent::Inbound {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+        handoff_id: handoff.into(),
+        envelope: json!({
+            "connectionId": DEFAULT_CONNECTION_ID,
+            "leaseSeq": lease_seq,
+            "envelopeId": "env-EvArch2",
+            "isDirectMessage": false,
+            "surface": "mention",
+            "text": "second message after archive",
+            "replyAddress": { "channelId": CHANNEL, "teamId": "T0123", "threadTs": root },
+            "dedup": {
+                "eventId": "EvArch2",
+                "messageTs": "1700001701.000200",
+                "threadTs": root,
+                "channelId": CHANNEL,
+                "userId": "U0ALICE",
+                "teamId": "T0123",
+            },
+        }),
+    });
+    let ans = wait_for(|| {
+        h.calls("slack/inbound_result")
+            .into_iter()
+            .find(|p| p["handoffId"] == handoff)
+    })
+    .await;
+    assert_eq!(ans["ok"], true, "{ans}");
+
+    let inputs_after = lines(&h, &thread)
+        .into_iter()
+        .filter(|l| matches!(l.event, LogEvent::InputAccepted(_)))
+        .count();
+    assert_eq!(
+        inputs_after, 1,
+        "follow-up message must NOT be delivered into an archived bot's conversation thread"
+    );
+    let rows = rt
+        .manager()
+        .outbox()
+        .list_by_connection(DEFAULT_CONNECTION_ID)
+        .unwrap();
+    assert!(
+        rows.iter().any(|r| r.text.contains("not available")),
+        "expected unavailable bot notice in outbox: {rows:?}"
+    );
+    h.host.shutdown().await;
+}
+
+#[test]
+fn auth_notice_cooldown_is_bounded_and_expires_cleanly() {
+    let state = super::super::agent::AgentState::default();
+    let t0 = std::time::Instant::now();
+    let window = Duration::from_secs(60);
+
+    // Same user within cooldown is suppressed; expires after 60s.
+    assert!(state.allow_auth_notice_at("c1", "U1", t0, window, 2));
+    assert!(!state.allow_auth_notice_at("c1", "U1", t0 + Duration::from_secs(10), window, 2));
+    assert!(state.allow_auth_notice_at("c1", "U2", t0 + Duration::from_secs(10), window, 2));
+
+    // Bounded table saturated with active cooldowns fails closed (prevents OOM & eviction bypass).
+    assert!(!state.allow_auth_notice_at("c1", "U3", t0 + Duration::from_secs(20), window, 2));
+    // Existing user still suppressed.
+    assert!(!state.allow_auth_notice_at("c1", "U1", t0 + Duration::from_secs(30), window, 2));
+
+    // Once U1's cooldown expires at t0+61s, U1 is pruned so U3 fits alongside still-active U2
+    // (inserted at t0+10s); once U2 also expires at t0+71s, U1 fits again cleanly.
+    assert!(state.allow_auth_notice_at("c1", "U3", t0 + Duration::from_secs(61), window, 2));
+    assert!(!state.allow_auth_notice_at("c1", "U1", t0 + Duration::from_secs(61), window, 2));
+    assert!(state.allow_auth_notice_at("c1", "U1", t0 + Duration::from_secs(71), window, 2));
 }

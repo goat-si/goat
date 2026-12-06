@@ -636,6 +636,9 @@ importers:
       '@goat/shared':
         specifier: workspace:*
         version: link:../../packages/v1/shared
+      '@goat2/bot-face':
+        specifier: workspace:*
+        version: link:../../packages/bot-face
       '@legendapp/list':
         specifier: 3.3.5
         version: 3.3.5(patch_hash=48de131f2ec97cb6ef1acd5aaed21d6063b659bf39bb73b306ca9a53ff42cc8e)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.88.0(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)

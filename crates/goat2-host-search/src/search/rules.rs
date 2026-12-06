@@ -22,6 +22,12 @@ pub const MESSAGE_CANDIDATE_LIMIT: usize = 10_000;
 pub const MESSAGE_SCAN_LIMIT: i64 = 20_000;
 /// Matching threads one machine considers per search (ThreadSearchMcpService.ts:34).
 pub const MATCH_SCAN_LIMIT: usize = 1000;
+/// Maximum byte length of a search query considered before normalization/tokenization.
+/// Prevents pasted multi-kilobyte logs or adversarial payloads from causing unbounded
+/// Unicode normalization, SQL parameter explosion, or read-mutex starvation.
+pub const MAX_QUERY_BYTES: usize = 1024;
+/// Maximum number of search tokens kept per query (both typed words and deduplicated terms).
+pub const MAX_QUERY_TOKENS: usize = 32;
 /// Result rows show one line, so the match must sit near the start (ThreadSearch.ts:187).
 const SNIPPET_LEAD: usize = 24;
 /// A two-letter Latin substring of a message is noise (paletteSearch.ts:463).
@@ -189,9 +195,21 @@ fn strip_wrapping_quotes(query: &str) -> &str {
     out
 }
 
+/// Truncates `query` to at most [`MAX_QUERY_BYTES`] bytes on a UTF-8 character boundary.
+pub fn bound_query(query: &str) -> &str {
+    if query.len() <= MAX_QUERY_BYTES {
+        return query;
+    }
+    let mut end = MAX_QUERY_BYTES;
+    while end > 0 && !query.is_char_boundary(end) {
+        end -= 1;
+    }
+    &query[..end]
+}
+
 /// paletteSearch.ts:141 `foldSearchQuery`.
 pub fn fold_search_query(query: &str) -> String {
-    let nfc: Vec<char> = strip_wrapping_quotes(query).nfc().collect();
+    let nfc: Vec<char> = strip_wrapping_quotes(bound_query(query)).nfc().collect();
     let folded: String = fold_in_place(&nfc).into_iter().collect();
     folded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -208,22 +226,39 @@ pub struct Tokens {
 }
 
 /// Accents kept (the index folds Latin accents); two CJK characters count as long.
+/// Query byte length is capped at [`MAX_QUERY_BYTES`] and deduplicated terms / typed words
+/// are each capped at [`MAX_QUERY_TOKENS`] so adversarial queries cannot explode SQLite
+/// expression depth or parameter counts.
 pub fn message_search_tokens(query: &str) -> Tokens {
-    let straight: String = strip_wrapping_quotes(query)
+    let straight: String = strip_wrapping_quotes(bound_query(query))
         .chars()
         .map(|c| if is_curly_apostrophe(c) { '\'' } else { c })
         .collect();
     let normalized: String = straight.nfc().collect::<String>().to_lowercase();
-    let words: Vec<String> = normalized.split_whitespace().map(str::to_owned).collect();
     let searchable = |token: &str| {
         let length = token.chars().count();
         length >= MESSAGE_TOKEN_MIN_LENGTH || (length == 2 && has_cjk_word(token))
     };
-    Tokens {
-        long: words.iter().filter(|t| searchable(t)).cloned().collect(),
-        short: words.iter().filter(|t| !searchable(t)).cloned().collect(),
-        words,
+    let mut words = Vec::new();
+    let mut long = Vec::new();
+    let mut short = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in normalized.split_whitespace() {
+        if words.len() < MAX_QUERY_TOKENS {
+            words.push(raw.to_owned());
+        }
+        if seen.len() < MAX_QUERY_TOKENS && seen.insert(raw) {
+            if searchable(raw) {
+                long.push(raw.to_owned());
+            } else {
+                short.push(raw.to_owned());
+            }
+        }
+        if words.len() >= MAX_QUERY_TOKENS && seen.len() >= MAX_QUERY_TOKENS {
+            break;
+        }
     }
+    Tokens { long, short, words }
 }
 
 /// A substring every hit must contain (ThreadSearch.ts:74): as typed, or by its GLOB folding case
@@ -581,7 +616,8 @@ fn straight(v: &[char]) -> Vec<char> {
 
 impl MessageMatcher {
     pub fn new(query: &str) -> Self {
-        let Tokens { long, short, words } = message_search_tokens(query);
+        let bounded = bound_query(query);
+        let Tokens { long, short, words } = message_search_tokens(bounded);
         let tokens = long
             .iter()
             .map(|t| (t, true))
@@ -612,7 +648,7 @@ impl MessageMatcher {
             long_count: long.len(),
             phrase,
             folded_phrase,
-            query_non_ascii: query.chars().any(is_non_ascii),
+            query_non_ascii: bounded.chars().any(is_non_ascii),
         }
     }
 

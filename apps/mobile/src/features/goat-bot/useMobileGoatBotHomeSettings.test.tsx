@@ -12,13 +12,18 @@ const harness = vi.hoisted(() => ({
   run: vi.fn(),
   readScope: vi.fn(),
   preferences: null as AsyncResult.AsyncResult<Preferences> | null,
+  savePreferences: vi.fn(),
 }));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: () => harness.preferences ?? AsyncResult.initial(),
+  useAtomSet: () => harness.savePreferences,
 }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "claim" }));
 vi.mock("@goat/client-runtime/state/runtime", () => ({ runAtomCommand: harness.run }));
-vi.mock("../../state/preferences", () => ({ mobilePreferencesAtom: {} }));
+vi.mock("../../state/preferences", () => ({
+  mobilePreferencesAtom: {},
+  updateMobilePreferencesAtom: {},
+}));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: "registry" }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { updateSettings: "updateSettings" } }));
 vi.mock("../../state/session", () => ({
@@ -85,6 +90,48 @@ afterEach(async () => {
   });
   root = null;
 });
+describe("mobile GOAT Bot offline switch on GOAT 2 hosts", () => {
+  // GOAT 2 hosts take no Home claims: the bot lives where this device saved it.
+  const goat2 = (environmentId: EnvironmentId, label: string, connected: boolean) =>
+    ({
+      environmentId,
+      label,
+      connected,
+      primary: false,
+      supportsChannelLedger: true,
+      settingsSnapshot: {},
+      homeTarget: {
+        environmentId,
+        connected,
+        supportsHome: false,
+        supportsBot: true,
+        settingsLoaded: true,
+        home: null,
+      },
+    }) satisfies GoatBotEnvironmentInput;
+  const pro = EnvironmentId.make("macbook-pro");
+  const studio = EnvironmentId.make("mac-studio");
+  const savedBot = { environmentId: pro, projectId: ProjectId.make("p"), threadId: ThreadId.make("bot") };
+
+  it("offers the connected computer while the saved bot's is offline and saves only the pick", async () => {
+    harness.savePreferences.mockClear();
+    harness.environments = [goat2(pro, "MacBook Pro", false), goat2(studio, "Mac Studio", true)];
+    harness.preferences = AsyncResult.success({ goatBotRef: savedBot });
+    await render();
+    expect(settings.failoverTarget).toEqual({ environmentId: studio, label: "Mac Studio" });
+    expect(harness.savePreferences).not.toHaveBeenCalled();
+    act(() => settings.switchBotComputer(studio));
+    // The saved bot is left as it is: its chat stays on the MacBook Pro.
+    expect(harness.savePreferences).toHaveBeenCalledExactlyOnceWith({ goatBotEnvironmentId: studio });
+    expect(harness.run).not.toHaveBeenCalled();
+
+    // Back on its own computer: nothing to offer.
+    harness.environments = [goat2(pro, "MacBook Pro", true), goat2(studio, "Mac Studio", true)];
+    await render();
+    expect(settings.failoverTarget).toBeNull();
+  });
+});
+
 describe("mobile GOAT Bot home settings writes", () => {
   it("waits for preferences before claiming the stored bot's B home", async () => {
     const b = EnvironmentId.make("B");

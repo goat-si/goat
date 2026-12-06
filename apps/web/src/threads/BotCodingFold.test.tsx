@@ -12,6 +12,13 @@ import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { UiStore } from "../ui-state/uiState.ts";
 import { BotCodingFold } from "./BotCodingFold.tsx";
+import { BOT_CODING_HOLD_MS } from "./botCodingFold.ts";
+import { useBotCodingFoldKeys } from "./useBotCodingFoldKeys.ts";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+// Rules only: the file's comments name what it avoids ("no border, no gradient").
+const foldCss = readFileSync(path.resolve(import.meta.dirname, "botCodingFold.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
 class StubTransport implements Transport {
   state: ConnectionState = "closed";
@@ -47,7 +54,8 @@ class StubTransport implements Transport {
   }
   cards(cards: ReadonlyArray<ThreadCard>, caughtUp = true): void {
     const subId = this.cardsSubId();
-    this.emit({ type: "bot_changed", subId, bot: { botId: "scout", name: "Scout" } as never });
+    this.emit({ type: "bot_changed", subId, bot: { botId: "main", name: "GOAT", role: "main", sessionThreadId: "t-main", face: { shape: "goat", color: "zinc" } } as never });
+    this.emit({ type: "bot_changed", subId, bot: { botId: "scout", name: "Scout", role: "member", sessionThreadId: "t-scout", face: { shape: "blob", color: "teal" } } as never });
     for (const card of cards) this.emit({ type: "card_changed", subId, card });
     if (caughtUp) this.emit({ type: "cards_caught_up", subId, cursor: { epoch: "e1", cardSeq: cards.length } });
   }
@@ -101,7 +109,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mountFold(onOpenThread: (key: string) => void, activeThreadId: string | null = null) {
+// The fold with its membership hook, as ThreadMode wires them (a short hold keeps these tests quick).
+const TEST_HOLD_MS = 300;
+function Fold(props: { activeThreadId: string | null; onOpenThread: (key: string) => void; holdMs: number }) {
+  const foldKeys = useBotCodingFoldKeys(props.holdMs);
+  return createElement(BotCodingFold, { activeThreadId: props.activeThreadId, foldKeys, onOpenThread: props.onOpenThread });
+}
+
+function mountFold(onOpenThread: (key: string) => void, activeThreadId: string | null = null, holdMs = TEST_HOLD_MS) {
   const transport = new StubTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   transport.open();
@@ -111,7 +126,7 @@ function mountFold(onOpenThread: (key: string) => void, activeThreadId: string |
   act(() => {
     root!.render(createElement(HostProvider, {
       value: { client, desktop: false, build: null, now: () => new Date("2026-12-01T02:00:00Z") },
-      children: createElement(BotCodingFold, { activeThreadId, onOpenThread }),
+      children: createElement(Fold, { activeThreadId, onOpenThread, holdMs }),
     }));
   });
   return transport;
@@ -128,6 +143,9 @@ async function emitted(emit: () => void) {
 const fold = () => host!.querySelector<HTMLElement>("[data-bot-coding-fold]");
 const header = () => fold()?.querySelector<HTMLButtonElement>("[data-bot-coding-fold-toggle]") ?? null;
 const rows = () => [...(fold()?.querySelectorAll<HTMLButtonElement>("[data-bot-coding-fold-row]") ?? [])];
+const rowText = (row: HTMLElement) =>
+  (row.querySelector(".goat2-bot-coding-fold__title")?.textContent ?? "") + (row.querySelector(".goat2-bot-coding-fold__meta")?.textContent ?? "");
+const wait = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
 
 describe("BotCodingFold", () => {
   it("draws nothing before the cards are settled, nor while no bot runs coding work", async () => {
@@ -150,6 +168,7 @@ describe("BotCodingFold", () => {
     await emitted(() => transport.cards([botCard, coding("t-a", "Fix login"), coding("t-b", "Port parser", { activeRunStartedAt: "2026-12-01T01:30:00Z" }),
       card("t-general", { botWorkKind: "general", activeRunId: "run-g", launchedBy: launchedBy("t-scout") })]));
     expect(header()?.textContent).toBe("Bots · 2 running");
+    expect(fold()?.querySelectorAll("[data-bot-coding-fold-dot]")).toHaveLength(2);
     expect(header()?.getAttribute("aria-expanded")).toBe("false");
     expect(header()?.getAttribute("type")).toBe("button");
     expect(rows()).toHaveLength(0);
@@ -158,7 +177,7 @@ describe("BotCodingFold", () => {
     expect(header()?.getAttribute("aria-expanded")).toBe("true");
     const listId = header()?.getAttribute("aria-controls");
     expect(listId ? document.getElementById(listId)?.tagName : null).toBe("UL");
-    expect(rows().map((r) => r.textContent)).toEqual(["Port parserScout", "Fix loginScout"]);
+    expect(rows().map(rowText)).toEqual(["Port parserScout", "Fix loginScout"]);
     expect(rows()[0]?.getAttribute("aria-current")).toBe("true");
     expect(rows()[1]?.hasAttribute("aria-current")).toBe(false);
     expect(opened).not.toHaveBeenCalled();
@@ -172,7 +191,7 @@ describe("BotCodingFold", () => {
     expect(opened).toHaveBeenCalledTimes(1);
   });
 
-  it("drops a coding thread whose run ended, and the whole line with the last one", async () => {
+  it("drops a coding thread once its run has been over for the hold, and the whole line with the last one", async () => {
     const transport = mountFold(() => {});
     const a = coding("t-a", "Fix login");
     const b = coding("t-b", "Port parser");
@@ -180,10 +199,71 @@ describe("BotCodingFold", () => {
     act(() => header()!.click());
     expect(rows()).toHaveLength(2);
     await emitted(() => transport.cards([finished(a)], false));
+    // Still held right after the run ended.
+    expect(header()?.textContent).toBe("Bots · 2 running");
+    await wait(TEST_HOLD_MS + 100);
     expect(header()?.textContent).toBe("Bots · 1 running");
-    expect(rows().map((r) => r.textContent)).toEqual(["Port parserScout"]);
+    expect(rows().map(rowText)).toEqual(["Port parserScout"]);
     await emitted(() => transport.cards([finished(b)], false));
+    await wait(TEST_HOLD_MS + 100);
     expect(fold()).toBeNull();
+  });
+
+  it("stays put, open, through a run that clears for a moment between two turns", async () => {
+    const transport = mountFold(() => {});
+    const a = coding("t-a", "Fix login");
+    await emitted(() => transport.cards([botCard, a]));
+    act(() => header()!.click());
+    const section = fold();
+    expect(rows().map(rowText)).toEqual(["Fix loginScout"]);
+    // Turn 1 ends, turn 2 starts a moment later.
+    await emitted(() => transport.cards([finished(a)], false));
+    expect(fold()).toBe(section);
+    expect(header()?.getAttribute("aria-expanded")).toBe("true");
+    expect(rows().map(rowText)).toEqual(["Fix loginScout"]);
+    await emitted(() => transport.cards([coding("t-a", "Fix login", { activeRunId: "run-2", cardSeq: ++seq })], false));
+    // Past the first hold: the thread runs again, so nothing was dropped and the line kept its node and open state.
+    await wait(TEST_HOLD_MS + 100);
+    expect(fold()).toBe(section);
+    expect(header()?.getAttribute("aria-expanded")).toBe("true");
+    expect(rows().map(rowText)).toEqual(["Fix loginScout"]);
+  });
+
+  it("stays drawn when the cards replay again after they first settled", async () => {
+    const transport = mountFold(() => {});
+    await emitted(() => transport.cards([botCard, coding("t-a", "Fix login")]));
+    expect(fold()).not.toBeNull();
+    // A reconnect resubscribes: the new subscription has not caught up yet.
+    await emitted(() => transport.cards([coding("t-a", "Fix login", { cardSeq: ++seq })], false));
+    expect(fold()).not.toBeNull();
+  });
+
+  it("shows the bot that dispatched each row: its face and real name, member or main", async () => {
+    const transport = mountFold(() => {});
+    const mainSession = card("t-main", { kind: "bot", botId: "main", title: "GOAT" });
+    const mainWorker = card("t-worker", { botWorkKind: "general", parent: { threadId: "t-main", byItemId: "i1" } as ThreadCard["parent"] });
+    await emitted(() => transport.cards([
+      botCard, mainSession, mainWorker,
+      coding("t-member", "Member work", { activeRunStartedAt: "2026-12-01T01:30:00Z" }),
+      coding("t-main-code", "Main work", { launchedBy: launchedBy("t-worker"), activeRunStartedAt: "2026-12-01T01:20:00Z" }),
+      // A launcher whose card this client does not hold, known by the bot's session thread.
+      coding("t-unloaded", "Unloaded launcher", { launchedBy: launchedBy("t-scout"), activeRunStartedAt: "2026-12-01T01:10:00Z" }),
+    ]));
+    act(() => header()!.click());
+    expect(rows().map(rowText)).toEqual(["Member workScout", "Main workGOAT", "Unloaded launcherScout"]);
+    expect(rows().map((r) => r.getAttribute("data-bot-id"))).toEqual(["scout", "main", "scout"]);
+    const faces = rows().map((r) => r.querySelector("[data-bot-coding-fold-face]"));
+    expect(faces.map((f) => f?.getAttribute("data-bot-coding-fold-face"))).toEqual(["member", "main", "member"]);
+    for (const face of faces) expect(face?.querySelector("svg")).not.toBeNull();
+  });
+
+  it("is a borderless native row, not a card", () => {
+    const block = (selector: string) => foldCss.match(new RegExp(selector.replace(/[.]/g, "\\.") + "\\s*\\{([^}]*)\\}"))?.[1] ?? "";
+    expect(foldCss.length).toBeGreaterThan(0);
+    const root = block(".goat2-bot-coding-fold");
+    expect(root).not.toMatch(/border|background|box-shadow/);
+    expect(block(".goat2-bot-coding-fold__list")).not.toMatch(/border/);
+    expect(foldCss).not.toMatch(/border-left|gradient/);
   });
 });
 
@@ -214,7 +294,9 @@ describe("Threads with the bot coding fold", () => {
     await emitted(() => transport.cards([finished(running)], false));
     // The list draws new cards at most every 100 ms (VISIBLE_CARDS_INTERVAL_MS, v1/seam/goat2/sidebar/ThreadSidebarList.tsx;
     // not imported: that pulls the v1 tree into this project's typecheck): wait for it, bounded.
-    for (let i = 0; i < 40 && !list().includes("Fix login"); i++) {
+    // The fold holds the thread for BOT_CODING_HOLD_MS first, and it is in exactly one place on every check.
+    for (let i = 0; i < (BOT_CODING_HOLD_MS + 2000) / 50 && !list().includes("Fix login"); i++) {
+      expect(Boolean(fold()) !== list().includes("Fix login")).toBe(true);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
     }
     expect(fold()).toBeNull();
