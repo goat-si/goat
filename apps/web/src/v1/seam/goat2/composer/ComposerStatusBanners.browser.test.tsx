@@ -382,7 +382,7 @@ it("renders GOAT 1 goalBannerItem with presentProviderGoal usage, objective, Res
     await vi.waitFor(() => {
       expect(
         ctx.sentFrames.some(
-          (f) => f.type === "send_input" && typeof f.text === "string" && f.text === "/goal resume",
+          (f) => f.type === "goal_control" && f.action === "resume" && f.threadId === "t-banner-test",
         ),
       ).toBe(true);
     });
