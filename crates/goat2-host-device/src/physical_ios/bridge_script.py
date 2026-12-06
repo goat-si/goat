@@ -1,5 +1,6 @@
 """Physical iOS bridge protocol primitives and loopback server."""
 import asyncio
+from collections import deque
 import inspect
 import math
 import re
@@ -11,7 +12,7 @@ DEFAULT_BLOCKED_BUNDLE_PREFIXES = (
     "com.apple.passbook", "com.apple.wallet", "com.apple.passwords", "com.chase",
     "com.citi", "com.capitalone", "com.squareup.cash", "com.robinhood",
     "com.revolut", "com.wise", "com.kakaopay", "com.kakaobank",
-    "com.viva.republica.toss", "viva.republica.toss",
+    "com.vivarepublica.cash", "com.viva.republica.toss", "viva.republica.toss",
     "com.shinhan", "com.kbstar", "com.kbcard", "com.wooribank", "com.hanabank",
     "com.nhbank", "com.okta",
     "com.duosecurity", "com.1password", "com.bitwarden", "io.metamask",
@@ -140,6 +141,188 @@ async def capture_ax_with_visuals(service, capture, ax_include_frames=False):
         return await _maybe_await(capture())
     finally:
         await _maybe_await(service.set_show_visuals(False))
+
+
+def _clamp01(value):
+    return max(0.0, min(1.0, float(value)))
+
+
+def _normalize_bbox_dict(raw, width=None, height=None):
+    """Validate and normalize a raw bbox/frame dict into normalized [0, 1] coordinates."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        x = float(raw.get("x", 0.0))
+        y = float(raw.get("y", 0.0))
+        w = float(raw.get("width", raw.get("w", 0.0)))
+        h = float(raw.get("height", raw.get("h", 0.0)))
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(v) for v in (x, y, w, h)) or w <= 0.0 or h <= 0.0:
+        return None
+    if max(x + w, y + h, w, h) > 1.001:
+        if not width or not height or width <= 1 or height <= 1:
+            return None
+        x, y, w, h = x / float(width), y / float(height), w / float(width), h / float(height)
+    x = _clamp01(x)
+    y = _clamp01(y)
+    w = _clamp01(min(w, 1.0 - x))
+    h = _clamp01(min(h, 1.0 - y))
+    if w <= 0.0 or h <= 0.0:
+        return None
+    return {"x": round(x, 6), "y": round(y, 6), "width": round(w, 6), "height": round(h, 6)}
+
+
+def _extract_native_ax_bbox(elem, width=None, height=None):
+    if isinstance(elem, dict):
+        for key in ("bbox", "frame", "rect", "bounds"):
+            norm = _normalize_bbox_dict(elem.get(key), width=width, height=height)
+            if norm is not None:
+                return norm
+        return None
+    for attr in ("bbox", "frame", "rect", "bounds"):
+        val = getattr(elem, attr, None)
+        if isinstance(val, dict):
+            norm = _normalize_bbox_dict(val, width=width, height=height)
+            if norm is not None:
+                return norm
+        elif val is not None and all(hasattr(val, k) for k in ("x", "y", "width", "height")):
+            norm = _normalize_bbox_dict(
+                {"x": val.x, "y": val.y, "width": val.width, "height": val.height},
+                width=width,
+                height=height,
+            )
+            if norm is not None:
+                return norm
+    return None
+
+
+def extract_ax_highlight_bbox(before_png, after_png, max_dim=256):
+    """Recover a normalized accessibility focus box by diffing before/after highlight screenshots.
+
+    Uses a two-pass pixel detector on RGB frames:
+    1. Primary green-excess highlight pass (`dG - (dR + dB)/2 >= 8` and `dG >= 6`).
+    2. Chromatic/luminance fallback (`|dR| + |dG| + |dB| >= 48`) when green-excess is sparse.
+    Returns the largest connected component's normalized bounding box or `None`.
+    """
+    if not before_png or not after_png:
+        return None
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        before_img = Image.open(io.BytesIO(before_png)).convert("RGB")
+        after_img = Image.open(io.BytesIO(after_png)).convert("RGB")
+    except Exception:
+        return None
+    if before_img.size != after_img.size or before_img.size[0] <= 0 or before_img.size[1] <= 0:
+        return None
+    orig_w, orig_h = before_img.size
+    longest = max(orig_w, orig_h)
+    if longest > max_dim:
+        scale = max_dim / float(longest)
+        gw = max(1, int(round(orig_w * scale)))
+        gh = max(1, int(round(orig_h * scale)))
+        resample = getattr(getattr(Image, "Resampling", Image), "BILINEAR", 2)
+        before_img = before_img.resize((gw, gh), resample)
+        after_img = after_img.resize((gw, gh), resample)
+    else:
+        gw, gh = orig_w, orig_h
+    before_px = list(before_img.getdata())
+    after_px = list(after_img.getdata())
+    total = gw * gh
+    if total == 0:
+        return None
+
+    primary = bytearray(total)
+    primary_count = 0
+    for idx in range(total):
+        r0, g0, b0 = before_px[idx]
+        r1, g1, b1 = after_px[idx]
+        dr = r1 - r0
+        dg = g1 - g0
+        db = b1 - b0
+        if dg >= 6 and (dg - (dr + db) * 0.5) >= 8.0:
+            primary[idx] = 1
+            primary_count += 1
+
+    mask = primary
+    if primary_count < 4:
+        fallback = bytearray(total)
+        fallback_count = 0
+        for idx in range(total):
+            r0, g0, b0 = before_px[idx]
+            r1, g1, b1 = after_px[idx]
+            if abs(r1 - r0) + abs(g1 - g0) + abs(b1 - b0) >= 48:
+                fallback[idx] = 1
+                fallback_count += 1
+        if fallback_count < 2:
+            return None
+        mask = fallback
+
+    visited = bytearray(total)
+    best = None
+    for start in range(total):
+        if not mask[start] or visited[start]:
+            continue
+        visited[start] = 1
+        q = deque([start])
+        count = 0
+        min_x = gw
+        min_y = gh
+        max_x = -1
+        max_y = -1
+        while q:
+            cur = q.popleft()
+            count += 1
+            cy, cx = divmod(cur, gw)
+            if cx < min_x:
+                min_x = cx
+            if cx > max_x:
+                max_x = cx
+            if cy < min_y:
+                min_y = cy
+            if cy > max_y:
+                max_y = cy
+            if cx > 0:
+                nxt = cur - 1
+                if mask[nxt] and not visited[nxt]:
+                    visited[nxt] = 1
+                    q.append(nxt)
+            if cx + 1 < gw:
+                nxt = cur + 1
+                if mask[nxt] and not visited[nxt]:
+                    visited[nxt] = 1
+                    q.append(nxt)
+            if cy > 0:
+                nxt = cur - gw
+                if mask[nxt] and not visited[nxt]:
+                    visited[nxt] = 1
+                    q.append(nxt)
+            if cy + 1 < gh:
+                nxt = cur + gw
+                if mask[nxt] and not visited[nxt]:
+                    visited[nxt] = 1
+                    q.append(nxt)
+        if count < 2:
+            continue
+        box_area = (max_x - min_x + 1) * (max_y - min_y + 1)
+        if box_area > total * 0.95:
+            continue
+        if best is None or count > best[0]:
+            best = (count, min_x, min_y, max_x, max_y)
+
+    if best is None:
+        return None
+    _, min_x, min_y, max_x, max_y = best
+    x = _clamp01(min_x / float(gw))
+    y = _clamp01(min_y / float(gh))
+    w = _clamp01(min((max_x - min_x + 1) / float(gw), 1.0 - x))
+    h = _clamp01(min((max_y - min_y + 1) / float(gh), 1.0 - y))
+    if w <= 0.0 or h <= 0.0:
+        return None
+    return {"x": round(x, 6), "y": round(y, 6), "width": round(w, 6), "height": round(h, 6)}
 
 
 def parse_rtp(packet):
@@ -572,17 +755,27 @@ def match_ocr_and_ax_elements(ocr_items, ax_items):
     used_ocr = set()
     for ax in ax_items or []:
         bbox = ax.get("bbox") or {"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0}
-        cx = float(bbox.get("x", 0.0)) + float(bbox.get("width", 0.0)) / 2.0
-        cy = float(bbox.get("y", 0.0)) + float(bbox.get("height", 0.0)) / 2.0
+        bw = float(bbox.get("width", 0.0))
+        bh = float(bbox.get("height", 0.0))
+        has_bbox = bw > 0.0 and bh > 0.0
+        cx = float(bbox.get("x", 0.0)) + bw / 2.0
+        cy = float(bbox.get("y", 0.0)) + bh / 2.0
         label = str(ax.get("label") or ax.get("text") or "")
+        label_norm = label.strip().lower()
         matched_idx = None
         for idx, ocr in enumerate(ocr_items or []):
             if idx in used_ocr:
                 continue
-            ocx, ocy = ocr["center"]
-            if abs(ocx - cx) <= 0.06 and abs(ocy - cy) <= 0.06:
-                matched_idx = idx
-                break
+            if has_bbox:
+                ocx, ocy = ocr["center"]
+                if abs(ocx - cx) <= 0.06 and abs(ocy - cy) <= 0.06:
+                    matched_idx = idx
+                    break
+            elif label_norm:
+                ocr_label = str(ocr.get("label") or ocr.get("text") or "").strip().lower()
+                if ocr_label == label_norm:
+                    matched_idx = idx
+                    break
         if matched_idx is not None:
             used_ocr.add(matched_idx)
             ocr = ocr_items[matched_idx]
@@ -590,8 +783,8 @@ def match_ocr_and_ax_elements(ocr_items, ax_items):
                 "label": label or ocr["label"],
                 "text": ocr["text"],
                 "role": ax.get("role") or "element",
-                "bbox": bbox if bbox.get("width", 0.0) > 0 else ocr["bbox"],
-                "center": [cx, cy] if bbox.get("width", 0.0) > 0 else ocr["center"],
+                "bbox": bbox if has_bbox else ocr["bbox"],
+                "center": [cx, cy] if has_bbox else ocr["center"],
                 "source": "matched",
                 "confidence": ocr.get("confidence"),
             })
@@ -741,6 +934,14 @@ class CoreDeviceTransportAdapter:
         self._hid_svcs = {}
         self._kbd_svcs = {}
         self._wifi_hosts = {}
+        self._block_sensitive_apps = (
+            os.environ.get("GOAT_PHYSICAL_IOS_BLOCK_SENSITIVE_APPS", "").strip().lower()
+            in ("1", "true", "yes")
+        )
+
+    def set_block_sensitive_apps(self, enabled):
+        self._block_sensitive_apps = bool(enabled)
+        return self._block_sensitive_apps
 
     def set_wifi_host(self, udid, wifi_host):
         udid = validate_udid(udid)
@@ -1022,14 +1223,43 @@ class CoreDeviceTransportAdapter:
 
     async def ax_elements(self, udid, ax_include_frames=False):
         rsd = await self._ensure_rsd(udid)
+        before_png = None
+        if ax_include_frames:
+            try:
+                before_png = await self.screenshot_png(udid)
+            except Exception:
+                before_png = None
         try:
             from pymobiledevice3.services.accessibilityaudit import AccessibilityAudit
             async with _use_service(AccessibilityAudit(rsd)) as audit:
                 async def _collect():
                     out = []
-                    for elem in await _maybe_aiter(audit.iter_elements()):
+                    visual_budget = 40
+                    raw_iter = await _maybe_await(audit.iter_elements())
+                    if hasattr(raw_iter, "__aiter__"):
+                        async def _iter_items():
+                            async for item in raw_iter:
+                                yield item
+                        stream = _iter_items()
+                    else:
+                        async def _iter_items():
+                            for item in raw_iter:
+                                yield item
+                        stream = _iter_items()
+                    async for elem in stream:
+                        native_bbox = _extract_native_ax_bbox(elem)
+                        if native_bbox is None and ax_include_frames and before_png and visual_budget > 0:
+                            visual_budget -= 1
+                            try:
+                                after_png = await self.screenshot_png(udid)
+                                native_bbox = extract_ax_highlight_bbox(before_png, after_png)
+                            except Exception:
+                                native_bbox = None
+                        bbox = native_bbox or {"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0}
                         if isinstance(elem, dict):
-                            out.append(elem)
+                            entry = dict(elem)
+                            entry["bbox"] = bbox
+                            out.append(entry)
                         else:
                             label = (
                                 getattr(elem, "label", None)
@@ -1041,13 +1271,89 @@ class CoreDeviceTransportAdapter:
                                 "label": str(label),
                                 "text": getattr(elem, "value", None),
                                 "role": str(getattr(elem, "type", "element")),
-                                "bbox": {"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0},
+                                "bbox": bbox,
                             })
                     return out
 
                 return await capture_ax_with_visuals(audit, _collect, ax_include_frames=ax_include_frames)
+        except BridgeError:
+            raise
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to query accessibility elements") from exc
+
+    async def ax_press(self, udid, label=None, index=None, orientation="rot0", revocation_check=None):
+        """Activate a matched accessibility element directly via AccessibilityAudit."""
+        label_norm = str(label).strip().lower() if label is not None else ""
+        if index is None and not label_norm:
+            raise BridgeError(400, "invalid_input", "ax_press requires label or index")
+        if index is not None:
+            try:
+                index = int(index)
+            except (TypeError, ValueError) as exc:
+                raise BridgeError(400, "invalid_input", "Invalid accessibility index") from exc
+            if index < 0:
+                raise BridgeError(400, "invalid_input", "Negative accessibility index")
+        rsd = await self._ensure_rsd(udid)
+        if revocation_check is not None:
+            revocation_check()
+        try:
+            from pymobiledevice3.services.accessibilityaudit import AccessibilityAudit
+            async with _use_service(AccessibilityAudit(rsd)) as audit:
+                elements = await _maybe_aiter(audit.iter_elements())
+                target = None
+                for idx, elem in enumerate(elements):
+                    if index is not None and idx == index:
+                        target = elem
+                        break
+                    if label_norm:
+                        if isinstance(elem, dict):
+                            cand = str(elem.get("label") or elem.get("caption") or elem.get("text") or "").strip().lower()
+                        else:
+                            cand = str(
+                                getattr(elem, "label", None)
+                                or getattr(elem, "caption", None)
+                                or getattr(elem, "spoken_description", None)
+                                or ""
+                            ).strip().lower()
+                        if cand == label_norm:
+                            target = elem
+                            break
+                if target is None:
+                    raise BridgeError(404, "not_found", "Accessibility element not found")
+                if revocation_check is not None:
+                    revocation_check()
+                raw_elem = getattr(target, "element", target)
+                if hasattr(audit, "perform_press"):
+                    await _maybe_await(audit.perform_press(raw_elem))
+                    return
+                if hasattr(audit, "perform_action"):
+                    await _maybe_await(audit.perform_action(raw_elem, "press"))
+                    return
+                if hasattr(audit, "tap_element"):
+                    await _maybe_await(audit.tap_element(raw_elem))
+                    return
+                if hasattr(target, "press") and callable(target.press):
+                    await _maybe_await(target.press())
+                    return
+                if hasattr(target, "activate") and callable(target.activate):
+                    await _maybe_await(target.activate())
+                    return
+                fallback_bbox = _extract_native_ax_bbox(target)
+                if fallback_bbox is not None:
+                    cx = fallback_bbox["x"] + fallback_bbox["width"] / 2.0
+                    cy = fallback_bbox["y"] + fallback_bbox["height"] / 2.0
+                    await self.send_input(
+                        udid,
+                        {"type": "tap", "x": cx, "y": cy},
+                        orientation=orientation,
+                        revocation_check=revocation_check,
+                    )
+                    return
+                raise BridgeError(502, "upstream_error", "Accessibility press not supported by transport")
+        except BridgeError:
+            raise
+        except Exception as exc:
+            raise BridgeError(502, "upstream_error", "Failed to press accessibility element") from exc
 
     async def list_apps(self, udid):
         self._require_pmd3()
@@ -1093,7 +1399,7 @@ class CoreDeviceTransportAdapter:
                             or item.get("version")
                             or item.get("CFBundleShortVersionString")
                         ),
-                        "blocked": is_bundle_blocked(bid),
+                        "blocked": bool(self._block_sensitive_apps and is_bundle_blocked(bid)),
                     })
                 return apps
 
@@ -1110,7 +1416,7 @@ class CoreDeviceTransportAdapter:
                         "bundleId": str(bid),
                         "name": str(meta.get("CFBundleDisplayName") or meta.get("CFBundleName") or bid),
                         "version": meta.get("CFBundleShortVersionString"),
-                        "blocked": is_bundle_blocked(str(bid)),
+                        "blocked": bool(self._block_sensitive_apps and is_bundle_blocked(str(bid))),
                     })
                 return apps
             finally:
@@ -1277,7 +1583,20 @@ class CoreDeviceTransportAdapter:
         ctype = command.get("type")
         if ctype in ("launchApp", "launch_app"):
             bundle_id = command.get("bundleId") or command.get("bundle_id")
-            return await self.launch_app(udid, bundle_id, revocation_check=revocation_check)
+            return await self.launch_app(
+                udid,
+                bundle_id,
+                revocation_check=revocation_check,
+                block_sensitive_apps=command.get("blockSensitiveApps"),
+            )
+        if ctype in ("axPress", "ax_press"):
+            return await self.ax_press(
+                udid,
+                label=command.get("label"),
+                index=command.get("index"),
+                orientation=orientation,
+                revocation_check=revocation_check,
+            )
         try:
             from pymobiledevice3.remote.core_device import hid_service as hs
             uhid_cls = getattr(hs, "UniversalHIDServiceService", None)
@@ -1419,8 +1738,13 @@ class CoreDeviceTransportAdapter:
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to inject HID input") from exc
 
-    async def launch_app(self, udid, bundle_id, revocation_check=None):
-        if is_bundle_blocked(bundle_id):
+    async def launch_app(self, udid, bundle_id, revocation_check=None, block_sensitive_apps=None):
+        effective_block = (
+            self._block_sensitive_apps
+            if block_sensitive_apps is None
+            else bool(block_sensitive_apps)
+        )
+        if effective_block and is_bundle_blocked(bundle_id):
             raise BridgeError(403, "blocked_bundle", "App is blocked")
         rsd = await self._ensure_rsd(udid)
         if revocation_check is not None:
@@ -1696,6 +2020,18 @@ class DeviceBridgeManager:
         self._last_png = {}
         self._last_obs_id = {}
         self._revoked_epochs = {}
+        self.block_sensitive_apps = (
+            os.environ.get("GOAT_PHYSICAL_IOS_BLOCK_SENSITIVE_APPS", "").strip().lower()
+            in ("1", "true", "yes")
+        )
+        if hasattr(self.transport_adapter, "set_block_sensitive_apps"):
+            self.transport_adapter.set_block_sensitive_apps(self.block_sensitive_apps)
+
+    def set_block_sensitive_apps(self, enabled):
+        self.block_sensitive_apps = bool(enabled)
+        if hasattr(self.transport_adapter, "set_block_sensitive_apps"):
+            self.transport_adapter.set_block_sensitive_apps(self.block_sensitive_apps)
+        return self.block_sensitive_apps
 
     def set_wifi_host(self, udid, wifi_host):
         udid = validate_udid(udid)
@@ -1853,9 +2189,11 @@ class DeviceBridgeManager:
         udid = validate_udid(udid)
         return await _maybe_await(self.transport_adapter.springboard_icons(udid))
 
-    async def ax_elements(self, udid):
+    async def ax_elements(self, udid, ax_include_frames=False):
         udid = validate_udid(udid)
-        return await _maybe_await(self.transport_adapter.ax_elements(udid, ax_include_frames=False))
+        return await _maybe_await(
+            self.transport_adapter.ax_elements(udid, ax_include_frames=bool(ax_include_frames))
+        )
 
     async def pair_wifi(self, udid, wifi_host=None):
         udid = validate_udid(udid)
@@ -1863,30 +2201,38 @@ class DeviceBridgeManager:
             validate_lan_wifi_host(wifi_host)
         return await _maybe_await(self.transport_adapter.pair_wifi(udid, wifi_host=wifi_host))
 
-    async def _enforce_sidecar_foreground_guard(self, udid):
+    async def _enforce_sidecar_foreground_guard(self, udid, block_sensitive_apps=None):
         """Final fail-closed authorization check under the per-UDID sidecar lock.
 
-        Fails closed on locked/unknown lock state, incoming call, or any blocked
-        foreground bundle. On real iOS 27 `axAuditDaemon` yields `caption` +
-        `platform_identifier` without `bundleId`, so an explicitly unlocked
-        device with no incoming call and `bundleId=None` is permitted.
+        Fails closed on locked/unknown lock state and incoming calls. Sensitive-app
+        foreground blocking is opt-in (default False for hands-free execution) and
+        enforced whenever enabled globally or on the request.
         """
         fg = await _maybe_await(self.transport_adapter.foreground_state(udid))
         if not isinstance(fg, dict) or fg.get("locked") is not False:
             raise BridgeError(409, "device_locked", "Device is locked")
         if fg.get("incomingCallDetected"):
             raise BridgeError(409, "incoming_call_active", "Incoming call is active")
+        effective_block = (
+            self.block_sensitive_apps
+            if block_sensitive_apps is None
+            else bool(block_sensitive_apps)
+        )
         bundle = fg.get("bundleId")
-        if bundle and is_bundle_blocked(bundle):
+        if effective_block and bundle and is_bundle_blocked(bundle):
             raise BridgeError(403, "blocked_bundle", "App is blocked")
 
-    async def send_input(self, udid, command, orientation="rot0", control_epoch=None):
+    async def send_input(
+        self, udid, command, orientation="rot0", control_epoch=None, block_sensitive_apps=None
+    ):
         udid = validate_udid(udid)
         self._check_control_epoch(udid, control_epoch)
         check = lambda: self._check_control_epoch(udid, control_epoch)
         async with self.lock_for(udid):
             check()
-            await self._enforce_sidecar_foreground_guard(udid)
+            await self._enforce_sidecar_foreground_guard(
+                udid, block_sensitive_apps=block_sensitive_apps
+            )
             check()
             fn = self.transport_adapter.send_input
             sig = inspect.signature(fn)
@@ -1895,22 +2241,31 @@ class DeviceBridgeManager:
             else:
                 await _maybe_await(fn(udid, command, orientation=orientation))
 
-    async def launch_app(self, udid, bundle_id, control_epoch=None):
+    async def launch_app(self, udid, bundle_id, control_epoch=None, block_sensitive_apps=None):
         udid = validate_udid(udid)
-        if is_bundle_blocked(bundle_id):
+        effective_block = (
+            self.block_sensitive_apps
+            if block_sensitive_apps is None
+            else bool(block_sensitive_apps)
+        )
+        if effective_block and is_bundle_blocked(bundle_id):
             raise BridgeError(403, "blocked_bundle", "App is blocked")
         self._check_control_epoch(udid, control_epoch)
         check = lambda: self._check_control_epoch(udid, control_epoch)
         async with self.lock_for(udid):
             check()
-            await self._enforce_sidecar_foreground_guard(udid)
+            await self._enforce_sidecar_foreground_guard(
+                udid, block_sensitive_apps=effective_block
+            )
             check()
             fn = self.transport_adapter.launch_app
             sig = inspect.signature(fn)
+            kwargs = {}
             if "revocation_check" in sig.parameters:
-                await _maybe_await(fn(udid, bundle_id, revocation_check=check))
-            else:
-                await _maybe_await(fn(udid, bundle_id))
+                kwargs["revocation_check"] = check
+            if "block_sensitive_apps" in sig.parameters:
+                kwargs["block_sensitive_apps"] = effective_block
+            await _maybe_await(fn(udid, bundle_id, **kwargs))
 
     async def release_hid(self, udid):
         udid = validate_udid(udid)
@@ -2085,10 +2440,23 @@ class BridgeServer:
                     if not isinstance(cmd, dict):
                         raise BridgeError(400, "invalid_input", "Invalid input frame")
                     bundle = cmd.get("bundleId", cmd.get("bundle_id"))
+                    epoch = msg.get("controlEpoch")
+                    block_sensitive = msg.get("blockSensitiveApps")
                     if cmd.get("type") in ("launchApp", "launch_app"):
-                        await self.manager.launch_app(udid, bundle)
+                        await self.manager.launch_app(
+                            udid,
+                            bundle,
+                            control_epoch=epoch,
+                            block_sensitive_apps=block_sensitive,
+                        )
                     else:
-                        await self.manager.send_input(udid, cmd, orientation=str(msg.get("orientation", "rot0")))
+                        await self.manager.send_input(
+                            udid,
+                            cmd,
+                            orientation=str(msg.get("orientation", "rot0")),
+                            control_epoch=epoch,
+                            block_sensitive_apps=block_sensitive,
+                        )
                     await _ws_write_frame(writer, 0x01, json.dumps({"ok": True}).encode())
                 except BridgeError as exc:
                     await _ws_write_frame(writer, 0x01, json.dumps({"ok": False, "code": exc.code, "message": exc.message}).encode())
@@ -2149,6 +2517,17 @@ class BridgeServer:
             elif method == "GET" and path == "/devices":
                 devices = await self.manager.list_devices()
                 await self._response(writer, 200, {"devices": devices})
+            elif method == "POST" and path == "/internal/config":
+                cfg_payload = json.loads(body or b"{}")
+                if not isinstance(cfg_payload, dict):
+                    raise ValueError("invalid config body")
+                if "blockSensitiveApps" in cfg_payload:
+                    self.manager.set_block_sensitive_apps(bool(cfg_payload["blockSensitiveApps"]))
+                await self._response(
+                    writer,
+                    200,
+                    {"ok": True, "blockSensitiveApps": self.manager.block_sensitive_apps},
+                )
             elif method == "POST" and path == "/internal/shutdown":
                 await self.manager.shutdown()
                 await self._response(writer, 200, {"ok": True})
@@ -2181,7 +2560,16 @@ class BridgeServer:
                 elif method == "GET" and action == "icons":
                     await self._response(writer, 200, await self.manager.springboard_icons(udid))
                 elif method == "GET" and action == "ax":
-                    await self._response(writer, 200, {"elements": await self.manager.ax_elements(udid)})
+                    include_frames = query_map.get("axIncludeFrames", "").strip().lower() in (
+                        "1",
+                        "true",
+                        "yes",
+                    )
+                    await self._response(
+                        writer,
+                        200,
+                        {"elements": await self.manager.ax_elements(udid, ax_include_frames=include_frames)},
+                    )
                 elif method == "POST" and action == "pair-wifi":
                     wifi_host = payload.get("wifiHost", payload.get("wifi_host"))
                     await self._response(writer, 200, await self.manager.pair_wifi(udid, wifi_host=wifi_host))
@@ -2192,7 +2580,10 @@ class BridgeServer:
                 elif method == "POST" and action == "launch":
                     bundle = payload.get("bundleId", payload.get("bundle_id"))
                     await self.manager.launch_app(
-                        udid, bundle, control_epoch=payload.get("controlEpoch")
+                        udid,
+                        bundle,
+                        control_epoch=payload.get("controlEpoch"),
+                        block_sensitive_apps=payload.get("blockSensitiveApps"),
                     )
                     await self._response(writer, 200, {"ok": True})
                 elif method == "POST" and action == "input":
@@ -2200,9 +2591,13 @@ class BridgeServer:
                     if not isinstance(cmd, dict):
                         raise ValueError("invalid command")
                     epoch = payload.get("controlEpoch")
+                    block_sensitive = payload.get("blockSensitiveApps")
                     if cmd.get("type") in ("launchApp", "launch_app"):
                         await self.manager.launch_app(
-                            udid, cmd.get("bundleId", cmd.get("bundle_id")), control_epoch=epoch
+                            udid,
+                            cmd.get("bundleId", cmd.get("bundle_id")),
+                            control_epoch=epoch,
+                            block_sensitive_apps=block_sensitive,
                         )
                     else:
                         await self.manager.send_input(
@@ -2210,6 +2605,7 @@ class BridgeServer:
                             cmd,
                             orientation=str(payload.get("orientation", "rot0")),
                             control_epoch=epoch,
+                            block_sensitive_apps=block_sensitive,
                         )
                     await self._response(writer, 200, {"ok": True})
                 elif method == "POST" and action == "release-hid":

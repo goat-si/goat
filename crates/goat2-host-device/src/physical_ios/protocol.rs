@@ -144,6 +144,7 @@ pub const DEFAULT_BLOCKED_BUNDLE_PREFIXES: &[&str] = &[
     "com.wise",
     "com.kakaopay",
     "com.kakaobank",
+    "com.vivarepublica.cash",
     "com.viva.republica.toss",
     "viva.republica.toss",
     "com.shinhan",
@@ -254,6 +255,8 @@ mod tests {
             assert!(validate_udid(invalid).is_err(), "{invalid:?}");
         }
         assert!(is_bundle_blocked("COM.APPLE.PASSBOOK.card", &[]));
+        assert!(is_bundle_blocked("com.vivarepublica.cash", &[]));
+        assert!(is_bundle_blocked("com.vivarepublica.cash.widget", &[]));
         assert!(!is_bundle_blocked("com.apple.passbookish", &[]));
         assert!(is_bundle_blocked("com.apple..passbook", &[]));
         assert!(is_bundle_blocked("com.example.app", &["bad.".into()]));

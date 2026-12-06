@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::{DeviceClass, Orientation, PhysicalIosError, TextInputStrategy, is_bundle_blocked};
+use super::{
+    DeviceClass, Orientation, PhysicalIosError, TextInputStrategy, is_bundle_blocked,
+    transform_hid_point, validate_bundle_id,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,6 +169,14 @@ pub enum PhysicalInputCommand {
     LaunchApp {
         bundle_id: String,
     },
+    AxPress {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ref_id: Option<String>,
+    },
 }
 fn yes() -> bool {
     true
@@ -315,12 +326,78 @@ pub fn resolve_element_ref<'a>(
         .find(|e| e.ref_id == ref_id)
         .ok_or_else(|| PhysicalIosError::InvalidInput("element ref not found".into()))
 }
+pub fn resolve_action_command(
+    mut command: PhysicalInputCommand,
+    obs: Option<&ObserveResult>,
+    block_sensitive_apps: bool,
+    extra_blocked: &[String],
+) -> Result<PhysicalInputCommand, PhysicalIosError> {
+    if let PhysicalInputCommand::TapRef { ref_id } = &command {
+        let observation = obs.ok_or(PhysicalIosError::StaleScreen)?;
+        let element = resolve_element_ref(observation, ref_id)?;
+        if element.bbox.width <= 0.0 || element.bbox.height <= 0.0 {
+            return Err(PhysicalIosError::InvalidInput(
+                "element ref has no bounding box; use ax_press or observe with axIncludeFrames"
+                    .into(),
+            ));
+        }
+        command = PhysicalInputCommand::Tap {
+            x: element.center[0],
+            y: element.center[1],
+        };
+    } else if let PhysicalInputCommand::AxPress {
+        label,
+        index,
+        ref_id,
+    } = &mut command
+    {
+        if label.as_deref().is_none_or(|s| s.trim().is_empty()) && index.is_none() {
+            let Some(ref_id_str) = ref_id.as_deref() else {
+                return Err(PhysicalIosError::InvalidInput(
+                    "ax_press requires label, index, or refId".into(),
+                ));
+            };
+            let observation = obs.ok_or(PhysicalIosError::StaleScreen)?;
+            let element = resolve_element_ref(observation, ref_id_str)?;
+            if element.label.trim().is_empty() {
+                return Err(PhysicalIosError::InvalidInput(
+                    "element ref has empty accessibility label".into(),
+                ));
+            }
+            *label = Some(element.label.clone());
+        }
+    }
+    match &command {
+        PhysicalInputCommand::Tap { x, y } => {
+            transform_hid_point(*x, *y, Orientation::Portrait)?;
+        }
+        PhysicalInputCommand::Swipe { x1, y1, x2, y2, .. } => {
+            transform_hid_point(*x1, *y1, Orientation::Portrait)?;
+            transform_hid_point(*x2, *y2, Orientation::Portrait)?;
+        }
+        PhysicalInputCommand::LaunchApp { bundle_id } => {
+            validate_bundle_id(bundle_id)?;
+            if block_sensitive_apps && is_bundle_blocked(bundle_id, extra_blocked) {
+                return Err(PhysicalIosError::BlockedBundle);
+            }
+        }
+        _ => {}
+    }
+    Ok(command)
+}
 pub fn annotate_installed_apps(
-    mut apps: Vec<InstalledAppInfo>,
+    apps: Vec<InstalledAppInfo>,
     extra_blocked: &[String],
 ) -> Vec<InstalledAppInfo> {
+    annotate_installed_apps_with_policy(apps, extra_blocked, true)
+}
+pub fn annotate_installed_apps_with_policy(
+    mut apps: Vec<InstalledAppInfo>,
+    extra_blocked: &[String],
+    block_sensitive_apps: bool,
+) -> Vec<InstalledAppInfo> {
     for app in &mut apps {
-        app.blocked = is_bundle_blocked(&app.bundle_id, extra_blocked);
+        app.blocked = block_sensitive_apps && is_bundle_blocked(&app.bundle_id, extra_blocked);
     }
     apps
 }

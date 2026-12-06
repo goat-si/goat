@@ -502,7 +502,7 @@ pub fn agent_device_quick_start(
             "iOS Simulator: First use builds an XCTest runner and can take a couple of minutes; later commands are fast."
         }
         (DevicePlatform::Ios, true) => {
-            "Physical iOS/iPadOS: First use builds an XCTest runner and can take a couple of minutes; later commands are fast."
+            "Physical iOS/iPadOS: Driven over GOAT's CoreDevice Phone Use bridge (no XCTest runner needed). Prefer observe with axIncludeFrames for visual highlight bounding-box recovery and ax_press for unlabeled or capture-protected accessibility controls."
         }
         (DevicePlatform::Android, physical) => {
             if physical {
@@ -540,7 +540,7 @@ pub fn agent_device_quick_start(
             .to_owned(),
         "Keep the returned --config and --session flags on every command. Other hosts can be used concurrently; opening one does not switch these commands."
             .to_owned(),
-        "Tier 1 (Default — Hands-Free Execution): Assume the user cannot touch their keyboard, mouse, phone, or iPad. Never punt taps, gestures, typing, navigation, or verification to the user; exhaust permitted tools to execute and visually verify end-to-end.".to_owned(),
+        "Tier 1 (Default — Hands-Free Execution): Assume the user cannot touch their keyboard, mouse, phone, or iPad. Never punt taps, gestures, typing, navigation, or verification to the user; exhaust permitted tools to execute and visually verify end-to-end. Sensitive-app blocking is opt-in (off by default once agent control is enabled; if the operator enables sensitive-app blocking in settings, blocked banking/wallet/password bundles fail closed with blocked_bundle).".to_owned(),
         "Tier 2 (Approval-Gated Actions): For payments, external sends/posts, or irreversible deletes, ask only for a lightweight Yes/No approval using decision.request; once approved, execute every tap and step yourself.".to_owned(),
         "Tier 3 (Hard OS/Platform Human Boundaries ONLY): Pause with a minimal one-step prompt only for Face ID, Touch ID, device passcode, or CAPTCHA; never bypass these boundaries, and resume automatically once cleared.".to_owned(),
         if device.platform == DevicePlatform::Android {
@@ -549,6 +549,8 @@ pub fn agent_device_quick_start(
             } else {
                 "Use agent-device snapshot -i for the UIAutomator accessibility tree; if needed, use adb -s <serial> shell uiautomator dump /dev/tty as a structured fallback. Inspect device detail and foreground app with dumpsys window. For Korean, CJK, Unicode, or emoji, adb shell input text is ASCII-only and breaks text: prefer agent-device fill @eN or agent-device type (and verify committed text via snapshot -i or screenshot readback); for ADB fallback use clipboard paste, ADBKeyBoard broadcast, or a base64 IME. Pairing uses a separate ephemeral port: connect using the IP:CONNECT_PORT on the main Wireless debugging screen, never the pairing port. Never run adb kill-server or adb reboot; never shut down physical devices or user-launched emulators. Keep --config and --session consistent per thread/device and let GOAT idle lease and session cleanup release resources.".to_owned()
             }
+        } else if device.physical {
+            "For Korean, CJK, Unicode, or emoji on physical iOS, Phone Use defaults to PasteboardCmdV so non-Latin keyboards never mangle typed text; use ax_press for unlabeled or capture-protected buttons (or observe with axIncludeFrames to recover highlight bounds) and verify the committed state via snapshot -i or screenshot readback before continuing; if an IME composition candidate bar is active, confirm/commit before tapping Submit.".to_owned()
         } else {
             "For Korean, CJK, Unicode, or emoji on iOS, use agent-device fill @eN or agent-device type and verify the committed text via snapshot -i or screenshot readback before continuing; if an IME composition candidate bar is active, confirm/commit before tapping Submit.".to_owned()
         },

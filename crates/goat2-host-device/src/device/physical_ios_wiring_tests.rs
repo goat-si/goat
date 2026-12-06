@@ -195,7 +195,7 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError> {
         let mut s = self.state.lock().unwrap();
         s.calls.push(BackendCall::Screenshot(udid.into()));
-        Ok(vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
+        Ok(super::test_support::fake_png(1170, 2532))
     }
 
     async fn observe(
@@ -352,6 +352,7 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
             PhysicalInputCommand::KeyPress { .. } => "key_press",
             PhysicalInputCommand::Button { .. } => "button",
             PhysicalInputCommand::LaunchApp { .. } => "launch_app",
+            PhysicalInputCommand::AxPress { .. } => "ax_press",
         };
         self.state
             .lock()
@@ -1648,5 +1649,67 @@ async fn physical_ios_list_devices_error_is_surfaced_in_host_statuses_and_cleare
         recovered.devices.iter().any(|d| d.id == UDID && d.physical),
         "physical iPhone should appear after recovery"
     );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn device_service_routes_physical_ios_open_screenshot_and_sensitive_policy() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+
+    // Default hands-free sensitive-app blocking is false on DeviceService.
+    assert!(!f.service.block_sensitive_apps());
+
+    // Open routes physical iOS UDID directly through PhysicalIosService without calling serve-sim.
+    let session = f
+        .service
+        .open(super::DeviceOpenInput {
+            thread_id: "thr-phys-open".into(),
+            host_id: Some("local".into()),
+            device_id: UDID.into(),
+            platform: super::DevicePlatform::Ios,
+            boot: Some(true),
+        })
+        .await
+        .expect("DeviceService::open should route physical iOS without serve-sim");
+    assert_eq!(session.device_id, UDID);
+    assert_eq!(session.platform, super::DevicePlatform::Ios);
+    assert!(
+        f.service
+            .state()
+            .await
+            .sessions
+            .iter()
+            .any(|s| s.thread_id == "thr-phys-open" && s.device_id == UDID)
+    );
+
+    // Screenshot routes physical iOS UDID directly through PhysicalIosService::screenshot_png.
+    let shot = f
+        .service
+        .screenshot(Some("local"), UDID)
+        .await
+        .expect("DeviceService::screenshot should route physical iOS directly");
+    assert_eq!(shot.mime_type, "image/png");
+    assert_eq!(shot.width, Some(1170));
+    assert_eq!(shot.height, Some(2532));
+    assert!(
+        f.backend
+            .state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|c| matches!(c, BackendCall::Screenshot(id) if id == UDID))
+    );
+
+    // Propagates set_block_sensitive_apps live to the underlying PhysicalIosService.
+    let phys = f.service.resolve_physical_ios().unwrap();
+    assert!(!phys.block_sensitive_apps());
+    f.service.set_block_sensitive_apps(true);
+    assert!(f.service.block_sensitive_apps());
+    assert!(phys.block_sensitive_apps());
+    f.service.set_block_sensitive_apps(false);
+    assert!(!phys.block_sensitive_apps());
+
     f.finish().await;
 }

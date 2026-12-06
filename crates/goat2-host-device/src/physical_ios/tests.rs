@@ -344,6 +344,7 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
             PhysicalInputCommand::KeyPress { .. } => "key_press",
             PhysicalInputCommand::Button { .. } => "button",
             PhysicalInputCommand::LaunchApp { .. } => "launch_app",
+            PhysicalInputCommand::AxPress { .. } => "ax_press",
         };
         self.state
             .lock()
@@ -718,13 +719,39 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         PhysicalIosError::IncomingCallActive
     );
 
-    // Blocked foreground banking/wallet app refuses generic HID taps!
+    // Default hands-free mode: block_sensitive_apps defaults to false, so once agent control
+    // is enabled, foreground banking/wallet apps and launches are permitted.
+    assert!(!service.block_sensitive_apps());
     backend.set_foreground(ForegroundState {
         bundle_id: Some("COM.APPLE.PASSBOOK".into()),
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
     });
+    assert!(
+        service
+            .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
+            .await
+            .is_ok(),
+        "default hands-free mode (block_sensitive_apps=false) must allow taps on sensitive apps"
+    );
+    assert!(
+        service
+            .launch_app(UDID, "agent", "com.vivarepublica.cash")
+            .await
+            .is_ok(),
+        "default hands-free mode (block_sensitive_apps=false) must allow launching Toss"
+    );
+    let default_apps = service.list_apps(UDID).await.unwrap();
+    assert!(
+        default_apps.iter().all(|a| !a.blocked),
+        "default block_sensitive_apps=false should not mark installed apps blocked"
+    );
+
+    // Opt-in sensitive-app blocking (block_sensitive_apps=true): fail-closed on foreground
+    // sensitive apps and all blocked bundle prefixes including real Toss iOS.
+    service.set_block_sensitive_apps(true);
+    assert!(service.block_sensitive_apps());
     assert_eq!(
         service
             .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
@@ -733,7 +760,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         PhysicalIosError::BlockedBundle
     );
 
-    // Normal foreground app: blocked launch targets still refused
+    // Normal foreground app: blocked launch targets still refused when opt-in blocking is on
     backend.set_foreground(ForegroundState {
         bundle_id: Some("com.apple.mobilesafari".into()),
         locked: false,
@@ -744,6 +771,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         "com.apple.Passbook",
         "com.chase.sig.android",
         "com.coinbase.iphone",
+        "com.vivarepublica.cash",
         "com.viva.republica.toss",
         "viva.republica.toss",
         "com.kakaobank.channel",
@@ -883,7 +911,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         Some(TextInputStrategy::AsciiHid)
     );
 
-    // Installed apps annotate blocked banking/wallet bundles
+    // Installed apps annotate blocked banking/wallet bundles when opt-in blocking is enabled
     let apps = service.list_apps(UDID).await.unwrap();
     assert!(
         !apps
@@ -903,6 +931,36 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
             .find(|a| a.bundle_id == "com.viva.republica.toss")
             .unwrap()
             .blocked
+    );
+
+    // AxPress resolves via cached observation ref_id and routes cleanly to backend
+    backend.clear_calls();
+    service
+        .execute_action(
+            UDID,
+            "agent",
+            PhysicalActionRequest {
+                command: PhysicalInputCommand::AxPress {
+                    label: None,
+                    index: None,
+                    ref_id: Some("@e1".into()),
+                },
+                expected_observation_id: Some("obs-2".into()),
+                control_lease_id: None,
+                call_guard: true,
+                banner_guard: false,
+                observe_after: false,
+                settle_before_observe: false,
+                observe_options: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        backend
+            .calls()
+            .iter()
+            .any(|c| matches!(c, BackendCall::SendInput { kind, .. } if kind == "ax_press"))
     );
 
     // Control lock: another owner cannot hijack even if passing holder's lease_id!
@@ -1074,7 +1132,7 @@ async fn axum_router_enforces_principal_matrix_http_guard_and_opaque_errors() {
     assert_eq!(res.status(), StatusCode::OK);
     assert!(service.device_policy(UDID).allow_control);
 
-    // 8. Real live WebSocket /input enforces foreground-blocked & mid-session revocation on pause!
+    // 8. Real live WebSocket /input respects opt-in block_sensitive_apps & mid-session revocation!
     let mut input_ws_req = format!("ws://127.0.0.1:{port}/api/device/physical-ios/{UDID}/input")
         .into_client_request()
         .unwrap();
@@ -1088,6 +1146,20 @@ async fn axum_router_enforces_principal_matrix_http_guard_and_opaque_errors() {
     let (mut ws, _) = tokio_tungstenite::connect_async(input_ws_req)
         .await
         .expect("agent input WS connects when allow_control=true");
+    // Default block_sensitive_apps=false permits launching sensitive apps once control is enabled
+    ws.send(TungMsg::Text(
+        json!({"type": "launchApp", "bundleId": "com.vivarepublica.cash"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let allow_reply = ws.next().await.unwrap().unwrap();
+    let allow_json: Value = serde_json::from_str(allow_reply.to_text().unwrap()).unwrap();
+    assert_eq!(allow_json["ok"], true);
+
+    // Opt-in block_sensitive_apps=true refuses sensitive bundles fail-closed
+    service.set_block_sensitive_apps(true);
     ws.send(TungMsg::Text(
         json!({"type": "launchApp", "bundleId": "com.apple.Passbook"})
             .to_string()
@@ -1345,12 +1417,26 @@ async fn live_sidecar_spawn_health_blocked_launch_and_clean_shutdown() {
     .unwrap();
 
     // Launches real embedded bridge_script.py on 127.0.0.1:0, verifies ready-nonce + /healthz,
-    // enforces defense-in-depth blocked bundle AND revoke-control epoch rejection at the Python boundary!
+    // enforces opt-in blocked bundle AND revoke-control epoch rejection at the Python boundary!
+    // Default (block_sensitive_apps=false) does NOT fail with BlockedBundle at the policy gate.
+    let default_err = backend
+        .launch_app(UDID, "com.vivarepublica.cash", 0)
+        .await
+        .unwrap_err();
+    assert_ne!(default_err, PhysicalIosError::BlockedBundle);
+
+    // Opt-in (block_sensitive_apps=true) enforces fail-closed BlockedBundle for both Wallet & Toss.
+    backend.set_block_sensitive_apps(true);
     let err = backend
         .launch_app(UDID, "com.apple.Passbook", 0)
         .await
         .unwrap_err();
     assert_eq!(err, PhysicalIosError::BlockedBundle);
+    let toss_err = backend
+        .launch_app(UDID, "com.vivarepublica.cash", 0)
+        .await
+        .unwrap_err();
+    assert_eq!(toss_err, PhysicalIosError::BlockedBundle);
 
     // Revoke epoch 5 on the running sidecar -> older epoch 2 input is rejected immediately!
     backend.revoke_control(UDID, 5).await.unwrap();
@@ -1988,10 +2074,13 @@ async def exercise(async_mode: bool):
     assert len(elems) == 1 and elems[0]["label"] == "Search", elems
 
     apps = await adapter.list_apps(udid)
-    assert any(a["bundleId"] == "com.apple.mobilesafari" and not a["blocked"] for a in apps), apps
+    assert all(not a["blocked"] for a in apps), apps
     if async_mode:
-        assert any(a["bundleId"] == "viva.republica.toss" and a["blocked"] for a in apps), apps
-        assert any(a["bundleId"] == "com.kakaobank.channel" and a["blocked"] for a in apps), apps
+        adapter.set_block_sensitive_apps(True)
+        optin_apps = await adapter.list_apps(udid)
+        assert any(a["bundleId"] == "viva.republica.toss" and a["blocked"] for a in optin_apps), optin_apps
+        assert any(a["bundleId"] == "com.kakaobank.channel" and a["blocked"] for a in optin_apps), optin_apps
+        adapter.set_block_sensitive_apps(False)
 
     icons = await adapter.springboard_icons(udid)
     assert icons["dock"] == ["com.apple.mobilephone"], icons
@@ -2120,6 +2209,194 @@ asyncio.run(main())
     assert!(
         output.status.success(),
         "bridge_script async contract test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
+}
+
+#[tokio::test]
+async fn bridge_script_ax_highlight_bbox_recovery_ax_press_and_optin_sensitive_blocking() {
+    let Some(python) = find_python310_for_test().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("bridge_script.py");
+    std::fs::write(&script_path, EMBEDDED_BRIDGE_SCRIPT).unwrap();
+
+    let harness = r#"
+import asyncio, importlib.util, io, sys, types
+
+spec = importlib.util.spec_from_file_location("bridge_script", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# 1. Sensitive bundle preset includes real Toss iOS (com.vivarepublica.cash)
+assert mod.is_bundle_blocked("com.vivarepublica.cash") is True
+assert mod.is_bundle_blocked("com.vivarepublica.cash.widget") is True
+assert mod.is_bundle_blocked("com.apple.mobilesafari") is False
+
+# 2. Match OCR + AX does not falsely match zero-area AX against top-left status bar OCR,
+#    but matches by normalized label instead.
+ocr = [
+    {"label": "9:41", "text": "9:41", "bbox": {"x": 0.01, "y": 0.01, "width": 0.04, "height": 0.02}, "center": [0.03, 0.02], "source": "ocr", "confidence": 0.99},
+    {"label": "Confirm", "text": "Confirm", "bbox": {"x": 0.3, "y": 0.7, "width": 0.4, "height": 0.08}, "center": [0.5, 0.74], "source": "ocr", "confidence": 0.98},
+]
+ax = [
+    {"label": "Confirm", "text": None, "role": "button", "bbox": {"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0}},
+    {"label": "IconOnly", "text": None, "role": "button", "bbox": {"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0}},
+]
+merged = mod.match_ocr_and_ax_elements(ocr, ax)
+confirm = next(e for e in merged if e["label"] == "Confirm")
+assert confirm["source"] == "matched", confirm
+assert confirm["center"] == [0.5, 0.74], confirm
+icon_only = next(e for e in merged if e["label"] == "IconOnly")
+assert icon_only["source"] == "ax", "zero-area unmatched AX must not steal (0.03, 0.02) status bar OCR"
+
+# 3. Green-excess visual highlight bbox recovery (when Pillow is available in test python)
+has_pil = importlib.util.find_spec("PIL") is not None
+if has_pil:
+    from PIL import Image, ImageDraw
+    base = Image.new("RGB", (100, 200), (24, 24, 28))
+    b_buf = io.BytesIO()
+    base.save(b_buf, format="PNG")
+    before_png = b_buf.getvalue()
+
+    highlighted = base.copy()
+    draw = ImageDraw.Draw(highlighted)
+    # Draw green accessibility focus outline around x=20..59, y=40..79
+    draw.rectangle([20, 40, 59, 79], outline=(30, 220, 90), width=3)
+    a_buf = io.BytesIO()
+    highlighted.save(a_buf, format="PNG")
+    after_png = a_buf.getvalue()
+
+    bbox = mod.extract_ax_highlight_bbox(before_png, after_png)
+    assert bbox is not None, "expected recovered bbox"
+    assert abs(bbox["x"] - 0.20) <= 0.02, bbox
+    assert abs(bbox["y"] - 0.20) <= 0.02, bbox
+    assert abs(bbox["width"] - 0.40) <= 0.02, bbox
+    assert abs(bbox["height"] - 0.20) <= 0.02, bbox
+    assert mod.extract_ax_highlight_bbox(before_png, before_png) is None
+else:
+    before_png = b"\x89PNG\r\n\x1a\n"
+    after_png = b"\x89PNG\r\n\x1a\n"
+
+# 4. Async ax_elements(ax_include_frames=True), ax_press, and opt-in block_sensitive_apps
+async def run_async():
+    events = []
+    shots = [before_png, after_png]
+    shot_idx = {"n": 0}
+
+    class FakeElem:
+        def __init__(self, caption):
+            self.caption = caption
+            self.element = f"raw:{caption}"
+
+    class FakeAudit:
+        def __init__(self, rsd):
+            self.rsd = rsd
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return None
+        async def set_show_visuals(self, on):
+            events.append(("show_visuals", bool(on)))
+        async def iter_elements(self):
+            yield FakeElem("Confirm")
+            yield FakeElem("Cancel")
+        async def perform_press(self, raw_elem):
+            events.append(("perform_press", raw_elem))
+
+    pmd3 = types.ModuleType("pymobiledevice3")
+    services = types.ModuleType("pymobiledevice3.services")
+    ax_mod = types.ModuleType("pymobiledevice3.services.accessibilityaudit")
+    ax_mod.AccessibilityAudit = FakeAudit
+    remote = types.ModuleType("pymobiledevice3.remote")
+    core = types.ModuleType("pymobiledevice3.remote.core_device")
+    app_mod = types.ModuleType("pymobiledevice3.remote.core_device.app_service")
+
+    class FakeAppService:
+        def __init__(self, rsd):
+            self.rsd = rsd
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return None
+        async def launch_application(self, bundle_id, kill_existing=True):
+            events.append(("launch", bundle_id, kill_existing))
+
+    app_mod.AppServiceService = FakeAppService
+    sys.modules["pymobiledevice3"] = pmd3
+    sys.modules["pymobiledevice3.services"] = services
+    sys.modules["pymobiledevice3.services.accessibilityaudit"] = ax_mod
+    sys.modules["pymobiledevice3.remote"] = remote
+    sys.modules["pymobiledevice3.remote.core_device"] = core
+    sys.modules["pymobiledevice3.remote.core_device.app_service"] = app_mod
+
+    adapter = mod.CoreDeviceTransportAdapter()
+    async def fake_ensure_rsd(udid, wifi_host=None):
+        return object()
+    async def fake_shot(udid):
+        idx = min(shot_idx["n"], len(shots) - 1)
+        shot_idx["n"] += 1
+        return shots[idx]
+    async def fake_fg(udid):
+        return {"bundleId": "com.vivarepublica.cash", "locked": False, "incomingCallDetected": False, "topBannerDetected": False}
+
+    adapter._ensure_rsd = fake_ensure_rsd
+    adapter.screenshot_png = fake_shot
+    adapter.foreground_state = fake_fg
+
+    udid = "00008140-001A2B3C4D5E6F7A"
+    elems = await adapter.ax_elements(udid, ax_include_frames=True)
+    assert ("show_visuals", True) in events and ("show_visuals", False) in events, events
+    assert len(elems) == 2 and elems[0]["label"] == "Confirm", elems
+    if has_pil:
+        assert elems[0]["bbox"]["width"] > 0.3, elems[0]
+
+    # ax_press via send_input (by label and by index)
+    await adapter.send_input(udid, {"type": "axPress", "label": "confirm"})
+    await adapter.send_input(udid, {"type": "axPress", "index": 1})
+    assert ("perform_press", "raw:Confirm") in events, events
+    assert ("perform_press", "raw:Cancel") in events, events
+    try:
+        await adapter.send_input(udid, {"type": "axPress", "label": "Missing"})
+        raise AssertionError("expected 404 for missing AX element")
+    except mod.BridgeError as exc:
+        assert exc.status == 404 and exc.code == "not_found", (exc.status, exc.code)
+
+    # DeviceBridgeManager default block_sensitive_apps=False allows Toss launch & foreground ax_press
+    mgr = mod.DeviceBridgeManager(transport_adapter=adapter)
+    assert mgr.block_sensitive_apps is False
+    await mgr.launch_app(udid, "com.vivarepublica.cash")
+    await mgr.send_input(udid, {"type": "axPress", "label": "Confirm"})
+    assert ("launch", "com.vivarepublica.cash", False) in events, events
+
+    # Opt-in block_sensitive_apps=True rejects both Toss launch and Toss foreground input
+    mgr.set_block_sensitive_apps(True)
+    for coro in (
+        mgr.launch_app(udid, "com.vivarepublica.cash"),
+        mgr.send_input(udid, {"type": "axPress", "label": "Confirm"}),
+    ):
+        try:
+            await coro
+            raise AssertionError("expected 403 blocked_bundle")
+        except mod.BridgeError as exc:
+            assert exc.status == 403 and exc.code == "blocked_bundle", (exc.status, exc.code)
+
+asyncio.run(run_async())
+print("OK")
+"#;
+
+    let mut cmd = tokio::process::Command::new(python);
+    cmd.args(["-c", harness, script_path.to_str().unwrap()])
+        .stdin(std::process::Stdio::null());
+    let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
+        .await
+        .expect("run python ax highlight + ax_press + opt-in sensitive blocking test");
+    assert!(
+        output.status.success(),
+        "python test failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
