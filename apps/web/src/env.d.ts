@@ -245,6 +245,8 @@ export interface Goat2DesktopBridge {
   closePermissionGuide?(): Promise<boolean>;
   revealWindow(): Promise<void>;
   setNotificationBadge(badge: { count: number; image: string | null }): Promise<void>;
+  getPrimaryPasteEnabled?(): boolean;
+  getSystemLocale?(): string | null;
   setTrayMenu?(payload: DesktopTrayMenuPayload): void;
   setUiStrings?(payload: { locale: string; strings: Record<string, string> }): void;
   onTrayAction?(listener: (action: DesktopTrayAction) => void): () => void;

@@ -2,7 +2,7 @@
 dir:apps/web/src/terminal/ghostty
 # P3-T large paste adaptation (owner decision 2026-11-29, docs/PROVENANCE.md); surface.ts also the TUI hand-off grid lookup.
 adapted:apps/web/src/terminal/ghostty/core.ts 18cb6334b4fb6f2f0140638c2001fedc118a99fc86d93267a635cfa33703080a
-adapted:apps/web/src/terminal/ghostty/surface.ts 4079a6de334e8ed24e398d9c1c1235037351fe6240da01b0f900952c5708842e
+adapted:apps/web/src/terminal/ghostty/surface.ts 73da1b3dcd070a777b3abb5e79bb32bd2cc93834309222b26ee6e5e3e6978f53
 adapted:apps/web/src/terminal/ghostty/surface.test.ts aa7e90bed5f4d428a909b00ad22097920d5945f29bcf8ae9279c0559f0678a1d
 apps/web/src/terminal/ghostty/core.test.ts
 apps/web/src/terminal/ghostty/keyCodes.test.ts

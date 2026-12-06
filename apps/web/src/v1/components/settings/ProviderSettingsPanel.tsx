@@ -1,5 +1,5 @@
 import { useGT, useLocale } from "gt-react";
-import { isSecretsFeatureEnabled } from "../../env";
+import { isElectronRenderer, isSecretsFeatureEnabled } from "../../env";
 import { SecretsSettingsPanel } from "./SecretsSettings";
 import { SettingsGroup } from "./SettingsGroup";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -588,8 +588,7 @@ export function EnvironmentProviderSettings({
   const routeEnvironment = routeEnvironments.find((entry) => entry.environmentId === environmentId);
   const canOpenHomeDashboard =
     routeEnvironment?.entry.target._tag === "PrimaryConnectionTarget" &&
-    typeof window !== "undefined" &&
-    window.desktopBridge !== undefined &&
+    isElectronRenderer() &&
     readPrimaryEnvironmentTarget()?.source === "desktop-managed";
   const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const canRefreshProviders = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);

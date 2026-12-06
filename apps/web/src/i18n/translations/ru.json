@@ -6924,5 +6924,12 @@
   "hosted.switchHostMenuLabel": "Сменить активный хост",
   "hosted.tierGatedBody": "Hosted Browser Workspace входит в план GOAT 2 Ultra. Вы можете продолжать работу со своими устройствами в настольном приложении GOAT 2.",
   "hosted.tierGatedTitle": "Для Web Workspace требуется GOAT 2 Ultra",
-  "hosted.hostStatusCommand": "goat2-host status"
+  "hosted.hostStatusCommand": "goat2-host status",
+  "browser.prompt.dockAria": "Запрос браузера",
+  "browser.prompt.title": "Запрос страницы",
+  "browser.prompt.inputLabel": "Ответ",
+  "browser.prompt.inputPlaceholder": "Введите ответ...",
+  "browser.prompt.ok": "OK",
+  "browser.prompt.cancel": "Отмена",
+  "browser.prompt.respondFailed": "Не удалось отправить ответ"
 }

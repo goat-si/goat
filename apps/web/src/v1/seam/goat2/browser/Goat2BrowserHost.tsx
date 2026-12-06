@@ -67,7 +67,9 @@ import { closeWithoutReopenRecord, rememberClosedBrowserTabs } from "../rightPan
 import { useClosedViewStore } from "../../../closedViewStore";
 import { getResolvedKeybindings, subscribeResolvedKeybindings } from "../keybindingsStore";
 import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
+import { BrowserDownloadsTracker } from "./BrowserDownloadPill";
 import { BrowserPermissionDock } from "./BrowserPermissionDock";
+import { BrowserPromptDock } from "./BrowserPromptDock";
 
 export { goat2RuntimeTabId } from "./browserRuntimeTabId";
 
@@ -581,6 +583,8 @@ function Goat2BrowserHostContent() {
   return (
     <div className="contents" data-electron-browser-host data-goat2-browser-host>
         <BrowserPermissionDock />
+        <BrowserPromptDock />
+        <BrowserDownloadsTracker />
         {tabs.filter(({ runtimeTabId }) => !hibernated.has(runtimeTabId)).map(({ threadRef, tab, runtimeTabId, viewport, zoomFactor, audioMuted, colorScheme }) => {
           const requestVersion = requests.get(runtimeTabId)?.version ?? 0;
           const canHibernate = () => {

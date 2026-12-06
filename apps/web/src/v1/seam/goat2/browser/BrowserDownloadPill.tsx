@@ -137,6 +137,18 @@ export function resetBrowserDownloadsStoreForTests(): void {
   notify();
 }
 
+/**
+ * Headless root subscriber mounted in Goat2BrowserHost (R3-A-P2-1) so closing or switching away
+ * from the right-panel Browser tab keeps `downloads.onUpdate` attached and retains active/completed
+ * download records across tab unmounts without re-rendering hosted webviews.
+ */
+export function BrowserDownloadsTracker(props: {
+  readonly bridge?: Goat2PreviewDownloadsBridge | null;
+}) {
+  useBrowserDownloads(props.bridge);
+  return null;
+}
+
 function formatProgress(record: Goat2PreviewDownloadRecord): string | null {
   if (record.state !== "progressing") return null;
   if (record.totalBytes > 0) {
@@ -192,6 +204,7 @@ export function BrowserDownloadPill(props: {
   const handleDismiss = (downloadId: string) => {
     store.dismissedIds.add(downloadId);
     setDismissedTick((value) => value + 1);
+    notify();
   };
 
   return (

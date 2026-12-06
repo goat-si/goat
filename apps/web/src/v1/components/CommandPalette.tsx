@@ -1,4 +1,5 @@
 import { webThreadFollowPaletteItems } from "./goatBot/goatBotThreadFollowMenu";
+import { isElectronRenderer } from "../env";
 import { topLevelThreadCandidates } from "./sidebar/topLevelThreadCandidates";
 import { useGT, useMessages } from "gt-react";
 import { useCommandPaletteSettingsItems } from "./useCommandPaletteSettingsItems";
@@ -2499,8 +2500,7 @@ function OpenCommandPaletteDialog(props: {
     browseEnvironmentId !== null &&
     (browseEnvironmentId === primaryEnvironmentId ||
       (browseEnvironmentIsDesktopLocal && browseDesktopInstanceId !== null)) &&
-    typeof window !== "undefined" &&
-    window.desktopBridge !== undefined;
+    isElectronRenderer();
   const fileManagerInitialPath = (() => {
     if (!canOpenProjectFromFileManager) {
       return undefined;
@@ -2741,7 +2741,7 @@ function OpenCommandPaletteDialog(props: {
     try {
       desktopWslState =
         browseEnvironmentId === primaryEnvironmentId && browseEnvironmentPlatform === "Linux"
-          ? ((await window.desktopBridge?.getWslState().catch(() => null)) ?? null)
+          ? ((await (window.goat2Desktop?.getWslState ?? window.desktopBridge?.getWslState)?.().catch(() => null)) ?? null)
           : null;
       // WSL-only primaries need their pool id from desktop settings; the native picker converts WSL UNC
       // paths.
@@ -2768,7 +2768,8 @@ function OpenCommandPaletteDialog(props: {
     }
     if (parseWslUncPath(pickedPath)) {
       if (desktopWslState === null) {
-        desktopWslState = (await window.desktopBridge?.getWslState().catch(() => null)) ?? null;
+        desktopWslState =
+          (await (window.goat2Desktop?.getWslState ?? window.desktopBridge?.getWslState)?.().catch(() => null)) ?? null;
       }
       let primaryRunningDistro: string | null = null;
       try {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { StrictMode, act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClientFrame, HostFrame, LiveViewControlState, PreviewFrameEvent } from "@goat2/contracts-rs";
@@ -445,5 +445,79 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
     cleanup();
     cleanup = null;
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:device-frame-1");
+  });
+
+  it("commits retained frame memory outside render under StrictMode without render-phase setState warnings (R3-A-P2-2)", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null });
+    const ctx: HostContextValue = { client, now: () => new Date(), desktop: true, build: null };
+
+    const runningCard: PreviewCard = {
+      id: "card-strict",
+      threadId: "t-strict",
+      target: "Docs",
+      thread: "Research",
+      status: "working",
+      kind: "browser",
+      tabId: "tab-strict",
+    };
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+      client.close();
+    };
+
+    await act(async () => {
+      root.render(
+        <StrictMode>
+          <HostProvider value={ctx}>
+            <PreviewSessionPicture card={runningCard} />
+          </HostProvider>
+        </StrictMode>,
+      );
+    });
+
+    const subs = transport.sent.filter(
+      (frame): frame is Extract<ClientFrame, { type: "subscribe_preview_frames" }> =>
+        frame.type === "subscribe_preview_frames",
+    );
+    const sub = subs.at(-1);
+    expect(sub).toBeDefined();
+
+    await act(async () => {
+      transport.emit({
+        type: "preview_frame",
+        subId: sub!.subId,
+        event: {
+          type: "frame",
+          mime: "image/jpeg",
+          data: "AAAA",
+          width: 1280,
+          height: 800,
+          capturedAt: Date.now(),
+        } as PreviewFrameEvent,
+      });
+    });
+
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
+
+    // Transition to stopped: retained last frame remains visible cleanly with 0 StrictMode errors.
+    await act(async () => {
+      root.render(
+        <StrictMode>
+          <HostProvider value={ctx}>
+            <PreviewSessionPicture card={{ ...runningCard, status: "stopped" }} stopped />
+          </HostProvider>
+        </StrictMode>,
+      );
+    });
+
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 });

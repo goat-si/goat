@@ -3,7 +3,11 @@ import { useWebT } from "../../../../i18n/index";
 // Renders navigation and address bar chrome (with trailing menu and Ask button), mounts the
 // browser surface slot with DOM overlays above the <webview> (live <AgentCursor /> and Cmd+F
 // find bar), and shows zoom and unreachable-page recovery states.
-import { FILL_PREVIEW_VIEWPORT, type ScopedThreadRef } from "@goat/contracts";
+import {
+  FILL_PREVIEW_VIEWPORT,
+  INCOGNITO_BROWSER_PROFILE_ID,
+  type ScopedThreadRef,
+} from "@goat/contracts";
 import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@goat/shared/preview";
 import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
@@ -262,6 +266,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const clearDataInput = {
     environmentId: threadRef.environmentId,
     ...(tab?.profileId !== undefined ? { profileId: tab.profileId } : {}),
+    ...(tab?.profileId === INCOGNITO_BROWSER_PROFILE_ID ? { incognito: true } : {}),
   };
   const handleClearCookies = previewBridge?.clearCookies
     ? () => {

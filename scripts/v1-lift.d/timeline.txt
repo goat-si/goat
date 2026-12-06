@@ -36,6 +36,7 @@ apps/web/src/components/chat/WorktreeSetupCard.tsx
 apps/web/src/components/pullRequest/pullRequestIcons.tsx
 apps/web/src/lib/sentFromNavigation.ts
 adapted:apps/web/src/env.ts 0f8cd6cdbabee3406e1af0ede905c68e1c6fc8bed216b7b58ae26cfc8ac01cd6  # GOAT 2 (FA-P0-2): detect window.goat2Desktop alongside window.desktopBridge
+adapted:apps/web/src/timestampFormat.ts 2fb5ad252e335c28578523ccea23043d1613de0cb37dd20da53a07d2f980670a  # GOAT 2 (R3-A-P1-4): read system locale from window.goat2Desktop alongside legacy desktopBridge
 pkg:@goat/client-runtime/state/thread-checkpoints
 pkg:@goat/client-runtime/state/turn-item-presentation
 pkg:@goat/client-runtime/state/command-output

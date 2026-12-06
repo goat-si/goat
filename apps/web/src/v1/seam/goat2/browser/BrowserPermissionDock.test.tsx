@@ -16,6 +16,7 @@ import {
 } from "./BrowserPermissionDock.tsx";
 import {
   BrowserDownloadPill,
+  BrowserDownloadsTracker,
   resetBrowserDownloadsStoreForTests,
 } from "./BrowserDownloadPill.tsx";
 
@@ -252,5 +253,82 @@ describe("BrowserDownloadPill (B-P1-1)", () => {
       document.body.querySelector<HTMLButtonElement>('[data-download-dismiss="dl-1"]')?.click();
     });
     expect(container.querySelector("[data-browser-downloads-pill]")).toBeNull();
+  });
+
+  it("keeps downloads.onUpdate subscribed via BrowserDownloadsTracker when BrowserDownloadPill unmounts (R3-A-P2-1)", async () => {
+    let onUpdateListener: ((record: Goat2PreviewDownloadRecord) => void) | null = null;
+    const offUpdate = vi.fn();
+    const list = vi.fn().mockResolvedValue([]);
+    const bridge: Goat2PreviewDownloadsBridge = {
+      list,
+      cancel: vi.fn().mockResolvedValue(true),
+      onUpdate: vi.fn((listener) => {
+        onUpdateListener = listener;
+        return offUpdate;
+      }),
+    };
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    // Mount root tracker + tab pill together.
+    await act(async () => {
+      root.render(
+        <>
+          <BrowserDownloadsTracker bridge={bridge} />
+          <BrowserDownloadPill bridge={bridge} />
+        </>,
+      );
+    });
+    expect(list).toHaveBeenCalledTimes(1);
+
+    // Unmount BrowserDownloadPill (user closed/switched away from right-panel Browser tab).
+    await act(async () => {
+      root.render(<BrowserDownloadsTracker bridge={bridge} />);
+    });
+    expect(offUpdate).not.toHaveBeenCalled();
+
+    // Background download progresses and completes while no Browser tab is mounted.
+    const completedRecord: Goat2PreviewDownloadRecord = {
+      id: "dl-bg",
+      url: "https://files.example.test/archive.zip",
+      filename: "archive.zip",
+      mimeType: "application/zip",
+      savePath: "/tmp/archive.zip",
+      totalBytes: 2048,
+      receivedBytes: 2048,
+      state: "completed",
+      startedAt: 3000,
+      completedAt: 3500,
+      webContentsId: 19,
+    };
+    await act(async () => {
+      onUpdateListener?.({ ...completedRecord, state: "progressing", receivedBytes: 1024, completedAt: null });
+      onUpdateListener?.(completedRecord);
+    });
+
+    // Reopening BrowserDownloadPill immediately displays the completed download with zero extra list() call.
+    await act(async () => {
+      root.render(
+        <>
+          <BrowserDownloadsTracker bridge={bridge} />
+          <BrowserDownloadPill bridge={bridge} />
+        </>,
+      );
+    });
+    const pill = container.querySelector<HTMLButtonElement>("[data-browser-downloads-pill]");
+    expect(pill).not.toBeNull();
+    expect(pill?.textContent).toContain("1");
+    expect(list).toHaveBeenCalledTimes(1);
+
+    // Unmounting the root tracker cleanly detaches the IPC listener.
+    cleanup();
+    cleanup = null;
+    expect(offUpdate).toHaveBeenCalledTimes(1);
   });
 });

@@ -6924,5 +6924,12 @@
   "hosted.switchHostMenuLabel": "アクティブホストを切り替え",
   "hosted.tierGatedBody": "ホステッドブラウザワークスペースは GOAT 2 Ultra に含まれます。GOAT 2 デスクトップアプリからは引き続き直接利用できます。",
   "hosted.tierGatedTitle": "Web ワークスペースには GOAT 2 Ultra が必要です",
-  "hosted.hostStatusCommand": "goat2-host status"
+  "hosted.hostStatusCommand": "goat2-host status",
+  "browser.prompt.dockAria": "ブラウザのプロンプト",
+  "browser.prompt.title": "ページからの入力要求",
+  "browser.prompt.inputLabel": "入力値",
+  "browser.prompt.inputPlaceholder": "入力してください...",
+  "browser.prompt.ok": "OK",
+  "browser.prompt.cancel": "キャンセル",
+  "browser.prompt.respondFailed": "プロンプトの応答に失敗しました"
 }

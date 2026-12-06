@@ -6924,5 +6924,12 @@
   "hosted.switchHostMenuLabel": "Aktiven Host wechseln",
   "hosted.tierGatedBody": "Der Hosted Browser Workspace ist in GOAT 2 Ultra enthalten. In der GOAT-2-Desktop-App koennen Sie Ihre Geraete weiter direkt nutzen.",
   "hosted.tierGatedTitle": "GOAT 2 Ultra fuer Web Workspace erforderlich",
-  "hosted.hostStatusCommand": "goat2-host status"
+  "hosted.hostStatusCommand": "goat2-host status",
+  "browser.prompt.dockAria": "Browser-Eingabeaufforderung",
+  "browser.prompt.title": "Seitenaufforderung",
+  "browser.prompt.inputLabel": "Antwort",
+  "browser.prompt.inputPlaceholder": "Antwort eingeben...",
+  "browser.prompt.ok": "OK",
+  "browser.prompt.cancel": "Abbrechen",
+  "browser.prompt.respondFailed": "Antwort auf Eingabeaufforderung fehlgeschlagen"
 }

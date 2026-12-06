@@ -6924,5 +6924,12 @@
   "hosted.switchHostMenuLabel": "Cambiar host activo",
   "hosted.tierGatedBody": "Hosted Browser Workspace esta incluido en GOAT 2 Ultra. Puedes seguir usando tus equipos desde la app de escritorio GOAT 2.",
   "hosted.tierGatedTitle": "Se requiere GOAT 2 Ultra para Web Workspace",
-  "hosted.hostStatusCommand": "goat2-host status"
+  "hosted.hostStatusCommand": "goat2-host status",
+  "browser.prompt.dockAria": "Solicitud del navegador",
+  "browser.prompt.title": "Solicitud de la página",
+  "browser.prompt.inputLabel": "Respuesta",
+  "browser.prompt.inputPlaceholder": "Escribe una respuesta...",
+  "browser.prompt.ok": "Aceptar",
+  "browser.prompt.cancel": "Cancelar",
+  "browser.prompt.respondFailed": "No se pudo enviar la respuesta"
 }

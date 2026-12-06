@@ -6924,5 +6924,12 @@
   "hosted.switchHostMenuLabel": "활성 호스트 전환",
   "hosted.tierGatedBody": "호스티드 브라우저 워크스페이스는 GOAT 2 Ultra 플랜에 포함됩니다. GOAT 2 데스크톱 앱에서는 내 기기를 바로 계속 사용할 수 있습니다.",
   "hosted.tierGatedTitle": "웹 워크스페이스는 GOAT 2 Ultra에서 이용할 수 있습니다",
-  "hosted.hostStatusCommand": "goat2-host status"
+  "hosted.hostStatusCommand": "goat2-host status",
+  "browser.prompt.dockAria": "브라우저 입력 요청",
+  "browser.prompt.title": "페이지 입력 요청",
+  "browser.prompt.inputLabel": "입력값",
+  "browser.prompt.inputPlaceholder": "내용을 입력하세요...",
+  "browser.prompt.ok": "확인",
+  "browser.prompt.cancel": "취소",
+  "browser.prompt.respondFailed": "입력 응답 실패"
 }

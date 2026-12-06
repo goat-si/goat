@@ -1292,7 +1292,10 @@ export class GhosttyTerminalSurface {
     }
     if (event.button === 1 && isMiddleClickPastePlatform()) {
       // Keep pointerdown uncancelled so compatibility mousedown activates the split pane.
-      if (window.desktopBridge?.getPrimaryPasteEnabled?.() !== false) {
+      if (
+        (window.goat2Desktop?.getPrimaryPasteEnabled?.() ??
+          window.desktopBridge?.getPrimaryPasteEnabled?.()) !== false
+      ) {
         this.pasteTerminalSelection();
       }
       return;

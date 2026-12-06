@@ -6924,5 +6924,12 @@
   "hosted.switchHostMenuLabel": "切换活跃主机",
   "hosted.tierGatedBody": "托管浏览器工作区包含在 GOAT 2 Ultra 中。你仍可在 GOAT 2 桌面应用中直接使用你的设备。",
   "hosted.tierGatedTitle": "Web 工作区需要 GOAT 2 Ultra",
-  "hosted.hostStatusCommand": "goat2-host status"
+  "hosted.hostStatusCommand": "goat2-host status",
+  "browser.prompt.dockAria": "浏览器输入提示",
+  "browser.prompt.title": "页面提示",
+  "browser.prompt.inputLabel": "输入内容",
+  "browser.prompt.inputPlaceholder": "请输入内容...",
+  "browser.prompt.ok": "确定",
+  "browser.prompt.cancel": "取消",
+  "browser.prompt.respondFailed": "提示响应失败"
 }

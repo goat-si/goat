@@ -249,17 +249,6 @@ export function PreviewSessionPicture({
   const shouldMarkDisconnected =
     !shouldMarkPrivate && disconnected && (sameCardMemory?.lastLive !== null || currentLive !== null);
   const shouldClearMarkers = !shouldMarkPrivate && !shouldMarkDisconnected && liveNow !== null;
-  // oxlint-disable-next-line goat/react-effect-budget -- persists card privacy/disconnect markers outside render for StrictMode safety
-  useEffect(() => {
-    if (shouldMarkPrivate) {
-      markPreviewCardPrivate(card.id);
-    } else if (shouldMarkDisconnected) {
-      markPreviewCardDisconnected(card.id);
-    } else if (shouldClearMarkers) {
-      clearPreviewCardPrivate(card.id);
-      clearPreviewCardDisconnected(card.id);
-    }
-  }, [card.id, shouldMarkPrivate, shouldMarkDisconnected, shouldClearMarkers]);
   // Clear retained JPEGs on document hide, WS disconnect/teardown, or Private lock so pre-hide
   // or pre-disconnect pixels never resurrect when a card stops or reconnects before a fresh frame.
   const nextLastLive = !visible || reason === "private" || disconnected
@@ -273,19 +262,52 @@ export function PreviewSessionPicture({
   const nextDisconnected = liveNow !== null
     ? false
     : disconnected || wasPreviewCardDisconnected(card.id);
-  const nextMemory: CardPictureMemory | null =
-    nextLastLive !== null || nextHadPrivate || disconnectEpoch > 0
-      ? { cardId: card.id, lastLive: nextLastLive, hadPrivate: nextHadPrivate, disconnectEpoch }
-      : null;
-  if (
-    nextMemory?.cardId !== memory?.cardId ||
-    nextMemory?.lastLive?.src !== memory?.lastLive?.src ||
-    nextMemory?.lastLive?.aspect !== memory?.lastLive?.aspect ||
-    nextMemory?.hadPrivate !== memory?.hadPrivate ||
-    nextMemory?.disconnectEpoch !== memory?.disconnectEpoch
-  ) {
-    setMemory(nextMemory);
-  }
+  const hasNextMemory = nextLastLive !== null || nextHadPrivate || disconnectEpoch > 0;
+  const nextLastSrc = nextLastLive?.src ?? null;
+  const nextLastAspect = nextLastLive?.aspect ?? null;
+  // oxlint-disable-next-line goat/react-effect-budget -- persists card privacy/disconnect markers and retained frame memory outside render for StrictMode safety
+  useEffect(() => {
+    if (shouldMarkPrivate) {
+      markPreviewCardPrivate(card.id);
+    } else if (shouldMarkDisconnected) {
+      markPreviewCardDisconnected(card.id);
+    } else if (shouldClearMarkers) {
+      clearPreviewCardPrivate(card.id);
+      clearPreviewCardDisconnected(card.id);
+    }
+    setMemory((prev) => {
+      if (!hasNextMemory) return prev === null ? prev : null;
+      if (
+        prev !== null &&
+        prev.cardId === card.id &&
+        prev.lastLive?.src === nextLastSrc &&
+        prev.lastLive?.aspect === nextLastAspect &&
+        prev.hadPrivate === nextHadPrivate &&
+        prev.disconnectEpoch === disconnectEpoch
+      ) {
+        return prev;
+      }
+      return {
+        cardId: card.id,
+        lastLive:
+          nextLastSrc !== null && nextLastAspect !== null
+            ? { src: nextLastSrc, aspect: nextLastAspect }
+            : null,
+        hadPrivate: nextHadPrivate,
+        disconnectEpoch,
+      };
+    });
+  }, [
+    card.id,
+    disconnectEpoch,
+    hasNextMemory,
+    nextHadPrivate,
+    nextLastAspect,
+    nextLastSrc,
+    shouldClearMarkers,
+    shouldMarkDisconnected,
+    shouldMarkPrivate,
+  ]);
 
   const stale = useFrameStale(watching && liveNow ? liveFrame : null);
 

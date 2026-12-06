@@ -14,6 +14,7 @@ import type {
 import { lazy, Suspense, useRef, useState } from "react";
 import { CopyIcon } from "~/components/solar";
 
+import { isElectronRenderer } from "../../env";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { safeHttpUrl } from "../../seam/goat2/safeHttpUrl";
 import { ensureLocalApi } from "../../localApi";
@@ -151,7 +152,7 @@ export function ProviderAuthenticationSection({
     }
     const requiresConsent = interaction?.type === "browser" && interaction.requiresConsent;
     // Reserve tabs before awaiting consent; browsers block later opens.
-    const pending = requiresConsent && !window.desktopBridge ? window.open("", "_blank") : null;
+    const pending = requiresConsent && !isElectronRenderer() ? window.open("", "_blank") : null;
     if (pending) pending.opener = null;
     try {
       if (requiresConsent && !(await send({ type: "browser", action: "accept" }))) {

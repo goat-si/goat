@@ -1,5 +1,5 @@
 # lane P5-N (goat2_notifications): thread notifications (PRD part6/health.md 알림, docs/structure/71 §6)
-apps/web/src/threadNotifications.ts
+adapted:apps/web/src/threadNotifications.ts 4662963b6f986ee4d6e3e471c2cbcf3a14f20a8b9b973600b54c6990d31f9319  # GOAT 2 (R3-A-P1-4): forward notification badge to window.goat2Desktop alongside legacy desktopBridge
 apps/web/src/threadNotifications.test.ts
 apps/web/src/assets/notification-completion.mp3
 apps/web/src/assets/notification-input.mp3

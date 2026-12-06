@@ -88,11 +88,11 @@ adapted:packages/client-runtime/src/providerSkills.ts 03d5e6a131e848c00ffa791fd9
 packages/client-runtime/src/providerWorkspaceRefreshKey.ts
 
 # wp02 providers settings + wp03 registry dialog
-apps/web/src/components/settings/ProviderSettingsPanel.tsx
+adapted:apps/web/src/components/settings/ProviderSettingsPanel.tsx 870d26b1844f3360171b4951e9e74ae5ae8248cd7328023c83ff7aea34612c38  # GOAT 2 (R3-A-P1-4): detect window.goat2Desktop via isElectronRenderer()
 apps/web/src/components/settings/ProviderSettingsPanel.logic.ts
 adapted:apps/web/src/components/settings/ProviderInstanceCard.tsx 5193a35cf8f63673c325aa6c5f2ea41ddef7e81ef70e762afd66de7f5df2ba91  # GOAT 2: safeHttpUrl guard on auth.action.url
 apps/web/src/components/settings/ProviderInstallRow.tsx
-adapted:apps/web/src/components/settings/ProviderAuthenticationSection.tsx 5c3e5093dc50c85a2d7b313a3dc697b70c661a78487631a00e8f7d0c9dcbb79a  # GOAT 2: safeHttpUrl guard on setup.documentationUrl + openBrowser()
+adapted:apps/web/src/components/settings/ProviderAuthenticationSection.tsx 81afd68453ca040bf823a235cb4208be0a5c0caa66a20ab2c8f232d2a06f500a  # GOAT 2: safeHttpUrl guard on setup.documentationUrl + openBrowser() + R3-A-P1-4 isElectronRenderer()
 apps/web/src/components/settings/ProviderAuthEmail.tsx
 apps/web/src/components/settings/ProviderSetupSection.tsx
 apps/web/src/components/settings/ProviderModelsSection.tsx

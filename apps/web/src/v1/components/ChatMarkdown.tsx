@@ -1,4 +1,5 @@
 import { selectInlineCode } from "./chat/selectInlineCode";
+import { isElectronRenderer } from "../env";
 import { resolveWorkspaceFilePath } from "@goat/shared/path";
 import { GITHUB_ALERT_PRESENTATIONS } from "./chat/markdownAlertPresentations";
 import { orderedListGutterStyle } from "./chat/orderedListGutterStyle";
@@ -534,7 +535,7 @@ function useChatMarkdownState({
               target,
               routes: [],
               remoteOpenTargets: undefined,
-              isDesktopRenderer: window.desktopBridge !== undefined,
+              isDesktopRenderer: isElectronRenderer(),
             }).mode !== "local-exec"
           ) {
             description = `The file was not found on ${target.label} at ${error.checkedPath ?? error.resource.path}.`;

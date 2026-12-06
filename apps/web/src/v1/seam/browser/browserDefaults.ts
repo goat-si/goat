@@ -1,20 +1,22 @@
-// Seam (P3-W tab frame, P3-B slice 1): replaces v1 apps/web/src/browser/browserDefaults.ts @916b5ccc1b2 (111 lines).
-// v1 reads the browser defaults (viewport, zoom, appearance, profiles, default profile) from client settings. The
-// lifted tab frame reads `useBrowserDefaults().profiles` (RightPanelTabs.tsx: the "+" menu's Browser profile arrow,
-// shown for 2+ profiles) and desktopTabLifetime reads resolveBrowserDefaults + browserDefaultTabState for a new tab's
-// zoom and color scheme. GOAT 2 keeps v1's toBrowserDefaults for viewport/zoom/appearance (same client settings keys,
-// seam/hooks/useSettings.ts) and has one browser partition this slice (plan D2: BrowserSession profiles dropped), so
-// profiles is empty (the arrow stays hidden, v1's one-profile look) and profileId is v1's DEFAULT_BROWSER_PROFILE_ID.
-// The functions below are v1's (:58-88). docs/PROVENANCE.md bridge table.
+// Seam (P3-W tab frame, P3-B slice 1, R3-A-P1-3): replaces v1 apps/web/src/browser/browserDefaults.ts @916b5ccc1b2.
+// Reads browser defaults (viewport, zoom, appearance, auto-show floating preview, profiles, default profile)
+// from client settings. On Desktop (Electron preload active), exposes the built-in Default & Incognito partitions
+// plus any configured user profiles via resolveBrowserProfiles() so RightPanelTabs and HostedBrowserWebview route
+// through BrowserSession's multi-profile/ephemeral partitions; in web-only mode, profiles stays empty.
+// docs/PROVENANCE.md bridge table.
 import {
+  BUILT_IN_BROWSER_PROFILES,
   type BrowserProfile,
   DEFAULT_BROWSER_PROFILE_ID,
   type DesktopPreviewTabDefaults,
+  findBrowserProfile,
   type PreviewAppearancePreference,
   type PreviewViewportSetting,
   type PreviewZoomFactor,
+  resolveBrowserProfiles,
 } from "@goat/contracts";
 
+import { isElectronRenderer } from "../../env";
 import { ensureClientSettingsHydrated, getClientSettings, useClientSettings } from "../hooks/useSettings";
 
 export interface BrowserDefaults {
@@ -27,20 +29,45 @@ export interface BrowserDefaults {
 }
 
 const NO_PROFILES: ReadonlyArray<BrowserProfile> = [];
+const resolvedProfilesCache = new WeakMap<
+  ReadonlyArray<BrowserProfile>,
+  ReadonlyArray<BrowserProfile>
+>();
+
+function resolveDesktopBrowserProfiles(
+  userProfiles: ReadonlyArray<BrowserProfile> | undefined,
+): ReadonlyArray<BrowserProfile> {
+  if (!userProfiles || userProfiles.length === 0) return BUILT_IN_BROWSER_PROFILES;
+  let cached = resolvedProfilesCache.get(userProfiles);
+  if (!cached) {
+    cached = resolveBrowserProfiles(userProfiles);
+    resolvedProfilesCache.set(userProfiles, cached);
+  }
+  return cached;
+}
 
 const toBrowserDefaults = (settings: {
   readonly browserDefaultViewport: PreviewViewportSetting;
   readonly browserDefaultZoomFactor: PreviewZoomFactor;
   readonly browserDefaultAppearance: PreviewAppearancePreference;
   readonly browserAutoShowFloatingPreview: boolean;
-}): BrowserDefaults => ({
-  viewport: settings.browserDefaultViewport,
-  zoomFactor: settings.browserDefaultZoomFactor,
-  appearance: settings.browserDefaultAppearance,
-  autoShowFloatingPreview: settings.browserAutoShowFloatingPreview,
-  profiles: NO_PROFILES,
-  profileId: DEFAULT_BROWSER_PROFILE_ID,
-});
+  readonly browserProfiles?: ReadonlyArray<BrowserProfile> | undefined;
+  readonly browserDefaultProfileId?: string | undefined;
+}): BrowserDefaults => {
+  const desktop = isElectronRenderer();
+  const profiles = desktop ? resolveDesktopBrowserProfiles(settings.browserProfiles) : NO_PROFILES;
+  const configuredDefault = desktop
+    ? findBrowserProfile(profiles, settings.browserDefaultProfileId)
+    : undefined;
+  return {
+    viewport: settings.browserDefaultViewport,
+    zoomFactor: settings.browserDefaultZoomFactor,
+    appearance: settings.browserDefaultAppearance,
+    autoShowFloatingPreview: settings.browserAutoShowFloatingPreview,
+    profiles,
+    profileId: configuredDefault?.id ?? DEFAULT_BROWSER_PROFILE_ID,
+  };
+};
 
 export function getBrowserDefaults(): BrowserDefaults {
   return toBrowserDefaults(getClientSettings());

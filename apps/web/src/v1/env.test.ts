@@ -247,4 +247,51 @@ describe("FA-P0-2: v1 env desktop detection and consumers", () => {
     await act(async () => webRoot.unmount());
     webHost.remove();
   });
+
+  it("forwards notification badges and system locale via window.goat2Desktop (R3-A-P1-4)", async () => {
+    const setNotificationBadge = vi.fn().mockResolvedValue(undefined);
+    window.goat2Desktop = stubGoat2Desktop({
+      platform: "darwin",
+      setNotificationBadge,
+      getSystemLocale: () => "ko-KR",
+    });
+    vi.resetModules();
+
+    const { setNotificationBadge: updateBadge } = await import("./threadNotifications");
+    updateBadge(3);
+    expect(setNotificationBadge).toHaveBeenCalledWith({ count: 3, image: null });
+    expect(document.head.querySelector('link[rel="icon"]')).toBeNull();
+
+    const { timestampLocale } = await import("./timestampFormat");
+    expect(timestampLocale).toBe("ko-KR");
+  });
+
+  it("exposes built-in and configured browserProfiles on Desktop while keeping web-only mode empty (R3-A-P1-3)", async () => {
+    const { getBrowserDefaults } = await import("./seam/browser/browserDefaults");
+    const { updateClientSettings, __resetClientSettingsForTests } = await import("./seam/hooks/useSettings");
+    __resetClientSettingsForTests();
+
+    // Web-only mode: no desktop partitions advertised.
+    clearDesktopGlobals();
+    expect(getBrowserDefaults().profiles).toEqual([]);
+    expect(getBrowserDefaults().profileId).toBe("default");
+
+    // Desktop mode: Default + Incognito built-in profiles plus user-configured persistent profiles.
+    window.goat2Desktop = stubGoat2Desktop();
+    const initialDesktop = getBrowserDefaults();
+    expect(initialDesktop.profiles.map((p) => p.id)).toEqual(["default", "incognito"]);
+    expect(initialDesktop.profileId).toBe("default");
+
+    await updateClientSettings({
+      browserProfiles: [{ id: "work", name: "Work", kind: "persistent" }],
+      browserDefaultProfileId: "work",
+    });
+    const configuredDesktop = getBrowserDefaults();
+    expect(configuredDesktop.profiles.map((p) => p.id)).toEqual(["default", "incognito", "work"]);
+    expect(configuredDesktop.profileId).toBe("work");
+
+    // Reset client settings back to defaults after test.
+    window.localStorage.removeItem("goat2:v1-client-settings");
+    __resetClientSettingsForTests();
+  });
 });

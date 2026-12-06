@@ -104,6 +104,8 @@ export type Goat2PreviewBridge = Pick<
     }) => Promise<{ readonly url: string }>;
     /** Non-modal per-origin permission dock bridge. */
     readonly permissions?: Goat2PreviewPermissionsBridge;
+    /** Non-modal person-owned `window.prompt()` dialog bridge. */
+    readonly prompts?: Goat2PreviewPromptsBridge;
     /** Element picker & page annotation capture bridge (S2-15). */
     readonly annotation?: Goat2PreviewAnnotationBridge;
     /** Active & recent browser downloads bridge. */
@@ -219,6 +221,44 @@ export interface Goat2PreviewPermissionsBridge {
   readonly listPending: () => Promise<ReadonlyArray<Goat2PreviewPermissionRequest>>;
   readonly onRequest: (listener: (request: Goat2PreviewPermissionRequest) => void) => () => void;
   readonly onSettled: (listener: (event: Goat2PreviewPermissionSettledEvent) => void) => () => void;
+}
+
+export interface Goat2PreviewPromptRequest {
+  readonly requestId: string;
+  readonly webContentsId: number;
+  readonly tabId?: string;
+  readonly origin: string;
+  readonly message: string;
+  readonly defaultPromptText: string;
+  readonly createdAt: number;
+}
+
+export interface Goat2PreviewPromptResponse {
+  readonly accepted: boolean;
+  readonly value?: string;
+}
+
+export type Goat2PreviewPromptSettledReason =
+  | "accepted"
+  | "cancelled"
+  | "timeout"
+  | "no-listener"
+  | "requester-closed"
+  | "destroyed";
+
+export interface Goat2PreviewPromptSettledEvent {
+  readonly requestId: string;
+  readonly reason: Goat2PreviewPromptSettledReason;
+}
+
+export interface Goat2PreviewPromptsBridge {
+  readonly respond: (
+    requestId: string,
+    response: Goat2PreviewPromptResponse,
+  ) => Promise<boolean>;
+  readonly listPending: () => Promise<ReadonlyArray<Goat2PreviewPromptRequest>>;
+  readonly onRequest: (listener: (request: Goat2PreviewPromptRequest) => void) => () => void;
+  readonly onSettled: (listener: (event: Goat2PreviewPromptSettledEvent) => void) => () => void;
 }
 
 export type Goat2AgentTabRequest =

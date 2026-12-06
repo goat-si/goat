@@ -40,9 +40,12 @@ let originalFavicon: HTMLLinkElement | undefined;
 let badgeFavicon: HTMLLinkElement | undefined;
 
 export function setNotificationBadge(count: number) {
-  const bridge = window.desktopBridge;
+  const goat2Bridge = window.goat2Desktop;
+  const legacyBridge = window.desktopBridge;
+  const hasDesktopBridge = goat2Bridge !== undefined || legacyBridge !== undefined;
+  const clientPlatform = goat2Bridge?.platform ?? legacyBridge?.getClientPlatform?.();
   let image: string | null = null;
-  if (count > 0 && (!bridge || bridge.getClientPlatform?.() === "win32")) {
+  if (count > 0 && (!hasDesktopBridge || clientPlatform === "win32")) {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 64;
     const context = canvas.getContext("2d");
@@ -59,7 +62,7 @@ export function setNotificationBadge(count: number) {
       image = canvas.toDataURL("image/png");
     }
   }
-  if (!bridge) {
+  if (!hasDesktopBridge) {
     if (image) {
       if (!badgeFavicon) {
         originalFavicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]') ?? undefined;
@@ -78,7 +81,11 @@ export function setNotificationBadge(count: number) {
       originalFavicon = undefined;
     }
   }
-  void bridge?.setNotificationBadge?.({ count, image }).catch(() => undefined);
+  if (goat2Bridge) {
+    void goat2Bridge.setNotificationBadge({ count, image }).catch(() => undefined);
+  } else {
+    void legacyBridge?.setNotificationBadge?.({ count, image }).catch(() => undefined);
+  }
 }
 
 let audioContext: AudioContext | undefined;

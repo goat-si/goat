@@ -5,8 +5,12 @@
 // GoatBotChatView.answer.browser.test.tsx:139-160), never across bots or computers (same file :162-187).
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { item } from "../../../../host/fakeHost.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { emptyState } from "../../../../host/store.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
+import type { HostClient } from "../../../../host/client.ts";
 import type { TurnItem } from "../../../../host/wire.ts";
 import { useV1RequestDock, type Goat2ResolveRequest } from "./useRequestDock.tsx";
 import { resetKeptRequestDocksForTests } from "./keptDocks.ts";
@@ -130,5 +134,65 @@ describe("an open question across a task switch", () => {
     const send = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send");
     await act(async () => { send?.click(); });
     expect(chat.resolved.some((body) => JSON.stringify(body).includes(TYPED))).toBe(false);
+  });
+
+  it("resolves hostRunning from threadKey(threadId, machine) for remote threads when input.isRunning is omitted (R3B-P2-2)", async () => {
+    const machine = { nodeId: "n-studio", label: "Studio" };
+    const remoteCardKey = threadKey("t-remote", machine);
+    const command = vi.fn().mockResolvedValue({ type: "command_result", reqId: "r-stop", ok: true, value: {} });
+    const fakeClient = {
+      setDocumentHidden: () => undefined,
+      subscribe: () => () => undefined,
+      getSnapshot: () => ({
+        state: {
+          ...emptyState(),
+          cards: {
+            [remoteCardKey]: {
+              id: "t-remote",
+              machine,
+              activeRunId: "run-remote-1",
+              status: "running",
+            },
+          },
+        },
+      }),
+      command,
+    } as unknown as HostClient;
+
+    function RemoteChat() {
+      const [draft, setDraft] = useState("");
+      const dock = useV1RequestDock({
+        threadId: "t-remote",
+        machine,
+        openRequests: OPEN,
+        requestItems: { "req-q": question("t-remote") },
+        draft,
+        setDraft,
+        resolve: async () => null,
+      });
+      return <div data-testid="primary">{dock.primary}</div>;
+    }
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <HostProvider value={{ client: fakeClient, now: () => new Date(), desktop: false, build: null }}>
+          <RemoteChat />
+        </HostProvider>,
+      );
+    });
+
+    const stopBtn = container.querySelector<HTMLButtonElement>('button[aria-label*="Stop"], button[aria-label*="Interrupt"]');
+    expect(stopBtn).not.toBeNull();
+    await act(async () => {
+      stopBtn?.click();
+    });
+    expect(command).toHaveBeenCalledWith({
+      type: "stop_thread",
+      threadId: "t-remote",
+      machine,
+    });
   });
 });

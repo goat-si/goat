@@ -34,6 +34,7 @@ import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-req
 import { readComputerUsePermissions } from "../../../../host/computerUsePermissions.ts";
 import { isHelperUnreachable } from "../../../../host/computerUseViewModel.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { useWebT, webT } from "../../../../i18n/index.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
@@ -581,11 +582,13 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     }
   };
 
+  const cardKey =
+    threadId === null ? null : threadKeyParts(threadId) ? threadId : threadKey(threadId, resolvedMachine);
   const hostRunning =
-    threadId !== null &&
+    cardKey !== null &&
     hostClient !== null &&
     typeof hostClient.getSnapshot === "function" &&
-    Boolean(hostClient.getSnapshot().state.cards[threadId]?.activeRunId);
+    Boolean(hostClient.getSnapshot().state.cards[cardKey]?.activeRunId);
   const effectiveRunning = input.isRunning ?? hostRunning;
   const effectiveInterrupt =
     input.onInterrupt ??

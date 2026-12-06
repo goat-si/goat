@@ -6924,5 +6924,12 @@
   "hosted.switchHostMenuLabel": "Changer d'hote actif",
   "hosted.tierGatedBody": "L'espace de travail navigateur heberge est inclus dans GOAT 2 Ultra. Vous pouvez continuer a utiliser vos machines dans l'app bureau GOAT 2.",
   "hosted.tierGatedTitle": "GOAT 2 Ultra requis pour Web Workspace",
-  "hosted.hostStatusCommand": "goat2-host status"
+  "hosted.hostStatusCommand": "goat2-host status",
+  "browser.prompt.dockAria": "Invite du navigateur",
+  "browser.prompt.title": "Invite de la page",
+  "browser.prompt.inputLabel": "Réponse",
+  "browser.prompt.inputPlaceholder": "Saisissez une réponse...",
+  "browser.prompt.ok": "OK",
+  "browser.prompt.cancel": "Annuler",
+  "browser.prompt.respondFailed": "Échec de l'envoi de la réponse"
 }
