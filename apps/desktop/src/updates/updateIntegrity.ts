@@ -41,6 +41,17 @@ const CONFLICTING_NIGHTLY_ARTIFACT_CHANNEL_RE =
 const EMBEDDED_SEMVER_RE =
   /(?:^|[^0-9a-z])v?(\d+\.\d+\.\d+)(?:-((?:nightly|preview)\.\d{8}\.\d+|pr\.\d+\.\d+|(?:rc|beta|alpha|dev|canary)(?:\.[0-9a-z]+)*))?(?=$|[^0-9a-z])/giu;
 
+const ALLOWED_STREAM_SIGNATURE_ALGORITHMS: ReadonlySet<string> = new Set([
+  "sha256",
+  "sha384",
+  "sha512",
+]);
+
+function normalizeStreamSignatureAlgorithm(signatureAlgorithm: string | null): string | null {
+  const alg = (signatureAlgorithm ?? "sha256").trim().toLowerCase();
+  return ALLOWED_STREAM_SIGNATURE_ALGORITHMS.has(alg) ? alg : null;
+}
+
 function parseIpv4Octets(host: string): readonly [number, number, number, number] | null {
   const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
   if (match === null) return null;
@@ -49,58 +60,117 @@ function parseIpv4Octets(host: string): readonly [number, number, number, number
   return octets;
 }
 
-function extractIpv4FromMappedIpv6(bareIpv6: string): readonly [number, number, number, number] | null {
-  const dotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/iu.exec(bareIpv6);
-  if (dotted !== null && dotted[1] !== undefined) {
-    return parseIpv4Octets(dotted[1]);
+function parseIpv6SegmentList(part: string): number[] | null {
+  if (part === "") return [];
+  const rawSegments = part.split(":");
+  const out: number[] = [];
+  for (let idx = 0; idx < rawSegments.length; idx += 1) {
+    const seg = rawSegments[idx] ?? "";
+    if (seg.includes(".")) {
+      if (idx !== rawSegments.length - 1) return null;
+      const ipv4 = parseIpv4Octets(seg);
+      if (ipv4 === null) return null;
+      out.push((ipv4[0] << 8) | ipv4[1], (ipv4[2] << 8) | ipv4[3]);
+      continue;
+    }
+    if (!/^[0-9a-f]{1,4}$/iu.test(seg)) return null;
+    out.push(Number.parseInt(seg, 16));
   }
-  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/iu.exec(bareIpv6);
-  if (hex !== null && hex[1] !== undefined && hex[2] !== undefined) {
-    const hi = Number.parseInt(hex[1], 16);
-    const lo = Number.parseInt(hex[2], 16);
-    return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff] as const;
-  }
-  return null;
+  return out;
 }
 
-function stripIpv6Brackets(hostname: string): string {
+function parseIpv6Groups(bareIpv6: string): readonly number[] | null {
+  if (!bareIpv6.includes(":")) return null;
+  const halves = bareIpv6.split("::");
+  if (halves.length > 2) return null;
+  const left = parseIpv6SegmentList(halves[0] ?? "");
+  if (left === null) return null;
+  if (halves.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const right = parseIpv6SegmentList(halves[1] ?? "");
+  if (right === null) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function isNonPublicIpv4(ipv4: readonly [number, number, number, number]): boolean {
+  const [a, b, c] = ipv4;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT RFC6598
+  if (a === 169 && b === 254) return true; // link-local / cloud IMDS
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF protocol / TEST-NET-1
+  if (a === 192 && b === 168) return true; // RFC1918
+  if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a >= 224) return true; // multicast (224/4) & reserved/broadcast (240/4)
+  return false;
+}
+
+function isNonPublicIpv6(groups: readonly number[]): boolean {
+  const g0 = groups[0] ?? 0;
+  const g1 = groups[1] ?? 0;
+  const g2 = groups[2] ?? 0;
+  // Only global unicast (2000::/3) can be a public IPv6 target; everything outside
+  // (::/96, ::1, ::ffff:0:0/96, ::ffff:0:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48,
+  //  100::/64, fc00::/7 ULA, fe80::/10 link-local, ff00::/8 multicast, etc.) is non-public.
+  if ((g0 & 0xe000) !== 0x2000) return true;
+  if (g0 === 0x2001 && g1 === 0x0db8) return true; // documentation 2001:db8::/32
+  if (g0 === 0x2001 && g1 === 0x0000) return true; // Teredo 2001::/32
+  if (g0 === 0x2001 && g1 === 0x0002 && g2 === 0x0000) return true; // benchmarking 2001:2::/48
+  if (g0 === 0x2001 && ((g1 & 0xfff0) === 0x0010 || (g1 & 0xfff0) === 0x0020)) return true; // ORCHID / ORCHIDv2
+  if (g0 === 0x2002) return true; // 6to4 2002::/16 (embeds IPv4)
+  return false;
+}
+
+function normalizeHostname(hostname: string): string {
   const lower = hostname.trim().toLowerCase();
-  return lower.startsWith("[") && lower.endsWith("]") ? lower.slice(1, -1) : lower;
+  const unwrapped = lower.startsWith("[") && lower.endsWith("]") ? lower.slice(1, -1) : lower;
+  return unwrapped.replace(/\.+$/u, "");
 }
 
 export function isLoopbackHost(hostname: string): boolean {
-  const bare = stripIpv6Brackets(hostname);
-  if (bare === "localhost" || bare.endsWith(".localhost") || bare === "::1") {
+  const bare = normalizeHostname(hostname);
+  if (bare === "localhost" || bare.endsWith(".localhost")) {
     return true;
   }
-  const ipv4 = parseIpv4Octets(bare) ?? extractIpv4FromMappedIpv6(bare);
-  return ipv4 !== null && ipv4[0] === 127;
+  const ipv4 = parseIpv4Octets(bare);
+  if (ipv4 !== null) {
+    return ipv4[0] === 127;
+  }
+  const ipv6 = parseIpv6Groups(bare);
+  if (ipv6 !== null) {
+    const isZeroPrefix5 =
+      ipv6[0] === 0 && ipv6[1] === 0 && ipv6[2] === 0 && ipv6[3] === 0 && ipv6[4] === 0;
+    if (isZeroPrefix5 && ipv6[5] === 0 && ipv6[6] === 0 && ipv6[7] === 1) return true; // ::1
+    if (isZeroPrefix5 && (ipv6[5] === 0xffff || ipv6[5] === 0) && (((ipv6[6] ?? 0) >> 8) & 0xff) === 127) {
+      return true; // ::ffff:127.0.0.0/104 or ::127.0.0.0/104
+    }
+  }
+  return false;
 }
 
 export function isPrivateOrLinkLocalHost(hostname: string): boolean {
-  const bare = stripIpv6Brackets(hostname);
+  const bare = normalizeHostname(hostname);
   if (
+    bare.length === 0 ||
+    bare.includes("%") ||
     isLoopbackHost(bare) ||
-    bare === "::" ||
     bare === "metadata.google.internal" ||
     bare === "metadata.goog"
   ) {
     return true;
   }
-  const ipv4 = parseIpv4Octets(bare) ?? extractIpv4FromMappedIpv6(bare);
+  const ipv4 = parseIpv4Octets(bare);
   if (ipv4 !== null) {
-    const [a, b] = ipv4;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true; // link-local / cloud IMDS
-    if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
-    if (a === 192 && b === 168) return true; // RFC1918
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT RFC6598
-    return false;
+    return isNonPublicIpv4(ipv4);
   }
   if (bare.includes(":")) {
-    const firstHextet = bare.split(":", 1)[0] ?? "";
-    if (/^fe[89ab][0-9a-f]$/iu.test(firstHextet)) return true; // fe80::/10 link-local
-    if (/^f[cd][0-9a-f]{2}$/iu.test(firstHextet)) return true; // fc00::/7 ULA
+    const ipv6 = parseIpv6Groups(bare);
+    return ipv6 === null || isNonPublicIpv6(ipv6);
   }
   return false;
 }
@@ -280,16 +350,18 @@ export function verifyDetachedSignatureBytes(
 ): boolean {
   const { streamKeys, oneShotKeys } = partitionVerificationKeys(trustedPublicKeysPem);
   if (streamKeys.length > 0) {
-    const alg = signatureAlgorithm ?? "sha256";
-    for (const key of streamKeys) {
-      try {
-        const verifier = createVerify(alg);
-        verifier.update(data);
-        if (verifier.verify(key, signature)) {
-          return true;
+    const alg = normalizeStreamSignatureAlgorithm(signatureAlgorithm);
+    if (alg !== null) {
+      for (const key of streamKeys) {
+        try {
+          const verifier = createVerify(alg);
+          verifier.update(data);
+          if (verifier.verify(key, signature)) {
+            return true;
+          }
+        } catch {
+          // Try next key.
         }
-      } catch {
-        // Try next key.
       }
     }
   }
@@ -528,29 +600,31 @@ export async function verifyDetachedSignatureFile(
   const { streamKeys, oneShotKeys } = partitionVerificationKeys(trustedPublicKeysPem);
 
   if (streamKeys.length > 0) {
-    const alg = signatureAlgorithm ?? "sha256";
-    const verifiers = streamKeys.map((key) => ({ key, verifier: createVerify(alg) }));
-    const handle = await open(filePath, "r");
-    const buf = Buffer.allocUnsafe(65_536);
-    try {
-      for (;;) {
-        const { bytesRead } = await handle.read(buf, 0, buf.length, null);
-        if (bytesRead === 0) break;
-        const slice = buf.subarray(0, bytesRead);
-        for (const item of verifiers) {
-          item.verifier.update(slice);
-        }
-      }
-    } finally {
-      await handle.close();
-    }
-    for (const item of verifiers) {
+    const alg = normalizeStreamSignatureAlgorithm(signatureAlgorithm);
+    if (alg !== null) {
+      const verifiers = streamKeys.map((key) => ({ key, verifier: createVerify(alg) }));
+      const handle = await open(filePath, "r");
+      const buf = Buffer.allocUnsafe(65_536);
       try {
-        if (item.verifier.verify(item.key, signature)) {
-          return true;
+        for (;;) {
+          const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+          if (bytesRead === 0) break;
+          const slice = buf.subarray(0, bytesRead);
+          for (const item of verifiers) {
+            item.verifier.update(slice);
+          }
         }
-      } catch {
-        // Try next key.
+      } finally {
+        await handle.close();
+      }
+      for (const item of verifiers) {
+        try {
+          if (item.verifier.verify(item.key, signature)) {
+            return true;
+          }
+        } catch {
+          // Try next key.
+        }
       }
     }
   }

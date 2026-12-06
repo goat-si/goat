@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, createSign, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,6 +47,18 @@ describe("Desktop updater P1-1 & P2-2 security hardening", () => {
       "https://172.16.0.1/internal/latest.json",
       "https://192.168.1.1/internal/latest.json",
       "https://[::ffff:127.0.0.1]/latest.json",
+      "https://localhost./latest.json",
+      "https://sub.localhost./latest.json",
+      "https://metadata.google.internal./computeMetadata/v1/",
+      "https://metadata.goog./computeMetadata/v1/",
+      "https://[::127.0.0.1]/latest.json",
+      "https://[::169.254.169.254]/latest.json",
+      "https://[::ffff:0:127.0.0.1]/latest.json",
+      "https://[64:ff9b::169.254.169.254]/latest.json",
+      "https://[64:ff9b:1::10.0.0.1]/latest.json",
+      "https://[ff02::1]/latest.json",
+      "https://[2001:db8::1]/latest.json",
+      "https://[2002:7f00:0001::1]/latest.json",
     ];
 
     for (const [idx, location] of redirectTargets.entries()) {
@@ -132,6 +144,32 @@ describe("Desktop updater P1-1 & P2-2 security hardening", () => {
       "https://updates.example.com/desktop/latest.json",
       "https://updates.example.com/files/goat2-1.2.0.dmg",
     ]);
+
+    // Legitimate global-unicast public IPv6 HTTPS target remains allowed.
+    const publicIpv6Adapter = createElectronUpdaterAdapter({
+      currentVersion: "1.0.0",
+      cacheDir: join(dir, "public-ipv6"),
+      feedBaseUrl: "https://updates.example.com/desktop",
+      fetch: async (input) => {
+        const url = String(input);
+        if (url === "https://updates.example.com/desktop/latest.json") {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://[2606:4700:4700::1111]/desktop/latest.json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            version: "1.2.0",
+            url: "https://[2606:4700:4700::1111]/files/goat2-1.2.0.dmg",
+            sha256: hash,
+            size: payload.byteLength,
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    await publicIpv6Adapter.checkForUpdates();
   });
 
   it("enforces strict semver monotonic non-downgrade and rejects manifest-to-artifact version spoofing", async () => {
@@ -433,5 +471,35 @@ describe("Desktop updater P1-1 & P2-2 security hardening", () => {
         ),
     });
     await assert.rejects(() => artifactChannelMismatch.checkForUpdates(), /channel/i);
+
+    // 7. Weak / disallowed manifestSignatureAlgorithm (e.g. md5/sha1) is rejected for streaming ECDSA keys.
+    const ecPair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const ecPubPem = ecPair.publicKey.export({ type: "spki", format: "pem" }).toString();
+    const ecBaseManifest: Record<string, unknown> = {
+      version: "1.2.0",
+      url: "https://updates.example.com/files/goat2-1.2.0.dmg",
+      sha256: hash,
+      size: payload.byteLength,
+    };
+    const sha1Signer = createSign("sha1");
+    sha1Signer.update(createCanonicalManifestPayload(ecBaseManifest));
+    const weakSig = sha1Signer.sign(ecPair.privateKey).toString("base64");
+    const weakAlgAdapter = createElectronUpdaterAdapter({
+      currentVersion: "1.0.0",
+      cacheDir: join(dir, "weak-alg"),
+      feedBaseUrl: "https://updates.example.com/desktop",
+      trustedPublicKeysPem: [ecPubPem],
+      requireSignedManifest: true,
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            ...ecBaseManifest,
+            manifestSignature: weakSig,
+            manifestSignatureAlgorithm: "sha1",
+          }),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(() => weakAlgAdapter.checkForUpdates(), /signature verification failed/i);
   });
 });

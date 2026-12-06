@@ -243,7 +243,12 @@ public sealed class AuthenticodePolicy
             StringComparer.OrdinalIgnoreCase);
 
         bool hasExpectedSha256 = !string.IsNullOrWhiteSpace(expectedSha256);
+#if DEBUG
         _requireSigned = requireSigned ?? (!hasExpectedSha256 || _allowedSubjects.Count > 0 || _allowedRootThumbprints.Count > 0);
+#else
+        _ = hasExpectedSha256;
+        _requireSigned = requireSigned ?? true;
+#endif
 
         if (!string.IsNullOrWhiteSpace(expectedSha256))
         {
@@ -401,6 +406,7 @@ public sealed class AuthenticodePolicy
         {
             if (trust.StatusCode == WinTrustVerifier.TrustENoSignature)
             {
+#if DEBUG
                 if (_requireSigned)
                 {
                     return new AuthenticodeVerificationResult(false, "unsigned_driver");
@@ -415,7 +421,7 @@ public sealed class AuthenticodePolicy
                 {
                     return VerifyFileSha256(filePath);
                 }
-
+#endif
                 return new AuthenticodeVerificationResult(false, "unsigned_driver");
             }
 
@@ -678,8 +684,12 @@ public static class DriverVerificationConfig
 
         IReadOnlyList<string> allowedPublishers = ParseAllowedPublishers(readEnv(PublishersEnvVar));
         string? expectedSha256 = readEnv(DriverSha256EnvVar);
+#if DEBUG
         bool hasExpectedSha256 = !string.IsNullOrWhiteSpace(expectedSha256);
         bool requireSigned = !hasExpectedSha256 || allowedPublishers.Count > 0 || IsRequireSignedEnabled(args, readEnv);
+#else
+        bool requireSigned = true;
+#endif
 
         return AuthenticodePolicy.CreateDefaultPolicy(
             allowedSubjects: allowedPublishers,
