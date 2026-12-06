@@ -19,7 +19,6 @@ pub(crate) struct PromotionSignal {
 }
 
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // Additional wait kinds are wired by the follow-on slice.
 pub(crate) enum InflightWaitKind {
     Child,
     RunEnd,

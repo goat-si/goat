@@ -3887,6 +3887,7 @@ pub async fn thread_wait_remote(
     let wait = args
         .timeout_ms
         .map_or(max, |ms| Duration::from_millis(ms).min(max));
+    let target = args.thread_id.clone();
     args.host = None;
     args.timeout_ms = Some(wait.as_millis() as u64);
     let body = PeerRpcBody::WaitThread {
@@ -3894,13 +3895,39 @@ pub async fn thread_wait_remote(
         args,
     };
     let deadline = tokio::time::Instant::now() + wait + REMOTE_WAIT_ANSWER_MARGIN;
+    let (_guard, promotion) = host.register_inflight_wait(
+        &caller.thread_id,
+        &caller.run_id,
+        crate::core::wait_promotion::InflightWaitKind::RemoteReply,
+    );
     // Give up the run slot while the peer waits, as a local wait does.
     let parked = host.park_caller(caller);
-    let answer = rpc_round_trip(&mut client, body, deadline).await;
+    let (answer, promoted) = {
+        let rpc = rpc_round_trip(&mut client, body, deadline);
+        tokio::pin!(rpc);
+        tokio::select! {
+            biased;
+            answer = &mut rpc => (Some(answer), None),
+            signal = promotion => match signal {
+                Ok(signal) => (None, Some(signal)),
+                Err(_) => (Some(rpc.await), None),
+            },
+        }
+    };
     if let Some(parked) = parked {
         parked.resume().await;
     }
     let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+    if let Some(signal) = promoted {
+        return SurfaceResult::ok(json!({
+            "released": "promoted_to_background",
+            "backgroundReason": "queued_follow_up",
+            "triggerInputId": signal.trigger_input_id,
+            "threadId": target,
+            "next": "A new message from the person arrived, so this wait moved to the background while the child keeps running. Answer the person's new message now; the child's result will wake this thread when it finishes.",
+        }));
+    }
+    let answer = answer.expect("promotion returned above");
     match answer {
         Ok(resp) if resp.ok => {
             let mut value = resp.value.unwrap_or_else(|| json!({}));

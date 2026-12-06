@@ -101,6 +101,128 @@ impl PeerDialer for Loop {
 /// The receiver knows the sender as a bound peer (as Pen binds a linked machine).
 struct Bound;
 
+struct WaitingPeer {
+    seen: Arc<Mutex<Vec<PeerRpcBody>>>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait]
+impl PeerDialer for WaitingPeer {
+    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (seen, closed) = (self.seen.clone(), self.closed.clone());
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec![
+                        MESH_CAP_REMOTE_DISPATCH.to_owned(),
+                        goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY.to_owned(),
+                    ],
+                    host_version: "test".into(),
+                },
+                machine: MachineRef {
+                    node_id: RECEIVER.into(),
+                    name: RECEIVER.into(),
+                },
+            };
+            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await
+                .unwrap();
+            while let Some(frame) = ws.next().await {
+                match frame {
+                    Ok(Message::Text(text)) => {
+                        let request: PeerRpcRequest = serde_json::from_str(&text).unwrap();
+                        seen.lock().unwrap().push(request.body);
+                    }
+                    Ok(Message::Close(_)) => {
+                        closed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        let _ = ws.close(None).await;
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: crate::ws::peer::peer_io(Vec::new(), client),
+            peer_node_id: RECEIVER.into(),
+            peer_name: RECEIVER.into(),
+            expect_device: Some(RECEIVER.into()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn thread_wait_remote_promotes_without_stopping_remote_thread() {
+    let pair = pair(true).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    pair.sender.set_peer_dialer(Arc::new(WaitingPeer {
+        seen: seen.clone(),
+        closed: closed.clone(),
+    }));
+    let target = ThreadId::new("remote-thread");
+    let args = ThreadWaitArgs {
+        thread_id: target.clone(),
+        timeout_ms: Some(10_000),
+        host: Some(RECEIVER.into()),
+        run_id: None,
+        until_delegated_work_settled: None,
+        after_seq: Some(0),
+        input_id: None,
+        return_reply: Some(true),
+    };
+    let host = pair.sender.clone();
+    let caller = pair.bot.clone();
+    let wait =
+        tokio::spawn(async move { thread_wait_remote(&host, &caller, RECEIVER, args).await });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| matches!(body, PeerRpcBody::WaitThread { .. }))
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("peer received wait");
+    let input = goat2_contracts::InputId::new("human-followup");
+    assert_eq!(
+        pair.sender
+            .promote_inflight_waits(&pair.bot.thread_id, &pair.bot.run_id, input.clone()),
+        1
+    );
+    let SurfaceResult::Ok { value, .. } = tokio::time::timeout(Duration::from_secs(2), wait)
+        .await
+        .expect("wait released promptly")
+        .unwrap()
+    else {
+        panic!("remote wait failed")
+    };
+    assert_eq!(value["released"], "promoted_to_background");
+    assert_eq!(value["backgroundReason"], "queued_follow_up");
+    assert_eq!(value["triggerInputId"], input.as_str());
+    assert_eq!(value["threadId"], target.as_str());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !closed.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("peer saw close");
+    {
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(matches!(calls[0], PeerRpcBody::WaitThread { .. }));
+    }
+    pair.shutdown().await;
+}
+
 #[async_trait]
 impl PeerDialer for Bound {
     async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
