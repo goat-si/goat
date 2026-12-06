@@ -748,6 +748,7 @@ pub struct ChildOutcome {
 
 /// A parent run blocked on a child (`thread.start {mode: wait}` or `thread.wait`).
 pub struct Waiter {
+    caller_thread: ThreadId,
     pub parent_run: RunId,
     pub tx: oneshot::Sender<ChildOutcome>,
     detached: Arc<std::sync::atomic::AtomicBool>,
@@ -4680,7 +4681,7 @@ impl Host {
             })
     }
 
-    pub(crate) fn has_live_child_waiter(&self, child: &ThreadId) -> bool {
+    pub(crate) fn has_live_child_waiter(&self, child: &ThreadId, caller: &ThreadId) -> bool {
         self.inner
             .waiters
             .lock()
@@ -4688,7 +4689,9 @@ impl Host {
             .get(child)
             .is_some_and(|ws| {
                 ws.iter().any(|w| {
-                    !w.tx.is_closed() && !w.detached.load(std::sync::atomic::Ordering::Acquire)
+                    &w.caller_thread == caller
+                        && !w.tx.is_closed()
+                        && !w.detached.load(std::sync::atomic::Ordering::Acquire)
                 })
             })
     }
@@ -4744,6 +4747,7 @@ impl Host {
     pub(crate) fn add_waiter_with_detached(
         &self,
         child: &ThreadId,
+        caller_thread: &ThreadId,
         parent_run: RunId,
         detached: Arc<std::sync::atomic::AtomicBool>,
         deliver_if_detached: bool,
@@ -4756,6 +4760,7 @@ impl Host {
             .entry(child.clone())
             .or_default()
             .push(Waiter {
+                caller_thread: caller_thread.clone(),
                 parent_run,
                 tx,
                 detached,
@@ -4766,6 +4771,18 @@ impl Host {
 
     /// Deliver a child outcome to its waiters. True if a wait received it.
     pub(crate) fn deliver_to_waiters(&self, outcome: &ChildOutcome) -> bool {
+        self.deliver_to_waiters_for(outcome, None)
+    }
+
+    pub(crate) fn deliver_to_parent_waiters(
+        &self,
+        outcome: &ChildOutcome,
+        caller: &ThreadId,
+    ) -> bool {
+        self.deliver_to_waiters_for(outcome, Some(caller))
+    }
+
+    fn deliver_to_waiters_for(&self, outcome: &ChildOutcome, caller: Option<&ThreadId>) -> bool {
         let waiters = self
             .inner
             .waiters
@@ -4776,7 +4793,9 @@ impl Host {
         let mut delivered = false;
         for w in waiters {
             if !w.detached.load(std::sync::atomic::Ordering::Acquire) || w.deliver_if_detached {
-                delivered |= w.tx.send(outcome.clone()).is_ok();
+                let matches = caller.is_none_or(|id| &w.caller_thread == id);
+                let sent = w.tx.send(outcome.clone()).is_ok();
+                delivered |= matches && sent;
             }
         }
         delivered

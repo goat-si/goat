@@ -10253,11 +10253,14 @@ impl Actor {
         };
         // A wait still blocked on this child gets the result in its tool call, so no extra wake
         // input (owner 2026-11-28). Record first, then release the waiter.
-        if self.host.has_live_child_waiter(&outcome.child_thread_id) {
+        if self
+            .host
+            .has_live_child_waiter(&outcome.child_thread_id, &self.id)
+        {
             if self
                 .append(vec![LogEvent::ChildReported(reported.clone())])
                 .is_some()
-                && self.host.deliver_to_waiters(&outcome)
+                && self.host.deliver_to_parent_waiters(&outcome, &self.id)
             {
                 return;
             }
@@ -10267,6 +10270,8 @@ impl Actor {
                 .await;
             return;
         }
+        // Other callers can wait on this child without taking its wake from its parent.
+        self.host.deliver_to_waiters(&outcome);
         if let Some(expected_run) = self.stopped_wait_children.remove(&outcome.child_thread_id) {
             let matches_stopped_run =
                 expected_run.is_none() || expected_run == outcome.child_run_id;

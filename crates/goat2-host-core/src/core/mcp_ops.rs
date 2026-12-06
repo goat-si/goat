@@ -2226,6 +2226,7 @@ impl Host {
         );
         let mut rx = self.add_waiter_with_detached(
             child,
+            &caller.thread_id,
             caller.run_id.clone(),
             _guard.detached_flag(),
             !covered,
@@ -2242,11 +2243,6 @@ impl Host {
         let mut promotion_signal = None;
         let waited = tokio::select! {
             biased;
-            outcome = tokio::time::timeout(timeout, &mut rx) => {
-                drop(rx);
-                if outcome.is_err() { self.prune_waiters(child); }
-                Some(outcome)
-            },
             signal = promotion => {
                 match signal {
                     Ok(signal) => {
@@ -2290,7 +2286,12 @@ impl Host {
                     }
                     Err(_) => Some(tokio::time::timeout(timeout, rx).await),
                 }
-            }
+            },
+            outcome = tokio::time::timeout(timeout, &mut rx) => {
+                drop(rx);
+                if outcome.is_err() { self.prune_waiters(child); }
+                Some(outcome)
+            },
         };
         if let Some(parked) = parked {
             parked.resume().await;
@@ -2361,11 +2362,6 @@ impl Host {
         let mut promoted = None;
         let waited = tokio::select! {
             biased;
-            result = tokio::time::timeout(timeout, &mut rx) => {
-                drop(rx);
-                if result.is_err() { self.prune_waiters(child); }
-                Some(result)
-            },
             signal = promotion => match signal {
                 Ok(signal) => {
                     rx.close();
@@ -2383,6 +2379,11 @@ impl Host {
                     }
                 }
                 Err(_) => Some(tokio::time::timeout(timeout, rx).await),
+            },
+            result = tokio::time::timeout(timeout, &mut rx) => {
+                drop(rx);
+                if result.is_err() { self.prune_waiters(child); }
+                Some(result)
             },
         };
         if let Some(parked) = parked {
@@ -2680,6 +2681,7 @@ impl Host {
             (
                 self.add_waiter_with_detached(
                     &child.id,
+                    &caller.thread_id,
                     caller.run_id.clone(),
                     guard.detached_flag(),
                     false,
@@ -5854,6 +5856,7 @@ impl McpHost for Host {
             (
                 self.add_waiter_with_detached(
                     &child.id,
+                    &caller.thread_id,
                     caller.run_id.clone(),
                     guard.detached_flag(),
                     false,
@@ -13696,6 +13699,13 @@ mod mcp3b_contract_tests {
         let (mut live, _) = host.watch(&parent);
         let mut wait = Box::pin(host.wait_child(&caller, &child, Some(10_000)));
         assert!(futures_util::poll!(&mut wait).is_pending());
+        let foreign = host.add_waiter_with_detached(
+            &child,
+            &ThreadId::new("foreign-thread"),
+            RunId::new("foreign-run"),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            true,
+        );
         assert_eq!(
             host.promote_inflight_waits(
                 &parent,
@@ -13728,6 +13738,10 @@ mod mcp3b_contract_tests {
                     && matches!(&input.from, goat2_contracts::InputSource::Child { thread_id } if thread_id == &child) { break; }
             }
         }).await.expect("child result woke caller");
+        assert!(
+            foreign.await.is_ok(),
+            "independent waiter received the result"
+        );
         crate::core::commands::ask(&host, &parent, |tx| {
             crate::core::actor::Msg::CancelWatchWakes(Vec::new(), tx)
         })
@@ -13736,7 +13750,10 @@ mod mcp3b_contract_tests {
         let lines = host.inner.store.read_after(&parent, 0).unwrap();
         assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildReported(report) if report.child_thread_id == child)).count(), 1);
         assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(&input.from, goat2_contracts::InputSource::Child { thread_id } if thread_id == &child))).count(), 1);
-        drop(wait);
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
         host.shutdown().await;
     }
 
@@ -14027,6 +14044,7 @@ mod mcp3b_contract_tests {
         );
         let rx = host.add_waiter_with_detached(
             &child,
+            &caller.thread_id,
             caller.run_id.clone(),
             guard.detached_flag(),
             false,
