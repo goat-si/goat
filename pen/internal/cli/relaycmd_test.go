@@ -635,8 +635,13 @@ func TestRelayServeIssuerRoomIsolation(t *testing.T) {
 	const roomA = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const roomB = "bbbbbbbbbbbbbbbbbbbbbbbbbb"
 	base := []string{"--plain", "--listen", "127.0.0.1:0", "--entitlement-key", "k=" + ident.B64.EncodeToString(pub), "--require-entitlement"}
-	if _, err := parseServe(base, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--entitlement-room") {
-		t.Fatalf("missing room should refuse startup with a clear error: %v", err)
+	// Multi-tenant mode: --require-entitlement without --entitlement-room is permitted.
+	mtCfg, err := parseServe(base, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("multi-tenant --require-entitlement without --entitlement-room should parse: %v", err)
+	}
+	if !mtCfg.requireEntitlement || mtCfg.entitlementRoom != "" {
+		t.Fatalf("unexpected multi-tenant config: require=%v room=%q", mtCfg.requireEntitlement, mtCfg.entitlementRoom)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

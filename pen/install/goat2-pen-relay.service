@@ -1,16 +1,29 @@
 # Pen relay (pen relay serve) as a hardened system service. Install and migration steps:
 # docs/operations/pen.md#seoul-relay. /etc/goat2-pen-relay.env sets GOAT2_PEN_RELAY_LISTEN (address:443) and
-# GOAT2_PEN_RELAY_HOST (the certificate's DNS name), and may set GOAT2_PEN_RELAY_TRAFFIC_NODES (comma-separated
-# node ids that get traffic lines; unset logs relay-wide totals only); the ACME cache lives in the
-# service's state directory.
+# GOAT2_PEN_RELAY_HOST (the certificate's DNS name), and may set:
+#   GOAT2_PEN_RELAY_TRAFFIC_NODES   comma-separated node ids that get traffic lines (unset = relay-wide totals only)
+#   GOAT2_PEN_RELAY_ADMIN_LISTEN    loopback admin address (default 127.0.0.1:9090; non-loopback requires admin token)
+#   GOAT2_PEN_RELAY_ADMIN_TOKEN     bearer token for /revocations/push and /owner-slot*
+#   GOAT2_PEN_RELAY_TRUST_PROXY_CIDRS  optional trusted proxy CIDRs for CF-Connecting-IP/X-Forwarded-For (empty = ignore)
+#   GOAT2_PEN_RELAY_EXTRA_ARGS      optional multi-tenant flags (e.g. --require-entitlement
+#                                   --entitlement-keys-file=/etc/goat2-pen-relay/jwks.json
+#                                   --entitlement-issuer=https://auth.trygoat.ai
+#                                   --entitlement-audience=wss://relay.trygoat.ai
+#                                   --metered-cap-mib=25600 --meter-state=/var/lib/goat2-pen-relay/meter.json)
+# The ACME cache and meter state live in the service's state directory.
 [Unit]
 Description=Pen 2 relay (GOAT 2)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
+Environment=GOAT2_PEN_RELAY_ADMIN_LISTEN=127.0.0.1:9090
+Environment=GOAT2_PEN_RELAY_QUOTA_RATE_MIB=16
+Environment=GOAT2_PEN_RELAY_QUOTA_FPS=4096
+Environment=GOAT2_PEN_RELAY_QUOTA_SESSIONS_PER_SEC=32
 EnvironmentFile=/etc/goat2-pen-relay.env
-ExecStart=/opt/goat2-pen-relay/goat2-pen relay serve --listen ${GOAT2_PEN_RELAY_LISTEN} --autocert ${GOAT2_PEN_RELAY_HOST} --cache /var/lib/goat2-pen-relay/acme --max-sockets 4096 --max-per-ip 512 --max-queued-mib 512 --max-queued-per-source-mib 16 --traffic-nodes=${GOAT2_PEN_RELAY_TRAFFIC_NODES}
+ExecStart=/opt/goat2-pen-relay/goat2-pen relay serve --listen ${GOAT2_PEN_RELAY_LISTEN} --autocert ${GOAT2_PEN_RELAY_HOST} --cache /var/lib/goat2-pen-relay/acme --enable-v2-tunnel --max-sockets 4096 --max-per-ip 512 --max-queued-mib 512 --max-queued-per-source-mib 16 --quota-rate-mib=${GOAT2_PEN_RELAY_QUOTA_RATE_MIB} --quota-fps=${GOAT2_PEN_RELAY_QUOTA_FPS} --quota-sessions-per-sec=${GOAT2_PEN_RELAY_QUOTA_SESSIONS_PER_SEC} --admin-listen=${GOAT2_PEN_RELAY_ADMIN_LISTEN} --admin-token=${GOAT2_PEN_RELAY_ADMIN_TOKEN} --trust-proxy-cidrs=${GOAT2_PEN_RELAY_TRUST_PROXY_CIDRS} --traffic-nodes=${GOAT2_PEN_RELAY_TRAFFIC_NODES} $GOAT2_PEN_RELAY_EXTRA_ARGS
+ExecReload=/bin/kill -HUP $MAINPID
 # Memory, what each part may hold at worst (the four flags above and the relay's built-in limits).
 # These are not a bound the kernel enforces: GOMEMLIMIT only makes the Go collector work harder near
 # it, so the margin under MemoryMax is headroom checked by measurement, not a proof.

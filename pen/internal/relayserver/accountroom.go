@@ -150,7 +150,7 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 		http.Error(w, "websocket upgrade required", http.StatusUpgradeRequired)
 		return
 	}
-	k := &sock{srv: s, nodeID: accountID, ip: sourceKey(r.RemoteAddr), ent: ent}
+	k := &sock{srv: s, nodeID: accountID, ip: s.clientSourceKey(r), ent: ent}
 	ok, _ := s.reserve(k, false)
 	if !ok {
 		http.Error(w, "too many sockets", http.StatusTooManyRequests)

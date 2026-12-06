@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -185,6 +186,12 @@ type Server struct {
 	RevocationTTL  time.Duration
 	// MaxOwnerSlots bounds the in-memory 1-slot owner lineage registry (0 means DefaultMaxOwnerSlots).
 	MaxOwnerSlots int
+	// TrustProxyCIDRs lists proxy IP prefixes whose CF-Connecting-IP / X-Forwarded-For headers are
+	// trusted when deriving per-source caps (Empty = fail-closed, ignore all proxy headers).
+	TrustProxyCIDRs []netip.Prefix
+	// DisablePublicAdmin disables /revocations/* and /owner-slot* on ServeHTTP when admin endpoints
+	// are served on a dedicated listener via AdminHandler().
+	DisablePublicAdmin bool
 
 	queued, reading atomic.Int64
 	traffic         traffic
@@ -292,6 +299,111 @@ func sourceKey(remoteAddr string) string {
 	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
+func parseRemoteAddrIP(remoteAddr string) (netip.Addr, bool) {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		host = host[:i]
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+func addrSourceKey(addr netip.Addr) string {
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	p, err := addr.Prefix(64)
+	if err != nil {
+		return addr.String()
+	}
+	return p.Masked().Addr().String() + "/64"
+}
+
+func (s *Server) isTrustedProxy(addr netip.Addr) bool {
+	if !addr.IsValid() || len(s.TrustProxyCIDRs) == 0 {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range s.TrustProxyCIDRs {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientSourceKey returns the per-source rate/queue key for r. Proxy headers (CF-Connecting-IP,
+// X-Forwarded-For) are honored ONLY when the TCP peer IP in r.RemoteAddr falls inside
+// s.TrustProxyCIDRs; otherwise they are ignored to prevent IP spoofing.
+func (s *Server) clientSourceKey(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	peer, ok := parseRemoteAddrIP(r.RemoteAddr)
+	if !ok {
+		return sourceKey(r.RemoteAddr)
+	}
+	if !s.isTrustedProxy(peer) {
+		return addrSourceKey(peer)
+	}
+	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
+		if addr, err := netip.ParseAddr(cf); err == nil {
+			return addrSourceKey(addr)
+		}
+	}
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		var leftmostValid netip.Addr
+		for i := len(parts) - 1; i >= 0; i-- {
+			addr, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
+			if err != nil {
+				continue
+			}
+			addr = addr.Unmap()
+			leftmostValid = addr
+			if !s.isTrustedProxy(addr) {
+				return addrSourceKey(addr)
+			}
+		}
+		if leftmostValid.IsValid() {
+			return addrSourceKey(leftmostValid)
+		}
+	}
+	return addrSourceKey(peer)
+}
+
+// AdminHandler serves the relay's administrative endpoints (/healthz, /revocations/*, /owner-slot*)
+// on a dedicated (typically loopback) listener, independent of PublicOrigin Host matching.
+func (s *Server) AdminHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			w.Header().Set("content-type", "application/json")
+			w.Header().Set("cache-control", "no-store")
+			w.Write([]byte(`{"ok":true,"version":"` + Version + `"}`))
+		case "/revocations/push":
+			s.handleRevocationPush(w, r)
+		case "/revocations/stream":
+			s.handleRevocationStream(w, r)
+		case "/owner-slot/claim":
+			s.handleOwnerSlotClaim(w, r)
+		case "/owner-slot/transfer":
+			s.handleOwnerSlotTransfer(w, r)
+		case "/owner-slot":
+			s.handleOwnerSlotGet(w, r)
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	})
+}
+
 func parseRoute(path string) (role, nodeID string, ok bool) {
 	if id, found := strings.CutPrefix(path, "/v1/node/"); found && !strings.Contains(id, "/") {
 		return "node", id, true
@@ -347,18 +459,38 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"ok":true,"version":"` + Version + `"}`))
 		return
 	case "/revocations/push":
+		if s.DisablePublicAdmin {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		s.handleRevocationPush(w, r)
 		return
 	case "/revocations/stream":
+		if s.DisablePublicAdmin {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		s.handleRevocationStream(w, r)
 		return
 	case "/owner-slot/claim":
+		if s.DisablePublicAdmin {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		s.handleOwnerSlotClaim(w, r)
 		return
 	case "/owner-slot/transfer":
+		if s.DisablePublicAdmin {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		s.handleOwnerSlotTransfer(w, r)
 		return
 	case "/owner-slot":
+		if s.DisablePublicAdmin {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		s.handleOwnerSlotGet(w, r)
 		return
 	}
@@ -375,18 +507,43 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad node id", http.StatusBadRequest)
 		return
 	}
-	var ent *Entitlement
+	var (
+		ent            *Entitlement
+		wsRejectCode   uint16
+		wsRejectReason string
+	)
 	if role == "node" {
 		var status int
 		var msg string
-		ent, status, msg = s.verifyUplinkEntitlement(r, nodeID)
+		ent, status, wsRejectCode, msg = s.verifyUplinkEntitlement(r, nodeID)
 		if status != 0 {
 			http.Error(w, msg, status)
 			return
 		}
+		wsRejectReason = msg
+	} else {
+		ent, wsRejectCode, wsRejectReason = s.verifyClientEntitlement(r)
 	}
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		http.Error(w, "websocket upgrade required", http.StatusUpgradeRequired)
+		return
+	}
+	if wsRejectCode != 0 {
+		k := &sock{srv: s, nodeID: nodeID, ip: s.clientSourceKey(r)}
+		ok, _ := s.reserve(k, false)
+		if !ok {
+			http.Error(w, "too many sockets", http.StatusTooManyRequests)
+			return
+		}
+		defer s.handlers.Done()
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			CompressionMode:    websocket.CompressionDisabled,
+			InsecureSkipVerify: true,
+		})
+		if err == nil {
+			_ = ws.Close(websocket.StatusCode(wsRejectCode), wsRejectReason)
+		}
+		s.unreserve(k)
 		return
 	}
 	var claims *JWTClaims
@@ -433,7 +590,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	k := &sock{
 		srv:            s,
 		nodeID:         nodeID,
-		ip:             sourceKey(r.RemoteAddr),
+		ip:             s.clientSourceKey(r),
 		ent:            ent,
 		jwtJTI:         jwtJTI,
 		jwtSub:         jwtSub,
@@ -442,7 +599,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ownerAccountID: ownerAcct,
 		ownerLineageID: ownerLineage,
 	}
-	k.control = (role == "client" || role == "tunnel") && r.URL.Query().Get(wire.ChannelParam) == wire.ChannelControl
+	if (role == "client" || role == "tunnel") && r.URL.Query().Get(wire.ChannelParam) == wire.ChannelControl {
+		if s.entitlementRequired() || ent != nil {
+			k.control = ent != nil && ent.HasControlScope()
+		} else {
+			k.control = true
+		}
+	}
 	ok, victim := s.reserve(k, role == "node")
 	if !ok {
 		http.Error(w, "too many sockets", http.StatusTooManyRequests)
@@ -548,6 +711,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.release(k)
 	// Re-check revocation, JWT expiry, and canonical owner lineage after joining s.socks so no concurrent
 	// RevokeJWT or TransferOwnerSlot can slip through the handshake window.
+	if k.ent != nil && s.Entitlements != nil && s.Entitlements.isRevokedAt(k.ent, s.entitlementNow()) {
+		rm.mu.Lock()
+		rm.closeSock(k, wire.CodeRelayAuth)
+		rm.mu.Unlock()
+		k.out.wait()
+		return
+	}
 	if s.IsJWTRevokedAt(k.jwtJTI, k.jwtSub, k.nodeID, k.jwtIAT) || (!k.jwtExpiresAt.IsZero() && !k.jwtExpiresAt.After(s.clockNow())) {
 		rm.mu.Lock()
 		rm.closeSock(k, CodeRevoked)
@@ -715,6 +885,12 @@ func (s *Server) entitlementRequired() bool {
 	return s.RequireEntitlement
 }
 
+// multiTenantEntitlement reports strict multi-tenant mode (--require-entitlement without a
+// single-mesh --entitlement-room), where explicit host/phone scopes are strictly enforced.
+func (s *Server) multiTenantEntitlement() bool {
+	return s.entitlementRequired() && s.Entitlements != nil && s.Entitlements.ExpectedRoom == ""
+}
+
 func (s *Server) entitlementNow() time.Time {
 	if s.Entitlements != nil && s.Entitlements.Now != nil {
 		return s.Entitlements.Now()
@@ -725,9 +901,6 @@ func (s *Server) entitlementNow() time.Time {
 func (s *Server) verifyEntitlementToken(r *http.Request, token string) (*Entitlement, error) {
 	if s.Entitlements == nil {
 		return nil, ErrEntitlementUntrusted
-	}
-	if s.entitlementRequired() && s.Entitlements.ExpectedRoom == "" {
-		return nil, ErrEntitlementDenied
 	}
 	var (
 		ent *Entitlement
@@ -751,34 +924,69 @@ func (s *Server) verifyEntitlementToken(r *http.Request, token string) (*Entitle
 	return ent, nil
 }
 
-func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entitlement, int, string) {
+func (s *Server) verifyClientEntitlement(r *http.Request) (*Entitlement, uint16, string) {
 	token := extractEntitlementToken(r)
 	if token == "" {
 		if s.entitlementRequired() {
-			return nil, http.StatusForbidden, "relay entitlement required"
+			return nil, wire.CodeNotAdmitted, "relay entitlement required"
 		}
 		return nil, 0, ""
 	}
 	if s.Entitlements == nil {
-		return nil, http.StatusForbidden, "relay entitlement verifier not configured"
+		return nil, wire.CodeNotAdmitted, "relay entitlement verifier not configured"
 	}
 	ent, err := s.verifyEntitlementToken(r, token)
 	if err != nil {
 		if errors.Is(err, ErrEntitlementRevoked) {
-			return nil, http.StatusForbidden, "relay entitlement revoked"
+			return nil, wire.CodeRelayAuth, "relay entitlement revoked"
 		}
-		return nil, http.StatusForbidden, "invalid relay entitlement"
+		return nil, wire.CodeNotAdmitted, "invalid relay entitlement"
 	}
 	if !ent.CanRelay() {
-		return nil, http.StatusForbidden, "relay disabled for entitlement"
+		return nil, wire.CodeNotAdmitted, "relay disabled for entitlement"
 	}
-	if !ent.AllowsScope("relay", "uplink", "relay:uplink") {
-		return nil, http.StatusForbidden, "entitlement scope denied"
-	}
-	if ent.NodeID == "" || ent.NodeID != nodeID {
-		return nil, http.StatusForbidden, "entitlement node mismatch"
+	if s.multiTenantEntitlement() {
+		if !ent.HasClientScope() {
+			return nil, wire.CodeRelayAuth, "entitlement scope denied"
+		}
+	} else if !ent.AllowsScope("relay", "client", "relay:client", "tunnel", "relay:tunnel", "uplink", "relay:uplink", "control", "relay:control") {
+		return nil, wire.CodeRelayAuth, "entitlement scope denied"
 	}
 	return ent, 0, ""
+}
+
+func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entitlement, int, uint16, string) {
+	token := extractEntitlementToken(r)
+	if token == "" {
+		if s.entitlementRequired() {
+			return nil, http.StatusForbidden, 0, "relay entitlement required"
+		}
+		return nil, 0, 0, ""
+	}
+	if s.Entitlements == nil {
+		return nil, http.StatusForbidden, 0, "relay entitlement verifier not configured"
+	}
+	ent, err := s.verifyEntitlementToken(r, token)
+	if err != nil {
+		if errors.Is(err, ErrEntitlementRevoked) {
+			return nil, http.StatusForbidden, 0, "relay entitlement revoked"
+		}
+		return nil, http.StatusForbidden, 0, "invalid relay entitlement"
+	}
+	if !ent.CanRelay() {
+		return nil, http.StatusForbidden, 0, "relay disabled for entitlement"
+	}
+	if s.multiTenantEntitlement() {
+		if !ent.HasUplinkScope() {
+			return nil, 0, wire.CodeRelayAuth, "entitlement uplink scope required"
+		}
+	} else if !ent.AllowsScope("relay", "uplink", "relay:uplink") {
+		return nil, http.StatusForbidden, 0, "entitlement scope denied"
+	}
+	if ent.NodeID == "" || ent.NodeID != nodeID {
+		return nil, http.StatusForbidden, 0, "entitlement node mismatch"
+	}
+	return ent, 0, 0, ""
 }
 
 // RevokeEntitlement records jti in the server's EntitlementVerifier (when configured) and
@@ -830,24 +1038,31 @@ func (s *Server) kickEntitlements(match func(*Entitlement) bool) int {
 		rm *room
 	}
 	s.mu.Lock()
-	var targets []target
+	var clients, uplinks []target
 	for k := range s.socks {
-		if k.role == roleNode && k.ent != nil && match(k.ent) {
-			targets = append(targets, target{k: k, rm: k.room})
+		if k.ent == nil || !match(k.ent) {
+			continue
+		}
+		if k.role == roleNode {
+			uplinks = append(uplinks, target{k: k, rm: k.room})
+		} else {
+			clients = append(clients, target{k: k, rm: k.room})
 		}
 	}
 	s.mu.Unlock()
 	kicked := 0
-	for _, t := range targets {
-		if t.rm == nil {
-			continue
+	for _, list := range [][]target{clients, uplinks} {
+		for _, t := range list {
+			if t.rm == nil {
+				continue
+			}
+			t.rm.mu.Lock()
+			if !t.k.closed {
+				t.rm.fail(t.k, wire.CodeRelayAuth)
+				kicked++
+			}
+			t.rm.mu.Unlock()
 		}
-		t.rm.mu.Lock()
-		if !t.k.closed {
-			t.rm.fail(t.k, wire.CodeRelayAuth)
-			kicked++
-		}
-		t.rm.mu.Unlock()
 	}
 	kicked += s.kickAccountRoomEntitlements(match)
 	return kicked
@@ -1197,6 +1412,46 @@ func (rm *room) acceptUplink(k *sock, origin string) {
 	rm.armJWTExpiry(k)
 }
 
+// checkClientAccount enforces tenant isolation between an authenticated client/tunnel and the
+// target room's uplink account. Closes k with 4403 (CodeRelayAuth) on mismatch. rm.mu held.
+func (rm *room) checkClientAccount(k *sock) bool {
+	if !rm.srv.entitlementRequired() && (k.ent == nil || rm.uplink == nil || rm.uplink.ent == nil) {
+		return true
+	}
+	if rm.uplink == nil || rm.uplink.ent == nil || k.ent == nil || k.ent.AccountID != rm.uplink.ent.AccountID {
+		k.closed = true
+		rm.srv.ended(k, wire.CodeRelayAuth)
+		k.out.close(wire.CodeRelayAuth)
+		return false
+	}
+	return true
+}
+
+// armEntitlementExpiry schedules a live 4403 close when k.ent expires (or closes immediately if
+// already expired). rm.mu held.
+func (rm *room) armEntitlementExpiry(k *sock) bool {
+	if k.ent == nil || k.ent.ExpiresAt <= 0 {
+		return true
+	}
+	skew := DefaultEntitlementSkew
+	if rm.srv.Entitlements != nil {
+		skew = rm.srv.Entitlements.skew()
+	}
+	rem := time.Unix(k.ent.ExpiresAt, 0).Add(skew).Sub(rm.srv.entitlementNow())
+	if rem <= 0 {
+		rm.fail(k, wire.CodeRelayAuth)
+		return false
+	}
+	k.entExpiry = time.AfterFunc(rem, func() {
+		rm.mu.Lock()
+		defer rm.mu.Unlock()
+		if !k.closed {
+			rm.fail(k, wire.CodeRelayAuth)
+		}
+	})
+	return true
+}
+
 // acceptClient opens a session, or closes the socket 4404 at once when the node is offline.
 func (rm *room) acceptClient(k *sock) bool {
 	rm.mu.Lock()
@@ -1209,6 +1464,21 @@ func (rm *room) acceptClient(k *sock) bool {
 		rm.srv.ended(k, wire.CodeOffline)
 		k.out.close(wire.CodeOffline)
 		return false
+	}
+	if !rm.checkClientAccount(k) {
+		return false
+	}
+	if k.ent != nil && k.ent.ExpiresAt > 0 {
+		skew := DefaultEntitlementSkew
+		if rm.srv.Entitlements != nil {
+			skew = rm.srv.Entitlements.skew()
+		}
+		if time.Unix(k.ent.ExpiresAt, 0).Add(skew).Sub(rm.srv.entitlementNow()) <= 0 {
+			k.closed = true
+			rm.srv.ended(k, wire.CodeRelayAuth)
+			k.out.close(wire.CodeRelayAuth)
+			return false
+		}
 	}
 	// An account past its cap admits no metered session; control sessions still open.
 	if ok, code := rm.admit(k.control); !ok {
@@ -1243,6 +1513,9 @@ func (rm *room) acceptClient(k *sock) bool {
 	open := wire.Frame{Type: wire.FrameOpen, SID: k.sid}.Encode()
 	up.out.pushReserved(open, sessionFrameCost)
 	up.sent += uint64(len(open))
+	if !rm.armEntitlementExpiry(k) {
+		return false
+	}
 	return true
 }
 
@@ -1392,23 +1665,8 @@ func (rm *room) authenticate(k *sock, answer []byte) {
 		rm.fail(k, wire.CodeRelayAuth)
 		return
 	}
-	if k.ent != nil && k.ent.ExpiresAt > 0 {
-		skew := DefaultEntitlementSkew
-		if rm.srv.Entitlements != nil {
-			skew = rm.srv.Entitlements.skew()
-		}
-		rem := time.Unix(k.ent.ExpiresAt, 0).Add(skew).Sub(rm.srv.entitlementNow())
-		if rem <= 0 {
-			rm.fail(k, wire.CodeRelayAuth)
-			return
-		}
-		k.entExpiry = time.AfterFunc(rem, func() {
-			rm.mu.Lock()
-			defer rm.mu.Unlock()
-			if !k.closed {
-				rm.fail(k, wire.CodeRelayAuth)
-			}
-		})
+	if !rm.armEntitlementExpiry(k) {
+		return
 	}
 	if old := rm.uplink; old != nil {
 		rm.dropUplink(old, wire.CodeReplaced)

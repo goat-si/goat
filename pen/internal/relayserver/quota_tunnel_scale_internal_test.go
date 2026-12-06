@@ -750,9 +750,12 @@ func TestEntitlementBoundQuotaAndV2TunnelOverCapSiblings(t *testing.T) {
 	}
 
 	idA, idB, idC := newID(t), newID(t), newID(t)
-	nA := lv.uplinkWithAuth(t, idA, "Authorization", "Bearer "+sign("acct-ent-shared", idA.NodeID(), 3000), "")
-	nB := lv.uplinkWithAuth(t, idB, "Authorization", "Bearer "+sign("acct-ent-shared", idB.NodeID(), 3000), "")
-	nC := lv.uplinkWithAuth(t, idC, "Authorization", "Bearer "+sign("acct-ent-other", idC.NodeID(), 3000), "")
+	tokA := sign("acct-ent-shared", idA.NodeID(), 3000)
+	tokB := sign("acct-ent-shared", idB.NodeID(), 3000)
+	tokC := sign("acct-ent-other", idC.NodeID(), 3000)
+	nA := lv.uplinkWithAuth(t, idA, "Authorization", "Bearer "+tokA, "")
+	nB := lv.uplinkWithAuth(t, idB, "Authorization", "Bearer "+tokB, "")
+	nC := lv.uplinkWithAuth(t, idC, "Authorization", "Bearer "+tokC, "")
 
 	if got := lv.s.RoomAccount(idA.NodeID()); got != "acct-ent-shared" {
 		t.Fatalf("RoomAccount(A) = %q, want acct-ent-shared", got)
@@ -765,10 +768,42 @@ func TestEntitlementBoundQuotaAndV2TunnelOverCapSiblings(t *testing.T) {
 		t.Fatalf("QuotaAccounts after entitlement rebind = %d, want 2", got)
 	}
 
+	dialAuthClient := func(n *liveNode, tok string, size int) (*websocket.Conn, uint32) {
+		t.Helper()
+		u, _ := wire.WebSocketURL(lv.url, "/v1/client/"+n.id.NodeID())
+		ctx, cancel := context.WithTimeout(context.Background(), failsafe)
+		defer cancel()
+		c, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}},
+		})
+		if err != nil {
+			t.Fatalf("auth client dial %s: %v", n.id.NodeID(), err)
+		}
+		t.Cleanup(func() { c.CloseNow() })
+		sid := n.nextOpen(t)
+		n.data(t, sid, size)
+		receive(t, c, size)
+		return c, sid
+	}
+	dialAuthTunnel := func(nodeID, tok string) *websocket.Conn {
+		t.Helper()
+		u, _ := wire.WebSocketURL(lv.url, "/v2/tunnel/"+nodeID)
+		ctx, cancel := context.WithTimeout(context.Background(), failsafe)
+		defer cancel()
+		ws, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}},
+		})
+		if err != nil {
+			t.Fatalf("auth tunnel dial %s: %v", nodeID, err)
+		}
+		t.Cleanup(func() { ws.CloseNow() })
+		return ws
+	}
+
 	// 1) Shared post-auth byte quota across A and B bound via entitlement AccountID.
-	cA, sidA := lv.answered(t, nA, false, 500)
-	cB, sidB := lv.answered(t, nB, false, 500)
-	cC, sidC := lv.answered(t, nC, false, 500)
+	cA, sidA := dialAuthClient(nA, tokA, 500)
+	cB, sidB := dialAuthClient(nB, tokB, 500)
+	cC, sidC := dialAuthClient(nC, tokC, 500)
 
 	// Shared account has spent 1000/1500 burst bytes; A spends the remaining 500 cleanly.
 	send(t, cA, 500)
@@ -795,8 +830,8 @@ func TestEntitlementBoundQuotaAndV2TunnelOverCapSiblings(t *testing.T) {
 	// 2) Refill quota bucket and verify metered /v2/tunnel streams across sibling rooms end 4402
 	// when the shared P10 entitlement CapBytes (3000, already 1500 used) is reached.
 	clk.Add(10 * time.Second)
-	tunA := dialTunnel(t, lv, idA.NodeID(), false)
-	tunB := dialTunnel(t, lv, idB.NodeID(), false)
+	tunA := dialAuthTunnel(idA.NodeID(), tokA)
+	tunB := dialAuthTunnel(idB.NodeID(), tokB)
 	sendFrame(t, tunA, wire.Frame{Type: wire.FrameOpen, SID: 1})
 	upSidA := nA.nextOpen(t)
 	nA.data(t, upSidA, 500) // total metered = 2000

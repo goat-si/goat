@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -205,12 +206,24 @@ type serveConfig struct {
 	meterState     string
 	meterSaveEvery time.Duration
 	// entitlementKeys, entitlementIssuer, entitlementAudience and requireEntitlement configure
-	// Ed25519 JWT entitlement verification on uplinks and account rooms.
+	// Ed25519 JWT entitlement verification on uplinks, clients, tunnels and account rooms.
 	entitlementKeys     map[string]ed25519.PublicKey
+	entitlementKeyFlags []string
+	entitlementKeysFile string
 	entitlementIssuer   string
 	entitlementAudience string
 	entitlementRoom     string
 	requireEntitlement  bool
+	keyReloadEvery      time.Duration
+	// quota enforces post-auth per-account byte, frame and session rate limits.
+	quota relayserver.Quota
+	// adminListen, adminToken and adminStreamToken configure the isolated admin HTTP listener.
+	adminListen      string
+	adminToken       string
+	adminStreamToken string
+	adminReady       func(addr string)
+	// trustProxyCIDRs lists proxy IP prefixes whose CF-Connecting-IP / X-Forwarded-For headers are trusted.
+	trustProxyCIDRs []netip.Prefix
 }
 
 func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
@@ -219,6 +232,8 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	var capMiB, controlRateKiB, controlBurstMiB int
 	var entitlementKeyFlags multiFlag
 	var entitlementKeysFile string
+	var quotaRateMiB, quotaFPS, quotaSessionsPerSec float64
+	var trustProxyCIDRs string
 	fs := flag.NewFlagSet("goat2-pen relay serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.listen, "listen", ":443", "address to listen on")
@@ -242,11 +257,18 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	fs.IntVar(&controlBurstMiB, "control-burst-mib", relayserver.DefaultControlBurst>>20, "MiB an account's free control allowance holds")
 	fs.StringVar(&c.meterState, "meter-state", "", "file that keeps metered counts across restarts (written every minute when they changed, and at shutdown); needs --metered-cap-mib")
 	fs.Var(&entitlementKeyFlags, "entitlement-key", "trusted Ed25519 entitlement public key in kid=base64url form (repeatable)")
-	fs.StringVar(&entitlementKeysFile, "entitlement-keys-file", "", "file of trusted Ed25519 entitlement public keys (JSON or kid=base64url lines)")
+	fs.StringVar(&entitlementKeysFile, "entitlement-keys-file", "", "file of trusted Ed25519 entitlement public keys (JSON/JWKS or kid=base64url lines; hot-reloaded on change/SIGHUP)")
 	fs.StringVar(&c.entitlementIssuer, "entitlement-issuer", "", "required iss claim for entitlement tokens")
 	fs.StringVar(&c.entitlementAudience, "entitlement-audience", "", "required aud claim for entitlement tokens")
-	fs.StringVar(&c.entitlementRoom, "entitlement-room", "", "required signed mesh ID (one mesh per relay process)")
-	fs.BoolVar(&c.requireEntitlement, "require-entitlement", false, "refuse uplinks without a verified relay-allowed entitlement")
+	fs.StringVar(&c.entitlementRoom, "entitlement-room", "", "optional required signed mesh ID (restricts this relay process to one mesh)")
+	fs.BoolVar(&c.requireEntitlement, "require-entitlement", false, "refuse uplinks, clients and tunnels without a verified relay-allowed entitlement")
+	fs.Float64Var(&quotaRateMiB, "quota-rate-mib", 0, "post-auth sustained payload rate limit per account in MiB/s (0: off)")
+	fs.Float64Var(&quotaFPS, "quota-fps", 0, "post-auth sustained frame rate limit per account in frames/s (0: off)")
+	fs.Float64Var(&quotaSessionsPerSec, "quota-sessions-per-sec", 0, "post-auth sustained session admission rate limit per account in sessions/s (0: off)")
+	fs.StringVar(&c.adminListen, "admin-listen", "", "dedicated admin HTTP listen address for /revocations/* and /owner-slot* (loopback default when --admin-token is set; non-loopback requires --admin-token)")
+	fs.StringVar(&c.adminToken, "admin-token", "", "bearer token for admin endpoints (/revocations/push, /owner-slot*)")
+	fs.StringVar(&c.adminStreamToken, "admin-stream-token", "", "bearer token for GET /revocations/stream (must differ from --admin-token)")
+	fs.StringVar(&trustProxyCIDRs, "trust-proxy-cidrs", "", "comma-separated proxy CIDRs whose CF-Connecting-IP/X-Forwarded-For headers are trusted (empty: ignore proxy headers)")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -263,6 +285,8 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 		return c, err
 	}
 	c.entitlementKeys = entKeys
+	c.entitlementKeyFlags = append([]string(nil), entitlementKeyFlags...)
+	c.entitlementKeysFile = entitlementKeysFile
 	if c.entitlementRoom != "" && (!relayserver.ValidRoomID(c.entitlementRoom) || !ident.ValidNodeID(c.entitlementRoom)) {
 		return c, errors.New("invalid --entitlement-room")
 	}
@@ -272,15 +296,27 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	if c.entitlementRoom != "" {
 		c.requireEntitlement = true
 	}
-	if c.requireEntitlement && c.entitlementRoom == "" {
-		return c, errors.New("--require-entitlement needs --entitlement-room")
-	}
 	if c.requireEntitlement && len(c.entitlementKeys) == 0 {
 		return c, errors.New("--require-entitlement needs at least one --entitlement-key or --entitlement-keys-file")
 	}
 	if (c.entitlementIssuer != "" || c.entitlementAudience != "") && len(c.entitlementKeys) == 0 {
 		return c, errors.New("--entitlement-issuer and --entitlement-audience need at least one --entitlement-key or --entitlement-keys-file")
 	}
+	q, err := parseQuotaFlags(quotaRateMiB, quotaFPS, quotaSessionsPerSec)
+	if err != nil {
+		return c, err
+	}
+	c.quota = q
+	cidrs, err := parseTrustProxyCIDRs(trustProxyCIDRs)
+	if err != nil {
+		return c, err
+	}
+	c.trustProxyCIDRs = cidrs
+	adminListen, err := validateAdminConfig(c.adminListen, c.adminToken, c.adminStreamToken)
+	if err != nil {
+		return c, err
+	}
+	c.adminListen = adminListen
 	if c.maxSockets < 1 || c.maxPerIP < 1 || c.maxUnauth < 1 || c.maxActivePerNode < 1 || c.maxPendingPerNode < 1 || c.maxQueuedMiB < 1 || c.maxShareMiB < 1 {
 		return c, errors.New("--max-sockets, --max-per-ip, --max-unauth-per-node, --max-active-per-node, --max-pending-per-node, --max-queued-mib and --max-queued-per-source-mib must be at least 1")
 	}
@@ -395,9 +431,21 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	rs.TrafficLog = c.trafficLog
 	rs.TrafficNodes = c.trafficNodes
 	rs.Meter = c.meter
-	if len(c.entitlementKeys) > 0 {
+	rs.Quota = c.quota
+	rs.TrustProxyCIDRs = c.trustProxyCIDRs
+	rs.RevocationAdminToken = c.adminToken
+	rs.RevocationStreamToken = c.adminStreamToken
+	var keyStore *entitlementKeyStore
+	if len(c.entitlementKeys) > 0 || c.entitlementKeysFile != "" {
+		var logf func(string, ...any)
+		if c.trafficLog != nil {
+			logf = func(format string, args ...any) {
+				fmt.Fprintf(c.trafficLog, format, args...)
+			}
+		}
+		keyStore = newEntitlementKeyStore(c.entitlementKeyFlags, c.entitlementKeysFile, c.entitlementKeys, logf)
 		rs.Entitlements = &relayserver.EntitlementVerifier{
-			Keys:             c.entitlementKeys,
+			Lookup:           keyStore.Lookup,
 			Issuer:           c.entitlementIssuer,
 			ExpectedAudience: c.entitlementAudience,
 			ExpectedRoom:     c.entitlementRoom,
@@ -414,6 +462,25 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	if c.readTimeout > 0 {
 		readTimeout = c.readTimeout
 	}
+	var (
+		adminLn  net.Listener
+		adminSrv *http.Server
+	)
+	if c.adminListen != "" {
+		rs.DisablePublicAdmin = true
+		adminLn, err = net.Listen("tcp", c.adminListen)
+		if err != nil {
+			ln.Close()
+			return fmt.Errorf("--admin-listen %s: %w", c.adminListen, err)
+		}
+		adminSrv = &http.Server{
+			Handler:           rs.AdminHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       readTimeout,
+			IdleTimeout:       60 * time.Second,
+			MaxHeaderBytes:    relayserver.MaxHeaderBytes,
+		}
+	}
 	// The timeouts bound plain requests; the relay clears them on a socket it upgrades.
 	srv := &http.Server{Handler: rs, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: readTimeout,
 		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: relayserver.MaxHeaderBytes}
@@ -421,6 +488,9 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	switch {
 	case c.autocertHost != "":
 		if err := prepareCache(c.cacheDir); err != nil {
+			if adminLn != nil {
+				adminLn.Close()
+			}
 			ln.Close()
 			return err
 		}
@@ -428,6 +498,9 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	case c.certFile != "":
 		cert, err := tls.LoadX509KeyPair(c.certFile, c.keyFile)
 		if err != nil {
+			if adminLn != nil {
+				adminLn.Close()
+			}
 			ln.Close()
 			return err
 		}
@@ -439,6 +512,17 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	// Serve failing for any reason also ends ctx, so the shutdown below always runs.
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	if keyStore != nil {
+		keyStore.Watch(ctx, c.keyReloadEvery)
+	}
+	if adminSrv != nil {
+		if c.adminReady != nil {
+			c.adminReady(adminLn.Addr().String())
+		}
+		go func() {
+			_ = adminSrv.Serve(adminLn)
+		}()
+	}
 	saved := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
@@ -447,6 +531,9 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 		rs.Close()
 		// After Close the counts no longer change; serve waits for this last save.
 		saved <- saveMeter(true)
+		if adminSrv != nil {
+			adminSrv.Shutdown(sctx)
+		}
 		srv.Shutdown(sctx)
 	}()
 	if c.meterState != "" {
@@ -738,11 +825,16 @@ func parseEntitlementKeys(flags []string, keysFile string) (map[string]ed25519.P
 				Keys []struct {
 					Kid string `json:"kid"`
 					Pub string `json:"pub"`
+					X   string `json:"x"`
 				} `json:"keys"`
 			}
 			if err := json.Unmarshal(trimmed, &listObj); err == nil && len(listObj.Keys) > 0 {
 				for _, k := range listObj.Keys {
-					if err := addKey("--entitlement-keys-file", k.Kid, k.Pub); err != nil {
+					pub := k.Pub
+					if pub == "" {
+						pub = k.X
+					}
+					if err := addKey("--entitlement-keys-file", k.Kid, pub); err != nil {
 						return nil, err
 					}
 				}

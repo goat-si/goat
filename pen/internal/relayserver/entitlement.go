@@ -173,6 +173,41 @@ func (e *Entitlement) AllowsScope(scopes ...string) bool {
 	return false
 }
 
+// HasControlScope reports whether e explicitly grants the free control-channel allowance scope
+// ("control", "relay:control", or "*"). Empty scopes do not grant free control-channel bypass.
+func (e *Entitlement) HasControlScope() bool {
+	return e != nil && (e.HasScope("control") || e.HasScope("relay:control") || e.HasScope("*"))
+}
+
+// HasUplinkScope reports whether e explicitly grants host uplink registration
+// ("uplink", "relay:uplink", or "*"). Phone-scoped tokens (["client","control"]) return false.
+func (e *Entitlement) HasUplinkScope() bool {
+	return e != nil && (e.HasScope("uplink") || e.HasScope("relay:uplink") || e.HasScope("*"))
+}
+
+// HasClientScope reports whether e explicitly grants client/tunnel dialing
+// ("client", "relay:client", "tunnel", "relay:tunnel", "uplink", "relay:uplink", or "*").
+func (e *Entitlement) HasClientScope() bool {
+	return e != nil && (e.HasScope("client") || e.HasScope("relay:client") ||
+		e.HasScope("tunnel") || e.HasScope("relay:tunnel") ||
+		e.HasScope("uplink") || e.HasScope("relay:uplink") ||
+		e.HasScope("*"))
+}
+
+// HasProxyScope reports whether e grants proxy-relay capability ("proxy", "relay:proxy", or "*").
+func (e *Entitlement) HasProxyScope() bool {
+	return e != nil && (e.HasScope("proxy") || e.HasScope("relay:proxy") || e.HasScope("*"))
+}
+
+// IsUnmetered reports whether e bypasses the monthly 4430 byte cap (tier "ultra" or explicit
+// "unmetered" scope). A zero CapBytes on non-ultra tiers falls back to the server default cap.
+func (e *Entitlement) IsUnmetered() bool {
+	if e == nil {
+		return false
+	}
+	return strings.EqualFold(e.Tier, "ultra") || e.HasScope("unmetered")
+}
+
 type jwsHeader struct {
 	Alg string `json:"alg"`
 	Typ string `json:"typ,omitempty"`

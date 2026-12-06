@@ -80,14 +80,25 @@ type account struct {
 	// tokens is the control allowance left, as of refilled.
 	tokens   float64
 	refilled time.Time
-	// Optional per-account entitlement overrides (0 falls back to Server.Meter).
+	// Optional per-account entitlement overrides (0 falls back to Server.Meter; unmetered bypasses Cap).
 	cap          uint64
+	unmetered    bool
 	controlRate  float64
 	controlBurst float64
 }
 
 func (a *account) effectiveMeterLocked(base Meter) Meter {
 	m := base
+	if a.unmetered {
+		m.Cap = 0
+		if a.controlRate > 0 {
+			m.ControlRate = a.controlRate
+		}
+		if a.controlBurst > 0 {
+			m.ControlBurst = a.controlBurst
+		}
+		return m
+	}
 	if a.cap > 0 {
 		m.Cap = a.cap
 	}
@@ -113,6 +124,7 @@ func (a *account) applyEntitlement(ent *Entitlement, now time.Time, base Meter) 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.cap = ent.CapBytes
+	a.unmetered = ent.IsUnmetered()
 	a.controlRate = ent.ControlRate
 	a.controlBurst = ent.ControlBurst
 	if !a.refilled.IsZero() {

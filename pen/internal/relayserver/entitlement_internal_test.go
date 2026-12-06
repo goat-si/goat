@@ -1105,24 +1105,26 @@ func TestEntitlementJTIRoomScopesVMValidationAndEnforcement(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	// Required authentication must not silently disable mesh isolation.
+	// Multi-tenant mode: RequireEntitlement=true with ExpectedRoom=="" accepts valid signed
+	// entitlements across meshes while still enforcing signature, issuer, account and scopes.
 	lv.s.Entitlements.ExpectedRoom = ""
 	legacyToken, _ := SignEntitlement(priv, "k1", Entitlement{AccountID: accountID, NodeID: id.NodeID(), Room: "another_mesh", Scopes: []string{"uplink"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example"})
-	if st := dialStatus("/v1/node/"+id.NodeID(), legacyToken); st != http.StatusForbidden {
-		t.Fatalf("required entitlement with no expected room: status=%d", st)
+	if st := dialStatus("/v1/node/"+id.NodeID(), legacyToken); st != http.StatusSwitchingProtocols {
+		t.Fatalf("multi-tenant required entitlement with no expected room: status=%d, want 101", st)
 	}
 	accountToken, err := SignEntitlement(priv, "k1", Entitlement{AccountID: accountID, Room: "another_mesh", RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st := dialStatus("/v1/account-room/"+accountID, accountToken); st != http.StatusForbidden {
-		t.Fatalf("required account room with no expected room: status=%d", st)
+	if st := dialStatus("/v1/account-room/"+accountID, accountToken); st != http.StatusSwitchingProtocols {
+		t.Fatalf("multi-tenant required account room with no expected room: status=%d, want 101", st)
 	}
 	// Non-required legacy mode still accepts signed rooms without mesh isolation.
 	lv.s.RequireEntitlement = false
 	if st := dialStatus("/v1/node/"+id.NodeID(), legacyToken); st != http.StatusSwitchingProtocols {
 		t.Fatalf("legacy signed room: status=%d", st)
 	}
+	// Setting ExpectedRoom still enforces strict single-mesh isolation.
 	lv.s.RequireEntitlement = true
 	lv.s.Entitlements.ExpectedRoom = "mesh_01"
 	missing, _ := SignEntitlement(priv, "k1", Entitlement{AccountID: accountID, NodeID: id.NodeID(), RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example"})
