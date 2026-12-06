@@ -94,7 +94,7 @@ const messageActionPillClassName =
  * visual size stays small on touch screens.
  */
 export const composerRoundActionClassName =
-  "relative flex size-7 shrink-0 items-center justify-center rounded-full pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 [&_svg]:pointer-events-none";
+  "relative flex size-[26px] shrink-0 items-center justify-center rounded-full pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 [&_svg]:pointer-events-none";
 
 const preventPointerFocus: PointerEventHandler<HTMLElement> = (event) => {
   event.preventDefault();
@@ -323,7 +323,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     !isEditingQueuedMessage
   ) {
     return (
-      <span className="inline-flex items-center gap-2.5">
+      <span className="inline-flex items-center gap-1">
         {voiceButton}
         {renderStopGenerationButton()}
       </span>
@@ -374,8 +374,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       type={showResume ? "button" : "submit"}
       className={cn(
         composerRoundActionClassName,
-        "isolate shadow-xs transition-all duration-150 enabled:cursor-pointer enabled:inset-shadow-control-highlight hover:scale-105 active:inset-shadow-control-pressed active:shadow-none disabled:pointer-events-none disabled:opacity-64 disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none disabled:hover:scale-100",
-        "bg-composer-send text-message-action-foreground enabled:shadow-message-action/24 hover:bg-message-action",
+        "ms-[3px] isolate transition-all duration-90 enabled:cursor-pointer enabled:border enabled:border-(--border-bevel-inner) enabled:shadow-[inset_0_1px_0_var(--bevel-highlight),0_1px_2px_var(--bevel-contact-shadow)] active:scale-[0.97] active:shadow-none disabled:pointer-events-none disabled:opacity-64 disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none",
+        "bg-(--fg-primary) text-(--fg-on-primary) hover:opacity-90",
       )}
       {...pointerFocusProps}
       onClick={(event) => {
@@ -414,7 +414,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   );
 
   const submit = (
-    <span className="inline-flex items-center gap-2.5">
+    <span className="inline-flex items-center gap-1">
       {voiceButton}
       <Tooltip key="submit">
         <TooltipTrigger render={<span className="inline-flex" />}>{sendButton}</TooltipTrigger>

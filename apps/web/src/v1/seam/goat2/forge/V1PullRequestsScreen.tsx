@@ -1,9 +1,6 @@
-// Full-screen Pull Requests view for GOAT 2's dedicated `/pull-requests` route (`mode: "pulls"`).
-// Adapted from GOAT 1 `apps/web/src/components/pullRequest/{PullRequestsPage,PullRequestsColumn,PullRequestRow,PullRequestListEmptyState,PullRequestsUnavailableState}.tsx`
-// (T3 Code / goat-si, MIT) using GOAT 2 design tokens, `@goat2/contracts-rs` `pull_request_list` /
-// `pull_request_get` / `subscribe_pull_request`, and `V1PullRequestDetailSurface`.
+// Full-screen Pull Requests inbox and split detail reader for GOAT 2's `/pull-requests` route (`mode: "pulls"`).
 import { useEffect, useRef, useState } from "react";
-import type { Project, PullRequestCheck, PullRequestDetailTab } from "@goat2/contracts-rs";
+import type { Project, PullRequestCheck, PullRequestDetail, PullRequestDetailTab } from "@goat2/contracts-rs";
 import {
   LayersIcon,
   MaximizeIcon,
@@ -42,6 +39,7 @@ import {
   dedupeWorkspaceProjects,
   DEFAULT_PULL_REQUEST_FILTERS,
   extractPullRequestAuthors,
+  extractPullRequestExcerpt,
   extractPullRequestHosts,
   filterPullRequests,
   groupPullRequests,
@@ -58,8 +56,40 @@ import {
   type ProjectPullRequestPageState,
   type PullRequestInvolvementGroupKey,
   type PullRequestInvolvementKeys,
+  type PullRequestLabel,
+  type PullRequestRowEnrichment,
   type PullRequestScreenFilters,
 } from "./pullRequestsScreen.logic.ts";
+
+const WIDE_SPLIT_MEDIA_QUERY = "(min-width: 1024px)";
+const INITIAL_EXCERPT_PREFETCH_COUNT = 5;
+const INTENT_PREFETCH_DELAY_MS = 120;
+
+function isWideSplitViewport(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia(WIDE_SPLIT_MEDIA_QUERY).matches
+  );
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
+function scrollPullRequestRowIntoView(key: string): void {
+  if (typeof document === "undefined") return;
+  const rows = document.querySelectorAll<HTMLElement>("[data-pulls-row]");
+  for (const row of rows) {
+    if (row.getAttribute("data-pulls-row") === key) {
+      row.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+  }
+}
 
 const INVOLVEMENT_GROUP_LABEL_KEYS = {
   authored: "pulls.group.authored",
@@ -108,9 +138,125 @@ export function V1PullRequestsScreen({
   const [selectedEntry, setSelectedEntry] = useState<ListedPullRequest | null>(null);
   const [detailTab, setDetailTab] = useState<PullRequestDetailTab>("summary");
   const [detailMaximized, setDetailMaximized] = useState(false);
+  const [enrichmentByKey, setEnrichmentByKey] = useState<Record<string, PullRequestRowEnrichment>>({});
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const requestSeqRef = useRef(0);
+  const userDismissedDetailRef = useRef(false);
+  const selectedEntryRef = useRef<ListedPullRequest | null>(null);
+  const detailMaximizedRef = useRef(false);
+  const orderedEntriesRef = useRef<ReadonlyArray<ListedPullRequest>>([]);
+  const prefetchedDetailKeysRef = useRef(new Set<string>());
+  const prefetchedLabelKeysRef = useRef(new Set<string>());
+  const intentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  selectedEntryRef.current = selectedEntry;
+  detailMaximizedRef.current = detailMaximized;
+
+  const hydrateEntryEnrichment = (
+    key: string,
+    patch: {
+      readonly bodyExcerpt?: string | undefined;
+      readonly labels?: ReadonlyArray<PullRequestLabel> | undefined;
+    },
+  ) => {
+    if (!patch.bodyExcerpt && !patch.labels) return;
+    setEnrichmentByKey((prev) => {
+      const existing = prev[key];
+      const nextExcerpt = patch.bodyExcerpt ?? existing?.bodyExcerpt;
+      const nextLabels = patch.labels ?? existing?.labels;
+      if (existing?.bodyExcerpt === nextExcerpt && existing?.labels === nextLabels) return prev;
+      return {
+        ...prev,
+        [key]: {
+          ...(nextExcerpt ? { bodyExcerpt: nextExcerpt } : {}),
+          ...(nextLabels ? { labels: nextLabels } : {}),
+        },
+      };
+    });
+  };
+
+  const hydrateFromDetail = (key: string, detail: PullRequestDetail) => {
+    const excerpt = extractPullRequestExcerpt(detail.body);
+    if (excerpt) hydrateEntryEnrichment(key, { bodyExcerpt: excerpt });
+  };
+
+  const prefetchEntryEnrichment = (entry: ListedPullRequest) => {
+    if (!enabled) return;
+    const seqAtStart = requestSeqRef.current;
+    const ref = summaryToRef(entry.summary);
+    if (!entry.bodyExcerpt && !prefetchedDetailKeysRef.current.has(entry.key)) {
+      prefetchedDetailKeysRef.current.add(entry.key);
+      void port
+        .getPullRequest({
+          cwd: entry.cwd,
+          pullRequest: ref,
+          includeDetail: true,
+        })
+        .then((loaded) => {
+          if (requestSeqRef.current !== seqAtStart) return;
+          if (loaded.detail) hydrateFromDetail(entry.key, loaded.detail);
+        })
+        .catch(() => {
+          if (requestSeqRef.current === seqAtStart) {
+            prefetchedDetailKeysRef.current.delete(entry.key);
+          }
+        });
+    }
+    if ((!entry.labels || entry.labels.length === 0) && !prefetchedLabelKeysRef.current.has(entry.key)) {
+      if (port.listPullRequestLabels) {
+        if (port.supportsPullRequestLabels && !port.supportsPullRequestLabels()) return;
+        prefetchedLabelKeysRef.current.add(entry.key);
+        void port
+          .listPullRequestLabels({ cwd: entry.cwd, pullRequest: ref })
+          .then((applied) => {
+            if (requestSeqRef.current !== seqAtStart) return;
+            if (applied.length > 0) hydrateEntryEnrichment(entry.key, { labels: applied });
+          })
+          .catch(() => {
+            if (requestSeqRef.current === seqAtStart) {
+              prefetchedLabelKeysRef.current.delete(entry.key);
+            }
+          });
+      } else if (port.getPrLabelCandidates) {
+        prefetchedLabelKeysRef.current.add(entry.key);
+        void port
+          .getPrLabelCandidates({ cwd: entry.cwd, pullRequest: ref, input: {} })
+          .then((list) => {
+            if (requestSeqRef.current !== seqAtStart) return;
+            const applied = list.candidates
+              .filter((candidate) => candidate.isApplied)
+              .map((candidate) => ({ name: candidate.name, color: candidate.color }));
+            if (applied.length > 0) hydrateEntryEnrichment(entry.key, { labels: applied });
+          })
+          .catch(() => {
+            if (requestSeqRef.current === seqAtStart) {
+              prefetchedLabelKeysRef.current.delete(entry.key);
+            }
+          });
+      }
+    }
+  };
+
+  const handleRowIntent = (entry: ListedPullRequest | null) => {
+    if (intentTimerRef.current !== null) {
+      clearTimeout(intentTimerRef.current);
+      intentTimerRef.current = null;
+    }
+    if (!entry) return;
+    intentTimerRef.current = setTimeout(() => {
+      intentTimerRef.current = null;
+      prefetchEntryEnrichment(entry);
+    }, INTENT_PREFETCH_DELAY_MS);
+  };
+
+  const handleSelectEntry = (entry: ListedPullRequest) => {
+    userDismissedDetailRef.current = false;
+    setSelectedEntry(entry);
+    prefetchEntryEnrichment(entry);
+  };
+
+  const handleRowIntentRef = useRef(handleRowIntent);
+  handleRowIntentRef.current = handleRowIntent;
 
   // ratchet-allow react-effect-hooks -- debounces search query changes before querying host pull_request_list
   useEffect(() => {
@@ -120,7 +266,7 @@ export function V1PullRequestsScreen({
     return () => clearTimeout(timer);
   }, [filters.query, submittedQuery]);
 
-  // ratchet-allow react-effect-hooks -- binds Cmd/Ctrl+F to focus search and Escape to close detail pane before route-level back
+  // ratchet-allow react-effect-hooks -- binds Cmd/Ctrl+F search focus, J/K/Arrow row triage, and Escape to close detail pane
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
@@ -129,33 +275,81 @@ export function V1PullRequestsScreen({
         !event.altKey &&
         !event.shiftKey &&
         event.key.toLowerCase() === "f" &&
-        !detailMaximized
+        !detailMaximizedRef.current
       ) {
         event.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
         return;
       }
-      if (event.key === "Escape" && !event.repeat && selectedEntry !== null) {
-        if (
-          isCommandPaletteOpen() ||
-          document.querySelector('[role="dialog"], [data-command-palette-open="true"], [data-popup][data-open]')
-        ) {
-          return;
-        }
+      if (
+        isCommandPaletteOpen() ||
+        document.querySelector('[role="dialog"], [data-command-palette-open="true"], [data-popup][data-open]')
+      ) {
+        return;
+      }
+      if (event.key === "Escape" && !event.repeat && selectedEntryRef.current !== null) {
         event.preventDefault();
         event.stopPropagation();
+        userDismissedDetailRef.current = true;
         setSelectedEntry(null);
         setDetailMaximized(false);
+        return;
+      }
+      if (
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !isEditableKeyboardTarget(event.target)
+      ) {
+        const key = event.key;
+        const delta =
+          key === "ArrowDown" || (!event.shiftKey && key.toLowerCase() === "j")
+            ? 1
+            : key === "ArrowUp" || (!event.shiftKey && key.toLowerCase() === "k")
+              ? -1
+              : 0;
+        if (delta !== 0) {
+          const ordered = orderedEntriesRef.current;
+          if (ordered.length === 0) return;
+          event.preventDefault();
+          const currentSelected = selectedEntryRef.current;
+          const currentIndex = currentSelected
+            ? ordered.findIndex((item) => item.key === currentSelected.key)
+            : -1;
+          const nextIndex =
+            currentIndex === -1
+              ? delta > 0
+                ? 0
+                : ordered.length - 1
+              : Math.max(0, Math.min(ordered.length - 1, currentIndex + delta));
+          const next = ordered[nextIndex];
+          if (next) {
+            userDismissedDetailRef.current = false;
+            selectedEntryRef.current = next;
+            setSelectedEntry(next);
+            handleRowIntentRef.current(next);
+            scrollPullRequestRowIntoView(next.key);
+          }
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [detailMaximized, selectedEntry]);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (intentTimerRef.current !== null) {
+        clearTimeout(intentTimerRef.current);
+        intentTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // ratchet-allow react-effect-hooks -- queries host pull_request_list across registered workspace projects when scope or filters change
   useEffect(() => {
     const seq = ++requestSeqRef.current;
+    prefetchedDetailKeysRef.current.clear();
+    prefetchedLabelKeysRef.current.clear();
+    setEnrichmentByKey({});
     setLoadingMore(false);
     setInvolvementKeys(null);
     setPartitionPages([]);
@@ -284,17 +478,41 @@ export function V1PullRequestsScreen({
           ? nextErrors.filter((error) => !isNoRepositoryError(error))
           : nextErrors;
 
-      setEntries(mergeListedPullRequests(batches));
-      setInvolvementKeys(
+      const mergedEntries = mergeListedPullRequests(batches);
+      const nextInvolvementKeys =
         involvementComplete && repoProjectCount > 0
           ? { authored: authoredKeys, reviewing: reviewingKeys }
-          : null,
-      );
+          : null;
+      setEntries(mergedEntries);
+      setInvolvementKeys(nextInvolvementKeys);
       setPages(nextPages);
       setPartitionPages(involvementComplete ? nextPartitionPages : []);
       setErrors(surfacedErrors);
       setLoading(false);
       setHasLoadedOnce(true);
+
+      const initialVisible = sortPullRequests(
+        filterPullRequests(mergedEntries, scopedFilters),
+        filters.sort,
+      );
+      const initialGroups =
+        nextInvolvementKeys !== null && filters.involvement === "all"
+          ? partitionPullRequestsByInvolvement(initialVisible, nextInvolvementKeys)
+          : groupPullRequests(initialVisible);
+      const initialOrdered = initialGroups.flatMap((group) => group.entries);
+      if (
+        isWideSplitViewport() &&
+        !userDismissedDetailRef.current &&
+        selectedEntryRef.current === null &&
+        initialOrdered[0]
+      ) {
+        setSelectedEntry(initialOrdered[0]);
+      }
+      for (const candidate of initialOrdered.slice(0, INITIAL_EXCERPT_PREFETCH_COUNT)) {
+        if (!candidate.bodyExcerpt || !candidate.labels || candidate.labels.length === 0) {
+          prefetchEntryEnrichment(candidate);
+        }
+      }
     });
 
     return () => {
@@ -394,11 +612,21 @@ export function V1PullRequestsScreen({
     }
   };
 
-  const visibleEntries = sortPullRequests(filterPullRequests(entries, scopedFilters), filters.sort);
+  const enrichedEntries = entries.map((entry) => {
+    const enrichment = enrichmentByKey[entry.key];
+    if (!enrichment) return entry;
+    return {
+      ...entry,
+      ...(enrichment.bodyExcerpt && !entry.bodyExcerpt ? { bodyExcerpt: enrichment.bodyExcerpt } : {}),
+      ...(enrichment.labels && !entry.labels ? { labels: enrichment.labels } : {}),
+    };
+  });
+  const visibleEntries = sortPullRequests(filterPullRequests(enrichedEntries, scopedFilters), filters.sort);
   const displayGroups =
     involvementKeys !== null && filters.involvement === "all"
       ? partitionPullRequestsByInvolvement(visibleEntries, involvementKeys)
       : groupPullRequests(visibleEntries);
+  orderedEntriesRef.current = displayGroups.flatMap((group) => group.entries);
   const availableHosts = extractPullRequestHosts(entries);
   const availableAuthors = extractPullRequestAuthors(entries);
   const anyNonDefaultFilter = hasAnyNonDefaultFilter(scopedFilters);
@@ -428,6 +656,7 @@ export function V1PullRequestsScreen({
   };
 
   const handleCloseDetail = () => {
+    userDismissedDetailRef.current = true;
     setSelectedEntry(null);
     setDetailMaximized(false);
   };
@@ -585,7 +814,10 @@ export function V1PullRequestsScreen({
                         key={entry.key}
                         entry={entry}
                         selected={selectedEntry?.key === entry.key}
-                        onSelect={setSelectedEntry}
+                        density={filters.density}
+                        enrichment={enrichmentByKey[entry.key]}
+                        onSelect={handleSelectEntry}
+                        onIntent={handleRowIntent}
                         loadChecks={loadChecks}
                       />
                     ))}
@@ -704,6 +936,8 @@ export function V1PullRequestsScreen({
             visible
             onChangeDetailTab={setDetailTab}
             onBackToList={handleCloseDetail}
+            onDetailLoaded={(detail) => hydrateFromDetail(selectedEntry.key, detail)}
+            fallbackLabels={enrichmentByKey[selectedEntry.key]?.labels ?? selectedEntry.labels}
           />
         </aside>
       ) : null}

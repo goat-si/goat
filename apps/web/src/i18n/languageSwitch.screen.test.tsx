@@ -223,7 +223,7 @@ describe("switching the language translates the rail, inbox, settings and decisi
       () => input?.getAttribute("placeholder") === placeholder && (view.textContent?.includes(appearance) ?? false),
       () => locale + " settings: " + input?.getAttribute("placeholder") + " / " + view.textContent,
     );
-    expect(view.textContent).toContain(translated(locale, "settings.section.notifications"));
+    expect(view.textContent).toContain(translated(locale, "settings.section.memoryStorage"));
   });
 
   it.each(SWITCHED_LOCALES)("the decision dock follows the language (%s)", async (locale) => {

@@ -57,7 +57,6 @@ import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import {
-  DEFAULT_HOST_SETTINGS,
   DEFAULT_TEXT_GENERATION_MODEL_SELECTION,
   THREAD_TITLE_INSTRUCTIONS_MAX_UTF16,
   modelSelectionsEqual,
@@ -176,7 +175,6 @@ export function GeneralSettingsScreen({
         {afterGeneralSlot}
         <ComposerSettingsSection />
         <SnoozeSettingsSections host={host} />
-        <ProjectsAndWorktreesSection host={host} />
         <TextGenerationSection host={host} renderModelPicker={renderModelPicker} />
         <ConfirmationsSection extraRows={confirmationsExtraRows} />
         {afterConfirmationsSlot}
@@ -1009,72 +1007,6 @@ function SnoozeDurationFields(props: {
         </SelectPopup>
       </Select>
     </>
-  );
-}
-
-/** Wired to live HostSettings.newWorktreesStartFromOrigin via update_settings. */
-function ProjectsAndWorktreesSection({ host }: { readonly host: HostGeneralSettingsState }) {
-  const webT = useWebT();
-  const notLive = host.status !== "live";
-  const loading = host.status === "loading";
-  const unavailable = host.status === "unavailable";
-  const saving = host.saving.newWorktreesStartFromOrigin === true;
-  const error = host.errors.newWorktreesStartFromOrigin ?? null;
-  const checked = host.settings.newWorktreesStartFromOrigin;
-
-  const commit = (value: boolean) => {
-    void host
-      .save("newWorktreesStartFromOrigin", { newWorktreesStartFromOrigin: value })
-      .then((outcome) => {
-        if (!outcome.ok && !outcome.toastFired) {
-          toastManager.add({
-            type: "error",
-            title: webT("settings.general.toast.notSaved"),
-            description: outcome.error,
-          });
-        }
-      });
-  };
-
-  return (
-    <SettingsSection
-      id="projects-and-threads"
-      title={webT("settings.general.section.projectsWorktrees")}
-    >
-      <SettingsRow
-        id="start-from-origin"
-        title={webT("settings.general.worktrees.startFromOriginTitle")}
-        description={webT("settings.general.worktrees.startFromOriginDescription")}
-        status={
-          error ? (
-            <span role="alert" className="text-destructive-foreground">
-              {error}
-            </span>
-          ) : loading ? (
-            webT("settings.general.hostLoading")
-          ) : unavailable ? (
-            host.unavailableReason ?? webT("settings.general.hostUnavailable")
-          ) : null
-        }
-        resetAction={
-          !notLive && checked !== DEFAULT_HOST_SETTINGS.newWorktreesStartFromOrigin ? (
-            <SettingResetButton
-              label={webT("settings.general.worktrees.startFromOriginResetLabel")}
-              disabled={saving}
-              onClick={() => commit(DEFAULT_HOST_SETTINGS.newWorktreesStartFromOrigin)}
-            />
-          ) : null
-        }
-        control={
-          <Switch
-            checked={checked}
-            disabled={notLive || saving}
-            onCheckedChange={(next) => commit(Boolean(next))}
-            aria-label={webT("settings.general.worktrees.startFromOriginTitle")}
-          />
-        }
-      />
-    </SettingsSection>
   );
 }
 

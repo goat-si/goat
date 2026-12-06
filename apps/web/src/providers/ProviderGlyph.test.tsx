@@ -165,8 +165,8 @@ describe("ProviderGlyph automatic theme-aware fills & explicit dark overrides", 
     expect(appCss).toMatch(/html\.dark\s+\[data-goat2-provider-icon\]\s*\{\s*fill:\s*var\(--goat2-icon-dark\);?\s*\}/);
     expect(appCss).toMatch(/\[data-goat2-provider-path\]\s*\{\s*fill:\s*var\(--goat2-path-light\);?\s*\}/);
     expect(appCss).toMatch(/html\.dark\s+\[data-goat2-provider-path\]\s*\{\s*fill:\s*var\(--goat2-path-dark\);?\s*\}/);
-    expect(appCss).toContain("--goat2-popover-selected: #EDEDED;");
-    expect(appCss).toContain("--goat2-popover-selected: #383838;");
+    expect(appCss).toContain("--goat2-popover-selected: #EFEFF0;");
+    expect(appCss).toContain("--goat2-popover-selected: #1E1E22;");
   });
 
   it("recolors monochrome ACP registry icons in Logo to currentColor while leaving multicolor presets untouched", () => {
@@ -180,8 +180,32 @@ describe("ProviderGlyph automatic theme-aware fills & explicit dark overrides", 
     const cdnFilter = cdnWrap?.querySelector("filter");
     expect(cdnFilter).not.toBeNull();
     expect(cdnFilter?.querySelector("feFlood")?.getAttribute("flood-color")).toBe("currentColor");
-    const cdnImg = cdnWrap?.querySelector<HTMLElement>('[style*="background-image"]');
+    const cdnImg = cdnWrap?.querySelector<HTMLImageElement>("img");
+    expect(cdnImg?.getAttribute("src")).toBe("https://cdn.agentclientprotocol.com/registry/v1/latest/gemini.svg");
     expect(cdnImg?.style.filter).toMatch(new RegExp(`^url\\(["']?#${cdnFilter?.id}["']?\\)$`));
+    // Fallback monochrome SVG stays visible until the remote icon loads (never a blank slot)
+    expect(cdnWrap?.querySelector("[data-provider-fallback-icon]")).not.toBeNull();
+    act(() => {
+      cdnImg?.dispatchEvent(new Event("load"));
+    });
+    expect(cdnWrap?.querySelector("[data-provider-fallback-icon]")).toBeNull();
+
+    // Failed CDN icon falls back to the crisp monochrome SVG instead of leaving a blank slot
+    const broken = mount(
+      <Logo icon={{ url: "https://cdn.agentclientprotocol.com/registry/v1/latest/kimi-code.svg" }} size={16} />,
+    );
+    const brokenImg = broken.querySelector<HTMLImageElement>("img");
+    expect(brokenImg).not.toBeNull();
+    act(() => {
+      brokenImg?.dispatchEvent(new Event("error"));
+    });
+    expect(broken.querySelector("img")).toBeNull();
+    expect(broken.querySelector("svg[data-provider-fallback-icon]")).not.toBeNull();
+
+    // Generic acpRegistry driver without a brand icon renders the monochrome fallback SVG (not 2-letter initials)
+    const acpFallback = mount(<Logo icon={{ driver: "acpRegistry" }} size={16} />);
+    expect(acpFallback.querySelector("svg[data-provider-fallback-icon]")).not.toBeNull();
+    expect(acpFallback.textContent).toBe("");
 
     // Explicit dark override on monochrome registry icon pins filter flood color
     const cdnForced = mount(

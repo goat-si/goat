@@ -10,7 +10,6 @@
 import { MiddleTruncate } from "../../components/ui/middle-truncate";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem, WorkspaceBreadcrumbSeparator, WorkspaceBreadcrumbText } from "../../components/WorkspaceBreadcrumb";
 import { V1Boundary } from "../V1Boundary";
-import { ProjectAvatar } from "./ProjectAvatar";
 
 export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onOpenThread }: { project: string; title: string; parent?: { threadId: string; title: string } | null; launchedBy?: { readonly threadId: string; readonly title?: string | null; readonly threadTitle?: string | null } | null; onOpenThread?: (id: string) => void }) {
   const effectiveParent = parent ?? (launchedBy?.threadId ? { threadId: launchedBy.threadId, title: launchedBy.title ?? launchedBy.threadTitle ?? "Parent thread" } : null);
@@ -21,8 +20,7 @@ export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onO
           {project ? (
             <>
               <WorkspaceBreadcrumbItem className="max-w-1/2 shrink">
-                <span data-thread-header-project="" title={project} className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-sm text-muted-foreground">
-                  <ProjectAvatar name={project} className="size-3.5" />
+                <span data-thread-header-project="" className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-sm font-normal text-muted-foreground">
                   <MiddleTruncate data-slot="workspace-breadcrumb-text" value={project} showTitle={false} variant="cap-aligned" />
                 </span>
               </WorkspaceBreadcrumbItem>

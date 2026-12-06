@@ -13,8 +13,9 @@ puts them in task order and links the detail. Where they differ, `AGENTS.md` win
 
 1. Work in your own worktree of `goat2`, made from a fresh `origin/goat2` (never the shared merge checkout).
 2. Run `scripts/disk-preflight.sh` before any heavy build; it refuses below 40 GB free.
-3. Read GOAT 1 first: whatever GOAT 1 already does, lift it ([GOAT 1 lifts](references/03_v1_lift.md)).
-4. Prove a fix red-first: a test that fails on the old code and passes with the fix.
+3. For any UI change (`apps/web`, `apps/desktop`, `apps/mobile`), read root [`DESIGN.md`](../DESIGN.md) and [design system](references/08_design_system.md) first.
+4. Read GOAT 1 first: whatever GOAT 1 already does, lift it ([GOAT 1 lifts](references/03_v1_lift.md)).
+5. Prove a fix red-first: a test that fails on the old code and passes with the fix.
 
 ## Pick the task
 
@@ -26,6 +27,7 @@ puts them in task order and links the detail. Where they differ, `AGENTS.md` win
 | Cut a Nightly or stable release | `node scripts/goat2-release.ts --check-only` | [release](references/04_release.md) |
 | Free disk, refresh an old checkout | `scripts/sweep-lane.sh --list`, `kache clean --dry-run` | [cleanup](references/05_cleanup.md) |
 | Set up a build machine (kache, Go) | `scripts/dev-machine-check.sh` | [machine setup](references/06_machine_setup.md) |
+| Build or review UI surfaces | Root [`DESIGN.md`](../DESIGN.md), `pnpm check:ratchets` | [design system](references/08_design_system.md) |
 
 ## Always
 

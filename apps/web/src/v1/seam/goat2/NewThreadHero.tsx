@@ -8,6 +8,7 @@ import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { useEffect } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { DraftHeroHeadline } from "../../components/chat/DraftHeroHeadline";
+import { GoatWordmark } from "../../components/GoatWordmark";
 import type { DraftId } from "../composerDraftStore";
 import { V1Boundary } from "../V1Boundary";
 import type { WorkspaceStrategy } from "@goat2/contracts-rs";
@@ -20,11 +21,18 @@ export function NewThreadHero() {
   return (
     <V1Boundary data-new-thread-hero="">
       <InNewThreadHero value={true}>
-        <DraftHeroHeadline
-          draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
-          activeProjectRef={scopeProjectRef(project.environmentId, project.id)}
-          activeProjectTitle={project.title}
-        />
+        <div className="flex flex-col items-center">
+          <GoatWordmark
+            aria-hidden
+            data-new-thread-logo=""
+            className="mb-3 size-7 text-foreground/90"
+          />
+          <DraftHeroHeadline
+            draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
+            activeProjectRef={scopeProjectRef(project.environmentId, project.id)}
+            activeProjectTitle={project.title}
+          />
+        </div>
       </InNewThreadHero>
     </V1Boundary>
   );

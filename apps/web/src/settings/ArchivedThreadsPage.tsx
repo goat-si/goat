@@ -253,7 +253,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
 
   return (
     <div data-settings-page="archived" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
-      <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 1180, paddingBlock: 28, paddingInline: 36, width: "100%", boxSizing: "border-box" }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 720, paddingBlock: 28, paddingInline: 28, width: "100%", boxSizing: "border-box" }}>
         <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{webT("settings.archived.title")}</h1>
         {error && <div role="alert" style={text(13, DANGER)}>{error}</div>}
         {groups.length === 0 ? (

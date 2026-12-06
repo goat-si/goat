@@ -279,6 +279,7 @@ export function MemoryRemoteScopeView() {
                   </span>
                 </div>
                 <select
+                  className="goat2-select"
                   aria-label={webT("settings.memory.scoped.retentionLabel")}
                   value={episodicRetention}
                   disabled={saving}
@@ -286,10 +287,10 @@ export function MemoryRemoteScopeView() {
                     commit({ memoryEpisodicRetention: event.target.value as MemoryEpisodicRetention })
                   }
                   style={{
-                    backgroundColor: "var(--goat2-surface, #FFFFFF)",
-                    border: `1px solid ${LINE}`,
-                    borderRadius: 6,
-                    padding: "5px 10px",
+                    backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
+                    border: "1px solid var(--goat2-input-border, #D8DADF)",
+                    borderRadius: 7,
+                    padding: "5px 28px 5px 10px",
                     ...text(12, INK, 500),
                   }}
                 >

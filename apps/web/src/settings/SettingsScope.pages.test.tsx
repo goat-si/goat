@@ -410,8 +410,8 @@ describe("Settings machine scope across all host-backed pages", () => {
     const { container, transport } = mountScopedPage({
       pathname: "/settings/general",
       transportOpts: {
-        localSettings: { newWorktreesStartFromOrigin: true },
-        remoteSettingsData: { newWorktreesStartFromOrigin: false },
+        localSettings: { keepAwakeWhileAgentsWork: true },
+        remoteSettingsData: { keepAwakeWhileAgentsWork: false },
         failRemoteWriteMessage: "Mac B is offline",
       },
       children: (
@@ -422,18 +422,21 @@ describe("Settings machine scope across all host-backed pages", () => {
     });
 
     // Default with 2 machines is "All environments".
-    const worktreeSwitch = await waitForUi(() => {
+    const keepAwakeSwitch = await waitForUi(() => {
       const sentence = container.querySelector("[data-settings-scope-sentence]");
       expect(sentence?.textContent).toContain("Applying settings across");
       expect(sentence?.textContent).toContain("All environments");
-      const sw = container.querySelector<HTMLButtonElement>('#start-from-origin [role="switch"]');
+      const sw = container.querySelector<HTMLButtonElement>(
+        '#keep-awake-while-agents-work [role="switch"]',
+      );
       expect(sw).not.toBeNull();
+      expect(sw?.hasAttribute("data-disabled")).toBe(false);
       return sw;
     });
 
-    // Toggle "Start new worktrees from origin" under "All environments": fans out to Mac A + Mac B and fires GOAT 1 partial failure toast.
+    // Toggle "Keep awake while agents work" under "All environments": fans out to Mac A + Mac B and fires GOAT 1 partial failure toast.
     act(() => {
-      worktreeSwitch?.click();
+      keepAwakeSwitch?.click();
     });
 
     await waitForUi(() => {
@@ -471,7 +474,7 @@ describe("Settings machine scope across all host-backed pages", () => {
       );
       expect(
         container
-          .querySelector<HTMLButtonElement>('#start-from-origin [role="switch"]')
+          .querySelector<HTMLButtonElement>('#keep-awake-while-agents-work [role="switch"]')
           ?.getAttribute("aria-checked"),
       ).toBe("false");
     });
@@ -806,7 +809,7 @@ describe("Settings machine scope across all host-backed pages", () => {
         if (frame.type === "update_settings") {
           this.sent.push(frame);
           const reqId = frame.reqId;
-          const value = frame.newWorktreesStartFromOrigin === true;
+          const value = frame.keepAwakeWhileAgentsWork === true;
           deferredUpdates.push({
             reqId,
             value,
@@ -835,8 +838,8 @@ describe("Settings machine scope across all host-backed pages", () => {
     }
 
     const transport = new DeferredUpdateTransport({
-      localSettings: { newWorktreesStartFromOrigin: true },
-      remoteSettingsData: { newWorktreesStartFromOrigin: false },
+      localSettings: { keepAwakeWhileAgentsWork: true },
+      remoteSettingsData: { keepAwakeWhileAgentsWork: false },
     });
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
 
@@ -874,9 +877,11 @@ describe("Settings machine scope across all host-backed pages", () => {
     });
 
     // 1. Start save #1 on Mac A (toggle true -> false); leave it pending.
-    const sw = () => container.querySelector<HTMLButtonElement>('#start-from-origin [role="switch"]');
+    const sw = () =>
+      container.querySelector<HTMLButtonElement>('#keep-awake-while-agents-work [role="switch"]');
     await waitForUi(() => {
       expect(sw()?.getAttribute("aria-checked")).toBe("true");
+      expect(sw()?.hasAttribute("data-disabled")).toBe(false);
     });
     act(() => {
       sw()?.click();

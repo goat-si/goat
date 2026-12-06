@@ -18,6 +18,7 @@ import { ProvidersProvider } from "../providers/context.tsx";
 import { ThreadMode } from "./ThreadMode.tsx";
 import { BotChat } from "../App.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
+const THREAD_CONTEXT_DRAG_MIME = "application/x-goat-thread-context";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: {
@@ -393,6 +394,88 @@ describe("a finished turn leaves no live row on an idle thread (owner report 202
     expect(workingRow()).not.toBeNull();
     expect(thinkingRow()).not.toBeNull();
     expect(stopButton()).not.toBeNull();
+    client.close();
+  });
+
+  it("unifies Send and Stop into a single primary circular slot while running (empty -> Stop, draft -> Send, stopping -> Stop)", async () => {
+    const runningCard = makeCard("t-long", {
+      status: "running",
+      activeRunId: "run-2",
+      activeRunStartedAt: "2026-11-30T10:01:02Z",
+      appliedSeq: 6,
+    } as Partial<ThreadCard>);
+    const refCard = makeCard("t-ref", { title: "Reference Thread", cardSeq: 2 });
+    const { transport, client } = openThreadFrames([runningCard, refCard], TWO_TURNS.slice(0, 9), 6);
+
+    const sendButton = () => host.querySelector<HTMLButtonElement>("[data-send]");
+    const stoppingButton = () => host.querySelector<HTMLElement>('div[role="button"][aria-label="Stopping…"]');
+
+    // 1. Running + empty draft -> Stop ONLY (never both Send and Stop)
+    expect(stopButton()).not.toBeNull();
+    expect(sendButton()).toBeNull();
+
+    // 2. Running + draft content -> Send ONLY (never both Send and Stop)
+    const surface = host.querySelector<HTMLElement>('[data-chat-composer-surface="true"]');
+    expect(surface).not.toBeNull();
+    await act(async () => {
+      const dt = {
+        types: [THREAD_CONTEXT_DRAG_MIME],
+        files: [],
+        dropEffect: "",
+        getData: (type: string) =>
+          type === THREAD_CONTEXT_DRAG_MIME ? JSON.stringify({ threadId: "t-ref" }) : "",
+      };
+      const dropEvent = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(dropEvent, "dataTransfer", { value: dt });
+      surface!.dispatchEvent(dropEvent);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(sendButton()).not.toBeNull();
+    expect(stopButton()).toBeNull();
+
+    // 3. Running + draft content + stopping -> Stop ONLY
+    const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards");
+    const cardsSubId = cardsSub?.type === "subscribe_cards" ? cardsSub.subId : "";
+    act(() => {
+      transport.emit({
+        type: "card_changed",
+        subId: cardsSubId,
+        card: makeCard("t-long", {
+          status: "running",
+          activeRunId: "run-2",
+          activeRunStartedAt: "2026-11-30T10:01:02Z",
+          appliedSeq: 6,
+          runStop: { runId: "run-2", requestedAt: "2026-11-30T10:01:10Z", background: false },
+        } as Partial<ThreadCard>),
+      });
+    });
+    expect(stoppingButton()).not.toBeNull();
+    expect(sendButton()).toBeNull();
+
+    // 4. Running + draft content + unresponsive stop -> clickable Retry Stop ONLY (never Send)
+    act(() => {
+      transport.emit({
+        type: "card_changed",
+        subId: cardsSubId,
+        card: makeCard("t-long", {
+          status: "running",
+          activeRunId: "run-2",
+          activeRunStartedAt: "2026-11-30T10:01:02Z",
+          appliedSeq: 6,
+          runStop: {
+            runId: "run-2",
+            requestedAt: "2026-11-30T10:01:10Z",
+            unresponsiveAt: "2026-11-30T10:01:20Z",
+            background: false,
+          },
+        } as Partial<ThreadCard>),
+      });
+    });
+    const retryStop = stopButton();
+    expect(retryStop).not.toBeNull();
+    expect(retryStop?.getAttribute("aria-disabled")).not.toBe("true");
+    expect(sendButton()).toBeNull();
+
     client.close();
   });
 });

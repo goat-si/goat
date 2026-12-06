@@ -224,7 +224,7 @@ describe("web i18n live rendering in English and Korean", () => {
     const input = view.container.querySelector("input");
     expect(input?.getAttribute("placeholder")).toBe("Search settings");
     expect(view.container.textContent).toContain("Appearance");
-    expect(view.container.textContent).toContain("Archived threads");
+    expect(view.container.textContent).toContain("Memory & Storage");
 
     await act(async () => {
       document.documentElement.lang = "ko-KR";
@@ -233,7 +233,7 @@ describe("web i18n live rendering in English and Korean", () => {
 
     expect(input?.getAttribute("placeholder")).toBe("설정 검색");
     expect(view.container.textContent).toContain("모양");
-    expect(view.container.textContent).toContain("보관된 스레드");
+    expect(view.container.textContent).toContain("메모리 및 저장소");
     expect(view.container.textContent).toContain("프로바이더");
     expect(view.container.textContent).toContain("스킬 및 MCP");
 
@@ -304,32 +304,19 @@ describe("web i18n live rendering in English and Korean", () => {
     const topBarView = mount(
       createElement(SharedTitlebarControls, {
         sidebarOpen: true,
-        wordmark: true,
         onToggleSidebar: vi.fn(),
         onOpenGoat: vi.fn(),
-        onToggleActivity: vi.fn(),
-        activityActive: true,
-        bellCount: 2,
       }),
     );
-    const bellButton = topBarView.container.querySelector("[data-thread-sidebar-bell] button");
-    expect(bellButton?.getAttribute("aria-label")).toBe("활동 보기 끄기, 우선 항목 2개");
+    expect(topBarView.container.querySelector("[data-thread-sidebar-bell]")).toBeNull();
+    const toggleBtn = topBarView.container.querySelector('[data-sidebar="trigger"]');
+    expect(toggleBtn?.getAttribute("aria-label")).toBe("메인 사이드바 전환");
+    const brandLink = topBarView.container.querySelector("[data-goat-brand]");
+    expect(brandLink?.getAttribute("aria-label")).toBe("GOAT 봇 열기");
     topBarView.unmount();
 
-    const projectsBellView = mount(
-      createElement(SharedTitlebarControls, {
-        sidebarOpen: true,
-        wordmark: true,
-        onToggleSidebar: vi.fn(),
-        onOpenGoat: vi.fn(),
-        onToggleActivity: vi.fn(),
-        activityActive: false,
-        bellCount: 0,
-      }),
-    );
-    const projectsBellButton = projectsBellView.container.querySelector("[data-thread-sidebar-bell] button");
-    expect(projectsBellButton?.getAttribute("aria-label")).toBe("활동 보기");
-    projectsBellView.unmount();
+    expect(t("nav.turnOffActivityViewPriority", { count: 2 }, "ko")).toBe("활동 보기 끄기, 우선 항목 2개");
+    expect(t("nav.viewActivity", undefined, "ko")).toBe("활동 보기");
   });
 
   it("translates MCP-5 dock, card, and panel keys cleanly in both English and Korean", () => {

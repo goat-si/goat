@@ -334,7 +334,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
     },
   ];
   return <div data-settings-page="permissions" data-permissions-platform={platform} style={{ background: "var(--goat2-canvas, white)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
-    <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 1180, padding: "28px 36px 48px" }}>
+    <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 28px 48px" }}>
       <h1 style={{ ...text(20, INK, 600), margin: "0 0 16px" }}>{t("settings.permissions.title")}</h1>
       {onOpenComputerUse && <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 14px", marginBottom: 14, background: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 10 }}>
         <div style={{ minWidth: 0 }}><div style={text(13, INK, 500)}>{t("settings.permissions.computerUseLink.title")}</div><div style={text(12, MUTED)}>{t("settings.permissions.computerUseLink.description")}</div></div>

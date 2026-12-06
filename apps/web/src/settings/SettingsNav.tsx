@@ -1,32 +1,56 @@
-// The Settings sidebar (board 2O2I-3 rule: Settings configures, the rail operates; boards 1PBB-2 and siblings in the
-// Settings frame): keyword search across individual settings (matching GOAT 1 SettingsSidebarNav.tsx:134-207), then
-// the sections in the boards' groups. Icons are v1's Solar glyphs (components/settings/SettingsSidebarNav.tsx
-// SETTINGS_SECTION_ICONS, lifted under src/v1). Non-live sections carry a subtle Planned badge.
+// 4-group · 10-page Settings sidebar + `Fleet & Devices ↗` jump + universal `← Back to [prev] (Esc)` (IA-RULE-03/04).
+// Uses unified 1.75px monochrome SVG glyphs and the single Settings search registry (no vertical scroll on 13" screens).
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { scrollToSettingsTarget, setV1Location } from "@v1/surfaces";
-import {
-  ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CalendarClockIcon, CodeIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, KeyboardIcon, LockIcon, MessageCircleIcon, MessagesSquareIcon, MonitorIcon, PaletteIcon, ServerIcon, Settings2Icon, SmartphoneIcon, SnapShotIcon, UserRoundIcon, XIcon,
-} from "../v1/components/solar/index.tsx";
+import { XIcon } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
-import { SETTINGS_ABOUT_PATH, SETTINGS_ACCOUNT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_DEVICES_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_ROUTINES_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SNAP_SHOT_PATH, SETTINGS_SOURCE_CONTROL_PATH, SETTINGS_STORAGE_PATH, SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
-import { VoiceMicIcon } from "./VoiceSettingsPage.tsx";
-
-import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
-import { normalizeSettingsQuery, SETTINGS_SEARCH_ENTRIES } from "./settingsSearch.ts";
+import {
+  SETTINGS_ACCOUNT_PATH,
+  SETTINGS_APPEARANCE_PATH,
+  SETTINGS_BOTS_CHANNELS_PATH,
+  SETTINGS_COMPUTER_USE_PATH,
+  SETTINGS_GENERAL_PATH,
+  SETTINGS_MEMORY_STORAGE_PATH,
+  SETTINGS_PROJECTS_GIT_PATH,
+  SETTINGS_PROVIDERS_PATH,
+  SETTINGS_SECURITY_SYSTEM_PATH,
+  SETTINGS_SKILLS_MCP_PATH,
+  resolveSettingsRoute,
+} from "./SettingsMode.tsx";
+import { permissionsAvailable } from "./PermissionsPage.tsx";
+import { normalizeSettingsQuery, rankSettingsEntry, SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry } from "./settingsSearch.ts";
+import { EXTRA_SETTINGS_SEARCH_ENTRIES } from "./settingsSearchExtra.ts";
+import {
+  SettingsAccountSvg,
+  SettingsAppearanceSvg,
+  SettingsArrowLeftSvg,
+  SettingsBotsChannelsSvg,
+  SettingsComputerUseSvg,
+  SettingsExternalArrowSvg,
+  SettingsFleetSvg,
+  SettingsMemoryStorageSvg,
+  SettingsProjectsGitSvg,
+  SettingsProvidersSvg,
+  SettingsSecuritySystemSvg,
+  SettingsSkillsMcpSvg,
+  SettingsSlidersSvg,
+} from "./settingsNavIcons.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { t, useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 
 export interface SettingsSection {
-  path: string;
-  label: string;
-  labelKey?: WebTranslationKey;
-  icon: ComponentType<{ size?: number }>;
-  live: boolean;
+  readonly path: string;
+  readonly label: string;
+  readonly labelKey?: WebTranslationKey;
+  readonly icon: ComponentType<{ size?: number }>;
+  readonly live: boolean;
+  readonly jumpTo?: "fleet";
 }
+
 export interface SettingsGroup {
-  label: string;
-  labelKey?: WebTranslationKey;
-  sections: ReadonlyArray<SettingsSection>;
+  readonly label: string;
+  readonly labelKey?: WebTranslationKey;
+  readonly sections: ReadonlyArray<SettingsSection>;
 }
 
 export function settingsSectionDisplayLabel(
@@ -37,335 +61,70 @@ export function settingsSectionDisplayLabel(
   return item.labelKey ? translate(item.labelKey) : item.label;
 }
 
+export const SETTINGS_FLEET_JUMP_PATH = "/fleet";
+
+/** 4 groups · 10 canonical pages + 1 Fleet & Devices jump (fits 13" screens with zero scroll). */
 export const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
-  { label: "General", labelKey: "settings.group.general", sections: [
-    { path: SETTINGS_GENERAL_PATH, label: "General", labelKey: "settings.section.general", icon: Settings2Icon, live: true },
-    { path: SETTINGS_ACCOUNT_PATH, label: "Account", labelKey: "settings.section.account", icon: UserRoundIcon, live: true },
-    { path: SETTINGS_APPEARANCE_PATH, label: "Appearance", labelKey: "settings.section.appearance", icon: PaletteIcon, live: true },
-    { path: SETTINGS_COMPUTER_USE_PATH, label: "Computer use", labelKey: "settings.section.computerUse", icon: MonitorIcon, live: true },
-    { path: SETTINGS_DEVICES_PATH, label: "Devices", labelKey: "settings.section.devices", icon: SmartphoneIcon, live: true },
-    { path: SETTINGS_PERMISSIONS_PATH, label: "Permissions", labelKey: "settings.section.permissions", icon: Settings2Icon, live: true },
-    { path: "/settings/notifications", label: "Notifications", labelKey: "settings.section.notifications", icon: BellIcon, live: true },
-    { path: SETTINGS_VOICE_PATH, label: "Voice", labelKey: "settings.section.voice", icon: VoiceMicIcon, live: true },
-    { path: SETTINGS_KEYBINDINGS_PATH, label: "Shortcuts", labelKey: "settings.section.shortcuts", icon: KeyboardIcon, live: true },
-  ] },
-  { label: "Agents", labelKey: "settings.group.agents", sections: [
-    { path: SETTINGS_PROVIDERS_PATH, label: "Providers", labelKey: "settings.section.providers", icon: BotIcon, live: true },
-    { path: SETTINGS_GOAT_BOT_PATH, label: "Bots", labelKey: "settings.section.bots", icon: MessageCircleIcon, live: true },
-    { path: SETTINGS_INTEGRATIONS_PATH, label: "Skills & MCP", labelKey: "settings.section.skillsMcp", icon: BlocksIcon, live: true },
-    { path: SETTINGS_CHANNELS_PATH, label: "Channels", labelKey: "settings.section.channels", icon: MessagesSquareIcon, live: true },
-  ] },
-  { label: "Automation", labelKey: "settings.group.automation", sections: [
-    { path: SETTINGS_ROUTINES_PATH, label: "Routines", labelKey: "nav.routines", icon: CalendarClockIcon, live: true },
-  ] },
-  { label: "Security & Access", labelKey: "settings.group.securityAccess", sections: [
-    { path: SETTINGS_SECRETS_PATH, label: "Secrets", labelKey: "settings.section.secrets", icon: LockIcon, live: true },
-  ] },
-  { label: "Machines", labelKey: "settings.group.machines", sections: [{ path: "/settings/machines", label: "Machines", labelKey: "settings.section.machines", icon: ServerIcon, live: true }] },
-  { label: "Data", labelKey: "settings.group.data", sections: [
-    { path: SETTINGS_PROJECTS_PATH, label: "Projects", labelKey: "settings.section.projects", icon: FolderIcon, live: true },
-    { path: SETTINGS_SOURCE_CONTROL_PATH, label: "Source Control", labelKey: "settings.section.sourceControl", icon: GitBranchIcon, live: true },
-    { path: SETTINGS_STORAGE_PATH, label: "Storage", labelKey: "settings.section.storage", icon: HardDriveIcon, live: true },
-    { path: SETTINGS_MEMORY_PATH, label: "Memory", labelKey: "settings.section.memory", icon: BrainIcon, live: true },
-    { path: SETTINGS_ARCHIVED_PATH, label: "Archived threads", labelKey: "settings.section.archivedThreads", icon: ArchiveIcon, live: true },
-    { path: SETTINGS_SNAP_SHOT_PATH, label: "Snapshots", labelKey: "settings.section.snapshots", icon: SnapShotIcon, live: true },
-  ] },
-  { label: "Advanced", labelKey: "settings.group.advanced", sections: [
-    { path: SETTINGS_DEVELOPER_PATH, label: "Developer", labelKey: "settings.section.developer", icon: CodeIcon, live: true },
-    { path: SETTINGS_ABOUT_PATH, label: "About", labelKey: "settings.section.about", icon: InfoIcon, live: true },
-  ] },
-];
-export const settingsSection = (path: string) => SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === path) ?? null;
-
-interface NavSearchItem {
-  readonly id: string;
-  readonly title: string;
-  readonly description: string;
-  readonly section: string;
-  readonly path: string;
-  readonly pageLabel: string;
-  readonly targetId?: string;
-  readonly keywords: ReadonlyArray<string>;
-  readonly macOnly?: boolean;
-}
-
-interface NavSearchItemSpec {
-  readonly id: string;
-  readonly titleKey: WebTranslationKey;
-  readonly descriptionKey: WebTranslationKey;
-  readonly sectionKey: WebTranslationKey;
-  readonly path: string;
-  readonly pageLabelKey: WebTranslationKey;
-  readonly targetId?: string;
-  readonly keywords: ReadonlyArray<string>;
-  readonly macOnly?: boolean;
-}
-
-function defineExtraNavSearchItem(spec: NavSearchItemSpec): NavSearchItem {
-  return {
-    id: spec.id,
-    get title() { return t(spec.titleKey); },
-    get description() { return t(spec.descriptionKey); },
-    get section() { return t(spec.sectionKey); },
-    path: spec.path,
-    get pageLabel() { return t(spec.pageLabelKey); },
-    ...(spec.targetId !== undefined ? { targetId: spec.targetId } : {}),
-    keywords: spec.keywords,
-    ...(spec.macOnly ? { macOnly: true } : {}),
-  };
-}
-
-// Individual settings rows beyond GENERAL_SETTINGS_SEARCH_ENTRIES so sidebar search finds Typography, Storage, About,
-// Notifications, Providers, and Memory directly (mirroring v1 settingsSearch.ts).
-const EXTRA_NAV_SEARCH_ITEMS: ReadonlyArray<NavSearchItem> = [
-  defineExtraNavSearchItem({
-    id: "account-profile",
-    titleKey: "settings.section.account",
-    descriptionKey: "settings.search.account.description",
-    sectionKey: "settings.group.general",
-    path: SETTINGS_ACCOUNT_PATH,
-    pageLabelKey: "settings.section.account",
-    keywords: ["account", "sign in", "sign out", "login", "logout", "local", "profile", "plan", "devices"],
-  }),
-  defineExtraNavSearchItem({
-    id: "interface-font",
-    titleKey: "settings.search.interfaceFont.title",
-    descriptionKey: "settings.search.interfaceFont.description",
-    sectionKey: "settings.search.typography.section",
-    path: SETTINGS_APPEARANCE_PATH,
-    pageLabelKey: "settings.section.appearance",
-    targetId: "interface-font",
-    keywords: ["typography", "font", "family", "size", "system", "sans", "ui"],
-  }),
-  defineExtraNavSearchItem({
-    id: "prompt-font",
-    titleKey: "settings.search.promptFont.title",
-    descriptionKey: "settings.search.promptFont.description",
-    sectionKey: "settings.search.typography.section",
-    path: SETTINGS_APPEARANCE_PATH,
-    pageLabelKey: "settings.section.appearance",
-    targetId: "prompt-font",
-    keywords: ["typography", "font", "family", "size", "composer", "input", "prompt"],
-  }),
-  defineExtraNavSearchItem({
-    id: "code-font",
-    titleKey: "settings.search.codeFont.title",
-    descriptionKey: "settings.search.codeFont.description",
-    sectionKey: "settings.search.typography.section",
-    path: SETTINGS_APPEARANCE_PATH,
-    pageLabelKey: "settings.section.appearance",
-    targetId: "code-font",
-    keywords: ["typography", "font", "family", "size", "monospace", "code blocks", "diffs", "file previews"],
-  }),
-  defineExtraNavSearchItem({
-    id: "terminal-font",
-    titleKey: "settings.search.terminalFont.title",
-    descriptionKey: "settings.search.terminalFont.description",
-    sectionKey: "settings.search.typography.section",
-    path: SETTINGS_APPEARANCE_PATH,
-    pageLabelKey: "settings.section.appearance",
-    targetId: "terminal-font",
-    keywords: ["typography", "font", "family", "size", "monospace", "terminal", "output"],
-  }),
-  defineExtraNavSearchItem({
-    id: "font-smoothing",
-    titleKey: "settings.search.fontSmoothing.title",
-    descriptionKey: "settings.search.fontSmoothing.description",
-    sectionKey: "settings.search.typography.section",
-    path: SETTINGS_APPEARANCE_PATH,
-    pageLabelKey: "settings.section.appearance",
-    targetId: "font-smoothing",
-    keywords: ["typography", "font", "text", "grayscale", "anti aliasing", "antialiasing", "macos", "thin"],
-  }),
-  defineExtraNavSearchItem({
-    id: "word-wrap",
-    titleKey: "settings.search.wordWrap.title",
-    descriptionKey: "settings.search.wordWrap.description",
-    sectionKey: "settings.search.typography.section",
-    path: SETTINGS_APPEARANCE_PATH,
-    pageLabelKey: "settings.section.appearance",
-    targetId: "word-wrap",
-    keywords: ["typography", "wrap", "soft wrap", "long lines", "code blocks", "diffs"],
-  }),
-  defineExtraNavSearchItem({
-    id: "provider-health-interval",
-    titleKey: "settings.search.providerHealthChecks.title",
-    descriptionKey: "settings.search.providerHealthChecks.description",
-    sectionKey: "settings.section.providers",
-    path: SETTINGS_PROVIDERS_PATH,
-    pageLabelKey: "settings.section.providers",
-    targetId: "provider-health-interval",
-    keywords: ["refresh", "availability", "versions", "auth", "models", "background", "probes", "interval"],
-  }),
-  defineExtraNavSearchItem({
-    id: "thread-notifications",
-    titleKey: "settings.search.threadNotifications.title",
-    descriptionKey: "settings.search.threadNotifications.description",
-    sectionKey: "settings.section.notifications",
-    path: "/settings/notifications",
-    pageLabelKey: "settings.section.notifications",
-    targetId: "thread-notifications",
-    keywords: ["notifications", "alerts", "sound", "dock badge", "completed", "needs you"],
-  }),
-  defineExtraNavSearchItem({
-    id: "voice-dictation",
-    titleKey: "settings.search.voiceDictation.title",
-    descriptionKey: "settings.search.voiceDictation.description",
-    sectionKey: "settings.section.voice",
-    path: SETTINGS_VOICE_PATH,
-    pageLabelKey: "settings.section.voice",
-    keywords: ["voice", "dictation", "speech", "microphone", "mic", "transcribe", "push to talk", "models"],
-  }),
-  defineExtraNavSearchItem({
-    id: "storage-worktrees",
-    titleKey: "settings.search.worktreeCleanup.title",
-    descriptionKey: "settings.search.worktreeCleanup.description",
-    sectionKey: "settings.section.storage",
-    path: SETTINGS_STORAGE_PATH,
-    pageLabelKey: "settings.section.storage",
-    targetId: "storage-worktrees",
-    keywords: ["worktree", "worktrees", "cleanup", "retention", "disk", "storage", "snapshots"],
-  }),
-  defineExtraNavSearchItem({
-    id: "storage-worktrees-location",
-    titleKey: "settings.search.worktreeLocation.title",
-    descriptionKey: "settings.search.worktreeLocation.description",
-    sectionKey: "settings.section.storage",
-    path: SETTINGS_STORAGE_PATH,
-    pageLabelKey: "settings.section.storage",
-    targetId: "storage-worktrees-location",
-    keywords: ["worktree", "location", "folder", "directory", "path", "drive", "disk"],
-  }),
-  defineExtraNavSearchItem({
-    id: "storage-worktree-keep-when",
-    titleKey: "settings.search.worktreeKeepLocal.title",
-    descriptionKey: "settings.search.worktreeKeepLocal.description",
-    sectionKey: "settings.section.storage",
-    path: SETTINGS_STORAGE_PATH,
-    pageLabelKey: "settings.section.storage",
-    targetId: "storage-worktree-keep-when",
-    keywords: ["worktree", "local changes", "uncommitted", "keep", "cleanup"],
-  }),
-  defineExtraNavSearchItem({
-    id: "storage-artifacts",
-    titleKey: "settings.search.artifactsLogs.title",
-    descriptionKey: "settings.search.artifactsLogs.description",
-    sectionKey: "settings.section.storage",
-    path: SETTINGS_STORAGE_PATH,
-    pageLabelKey: "settings.section.storage",
-    targetId: "storage-artifacts",
-    keywords: ["artifacts", "logs", "screenshots", "captures", "cleanup", "retention", "disk"],
-  }),
-  defineExtraNavSearchItem({
-    id: "storage-delete-now",
-    titleKey: "settings.search.deleteNow.title",
-    descriptionKey: "settings.search.deleteNow.description",
-    sectionKey: "settings.section.storage",
-    path: SETTINGS_STORAGE_PATH,
-    pageLabelKey: "settings.section.storage",
-    targetId: "storage-delete-now",
-    keywords: ["cleanup", "delete now", "run now", "storage", "disk"],
-  }),
-  defineExtraNavSearchItem({
-    id: "machines-home",
-    titleKey: "settings.search.homeVoters.title",
-    descriptionKey: "settings.search.homeVoters.description",
-    sectionKey: "settings.group.machines",
-    path: "/settings/machines",
-    pageLabelKey: "settings.group.machines",
-    targetId: "machines-home",
-    keywords: ["machines", "home", "voters", "quorum", "fleet", "sync"],
-  }),
-  defineExtraNavSearchItem({
-    id: "machines-relay",
-    titleKey: "settings.search.relayTransfer.title",
-    descriptionKey: "settings.search.relayTransfer.description",
-    sectionKey: "settings.group.machines",
-    path: "/settings/machines",
-    pageLabelKey: "settings.group.machines",
-    targetId: "machines-relay",
-    keywords: ["machines", "relay", "transfer", "bandwidth", "quota", "fleet"],
-  }),
-  defineExtraNavSearchItem({
-    id: "source-control-forge",
-    titleKey: "settings.search.forgeProviders.title",
-    descriptionKey: "settings.search.forgeProviders.description",
-    sectionKey: "settings.section.sourceControl",
-    path: SETTINGS_SOURCE_CONTROL_PATH,
-    pageLabelKey: "settings.section.sourceControl",
-    keywords: ["source control", "forge", "github", "gitlab", "bitbucket", "git", "pr", "pull requests"],
-  }),
-  defineExtraNavSearchItem({
-    id: "channels-messaging",
-    titleKey: "settings.search.messagingChannels.title",
-    descriptionKey: "settings.search.messagingChannels.description",
-    sectionKey: "settings.section.channels",
-    path: SETTINGS_CHANNELS_PATH,
-    pageLabelKey: "settings.section.channels",
-    keywords: ["channels", "slack", "telegram", "discord", "messaging", "bots", "routing"],
-  }),
-  defineExtraNavSearchItem({
-    id: "page-memory",
-    titleKey: "nav.memory",
-    descriptionKey: "settings.search.memoryPage.description",
-    sectionKey: "settings.group.data",
-    path: SETTINGS_MEMORY_PATH,
-    pageLabelKey: "nav.memory",
-    keywords: ["memory", "notes", "user.md", "memory.md", "sync", "forget", "storage"],
-  }),
-  defineExtraNavSearchItem({
-    id: "page-snap-shot",
-    titleKey: "settings.snapshots.title",
-    descriptionKey: "settings.search.snapShotPage.description",
-    sectionKey: "settings.group.data",
-    path: SETTINGS_SNAP_SHOT_PATH,
-    pageLabelKey: "settings.section.snapshots",
-    keywords: ["snapshot", "snapshots", "screenshot", "screen capture", "shortcut", "accessibility"],
-  }),
-  defineExtraNavSearchItem({
-    id: "snap-shot-shortcut",
-    titleKey: "settings.search.snapShotShortcut.title",
-    descriptionKey: "settings.search.snapShotShortcut.description",
-    sectionKey: "settings.section.snapshots",
-    path: SETTINGS_SNAP_SHOT_PATH,
-    pageLabelKey: "settings.section.snapshots",
-    keywords: ["snapshot", "snapshots", "screenshot", "screen capture", "shortcut", "accessibility", "hotkey"],
-  }),
-  defineExtraNavSearchItem({
-    id: "app-version",
-    titleKey: "settings.machines.detailsVersion",
-    descriptionKey: "settings.search.appVersion.description",
-    sectionKey: "settings.section.about",
-    path: SETTINGS_ABOUT_PATH,
-    pageLabelKey: "settings.section.about",
-    targetId: "app-version",
-    keywords: ["about", "version", "build", "commit", "branch"],
-  }),
-  defineExtraNavSearchItem({
-    id: "app-updates",
-    titleKey: "settings.about.updatesTitle",
-    descriptionKey: "settings.search.appUpdates.description",
-    sectionKey: "settings.section.about",
-    path: SETTINGS_ABOUT_PATH,
-    pageLabelKey: "settings.section.about",
-    targetId: "app-updates",
-    keywords: ["about", "updates", "automatic updates", "release", "dev build"],
-  }),
-  defineExtraNavSearchItem({
-    id: "open-source-licenses",
-    titleKey: "settings.about.openSourceTitle",
-    descriptionKey: "settings.about.openSourceDescription",
-    sectionKey: "settings.section.about",
-    path: SETTINGS_ABOUT_PATH,
-    pageLabelKey: "settings.section.about",
-    targetId: "open-source-licenses",
-    keywords: ["about", "licenses", "open source", "notices", "credits", "dependencies"],
-  }),
+  {
+    label: "App",
+    labelKey: "settings.group.app",
+    sections: [
+      { path: SETTINGS_GENERAL_PATH, label: "General", labelKey: "settings.section.general", icon: SettingsSlidersSvg, live: true },
+      { path: SETTINGS_APPEARANCE_PATH, label: "Appearance", labelKey: "settings.section.appearance", icon: SettingsAppearanceSvg, live: true },
+      { path: SETTINGS_ACCOUNT_PATH, label: "Account", labelKey: "settings.section.account", icon: SettingsAccountSvg, live: true },
+    ],
+  },
+  {
+    label: "Agents",
+    labelKey: "settings.group.agents",
+    sections: [
+      { path: SETTINGS_PROVIDERS_PATH, label: "Providers", labelKey: "settings.section.providers", icon: SettingsProvidersSvg, live: true },
+      { path: SETTINGS_BOTS_CHANNELS_PATH, label: "Bots & Channels", labelKey: "settings.section.botsChannels", icon: SettingsBotsChannelsSvg, live: true },
+      { path: SETTINGS_SKILLS_MCP_PATH, label: "Skills & MCP", labelKey: "settings.section.skillsMcp", icon: SettingsSkillsMcpSvg, live: true },
+    ],
+  },
+  {
+    label: "Workspace",
+    labelKey: "settings.group.workspace",
+    sections: [
+      { path: SETTINGS_PROJECTS_GIT_PATH, label: "Projects & Git", labelKey: "settings.section.projectsGit", icon: SettingsProjectsGitSvg, live: true },
+      { path: SETTINGS_MEMORY_STORAGE_PATH, label: "Memory & Storage", labelKey: "settings.section.memoryStorage", icon: SettingsMemoryStorageSvg, live: true },
+    ],
+  },
+  {
+    label: "System",
+    labelKey: "settings.group.system",
+    sections: [
+      { path: SETTINGS_COMPUTER_USE_PATH, label: "Computer use", labelKey: "settings.section.computerUse", icon: SettingsComputerUseSvg, live: true },
+      { path: SETTINGS_SECURITY_SYSTEM_PATH, label: "Security & System", labelKey: "settings.section.securitySystem", icon: SettingsSecuritySystemSvg, live: true },
+      {
+        path: SETTINGS_FLEET_JUMP_PATH,
+        label: "Fleet & Devices",
+        labelKey: "settings.section.fleetDevices",
+        icon: SettingsFleetSvg,
+        live: true,
+        jumpTo: "fleet",
+      },
+    ],
+  },
 ];
 
-const NAV_SEARCH_ITEMS: ReadonlyArray<NavSearchItem> = [
+export function settingsSection(path: string): SettingsSection | null {
+  const direct = SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === path);
+  if (direct) return direct;
+  const resolved = resolveSettingsRoute(path);
+  if (resolved.kind === "redirect-mode") {
+    if (resolved.patch.mode === "fleet") {
+      return SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.jumpTo === "fleet") ?? null;
+    }
+    return null;
+  }
+  return SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === resolved.canonicalPath) ?? null;
+}
+
+const UNIFIED_NAV_SEARCH_ITEMS: ReadonlyArray<SettingsSearchEntry> = [
   ...SETTINGS_SEARCH_ENTRIES,
-  ...EXTRA_NAV_SEARCH_ITEMS,
+  ...EXTRA_SETTINGS_SEARCH_ENTRIES,
 ];
 
 const TYPOGRAPHY_ADVANCED_KEY = "goat:typography-advanced";
@@ -388,46 +147,18 @@ function revealTargetBeforeScroll(targetId: string): void {
   }
 }
 
-function rankNavSearchItem(
-  item: NavSearchItem,
-  normalizedQuery: string,
-  tokens: ReadonlyArray<string>,
-): number {
-  const title = normalizeSettingsQuery(item.title);
-  const section = normalizeSettingsQuery(item.section);
-  const pageLabel = normalizeSettingsQuery(item.pageLabel);
-  const description = normalizeSettingsQuery(item.description);
-  const keywords = item.keywords.map(normalizeSettingsQuery);
-  const searchable = [title, section, pageLabel, description, ...keywords];
-
-  if (!tokens.every((token) => searchable.some((field) => field.includes(token)))) {
-    return -1;
-  }
-
-  if (title === normalizedQuery) return 100;
-  if (title.startsWith(normalizedQuery)) return 85;
-  if (title.includes(normalizedQuery)) return 70;
-  if (tokens.every((token) => title.includes(token))) return 60;
-  if (keywords.some((kw) => kw === normalizedQuery)) return 55;
-  if (keywords.some((kw) => kw.startsWith(normalizedQuery))) return 45;
-  if (section.includes(normalizedQuery) || pageLabel.includes(normalizedQuery)) return 35;
-  if (keywords.some((kw) => kw.includes(normalizedQuery))) return 25;
-  if (description.includes(normalizedQuery)) return 15;
-  return 10;
-}
-
-export function searchSettingsNav(query: string): ReadonlyArray<NavSearchItem> {
+export function searchSettingsNav(query: string): ReadonlyArray<SettingsSearchEntry> {
   const normalized = normalizeSettingsQuery(query);
   if (normalized.length === 0) return [];
   const tokens = normalized.split(" ");
   const macPermissionsOk = permissionsAvailable();
-  const ranked: Array<{ readonly item: NavSearchItem; readonly score: number; readonly index: number }> = [];
+  const ranked: Array<{ readonly item: SettingsSearchEntry; readonly score: number; readonly index: number }> = [];
 
-  for (let index = 0; index < NAV_SEARCH_ITEMS.length; index += 1) {
-    const item = NAV_SEARCH_ITEMS[index];
+  for (let index = 0; index < UNIFIED_NAV_SEARCH_ITEMS.length; index += 1) {
+    const item = UNIFIED_NAV_SEARCH_ITEMS[index];
     if (!item) continue;
     if (item.macOnly && !macPermissionsOk) continue;
-    const score = rankNavSearchItem(item, normalized, tokens);
+    const score = rankSettingsEntry(item, normalized, tokens);
     if (score >= 0) ranked.push({ item, score, index });
   }
 
@@ -457,23 +188,69 @@ function scheduleTargetScroll(targetId: string, samePage: boolean): void {
 }
 
 function sectionIconForPath(targetPath: string): ComponentType<{ size?: number }> {
-  return settingsSection(targetPath)?.icon ?? Settings2Icon;
+  return settingsSection(targetPath)?.icon ?? SettingsSlidersSvg;
 }
 
-export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { path: string; onOpen: (path: string) => void; memoryReviewPending?: boolean }) {
+export interface SettingsNavReturnProps {
+  /** Human-readable name of the previous workspace/bot (e.g., "Threads", "Reviewer", "Fleet"). */
+  readonly label: string;
+  /** Optional botId or mode marker for accessibility & tests. */
+  readonly targetId?: string | undefined;
+  readonly onReturn: () => void;
+  readonly onDismiss?: (() => void) | undefined;
+}
+
+export function SettingsNav({
+  path,
+  onOpen,
+  onOpenFleet,
+  returnControl,
+  memoryReviewPending = false,
+}: {
+  readonly path: string;
+  readonly onOpen: (path: string, hash?: string) => void;
+  readonly onOpenFleet?: (() => void) | undefined;
+  readonly returnControl?: SettingsNavReturnProps | null | undefined;
+  readonly memoryReviewPending?: boolean;
+}) {
   const locale = useWebLocale();
   const webT = useWebT();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
-  // "/" focuses the search, as the board's key hint says (not while typing elsewhere).
+  const returnRef = useRef(returnControl);
+  returnRef.current = returnControl;
+
+  const resolvedActive = resolveSettingsRoute(path);
+  const canonicalActivePath = resolvedActive.kind === "settings" ? resolvedActive.canonicalPath : path;
+
+  // "/" focuses settings search; "Escape" returns to the previous workspace when not editing or inside a modal.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isImeComposingEvent(e)) return;
-      const t = e.target as HTMLElement | null;
-      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || t?.closest("input, textarea, [contenteditable=true]")) return;
-      e.preventDefault();
-      input.current?.focus();
+      const target = e.target;
+      const inEditable =
+        target instanceof Element &&
+        Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable) {
+        e.preventDefault();
+        input.current?.focus();
+        return;
+      }
+      if (
+        e.key === "Escape" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !e.defaultPrevented &&
+        !inEditable &&
+        !document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-sidebar-overlay="true"]') &&
+        returnRef.current
+      ) {
+        e.preventDefault();
+        returnRef.current.onReturn();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -488,25 +265,27 @@ export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { pat
   const groups = SETTINGS_GROUPS.map((g) => ({
     ...g,
     displayLabel: settingsSectionDisplayLabel(g, locale, webT),
-    sections: g.sections
-      .filter((s) => s.path !== SETTINGS_PERMISSIONS_PATH || permissionsAvailable())
-      .map((s) => ({ ...s, displayLabel: settingsSectionDisplayLabel(s, locale, webT) })),
-  })).filter((g) => g.sections.length > 0);
+    sections: g.sections.map((s) => ({
+      ...s,
+      displayLabel: settingsSectionDisplayLabel(s, locale, webT),
+    })),
+  }));
 
   const clearSearch = () => {
     setQuery("");
     setActiveIndex(0);
   };
 
-  const openSearchResult = (item: NavSearchItem) => {
+  const openSearchResult = (item: SettingsSearchEntry) => {
     clearSearch();
-    const samePage = item.path === path;
+    const resolved = resolveSettingsRoute(item.path, undefined, item.targetId ? `#${item.targetId}` : undefined);
+    const samePage = resolved.kind === "settings" && resolved.canonicalPath === canonicalActivePath;
     if (item.targetId) {
       revealTargetBeforeScroll(item.targetId);
     }
-    onOpen(item.path);
-    if (item.targetId) {
-      setV1Location({ pathname: item.path, hash: `#${item.targetId}`, search: {} });
+    onOpen(item.path, item.targetId ? `#${item.targetId}` : undefined);
+    if (item.targetId && resolved.kind === "settings") {
+      setV1Location({ pathname: resolved.canonicalPath, hash: `#${item.targetId}`, search: {} });
       scheduleTargetScroll(item.targetId, samePage);
     }
   };
@@ -541,9 +320,126 @@ export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { pat
   };
 
   return (
-    <nav aria-label={webT("settings.nav.ariaLabel")} data-settings-nav="" style={{ alignSelf: "stretch", backgroundColor: "var(--goat2-sidebar, #F7F7F7)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 256, minHeight: 0, overflow: "auto" }}>
-      <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, paddingInline: 10 }}>
-        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>
+    <nav
+      aria-label={webT("settings.nav.ariaLabel")}
+      data-settings-nav=""
+      style={{
+        alignSelf: "stretch",
+        backgroundColor: "var(--goat2-sidebar, #FAFAFA)",
+        borderRight: "1px solid var(--goat2-border, #ECECEC)",
+        boxSizing: "border-box",
+        display: "flex",
+        flexDirection: "column",
+        flexShrink: 0,
+        gap: 6,
+        paddingBottom: 8,
+        paddingInline: 8,
+        paddingTop: 8,
+        width: 236,
+        minHeight: 0,
+        overflow: "auto",
+      }}
+    >
+      {returnControl ? (
+        <div
+          role="navigation"
+          aria-label={webT("settings.nav.backTo", { target: returnControl.label })}
+          data-settings-return=""
+          {...(returnControl.targetId ? { "data-return-banner": returnControl.targetId } : {})}
+          style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}
+        >
+          <button
+            type="button"
+            data-return-banner-back=""
+            aria-label={webT("settings.nav.backToAria", { target: returnControl.label })}
+            onClick={returnControl.onReturn}
+            style={{
+              all: "unset",
+              boxSizing: "border-box",
+              alignItems: "center",
+              backgroundColor: "var(--surface-bevel-inner, var(--goat2-surface, #FFFFFF))",
+              border: "1px solid var(--border-bevel-inner, var(--goat2-border-strong, #DADADA))",
+              borderRadius: 8,
+              boxShadow: "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.75)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.04))",
+              color: INK,
+              cursor: "pointer",
+              display: "flex",
+              flex: 1,
+              gap: 7,
+              height: 30,
+              minWidth: 0,
+              paddingInline: 8,
+            }}
+          >
+            <SettingsArrowLeftSvg size={13} />
+            <span
+              style={{
+                flex: 1,
+                minWidth: 0,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                ...text(12, INK, 500),
+              }}
+            >
+              {webT("settings.nav.backTo", { target: returnControl.label })}
+            </span>
+            <span
+              aria-hidden="true"
+              style={{
+                border: "1px solid var(--goat2-border-strong, #DADADA)",
+                borderRadius: 4,
+                flexShrink: 0,
+                paddingBlock: 1,
+                paddingInline: 4,
+                ...text(11, FAINT),
+                lineHeight: "12px",
+              }}
+            >
+              {webT("settings.nav.escKey")}
+            </span>
+          </button>
+          {returnControl.onDismiss ? (
+            <button
+              type="button"
+              data-return-banner-dismiss=""
+              aria-label={webT("botSidebar.returnDismiss")}
+              onClick={returnControl.onDismiss}
+              style={{
+                all: "unset",
+                alignItems: "center",
+                borderRadius: 6,
+                color: FAINT,
+                cursor: "pointer",
+                display: "inline-flex",
+                flexShrink: 0,
+                height: 26,
+                justifyContent: "center",
+                width: 22,
+              }}
+            >
+              <XIcon size={12} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <label
+        style={{
+          alignItems: "center",
+          backgroundColor: "var(--goat2-input-bg, #EDEDED)",
+          borderRadius: 8,
+          display: "flex",
+          flexShrink: 0,
+          gap: 8,
+          height: 30,
+          paddingInline: 9,
+        }}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="1.75" />
+          <path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="1.75" strokeLinecap="round" />
+        </svg>
         <input
           ref={input}
           role="combobox"
@@ -586,7 +482,7 @@ export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { pat
             id={RESULTS_LISTBOX_ID}
             role="listbox"
             aria-label={webT("settings.nav.resultsAria")}
-            style={{ display: "flex", flexDirection: "column", gap: 2, paddingTop: 8 }}
+            style={{ display: "flex", flexDirection: "column", gap: 2, paddingTop: 4 }}
           >
             {results.map((item, index) => {
               const active = index === clampedActiveIndex;
@@ -604,7 +500,6 @@ export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { pat
                   aria-selected={active}
                   data-settings-search-result={item.id}
                   tabIndex={-1}
-                  onMouseMove={() => setActiveIndex(index)}
                   onClick={() => openSearchResult(item)}
                   style={{
                     all: "unset",
@@ -615,14 +510,14 @@ export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { pat
                     display: "flex",
                     flexShrink: 0,
                     gap: 10,
-                    minHeight: 38,
+                    minHeight: 36,
                     padding: "6px 8px",
                     color: active ? INK : "var(--goat2-muted, #5D5D5D)",
                     ...(active ? { backgroundColor: "var(--goat2-row-selected, #EAEAEA)" } : {}),
                   }}
                 >
                   <span style={{ alignItems: "center", display: "inline-flex", flexShrink: 0, paddingTop: 1 }}>
-                    <Icon size={16} />
+                    <Icon size={15} />
                   </span>
                   <span style={{ display: "flex", flex: 1, flexDirection: "column", minWidth: 0, textAlign: "left" }}>
                     <span style={{ fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, fontWeight: 500, lineHeight: "16px", color: INK, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -638,12 +533,23 @@ export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { pat
           </div>
         )
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-          {groups.map((g) => (
+        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          {groups.map((g, groupIndex) => (
             <div key={g.label} role="group" aria-label={g.displayLabel} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-              <div style={{ paddingBottom: 4, paddingInline: 8, paddingTop: 12, ...text(12, FAINT), lineHeight: "16px" }}>{g.displayLabel}</div>
+              <div
+                style={{
+                  paddingBottom: 3,
+                  paddingInline: 8,
+                  paddingTop: groupIndex === 0 ? 4 : 9,
+                  ...text(12, FAINT, 500),
+                  lineHeight: "15px",
+                }}
+              >
+                {g.displayLabel}
+              </div>
               {g.sections.map((s) => {
-                const on = s.path === path;
+                const isJump = s.jumpTo === "fleet";
+                const on = !isJump && s.path === canonicalActivePath;
                 const Icon = s.icon;
                 return (
                   <button
@@ -651,24 +557,34 @@ export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { pat
                     type="button"
                     aria-current={on ? "page" : undefined}
                     data-settings-section={s.path}
-                    data-settings-live={s.live ? "true" : "false"}
-                    onClick={() => onOpen(s.path)}
+                    data-settings-live="true"
+                    data-settings-jump={isJump ? s.jumpTo : undefined}
+                    onClick={() => {
+                      if (isJump && onOpenFleet) onOpenFleet();
+                      else onOpen(s.path);
+                    }}
                     style={{
                       all: "unset",
                       boxSizing: "border-box",
                       alignItems: "center",
+                      border: on ? "1px solid var(--border-bevel-inner, var(--goat2-border, #ECECEC))" : "1px solid transparent",
                       borderRadius: 8,
                       display: "flex",
                       flexShrink: 0,
-                      gap: 10,
-                      height: 30,
+                      gap: 9,
+                      height: 29,
                       paddingInline: 8,
                       cursor: "pointer",
-                      color: on ? INK : s.live ? "var(--goat2-muted, #5D5D5D)" : FAINT,
-                      ...(on ? { backgroundColor: "var(--goat2-row-selected, #EAEAEA)" } : {}),
+                      color: on ? INK : "var(--goat2-muted, #5D5D5D)",
+                      ...(on
+                        ? {
+                            backgroundColor: "var(--goat2-row-selected, #EAEAEA)",
+                            boxShadow: "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.6)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.03))",
+                          }
+                        : {}),
                     }}
                   >
-                    <Icon size={16} />
+                    <Icon size={15} />
                     <span
                       style={{
                         flex: 1,
@@ -679,17 +595,17 @@ export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { pat
                         fontFamily: '"SF Pro", system-ui, sans-serif',
                         fontSize: 13,
                         lineHeight: "16px",
-                        color: on ? INK : s.live ? "var(--goat2-ink-secondary, #3C3C3C)" : FAINT,
+                        color: on ? INK : "var(--goat2-ink-secondary, #3C3C3C)",
                         ...(on ? { fontWeight: 500 } : {}),
                       }}
                     >
                       {s.displayLabel}
                     </span>
-                    {s.path === SETTINGS_MEMORY_PATH && memoryReviewPending ? (
+                    {s.path === SETTINGS_MEMORY_STORAGE_PATH && memoryReviewPending ? (
                       <span
                         data-settings-memory-review=""
                         style={{
-                          ...text(12, MUTED, 600),
+                          ...text(11, MUTED, 600),
                           backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
                           border: "1px solid var(--goat2-border-strong, #DADADA)",
                           borderRadius: 999,
@@ -700,19 +616,9 @@ export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { pat
                         {webT("settings.memory.dreamReview.pendingBadge")}
                       </span>
                     ) : null}
-                    {!s.live ? (
-                      <span
-                        data-settings-planned=""
-                        style={{
-                          ...text(12, FAINT),
-                          border: "1px solid var(--goat2-border-strong, #DADADA)",
-                          borderRadius: 4,
-                          flexShrink: 0,
-                          lineHeight: "14px",
-                          paddingInline: 4,
-                        }}
-                      >
-                        {webT("settings.account.plannedBadge")}
+                    {isJump ? (
+                      <span aria-hidden="true" style={{ color: FAINT, display: "inline-flex", flexShrink: 0 }}>
+                        <SettingsExternalArrowSvg size={13} />
                       </span>
                     ) : null}
                   </button>
@@ -725,4 +631,3 @@ export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { pat
     </nav>
   );
 }
-

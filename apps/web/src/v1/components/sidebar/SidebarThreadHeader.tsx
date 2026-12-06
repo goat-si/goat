@@ -9,7 +9,7 @@
  * The scope picker itself is passed in: its combobox state lives with the rest
  * of the sidebar's scope logic.
  */
-import { SearchIcon, SquarePenIcon, XIcon } from "~/components/solar";
+import { PlusIcon, SearchIcon, XIcon } from "~/components/solar";
 import {
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -26,6 +26,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 export interface SidebarThreadHeaderProps {
   hasProjects: boolean;
   projectScope: ReactNode;
+  activityToggle?: ReactNode;
+  newChatLabel?: string;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
   newThreadShortcutLabel: string | null | undefined;
@@ -45,6 +47,8 @@ export interface SidebarThreadHeaderProps {
 export function SidebarThreadHeader({
   hasProjects,
   projectScope,
+  activityToggle,
+  newChatLabel = "New chat",
   onNewThread,
   newThreadDisabled,
   newThreadShortcutLabel,
@@ -63,55 +67,88 @@ export function SidebarThreadHeader({
   // Shrinking results can remove the active option; never leave aria-activedescendant pointing at it.
   const activeResultExists = resultsVisible && activeSearchResultIndex < searchResultCount;
   const newThreadLabel = newThreadShortcutLabel
-    ? `New thread (${newThreadShortcutLabel})`
-    : "New thread";
+    ? `${newChatLabel} (${newThreadShortcutLabel})`
+    : newChatLabel;
 
   return (
-    <div className="flex items-center gap-1">
-      <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground redesign:focus-within:bg-sidebar-row-hover redesign:focus-within:text-sidebar-foreground redesign:focus-within:ring-1 redesign:focus-within:ring-inset redesign:focus-within:ring-ring/70">
-        <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
-        <SidebarInput
-          ref={searchInputRef}
-          nativeInput
-          type="search"
-          value={searchQuery}
-          onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
-          onKeyDown={onSearchKeyDown}
-          placeholder="Search"
-          aria-label="Search threads"
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded={resultsVisible}
-          aria-controls={resultsVisible ? "sidebar-thread-search-results" : undefined}
-          aria-activedescendant={
-            activeResultExists
-              ? `sidebar-thread-search-result-${activeSearchResultIndex}`
-              : undefined
-          }
-          className="min-w-0 flex-1"
-        />
-        {isSearching ? (
-          <Button
-            type="button"
-            size="icon-micro"
-            variant="ghost-muted"
-            className="shrink-0"
-            aria-label="Clear thread search"
-            onClick={() => {
-              onClearSearch();
-              searchInputRef.current?.focus();
-            }}
-          >
-            <XIcon className="size-3" />
-          </Button>
+    <div className="@container/sidebar-header flex flex-col gap-1.5">
+      {/* Row 1: Search input + Folder project scope toggle */}
+      <div className="flex items-center gap-1">
+        <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-[13px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground redesign:focus-within:bg-sidebar-row-hover redesign:focus-within:text-sidebar-foreground redesign:focus-within:ring-1 redesign:focus-within:ring-inset redesign:focus-within:ring-ring/70">
+          <SearchIcon className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />
+          <SidebarInput
+            ref={searchInputRef}
+            nativeInput
+            type="search"
+            value={searchQuery}
+            onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
+            onKeyDown={onSearchKeyDown}
+            placeholder="Search"
+            aria-label="Search threads"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={resultsVisible}
+            aria-controls={resultsVisible ? "sidebar-thread-search-results" : undefined}
+            aria-activedescendant={
+              activeResultExists
+                ? `sidebar-thread-search-result-${activeSearchResultIndex}`
+                : undefined
+            }
+            className="min-w-0 flex-1 text-[13px]"
+          />
+          {isSearching ? (
+            <Button
+              type="button"
+              size="icon-micro"
+              variant="ghost-muted"
+              className="shrink-0"
+              aria-label="Clear thread search"
+              onClick={() => {
+                onClearSearch();
+                searchInputRef.current?.focus();
+              }}
+            >
+              <XIcon className="size-3" />
+            </Button>
+          ) : null}
+        </div>
+        {hasProjects ? (
+          <div className="flex shrink-0 items-center">{projectScope}</div>
         ) : null}
       </div>
-      <div className="flex shrink-0 items-center">
-        {hasProjects ? <>{projectScope}</> : null}
-        <SidebarHeaderIconButton
-          label="New thread"
-          tooltip={
-            showNewThreadInProjectHint ? (
+
+      {/* Row 2: + New chat tactile keycap CTA (⌘N auto-hides <= 205px) + Activity View toggle aligned 1:1 under Folder */}
+      <div className="flex items-center gap-1">
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                data-sidebar-new-chat=""
+                aria-label={newChatLabel}
+                disabled={newThreadDisabled}
+                onClick={onNewThread}
+                className={cn(
+                  "flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-left text-[13px] font-medium text-sidebar-foreground outline-none",
+                  "bg-(--surface-bevel-inner) border border-(--border-bevel-inner)",
+                  "shadow-[inset_0_1px_0_var(--bevel-highlight),0_1px_2px_var(--bevel-contact-shadow)]",
+                  "hover:bg-sidebar-row-hover active:scale-[0.985]",
+                  "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  "disabled:pointer-events-none disabled:opacity-50",
+                )}
+              />
+            }
+          >
+            <PlusIcon aria-hidden className="size-3.5 shrink-0 text-sidebar-foreground" />
+            <span className="min-w-0 flex-1 truncate">{newChatLabel}</span>
+            {newThreadShortcutLabel ? (
+              <kbd className="hidden shrink-0 font-sans text-[11px] font-normal text-sidebar-muted-foreground @[205px]/sidebar-header:inline">
+                {newThreadShortcutLabel}
+              </kbd>
+            ) : null}
+          </TooltipTrigger>
+          <TooltipPopup side="bottom">
+            {showNewThreadInProjectHint ? (
               <span className="flex flex-col gap-0.5">
                 <span>{newThreadLabel}</span>
                 <span className="text-muted-foreground">
@@ -121,13 +158,12 @@ export function SidebarThreadHeader({
               </span>
             ) : (
               newThreadLabel
-            )
-          }
-          disabled={newThreadDisabled}
-          onClick={onNewThread}
-        >
-          <SquarePenIcon />
-        </SidebarHeaderIconButton>
+            )}
+          </TooltipPopup>
+        </Tooltip>
+        {activityToggle ? (
+          <div className="flex shrink-0 items-center">{activityToggle}</div>
+        ) : null}
       </div>
     </div>
   );

@@ -29,7 +29,11 @@ function chipCustomization(
   return {
     label: chip.label,
     icon: contextChipIconSource(chip.icon),
-    chip: { accent: chip.accent, tintsIcon: chip.icon.kind === "chip" },
+    chip: {
+      accent: chip.accent,
+      tintsIcon: chip.icon.kind === "chip",
+      ...(chip.neutralPill ? { neutralPill: true } : {}),
+    },
   };
 }
 
@@ -129,20 +133,25 @@ export function useEnrichedLinkVariants(
       Object.fromEntries(
         [...links].map(([url, link]) => {
           const chipForeground = chipForegrounds.get(url);
+          const isNeutralPill = link.chip?.neutralPill === true;
           return [
             enrichedLinkVariantPattern(url),
             {
               pill: {
-                borderColor: "transparent",
-                borderWidth: 0,
+                borderColor: isNeutralPill
+                  ? (textStyle.contextChipBorderColor ?? textStyle.dividerColor)
+                  : "transparent",
+                borderWidth: isNeutralPill ? 1 : 0,
                 borderRadius: 6,
-                paddingHorizontal: 5,
+                paddingHorizontal: isNeutralPill ? 6 : 5,
                 paddingVertical: 2,
               },
-              fontFamily: chipForeground ? FONT_FAMILIES.medium : textStyle.fontFamily,
-              color: chipForeground ?? link.color ?? textStyle.fileTextColor,
+              fontFamily: isNeutralPill || chipForeground ? FONT_FAMILIES.medium : textStyle.fontFamily,
+              color: isNeutralPill
+                ? textStyle.color
+                : (chipForeground ?? link.color ?? textStyle.fileTextColor),
               underline: false,
-              backgroundColor: "transparent",
+              backgroundColor: isNeutralPill ? textStyle.codeBackgroundColor : "transparent",
             },
           ];
         }),
@@ -157,11 +166,15 @@ export function useEnrichedLinkVariants(
           {
             label: link.label,
             iconUri: link.icon ? Image.resolveAssetSource(link.icon)?.uri : undefined,
-            iconTintColor: link.chip?.tintsIcon ? chipForegrounds.get(url) : link.iconTintColor,
+            iconTintColor: link.chip?.tintsIcon
+              ? link.chip.neutralPill
+                ? textStyle.mutedColor
+                : chipForegrounds.get(url)
+              : link.iconTintColor,
           },
         ]),
       ),
-    [chipForegrounds, links],
+    [chipForegrounds, links, textStyle.mutedColor],
   );
   return { linkVariants, linkPillContent };
 }

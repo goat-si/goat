@@ -3,10 +3,22 @@ import { type CSSProperties, memo, type ReactElement } from "react";
 import {
   normalizeProviderAccentColor,
   providerAccentForegroundColor,
-  providerInstanceInitials,
 } from "@goat/client-runtime/state/provider-instance-display";
 
 import { ProviderDriverKind } from "@goat/contracts";
+import {
+  ProviderGlyph,
+  cursorIcon,
+  devinCloudIcon,
+  fxIcon,
+  grokIcon,
+  museIcon,
+  omoIcon,
+  opencodeIcon,
+  piIcon,
+  type ProviderIcon,
+} from "@goat2/provider-icons";
+import { CpuIcon } from "~/components/solar";
 import { AntigravityIcon, ClaudeAI, Icon, OpenAI } from "../Icons";
 
 import { cn } from "~/lib/utils";
@@ -22,8 +34,77 @@ import {
 const PROVIDER_ICON_BY_PROVIDER: Partial<Record<ProviderDriverKind, Icon>> = {
   [ProviderDriverKind.make("codex")]: OpenAI,
   [ProviderDriverKind.make("claudeAgent")]: ClaudeAI,
+  [ProviderDriverKind.make("claude")]: ClaudeAI,
+  [ProviderDriverKind.make("claudeCloud")]: ClaudeAI,
   [ProviderDriverKind.make("antigravity")]: AntigravityIcon,
 };
+
+const PROVIDER_DEF_BY_DRIVER: Readonly<Record<string, ProviderIcon>> = {
+  pi: piIcon,
+  opencode: opencodeIcon,
+  grok: grokIcon,
+  muse: museIcon,
+  cursor: cursorIcon,
+  cursorCloud: cursorIcon,
+  fx: fxIcon,
+  omo: omoIcon,
+  devinCloud: devinCloudIcon,
+};
+
+const KNOWN_PROVIDER_GLYPH_DRIVERS: ReadonlySet<string> = new Set([
+  ...Object.keys(PROVIDER_ICON_BY_PROVIDER),
+  ...Object.keys(PROVIDER_DEF_BY_DRIVER),
+]);
+
+function isGeminiDriver(driverKind: string): boolean {
+  const lower = driverKind.toLowerCase();
+  return lower === "gemini" || lower === "geminicli" || lower === "geminiagent" || lower === "gemini-cli";
+}
+
+function GeminiGlyph(props: {
+  readonly x?: number;
+  readonly y?: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly className?: string;
+}) {
+  return (
+    <svg
+      x={props.x}
+      y={props.y}
+      width={props.width}
+      height={props.height}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      className={props.className}
+      aria-hidden="true"
+    >
+      <path d="M12 2c.6 5.1 4.9 9.4 10 10-5.1.6-9.4 4.9-10 10-.6-5.1-4.9-9.4-10-10 5.1-.6 9.4-4.9 10-10Z" />
+    </svg>
+  );
+}
+
+function CpuSvgGlyph(props: { readonly x: number; readonly y: number; readonly size: number }) {
+  return (
+    <svg
+      x={props.x}
+      y={props.y}
+      width={props.size}
+      height={props.size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="text-muted-foreground"
+      aria-hidden="true"
+    >
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+      <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" />
+    </svg>
+  );
+}
 
 const PROVIDER_TEXT_COLOR_BY_PROVIDER: Partial<Record<ProviderDriverKind, string>> = {
   [ProviderDriverKind.make("codex")]: "text-black dark:text-white",
@@ -60,19 +141,25 @@ export function resolveProviderInstanceAcpRegistryIconUrl(input: {
 
 /**
  * A provider's logo as a bare `<svg>` placed at (x, y), for drawing inside another SVG
- * where HTML cannot go. Null when the provider has no vector logo.
+ * where HTML cannot go. Falls back to a crisp monochrome CPU SVG glyph (never monograms).
  */
 export function renderProviderGlyph(input: {
   readonly driverKind: ProviderDriverKind;
   readonly x: number;
   readonly y: number;
   readonly size: number;
-}): ReactElement | null {
+}): ReactElement {
   const placement = { x: input.x, y: input.y, width: input.size, height: input.size };
   const packageIcon = providerClients.get(input.driverKind)?.icon;
   if (packageIcon) return <ProviderPackageIcon icon={packageIcon} {...placement} aria-hidden />;
   const Icon = PROVIDER_ICON_BY_PROVIDER[input.driverKind];
-  return Icon ? <Icon {...placement} className="text-foreground" aria-hidden /> : null;
+  if (Icon) return <Icon {...placement} className="text-foreground" aria-hidden />;
+  const sharedDef = PROVIDER_DEF_BY_DRIVER[input.driverKind];
+  if (sharedDef) return <ProviderPackageIcon icon={sharedDef} {...placement} aria-hidden />;
+  if (isGeminiDriver(input.driverKind)) {
+    return <GeminiGlyph {...placement} className="text-[#4285f4]" />;
+  }
+  return <CpuSvgGlyph x={input.x} y={input.y} size={input.size} />;
 }
 
 /** Cloud providers run on a vendor's machines; the name says so even when the mark is shared. */
@@ -126,6 +213,8 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
 }) {
   const Icon = PROVIDER_ICON_BY_PROVIDER[props.driverKind] ?? null;
   const packageIcon = providerClients.get(props.driverKind)?.icon;
+  const hasProviderGlyph = KNOWN_PROVIDER_GLYPH_DRIVERS.has(props.driverKind);
+  const glyphSize = props.size === "compact" ? 14 : 20;
   const indicatorBackground = props.indicatorBackground ?? "var(--card)";
   const accentColor = normalizeProviderAccentColor(props.accentColor);
   const accentStyle = accentColor
@@ -134,7 +223,6 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
         "--provider-accent-foreground": providerAccentForegroundColor(accentColor),
       } as CSSProperties)
     : undefined;
-  const badgeContent = props.badgeContent ?? "initials";
   const iconClassName = cn(props.size === "compact" && "size-3.5", props.iconClassName);
   const isAcpRegistry = props.driverKind === "acpRegistry";
   const isCloud = providerClients.get(props.driverKind)?.executionLocation === "cloud";
@@ -175,12 +263,23 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
             className={cn("size-5 shrink-0", iconClassName)}
             aria-hidden
           />
+        ) : hasProviderGlyph ? (
+          <span className={cn("inline-flex size-5 shrink-0 items-center justify-center", iconClassName)}>
+            <ProviderGlyph driver={props.driverKind} size={glyphSize} />
+          </span>
         ) : Icon ? (
           <Icon className={cn("size-5 shrink-0", iconClassName)} aria-hidden />
+        ) : isGeminiDriver(props.driverKind) ? (
+          <GeminiGlyph
+            width={glyphSize}
+            height={glyphSize}
+            className={cn("size-5 shrink-0 text-[#4285f4]", iconClassName)}
+          />
         ) : (
-          <span className={cn("text-3xs font-semibold leading-none", iconClassName)}>
-            {providerInstanceInitials(props.displayName)}
-          </span>
+          <CpuIcon
+            className={cn("size-4 shrink-0 text-muted-foreground", iconClassName)}
+            aria-hidden
+          />
         )}
         {props.statusDotClassName ? (
           <span
@@ -192,24 +291,19 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
             aria-hidden
           />
         ) : null}
-        {props.showBadge ? (
+        {props.showBadge && accentColor ? (
           <span
+            data-provider-accent-dot=""
             className={cn(
-              "pointer-events-none absolute right-0 bottom-0 z-10 flex h-3.5 min-w-3.5 items-center justify-center rounded-full border px-0.5 text-4xs font-semibold leading-none shadow-sm",
-              accentColor
-                ? "bg-(--provider-accent) text-(--provider-accent-foreground)"
-                : "bg-card text-muted-foreground",
-              props.size === "compact" &&
-                "right-[-0.1875rem] bottom-[-0.1875rem] h-3 min-w-3 px-0.5 text-5xs",
+              "pointer-events-none absolute right-0 bottom-0 z-10 size-2 rounded-full border bg-(--provider-accent) shadow-sm",
+              props.size === "compact" && "right-[-0.125rem] bottom-[-0.125rem] size-1.5",
               // The cloud badge owns the bottom corner.
-              isCloud && "top-[-0.1875rem] bottom-auto",
+              isCloud && "top-[-0.125rem] bottom-auto",
               props.badgeClassName,
             )}
             style={{ borderColor: indicatorBackground }}
             aria-hidden
-          >
-            {badgeContent === "initials" ? providerInstanceInitials(props.displayName) : null}
-          </span>
+          />
         ) : null}
         {isCloud ? <CloudBadge surface={indicatorBackground} /> : null}
       </TooltipTrigger>

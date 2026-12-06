@@ -195,6 +195,8 @@ export interface SidebarPartitionResult {
   readonly sectionByKey: ReadonlyMap<string, SidebarSection>;
   readonly priorityRows: readonly EnvironmentThreadShell[];
   readonly sortedPins: readonly EnvironmentThreadShell[];
+  /** All non-snoozed pinned root threads (including priority-ranked pins), for views without a Priority section. */
+  readonly allSortedPins: readonly EnvironmentThreadShell[];
   readonly snoozedRows: readonly EnvironmentThreadShell[];
   readonly activeRows: readonly EnvironmentThreadShell[];
   readonly threads: readonly EnvironmentThreadShell[];
@@ -339,6 +341,7 @@ function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartition
       },
       priorityRows: replaceShellsInPlace(previous.priorityRows, shellByKey, keyOf),
       sortedPins: replaceShellsInPlace(previous.sortedPins, shellByKey, keyOf),
+      allSortedPins: replaceShellsInPlace(previous.allSortedPins, shellByKey, keyOf),
       snoozedRows: replaceShellsInPlace(previous.snoozedRows, shellByKey, keyOf),
       activeRows: replaceShellsInPlace(previous.activeRows, shellByKey, keyOf),
       threads: replaceShellsInPlace(previous.threads, shellByKey, keyOf),
@@ -372,6 +375,42 @@ function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartition
   const priorityRows = touched.has("priority") ? sortPriorityThreadsForSidebar(rowsOf("priority"), rankOf) : replaceShellsInPlace(previous.priorityRows, shellByKey, keyOf);
   if (touched.has("priority")) holds.current = new Map(priorityRows.map((thread) => [keyOf(thread), thread.settledOverride]));
   const sortedPins = touched.has("pinned") ? sortPinnedThreadsByOrderKey(rowsOf("pinned")) : replaceShellsInPlace(previous.sortedPins, shellByKey, keyOf);
+  let allPinsChanged = false;
+  for (const key of changedKeys) {
+    const next = shellByKey.get(key);
+    const old = before.get(key);
+    const prevSection = previous.sectionByKey.get(key);
+    const nextSection = sectionByKey.get(key);
+    const wasAllPin = old?.pinnedAt != null && prevSection !== undefined && prevSection !== "snoozed";
+    const isAllPin = next?.pinnedAt != null && nextSection !== undefined && nextSection !== "snoozed";
+    if (
+      wasAllPin !== isAllPin ||
+      (isAllPin && (next?.pinOrderKey !== old?.pinOrderKey || next?.pinnedAt !== old?.pinnedAt))
+    ) {
+      allPinsChanged = true;
+      break;
+    }
+  }
+  const allSortedPins = allPinsChanged
+    ? (() => {
+        const nextAllPins = previous.allSortedPins
+          .filter((thread) => !changedKeys.has(keyOf(thread)))
+          .map((thread) => shellByKey.get(keyOf(thread)) ?? thread);
+        for (const key of changedKeys) {
+          const thread = shellByKey.get(key);
+          const nextSection = sectionByKey.get(key);
+          if (
+            thread !== undefined &&
+            thread.pinnedAt != null &&
+            nextSection !== undefined &&
+            nextSection !== "snoozed"
+          ) {
+            nextAllPins.push(thread);
+          }
+        }
+        return sortPinnedThreadsByOrderKey(nextAllPins);
+      })()
+    : replaceShellsInPlace(previous.allSortedPins, shellByKey, keyOf);
   const snoozedRows = touched.has("snoozed") ? rowsOf("snoozed").toSorted((a, b) => wakeMs(a) - wakeMs(b)) : replaceShellsInPlace(previous.snoozedRows, shellByKey, keyOf);
   const activeRows = touched.has("active") ? sortThreadsForSidebar(rowsOf("active")) : replaceShellsInPlace(previous.activeRows, shellByKey, keyOf);
   let threads = replaceShellsInPlace(previous.threads, shellByKey, keyOf);
@@ -431,7 +470,7 @@ function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartition
     inputsKey: { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion },
     // No signature: the next full pass compares against none and folds and sorts afresh.
     signature: "",
-    now, nowMs, nextWakeMs, visible, fold, dotStateByKey, rankOf, sectionByKey, priorityRows, sortedPins, snoozedRows, activeRows, threads, settledTimestamps, urgentKeys,
+    now, nowMs, nextWakeMs, visible, fold, dotStateByKey, rankOf, sectionByKey, priorityRows, sortedPins, allSortedPins, snoozedRows, activeRows, threads, settledTimestamps, urgentKeys,
   };
 }
 
@@ -554,6 +593,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
       fold: nextFold,
       priorityRows: replaceShellsInPlace(previous.priorityRows, shellByKey, keyOf),
       sortedPins: replaceShellsInPlace(previous.sortedPins, shellByKey, keyOf),
+      allSortedPins: replaceShellsInPlace(previous.allSortedPins, shellByKey, keyOf),
       snoozedRows: replaceShellsInPlace(previous.snoozedRows, shellByKey, keyOf),
       activeRows: replaceShellsInPlace(previous.activeRows, shellByKey, keyOf),
       threads: replaceShellsInPlace(previous.threads, shellByKey, keyOf),
@@ -591,6 +631,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
   const rankOf = new Map<string, ThreadPriorityRank>();
   const sectionByKey = new Map<string, SidebarSection>();
   const pinned: EnvironmentThreadShell[] = [];
+  const allPinned: EnvironmentThreadShell[] = [];
   const priority: EnvironmentThreadShell[] = [];
   const active: EnvironmentThreadShell[] = [];
   const threads: EnvironmentThreadShell[] = [];
@@ -600,6 +641,9 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     const { rank, section } = placeRoot(thread, key, { holds, releasedKeys, releasingKeys, ownRank, cardByKey, nowMs, lift: attentionByOwnerKey.get(key) ?? fold.liftByKey.get(key) });
     sectionByKey.set(key, section);
     if (rank !== null) rankOf.set(key, rank);
+    if (section !== "snoozed" && thread.pinnedAt != null) {
+      allPinned.push(thread);
+    }
     if (section === "priority") priority.push(thread);
     else if (section === "pinned") pinned.push(thread);
     else if (section === "snoozed") snoozed.push(thread);
@@ -608,6 +652,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
   }
   holds.current = new Map(priority.map((thread) => [keyOf(thread), thread.settledOverride]));
   const sortedPins = sortPinnedThreadsByOrderKey(pinned);
+  const allSortedPins = allPinned.length === pinned.length ? sortedPins : sortPinnedThreadsByOrderKey(allPinned);
   const snoozedRows = snoozed.toSorted((a, b) => wakeMs(a) - wakeMs(b));
   const priorityRows = sortPriorityThreadsForSidebar(priority, rankOf);
   const activeRows = sortThreadsForSidebar(active);
@@ -631,6 +676,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     sectionByKey,
     priorityRows,
     sortedPins,
+    allSortedPins,
     snoozedRows,
     activeRows,
     threads,

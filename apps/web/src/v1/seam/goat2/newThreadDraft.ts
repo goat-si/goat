@@ -19,9 +19,104 @@ import { folderNameOf } from "./remoteProject";
 export const GOAT2_NEW_THREAD_DRAFT_ID = "goat2-new-thread";
 /** Last-used project key persisted across reloads (matches GOAT 1 useHandleNewThread.ts:65). */
 export const LAST_USED_PROJECT_STORAGE_KEY = "goat:last-used-project:v1";
+/** Last-used model & effort selection persisted for New Chat pre-selection (NEW-CHAT-MODEL-01). */
+export const LAST_USED_MODEL_STORAGE_KEY = "goat:last-used-model:v1";
 /** The no-project folder: the host's default working folder (start_thread without cwd). */
 export const GOAT2_SCRATCH_ROOT = "~";
 export const GOAT2_SCRATCH_PROJECT_ID = "goat2-no-project" as ProjectId;
+
+export interface PersistedModelSelection {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly options?: Array<{ id: string; value: string | boolean }> | null;
+}
+
+function normalizePersistedModelSelection(raw: unknown): PersistedModelSelection | null {
+  if (!raw || typeof raw !== "object") return null;
+  const candidate = raw as { instanceId?: unknown; model?: unknown; options?: unknown };
+  if (typeof candidate.instanceId !== "string" || candidate.instanceId.trim().length === 0) return null;
+  if (typeof candidate.model !== "string" || candidate.model.trim().length === 0) return null;
+  let options: Array<{ id: string; value: string | boolean }> | undefined;
+  if (Array.isArray(candidate.options)) {
+    const clean = candidate.options.filter(
+      (o): o is { id: string; value: string | boolean } =>
+        Boolean(o) &&
+        typeof o === "object" &&
+        typeof (o as { id?: unknown }).id === "string" &&
+        (typeof (o as { value?: unknown }).value === "string" || typeof (o as { value?: unknown }).value === "boolean"),
+    );
+    if (clean.length > 0) options = clean.map((o) => ({ id: o.id, value: o.value }));
+  }
+  return options ? { instanceId: candidate.instanceId, model: candidate.model, options } : { instanceId: candidate.instanceId, model: candidate.model };
+}
+
+let cachedLastUsedModel: PersistedModelSelection | null | undefined;
+const lastUsedModelListeners = new Set<() => void>();
+
+export function readPersistedLastUsedModel(): PersistedModelSelection | null {
+  if (cachedLastUsedModel !== undefined) return cachedLastUsedModel;
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(LAST_USED_MODEL_STORAGE_KEY);
+    if (!raw) {
+      cachedLastUsedModel = null;
+      return null;
+    }
+    cachedLastUsedModel = normalizePersistedModelSelection(JSON.parse(raw));
+    return cachedLastUsedModel;
+  } catch {
+    cachedLastUsedModel = null;
+    return null;
+  }
+}
+
+export function writePersistedLastUsedModel(selection: PersistedModelSelection | null): void {
+  const normalized = selection ? normalizePersistedModelSelection(selection) : null;
+  cachedLastUsedModel = normalized;
+  if (typeof window !== "undefined") {
+    try {
+      if (normalized) {
+        window.localStorage.setItem(LAST_USED_MODEL_STORAGE_KEY, JSON.stringify(normalized));
+      } else {
+        window.localStorage.removeItem(LAST_USED_MODEL_STORAGE_KEY);
+      }
+    } catch {
+      // Storage unavailable (private mode / quota); keep in-memory cache.
+    }
+  }
+  for (const listener of lastUsedModelListeners) listener();
+}
+
+function subscribeLastUsedModel(listener: () => void): () => void {
+  lastUsedModelListeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === LAST_USED_MODEL_STORAGE_KEY) {
+      cachedLastUsedModel = undefined;
+      listener();
+    }
+  };
+  if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
+  return () => {
+    lastUsedModelListeners.delete(listener);
+    if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
+  };
+}
+
+export function useLastUsedModelSelection(): PersistedModelSelection | null {
+  return useSyncExternalStore(subscribeLastUsedModel, readPersistedLastUsedModel, () => null);
+}
+
+/** Safe fallback for NEW-CHAT-MODEL-01: picks the first model from the first healthy enabled provider. */
+export function firstHealthyProviderSelection(
+  entries: ReadonlyArray<ServerProviderEntry> | null | undefined,
+): PersistedModelSelection | null {
+  if (!entries || entries.length === 0) return null;
+  const ready = entries.find((e) => e.enabled && e.probe.status === "ready" && e.probe.models.length > 0);
+  const enabled = ready ?? entries.find((e) => e.enabled && e.probe.models.length > 0);
+  const firstModel = enabled?.probe.models[0];
+  if (!enabled || !firstModel) return null;
+  return { instanceId: enabled.instanceId, model: firstModel.slug };
+}
 
 const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
 const decodeProjectOption = Schema.decodeUnknownOption(Schema.toCodecJson(OrchestrationProjectShell));
@@ -138,6 +233,7 @@ export function useNewThreadDraft(): NewThreadDraftState { return useSyncExterna
 export function __resetNewThreadDraftForTests(): void {
   newWorktreesStartFromOrigin = true;
   workspaceExplicit = false;
+  cachedLastUsedModel = undefined;
   listed = null;
   draftListed = null;
   sessionCache = null;

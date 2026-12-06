@@ -57,10 +57,12 @@ const V1PullRequestCode = lazy(() => import("./V1PullRequestCode.tsx").then((m) 
 import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
 import { pullRequestKey, resolveScopeMachineNodeId, summaryToRef, useForgePort } from "./forgePort.ts";
 import {
+  PullRequestLabelChip,
   V1PullRequestDetailMenu,
   V1PullRequestDetailMeta,
   V1PullRequestReviewersRow,
 } from "./V1PullRequestDetailHeader.tsx";
+import type { PullRequestLabel } from "./pullRequestsScreen.logic.ts";
 import {
   deriveChecksState,
   formatShortRelativeTime,
@@ -86,6 +88,8 @@ export interface V1PullRequestDetailSurfaceProps {
   readonly revealUrl?: string | undefined;
   readonly onRevealSettled?: ((url: string) => void) | undefined;
   readonly onOpenThread?: ((threadId: string) => void) | undefined;
+  readonly onDetailLoaded?: ((detail: PullRequestDetail) => void) | undefined;
+  readonly fallbackLabels?: ReadonlyArray<PullRequestLabel> | undefined;
 }
 
 const DETAIL_TABS: ReadonlyArray<{ readonly id: PullRequestDetailTab; readonly labelKey: WebTranslationKey }> = [
@@ -110,6 +114,8 @@ export function V1PullRequestDetailSurface({
   revealUrl,
   onRevealSettled,
   onOpenThread,
+  onDetailLoaded,
+  fallbackLabels,
 }: V1PullRequestDetailSurfaceProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -136,6 +142,8 @@ export function V1PullRequestDetailSurface({
   const confirmScopeKey = `${actionScopeKey}:${version}`;
   const lastRefKeyRef = useRef(refKey);
   const lastForcedRefreshRef = useRef(0);
+  const onDetailLoadedRef = useRef(onDetailLoaded);
+  onDetailLoadedRef.current = onDetailLoaded;
 
   // ratchet-allow react-effect-hooks -- opens the Code tab when the right-panel store delivers a linked diff destination.
   useEffect(() => {
@@ -175,6 +183,7 @@ export function V1PullRequestDetailSurface({
         const resolvedDetail: PullRequestDetail = loaded.detail ?? { summary: loaded.summary };
         if (pullRequestKey(summaryToRef(resolvedDetail.summary)) !== refKey) return;
         setDetail({ scope: actionScopeKey, value: resolvedDetail });
+        onDetailLoadedRef.current?.(resolvedDetail);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -213,6 +222,7 @@ export function V1PullRequestDetailSurface({
       (nextDetail) => {
         if (pullRequestKey(summaryToRef(nextDetail.summary)) !== refKey) return;
         setDetail({ scope: actionScopeKey, value: nextDetail });
+        onDetailLoadedRef.current?.(nextDetail);
       },
     );
   }, [enabled, visible, cwd, threadId, refKey, actionScopeKey, reference.host, reference.repository, reference.number, port]);
@@ -450,26 +460,7 @@ export function V1PullRequestDetailSurface({
             <p className="py-8 text-center text-muted-foreground text-xs">{webT("pullRequest.unavailable")}</p>
           ) : effectiveTab === "summary" ? (
             <>
-              <section className="space-y-2 rounded-lg border border-border/60 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="font-medium text-xs">
-                    {checksPresentation?.label ?? webT("threadPr.checks.heading")}
-                  </h4>
-                  {activeDetail.checks ? (
-                    <span className="text-2xs text-muted-foreground">
-                      {summarizePullRequestChecks(activeDetail.checks)}
-                    </span>
-                  ) : null}
-                </div>
-                <PullRequestChecksList checks={activeDetail.checks ?? []} />
-                <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
-                <PrApproveWorkflows key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} />
-              </section>
-
-              {activeDetail.reviewers || (capabilities?.reviewers.request && capabilities.reviewers.listCandidates) ? <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} picker={capabilities?.reviewers.request && capabilities.reviewers.listCandidates ? <PullRequestReviewerPicker /> : undefined} /> : null}
-              {capabilities?.labels === true ? <div className="grid min-h-7 min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-center gap-2 text-xs sm:min-h-6"><span className="flex items-center gap-1.5 text-muted-foreground"><TagIcon className="size-3.5" />{webT("pullRequestPanel.labels")}</span><span className="flex min-w-0 flex-wrap items-center gap-1">{people.labels ? people.labels.candidates.filter((entry) => people.overlays[entry.name] ?? entry.isApplied).map((entry) => <span key={entry.name} className="rounded-full border border-border/70 px-2 py-0.5 text-xs">{entry.name}{people.uncertain && people.overlays[entry.name] !== undefined ? ` ${webT("pullRequestPanel.outcomeUncertain")}` : ""}</span>) : <span className="text-muted-foreground">{webT("settings.voice.statusUnavailable")}</span>}{people.labels && !people.labels.candidates.some((entry) => people.overlays[entry.name] ?? entry.isApplied) ? <span className="text-muted-foreground">{people.labels.truncated ? webT("pullRequestPanel.labelsPartial") : webT("providers.details.none")}</span> : null}<PullRequestLabelPicker /></span></div> : null}
-
-              <section className="min-w-0 space-y-1.5">
+              <section data-pr-detail-description-section="" className="min-w-0 space-y-2">
                 <h4 className="font-medium text-xs text-muted-foreground">{webT("pullRequest.description")}</h4>
                 {activeDetail.body && activeDetail.body.trim().length > 0 ? (
                   <div data-pr-detail-body="">
@@ -489,6 +480,73 @@ export function V1PullRequestDetailSurface({
                 )}
                 <PrDescriptionEditor body={activeDetail.body} canEdit={actionPolicy(activeDetail, prActions, port).edit} state={prActions} draft={descriptionDraft?.key === actionScopeKey ? descriptionDraft.text : null} setDraft={(value) => setDescriptionDraft(value === null ? null : { key: actionScopeKey, text: value })} />
                 {enabled && visible && cwd && port.supportsPullRequestTimeline?.() ? <V1PullRequestDescriptionReactions key={actionScopeKey} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /> : null}
+              </section>
+
+              <div className="space-y-2 border-t border-border/60 pt-3">
+                {activeDetail.reviewers || (capabilities?.reviewers.request && capabilities.reviewers.listCandidates) ? <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} picker={capabilities?.reviewers.request && capabilities.reviewers.listCandidates ? <PullRequestReviewerPicker /> : undefined} /> : null}
+                {capabilities?.labels === true ? (
+                  <div className="grid min-h-7 min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-center gap-2 text-xs sm:min-h-6">
+                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                      <TagIcon className="size-3.5" />
+                      {webT("pullRequestPanel.labels")}
+                    </span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-1">
+                      {people.labels ? (
+                        people.labels.candidates
+                          .filter((entry) => people.overlays[entry.name] ?? entry.isApplied)
+                          .map((entry) => (
+                            <PullRequestLabelChip
+                              key={entry.name}
+                              label={{
+                                name: `${entry.name}${people.uncertain && people.overlays[entry.name] !== undefined ? ` ${webT("pullRequestPanel.outcomeUncertain")}` : ""}`,
+                                color: entry.color,
+                              }}
+                            />
+                          ))
+                      ) : (
+                        <span className="text-muted-foreground">{webT("settings.voice.statusUnavailable")}</span>
+                      )}
+                      {people.labels &&
+                      !people.labels.candidates.some((entry) => people.overlays[entry.name] ?? entry.isApplied) ? (
+                        <span className="text-muted-foreground">
+                          {people.labels.truncated ? webT("pullRequestPanel.labelsPartial") : webT("providers.details.none")}
+                        </span>
+                      ) : null}
+                      <PullRequestLabelPicker />
+                    </span>
+                  </div>
+                ) : fallbackLabels && fallbackLabels.length > 0 ? (
+                  <div
+                    data-pr-detail-labels=""
+                    className="grid min-h-7 min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-center gap-2 text-xs sm:min-h-6"
+                  >
+                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                      <TagIcon className="size-3.5" />
+                      {webT("pullRequestPanel.labels")}
+                    </span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-1">
+                      {fallbackLabels.map((label) => (
+                        <PullRequestLabelChip key={label.name} label={label} />
+                      ))}
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+
+              <section data-pr-detail-checks-section="" className="space-y-2 rounded-lg border border-border/60 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-medium text-xs">
+                    {checksPresentation?.label ?? webT("threadPr.checks.heading")}
+                  </h4>
+                  {activeDetail.checks ? (
+                    <span className="text-2xs text-muted-foreground">
+                      {summarizePullRequestChecks(activeDetail.checks)}
+                    </span>
+                  ) : null}
+                </div>
+                <PullRequestChecksList checks={activeDetail.checks ?? []} />
+                <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
+                <PrApproveWorkflows key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} />
               </section>
             </>
           ) : effectiveTab === "timeline" && port.supportsPullRequestTimeline?.() && port.getPullRequestTimeline && cwd ? (

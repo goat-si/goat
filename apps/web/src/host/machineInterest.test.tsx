@@ -233,6 +233,12 @@ describe("3-tier machine interest across FleetMode, Settings, visibility, reconn
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
+    cleanups.push(() => {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    });
     const ui: UiState = { ...DEFAULT_UI, mode: "fleet", fleetTab: "table", sidebarOpen: true };
 
     act(() => {
@@ -248,21 +254,27 @@ describe("3-tier machine interest across FleetMode, Settings, visibility, reconn
       emitFleet();
     });
 
-    // 1. Overview / sidebar with 100 remote machines: 0 open_machine and 0 set_machine_interest frames.
+    // 1. Overview / table with 100 remote machines: 0 open_machine and 0 set_machine_interest frames.
     expect(machineFrames(transport.sent)).toEqual([]);
 
-    const clickSidebarButton = (label: string) => {
-      const nav = container.querySelector('nav[aria-label="Machines"]');
-      const btn = [...(nav?.querySelectorAll("button") ?? [])].find((b) => b.textContent?.includes(label));
-      expect(btn, `sidebar button for ${label}`).toBeDefined();
+    const clickMachineRow = (nodeId: string, searchLabel: string) => {
+      const searchInput = container.querySelector<HTMLInputElement>("input[data-fleet-host-search]");
+      expect(searchInput, "fleet host search input").not.toBeNull();
+      const setNativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
       act(() => {
-        btn?.click();
+        setNativeValue?.call(searchInput, searchLabel);
+        searchInput?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const row = container.querySelector<HTMLElement>(`[data-fleet-machine-row="${nodeId}"]`);
+      expect(row, `fleet table row for ${nodeId}`).not.toBeNull();
+      act(() => {
+        row?.click();
       });
     };
 
     // 2. Selecting remote #42 sends exactly 1 open_machine + 1 set_machine_interest("focus") for remote-42.
     transport.sent = [];
-    clickSidebarButton("Worker 042");
+    clickMachineRow("remote-42", "Worker 042");
     expect(summarizeFrames(machineFrames(transport.sent))).toEqual([
       "open:remote-42",
       "interest:remote-42:focus",
@@ -277,7 +289,7 @@ describe("3-tier machine interest across FleetMode, Settings, visibility, reconn
 
     // 3. Switching to remote #77 demotes #42 to summary and opens+focuses #77.
     transport.sent = [];
-    clickSidebarButton("Worker 077");
+    clickMachineRow("remote-77", "Worker 077");
     expect(summarizeFrames(machineFrames(transport.sent))).toEqual([
       "interest:remote-42:summary",
       "open:remote-77",
@@ -286,7 +298,7 @@ describe("3-tier machine interest across FleetMode, Settings, visibility, reconn
 
     // 4a. Selecting local machine (machines[0]) demotes #77 to summary and sends 0 frames for local-0.
     transport.sent = [];
-    clickSidebarButton("This Mac");
+    clickMachineRow("local-0", "This Mac");
     expect(summarizeFrames(machineFrames(transport.sent))).toEqual([
       "interest:remote-77:summary",
     ]);
@@ -294,7 +306,7 @@ describe("3-tier machine interest across FleetMode, Settings, visibility, reconn
 
     // Select #77 again, then unmount FleetMode -> demotes #77 to summary.
     transport.sent = [];
-    clickSidebarButton("Worker 077");
+    clickMachineRow("remote-77", "Worker 077");
     expect(summarizeFrames(machineFrames(transport.sent))).toEqual([
       "open:remote-77",
       "interest:remote-77:focus",
@@ -316,6 +328,12 @@ describe("3-tier machine interest across FleetMode, Settings, visibility, reconn
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
+    cleanups.push(() => {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    });
     const ui: UiState = { ...DEFAULT_UI, mode: "fleet", fleetTab: "table", sidebarOpen: true };
 
     act(() => {
@@ -331,9 +349,15 @@ describe("3-tier machine interest across FleetMode, Settings, visibility, reconn
       emitFleet();
     });
 
-    const nav = container.querySelector('nav[aria-label="Machines"]');
-    const worker42 = [...(nav?.querySelectorAll("button") ?? [])].find((b) => b.textContent?.includes("Worker 042"));
-    expect(worker42).toBeDefined();
+    const searchInput = container.querySelector<HTMLInputElement>("input[data-fleet-host-search]");
+    expect(searchInput).not.toBeNull();
+    const setNativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    act(() => {
+      setNativeValue?.call(searchInput, "Worker 042");
+      searchInput?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const worker42 = container.querySelector<HTMLElement>('[data-fleet-machine-row="remote-42"]');
+    expect(worker42).not.toBeNull();
 
     transport.sent = [];
     act(() => {

@@ -24,7 +24,7 @@ const THREAD_LINK_HREF_IN_MARKDOWN = new RegExp(
 export function enrichedContextLinkPresentation(
   href: string,
   records?: ReadonlyArray<ComposerContextRecord>,
-): { accent?: string; icon: ContextChipIconRef; label?: string } | undefined {
+): { accent?: string; icon: ContextChipIconRef; label?: string; neutralPill?: boolean } | undefined {
   const reference = parseComposerContextHref(href);
   if (!reference) return undefined;
   const record = records?.find((candidate) => candidate.contextId === reference.contextId);
@@ -35,6 +35,7 @@ export function enrichedContextLinkPresentation(
   const size = composerChipSizeSuffix(record);
   return {
     ...(presentation.accent ? { accent: presentation.accent } : {}),
+    ...(presentation.neutralPill ? { neutralPill: true } : {}),
     icon: contextChipIcon(presentation, contextRecordFileName(record)),
     ...(record && size ? { label: `${record.label} · ${size}` } : {}),
   };
@@ -42,11 +43,12 @@ export function enrichedContextLinkPresentation(
 
 export function enrichedThreadLinkPresentation(
   href: string,
-): { accent?: string; icon: ContextChipIconRef } | undefined {
+): { accent?: string; icon: ContextChipIconRef; neutralPill?: boolean } | undefined {
   if (!parseThreadLinkHref(href)) return undefined;
   const presentation = contextChipPresentation("thread");
   return {
     ...(presentation.accent ? { accent: presentation.accent } : {}),
+    ...(presentation.neutralPill ? { neutralPill: true } : {}),
     icon: contextChipIcon(presentation, ""),
   };
 }

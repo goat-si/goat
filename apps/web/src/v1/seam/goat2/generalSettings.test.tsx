@@ -745,7 +745,6 @@ describe("GeneralSettingsScreen component integration", () => {
       "Composer",
       "Snooze",
       "Usage limits",
-      "Projects and worktrees",
       "Text generation",
       "Confirmations",
     ]);
@@ -780,7 +779,6 @@ describe("GeneralSettingsScreen component integration", () => {
       "입력창",
       "다시 알림",
       "사용량 한도",
-      "프로젝트 및 워크트리",
       "텍스트 생성",
       "확인 창",
     ]);
@@ -802,35 +800,10 @@ describe("GeneralSettingsScreen component integration", () => {
     const container = mountScreen(client);
     await flushMacrotasks();
 
-    // 1. Toggle newWorktreesStartFromOrigin off -> sends update_settings { newWorktreesStartFromOrigin: false }
-    const originSwitch = container.querySelector<HTMLElement>(
-      '[role="switch"][aria-label="Start new worktrees from remote by default"]',
-    );
-    expect(originSwitch).not.toBeNull();
-    expect(originSwitch?.getAttribute("aria-checked")).toBe("true");
-
-    await act(async () => {
-      originSwitch!.click();
-    });
-    await flushMacrotasks();
-
-    const originFrames = fake.received.filter(
-      (f): f is Extract<typeof f, { type: "update_settings" }> =>
-        f.type === "update_settings" && f.newWorktreesStartFromOrigin !== undefined,
-    );
-    expect(originFrames.map((f) => f.newWorktreesStartFromOrigin)).toEqual([false]);
-    expect(originSwitch?.getAttribute("aria-checked")).toBe("false");
-
-    // Reset button appears and restores true
-    const resetOrigin = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Reset new worktrees start from remote to default"]',
-    );
-    expect(resetOrigin).not.toBeNull();
-    await act(async () => {
-      resetOrigin!.click();
-    });
-    await flushMacrotasks();
-    expect(originSwitch?.getAttribute("aria-checked")).toBe("true");
+    // 1. newWorktreesStartFromOrigin moved to Projects & Git (no duplicate in GeneralSettingsScreen)
+    expect(
+      container.querySelector('[role="switch"][aria-label="Start new worktrees from remote by default"]'),
+    ).toBeNull();
 
     // 2. Edit threadTitleInstructions and blur -> sends trimmed value via update_settings
     const textarea = container.querySelector<HTMLTextAreaElement>(
@@ -891,7 +864,7 @@ describe("GeneralSettingsScreen component integration", () => {
     // 1. Null client -> unavailable
     const c1 = mountScreen(null);
     expect(
-      c1.querySelector<HTMLElement>('[role="switch"][aria-label="Start new worktrees from remote by default"]')?.getAttribute("aria-disabled"),
+      c1.querySelector<HTMLElement>('[role="switch"][aria-label="Follow pull request templates"]')?.getAttribute("aria-disabled"),
     ).toBe("true");
     expect(c1.querySelector<HTMLTextAreaElement>('textarea[aria-label="Thread title instructions"]')?.disabled).toBe(true);
     expect(c1.textContent).toContain("Host settings are not available on this connection.");
@@ -903,7 +876,7 @@ describe("GeneralSettingsScreen component integration", () => {
     const loadingClient = new HostClient(tLoading, { outbox: memoryStorage(), cache: null, demo: null });
     const c2 = mountScreen(loadingClient);
     expect(
-      c2.querySelector<HTMLElement>('[role="switch"][aria-label="Start new worktrees from remote by default"]')?.getAttribute("aria-disabled"),
+      c2.querySelector<HTMLElement>('[role="switch"][aria-label="Follow pull request templates"]')?.getAttribute("aria-disabled"),
     ).toBe("true");
     expect(c2.querySelector<HTMLTextAreaElement>('textarea[aria-label="Thread title instructions"]')?.disabled).toBe(true);
     expect(c2.textContent).toContain("Loading host settings…");

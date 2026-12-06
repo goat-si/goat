@@ -326,17 +326,18 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(priorityHeader?.textContent).toContain("Priority (10)");
 
     // Logical order exposed for Cmd+1..9 and prev/next shortcuts contains all 500 threads in exact section order:
-    // Priority -> Pinned -> Threads (settled) -> Snoozed (folded at the bottom of Threads).
+    // Pinned -> Priority -> Threads (settled) -> Snoozed (folded at the bottom of Threads).
     const logicalIds = visibleSidebarThreadIds(document);
     expect(logicalIds).toHaveLength(500);
-    expect(logicalIds.slice(0, 10)).toEqual(Array.from({ length: 10 }, (_, i) => `p-${String(i).padStart(3, "0")}`));
-    expect(logicalIds.slice(10, 15)).toEqual(Array.from({ length: 5 }, (_, i) => `pin-${String(i).padStart(3, "0")}`));
+    expect(logicalIds.slice(0, 5)).toEqual(Array.from({ length: 5 }, (_, i) => `pin-${String(i).padStart(3, "0")}`));
+    expect(logicalIds.slice(5, 15)).toEqual(Array.from({ length: 10 }, (_, i) => `p-${String(i).padStart(3, "0")}`));
     expect(logicalIds[15]).toBe("set-000");
     expect(logicalIds[494]).toBe("set-479");
     expect(logicalIds.slice(495, 500)).toEqual(Array.from({ length: 5 }, (_, i) => `snz-${String(i).padStart(3, "0")}`));
 
     // Adjacent thread shortcut resolution works across section boundaries and deep into the 500-thread list.
-    expect(resolveAdjacentThreadId({ threadIds: logicalIds, currentThreadId: "p-009", direction: "next" })).toBe("pin-000");
+    expect(resolveAdjacentThreadId({ threadIds: logicalIds, currentThreadId: "pin-004", direction: "next" })).toBe("p-000");
+    expect(resolveAdjacentThreadId({ threadIds: logicalIds, currentThreadId: "p-009", direction: "next" })).toBe("set-000");
     expect(resolveAdjacentThreadId({ threadIds: logicalIds, currentThreadId: "set-478", direction: "next" })).toBe("set-479");
     expect(resolveAdjacentThreadId({ threadIds: logicalIds, currentThreadId: "set-479", direction: "next" })).toBe("snz-000");
 

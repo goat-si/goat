@@ -318,3 +318,83 @@ it("keeps the full root order for equal local and remote IDs in a nonempty proje
     if (updatedAt === at) expect(keysOf(result.threads)).toEqual(initialOrder);
   }
 });
+
+it("excludes out-of-scope pinned cards from allSortedPins during incremental deltas", () => {
+  const example = demoWorld().threads["t-copy"]?.card;
+  if (!example) throw new Error("Missing ordinary card fixture");
+  const at = "2026-01-01T00:00:00Z";
+  const inScopePin: Goat2SidebarCard = {
+    ...example,
+    id: "pin-in",
+    projectId: "proj-in",
+    createdAt: at,
+    updatedAt: at,
+    machine: null,
+    parent: null,
+    launchedBy: null,
+    status: "idle",
+    settledOverride: null,
+    needsYou: null,
+    activeRunId: null,
+    pinnedAt: at,
+    pinOrderKey: "a0",
+  };
+  const outScopePin: Goat2SidebarCard = {
+    ...example,
+    id: "pin-out",
+    projectId: "proj-out",
+    createdAt: at,
+    updatedAt: at,
+    machine: null,
+    parent: null,
+    launchedBy: null,
+    status: "idle",
+    settledOverride: null,
+    needsYou: null,
+    activeRunId: null,
+    pinnedAt: at,
+    pinOrderKey: "a1",
+  };
+  let cards: Record<string, Goat2SidebarCard> = {
+    [threadKey("pin-in", null)]: inScopePin,
+    [threadKey("pin-out", null)]: outScopePin,
+  };
+  const first = deriveSidebarShells(cards, keyOf);
+  const inShell = first.shells.find((row) => row.id === "pin-in")!;
+  const scopedKeys = new Set([`${inShell.environmentId}:${inShell.projectId}`]);
+  const base = {
+    projectScopeKey: "proj-in-only",
+    scopedKeys,
+    sidebarThreadSortOrder: "updated_at" as const,
+    releaseVersion: 0,
+    keyOf,
+    ownRank: () => null,
+  };
+  const marks = () => ({
+    holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() },
+    releasedKeys: { current: new Set<string>() },
+    releasingKeys: { current: new Map<string, number>() },
+  });
+  const refs = marks();
+  const initial = deriveSidebarPartition({ ...base, ...refs, previous: null, shellsData: first });
+  expect(keysOf(initial.allSortedPins)).toEqual([keyOf(inShell)]);
+
+  // Incrementally mutate the out-of-scope pinned card (e.g., pinOrderKey / updatedAt change).
+  const outKey = threadKey("pin-out", null);
+  cards = {
+    ...cards,
+    [outKey]: { ...outScopePin, pinOrderKey: "a2", updatedAt: "2026-01-02T00:00:00Z" },
+  };
+  const nextShells = deriveSidebarShells(cards, keyOf);
+  expect(nextShells.delta?.previousGeneration).toBe(initial.inputsKey.shellsData.generation);
+  const delta = deriveSidebarPartition({ ...base, ...refs, previous: initial, shellsData: nextShells });
+  const rebuilt = deriveSidebarPartition({
+    ...base,
+    ...marks(),
+    previous: null,
+    shellsData: deriveSidebarShells(cards, keyOf, { incremental: false }),
+  });
+
+  expect(keysOf(delta.allSortedPins)).toEqual([keyOf(inShell)]);
+  expect(keysOf(delta.allSortedPins)).toEqual(keysOf(rebuilt.allSortedPins));
+});

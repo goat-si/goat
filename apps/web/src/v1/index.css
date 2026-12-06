@@ -1374,16 +1374,15 @@ html[data-glass-solid] {
 
 :root {
   color-scheme: light;
-  /* Ink on paper in light; dark raises it to a gray pill below. */
+  /* Ink on paper in light; dark raises it to a matte OLED pill below. */
   --goat-person-message: var(--foreground);
   --goat-person-message-foreground: var(--background);
-  /* A raised field on the canvas, as in Grok: white with a hairline in light. */
+  /* Single-layer tactile composer surface on the pure carbon well. */
   --goat-composer-fill: #ffffff;
-  --goat-hairline: rgb(0 0 0 / 8%);
+  --goat-hairline: rgb(0 0 0 / 9.2%);
   --radius: 0.5rem;
-  /* Neutral grays without a cool cast and an ink primary, after the ChatGPT
-     desktop palette. Every blue in the default look (links, focus, info,
-     updates, unread) is this one token. */
+  /* Pure carbon neutral ink palette (PRD §4.1-4.2). Every blue in the default look
+     (links, focus, info, updates, unread) is this one token. */
   --blue: #0169cc;
   --background: #ffffff;
   --app-chrome-background: var(--background);
@@ -1394,35 +1393,35 @@ html[data-glass-solid] {
   --toolbar-control-foreground: var(--foreground);
   --toolbar-control-hover: var(--accent);
   --surface-raised: color-mix(in srgb, var(--card) 20%, transparent);
-  --foreground: #0d0d0d;
+  --foreground: #111215;
   --card: var(--color-white);
   --card-foreground: var(--foreground);
   --popover: var(--color-white);
   --popover-foreground: var(--foreground);
   --primary: var(--foreground);
   --primary-foreground: var(--color-white);
-  --secondary: #f9f9f9;
+  --secondary: #f7f7f8;
   --secondary-foreground: var(--foreground);
-  --muted: #f9f9f9;
-  --muted-foreground: #5d5d5d;
-  --placeholder: var(--muted-foreground);
-  --secondary-label: var(--muted-foreground);
-  --icon-muted: var(--muted-foreground);
-  --message-surface: #f3f3f3;
+  --muted: #f7f7f8;
+  --muted-foreground: #595d66;
+  --placeholder: #6b707a;
+  --secondary-label: #6b707a;
+  --icon-muted: #595d66;
+  --message-surface: #f4f4f5;
   --message-foreground: var(--foreground);
   --message-action: var(--primary);
   --message-action-foreground: var(--primary-foreground);
   --message-action-hover: color-mix(in srgb, var(--primary) 90%, var(--background));
-  --accent: #f3f3f3;
-  --accent-opaque: var(--accent);
+  --accent: rgb(0 0 0 / 3.8%);
+  --accent-opaque: #f3f3f4;
   --accent-foreground: var(--foreground);
   --error: var(--color-red-500);
   --error-foreground: var(--color-red-700);
   --tool-error-icon: var(--error);
   --error-surface: color-mix(in srgb, var(--error) 8%, transparent);
   --destructive: var(--error);
-  --border: #ececec;
-  --input: #dfdfdf;
+  --border: rgb(0 0 0 / 6.8%);
+  --input: #d8dadf;
   --ring: var(--blue);
   --destructive-foreground: var(--error-foreground);
   --info: var(--blue);
@@ -1446,20 +1445,17 @@ html[data-glass-solid] {
   --update: var(--blue);
   --update-foreground: var(--update);
   --update-surface: color-mix(in srgb, var(--update) 12%, transparent);
-  /* Keep every sidebar primitive on the same light surface hierarchy, including
-     portaled mobile sheets and settings navigation outside the app sidebar.
-     The gray panel against the white canvas carries the layout, so the default
-     light look draws no chrome hairlines (--chrome-divider). */
-  --sidebar: #f7f7f7;
+  /* Pure carbon light sidebar surface (#FAFAFA) one step off the #FFFFFF well. */
+  --sidebar: #fafafa;
   --sidebar-foreground: var(--foreground);
   --sidebar-muted-foreground: var(--muted-foreground);
-  --sidebar-control-surface: color-mix(in srgb, var(--color-black) 4%, var(--sidebar));
-  --sidebar-row-hover: color-mix(in srgb, var(--color-black) 4%, var(--sidebar));
-  --sidebar-row-active: color-mix(in srgb, var(--color-black) 6%, var(--sidebar));
-  --sidebar-row-selected: color-mix(in srgb, var(--color-black) 6%, var(--sidebar));
+  --sidebar-control-surface: color-mix(in srgb, var(--color-black) 3.8%, var(--sidebar));
+  --sidebar-row-hover: rgb(0 0 0 / 3.8%);
+  --sidebar-row-active: #efeff0;
+  --sidebar-row-selected: #efeff0;
   --sidebar-border: var(--border);
   --chrome-divider: transparent;
-  --code-background: #f9f9f9;
+  --code-background: #f7f7f8;
   --code-foreground: var(--foreground);
   --terminal-background: var(--background);
   --terminal-foreground: var(--foreground);
@@ -1469,39 +1465,39 @@ html[data-glass-solid] {
   @variant dark {
     color-scheme: dark;
     --blue: #339cff;
-    --goat-composer-fill: #1f1f1f;
-    --goat-hairline: rgb(255 255 255 / 10%);
-    /* In dark the person's pill is a raised gray, as in Grok, rather than a white slab. */
-    --goat-person-message: #3a3a3a;
+    --goat-composer-fill: #0e0e10;
+    --goat-hairline: rgb(255 255 255 / 9.5%);
+    /* OLED dark matte user bubble (#101012) with crisp hairline rim. */
+    --goat-person-message: #101012;
     --goat-person-message-foreground: var(--foreground);
-    /* A near-black (not black) canvas with surfaces a visible step lighter.
-       Muted text is sized for its common 60-80% alpha uses
-       (text-muted-foreground/70) to stay readable; the floors are asserted in
-       darkModeContrast.browser.test.ts. */
-    --background: #181818;
-    --surface-raised: #212121;
-    --foreground: #ececec;
-    --card: #212121;
+    /* Deep OLED black well (#020203) with crisp lifted tactile surfaces. */
+    --background: #020203;
+    --surface-raised: #0e0e10;
+    --foreground: #f1f2f4;
+    --card: #0e0e10;
     --card-foreground: var(--foreground);
-    --popover: #282828;
+    --popover: #141416;
     --popover-foreground: var(--foreground);
     --primary: var(--foreground);
-    --primary-foreground: #0d0d0d;
+    --primary-foreground: #111215;
     --secondary: --alpha(var(--color-white) / 5%);
     --secondary-foreground: var(--foreground);
     --muted: --alpha(var(--color-white) / 5%);
-    --muted-foreground: #afafaf;
-    --accent: --alpha(var(--color-white) / 6%);
+    --muted-foreground: #9ea3b0;
+    --placeholder: #84848c;
+    --secondary-label: #84848c;
+    --icon-muted: #9ea3b0;
+    --accent: rgb(255 255 255 / 4.5%);
     /* --accent over the background as one colour, for surfaces that cannot stack. */
-    --accent-opaque: color-mix(in srgb, var(--color-white) 6%, var(--background));
+    --accent-opaque: #101012;
     --accent-foreground: var(--foreground);
-    --message-surface: --alpha(var(--color-white) / 8%);
+    --message-surface: #101012;
     --error: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
     --error-foreground: var(--color-red-400);
     --tool-error-icon: #fca5a5;
     --error-surface: color-mix(in srgb, var(--error) 16%, transparent);
-    --border: --alpha(var(--color-white) / 10%);
-    --input: --alpha(var(--color-white) / 14%);
+    --border: rgb(255 255 255 / 7.2%);
+    --input: rgb(255 255 255 / 12%);
     --ring: var(--blue);
     --guest-foreground: var(--color-fuchsia-300);
     --success-foreground: var(--color-emerald-400);
@@ -1513,67 +1509,64 @@ html[data-glass-solid] {
     --heat-burning: var(--color-red-500);
     --heat-ember: var(--color-amber-200);
     --update-surface: color-mix(in srgb, var(--update) 18%, transparent);
-    --sidebar: var(--card);
-    --sidebar-control-surface: var(--muted);
-    --sidebar-row-hover: var(--accent);
-    --sidebar-row-active: var(--accent);
-    --sidebar-row-selected: var(--muted);
+    --sidebar: #070708;
+    --sidebar-control-surface: #0e0e10;
+    --sidebar-row-hover: rgb(255 255 255 / 4.5%);
+    --sidebar-row-active: rgb(255 255 255 / 6.8%);
+    --sidebar-row-selected: rgb(255 255 255 / 6.8%);
     --chrome-divider: var(--sidebar-border);
-    /* Code and diffs sit in a well below the canvas. goat-dark's syntax colors
-       (lib/readableSyntaxTheme.ts) are tuned for code surfaces this dark. */
-    --code-background: color-mix(in srgb, var(--background) 65%, var(--color-black));
+    /* Unified OLED code well (#0A0A0B). */
+    --code-background: #0a0a0b;
     --terminal-cursor: rgb(180 203 255);
     --terminal-selection-background: rgb(180 203 255 / 25%);
   }
 }
 
-/* Keep both sidebar implementations (default and legacy) on the same quiet
-   hierarchy as :root: a gray panel on the white canvas, rows darkening on hover
-   and selection, and no chrome hairline in light mode. */
+/* Keep both sidebar implementations (default and legacy) on the same pure carbon / OLED hierarchy. */
 [data-app-sidebar] {
   --background: #ffffff;
-  --foreground: #0d0d0d;
+  --foreground: #111215;
   --card: var(--color-white);
   --card-foreground: var(--foreground);
-  --accent: #f3f3f3;
-  --accent-opaque: var(--accent);
+  --accent: rgb(0 0 0 / 3.8%);
+  --accent-opaque: #f3f3f4;
   --accent-foreground: var(--foreground);
-  --muted: #f9f9f9;
-  --muted-foreground: #5d5d5d;
-  --border: #ececec;
-  --input: #dfdfdf;
-  --sidebar: #f7f7f7;
+  --muted: #f4f4f5;
+  --muted-foreground: #595d66;
+  --border: rgb(0 0 0 / 6.8%);
+  --input: #d8dadf;
+  --sidebar: #fafafa;
   --sidebar-foreground: var(--foreground);
   --sidebar-muted-foreground: var(--muted-foreground);
-  --sidebar-control-surface: color-mix(in srgb, var(--color-black) 4%, var(--sidebar));
-  --sidebar-row-hover: color-mix(in srgb, var(--color-black) 4%, var(--sidebar));
-  --sidebar-row-active: color-mix(in srgb, var(--color-black) 6%, var(--sidebar));
-  --sidebar-row-selected: color-mix(in srgb, var(--color-black) 6%, var(--sidebar));
+  --sidebar-control-surface: color-mix(in srgb, var(--color-black) 3.8%, var(--sidebar));
+  --sidebar-row-hover: rgb(0 0 0 / 3.8%);
+  --sidebar-row-active: #efeff0;
+  --sidebar-row-selected: #efeff0;
   --sidebar-border: var(--border);
   --chrome-divider: transparent;
   /* The panel's outer edge against the main canvas. */
   border-color: var(--color-chrome-divider);
 
   @variant dark {
-    /* One step below the #181818 canvas. */
-    --background: #141414;
-    --foreground: #ececec;
-    --card: #141414;
+    /* OLED dark sidebar (#070708) paired with #020203 well. */
+    --background: #070708;
+    --foreground: #f1f2f4;
+    --card: #070708;
     --card-foreground: var(--foreground);
-    --accent: #242424;
+    --accent: #141416;
     --accent-opaque: var(--accent);
     --accent-foreground: var(--foreground);
-    --muted: #1c1c1c;
-    --muted-foreground: #afafaf;
-    --border: rgb(255 255 255 / 10%);
-    --input: rgb(255 255 255 / 14%);
+    --muted: #0e0e10;
+    --muted-foreground: #9ea3b0;
+    --border: rgb(255 255 255 / 7.2%);
+    --input: rgb(255 255 255 / 12%);
     --sidebar: var(--card);
     --sidebar-foreground: var(--foreground);
     --sidebar-muted-foreground: var(--muted-foreground);
     --sidebar-control-surface: var(--muted);
-    --sidebar-row-hover: color-mix(in srgb, var(--contrast-foreground) 8%, transparent);
-    --sidebar-row-active: color-mix(in srgb, var(--contrast-foreground) 11%, transparent);
-    --sidebar-row-selected: color-mix(in srgb, var(--contrast-foreground) 7%, transparent);
+    --sidebar-row-hover: rgb(255 255 255 / 4.5%);
+    --sidebar-row-active: rgb(255 255 255 / 6.8%);
+    --sidebar-row-selected: rgb(255 255 255 / 6.8%);
     --sidebar-border: var(--border);
     --chrome-divider: var(--sidebar-border);
   }
@@ -2602,23 +2595,9 @@ code {
   font-variant-ligatures: none;
 }
 
-/* Paragraphs and code blocks arrive in chunks while a response streams. Fade
-   each new block in so the chunk does not pop. @starting-style only applies
-   when an element is first inserted, and ChatMarkdown leaves data-streaming off
-   a reply it already showed until new text arrives, so remounting it (thread
-   switch, virtualized scroll) never replays the fade. Opacity only, one shot,
-   no layout change. */
-@media (prefers-reduced-motion: no-preference) {
-  .chat-markdown[data-streaming] > *,
-  .chat-markdown[data-streaming] .chat-markdown-shiki,
-  .chat-markdown[data-streaming] .chat-markdown-mermaid {
-    transition: opacity 600ms ease-out;
-
-    @starting-style {
-      opacity: 0;
-    }
-  }
-}
+/* RENDER-STABILITY-01: Streaming markdown blocks, Shiki code blocks, and Mermaid diagrams
+   settle immediately with zero @starting-style opacity: 0 fade-in replay so block splits and
+   stream completion never flash or dim existing content. */
 
 /* Diagnostics-style tables: row separators only, and a scroll-fade container
    for horizontal overflow. Cells wrap and the table fits its lane. The root

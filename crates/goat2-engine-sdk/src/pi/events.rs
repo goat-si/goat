@@ -1645,6 +1645,19 @@ impl Translator {
                 progress: (!finished && !text.is_empty()).then(|| text.chars().take(200).collect()),
             });
             if finished {
+                let model = s(entry, "model").and_then(|m| {
+                    let trimmed = m.trim();
+                    (!trimmed.is_empty()
+                        && trimmed.encode_utf16().count() <= 200
+                        && !trimmed
+                            .chars()
+                            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')))
+                    .then(|| trimmed.to_owned())
+                });
+                let duration_ms = entry
+                    .get("durationMs")
+                    .or_else(|| entry.get("duration_ms"))
+                    .and_then(Value::as_u64);
                 let body = TurnItemBody::Subagent {
                     subagent_id: id.clone(),
                     origin: SubagentOrigin::ProviderNative,
@@ -1652,8 +1665,8 @@ impl Translator {
                     provider_instance_id: self.provider_instance_id.clone(),
                     child_thread_id: None,
                     child_session_id: None,
-                    model: None,
-                    duration_ms: None,
+                    model,
+                    duration_ms,
                     prompt: task.into(),
                     progress: None,
                     result: (!text.is_empty()).then(|| text.chars().take(10_000).collect()),
@@ -2181,5 +2194,53 @@ mod no_raw_text_tests {
             "Pi write must synthesize unified patch: {:?}",
             write_item.body
         );
+    }
+
+    #[test]
+    fn pi_subagent_projects_model_and_duration_ms() {
+        let mut t = Translator::new(ThreadId::from("test"), "session".into(), "pi", "pi".into());
+        let events = t.translate(
+            &json!({
+                "type": "tool_execution_end",
+                "toolCallId": "tc-sub-1",
+                "toolName": "subagent",
+                "isError": false,
+                "result": {
+                    "details": {
+                        "results": [
+                            {
+                                "agent": "scout",
+                                "task": "Inspect files",
+                                "model": "gpt-5.4-mini",
+                                "durationMs": 12345,
+                                "exitCode": 0,
+                                "messages": [
+                                    { "role": "assistant", "content": [{ "type": "text", "text": "All clear." }] }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            }),
+            "turn-1",
+        );
+        let sub = events
+            .iter()
+            .find_map(|e| match e {
+                EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                    TurnItemBody::Subagent {
+                        model,
+                        duration_ms,
+                        result,
+                        ..
+                    } => Some((model.clone(), *duration_ms, result.clone())),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("subagent ItemCompleted");
+        assert_eq!(sub.0.as_deref(), Some("gpt-5.4-mini"));
+        assert_eq!(sub.1, Some(12_345));
+        assert_eq!(sub.2.as_deref(), Some("All clear."));
     }
 }

@@ -1,9 +1,8 @@
 // Shared 40px top bar across every GOAT 2 screen (BotHome, Threads, Inbox, Usage, Fleet, Settings).
 // Reuses v1's ThreadTitlebarControls so every screen gets identical icons, sizing, spacing, disabled-aware
-// History Back/Forward, GOAT brand mark, and live Activity/Projects Bell toggle without hand-editing generated paper/parts.tsx.
-import type { HTMLAttributes, ReactNode } from "react";
+// History Back/Forward, and right-aligned GOAT logo SVG without hand-editing generated paper/parts.tsx.
+import type { ReactNode } from "react";
 import { ThreadTitlebarControls, V1Boundary } from "@v1/surfaces";
-import { useWebT } from "../i18n/index.ts";
 
 export const TOPBAR_HEIGHT = 40;
 export const RAIL_WIDTH = 44;
@@ -13,9 +12,10 @@ export const TITLEBAR_INSET_LEFT = TITLEBAR_CONTROLS_LEFT - RAIL_WIDTH;
 export interface SharedTitlebarControlsProps {
   readonly sidebarOpen: boolean;
   readonly sidebarToggleDisabled?: boolean | undefined;
-  readonly wordmark: boolean;
+  readonly wordmark?: boolean | undefined;
   readonly onToggleSidebar: () => void;
   readonly onOpenGoat: () => void;
+  /** Deprecated: topbar bell removed (Activity toggle lives in Threads sidebar row 2). */
   readonly onToggleActivity?: (() => void) | undefined;
   readonly activityActive?: boolean | undefined;
   readonly activityShortcutLabel?: string | null | undefined;
@@ -25,29 +25,17 @@ export interface SharedTitlebarControlsProps {
   readonly probe?: ReactNode;
 }
 
-/** Unified left titlebar control group: Toggle, Back, Forward, GOAT mark, optional Activity/Projects Bell toggle. */
+/** Unified left titlebar control group: Toggle, Back, Forward, and right-aligned GOAT logo SVG. */
 export function SharedTitlebarControls({
   sidebarOpen,
   sidebarToggleDisabled = false,
-  wordmark,
+  wordmark = false,
   onToggleSidebar,
   onOpenGoat,
-  onToggleActivity,
-  activityActive = true,
-  activityShortcutLabel,
-  bellCount,
   width,
   fill = false,
   probe,
 }: SharedTitlebarControlsProps) {
-  const webT = useWebT();
-  const bellAriaLabel =
-    bellCount !== undefined && bellCount > 0
-      ? webT(activityActive ? "nav.turnOffActivityViewPriority" : "nav.viewActivityPriority", {
-          count: bellCount,
-        })
-      : webT(activityActive ? "nav.turnOffActivityView" : "nav.viewActivity");
-  const bellTooltip = activityShortcutLabel ? `${bellAriaLabel} (${activityShortcutLabel})` : bellAriaLabel;
   return (
     <V1Boundary
       style={{
@@ -66,20 +54,6 @@ export function SharedTitlebarControls({
         onToggleSidebar={onToggleSidebar}
         onOpenGoat={onOpenGoat}
         {...(width !== undefined ? { width } : {})}
-        {...(bellCount !== undefined
-          ? {
-              bell: {
-                count: bellCount,
-                tooltip: bellTooltip,
-                props: {
-                  "aria-label": bellAriaLabel,
-                  "aria-pressed": activityActive,
-                  ...(activityActive ? { "data-pressed": "" } : {}),
-                  ...(onToggleActivity ? { onClick: onToggleActivity } : {}),
-                } as HTMLAttributes<HTMLButtonElement>,
-              },
-            }
-          : {})}
       />
     </V1Boundary>
   );
@@ -110,8 +84,10 @@ export interface TopBarProps {
   readonly sidebarOpen: boolean;
   readonly sidebarToggleDisabled?: boolean | undefined;
   readonly expandedWithSidebar: boolean;
-  readonly showBell: boolean;
-  readonly bellCount: number;
+  /** Deprecated: topbar bell removed; accepted optionally for caller compatibility. */
+  readonly showBell?: boolean | undefined;
+  /** Deprecated: topbar bell removed; accepted optionally for caller compatibility. */
+  readonly bellCount?: number | undefined;
   readonly onToggleSidebar: () => void;
   readonly onOpenGoat: () => void;
   readonly onToggleActivity?: (() => void) | undefined;
@@ -127,13 +103,8 @@ export function TopBar({
   sidebarOpen,
   sidebarToggleDisabled = false,
   expandedWithSidebar,
-  showBell,
-  bellCount,
   onToggleSidebar,
   onOpenGoat,
-  onToggleActivity,
-  activityActive = true,
-  activityShortcutLabel,
   title,
   actions,
 }: TopBarProps) {
@@ -143,7 +114,7 @@ export function TopBar({
       data-shared-topbar=""
       style={{
         alignItems: "center",
-        backgroundColor: "var(--goat2-bg)",
+        backgroundColor: "var(--surface-shell)",
         boxSizing: "border-box",
         display: "flex",
         flexShrink: 0,
@@ -164,7 +135,7 @@ export function TopBar({
           paddingLeft: 16,
           paddingRight: 12,
           ...(expandedWithSidebar
-            ? { width: `calc(${RAIL_WIDTH}px + var(--goat2-sidebar-width, 256px))` }
+            ? { width: `calc(${RAIL_WIDTH}px + var(--goat2-sidebar-width, 236px))` }
             : {}),
         }}
       >
@@ -172,14 +143,10 @@ export function TopBar({
         <SharedTitlebarControls
           sidebarOpen={sidebarOpen}
           sidebarToggleDisabled={sidebarToggleDisabled}
-          wordmark={expandedWithSidebar}
+          wordmark={false}
           fill={expandedWithSidebar}
           onToggleSidebar={onToggleSidebar}
           onOpenGoat={onOpenGoat}
-          onToggleActivity={onToggleActivity}
-          activityActive={activityActive}
-          activityShortcutLabel={activityShortcutLabel}
-          bellCount={showBell ? bellCount : undefined}
         />
       </div>
       <div

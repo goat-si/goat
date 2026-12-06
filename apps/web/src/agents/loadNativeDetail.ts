@@ -36,6 +36,8 @@ async function readNativeTurnItem(
       activity: item.progress ?? null,
       finalResponse: item.result,
       task: item.prompt ?? null,
+      model: item.model ?? null,
+      durationMs: item.durationMs ?? null,
       ...(subagentActivity ? { subagentActivity } : {}),
     },
     stillActive: ACTIVE_NATIVE_ITEM_STATUSES.has(item.status),

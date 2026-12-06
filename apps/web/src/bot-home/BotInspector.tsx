@@ -10,8 +10,7 @@ import { cardsSettled, workerThreads, type BotRowData } from "../host/store.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { duration } from "../lib/format.ts";
 import * as P from "../paper/parts.tsx";
-import { plannedProps } from "../planned/Planned.tsx";
-import { EditChromeIcon, HomeTabIcon, LibraryTabIcon, RoutineSparkIcon, SlackBadgeIcon, SlidersChromeIcon } from "./BotChromeChips.tsx";
+import { EditChromeIcon, HomeTabIcon, LibraryTabIcon, RoutineSparkIcon, SlackBadgeIcon } from "./BotChromeChips.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
 import { HostBotOverviewComputers } from "./BotOverviewComputers.tsx";
@@ -165,7 +164,12 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
             </button>
           ))}
         </div>
-        {scene === "U8-1" && <P.AsleepCard wake={plannedProps("machines")} other={plannedProps("machines")} />}
+        {scene === "U8-1" && (
+          <P.AsleepCard
+            wake={{ role: "button", tabIndex: 0, onClick: onOpenMachines }}
+            other={{ role: "button", tabIndex: 0, onClick: onOpenMachines }}
+          />
+        )}
         {tab === "home" ? (
           <div role="tabpanel" id={ids + "panel-home"} aria-labelledby={ids + "tab-home"} data-inspector-panel="home" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0 }}>
             <BotOverviewBody>
@@ -199,17 +203,6 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
                 <HostBotOverviewComputers onManageMachines={onOpenMachines} />
                 <p data-computers-scope="" className="bh-note" style={{ margin: 0, paddingInline: 8 }}>{computersNote}</p>
               </div>
-              <Section title={copy.customizeTitle} data="customize">
-                <div className="bh-card" style={{ display: "flex", flexDirection: "column", gap: 10, padding: "11px 12px" }}>
-                  <div style={{ alignItems: "flex-start", display: "flex", gap: 10 }}>
-                    <span className="bh-icon-badge" data-chrome-icon="customize"><SlidersChromeIcon size={15} /></span>
-                    <span className="bh-note" style={{ flex: "1 1 0%", minWidth: 0 }}>{copy.customizeBody}</span>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                    <button type="button" className="bh-button" data-variant="outline" data-inspector-customize="" onClick={onEdit}>{copy.customizeAction}</button>
-                  </div>
-                </div>
-              </Section>
             </BotOverviewBody>
           </div>
         ) : (

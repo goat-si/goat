@@ -238,22 +238,28 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
     expect(activeThreadsBtn?.getAttribute("data-active")).toBe("true");
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
 
-    // 2. Top-left Bell starts active (Activity view) with live needsYouCount=1
-    const bellBtn = host.querySelector<HTMLButtonElement>("[data-thread-sidebar-bell] button");
-    expect(bellBtn).not.toBeNull();
-    expect(bellBtn?.getAttribute("aria-pressed")).toBe("true");
-    expect(bellBtn?.hasAttribute("data-pressed")).toBe(true);
-    expect(bellBtn?.getAttribute("aria-label")).toBe("Turn off activity view, 1 in Priority");
+    // 2. Topbar Bell is retired; Row 2 sidebar Organize trigger opens popover (starts in GOAT Activity view)
+    expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
+    const organizeBtn = host.querySelector<HTMLButtonElement>("[data-sidebar-organize-trigger]");
+    expect(organizeBtn).not.toBeNull();
+    expect(organizeBtn?.getAttribute("aria-label")).toBe("Organize sidebar");
+    expect(host.querySelector("[data-sidebar-organize-indicator]")).toBeNull();
 
-    // Clicking Bell switches to Projects view grouped by project folders and does NOT open Inbox
+    // Opening Organize popover and selecting Group By -> Project switches to Projects view without opening Inbox
     await act(async () => {
-      bellBtn?.click();
+      organizeBtn?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-organize-section="group-by"]')?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-organize-group="project"]')?.click();
       await Promise.resolve();
     });
     expect(store.get().mode).toBe("threads");
-    expect(bellBtn?.getAttribute("aria-pressed")).toBe("false");
-    expect(bellBtn?.hasAttribute("data-pressed")).toBe(false);
-    expect(bellBtn?.getAttribute("aria-label")).toBe("View activity, 1 in Priority");
+    expect(host.querySelector("[data-sidebar-organize-indicator]")).not.toBeNull();
     const projectsList = host.querySelector('[data-sidebar-view="projects"]');
     expect(projectsList).not.toBeNull();
     expect(projectsList?.textContent).toContain("Alpha Repo");
@@ -288,13 +294,25 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
     expect(betaToggle?.getAttribute("aria-expanded")).toBe("true");
     expect(projectsList?.textContent).toContain("Beta bug fix");
 
-    // Clicking Bell again returns to Activity view
+    // Re-open Organize popover and select GOAT to return to Activity view
     await act(async () => {
-      bellBtn?.click();
+      organizeBtn?.click();
       await Promise.resolve();
     });
-    expect(bellBtn?.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-organize-section="group-by"]')?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-organize-group="goat"]')?.click();
+      await Promise.resolve();
+    });
+    expect(host.querySelector("[data-sidebar-organize-indicator]")).toBeNull();
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
+    await act(async () => {
+      organizeBtn?.click();
+      await Promise.resolve();
+    });
 
     // 3. Non-Threads modes (Inbox, Fleet, Settings) must NOT render the top-left Bell
     const railInboxBtn = host.querySelector<HTMLElement>('[data-rail-inbox] [role="button"]');

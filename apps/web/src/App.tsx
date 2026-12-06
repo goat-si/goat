@@ -42,7 +42,6 @@ import { BOT_HOME_MACHINES_SETTINGS_PATH } from "./bot-home/BotOverviewComputers
 import { BotSidebar } from "./bot-home/BotSidebar.tsx";
 import { HostConnectHub } from "./bot-home/ConnectHub.tsx";
 import { BotInspector } from "./bot-home/BotInspector.tsx";
-import { BotReturnBanner } from "./bot-home/BotReturnBanner.tsx";
 import { cardNeedsYouCount, needsYouCount } from "./requests/needsYouCount.ts";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "./shell/TopBar.tsx";
 import { RailThreadsButton } from "./shell/RailThreadsButton.tsx";
@@ -82,7 +81,7 @@ import { useDesktopStrings } from "./desktop/useDesktopStrings.ts";
 import { ConfirmUpdateWorkspace } from "./desktop/ConfirmUpdateWorkspace.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 
-import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
+import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH, withPreservedScope } from "./settings/SettingsMode.tsx";
 import { useMemoryDreamReview } from "./settings/memory/useMemoryDreamReview.ts";
 import { routineBotOptions } from "./settings/routines/types.ts";
 import { RouteSuspenseFallback } from "./components/RouteSuspenseFallback.tsx";
@@ -267,8 +266,16 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const hostSearcher = useMemo(() => resolveHostThreadSearcher(client), [client]);
   // The model picker's "Open Providers" and "+" (providers/navigation.ts).
   useEffect(() => {
-    setProvidersOpener((target) => setUi({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH,
-      settingsSearch: target.view ? { view: target.view } : target.instanceId ? { instanceId: target.instanceId } : {} }));
+    setProvidersOpener((target) =>
+      setUi((s) => ({
+        mode: "settings",
+        settingsPath: SETTINGS_PROVIDERS_PATH,
+        settingsSearch: withPreservedScope(
+          s.settingsSearch,
+          target.view ? { view: target.view } : target.instanceId ? { instanceId: target.instanceId } : {},
+        ),
+      })),
+    );
     return () => setProvidersOpener(null);
   }, [setUi]);
   // Where lifted v1 code navigates (v1 useNavigate / Link): settings paths open Settings (bare /settings -> General,
@@ -284,13 +291,20 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       if (to.hashOnly) setSettingsHash(to.hash);
       if (patch) {
         setSettingsHash(to.hash ?? "");
-        setUi(patch);
+        if (patch.mode === "settings") {
+          setUi((s) => ({
+            ...patch,
+            settingsSearch: withPreservedScope(s.settingsSearch, patch.settingsSearch ?? {}),
+          }));
+        } else {
+          setUi(patch);
+        }
       }
     });
   }, [setUi]);
   // Where lifted v1 code reads it is (v1 useLocation): the open settings page, so v1 settings parts (page lead, search
-  // targets) follow the GOAT 2 frame instead of the seam's default /settings/providers.
-  const settingsPath = ui.mode === "settings" ? ui.settingsPath ?? SETTINGS_PROVIDERS_PATH : null;
+  // targets) follow the GOAT 2 frame instead of the seam's default /settings/general.
+  const settingsPath = ui.mode === "settings" ? ui.settingsPath ?? SETTINGS_GENERAL_PATH : null;
   const settingsSearch = ui.mode === "settings" ? ui.settingsSearch : undefined;
   useEffect(() => {
     if (settingsPath !== null) {
@@ -299,8 +313,6 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   }, [settingsPath, settingsSearch, settingsHash]);
   const main = rows.find((r) => r.role === "main") ?? null;
   const bot = rows.find((r) => r.botId === ui.botId) ?? main;
-  /** The bot whose settings page is open (?botId=, else the main bot). */
-  const settingsBot = rows.find((r) => r.botId === ui.settingsSearch?.botId) ?? main;
   const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
   const railMoreRef = useRef<HTMLDivElement>(null);
@@ -327,7 +339,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   useEffect(() => {
     if (splitThreadId && splitPanelOpen) openSplitOverlay();
   }, [splitThreadId, splitPanelOpen, openSplitOverlay]);
-  const modeHasSidebar = ui.mode !== "inbox" && ui.mode !== "usage" && ui.mode !== "routines" && ui.mode !== "pulls";
+  const modeHasSidebar = ui.mode !== "inbox" && ui.mode !== "usage" && ui.mode !== "routines" && ui.mode !== "pulls" && ui.mode !== "fleet";
   useEffect(() => {
     if (ui.mode !== "bots") closeRightPanelOverlay();
     if (!modeHasSidebar) closeSidebarOverlay();
@@ -364,7 +376,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       setUi,
       toggleSidebar: () => {
         const mode = shortcutStateRef.current.ui.mode;
-        if (mode !== "inbox" && mode !== "usage" && mode !== "routines" && mode !== "pulls") toggleSidebar();
+        if (mode !== "inbox" && mode !== "usage" && mode !== "routines" && mode !== "pulls" && mode !== "fleet") toggleSidebar();
       },
       toggleSidebarActivity: () => {
         void sidebarActivityRef.current.toggleActivity();
@@ -568,8 +580,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           <path d="M18 18a4 4 0 0 0 2-7.464" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       ),
-      onOpen: () => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} }),
-      renderRailItem: (trigger) => <P.RailMemory key="memory" button={railTrigger(btn(webTForLocale("nav.memory", undefined, locale), () => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })), trigger)} />,
+      onOpen: () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })),
+      renderRailItem: (trigger) => <P.RailMemory key="memory" button={railTrigger(btn(webTForLocale("nav.memory", undefined, locale), () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))), trigger)} />,
     },
     scheduled: {
       label: webTForLocale("nav.routines", undefined, locale),
@@ -709,7 +721,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           active={ui.mode === "settings"}
           build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
           settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}
-          onOpen={(path) => setUi({ mode: "settings", settingsPath: path, settingsSearch: {} })}
+          onOpen={(path) => setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) }))}
           onOpenMachines={() => setUi({ mode: "fleet" })}
         />
         </div>
@@ -769,11 +781,15 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   };
 
   // Leaving a bot chat for a connection or settings flow (PRD v3 A4): the chat becomes the return target, so Settings
-  // and Routines show a banner back to it.
+  // and Routines show a return control back to it while preserving any active ?scopeMachine=.
   const leaveBotFor = (patch: Partial<UiState>) => {
     responsiveRightPanel.closeOverlay();
     if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
-    setUi((s) => ({ ...patch, returnTo: s.mode === "bots" && bot ? { botId: bot.botId } : s.returnTo ?? null }));
+    setUi((s) => ({
+      ...patch,
+      ...(patch.mode === "settings" ? { settingsSearch: withPreservedScope(s.settingsSearch, patch.settingsSearch ?? {}) } : {}),
+      returnTo: s.mode === "bots" && bot ? { botId: bot.botId } : s.returnTo ?? null,
+    }));
   };
   const sidebar = responsiveSidebar.effectiveOpen
     ? wrapFrameSidebar(
@@ -809,11 +825,19 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const botPanelKept = (responsiveRightPanel.isNarrow && ui.panelOpen) || responsiveRightPanel.overlayHeld;
   const botRightPanelContent = bot && (botPanelShown || botPanelKept)
     ? (splitThreadId
-        ? <WithHostCards render={(cards) => <SplitThreadPane threadId={splitThreadId} cards={cards} onClose={closeSplitPane} onOpen={(id) => { responsiveRightPanel.closeOverlay(); setUi({ mode: "threads", threadId: id, splitThreadId: null, panelOpen: false }); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} />
+        ? <WithHostCards render={(cards) => <SplitThreadPane threadId={splitThreadId} cards={cards} onClose={closeSplitPane} onOpen={(id) => { responsiveRightPanel.closeOverlay(); setUi({ mode: "threads", threadId: id, splitThreadId: null, panelOpen: false }); }} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))} />} />
         : ui.panelThreadId
         ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
         : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
-          ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%", minWidth: 0 }}><button type="button" onClick={() => setBotDiffThreadId(null)}>{webTForLocale("botHome.peekBack", undefined, locale)}</button><V1ThreadRightPanel threadId={bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={null} /></V1Boundary>
+          ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%", minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", padding: "6px 10px", borderBottom: "1px solid var(--goat2-border)", backgroundColor: "var(--goat2-surface)" }}>
+                <button type="button" className="goat2-btn goat2-btn--ghost goat2-btn--sm" onClick={() => setBotDiffThreadId(null)}>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+                  {webTForLocale("botHome.peekBack", undefined, locale)}
+                </button>
+              </div>
+              <V1ThreadRightPanel threadId={bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={null} />
+            </V1Boundary>
           : <BotInspector key={bot.botId} bot={bot} scene={scene} hiddenSuggestions={ui.hiddenBotSuggestions ?? []}
               focusWorkNonce={botWorkFocusNonce}
               onHideSuggestion={(id) => setUi((s) => ({ hiddenBotSuggestions: [...(s.hiddenBotSuggestions ?? []).filter((x) => x !== id), id] }))}
@@ -859,7 +883,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     </>
   );
   const mainArea = bot
-    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); requestAnimationFrame(() => { document.querySelector<HTMLElement>('[data-bot-inspector] [data-inspector-section="tasks"]')?.scrollIntoView({ block: "nearest" }); }); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })}
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); requestAnimationFrame(() => { document.querySelector<HTMLElement>('[data-bot-inspector] [data-inspector-section="tasks"]')?.scrollIntoView({ block: "nearest" }); }); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId } })} />} panel={botRightPanel} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 
@@ -930,6 +954,12 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         main={
           <LazyRouteBoundary route="routines-content"><Suspense fallback={<RouteSuspenseFallback />}><RoutinesSettingsMain
             bots={routineBotOptions(hostBots)}
+            returnBanner={returnBot ? {
+              targetId: returnBot.botId,
+              label: returnBot.name,
+              onReturn: () => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null, returnContext: null }),
+              onDismiss: () => setUi({ returnTo: null, returnContext: null }),
+            } : null}
             {...(routineDraftThreadId ? { draftBotThreadId: routineDraftThreadId, onDraftDone: () => setUi({ routineDraftBotId: null }) } : {})}
             onOpenThread={(threadId) => {
               const botRow = rows.find((r) => r.threadId === threadId);
@@ -964,7 +994,13 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     );
   } else if (ui.mode === "fleet") {
     screen = (
-      <LazyRouteBoundary route="fleet-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><FleetMode ui={ui} setUi={setUi} rail={rail} sidebarOpen={responsiveSidebar.effectiveOpen} wrapSidebar={wrapFrameSidebar}
+      <LazyRouteBoundary route="fleet-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><FleetMode ui={ui} setUi={setUi} rail={rail}
+        returnBanner={returnBot ? {
+          targetId: returnBot.botId,
+          label: returnBot.name,
+          onReturn: () => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null, returnContext: null }),
+          onDismiss: () => setUi({ returnTo: null, returnContext: null }),
+        } : null}
         onDismissOverlay={responsiveSidebar.overlayOpen ? responsiveSidebar.closeOverlay : undefined}
         top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} /><LazyRouteLoaded route="fleet-content" /></Suspense></LazyRouteBoundary>
     );
@@ -992,7 +1028,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     screen = <Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.settings")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}>
       <WithHostCards render={(cards) => <SettingsRouteContent ui={ui} setUi={setUi} rail={rail} renderTopBar={renderTopBar} responsiveSidebar={responsiveSidebar}
         wrapFrameSidebar={wrapFrameSidebar} settingsHash={settingsHash} setSettingsHash={setSettingsHash} railCustomized={railCustomized}
-        rows={rows} cards={cards} settingsBot={settingsBot} memoryReviewPending={dreamReview.proposal !== null} recoveryRoute={recoveryRoute} />} />
+        rows={rows} cards={cards} memoryReviewPending={dreamReview.proposal !== null} recoveryRoute={recoveryRoute} />} />
     </Suspense>;
   } else {
     screen = (
@@ -1147,9 +1183,6 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         {!scene && !isHostedLive ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
         {!scene && !isHostedLive ? <CodeJoinGate /> : null}
         {!scene && !isHostedLive ? <CodeJoinDock /> : null}
-        {returnBot && (ui.mode === "settings" || ui.mode === "routines")
-          ? <BotReturnBanner bot={returnBot} onReturn={() => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null })} onDismiss={() => setUi({ returnTo: null })} />
-          : null}
         {commandPalette}
       </div>
       {!authGateBlocking && hostedFullScreenOverlay ? (
@@ -1895,17 +1928,14 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
           }
         : stopState.requestStop,
   };
+  const hasRunningDraft = composer.hasContent || editing !== null || uploads.attachments.length > 0;
+  const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
   const stopAndSend =
-    running && bot.threadId ? (
-      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        {(composer.hasContent || editing !== null || uploads.attachments.length > 0) && sendBtn}
-        <P.ComposerStop
-          button={composerStopButtonProps(effectiveStopButton, { "data-bot-stop": "" })}
-        />
-      </div>
-    ) : (
-      sendBtn
-    );
+    running && bot.threadId
+      ? hasRunningDraft && !stopRequested
+        ? sendBtn
+        : <P.ComposerStop button={composerStopButtonProps(effectiveStopButton, { "data-bot-stop": "" })} />
+      : sendBtn;
 
   return (
     <P.ChatColumn
@@ -2015,7 +2045,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={bot.card?.machine !== undefined}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          picker={<div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><BotModelPicker welcome={welcome} bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /></div>}
+          picker={<div style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><BotModelPicker welcome={welcome} bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /></div>}
           voice={{ scopeKey: bot.threadId ?? `bot:${bot.botId}`, disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           send={dock.primary ?? stopAndSend}
         />

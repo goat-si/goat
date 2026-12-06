@@ -45,6 +45,8 @@ export interface FakeThread {
   lines: LogLine[];
   /** What the engine would read back for an item whose log line omits its output (get_turn_item, P3-R 2b). */
   details?: Record<string, TurnItem>;
+  /** Reply-only native subagent activity steps returned by get_turn_item (G25 2C). */
+  subagentActivities?: Record<string, import("@goat2/contracts-rs").SubagentActivity>;
   /** Running tool items sent after the replay, as goat2-host resends them (item_started), each with its live output so
    * far and a later chunk (text_append command_output, P3-R live output scene). */
   running?: { item: TurnItem; output: string; later?: string }[];
@@ -55,7 +57,18 @@ export interface FakeThread {
 export const FAKE_KEYBINDINGS_PATH = "~/.goat2/keybindings.json";
 
 export interface FakeWorld {
-  forgePullRequests?: { host: string; repository: string; items: PullRequestSummary[]; error?: CommandError };
+  forgePullRequests?: {
+    cwd?: string;
+    host: string;
+    repository: string;
+    items: PullRequestSummary[];
+    details?: Record<number, import("@goat2/contracts-rs").PullRequestDetail>;
+    labels?: Record<number, ReadonlyArray<import("@goat2/contracts-rs").PullRequestLabelCandidate>>;
+    timelines?: Record<number, import("@goat2/contracts-rs").PullRequestActivity>;
+    authoredNumbers?: ReadonlyArray<number>;
+    reviewingNumbers?: ReadonlyArray<number>;
+    error?: CommandError;
+  };
   epoch: string;
   workspaceRestoreScene?: boolean;
   cleanupPreview?: { requiresConfirmation: boolean };
@@ -577,7 +590,19 @@ export class FakeHost implements Transport {
       pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
       disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
-      ...(this.world.forgePullRequests ? { forge: true } : {}),
+      ...(this.world.forgePullRequests
+        ? {
+            forge: true,
+            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels
+              ? {
+                  pullRequestMethods: [
+                    ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline"] : []),
+                    ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
+                  ],
+                }
+              : {}),
+          }
+        : {}),
       ...(this.world.remoteSkills ? { remoteSkills: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
@@ -1966,12 +1991,33 @@ export class FakeHost implements Transport {
         const scene = this.world.forgePullRequests;
         if (!scene) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
         if (scene.error) return { type: "command_result", ok: false, error: scene.error };
-        if (frame.cursor || frame.involvement !== "all") return this.fail("not_available", "This list filter is not available in this demo.");
+        if (scene.cwd && frame.cwd !== scene.cwd) {
+          return {
+            type: "command_result",
+            ok: false,
+            error: {
+              code: "failed_precondition",
+              reason: "no_repository",
+              message: "No git forge remote configured for this workspace.",
+              retryable: false,
+            },
+          };
+        }
+        if (frame.cursor) return this.fail("not_available", "This list filter is not available in this demo.");
+        if (frame.involvement !== "all" && !scene.authoredNumbers && !scene.reviewingNumbers) {
+          return this.fail("not_available", "This list filter is not available in this demo.");
+        }
         const key = `${scene.host.toLowerCase()}/${scene.repository.toLowerCase()}`;
         let scopeId = this.forgeScopes.get(key);
         if (!scopeId) { scopeId = `fake:${(++nextFakeForgeScope).toString(16).padStart(8, "0")}`; this.forgeScopes.set(key, scopeId); }
         const query = frame.query?.trim().toLowerCase() ?? "";
-        const matches = scene.items.filter((item) => (!query || item.title.toLowerCase().includes(query) || String(item.number).includes(query)) && (frame.state === "all" || item.state === frame.state));
+        const scopedItems =
+          frame.involvement === "authored"
+            ? scene.items.filter((item) => scene.authoredNumbers?.includes(item.number) ?? false)
+            : frame.involvement === "reviewing"
+              ? scene.items.filter((item) => scene.reviewingNumbers?.includes(item.number) ?? false)
+              : scene.items;
+        const matches = scopedItems.filter((item) => (!query || item.title.toLowerCase().includes(query) || String(item.number).includes(query)) && (frame.state === "all" || item.state === frame.state));
         return this.ok({ pullRequestList: { scopeId, host: scene.host, repository: scene.repository, items: matches.slice(0, frame.limit), truncated: matches.length > frame.limit, continues: false } });
       }
       case "pull_request_get": {
@@ -1979,7 +2025,21 @@ export class FakeHost implements Transport {
         if (!scene) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
         if (scene.error) return { type: "command_result", ok: false, error: scene.error };
         const item = scene.items.find((pr) => pr.host === frame.pullRequest.host && pr.repository === frame.pullRequest.repository && pr.number === frame.pullRequest.number);
-        return item ? this.ok({ pullRequest: item }) : { type: "command_result", ok: false, error: { code: "not_found", reason: "not_found", message: "Pull request not found.", retryable: false } };
+        if (!item) return { type: "command_result", ok: false, error: { code: "not_found", reason: "not_found", message: "Pull request not found.", retryable: false } };
+        const detail = frame.includeDetail ? scene.details?.[item.number] : undefined;
+        return this.ok({ pullRequest: item, ...(detail ? { pullRequestDetail: detail } : {}) });
+      }
+      case "pull_request_label_candidates": {
+        const scene = this.world.forgePullRequests;
+        const candidates = scene?.labels?.[frame.pullRequest.number];
+        if (!candidates) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+        return this.ok({ pullRequestLabelCandidates: { candidates: [...candidates], truncated: false } });
+      }
+      case "pull_request_timeline": {
+        const scene = this.world.forgePullRequests;
+        const timeline = scene?.timelines?.[frame.pullRequest.number];
+        if (!timeline) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+        return this.ok({ pullRequestTimeline: timeline });
       }
       case "forge_providers":
       case "thread_pull_request":
@@ -1995,8 +2055,6 @@ export class FakeHost implements Transport {
       case "pull_request_set_labels":
       case "pull_request_capabilities":
       case "pull_request_reviewer_candidates":
-      case "pull_request_label_candidates":
-      case "pull_request_timeline":
       case "pull_request_diff":
       case "pull_request_diff_file_contents":
       case "pull_request_linked_threads":
@@ -2696,14 +2754,20 @@ export class FakeHost implements Transport {
         // As the real host (C5-27, lane E goat2 ad93259): with runId exactly that run's item.completed of the id, else the
         // newest; an engine may reuse an item id in later runs.
         const copies = t.lines.flatMap((l) => (l.type === "item.completed" && l.item.id === frame.itemId && (frame.runId === undefined || l.runId === frame.runId) ? [l.item] : []));
-        const item = copies.at(-1);
+        const runningMatch = t.running?.find((r) => r.item.id === frame.itemId && (frame.runId === undefined || r.item.runId === frame.runId))?.item;
+        const item = copies.at(-1) ?? runningMatch;
         if (!item && frame.runId !== undefined) return this.unavailable("request_not_found", "not_found", "That run has no such item.");
         if (!item) return this.unavailable("item_not_found", "not_found", "No such item.");
         // As the real host: an omitted output it cannot read back (no engine detail) is not available.
         if ((item as { outputOmitted?: boolean }).outputOmitted === true && t.details?.[item.id] === undefined) {
           return this.fail("not_available", "this item has no engine locator");
         }
-        return this.ok({ threadId: t.card.id, turnItem: t.details?.[item.id] ?? item });
+        const subagentActivity = t.subagentActivities?.[item.id];
+        return this.ok({
+          threadId: t.card.id,
+          turnItem: t.details?.[item.id] ?? item,
+          ...(subagentActivity ? { subagentActivity } : {}),
+        });
       }
       // The demo host keeps no read state (the real host stores lastReadSeq in ui-state.json),
       // so mark_read is refused like the other commands it does not serve.

@@ -5,6 +5,7 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem, ScopedProjectRef } from "@goat/contracts";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
 import type { SidebarThreadSortOrder } from "@goat/contracts/settings";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { useWebT } from "../../../../i18n/index.ts";
@@ -235,8 +236,27 @@ export function ThreadSidebarProjectsView({
   };
 
   const nowMs = nowMsProp ?? Date.now();
-  const pinnedKeySet = new Set(pinnedRows.map(keyOf));
   const snoozedKeySet = new Set<string>(snoozedRowsProp?.map(keyOf) ?? []);
+  const isThreadSnoozed = (thread: EnvironmentThreadShell, key: string, card: Goat2SidebarCard | undefined) =>
+    snoozedKeySet.has(key) ||
+    (card !== undefined && cardSnoozed(card, nowMs)) ||
+    sectionOf(thread) === "snoozed";
+
+  // Partition ALL non-snoozed pinned root threads into Pinned (including priority / running / needs-you / unread
+  // pinned threads that resolveThreadListSection ranks as "priority" in views with a Priority section).
+  const providedPinnedKeys = new Set(pinnedRows.map(keyOf));
+  const extraPinnedRoots = roots.filter((thread) => {
+    const key = keyOf(thread);
+    if (providedPinnedKeys.has(key)) return false;
+    const card = cardByKey.get(key);
+    if (thread.pinnedAt == null && card?.pinnedAt == null) return false;
+    return !isThreadSnoozed(thread, key, card);
+  });
+  const effectivePinnedRows =
+    extraPinnedRoots.length === 0
+      ? pinnedRows
+      : sortPinnedThreadsByOrderKey([...pinnedRows, ...extraPinnedRoots]);
+  const pinnedKeySet = new Set(effectivePinnedRows.map(keyOf));
   const derivedSnoozed: EnvironmentThreadShell[] = [];
 
   const groupKeyByMemberRef = new Map<string, string>();
@@ -277,12 +297,8 @@ export function ThreadSidebarProjectsView({
 
   for (const thread of roots) {
     const key = keyOf(thread);
-    if (pinnedKeySet.has(key)) continue;
     const card = cardByKey.get(key);
-    const isSnoozed =
-      snoozedKeySet.has(key) ||
-      (card !== undefined && cardSnoozed(card, nowMs)) ||
-      sectionOf(thread) === "snoozed";
+    const isSnoozed = isThreadSnoozed(thread, key, card);
     if (isSnoozed) {
       if (!snoozedKeySet.has(key)) {
         snoozedKeySet.add(key);
@@ -290,6 +306,7 @@ export function ThreadSidebarProjectsView({
       }
       continue;
     }
+    if (pinnedKeySet.has(key) || thread.pinnedAt != null || card?.pinnedAt != null) continue;
     // A thread on another machine shows under the project here it works in (remoteCardGroupOf), as GOAT 1 shows a
     // machine's thread under the project group its repository joins.
     const matchedGroupKey = card?.machine
@@ -354,7 +371,7 @@ export function ThreadSidebarProjectsView({
     sortSettledSidebarThreads(bucket.threads, cardByKey, keyOf, sidebarThreadSortOrder);
   }
 
-  if (pinnedRows.length === 0 && orderedBuckets.length === 0 && snoozedList.length === 0) {
+  if (effectivePinnedRows.length === 0 && orderedBuckets.length === 0 && snoozedList.length === 0) {
     return (
       <div
         data-goat2-thread-list=""
@@ -377,6 +394,59 @@ export function ThreadSidebarProjectsView({
     );
   }
 
+  const unreadRenderedKeys: string[] = [];
+  const recordUnread = (thread: EnvironmentThreadShell) => {
+    const key = keyOf(thread);
+    if (cardByKey.get(key)?.unread === true) unreadRenderedKeys.push(key);
+  };
+  for (const thread of effectivePinnedRows) recordUnread(thread);
+  for (const thread of visibleSnoozed) recordUnread(thread);
+  const bucketViews = orderedBuckets.map((bucket) => {
+    const expanded = !collapsedKeys.has(bucket.key);
+    const showAll = expandedAllKeys.has(bucket.key);
+    const identity = deriveProjectIdentity(bucket.displayName);
+    const urgentThreads = bucket.threads.filter((thread) => {
+      const key = keyOf(thread);
+      return isUrgentProjectThread(key, cardByKey.get(key), urgentKeys);
+    });
+    const urgentKeySet = new Set(urgentThreads.map(keyOf));
+    const nonUrgentThreads = bucket.threads.filter((thread) => !urgentKeySet.has(keyOf(thread)));
+    const orderedThreads = [...urgentThreads, ...nonUrgentThreads];
+
+    let visibleThreads: EnvironmentThreadShell[] = [];
+    if (expanded) {
+      if (showAll || orderedThreads.length <= previewCount) {
+        visibleThreads = orderedThreads;
+      } else {
+        const includedKeys = new Set(urgentKeySet);
+        const previewNonUrgent: EnvironmentThreadShell[] = [];
+        for (const thread of bucket.threads.slice(0, previewCount)) {
+          const key = keyOf(thread);
+          if (includedKeys.has(key)) continue;
+          includedKeys.add(key);
+          previewNonUrgent.push(thread);
+        }
+        const activeExtra: EnvironmentThreadShell[] = [];
+        if (activeRootKey !== null && !includedKeys.has(activeRootKey)) {
+          const activeThread = bucket.threads.find((thread) => keyOf(thread) === activeRootKey);
+          if (activeThread) {
+            includedKeys.add(activeRootKey);
+            activeExtra.push(activeThread);
+          }
+        }
+        visibleThreads = [...urgentThreads, ...previewNonUrgent, ...activeExtra];
+      }
+    } else if (urgentThreads.length > 0) {
+      visibleThreads = urgentThreads;
+    }
+    for (const thread of visibleThreads) recordUnread(thread);
+    const hiddenCount = expanded ? Math.max(0, bucket.threads.length - visibleThreads.length) : 0;
+    return { bucket, expanded, showAll, identity, urgentThreads, visibleThreads, hiddenCount };
+  });
+  const unreadStyleCss = unreadRenderedKeys
+    .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
+    .join("\n");
+
   return (
     <ul
       role="presentation"
@@ -384,52 +454,15 @@ export function ThreadSidebarProjectsView({
       data-sidebar-view="projects"
       className="relative flex flex-1 flex-col gap-px"
     >
-      {pinnedRows.length > 0 ? (
+      {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
+      {effectivePinnedRows.length > 0 ? (
         <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
           <span className="text-xs font-medium text-sidebar-foreground">{webT("sidebar.projects.pinned")}</span>
         </li>
       ) : null}
-      {pinnedRows.map((thread) => renderRow(thread, "pinned"))}
+      {effectivePinnedRows.map((thread) => renderRow(thread, "pinned"))}
 
-      {orderedBuckets.map((bucket) => {
-        const expanded = !collapsedKeys.has(bucket.key);
-        const showAll = expandedAllKeys.has(bucket.key);
-        const identity = deriveProjectIdentity(bucket.displayName);
-        const urgentThreads = bucket.threads.filter((thread) => {
-          const key = keyOf(thread);
-          return isUrgentProjectThread(key, cardByKey.get(key), urgentKeys);
-        });
-        const urgentKeySet = new Set(urgentThreads.map(keyOf));
-        const nonUrgentThreads = bucket.threads.filter((thread) => !urgentKeySet.has(keyOf(thread)));
-        const orderedThreads = [...urgentThreads, ...nonUrgentThreads];
-
-        let visibleThreads: EnvironmentThreadShell[] = [];
-        if (expanded) {
-          if (showAll || orderedThreads.length <= previewCount) {
-            visibleThreads = orderedThreads;
-          } else {
-            const includedKeys = new Set(urgentKeySet);
-            const previewNonUrgent: EnvironmentThreadShell[] = [];
-            for (const thread of bucket.threads.slice(0, previewCount)) {
-              const key = keyOf(thread);
-              if (includedKeys.has(key)) continue;
-              includedKeys.add(key);
-              previewNonUrgent.push(thread);
-            }
-            const activeExtra: EnvironmentThreadShell[] = [];
-            if (activeRootKey !== null && !includedKeys.has(activeRootKey)) {
-              const activeThread = bucket.threads.find((thread) => keyOf(thread) === activeRootKey);
-              if (activeThread) {
-                includedKeys.add(activeRootKey);
-                activeExtra.push(activeThread);
-              }
-            }
-            visibleThreads = [...urgentThreads, ...previewNonUrgent, ...activeExtra];
-          }
-        } else if (urgentThreads.length > 0) {
-          visibleThreads = urgentThreads;
-        }
-        const hiddenCount = expanded ? Math.max(0, bucket.threads.length - visibleThreads.length) : 0;
+      {bucketViews.map(({ bucket, expanded, showAll, identity, urgentThreads, visibleThreads, hiddenCount }) => {
 
         return (
           <li

@@ -51,7 +51,7 @@ import { useWebT } from "../i18n/index.ts";
 
 export { projectRemovalQuestion };
 
-function ProjectDetails({
+export function ProjectDetails({
   project,
   allScriptIds,
   onRemoved,
@@ -476,6 +476,7 @@ function ProjectDetails({
           description={webT("settings.projects.envModeDescription")}
         >
           <select
+            className="goat2-select"
             aria-label={webT("settings.projects.envModeLabel")}
             value={envModeValue}
             disabled={busy}
@@ -692,10 +693,11 @@ export function ProjectsSettingsMain({
               <label style={{ display: "flex", alignItems: "center", gap: 10, flex: "1 1 280px", minWidth: 0 }}>
                 <span style={text(13, INK, 500)}>{webT("settings.projects.projectLabel")}</span>
                 <select
+                  className="goat2-select"
                   aria-label={webT("settings.projects.projectLabel")}
                   value={project?.id ?? ""}
                   onChange={(e) => selectProject(e.target.value)}
-                  style={{ ...SELECT_STYLE, flex: "1 1 200px", maxWidth: 480, padding: "6px 10px", ...text(13, INK) }}
+                  style={{ ...SELECT_STYLE, flex: "1 1 200px", maxWidth: 480, padding: "6px 28px 6px 10px", ...text(13, INK, 500) }}
                 >
                   {sortedProjects.map((item) => (
                     <option key={item.id} value={item.id}>

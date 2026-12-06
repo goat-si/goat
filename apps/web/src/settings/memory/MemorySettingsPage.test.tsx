@@ -11,9 +11,10 @@ import { MEMORY_SHRINK_GATE_MIN_BYTES } from "../../host/memory.ts";
 import { memoryStorage } from "../../host/outbox.ts";
 import type { ClientFrame, CommandBody, CommandResult, HostFrame } from "../../host/wire.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
-import { SETTINGS_MEMORY_PATH } from "../SettingsMode.tsx";
+import { SETTINGS_MEMORY_PATH, SETTINGS_MEMORY_STORAGE_PATH } from "../SettingsMode.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "../SettingsNav.tsx";
 import { MemorySettingsMain, type MemorySettingsTab } from "../MemorySettingsPage.tsx";
+import { markdownToEditorHtml, tiptapDocToMarkdown } from "./memoryMarkdownCodec.ts";
 import { containsForbiddenJargon } from "./memoryViewModel.ts";
 import { cleanups, renderV2ConnectedMemoryPage } from "./memoryPageTestHarness.tsx";
 
@@ -142,16 +143,42 @@ async function switchTab(container: ParentNode, tab: MemorySettingsTab): Promise
   });
 }
 
+type TipTapCanvasEl = HTMLElement & {
+  editor?: {
+    getJSON: () => Record<string, unknown>;
+    commands: { setContent: (html: string, opts?: { emitUpdate?: boolean }) => void };
+  };
+};
+
+function requireEditorCanvas(container: HTMLElement): TipTapCanvasEl {
+  const canvas = container.querySelector<TipTapCanvasEl>("[data-memory-editor-canvas]");
+  if (!canvas?.editor) throw new Error("TipTap Live WYSIWYG canvas missing");
+  return canvas;
+}
+
+function getEditorMarkdown(container: HTMLElement): string {
+  const canvas = requireEditorCanvas(container);
+  return tiptapDocToMarkdown(canvas.editor!.getJSON());
+}
+
+function setEditorMarkdown(container: HTMLElement, markdown: string): void {
+  const canvas = requireEditorCanvas(container);
+  canvas.editor!.commands.setContent(markdownToEditorHtml(markdown), { emitUpdate: true });
+}
+
 describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () => {
-  it("registers Memory as a live section under Data in SettingsNav", () => {
+  it("registers Memory & Storage as a live section under Workspace in SettingsNav", () => {
     const section = settingsSection(SETTINGS_MEMORY_PATH);
     expect(section).not.toBeNull();
-    expect(section?.label).toBe("Memory");
+    expect(section?.label).toBe("Memory & Storage");
+    expect(section?.path).toBe(SETTINGS_MEMORY_STORAGE_PATH);
     expect(section?.live).toBe(true);
-    const dataGroup = SETTINGS_GROUPS.find((group) => group.label === "Data");
-    expect(dataGroup?.sections.some((item) => item.path === SETTINGS_MEMORY_PATH && item.live)).toBe(
-      true,
-    );
+    const workspaceGroup = SETTINGS_GROUPS.find((group) => group.label === "Workspace");
+    expect(
+      workspaceGroup?.sections.some(
+        (item) => item.path === SETTINGS_MEMORY_STORAGE_PATH && item.live,
+      ),
+    ).toBe(true);
   });
 
   it("handles hosts without memory support calmly", async () => {
@@ -315,23 +342,21 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     await act(async () => {
       findButton(container, "Edit")?.click();
     });
-    const textarea = container.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Edit memory file"]',
-    );
-    expect(textarea).not.toBeNull();
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(container.querySelector("[data-memory-editor-canvas]")).not.toBeNull();
 
     await act(async () => {
-      if (textarea) setNativeInputValue(textarea, "a".repeat(9000));
+      setEditorMarkdown(container, "a".repeat(9000));
     });
     expect(container.querySelector("[data-memory-cap-error]")?.textContent).toContain("Too long by");
-    expect(findButton(container, "Save")?.disabled).toBe(true);
+    expect(findButton(container, "Done")?.disabled).toBe(true);
 
     await act(async () => {
-      if (textarea) setNativeInputValue(textarea, "# Short\n");
+      setEditorMarkdown(container, "# Short\n");
     });
-    expect(findButton(container, "Save")?.disabled).toBe(false);
+    expect(findButton(container, "Done")?.disabled).toBe(false);
     await act(async () => {
-      findButton(container, "Save")?.click();
+      findButton(container, "Done")?.click();
     });
     expect(container.textContent).toContain("This removes most of the page. Save anyway?");
     await act(async () => {
@@ -354,16 +379,11 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     await act(async () => {
       findButton(container, "Edit")?.click();
     });
-    const memoryArea = container.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Edit memory file"]',
-    );
     await act(async () => {
-      if (memoryArea) {
-        setNativeInputValue(memoryArea, `${memoryArea.value}\n- Saved via keyboard shortcut.\n`);
-      }
+      setEditorMarkdown(container, `${getEditorMarkdown(container)}\n- Saved via keyboard shortcut.\n`);
     });
     await act(async () => {
-      memoryArea?.dispatchEvent(
+      window.dispatchEvent(
         new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
       );
       await new Promise((resolve) => setTimeout(resolve, 45));
@@ -595,15 +615,12 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     await act(async () => {
       findButton(container, "Edit")?.click();
     });
-    const textarea = container.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Edit memory file"]',
-    );
-    expect(textarea).not.toBeNull();
+    expect(container.querySelector("[data-memory-editor-canvas]")).not.toBeNull();
     await act(async () => {
-      if (textarea) setNativeInputValue(textarea, `${textarea.value}\n- Local edit on MacBook.\n`);
+      setEditorMarkdown(container, `${getEditorMarkdown(container)}\n- Local edit on MacBook.\n`);
     });
     await act(async () => {
-      findButton(container, "Save")?.click();
+      findButton(container, "Done")?.click();
       await new Promise((resolve) => setTimeout(resolve, 45));
     });
 
@@ -635,14 +652,11 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     await act(async () => {
       findButton(container, "Edit")?.click();
     });
-    const textarea = container.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Edit memory file"]',
-    );
     await act(async () => {
-      if (textarea) setNativeInputValue(textarea, `${textarea.value}\n- Discarded local line.\n`);
+      setEditorMarkdown(container, `${getEditorMarkdown(container)}\n- Discarded local line.\n`);
     });
     await act(async () => {
-      findButton(container, "Save")?.click();
+      findButton(container, "Done")?.click();
       await new Promise((resolve) => setTimeout(resolve, 45));
     });
     expect(container.querySelector("[data-memory-conflict-banner]")).not.toBeNull();
@@ -651,8 +665,8 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
       findButton(container, "Load theirs")?.click();
     });
     expect(container.querySelector("[data-memory-conflict-banner]")).toBeNull();
-    expect(textarea?.value).toContain("Mac Studio");
-    expect(textarea?.value).not.toContain("Discarded local line.");
+    expect(getEditorMarkdown(container)).toContain("Mac Studio");
+    expect(getEditorMarkdown(container)).not.toContain("Discarded local line.");
   });
 
   it("renders scene 'memory-full': full budget banner, write refusal on growth, and Permanent Forget always works", async () => {
@@ -667,16 +681,14 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     await act(async () => {
       findButton(container, "Edit")?.click();
     });
-    const textarea = container.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Edit memory file"]',
-    );
     await act(async () => {
-      if (textarea) {
-        setNativeInputValue(textarea, `${textarea.value}\n- Extra line that exceeds full budget.\n`);
-      }
+      setEditorMarkdown(
+        container,
+        `${getEditorMarkdown(container)}\n- Extra line that exceeds full budget.\n`,
+      );
     });
     await act(async () => {
-      findButton(container, "Save")?.click();
+      findButton(container, "Done")?.click();
       await new Promise((resolve) => setTimeout(resolve, 45));
     });
     expect(container.querySelector("[data-memory-editor]")).not.toBeNull();
@@ -764,14 +776,9 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     await act(async () => {
       findButton(container, "Edit")?.click();
     });
-    const textarea = container.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Edit memory file"]',
-    );
-    expect(textarea).not.toBeNull();
+    expect(container.querySelector("[data-memory-editor-canvas]")).not.toBeNull();
     await act(async () => {
-      if (textarea) {
-        setNativeInputValue(textarea, `${textarea.value}\n- Local offline edit.\n`);
-      }
+      setEditorMarkdown(container, `${getEditorMarkdown(container)}\n- Local offline edit.\n`);
     });
 
     await act(async () => {
@@ -792,7 +799,7 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     });
 
     await act(async () => {
-      findButton(container, "Save")?.click();
+      findButton(container, "Done")?.click();
       await new Promise((resolve) => setTimeout(resolve, 45));
     });
     const conflictBanner = container.querySelector("[data-memory-conflict-banner]");
@@ -824,11 +831,8 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     await act(async () => {
       findButton(container, "Edit")?.click();
     });
-    const textarea = container.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Edit memory file"]',
-    );
     await act(async () => {
-      if (textarea) setNativeInputValue(textarea, `${textarea.value}\n- Unsaved draft line.\n`);
+      setEditorMarkdown(container, `${getEditorMarkdown(container)}\n- Unsaved draft line.\n`);
     });
     await act(async () => {
       findButtonContaining(container, "MEMORY.md")?.click();

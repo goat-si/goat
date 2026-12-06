@@ -106,7 +106,7 @@ export function sortProjectSnapshots(
       oldHeap.remove(key);
       current.membership.delete(key);
     }
-    if (!card || card.kind === "bot" || card.archivedAt !== null || card.sideChatOf) return;
+    if (!card || card.kind === "bot" || card.archivedAt !== null || card.sideChatOf || card.pinnedAt != null) return;
     const group = card.machine ? remoteCardGroupOf(card, projects)?.projectKey : card.projectId === null
       ? undefined : groupKeyByProjectRef.get(`${GOAT2_ENVIRONMENT_ID}\0${card.projectId}`);
     if (!group) return;

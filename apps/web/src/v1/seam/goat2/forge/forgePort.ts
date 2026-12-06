@@ -161,6 +161,13 @@ export interface ForgePort extends PrActionsPort {
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
   supportsPullRequestTimeline?(): boolean;
   getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
+  supportsPullRequestLabels?(): boolean;
+  listPullRequestLabels?(input: {
+    readonly cwd: string;
+    readonly pullRequest: PullRequestRef;
+    readonly threadId?: ThreadId;
+    readonly machine?: MachineRef;
+  }): Promise<ReadonlyArray<{ readonly name: string; readonly color: string | null }>>;
   supportsPullRequestDiff?(): boolean;
   supportsPullRequestDiffFileContents?(): boolean;
   getPullRequestDiff?(input: Omit<CommandBody<"pull_request_diff">, "type"> & { refresh?: boolean }): Promise<PullRequestDiffResult>;
@@ -289,6 +296,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   const prCache = new Map<string, CacheEntry<ForgePullRequestGetResult>>();
   const inflight = new Map<string, Promise<unknown>>();
   const timelineCache = new Map<string, CacheEntry<PullRequestActivity>>();
+  const labelCache = new Map<string, CacheEntry<ReadonlyArray<{ readonly name: string; readonly color: string | null }>>>();
   const timelineGeneration = new Map<string, number>();
   let timelineEpoch = 0;
   let timelineSupported = false;
@@ -337,6 +345,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
           threadCache.clear();
           prCache.clear();
           timelineCache.clear();
+          labelCache.clear();
           timelineEpoch++; diffEpoch++; diffCache.clear(); contentsCache.clear();
         }
         notify();
@@ -349,6 +358,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     stopStatus = null;
     timelineSupported = false;
     timelineCache.clear();
+    labelCache.clear();
     timelineEpoch++; diffEpoch++; diffSupported = false; contentsSupported = false; diffCache.clear(); contentsCache.clear();
     stopPullCapability?.();
     stopPullCapability = null;
@@ -432,7 +442,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     invalidate: (scope) => {
       const key = actionPrKey(scope), machine = resolveScopeMachineNodeId(client, scope).machineNodeId;
       timelineGeneration.set(key, (timelineGeneration.get(key) ?? 0) + 1);
-      prCache.delete(key); timelineCache.delete(key); diffCache.clear(); contentsCache.clear();
+      prCache.delete(key); timelineCache.delete(key); labelCache.delete(key); diffCache.clear(); contentsCache.clear();
       const prefix = `${machine ?? "local"}\u0000`;
       const threadKeys = new Set([...threadCache.keys(), ...threadGeneration.keys(), ...(scope.threadId ? [scopedThreadCacheKey(scope.threadId, machine)] : [])]);
       for (const threadKey of threadKeys) if (threadKey.startsWith(prefix)) { threadCache.delete(threadKey); threadGeneration.set(threadKey, (threadGeneration.get(threadKey) ?? 0) + 1); }
@@ -656,6 +666,27 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       });
     },
     supportsPullRequestTimeline: () => enabled && timelineSupported,
+    supportsPullRequestLabels: () => enabled && prWriteMethods.has("pull_request_label_candidates"),
+    async listPullRequestLabels(input) {
+      if (!enabled || !prWriteMethods.has("pull_request_label_candidates")) return [];
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const key = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
+      const cached = readFreshLru(labelCache, key);
+      if (cached !== undefined) return cached;
+      const generation = timelineGeneration.get(key) ?? 0;
+      const epoch = prWriteEpoch;
+      return coalesced(`pull_request_labels:${key}:${epoch}:${generation}`, async () => {
+        const result = await client.pullRequestLabelCandidates({ ...input, input: {} });
+        if (!result.ok || !result.value?.pullRequestLabelCandidates) return [];
+        const applied = result.value.pullRequestLabelCandidates.candidates
+          .filter((candidate) => candidate.isApplied)
+          .map((candidate) => ({ name: candidate.name, color: candidate.color }));
+        if (prWriteEpoch === epoch && (timelineGeneration.get(key) ?? 0) === generation) {
+          writeLru(labelCache, key, applied, 256);
+        }
+        return applied;
+      });
+    },
     async getPullRequestTimeline(input) {
       if (!enabled || !timelineSupported) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
@@ -722,6 +753,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         (detail) => {
           const key = scopedPrCacheKey(pullRequestKey(summaryToRef(detail.summary)), machineNodeId);
           timelineCache.delete(key);
+          labelCache.delete(key);
           diffCache.clear(); contentsCache.clear();
           timelineGeneration.set(key, (timelineGeneration.get(key) ?? 0) + 1);
           cachePrDetail(detail, undefined, machineNodeId);

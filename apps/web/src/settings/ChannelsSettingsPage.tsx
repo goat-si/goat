@@ -213,9 +213,11 @@ export interface ChannelsSettingsMainProps {
   readonly availableChannels?: ReadonlyArray<SlackChannelOption> | undefined;
   /** Test seam: a Slack port in place of the host client's ([createSlackHostPort]). */
   readonly slackPort?: SlackHostPort | null | undefined;
+  /** When embedded inside SettingsPageShell (Bots & Channels), omit outer page padding/centering so edges align 1:1. */
+  readonly embedded?: boolean | undefined;
 }
 
-export function ChannelsSettingsMain({ channel = null, onOpenChannel, availableBots, availableChannels, slackPort }: ChannelsSettingsMainProps) {
+export function ChannelsSettingsMain({ channel = null, onOpenChannel, availableBots, availableChannels, slackPort, embedded = false }: ChannelsSettingsMainProps) {
   const webT = useWebT();
   const slack = useSlackHost(slackPort);
   const [localChannel, setLocalChannel] = useState<"slack" | null>(null);
@@ -240,29 +242,8 @@ export function ChannelsSettingsMain({ channel = null, onOpenChannel, availableB
             ? slackState.message
             : null;
 
-  return (
-    <div
-      data-settings-page="channels"
-      style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
-        display: "flex",
-        flex: "1 1 0%",
-        justifyContent: "center",
-        minWidth: 0,
-        overflow: "auto",
-      }}
-    >
-      <div
-        style={{
-          boxSizing: "border-box",
-          display: "flex",
-          flexDirection: "column",
-          gap: 20,
-          maxWidth: 1180,
-          padding: "28px 36px 48px",
-          width: "100%",
-        }}
-      >
+  const content = (
+    <>
         <header style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.channels.title")}</h1>
           <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.channels.subtitle")}</p>
@@ -320,6 +301,51 @@ export function ChannelsSettingsMain({ channel = null, onOpenChannel, availableB
             ))}
           </div>
         </section>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div
+        data-settings-page="channels"
+        data-channels-embedded="true"
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 20,
+          minWidth: 0,
+          width: "100%",
+        }}
+      >
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-settings-page="channels"
+      style={{
+        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+        display: "flex",
+        flex: "1 1 0%",
+        justifyContent: "center",
+        minWidth: 0,
+        overflow: "auto",
+      }}
+    >
+      <div
+        style={{
+          boxSizing: "border-box",
+          display: "flex",
+          flexDirection: "column",
+          gap: 20,
+          maxWidth: 720,
+          padding: "28px 28px 48px",
+          width: "100%",
+        }}
+      >
+        {content}
       </div>
     </div>
   );

@@ -1,9 +1,15 @@
-import { HostErrorText } from "../../i18n/HostErrorText";
+// Settings > Memory Live WYSIWYG document editor powered by @tiptap/react + @tiptap/starter-kit.
+// Open editorial canvas: zero raw <textarea>, zero B/I/H2 Word toolbar, zero WYSIWYG/Markdown mode toggle.
+// Preserves Cmd/Ctrl+S, byte cap checks (evaluateFileSize), shrink confirmation, discard guard, and conflict resolution.
+import { EditorContent, useEditor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
 import { useEffect, useRef, useState } from "react";
 import type { MemoryFileKind } from "../../host/memory.ts";
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useWebT } from "../../i18n/index.ts";
 import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { SparklesIcon } from "./memoryIcons.tsx";
+import { markdownToEditorHtml, tiptapDocToMarkdown } from "./memoryMarkdownCodec.ts";
 import { evaluateFileSize, needsShrinkConfirmation } from "./memoryViewModel.ts";
 import "./memoryStyles.css";
 
@@ -53,12 +59,26 @@ export function MemoryEditor({
 }: MemoryEditorProps) {
   const webT = useWebT();
   const [draft, setDraft] = useState(initialContent);
+  const [baseContent, setBaseContent] = useState(initialContent);
   const [localShrinkPrompt, setLocalShrinkPrompt] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
 
-  const updateDraft = (next: string, baseContent = initialContent) => {
+  const baseContentRef = useRef(baseContent);
+  baseContentRef.current = baseContent;
+  const localShrinkRef = useRef(localShrinkPrompt);
+  localShrinkRef.current = localShrinkPrompt;
+  const requireShrinkRef = useRef(requireShrinkConfirm);
+  requireShrinkRef.current = requireShrinkConfirm;
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  const onDismissShrinkRef = useRef(onDismissShrinkPrompt);
+  onDismissShrinkRef.current = onDismissShrinkPrompt;
+
+  const updateDraft = (next: string, nextBase = baseContentRef.current) => {
     setDraft(next);
-    onDirtyChange?.(next !== baseContent);
+    onDirtyChangeRef.current?.(next !== nextBase);
+    if (localShrinkRef.current) setLocalShrinkPrompt(false);
+    if (requireShrinkRef.current) onDismissShrinkRef.current();
   };
 
   const sizeInfo = evaluateFileSize(path, draft, kind);
@@ -68,7 +88,7 @@ export function MemoryEditor({
 
   const attemptSave = () => {
     if (!canSave) return;
-    if (needsShrinkConfirmation(initialContent, draft)) {
+    if (needsShrinkConfirmation(baseContent, draft)) {
       setLocalShrinkPrompt(true);
       return;
     }
@@ -78,7 +98,41 @@ export function MemoryEditor({
   const attemptSaveRef = useRef(attemptSave);
   attemptSaveRef.current = attemptSave;
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Listen for Cmd/Ctrl+S keyboard shortcut while the markdown editor is mounted.
+  const editor = useEditor({
+    extensions: [StarterKit],
+    content: markdownToEditorHtml(initialContent),
+    editable: !saving,
+    editorProps: {
+      attributes: {
+        role: "textbox",
+        "aria-multiline": "true",
+        "aria-label": webT("settings.memory.editor.aria"),
+        "data-memory-editor-canvas": "",
+        class: "memory-wysiwyg-canvas",
+      },
+      handleKeyDown: (_view, event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+          event.preventDefault();
+          attemptSaveRef.current();
+          return true;
+        }
+        return false;
+      },
+    },
+    onUpdate: ({ editor: activeEditor }) => {
+      const nextMarkdown = tiptapDocToMarkdown(activeEditor.getJSON());
+      updateDraft(nextMarkdown);
+    },
+  });
+
+  // oxlint-disable-next-line goat/react-effect-budget -- sync TipTap editable flag with saving state while write is in flight
+  useEffect(() => {
+    if (editor && editor.isEditable !== !saving) {
+      editor.setEditable(!saving);
+    }
+  }, [editor, saving]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Listen for Cmd/Ctrl+S keyboard shortcut while the Live WYSIWYG editor is mounted.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -93,7 +147,11 @@ export function MemoryEditor({
 
   const handleLoadTheirs = () => {
     if (!conflict) return;
-    updateDraft(conflict.currentContent, conflict.currentContent);
+    setBaseContent(conflict.currentContent);
+    baseContentRef.current = conflict.currentContent;
+    setDraft(conflict.currentContent);
+    onDirtyChange?.(false);
+    editor?.commands.setContent(markdownToEditorHtml(conflict.currentContent), { emitUpdate: false });
     setLocalShrinkPrompt(false);
     setCompareOpen(false);
     onDismissShrinkPrompt();
@@ -121,6 +179,7 @@ export function MemoryEditor({
     <section
       aria-label={webT("settings.memory.editor.editing", { path })}
       data-memory-editor=""
+      data-memory-editor-engine="tiptap-wysiwyg"
       style={{
         display: "flex",
         flexDirection: "column",
@@ -170,9 +229,11 @@ export function MemoryEditor({
           <Button disabled={saving} onClick={onCancel}>
             {webT("settings.memory.editor.cancel")}
           </Button>
-          <Button primary disabled={!canSave} onClick={attemptSave}>
-            {saving ? webT("settings.memory.editor.saving") : webT("settings.memory.editor.save")}
-          </Button>
+          <span data-memory-editor-done="">
+            <Button primary disabled={!canSave} onClick={attemptSave}>
+              {saving ? webT("settings.memory.editor.saving") : webT("settings.memory.editor.done")}
+            </Button>
+          </span>
         </div>
       </div>
 
@@ -323,7 +384,7 @@ export function MemoryEditor({
                           padding: "8px 10px",
                           borderRadius: 8,
                           border: "1px solid var(--goat2-border, #ECECEC)",
-                          backgroundColor: "var(--goat2-surface, #FFFFFF)",
+                          backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F7F7F8))",
                           fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
                           fontSize: 12,
                           lineHeight: "17px",
@@ -354,7 +415,7 @@ export function MemoryEditor({
                           padding: "8px 10px",
                           borderRadius: 8,
                           border: "1px solid var(--goat2-border, #ECECEC)",
-                          backgroundColor: "var(--goat2-surface, #FFFFFF)",
+                          backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F7F7F8))",
                           fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
                           fontSize: 12,
                           lineHeight: "17px",
@@ -422,39 +483,24 @@ export function MemoryEditor({
         </div>
       ) : null}
 
-      <textarea
-        aria-label={webT("settings.memory.editor.aria")}
-        data-memory-editor-textarea=""
-        value={draft}
-        disabled={saving}
-        onChange={(event) => {
-          updateDraft(event.target.value);
-          if (localShrinkPrompt) setLocalShrinkPrompt(false);
-          if (requireShrinkConfirm) onDismissShrinkPrompt();
-        }}
-        onKeyDown={(event) => {
-          if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-            event.preventDefault();
-            attemptSave();
-          }
-        }}
-        spellCheck={false}
+      <div
+        data-memory-wysiwyg-shell=""
+        data-over-cap={sizeInfo.overCap ? "true" : undefined}
         style={{
           boxSizing: "border-box",
-          width: "100%",
-          minHeight: 320,
+          display: "flex",
           flex: "1 1 0%",
-          resize: "vertical",
-          padding: "12px 14px",
-          borderRadius: 8,
-          border: `1px solid ${sizeInfo.overCap ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-border-strong, #DADADA)"}`,
-          backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-          color: INK,
-          fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-          fontSize: 12.5,
-          lineHeight: "19px",
+          flexDirection: "column",
+          minHeight: 320,
+          borderRadius: 10,
+          border: `1px solid ${sizeInfo.overCap ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-border, #ECECEC)"}`,
+          backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+          padding: "14px 18px",
+          overflow: "auto",
         }}
-      />
+      >
+        <EditorContent editor={editor} />
+      </div>
 
       <div style={text(12, FAINT)}>{webT("settings.memory.editor.shortcutHint")}</div>
     </section>

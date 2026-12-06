@@ -632,17 +632,28 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
       }),
     );
 
-    let bellButton = host.querySelector<HTMLButtonElement>("[data-thread-sidebar-bell] button");
-    expect(bellButton).not.toBeNull();
-    expect(bellButton?.getAttribute("aria-label")).toBe("Turn off activity view, 2 in Priority");
-    expect(bellButton?.getAttribute("aria-pressed")).toBe("true");
-    expect(bellButton?.hasAttribute("data-pressed")).toBe(true);
-    expect(bellButton?.getAttribute("aria-current")).toBeNull();
+    expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
+    let organizeBtn = host.querySelector<HTMLButtonElement>("[data-sidebar-organize-trigger]");
+    expect(organizeBtn).not.toBeNull();
+    expect(organizeBtn?.getAttribute("aria-label")).toBe("Organize sidebar");
+    expect(organizeBtn?.getAttribute("aria-current")).toBeNull();
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
 
     setUi.mockClear();
+    await act(async () => {
+      organizeBtn?.click();
+      await Promise.resolve();
+    });
+    const groupByRow = document.body.querySelector<HTMLButtonElement>('[data-organize-section="group-by"]');
+    expect(groupByRow).not.toBeNull();
+    await act(async () => {
+      groupByRow?.click();
+      await Promise.resolve();
+    });
+    const projectOption = document.body.querySelector<HTMLButtonElement>('[data-organize-group="project"]');
+    expect(projectOption).not.toBeNull();
     act(() => {
-      bellButton?.click();
+      projectOption?.click();
     });
     expect(onToggleActivity).toHaveBeenCalledTimes(1);
     expect(setUi).not.toHaveBeenCalled();
@@ -664,27 +675,34 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
       }),
     );
 
-    bellButton = host.querySelector<HTMLButtonElement>("[data-thread-sidebar-bell] button");
-    expect(bellButton?.getAttribute("aria-pressed")).toBe("true");
+    organizeBtn = host.querySelector<HTMLButtonElement>("[data-sidebar-organize-trigger]");
+    expect(organizeBtn).not.toBeNull();
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
+    expect(host.querySelector("[data-sidebar-organize-indicator]")).toBeNull();
 
     setUi.mockClear();
     await act(async () => {
-      bellButton?.click();
+      organizeBtn?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-organize-section="group-by"]')?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-organize-group="project"]')?.click();
       await Promise.resolve();
     });
     expect(setUi).not.toHaveBeenCalledWith(expect.objectContaining({ mode: "inbox" }));
-    expect(bellButton?.getAttribute("aria-pressed")).toBe("false");
-    expect(bellButton?.hasAttribute("data-pressed")).toBe(false);
-    expect(bellButton?.getAttribute("aria-label")).toBe("View activity, 2 in Priority");
+    expect(host.querySelector("[data-sidebar-organize-indicator]")).not.toBeNull();
     expect(host.querySelector('[data-sidebar-view="projects"]')).not.toBeNull();
 
-    // Clicking again restores Activity view
+    // Selecting GOAT again restores Activity view
     await act(async () => {
-      bellButton?.click();
+      document.body.querySelector<HTMLButtonElement>('[data-organize-group="goat"]')?.click();
       await Promise.resolve();
     });
-    expect(bellButton?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector("[data-sidebar-organize-indicator]")).toBeNull();
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
   });
 });

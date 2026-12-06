@@ -200,7 +200,15 @@ export const NewThreadHero: typeof Api.NewThreadHero = Hero;
 export { NewThreadToolbar } from "./NewThreadToolbar.tsx";
 export { NewThreadCanvas } from "./NewThreadCanvas.tsx";
 export { NewThreadDetailsToggle } from "./NewThreadDetailsToggle.tsx";
-export { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "./newThreadDraft.ts";
+export {
+  firstHealthyProviderSelection,
+  readPersistedLastUsedModel,
+  resetNewThreadWorkspace,
+  setRemoteNewThreadOptions,
+  targetNewThreadMachine,
+  useLastUsedModelSelection,
+  writePersistedLastUsedModel,
+} from "./newThreadDraft.ts";
 export { V1CommandPalette } from "./palette/V1CommandPalette.tsx";
 export { ProjectCloneToastCoordinator as V1ProjectCloneToastCoordinator } from "../../components/ProjectCloneToastCoordinator";
 export { setHostProjectClones } from "../state/projectClones";

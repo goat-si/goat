@@ -54,6 +54,8 @@ import { remoteActionDetail } from "../../../../host/remoteAction.ts";
 import { useRemoteThreadCommands } from "../../../../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
+import { ThreadSidebarArchivedView, ThreadSidebarFlatView, ThreadSidebarStatusView } from "./ThreadSidebarGroupedViews.tsx";
+import { resolveSidebarGroupMode, useSidebarArchivedOnly, useSidebarExtraGroupMode } from "./sidebarOrganizeState.ts";
 import { SidebarRowItem, useClosedLaunchGroups } from "./SidebarRowItem.tsx";
 import { SidebarThreadUndoNotice } from "../../components/sidebar/SidebarThreadUndoNotice.tsx";
 import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider } from "./ThreadSidebarVirtualList.tsx";
@@ -191,7 +193,11 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const sidebarThreadSortOrder = useClientSettings((s) => s.sidebarThreadSortOrder);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const projectsSidebarEnabled = useClientSettings((s) => s.projectsSidebarEnabled);
-  const isProjectsView = (props.sidebarView ?? (projectsSidebarEnabled ? "projects" : "activity")) === "projects";
+  const extraGroupMode = useSidebarExtraGroupMode();
+  const archivedOnly = useSidebarArchivedOnly();
+  const baseSidebarView = props.sidebarView ?? (projectsSidebarEnabled ? "projects" : "activity");
+  const effectiveGroupMode = resolveSidebarGroupMode(baseSidebarView === "projects", extraGroupMode);
+  const isGroupedNonActivity = effectiveGroupMode !== "goat";
   const hostProjects = environmentProjectsOf(props.projects ?? NO_PROJECTS);
   const projectGroups = sidebarProjectGroupsOf(hostProjects, {
     grouping: projectGroupingSettings,
@@ -329,15 +335,18 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const searchResultsKey = `${searchResultIds.join("\n")}\0${threadSearch.query}\0${[...searchResultFinds.entries()].map(([id, f]) => `${id}:${f.query}:${f.start?.entryId ?? ""}`).join("|")}`;
   useLayoutEffect(() => { publishThreadSidebarResults(searchResultIds, searchResultFinds); }, [searchResultsKey]);
 
+  // Grouped views without a Priority section (Project, Status, None) isolate ALL non-snoozed pinned roots into Pinned
+  // via partition.allSortedPins (maintained incrementally in sidebarPartitionCache.ts with O(1) read here).
+  const activeSortedPins = isGroupedNonActivity ? partition.allSortedPins : sortedPins;
   // v1 setOptimisticDrop (Sidebar.tsx:1840-1858): a dropped order holds until every written key is on its card (or
   // the thread left Pinned), and drops back when a write is refused.
   const pinDropLanded =
     pinDrop !== null &&
     [...pinDrop.assigned].every(([key, orderKey]) => {
-      const row = sortedPins.find((thread) => keyOf(thread) === key);
+      const row = activeSortedPins.find((thread) => keyOf(thread) === key);
       return row === undefined || row.pinOrderKey === orderKey;
     });
-  const pinnedRows = pinDrop !== null && !pinDropLanded ? heldPinOrder(sortedPins, pinDrop.order) : sortedPins;
+  const pinnedRows = pinDrop !== null && !pinDropLanded ? heldPinOrder(activeSortedPins, pinDrop.order) : activeSortedPins;
   // v1 Sidebar.tsx:467-469: a closed shelf still lists the open thread.
   const visibleSnoozed = props.snoozedOpen ? snoozedRows : snoozedRows.filter((thread) => keyOf(thread) === activeRootKey);
 
@@ -381,7 +390,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
   // The same keys keep the same array and collision function (PERF-P0-05): dnd-kit's SortableContext and DndContext
   // hand every row a new context value when either changes, which re-rendered every row on each card frame.
-  const pinnedSortableKeys = (isProjectsView || virtualized ? pinnedRows : pinnedWindow.shown).map(keyOf).join("\n");
+  const pinnedSortableKeys = (isGroupedNonActivity || virtualized ? pinnedRows : pinnedWindow.shown).map(keyOf).join("\n");
   const pinnedSortable = useMemo(() => (pinnedSortableKeys === "" ? [] : pinnedSortableKeys.split("\n")), [pinnedSortableKeys]);
   // Only another shown pinned row is a target: every other row is a sortable that never drags (GOAT 2 has no drag
   // into or out of Pinned yet).
@@ -727,25 +736,26 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     });
   };
   // Unread is a bold title (structure/71 O-4); virtualized roots use data-goat2-unread in sidebar.css (O(1)),
-  // keeping per-row CSS only for non-virtualized rows or expanded nested launch-group children.
+  // grouped views emit bounded rules only for their windowed rows, and Activity non-virtualized mode checks only drawn rows.
   const unreadRules = (() => {
-    if (!isProjectsView && virtualized && fold.childrenByParentKey.size === 0) return "";
-    const drawnKeys = new Set<string>();
-    const drawn = (thread: EnvironmentThreadShell, includeSelf: boolean) => {
+    if (archivedOnly || isGroupedNonActivity || (virtualized && fold.childrenByParentKey.size === 0)) return "";
+    const unreadKeys: string[] = [];
+    const seen = new Set<string>();
+    const visit = (thread: EnvironmentThreadShell, includeSelf: boolean) => {
       const key = keyOf(thread);
       if (includeSelf) {
-        if (drawnKeys.has(key)) return;
-        drawnKeys.add(key);
+        if (seen.has(key)) return;
+        seen.add(key);
+        if (cardByKey.get(key)?.unread === true) unreadKeys.push(key);
       }
       if (fold.childrenByParentKey.has(key) && groups.isExpanded(key)) {
-        for (const child of shownChildrenOf(key)) drawn(child, true);
+        for (const child of shownChildrenOf(key)) visit(child, true);
       }
     };
-    for (const root of isProjectsView ? fold.roots : renderedRoots) drawn(root, isProjectsView || !virtualized);
-    if (drawnKeys.size === 0) return "";
-    return shells
-      .filter((t) => drawnKeys.has(keyOf(t)) && cardByKey.get(keyOf(t))?.unread === true)
-      .map((t) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(keyOf(t)) + '"] span[dir] { font-weight: 600; }')
+    for (const root of renderedRoots) visit(root, !virtualized);
+    if (unreadKeys.length === 0) return "";
+    return unreadKeys
+      .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
       .join("\n");
   })();
   const searchHighlightedIndex = activeResultIndex(search);
@@ -822,7 +832,18 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         />
       ) : (
       <SortableContext items={pinnedSortable} strategy={verticalListSortingStrategy}>
-        {isProjectsView ? (
+        {archivedOnly ? (
+          <ThreadSidebarArchivedView
+            hostClient={hostClient}
+            fallbackCards={cards}
+            activeThreadId={activeThreadId}
+            scopedKeys={scopedKeys}
+            projectLookup={projectLookup}
+            sidebarThreadSortOrder={sidebarThreadSortOrder}
+            onOpenThread={props.onOpenThread}
+            onError={props.onError}
+          />
+        ) : effectiveGroupMode === "project" ? (
           <ThreadSidebarProjectsView
             roots={fold.roots}
             pinnedRows={pinnedRows}
@@ -845,6 +866,38 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             onAddProject={props.onAddProject}
             onError={props.onError}
           />
+        ) : effectiveGroupMode === "status" ? (
+          <ThreadSidebarStatusView
+            roots={fold.roots}
+            pinnedRows={pinnedRows}
+            snoozedRows={snoozedRows}
+            snoozedOpen={props.snoozedOpen}
+            onSnoozedOpenChange={props.onSnoozedOpenChange}
+            rankOf={partition.rankOf}
+            cardByKey={cardByKey}
+            activeRootKey={activeRootKey}
+            sidebarThreadSortOrder={sidebarThreadSortOrder}
+            nowMs={nowMs}
+            keyOf={keyOf}
+            sectionOf={(thread) => sectionByKey.get(keyOf(thread)) ?? "settled"}
+            renderRow={renderRow}
+          />
+        ) : effectiveGroupMode === "none" ? (
+          <ThreadSidebarFlatView
+            roots={fold.roots}
+            pinnedRows={pinnedRows}
+            snoozedRows={snoozedRows}
+            snoozedOpen={props.snoozedOpen}
+            onSnoozedOpenChange={props.onSnoozedOpenChange}
+            rankOf={partition.rankOf}
+            cardByKey={cardByKey}
+            activeRootKey={activeRootKey}
+            sidebarThreadSortOrder={sidebarThreadSortOrder}
+            nowMs={nowMs}
+            keyOf={keyOf}
+            sectionOf={(thread) => sectionByKey.get(keyOf(thread)) ?? "settled"}
+            renderRow={renderRow}
+          />
         ) : virtualModel !== null ? (
           <ThreadSidebarVirtualList
             rowLayout={rowLayout}
@@ -863,7 +916,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             extraData={{ rowLayout, launchGroups: [...fold.childrenByParentKey.keys()].map((key) => [key, groups.isExpanded(key), shownChildrenOf(key).map(keyOf)]), activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
           />
         ) : (
-        <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px">
+        <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">
+          {/* Pinned sits at the very top, BEFORE Priority (PRD §8.4). */}
+          {pinnedRows.length > 0 ? (
+            <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-foreground">{tl("sidebar.list.pinned")}</span></li>
+          ) : null}
+          {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
+          {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
           {priorityRows.length > 0 ? (
             <SidebarPriorityHeader
               key="priority-header"
@@ -876,12 +935,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           ) : null}
           {priorityWindow.shown.map((thread) => renderRow(thread, "priority"))}
           {priorityWindow.hidden > 0 ? <ShowMoreRow id="priority:more" count={priorityWindow.next} onClick={() => setPriorityCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
-          {/* Pinned comes after Priority, as v1 lists them (Sidebar.tsx:3131-3208). */}
-          {pinnedRows.length > 0 ? (
-            <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-foreground">{tl("sidebar.list.pinned")}</span></li>
-          ) : null}
-          {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
-          {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
           {activeRows.map((thread) => renderRow(thread, "active"))}
           <SidebarSectionHeader
             key="settled-shelf-header"
@@ -908,7 +961,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       </SortableContext>
       )}
     </DndContext>
-    {isSearching || isProjectsView ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}
+    {isSearching || isGroupedNonActivity || archivedOnly ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}
     {/* v1's Custom snooze dialog, mounted once for every sidebar row's context menu. */}
     <CustomSnoozeDialogHost />
     </InThreadSidebar>

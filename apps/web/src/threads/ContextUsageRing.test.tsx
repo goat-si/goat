@@ -85,6 +85,15 @@ describe("ContextUsageRing", () => {
 
     const btn = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
     expect(btn?.getAttribute("aria-label")).toBe("Context window 25% used");
+    expect(btn?.style.width).toBe("24px");
+    expect(btn?.style.height).toBe("24px");
+    const svg = btn?.querySelector("svg");
+    expect(svg?.getAttribute("width")).toBe("14");
+    expect(svg?.getAttribute("height")).toBe("14");
+    expect(svg?.getAttribute("viewBox")).toBe("0 0 16 16");
+    const trackCircle = svg?.querySelector("circle");
+    expect(trackCircle?.getAttribute("r")).toBe("5.75");
+    expect(trackCircle?.getAttribute("stroke-width")).toBe("1.75");
 
     act(() => btn!.click());
     const popover = document.querySelector("[data-context-usage-popover]");

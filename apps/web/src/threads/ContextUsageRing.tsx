@@ -138,7 +138,7 @@ export function ContextUsageRing(props: {
   const summary = summarizeContextUsage(props.usage, props.fallbackMaxTokens);
   const unreported = props.unreportedMessage ?? t("context.unreported");
 
-  const radius = 9.75;
+  const radius = 5.75;
   const circumference = 2 * Math.PI * radius;
   const normalizedPct = summary?.usedPercentage ?? 0;
   const dashOffset = circumference * (1 - normalizedPct / 100);
@@ -174,25 +174,25 @@ export function ContextUsageRing(props: {
           alignItems: "center",
           background: "transparent",
           border: 0,
-          borderRadius: 8,
+          borderRadius: 6,
           cursor: "pointer",
           display: "inline-flex",
-          height: 28,
+          height: 24,
           justifyContent: "center",
           padding: 0,
-          width: 28,
+          width: 24,
         }}
       >
-        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style={{ transform: "rotate(-90deg)" }}>
-          <circle cx="12" cy="12" r={radius} fill="none" stroke={trackStroke} strokeWidth="3" />
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ transform: "rotate(-90deg)" }}>
+          <circle cx="8" cy="8" r={radius} fill="none" stroke={trackStroke} strokeWidth="1.75" />
           {summary !== null && summary.usedPercentage !== null ? (
             <circle
-              cx="12"
-              cy="12"
+              cx="8"
+              cy="8"
               r={radius}
               fill="none"
               stroke={progressStroke}
-              strokeWidth="3"
+              strokeWidth="1.75"
               strokeLinecap="round"
               strokeDasharray={circumference}
               strokeDashoffset={dashOffset}

@@ -56,8 +56,8 @@ export {
 const WIDE_PAGE_COLUMN: CSSProperties = {
   boxSizing: "border-box",
   width: "100%",
-  maxWidth: 960,
-  padding: "28px 32px 48px",
+  maxWidth: 720,
+  padding: "28px 28px 48px",
   display: "flex",
   flexDirection: "column",
   gap: 18,

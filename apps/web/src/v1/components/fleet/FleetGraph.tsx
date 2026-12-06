@@ -33,8 +33,8 @@ import {
   UNKNOWN_FLEET_CONNECTION,
   type FleetConnection,
 } from "./fleetConnection";
+import { ProviderDriverKind } from "@goat/contracts";
 import { FleetConnectionGlyph } from "./FleetConnectionGlyph";
-import { providerInstanceInitials } from "@goat/client-runtime/state/provider-instance-display";
 import {
   rubberBand,
   stepSpring,
@@ -670,19 +670,20 @@ export const FleetGraph = memo(function FleetGraph(props: {
                         work.reported > 0 && work.running + work.attention === 0 ? "2 3" : undefined
                       }
                     />
-                    {(data?.driver
-                      ? renderProviderGlyph({ driverKind: data.driver, x: -7, y: -7, size: 14 })
-                      : null) ?? (
+                    {data ? (
+                      renderProviderGlyph({
+                        driverKind: data.driver ?? ProviderDriverKind.make("unknown"),
+                        x: -7,
+                        y: -7,
+                        size: 14,
+                      })
+                    ) : (
                       <text
                         y={3.5}
                         textAnchor="middle"
                         className="fill-foreground text-4xs font-semibold"
                       >
-                        {data
-                          ? data.driver
-                            ? providerInstanceInitials(data.label)
-                            : "?"
-                          : "+" + agent.layout.aggregate!.count}
+                        {"+" + agent.layout.aggregate!.count}
                       </text>
                     )}
                     <text

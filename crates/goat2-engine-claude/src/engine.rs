@@ -791,6 +791,9 @@ struct State {
     live_subagent_tasks: std::collections::BTreeSet<String>,
     /// Subagent tasks already finished; a late task_started for one does not revive it.
     finished_subagent_tasks: std::collections::BTreeSet<String>,
+    /// Bounded live activity traces per Claude native subagent (`tool_use_id`), used for
+    /// `read_subagent_detail` and duration/model projection.
+    subagent_traces: HashMap<String, SubagentTrace>,
     ordinal: u32,
     exited: bool,
     shutting_down: bool,
@@ -815,6 +818,182 @@ struct State {
     prompt_effort: Option<String>,
     /// Context windows Claude reported per API model id (v1 `createClaudeReportedContext`).
     reported_windows: HashMap<String, u64>,
+}
+
+const MAX_SUBAGENT_TRACES: usize = 256;
+const MAX_SUBAGENT_STEPS: usize = 128;
+
+#[derive(Debug, Clone)]
+struct SubagentTraceStep {
+    kind: goat2_contracts::SubagentStepKind,
+    at_ms: i64,
+    model: Option<String>,
+    text: Option<String>,
+    tools: Vec<String>,
+    error: bool,
+}
+
+#[derive(Debug, Clone)]
+struct SubagentTrace {
+    started_ms: i64,
+    last_ms: i64,
+    model: Option<String>,
+    result: Option<String>,
+    steps: Vec<SubagentTraceStep>,
+    truncated: bool,
+}
+
+fn sanitize_subagent_name(raw: &str, max_utf16: usize) -> Option<String> {
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut last_space = false;
+    for ch in raw.chars() {
+        let mapped = if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
+            ' '
+        } else {
+            ch
+        };
+        if mapped.is_whitespace() {
+            if out.is_empty() || last_space {
+                continue;
+            }
+            if used + 1 > max_utf16 {
+                break;
+            }
+            out.push(' ');
+            used += 1;
+            last_space = true;
+        } else {
+            let w = mapped.len_utf16();
+            if used + w > max_utf16 {
+                break;
+            }
+            out.push(mapped);
+            used += w;
+            last_space = false;
+        }
+    }
+    let trimmed = out.trim().to_owned();
+    (!trimmed.is_empty() && trimmed.encode_utf16().count() <= max_utf16).then_some(trimmed)
+}
+
+fn cut_subagent_step_text(text: &str) -> (String, bool) {
+    let max = goat2_contracts::limits::SUBAGENT_STEP_TEXT_MAX_UTF16;
+    if text.encode_utf16().count() <= max {
+        return (text.to_owned(), false);
+    }
+    let marker = goat2_contracts::limits::TOOL_OUTPUT_TRUNCATED_MARKER;
+    let budget = max.saturating_sub(marker.encode_utf16().count());
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let w = ch.len_utf16();
+        if used + w > budget {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out.push_str(marker);
+    (out, true)
+}
+
+impl SubagentTrace {
+    fn new(started_ms: i64, model: Option<String>, prompt: Option<&str>) -> Self {
+        let mut steps = Vec::new();
+        let mut truncated = false;
+        if let Some(prompt) = prompt.map(str::trim).filter(|p| !p.is_empty()) {
+            let (text, cut) = cut_subagent_step_text(prompt);
+            truncated |= cut;
+            steps.push(SubagentTraceStep {
+                kind: goat2_contracts::SubagentStepKind::Input,
+                at_ms: started_ms,
+                model: None,
+                text: Some(text),
+                tools: Vec::new(),
+                error: false,
+            });
+        }
+        Self {
+            started_ms,
+            last_ms: started_ms,
+            model,
+            result: None,
+            steps,
+            truncated,
+        }
+    }
+
+    fn push_step(&mut self, step: SubagentTraceStep) {
+        self.last_ms = self.last_ms.max(step.at_ms);
+        if self.steps.len() >= MAX_SUBAGENT_STEPS {
+            self.steps.remove(0);
+            self.truncated = true;
+        }
+        self.steps.push(step);
+    }
+
+    fn to_detail(&self, scrub: &dyn Fn(&str) -> String) -> goat2_engine_api::SubagentDetail {
+        use goat2_contracts::{
+            SubagentActivity, SubagentStep, limits::SUBAGENT_ACTIVITY_MAX_BYTES,
+        };
+        let mut total = 32usize;
+        let mut steps = Vec::new();
+        let mut truncated = self.truncated;
+        for step in self.steps.iter().rev() {
+            let text = step.text.as_deref().map(|t| {
+                let s = scrub(t);
+                let (bounded, cut) = cut_subagent_step_text(&s);
+                if cut {
+                    truncated = true;
+                }
+                bounded
+            });
+            let tools: Vec<String> = step
+                .tools
+                .iter()
+                .take(16)
+                .filter_map(|t| sanitize_subagent_name(&scrub(t), 200))
+                .collect();
+            let at = serde_json::from_value(Value::String(util::rfc3339_ms(step.at_ms))).ok();
+            let kept = SubagentStep {
+                kind: step.kind.clone(),
+                at,
+                model: step
+                    .model
+                    .as_deref()
+                    .and_then(|m| sanitize_subagent_name(m, 200)),
+                text,
+                tools: (!tools.is_empty()).then_some(tools),
+                error: step.error.then_some(true),
+            };
+            let Ok(bytes) = serde_json::to_vec(&kept) else {
+                truncated = true;
+                continue;
+            };
+            if total + bytes.len() + 1 > SUBAGENT_ACTIVITY_MAX_BYTES {
+                truncated = true;
+                break;
+            }
+            total += bytes.len() + 1;
+            steps.push(kept);
+        }
+        if steps.len() < self.steps.len() {
+            truncated = true;
+        }
+        steps.reverse();
+        let duration_ms =
+            (self.last_ms > self.started_ms).then(|| (self.last_ms - self.started_ms) as u64);
+        goat2_engine_api::SubagentDetail {
+            activity: SubagentActivity { steps, truncated },
+            result: self.result.as_deref().map(scrub),
+            model: self
+                .model
+                .as_deref()
+                .and_then(|m| sanitize_subagent_name(m, 200)),
+            duration_ms,
+        }
+    }
 }
 
 struct Process {
@@ -1356,6 +1535,7 @@ async fn start_session_parts(
             background_commands: std::collections::BTreeSet::new(),
             live_subagent_tasks: std::collections::BTreeSet::new(),
             finished_subagent_tasks: std::collections::BTreeSet::new(),
+            subagent_traces: HashMap::new(),
             ordinal: 0,
             exited: false,
             shutting_down: false,
@@ -2063,7 +2243,7 @@ impl Inner {
                 title: None,
                 progress: None,
             });
-            let body = self.subagent_body(&tool_use_id, &subagent.call, None);
+            let body = self.subagent_body(&mut state, &tool_use_id, &subagent.call, None);
             let item = self.item(
                 &mut state,
                 &subagent.turn_id,
@@ -2319,8 +2499,18 @@ impl Inner {
             "assistant" if protocol::parent_tool_use_id(message).is_none() => {
                 self.on_assistant(state, message)
             }
+            "assistant" => {
+                if let Some(parent_id) = protocol::parent_tool_use_id(message) {
+                    self.on_subagent_assistant(state, parent_id, message);
+                }
+            }
             "user" if protocol::parent_tool_use_id(message).is_none() => {
                 self.on_user(state, message)
+            }
+            "user" => {
+                if let Some(parent_id) = protocol::parent_tool_use_id(message) {
+                    self.on_subagent_user(state, parent_id, message);
+                }
             }
             "result" if self.is_wake_result(state, message) => {
                 // A background wake Claude ran inside this turn (before its queued prompt, or as a
@@ -2907,7 +3097,7 @@ impl Inner {
             && let Some(subagent) = state.async_subagents.remove(&tool_use_id)
         {
             let turn_id = subagent.turn_id;
-            let body = self.subagent_body(&tool_use_id, &subagent.call, progress);
+            let body = self.subagent_body(state, &tool_use_id, &subagent.call, progress);
             let item = self.item(
                 state,
                 &turn_id,
@@ -2920,8 +3110,143 @@ impl Inner {
         }
     }
 
+    fn ensure_subagent_trace<'a>(
+        state: &'a mut State,
+        tool_use_id: &str,
+        model: Option<String>,
+        prompt: Option<&str>,
+    ) -> &'a mut SubagentTrace {
+        if !state.subagent_traces.contains_key(tool_use_id) {
+            if state.subagent_traces.len() >= MAX_SUBAGENT_TRACES
+                && let Some(oldest) = state
+                    .subagent_traces
+                    .iter()
+                    .min_by_key(|(_, trace)| trace.started_ms)
+                    .map(|(id, _)| id.clone())
+            {
+                state.subagent_traces.remove(&oldest);
+            }
+            state.subagent_traces.insert(
+                tool_use_id.to_owned(),
+                SubagentTrace::new(util::now_ms(), model.clone(), prompt),
+            );
+        }
+        let trace = state
+            .subagent_traces
+            .get_mut(tool_use_id)
+            .expect("inserted trace");
+        if trace.model.is_none() && model.is_some() {
+            trace.model = model;
+        }
+        trace
+    }
+
+    fn on_subagent_assistant(&self, state: &mut State, parent_id: &str, message: &Value) {
+        let msg = message.get("message");
+        let model = msg
+            .and_then(|m| m.get("model"))
+            .and_then(Value::as_str)
+            .and_then(|m| sanitize_subagent_name(m, 200));
+        let mut texts = Vec::new();
+        let mut tools = Vec::new();
+        if let Some(blocks) = msg.and_then(|m| m.get("content")).and_then(Value::as_array) {
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(t) = block
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            texts.push(t.to_owned());
+                        }
+                    }
+                    Some("tool_use") => {
+                        if let Some(name) = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .and_then(|n| sanitize_subagent_name(n, 200))
+                        {
+                            tools.push(name);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let now = util::now_ms();
+        let trace = Self::ensure_subagent_trace(state, parent_id, model.clone(), None);
+        if let Some(m) = &model {
+            trace.model = Some(m.clone());
+        }
+        let joined = texts.join("\n");
+        if joined.is_empty() && tools.is_empty() {
+            trace.last_ms = trace.last_ms.max(now);
+            return;
+        }
+        let text = (!joined.is_empty()).then(|| {
+            let (bounded, cut) = cut_subagent_step_text(&joined);
+            if cut {
+                trace.truncated = true;
+            }
+            bounded
+        });
+        let step_model = trace.model.clone();
+        trace.push_step(SubagentTraceStep {
+            kind: goat2_contracts::SubagentStepKind::Model,
+            at_ms: now,
+            model: step_model,
+            text,
+            tools,
+            error: false,
+        });
+    }
+
+    fn on_subagent_user(&self, state: &mut State, parent_id: &str, message: &Value) {
+        let Some(blocks) = message
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array)
+        else {
+            return;
+        };
+        let now = util::now_ms();
+        let trace = Self::ensure_subagent_trace(state, parent_id, None, None);
+        for block in blocks {
+            if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                continue;
+            }
+            let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+            let raw = block
+                .get("content")
+                .map(items::tool_result_text)
+                .unwrap_or_default();
+            let trimmed = raw.trim();
+            if trimmed.is_empty() && !is_error {
+                continue;
+            }
+            let text = (!trimmed.is_empty()).then(|| {
+                let (bounded, cut) = cut_subagent_step_text(trimmed);
+                if cut {
+                    trace.truncated = true;
+                }
+                bounded
+            });
+            trace.push_step(SubagentTraceStep {
+                kind: goat2_contracts::SubagentStepKind::ToolOutput,
+                at_ms: now,
+                model: None,
+                text,
+                tools: Vec::new(),
+                error: is_error,
+            });
+        }
+    }
+
     fn subagent_body(
         &self,
+        state: &mut State,
         tool_use_id: &str,
         call: &ToolCall,
         result: Option<String>,
@@ -2933,6 +3258,25 @@ impl Inner {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        let input_model = call
+            .input
+            .get("model")
+            .and_then(Value::as_str)
+            .and_then(|m| sanitize_subagent_name(m, 200));
+        let now = util::now_ms();
+        let trace = Self::ensure_subagent_trace(
+            state,
+            tool_use_id,
+            input_model.clone(),
+            (!prompt.is_empty()).then_some(prompt.as_str()),
+        );
+        trace.last_ms = trace.last_ms.max(now);
+        if result.is_some() {
+            trace.result = result.clone();
+        }
+        let model = trace.model.clone().or(input_model);
+        let duration_ms =
+            (trace.last_ms > trace.started_ms).then(|| (trace.last_ms - trace.started_ms) as u64);
         TurnItemBody::Subagent {
             subagent_id: tool_use_id.to_string(),
             origin: SubagentOrigin::ProviderNative,
@@ -2940,8 +3284,8 @@ impl Inner {
             provider_instance_id: self.provider_instance_id.clone(),
             child_thread_id: None,
             child_session_id: None,
-            model: None,
-            duration_ms: None,
+            model,
+            duration_ms,
             prompt,
             progress: call
                 .input
@@ -3168,6 +3512,17 @@ impl Inner {
                         );
                         self.complete(state, &turn_id, item, Some(tool_id));
                     }
+                    if items::is_subagent_tool(name) {
+                        let input_model = input
+                            .get("model")
+                            .and_then(Value::as_str)
+                            .and_then(|m| sanitize_subagent_name(m, 200));
+                        let prompt = input
+                            .get("prompt")
+                            .or_else(|| input.get("description"))
+                            .and_then(Value::as_str);
+                        Self::ensure_subagent_trace(state, tool_id, input_model, prompt);
+                    }
                     if let Some(turn) = state.turn.as_mut() {
                         let started = turn.tools.get(tool_id).and_then(|c| c.started.clone());
                         turn.tools.insert(
@@ -3345,7 +3700,12 @@ impl Inner {
                 );
                 return;
             }
-            let body = self.subagent_body(tool_id, &call, Some(items::subagent_result_text(&text)));
+            let body = self.subagent_body(
+                state,
+                tool_id,
+                &call,
+                Some(items::subagent_result_text(&text)),
+            );
             self.emit(EngineEvent::SubagentUpdate {
                 turn_id: Some(turn_id.clone()),
                 subagent_id: tool_id.to_string(),
@@ -4605,6 +4965,24 @@ impl ClaudeSession {
 
 #[async_trait]
 impl EngineSession for ClaudeSession {
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
+        let trace = {
+            let Ok(state) = self.inner.state.lock() else {
+                return Ok(None);
+            };
+            state.subagent_traces.get(item_id).cloned()
+        };
+        Ok(trace.map(|trace| {
+            trace.to_detail(&|text| {
+                let scrubbed = self.inner.tool_redaction.scrub_output_text(text);
+                self.inner.redact_secrets(&scrubbed)
+            })
+        }))
+    }
+
     async fn native_skill_snapshot(
         &self,
     ) -> Result<Option<std::sync::Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
@@ -6376,6 +6754,7 @@ mod tool_redaction_tests {
                 background_commands: std::collections::BTreeSet::new(),
                 live_subagent_tasks: std::collections::BTreeSet::new(),
                 finished_subagent_tasks: std::collections::BTreeSet::new(),
+                subagent_traces: HashMap::new(),
                 ordinal: 0,
                 exited: false,
                 shutting_down: false,
@@ -7812,4 +8191,55 @@ fn elicitation_answers_to_content(
         out.insert(key.clone(), coerced);
     }
     out
+}
+
+#[cfg(test)]
+mod subagent_trace_tests {
+    use super::*;
+
+    #[test]
+    fn claude_subagent_trace_captures_model_steps_duration_and_redacts() {
+        let mut trace = SubagentTrace::new(
+            1_795_953_000_000,
+            sanitize_subagent_name("claude-sonnet-4-5", 200),
+            Some("Audit secret-token-xyz"),
+        );
+        trace.push_step(SubagentTraceStep {
+            kind: goat2_contracts::SubagentStepKind::Model,
+            at_ms: 1_795_953_002_000,
+            model: Some("claude-sonnet-4-5".into()),
+            text: Some("Inspecting files".into()),
+            tools: vec!["Read".into()],
+            error: false,
+        });
+        trace.push_step(SubagentTraceStep {
+            kind: goat2_contracts::SubagentStepKind::ToolOutput,
+            at_ms: 1_795_953_004_000,
+            model: None,
+            text: Some("saw secret-token-xyz".into()),
+            tools: Vec::new(),
+            error: false,
+        });
+        trace.result = Some("Finished with secret-token-xyz".into());
+
+        let detail = trace.to_detail(&|s| s.replace("secret-token-xyz", "[REDACTED]"));
+        assert_eq!(detail.model.as_deref(), Some("claude-sonnet-4-5"));
+        assert_eq!(detail.duration_ms, Some(4_000));
+        assert_eq!(detail.result.as_deref(), Some("Finished with [REDACTED]"));
+        assert_eq!(detail.activity.steps.len(), 3);
+        assert!(
+            detail.activity.steps[0]
+                .text
+                .as_deref()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+        assert!(
+            detail.activity.steps[2]
+                .text
+                .as_deref()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+    }
 }

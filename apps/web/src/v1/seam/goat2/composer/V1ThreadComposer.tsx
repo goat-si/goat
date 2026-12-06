@@ -396,20 +396,24 @@ export function V1ThreadComposer(props: {
   const boundaryStyle: CSSProperties =
     variant === "bot"
       ? {
-          backgroundColor: "var(--background)",
+          backgroundColor: "transparent",
           boxSizing: "border-box",
-          paddingBottom: 18,
+          paddingBottom: 20,
           paddingInline: "var(--goat2-bot-gutter, clamp(12px, 3.5cqi, 24px))",
-          paddingTop: 10,
+          paddingTop: 6,
+          position: "relative",
           width: "100%",
+          zIndex: 30,
           ["--chat-content-max-width" as string]: "40.75rem",
         }
       : {
-          backgroundColor: "var(--background)",
+          backgroundColor: "transparent",
           boxSizing: "border-box",
           paddingBottom: 20,
           paddingInline: "var(--goat2-chat-gutter, clamp(16px, 4.5cqi, 48px))",
-          paddingTop: 8,
+          paddingTop: 6,
+          position: "relative",
+          zIndex: 30,
         };
 
   return (
@@ -455,7 +459,7 @@ export function V1ThreadComposer(props: {
                       onDragLeave={canDropFilesOrFolders || canDropThreadContext ? handleDragLeave : undefined}
                       onDrop={canDropFilesOrFolders || canDropThreadContext ? handleDrop : undefined}
                       className={cn(
-                        "rounded-2xl transition-[background-color] duration-200",
+                        "rounded-[14px] transition-[background-color] duration-90",
                         "data-[thread-context-over=true]:bg-accent/45 data-[thread-context-over=true]:ring-1 data-[thread-context-over=true]:ring-inset data-[thread-context-over=true]:ring-primary/70",
                         dragOver && "bg-accent/45 ring-1 ring-inset ring-primary/70",
                       )}
@@ -463,7 +467,7 @@ export function V1ThreadComposer(props: {
                       {props.drawer}
                       <div
                         data-chat-composer-body="true"
-                        className="relative cursor-text px-3 pb-2 sm:px-4 pt-3.5 sm:pt-4"
+                        className="relative cursor-text px-3 pb-1.5 sm:px-3.5 pt-3 sm:pt-3.5"
                       >
                         {canAttach ? (
                           <ComposerSnapShotDeliveryTarget onCaptured={handleSnapShotCaptured} />
@@ -487,11 +491,11 @@ export function V1ThreadComposer(props: {
                       <div
                         data-chat-composer-footer="true"
                         className={cn(
-                          "flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 [--composer-control-text-scale:0.8] sm:ps-2.5 sm:pe-4",
+                          "flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.5 pe-2 pb-1.5 [--composer-control-text-scale:0.8]",
                           // Progressive narrow-width compacting matching GOAT 1's ComposerControlsBar (<=560px: mode & effort to icon-only; <=420px: model label to icon-only).
                           "@max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:pointer-events-none @max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:invisible @max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:absolute @max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:w-max @max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:max-w-none",
                           "@max-[560px]/composer-surface:[&_[data-model-effort-label]]:sr-only @max-[560px]/composer-surface:[&_[data-model-effort-icon]]:block! @max-[560px]/composer-surface:[&_[data-model-effort]]:px-1.5!",
-                          "@max-[420px]/composer-surface:ps-1 @max-[420px]/composer-surface:pe-2 @max-[420px]/composer-surface:[&_[data-model-chip-label]]:hidden! @max-[420px]/composer-surface:[&_[data-model-chip-frame]]:gap-0! @max-[420px]/composer-surface:[&_[data-model-chip-frame]]:px-1.5! @max-[420px]/composer-surface:[&_[data-resting-controls-spacer]]:min-w-1 @max-[420px]/composer-surface:[&_[data-chat-composer-actions=right]]:gap-1",
+                          "@max-[420px]/composer-surface:ps-1 @max-[420px]/composer-surface:pe-1.5 @max-[420px]/composer-surface:[&_[data-model-chip-label]]:hidden! @max-[420px]/composer-surface:[&_[data-model-chip-frame]]:gap-0! @max-[420px]/composer-surface:[&_[data-model-chip-frame]]:px-1.5! @max-[420px]/composer-surface:[&_[data-resting-controls-spacer]]:min-w-1 @max-[420px]/composer-surface:[&_[data-chat-composer-actions=right]]:gap-0.5",
                         )}
                       >
                         {props.showAttach !== false ? (
@@ -522,7 +526,7 @@ export function V1ThreadComposer(props: {
                         <div
                           data-chat-composer-controls="left"
                           data-chat-composer-footer-controls="true"
-                          className="relative -m-1 flex min-w-0 flex-1 items-center gap-1 p-1 ms-0"
+                          className="relative -m-1 flex min-w-0 flex-1 items-center gap-0 p-1 ms-0"
                         >
                           <span
                             aria-hidden="true"
@@ -533,7 +537,7 @@ export function V1ThreadComposer(props: {
                           {showRuntimeMode ? (
                             <div
                               data-resting-block="mode"
-                              className="order-first flex w-max min-w-max shrink-0 items-center gap-1"
+                              className="order-first flex w-max min-w-max shrink-0 items-center gap-0.5"
                               {...(props.onRuntimeModeChange
                                 ? {}
                                 : { inert: true, "aria-disabled": true })}
@@ -552,7 +556,7 @@ export function V1ThreadComposer(props: {
                         </div>
                         <div
                           data-chat-composer-actions="right"
-                          className="ms-1 flex shrink-0 flex-nowrap items-center justify-end gap-2"
+                          className="ms-0 flex shrink-0 flex-nowrap items-center justify-end gap-0.5"
                         >
                           {usageThreshold ? (
                             <button

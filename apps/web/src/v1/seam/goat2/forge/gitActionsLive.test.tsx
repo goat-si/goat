@@ -608,7 +608,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     client.close();
   });
 
-  it("renders local actions and Changes immediately while PR lookup is delayed 20s, showing loading in PR row only", async () => {
+  it("renders local actions and Changes immediately while PR lookup is delayed 20s, showing inline spinner with zero vertical PR row shift", async () => {
     vi.useFakeTimers();
     const sent: ClientFrame[] = [];
     let frameCb: ((frame: HostFrame) => void) | null = null;
@@ -670,25 +670,32 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     }
     await flush();
 
-    // Local actions and Changes counts render immediately; PR row shows its own loading state.
+    // Local actions and Changes counts render immediately; quiet inline PR spinner mounts inside Changes row with zero extra PR row.
     expect(container.querySelector("[data-git-status-loading]")).toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+14");
-    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("-3");
+    const changesRow = container.querySelector("[data-changes-action]");
+    expect(changesRow?.textContent).toContain("+14");
+    expect(changesRow?.textContent).toContain("-3");
     expect(container.textContent).toContain("Commit, push & PR");
-    expect(container.querySelector("[data-git-pr-loading]")?.textContent).toContain("Loading pull request");
+    expect(container.querySelector("[data-git-pr-row]")).toBeNull();
+    const inlinePrSpinner = changesRow?.querySelector("[data-git-pr-loading]");
+    expect(inlinePrSpinner).not.toBeNull();
+    expect(inlinePrSpinner?.getAttribute("aria-label")).toContain("Loading pull request");
     expect(onStatusChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ status: expect.objectContaining({ refName: "goat2_live_parity" }), pending: false, error: null }),
     );
 
-    // Step 2: separate PR lookup git_status(includePr: true) is held for 20s; local UI stays intact.
+    // Step 2: separate PR lookup git_status(includePr: true) is held for 20s; local UI stays intact with zero extra PR row.
     const prReq = sent.find((frame) => frame.type === "git_status" && frame.includePr === true);
     expect(prReq).toMatchObject({ type: "git_status", cwd: "/delayed-gh-repo", includePr: true });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(20_000);
     });
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+14");
-    expect(container.querySelector("[data-git-pr-loading]")?.textContent).toContain("Loading pull request");
+    expect(container.querySelector("[data-git-pr-row]")).toBeNull();
+    expect(container.querySelector("[data-changes-action] [data-git-pr-loading]")?.getAttribute("aria-label")).toContain(
+      "Loading pull request",
+    );
     expect(container.querySelector('[role="alert"]')).toBeNull();
 
     // Step 3: PR lookup resolves with an open PR; loading row clears and quick action updates.
@@ -800,7 +807,8 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
       }
       await flush();
       expect(container.querySelector('[role="alert"]')).toBeNull();
-      expect(container.querySelector("[data-git-pr-loading]")).not.toBeNull();
+      expect(container.querySelector("[data-git-pr-row]")).toBeNull();
+      expect(container.querySelector("[data-changes-action] [data-git-pr-loading]")).not.toBeNull();
       expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+7");
       await act(async () => {
         await vi.advanceTimersByTimeAsync(delay);

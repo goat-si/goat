@@ -647,12 +647,13 @@ export function SlackSettingsPage({
                     <label htmlFor={`${idPrefix}-unlinked-ceiling`} style={text(13, INK, 500)}>{t("settings.slack.ceiling.label")}</label>
                     <div style={text(12, MUTED)}>{t("settings.slack.ceiling.description")}</div>
                     <select
+                      className="goat2-select"
                       id={`${idPrefix}-unlinked-ceiling`}
                       aria-label={t("settings.slack.ceiling.label")}
                       disabled={busy}
                       value={draft.unlinkedRuntimeModeCeiling}
                       onChange={(e) => updateDraft({ unlinkedRuntimeModeCeiling: e.target.value })}
-                      style={{ ...inputStyle(busy), cursor: busy ? "default" : "pointer" }}
+                      style={{ ...inputStyle(busy), paddingRight: 28, cursor: busy ? "default" : "pointer" }}
                     >
                       {UNLINKED_MODE_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{t(opt.labelKey)}</option>)}
                       {customCeilingOption ? <option value={customCeilingOption}>{customCeilingOption}</option> : null}
@@ -867,11 +868,12 @@ export function SlackSettingsPage({
                         />
                         {availableBots && availableBots.length > 0 ? (
                           <select
+                            className="goat2-select"
                             aria-label={t("settings.slack.bindings.botAria")}
                             disabled={busy || draft.botBindings.length >= SLACK_BOT_BINDING_LIMIT}
                             value={bindingBotInput || availableBots[0]?.id || ""}
                             onChange={(e) => { setBindingError(null); setBindingBotInput(e.target.value); }}
-                            style={{ ...inputStyle(busy), cursor: busy ? "default" : "pointer", flex: "1 1 180px" }}
+                            style={{ ...inputStyle(busy), paddingRight: 28, cursor: busy ? "default" : "pointer", flex: "1 1 180px" }}
                           >
                             {availableBots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
                           </select>

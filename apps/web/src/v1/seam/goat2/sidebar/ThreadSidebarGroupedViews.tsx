@@ -1,0 +1,729 @@
+// Additional sidebar list views driven by the unified Organize popover:
+// - ThreadSidebarStatusView: Pinned isolated at top + Needs you / Running / Idle sections + Snoozed (windowed)
+// - ThreadSidebarFlatView: Pinned isolated at top + flat chronological list + Snoozed (windowed)
+// - ThreadSidebarArchivedView: real archived threads inline (stabilized archived-only snapshot, windowed, click-to-open & Unarchive)
+import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { ThreadPriorityRank } from "@goat/client-runtime/state/thread-list-priority";
+import { sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
+import type { SidebarThreadSortOrder } from "@goat/contracts/settings";
+import { cardSnoozed } from "../../../../host/cardSnooze.ts";
+import type { HostClient } from "../../../../host/client.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
+import type { ThreadCard } from "../../../../host/wire.ts";
+import { localizeHostError } from "../../../../i18n/hostErrors.ts";
+import { useWebT } from "../../../../i18n/index.ts";
+import { ArchiveIcon, ArchiveXIcon, ChevronRightIcon, MoonIcon } from "../../../components/solar";
+import type { SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { cardEnvironmentId, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
+import { setSidebarArchivedOnly } from "./sidebarOrganizeState.ts";
+import { sortSettledSidebarThreads, type SidebarProjectLookup } from "./sidebarProjects.ts";
+import { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, windowRows } from "./ThreadSidebarVirtualList.tsx";
+
+function wakeMsOf(thread: Pick<EnvironmentThreadShell, "snoozedUntil">): number {
+  const parsed = thread.snoozedUntil == null ? Number.NaN : Date.parse(thread.snoozedUntil);
+  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+}
+
+function buildUnreadStyleCss(
+  renderedRows: ReadonlyArray<EnvironmentThreadShell>,
+  cardByKey: ReadonlyMap<string, Goat2SidebarCard>,
+  keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string,
+): string {
+  const selectors: string[] = [];
+  const seen = new Set<string>();
+  for (const thread of renderedRows) {
+    const key = keyOf(thread);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (cardByKey.get(key)?.unread === true) {
+      selectors.push(
+        ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }',
+      );
+    }
+  }
+  return selectors.join("\n");
+}
+
+function resolveIsolatedPinsAndRest(input: {
+  readonly roots: ReadonlyArray<EnvironmentThreadShell>;
+  readonly pinnedRows: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozedRows?: ReadonlyArray<EnvironmentThreadShell> | undefined;
+  readonly cardByKey: ReadonlyMap<string, Goat2SidebarCard>;
+  readonly nowMs: number;
+  readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
+  readonly sectionOf: (thread: EnvironmentThreadShell) => SidebarSection;
+}): {
+  readonly pinned: ReadonlyArray<EnvironmentThreadShell>;
+  readonly rest: EnvironmentThreadShell[];
+  readonly snoozed: ReadonlyArray<EnvironmentThreadShell>;
+} {
+  const { roots, pinnedRows, snoozedRows, cardByKey, nowMs, keyOf, sectionOf } = input;
+  const snoozedKeys = new Set<string>(snoozedRows?.map(keyOf) ?? []);
+  const isSnoozed = (thread: EnvironmentThreadShell, key: string, card: Goat2SidebarCard | undefined) =>
+    snoozedKeys.has(key) ||
+    (card !== undefined && cardSnoozed(card, nowMs)) ||
+    sectionOf(thread) === "snoozed";
+
+  const providedPinKeys = new Set(pinnedRows.map(keyOf));
+  const extraPins = roots.filter((thread) => {
+    const key = keyOf(thread);
+    if (providedPinKeys.has(key)) return false;
+    const card = cardByKey.get(key);
+    if (thread.pinnedAt == null && card?.pinnedAt == null) return false;
+    return !isSnoozed(thread, key, card);
+  });
+  // Sort the merged pinned list by pinOrderKey whenever extra priority-ranked pins were added.
+  const pinned =
+    extraPins.length === 0 ? pinnedRows : sortPinnedThreadsByOrderKey([...pinnedRows, ...extraPins]);
+  const pinnedKeys = new Set(pinned.map(keyOf));
+
+  const rest: EnvironmentThreadShell[] = [];
+  const derivedSnoozed: EnvironmentThreadShell[] = [];
+  for (const thread of roots) {
+    const key = keyOf(thread);
+    const card = cardByKey.get(key);
+    if (isSnoozed(thread, key, card)) {
+      if (!snoozedKeys.has(key)) {
+        snoozedKeys.add(key);
+        derivedSnoozed.push(thread);
+      }
+      continue;
+    }
+    if (pinnedKeys.has(key) || thread.pinnedAt != null || card?.pinnedAt != null) continue;
+    rest.push(thread);
+  }
+  const snoozed =
+    snoozedRows !== undefined
+      ? snoozedRows
+      : derivedSnoozed.toSorted((a, b) => wakeMsOf(a) - wakeMsOf(b));
+  return { pinned, rest, snoozed };
+}
+
+interface StatusBucketsCacheEntry {
+  readonly pinnedRows: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozedRows: ReadonlyArray<EnvironmentThreadShell> | undefined;
+  readonly rankOf: ReadonlyMap<string, ThreadPriorityRank>;
+  readonly cardByKey: ReadonlyMap<string, Goat2SidebarCard>;
+  readonly sortOrder: SidebarThreadSortOrder;
+  readonly pinned: ReadonlyArray<EnvironmentThreadShell>;
+  readonly needsYou: ReadonlyArray<EnvironmentThreadShell>;
+  readonly running: ReadonlyArray<EnvironmentThreadShell>;
+  readonly idle: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozed: ReadonlyArray<EnvironmentThreadShell>;
+}
+
+const statusBucketsCache = new WeakMap<ReadonlyArray<EnvironmentThreadShell>, StatusBucketsCacheEntry>();
+
+function deriveStatusBuckets(props: ThreadSidebarGroupedViewProps): {
+  readonly pinned: ReadonlyArray<EnvironmentThreadShell>;
+  readonly needsYou: ReadonlyArray<EnvironmentThreadShell>;
+  readonly running: ReadonlyArray<EnvironmentThreadShell>;
+  readonly idle: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozed: ReadonlyArray<EnvironmentThreadShell>;
+} {
+  const hit = statusBucketsCache.get(props.roots);
+  if (
+    hit &&
+    hit.pinnedRows === props.pinnedRows &&
+    hit.snoozedRows === props.snoozedRows &&
+    hit.rankOf === props.rankOf &&
+    hit.cardByKey === props.cardByKey &&
+    hit.sortOrder === props.sidebarThreadSortOrder
+  ) {
+    return hit;
+  }
+  const { pinned, rest, snoozed } = resolveIsolatedPinsAndRest(props);
+  const needsYou: EnvironmentThreadShell[] = [];
+  const running: EnvironmentThreadShell[] = [];
+  const idle: EnvironmentThreadShell[] = [];
+
+  for (const thread of rest) {
+    const key = props.keyOf(thread);
+    const card = props.cardByKey.get(key);
+    const rank = props.rankOf.get(key);
+    const isFenced = card?.fenced != null || card?.workspace?.preparation === "failed";
+    if (!isFenced && (card?.status === "needs_you" || card?.needsYou != null || rank === 0)) {
+      needsYou.push(thread);
+    } else if (!isFenced && (card?.status === "running" || card?.status === "queued" || rank === 1)) {
+      running.push(thread);
+    } else {
+      idle.push(thread);
+    }
+  }
+
+  sortSettledSidebarThreads(needsYou, props.cardByKey, props.keyOf, props.sidebarThreadSortOrder);
+  sortSettledSidebarThreads(running, props.cardByKey, props.keyOf, props.sidebarThreadSortOrder);
+  sortSettledSidebarThreads(idle, props.cardByKey, props.keyOf, props.sidebarThreadSortOrder);
+
+  const entry: StatusBucketsCacheEntry = {
+    pinnedRows: props.pinnedRows,
+    snoozedRows: props.snoozedRows,
+    rankOf: props.rankOf,
+    cardByKey: props.cardByKey,
+    sortOrder: props.sidebarThreadSortOrder,
+    pinned,
+    needsYou,
+    running,
+    idle,
+    snoozed,
+  };
+  statusBucketsCache.set(props.roots, entry);
+  return entry;
+}
+
+interface FlatListCacheEntry {
+  readonly pinnedRows: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozedRows: ReadonlyArray<EnvironmentThreadShell> | undefined;
+  readonly cardByKey: ReadonlyMap<string, Goat2SidebarCard>;
+  readonly sortOrder: SidebarThreadSortOrder;
+  readonly pinned: ReadonlyArray<EnvironmentThreadShell>;
+  readonly rest: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozed: ReadonlyArray<EnvironmentThreadShell>;
+}
+
+const flatListCache = new WeakMap<ReadonlyArray<EnvironmentThreadShell>, FlatListCacheEntry>();
+
+function deriveFlatList(props: ThreadSidebarGroupedViewProps): {
+  readonly pinned: ReadonlyArray<EnvironmentThreadShell>;
+  readonly rest: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozed: ReadonlyArray<EnvironmentThreadShell>;
+} {
+  const hit = flatListCache.get(props.roots);
+  if (
+    hit &&
+    hit.pinnedRows === props.pinnedRows &&
+    hit.snoozedRows === props.snoozedRows &&
+    hit.cardByKey === props.cardByKey &&
+    hit.sortOrder === props.sidebarThreadSortOrder
+  ) {
+    return hit;
+  }
+  const { pinned, rest, snoozed } = resolveIsolatedPinsAndRest(props);
+  sortSettledSidebarThreads(rest, props.cardByKey, props.keyOf, props.sidebarThreadSortOrder);
+  const entry: FlatListCacheEntry = {
+    pinnedRows: props.pinnedRows,
+    snoozedRows: props.snoozedRows,
+    cardByKey: props.cardByKey,
+    sortOrder: props.sidebarThreadSortOrder,
+    pinned,
+    rest,
+    snoozed,
+  };
+  flatListCache.set(props.roots, entry);
+  return entry;
+}
+
+function SnoozedFooter(props: {
+  readonly snoozed: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozedOpen: boolean;
+  readonly onToggleSnoozed: () => void;
+  readonly activeRootKey: string | null;
+  readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
+  readonly renderRow: (thread: EnvironmentThreadShell, section: SidebarSection) => ReactNode;
+}) {
+  const t = useWebT();
+  if (props.snoozed.length === 0) return null;
+  const visible = props.snoozedOpen
+    ? props.snoozed
+    : props.snoozed.filter((thread) => props.keyOf(thread) === props.activeRootKey);
+  return (
+    <li key="grouped-snoozed-group" data-projects-snoozed="" className="mt-2 list-none">
+      <button
+        type="button"
+        data-projects-snoozed-toggle=""
+        aria-expanded={props.snoozedOpen}
+        onClick={props.onToggleSnoozed}
+        className="mx-0.5 flex h-8 w-[calc(100%-0.25rem)] cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-xs font-medium text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      >
+        <ChevronRightIcon
+          aria-hidden="true"
+          className={`-ml-0.5 size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-150 ${
+            props.snoozedOpen ? "rotate-90" : ""
+          }`}
+        />
+        <MoonIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground/70" />
+        <span className="min-w-0 flex-1 truncate">
+          {t("sidebar.projects.snoozedRow", { count: props.snoozed.length })}
+        </span>
+      </button>
+      {visible.length > 0 ? (
+        <ul role="presentation" className="flex flex-col gap-px pl-2">
+          {visible.map((thread) => props.renderRow(thread, "snoozed"))}
+        </ul>
+      ) : null}
+    </li>
+  );
+}
+
+export interface ThreadSidebarGroupedViewProps {
+  readonly roots: ReadonlyArray<EnvironmentThreadShell>;
+  readonly pinnedRows: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozedRows?: ReadonlyArray<EnvironmentThreadShell> | undefined;
+  readonly snoozedOpen: boolean;
+  readonly onSnoozedOpenChange: (open: boolean) => void;
+  readonly rankOf: ReadonlyMap<string, ThreadPriorityRank>;
+  readonly cardByKey: ReadonlyMap<string, Goat2SidebarCard>;
+  readonly activeRootKey: string | null;
+  readonly sidebarThreadSortOrder: SidebarThreadSortOrder;
+  readonly nowMs: number;
+  readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
+  readonly sectionOf: (thread: EnvironmentThreadShell) => SidebarSection;
+  readonly renderRow: (thread: EnvironmentThreadShell, section: SidebarSection) => ReactNode;
+}
+
+export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
+  const t = useWebT();
+  const [pinnedCount, setPinnedCount] = useState(SECTION_INITIAL_COUNT);
+  const [needsYouCount, setNeedsYouCount] = useState(SECTION_INITIAL_COUNT);
+  const [runningCount, setRunningCount] = useState(SECTION_INITIAL_COUNT);
+  const [idleCount, setIdleCount] = useState(SECTION_INITIAL_COUNT);
+
+  const { pinned, needsYou, running, idle, snoozed } = deriveStatusBuckets(props);
+
+  if (pinned.length === 0 && needsYou.length === 0 && running.length === 0 && idle.length === 0 && snoozed.length === 0) {
+    return (
+      <div
+        data-goat2-thread-list=""
+        data-sidebar-view="status"
+        className="flex flex-1 flex-col items-center justify-center px-3 py-8 text-center"
+      >
+        <p role="status" className="text-xs text-sidebar-muted-foreground">
+          {t("sidebar.status.empty")}
+        </p>
+      </div>
+    );
+  }
+
+  const pinnedWindow = windowRows(pinned, pinnedCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
+  const needsYouWindow = windowRows(needsYou, needsYouCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
+  const runningWindow = windowRows(running, runningCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
+  const idleWindow = windowRows(idle, idleCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
+  const visibleSnoozed = props.snoozedOpen
+    ? snoozed
+    : snoozed.filter((thread) => props.keyOf(thread) === props.activeRootKey);
+  const unreadStyleCss = buildUnreadStyleCss(
+    [...pinnedWindow.shown, ...needsYouWindow.shown, ...runningWindow.shown, ...idleWindow.shown, ...visibleSnoozed],
+    props.cardByKey,
+    props.keyOf,
+  );
+
+  const sections: ReadonlyArray<{
+    readonly id: "needs-you" | "running" | "idle";
+    readonly label: string;
+    readonly total: number;
+    readonly window: {
+      readonly shown: ReadonlyArray<EnvironmentThreadShell>;
+      readonly hidden: number;
+      readonly next: number;
+    };
+    readonly onShowMore: () => void;
+    readonly section: SidebarSection;
+  }> = [
+    {
+      id: "needs-you",
+      label: t("sidebar.status.needsYou"),
+      total: needsYou.length,
+      window: needsYouWindow,
+      onShowMore: () => setNeedsYouCount((n) => n + SECTION_PAGE_COUNT),
+      section: "priority",
+    },
+    {
+      id: "running",
+      label: t("sidebar.status.running"),
+      total: running.length,
+      window: runningWindow,
+      onShowMore: () => setRunningCount((n) => n + SECTION_PAGE_COUNT),
+      section: "active",
+    },
+    {
+      id: "idle",
+      label: t("sidebar.status.idle"),
+      total: idle.length,
+      window: idleWindow,
+      onShowMore: () => setIdleCount((n) => n + SECTION_PAGE_COUNT),
+      section: "settled",
+    },
+  ];
+
+  return (
+    <ul
+      role="presentation"
+      data-goat2-thread-list=""
+      data-sidebar-view="status"
+      className="relative flex min-w-0 flex-1 flex-col gap-px px-1"
+    >
+      {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
+      {pinned.length > 0 ? (
+        <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
+          <span className="text-xs font-medium text-sidebar-foreground">{t("sidebar.list.pinned")}</span>
+        </li>
+      ) : null}
+      {pinnedWindow.shown.map((thread) => props.renderRow(thread, "pinned"))}
+      {pinnedWindow.hidden > 0 ? (
+        <ShowMoreRow id="status:pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} />
+      ) : null}
+
+      {sections.map((bucket) =>
+        bucket.total > 0 ? (
+          <li key={bucket.id} data-status-group={bucket.id} className="list-none">
+            <div className="mx-0.5 flex h-8 items-center justify-between gap-2 px-2">
+              <span className="text-xs font-medium text-sidebar-muted-foreground">{bucket.label}</span>
+              <span className="text-xs tabular-nums text-sidebar-muted-foreground/80">
+                {bucket.total}
+              </span>
+            </div>
+            <ul role="presentation" className="flex flex-col gap-px">
+              {bucket.window.shown.map((thread) => props.renderRow(thread, bucket.section))}
+              {bucket.window.hidden > 0 ? (
+                <ShowMoreRow id={`status:${bucket.id}:more`} count={bucket.window.next} onClick={bucket.onShowMore} />
+              ) : null}
+            </ul>
+          </li>
+        ) : null,
+      )}
+
+      <SnoozedFooter
+        snoozed={snoozed}
+        snoozedOpen={props.snoozedOpen}
+        onToggleSnoozed={() => props.onSnoozedOpenChange(!props.snoozedOpen)}
+        activeRootKey={props.activeRootKey}
+        keyOf={props.keyOf}
+        renderRow={props.renderRow}
+      />
+    </ul>
+  );
+}
+
+export function ThreadSidebarFlatView(props: ThreadSidebarGroupedViewProps) {
+  const t = useWebT();
+  const [pinnedCount, setPinnedCount] = useState(SECTION_INITIAL_COUNT);
+  const [flatCount, setFlatCount] = useState(SECTION_INITIAL_COUNT);
+  const { pinned, rest, snoozed } = deriveFlatList(props);
+
+  if (pinned.length === 0 && rest.length === 0 && snoozed.length === 0) {
+    return (
+      <div
+        data-goat2-thread-list=""
+        data-sidebar-view="none"
+        className="flex flex-1 flex-col items-center justify-center px-3 py-8 text-center"
+      >
+        <p role="status" className="text-xs text-sidebar-muted-foreground">
+          {t("sidebar.status.empty")}
+        </p>
+      </div>
+    );
+  }
+
+  const pinnedWindow = windowRows(pinned, pinnedCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
+  const flatWindow = windowRows(rest, flatCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
+  const visibleSnoozed = props.snoozedOpen
+    ? snoozed
+    : snoozed.filter((thread) => props.keyOf(thread) === props.activeRootKey);
+  const unreadStyleCss = buildUnreadStyleCss(
+    [...pinnedWindow.shown, ...flatWindow.shown, ...visibleSnoozed],
+    props.cardByKey,
+    props.keyOf,
+  );
+
+  return (
+    <ul
+      role="presentation"
+      data-goat2-thread-list=""
+      data-sidebar-view="none"
+      className="relative flex min-w-0 flex-1 flex-col gap-px px-1"
+    >
+      {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
+      {pinned.length > 0 ? (
+        <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
+          <span className="text-xs font-medium text-sidebar-foreground">{t("sidebar.list.pinned")}</span>
+        </li>
+      ) : null}
+      {pinnedWindow.shown.map((thread) => props.renderRow(thread, "pinned"))}
+      {pinnedWindow.hidden > 0 ? (
+        <ShowMoreRow id="flat:pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} />
+      ) : null}
+
+      {flatWindow.shown.map((thread) => props.renderRow(thread, props.sectionOf(thread)))}
+      {flatWindow.hidden > 0 ? (
+        <ShowMoreRow id="flat:more" count={flatWindow.next} onClick={() => setFlatCount((n) => n + SECTION_PAGE_COUNT)} />
+      ) : null}
+
+      <SnoozedFooter
+        snoozed={snoozed}
+        snoozedOpen={props.snoozedOpen}
+        onToggleSnoozed={() => props.onSnoozedOpenChange(!props.snoozedOpen)}
+        activeRootKey={props.activeRootKey}
+        keyOf={props.keyOf}
+        renderRow={props.renderRow}
+      />
+    </ul>
+  );
+}
+
+const NOOP_SUBSCRIBE = () => () => {};
+const EMPTY_ARCHIVED_LIST: ReadonlyArray<Goat2SidebarCard> = [];
+
+function extractArchivedCards(cards: Readonly<Record<string, Goat2SidebarCard>>): ReadonlyArray<Goat2SidebarCard> {
+  const out: Goat2SidebarCard[] = [];
+  for (const key in cards) {
+    const card = cards[key];
+    if (!card || card.archivedAt === null || card.kind === "bot" || card.sideChatOf || card.parent !== null) {
+      continue;
+    }
+    out.push(card);
+  }
+  return out;
+}
+
+function sameCardRefs(a: ReadonlyArray<Goat2SidebarCard>, b: ReadonlyArray<Goat2SidebarCard>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export interface ThreadSidebarArchivedViewProps {
+  readonly hostClient: HostClient | null;
+  readonly fallbackCards: Readonly<Record<string, Goat2SidebarCard>>;
+  readonly activeThreadId: string | null;
+  readonly scopedKeys: ReadonlySet<string> | null;
+  readonly projectLookup: SidebarProjectLookup;
+  readonly sidebarThreadSortOrder: SidebarThreadSortOrder;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onError: (message: string) => void;
+}
+
+export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps) {
+  const t = useWebT();
+  const [unarchivingKeys, setUnarchivingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [visibleCount, setVisibleCount] = useState(SECTION_INITIAL_COUNT);
+
+  const hostClient = props.hostClient;
+  // Stabilize archived card references so 500/sec streaming frames on active (non-archived) threads keep the exact
+  // same snapshot reference and skip re-rendering / re-sorting ThreadSidebarArchivedView entirely.
+  const archivedSnapshotCache = useRef<{
+    raw: Readonly<Record<string, ThreadCard>> | null;
+    archived: ReadonlyArray<Goat2SidebarCard>;
+  }>({ raw: null, archived: EMPTY_ARCHIVED_LIST });
+
+  const readArchivedSnapshot = (): ReadonlyArray<Goat2SidebarCard> => {
+    if (!hostClient) return EMPTY_ARCHIVED_LIST;
+    const raw = hostClient.getSnapshot().state.cards;
+    if (archivedSnapshotCache.current.raw === raw) return archivedSnapshotCache.current.archived;
+    const next = extractArchivedCards(raw);
+    archivedSnapshotCache.current.raw = raw;
+    if (!sameCardRefs(archivedSnapshotCache.current.archived, next)) {
+      archivedSnapshotCache.current.archived = next;
+    }
+    return archivedSnapshotCache.current.archived;
+  };
+
+  const hostArchived = useSyncExternalStore(
+    hostClient ? hostClient.subscribe : NOOP_SUBSCRIBE,
+    readArchivedSnapshot,
+    () => EMPTY_ARCHIVED_LIST,
+  );
+
+  const fallbackCache = useRef<{
+    raw: Readonly<Record<string, Goat2SidebarCard>> | null;
+    archived: ReadonlyArray<Goat2SidebarCard>;
+  }>({ raw: null, archived: EMPTY_ARCHIVED_LIST });
+  const archivedSource = hostClient
+    ? hostArchived
+    : (() => {
+        if (fallbackCache.current.raw === props.fallbackCards) return fallbackCache.current.archived;
+        const next = extractArchivedCards(props.fallbackCards);
+        fallbackCache.current.raw = props.fallbackCards;
+        if (!sameCardRefs(fallbackCache.current.archived, next)) {
+          fallbackCache.current.archived = next;
+        }
+        return fallbackCache.current.archived;
+      })();
+
+  const sortedCache = useRef<{
+    source: ReadonlyArray<Goat2SidebarCard>;
+    scopedKeys: ReadonlySet<string> | null;
+    sortOrder: SidebarThreadSortOrder;
+    sorted: ReadonlyArray<Goat2SidebarCard>;
+  } | null>(null);
+
+  const archived = (() => {
+    const cached = sortedCache.current;
+    if (
+      cached &&
+      cached.source === archivedSource &&
+      cached.scopedKeys === props.scopedKeys &&
+      cached.sortOrder === props.sidebarThreadSortOrder
+    ) {
+      return cached.sorted;
+    }
+    const filtered =
+      props.scopedKeys === null
+        ? archivedSource
+        : archivedSource.filter((card) => {
+            const envId = cardEnvironmentId(card);
+            return props.scopedKeys?.has(`${envId}:${card.projectId ?? ""}`) ?? false;
+          });
+    const sorted = filtered.toSorted((left, right) => {
+      if (props.sidebarThreadSortOrder === "created_at") {
+        const leftTs = left.createdAt ?? left.updatedAt;
+        const rightTs = right.createdAt ?? right.updatedAt;
+        return rightTs.localeCompare(leftTs) || right.id.localeCompare(left.id);
+      }
+      const leftTs = left.archivedAt ?? left.updatedAt;
+      const rightTs = right.archivedAt ?? right.updatedAt;
+      return rightTs.localeCompare(leftTs) || right.id.localeCompare(left.id);
+    });
+    sortedCache.current = {
+      source: archivedSource,
+      scopedKeys: props.scopedKeys,
+      sortOrder: props.sidebarThreadSortOrder,
+      sorted,
+    };
+    return sorted;
+  })();
+
+  const shownArchived = archived.length <= visibleCount ? archived : archived.slice(0, visibleCount);
+  const hiddenArchived = Math.max(0, archived.length - shownArchived.length);
+
+  const handleUnarchive = (card: Goat2SidebarCard) => {
+    if (!hostClient) return;
+    const key = threadKey(card.id, card.machine);
+    if (unarchivingKeys.has(key)) return;
+    setUnarchivingKeys((current) => {
+      const next = new Set(current);
+      next.add(key);
+      return next;
+    });
+    void hostClient
+      .command({
+        type: "archive_thread",
+        threadId: card.id,
+        archived: false,
+        ...(card.machine ? { machine: card.machine } : {}),
+      })
+      .then((result) => {
+        if (!result.ok) {
+          props.onError(
+            t("sidebar.archived.unarchiveFailed", {
+              reason:
+                (result.error?.message ? localizeHostError(result.error.message) : null) ??
+                t("settings.archived.errorGeneric"),
+            }),
+          );
+        }
+      })
+      .finally(() => {
+        setUnarchivingKeys((current) => {
+          if (!current.has(key)) return current;
+          const next = new Set(current);
+          next.delete(key);
+          return next;
+        });
+      });
+  };
+
+  const projectLabelOf = (card: Goat2SidebarCard): string | null => {
+    if (card.projectId !== null) {
+      const envId = card.machine ? cardEnvironmentId(card) : GOAT2_ENVIRONMENT_ID;
+      const name = props.projectLookup.displayNameByKey.get(`${envId}:${card.projectId}`);
+      if (name) return name;
+    }
+    const folder = projectFolderOf(card);
+    return folder || null;
+  };
+
+  return (
+    <div
+      data-goat2-thread-list=""
+      data-sidebar-view="archived"
+      className="flex min-w-0 flex-1 flex-col gap-1 px-1"
+    >
+      <div className="mx-0.5 flex h-8 items-center justify-between gap-2 px-2">
+        <span className="flex items-center gap-1.5 text-xs font-medium text-sidebar-foreground">
+          <ArchiveIcon aria-hidden="true" className="size-3.5 text-sidebar-muted-foreground" />
+          <span>{t("sidebar.archived.heading")}</span>
+          <span className="font-normal tabular-nums text-sidebar-muted-foreground">
+            {archived.length}
+          </span>
+        </span>
+        <button
+          type="button"
+          data-archived-exit=""
+          onClick={() => setSidebarArchivedOnly(false)}
+          className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+        >
+          {t("sidebar.archived.showActive")}
+        </button>
+      </div>
+
+      {archived.length === 0 ? (
+        <div
+          data-archived-empty=""
+          className="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-10 text-center"
+        >
+          <ArchiveIcon aria-hidden="true" className="size-5 text-sidebar-muted-foreground/60" />
+          <p role="status" className="text-xs text-sidebar-muted-foreground">
+            {t("sidebar.archived.empty")}
+          </p>
+        </div>
+      ) : (
+        <ul role="presentation" className="flex flex-col gap-0.5">
+          {shownArchived.map((card) => {
+            const openKey = threadKey(card.id, card.machine);
+            const active = props.activeThreadId === openKey;
+            const projectLabel = projectLabelOf(card);
+            const busy = unarchivingKeys.has(openKey);
+            return (
+              <li
+                key={openKey}
+                data-archived-row={openKey}
+                className={`group/archived-row mx-0.5 flex items-center gap-1 rounded-md pr-1 transition-colors ${
+                  active ? "bg-sidebar-row-selected" : "hover:bg-sidebar-row-hover"
+                }`}
+              >
+                <button
+                  type="button"
+                  data-archived-open={openKey}
+                  onClick={() => props.onOpenThread(openKey)}
+                  className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-md px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+                >
+                  <span className="truncate text-[13px] font-medium text-sidebar-foreground">
+                    {card.title}
+                  </span>
+                  {projectLabel ? (
+                    <span className="truncate text-[11px] text-sidebar-muted-foreground">
+                      {projectLabel}
+                    </span>
+                  ) : null}
+                </button>
+                {hostClient ? (
+                  <button
+                    type="button"
+                    data-archived-unarchive={openKey}
+                    aria-label={t("sidebar.archived.unarchiveAria", { title: card.title })}
+                    disabled={busy}
+                    onClick={() => handleUnarchive(card)}
+                    className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-sidebar-muted-foreground opacity-80 transition-colors hover:bg-background/80 hover:text-sidebar-foreground hover:opacity-100 disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+                  >
+                    <ArchiveXIcon aria-hidden="true" className="size-3.5" />
+                  </button>
+                ) : null}
+              </li>
+            );
+          })}
+          {hiddenArchived > 0 ? (
+            <ShowMoreRow
+              id="archived:more"
+              count={Math.min(hiddenArchived, SECTION_PAGE_COUNT)}
+              onClick={() => setVisibleCount((n) => n + SECTION_PAGE_COUNT)}
+            />
+          ) : null}
+        </ul>
+      )}
+    </div>
+  );
+}

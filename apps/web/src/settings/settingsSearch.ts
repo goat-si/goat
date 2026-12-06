@@ -14,19 +14,26 @@ export type SettingsPagePath =
   | "/settings/notifications"
   | "/settings/voice"
   | "/settings/keybindings"
+  | "/settings/snap-shot"
   | "/settings/providers"
   | "/settings/goat-bot"
+  | "/settings/bots-channels"
   | "/settings/integrations"
+  | "/settings/skills-mcp"
   | "/settings/channels"
   | "/settings/routines"
   | "/settings/secrets"
   | "/settings/machines"
   | "/settings/projects"
+  | "/settings/projects-git"
   | "/settings/source-control"
   | "/settings/storage"
+  | "/settings/memory"
+  | "/settings/memory-storage"
   | "/settings/archived"
   | "/settings/developer"
-  | "/settings/about";
+  | "/settings/about"
+  | "/settings/security-system";
 
 export type SettingsSearchScope = "host" | "device" | "page";
 
@@ -107,7 +114,6 @@ export const GENERAL_SECTION_ANCHORS: ReadonlyArray<GeneralSectionAnchor> = [
   defineSectionAnchor("composer-settings", "settings.general.jump.composer"),
   defineSectionAnchor("snooze", "settings.general.jump.snooze"),
   defineSectionAnchor("usage-limits", "settings.general.jump.usageLimits"),
-  defineSectionAnchor("projects-and-threads", "settings.general.jump.worktrees"),
   defineSectionAnchor("text-generation", "settings.general.jump.textGeneration"),
   defineSectionAnchor("confirmations", "settings.general.jump.confirmations"),
   defineSectionAnchor("related-settings", "settings.general.jump.related"),
@@ -458,19 +464,6 @@ export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry>
     keywords: ["usage limits", "rate limit", "snooze", "quota", "thread behavior"],
   }),
 
-  // Projects & worktrees
-  defineSettingsSearchEntry({
-    id: "general-start-from-origin",
-    titleKey: "settings.general.worktrees.startFromOriginTitle",
-    descriptionKey: "settings.search.startFromOrigin.description",
-    sectionKey: "settings.general.section.projectsWorktrees",
-    path: "/settings/general",
-    pageLabelKey: "settings.section.general",
-    targetId: "start-from-origin",
-    scope: "host",
-    keywords: ["worktree", "git", "remote", "origin", "branch", "projects", "thread behavior"],
-  }),
-
   // Text generation
   defineSettingsSearchEntry({
     id: "general-text-generation-model",
@@ -773,6 +766,17 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     pageLabelKey: "settings.section.sourceControl",
     scope: "page",
     keywords: ["source control", "git", "github", "gitlab", "bitbucket", "forge", "pull request", "pr", "worktree", "origin", "branch"],
+  }),
+  defineSettingsSearchEntry({
+    id: "general-start-from-origin",
+    titleKey: "settings.general.worktrees.startFromOriginTitle",
+    descriptionKey: "settings.search.startFromOrigin.description",
+    sectionKey: "settings.section.projectsGit",
+    path: "/settings/projects-git",
+    pageLabelKey: "settings.section.projectsGit",
+    targetId: "source-control",
+    scope: "host",
+    keywords: ["worktree", "git", "remote", "origin", "branch", "projects", "thread behavior"],
   }),
   defineSettingsSearchEntry({
     id: "page-storage",

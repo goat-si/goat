@@ -75,7 +75,7 @@ describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => 
       ["--goat2-status-info", "#2F6FED"],
       ["--goat2-status-warn", "#C27A0E"],
       ["--goat2-status-idle", "#B4B4B4"],
-      ["--goat2-focus-ring", "#2F6FED"],
+      ["--goat2-focus-ring", "#0169CC"],
     ];
 
     for (const [token, hex] of expectedTokens) {

@@ -324,13 +324,14 @@ export function RoutinesGlobalSettingsMain({
                   {copy.globalDefaultNotificationLabel}
                 </label>
                 <select
+                  className="goat2-select"
                   id={policyId}
                   name="defaultNotificationPolicy"
                   value={notificationPolicy}
                   onChange={(event) =>
                     setNotificationPolicy(event.target.value as RoutineNotificationPolicy)
                   }
-                  style={{ ...SELECT_STYLE, height: 32, padding: "5px 9px" }}
+                  style={{ ...SELECT_STYLE, height: 32, padding: "5px 28px 5px 9px" }}
                 >
                   {NOTIFICATION_POLICIES.map((policy) => (
                     <option key={policy} value={policy}>

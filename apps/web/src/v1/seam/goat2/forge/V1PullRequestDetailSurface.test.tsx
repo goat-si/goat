@@ -151,5 +151,21 @@ describe("PR detail header and actions (GOAT 1 parity)", () => {
     await flush();
     expect(writeText).toHaveBeenCalledWith("#7712");
   });
+
+  it("renders the PR description section before reviewers and CI checks in Summary tab", async () => {
+    await renderDetail();
+    const descriptionSection = container.querySelector("[data-pr-detail-description-section]");
+    const reviewersSection = container.querySelector("[data-pr-detail-reviewers]");
+    const checksSection = container.querySelector("[data-pr-detail-checks-section]");
+    expect(descriptionSection).not.toBeNull();
+    expect(reviewersSection).not.toBeNull();
+    expect(checksSection).not.toBeNull();
+    expect(
+      descriptionSection!.compareDocumentPosition(reviewersSection!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      reviewersSection!.compareDocumentPosition(checksSection!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
 });
 

@@ -237,14 +237,13 @@ describe("W8-5b: sidebar thread menu 'project-settings' wired to live Settings â
       settingsSearch: { projectId: "proj-beta" },
     });
 
-    // Settings routes load lazily since the renderer bundle split; wait for the page to mount.
+    // Settings routes load lazily since the renderer bundle split; wait for the Projects & Git drill-down to mount.
     await vi.waitFor(() => {
-      expect(container.querySelector('[data-settings-page="projects"]')).not.toBeNull();
+      expect(container.querySelector('[data-settings-page="projects-git"]')).not.toBeNull();
     });
-    const projectsPage = container.querySelector('[data-settings-page="projects"]');
-    const projectSelect = projectsPage!.querySelector<HTMLSelectElement>('select[aria-label="Project"]');
-    expect(projectSelect?.value).toBe("proj-beta");
+    const projectsPage = container.querySelector('[data-settings-page="projects-git"]');
     expect(projectsPage!.querySelector('section[aria-label="Beta Service settings"]')).not.toBeNull();
+    expect(projectsPage!.querySelector('[data-settings-subpage-back="projects-git"]')).not.toBeNull();
   });
 
   it("handles ungrouped threads (projectId: null) gracefully in ThreadMode and dismisses overlay sidebar", async () => {

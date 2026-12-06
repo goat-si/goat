@@ -502,6 +502,7 @@ export function MemoryFileTree({
               }}
             >
               <select
+                className="goat2-select"
                 aria-label={webT("settings.memory.tree.newPageIn")}
                 data-memory-new-page-folder=""
                 value={newPageFolder}
@@ -510,10 +511,10 @@ export function MemoryFileTree({
                 style={{
                   boxSizing: "border-box",
                   height: 28,
-                  padding: "0 8px",
-                  borderRadius: 6,
-                  border: "1px solid var(--goat2-border-strong, #DADADA)",
-                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                  padding: "0 28px 0 8px",
+                  borderRadius: 7,
+                  border: "1px solid var(--goat2-input-border, #D8DADF)",
+                  backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
                   ...text(12, INK, 500),
                 }}
               >

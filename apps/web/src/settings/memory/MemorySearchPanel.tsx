@@ -1,5 +1,6 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
 import type { FormEvent } from "react";
+import { V1Boundary, V1SettingsSelect } from "@v1/surfaces";
 import type { MemoryIncompleteReason, MemoryScope, MemorySearchResult } from "../../host/memory.ts";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
 import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
@@ -173,69 +174,50 @@ export function MemorySearchPanel({
         </div>
 
         {showOverviewScope ? (
-          <select
-            aria-label={webT("settings.memory.search.overviewScopeAria")}
-            data-memory-overview-scope=""
-            value={overviewScope ?? "all"}
-            onChange={(event) => {
-              const raw = event.target.value;
-              const next: MemoryOverviewScopeFilter =
-                raw === "all" || raw === "shared"
-                  ? raw
-                  : raw.startsWith("bot:")
-                    ? (raw as `bot:${string}`)
-                    : "all";
-              onOverviewScopeChange?.(next);
-            }}
-            style={{
-              boxSizing: "border-box",
-              height: 32,
-              padding: "0 8px",
-              borderRadius: 8,
-              border: "1px solid var(--goat2-border-strong, #DADADA)",
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-              ...text(12, INK, 500),
-              cursor: "pointer",
-            }}
-          >
-            <option value="all">{webT("settings.memory.search.scopeAll")}</option>
-            <option value="shared">{webT("settings.memory.search.scopeShared")}</option>
-            {(bots ?? []).map((bot) => (
-              <option key={bot.botId} value={`bot:${bot.botId}`}>
-                {webT("settings.memory.search.scopeBot", { name: bot.name })}
-              </option>
-            ))}
-          </select>
+          <V1Boundary data-memory-overview-scope="" style={{ display: "inline-flex", flexShrink: 0 }}>
+            <V1SettingsSelect
+              ariaLabel={webT("settings.memory.search.overviewScopeAria")}
+              value={overviewScope ?? "all"}
+              className="h-8 min-w-0 w-auto px-2.5 text-xs font-medium"
+              options={[
+                { value: "all", label: webT("settings.memory.search.scopeAll") },
+                { value: "shared", label: webT("settings.memory.search.scopeShared") },
+                ...(bots ?? []).map((bot) => ({
+                  value: `bot:${bot.botId}`,
+                  label: webT("settings.memory.search.scopeBot", { name: bot.name }),
+                })),
+              ]}
+              onValueChange={(raw) => {
+                const next: MemoryOverviewScopeFilter =
+                  raw === "all" || raw === "shared"
+                    ? raw
+                    : raw.startsWith("bot:")
+                      ? (raw as `bot:${string}`)
+                      : "all";
+                onOverviewScopeChange?.(next);
+              }}
+            />
+          </V1Boundary>
         ) : null}
 
-        <select
-          aria-label={webT("settings.memory.search.scopeAria")}
-          data-memory-search-scope=""
-          value={scope}
-          onChange={(event) => {
-            const next = event.target.value as MemoryScope | "all";
-            onScopeChange(next);
-            if (trimmed.length > 0 && hasSearch) {
-              onSubmit(trimmed, next);
-            }
-          }}
-          style={{
-            boxSizing: "border-box",
-            height: 32,
-            padding: "0 8px",
-            borderRadius: 8,
-            border: "1px solid var(--goat2-border-strong, #DADADA)",
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            ...text(12, INK, 500),
-            cursor: "pointer",
-          }}
-        >
-          {SCOPE_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {webT(option.labelKey)}
-            </option>
-          ))}
-        </select>
+        <V1Boundary data-memory-search-scope="" style={{ display: "inline-flex", flexShrink: 0 }}>
+          <V1SettingsSelect
+            ariaLabel={webT("settings.memory.search.scopeAria")}
+            value={scope}
+            className="h-8 min-w-0 w-auto px-2.5 text-xs font-medium"
+            options={SCOPE_OPTIONS.map((option) => ({
+              value: option.value,
+              label: webT(option.labelKey),
+            }))}
+            onValueChange={(raw) => {
+              const next = raw as MemoryScope | "all";
+              onScopeChange(next);
+              if (trimmed.length > 0 && hasSearch) {
+                onSubmit(trimmed, next);
+              }
+            }}
+          />
+        </V1Boundary>
 
         <button
           type="submit"

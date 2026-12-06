@@ -28,6 +28,17 @@ export type PullRequestReviewFilter =
   | "review-required"
   | "none";
 export type PullRequestChecksFilter = "all" | "passing" | "failing" | "pending";
+export type PullRequestRowDensity = "detailed" | "compact";
+
+export interface PullRequestLabel {
+  readonly name: string;
+  readonly color: string | null;
+}
+
+export interface PullRequestRowEnrichment {
+  readonly bodyExcerpt?: string | undefined;
+  readonly labels?: ReadonlyArray<PullRequestLabel> | undefined;
+}
 
 export interface PullRequestScreenFilters {
   readonly state: PullRequestListState;
@@ -41,6 +52,7 @@ export interface PullRequestScreenFilters {
   readonly draft: PullRequestDraftFilter;
   readonly review: PullRequestReviewFilter;
   readonly checks: PullRequestChecksFilter;
+  readonly density: PullRequestRowDensity;
 }
 
 export const DEFAULT_PULL_REQUEST_FILTERS: PullRequestScreenFilters = {
@@ -54,6 +66,7 @@ export const DEFAULT_PULL_REQUEST_FILTERS: PullRequestScreenFilters = {
   draft: "all",
   review: "all",
   checks: "all",
+  density: "detailed",
 };
 
 const SORT_VALUES: ReadonlyArray<PullRequestSortOption> = ["ready", "blocked", "updated", "newest", "oldest", "largest", "smallest"];
@@ -62,6 +75,7 @@ const INVOLVEMENT_VALUES: ReadonlyArray<PullRequestInvolvement> = ["all", "revie
 const DRAFT_VALUES: ReadonlyArray<PullRequestDraftFilter> = ["all", "only", "hide"];
 const REVIEW_VALUES: ReadonlyArray<PullRequestReviewFilter> = ["all", "approved", "changes-requested", "review-required", "none"];
 const CHECKS_VALUES: ReadonlyArray<PullRequestChecksFilter> = ["all", "passing", "failing", "pending"];
+const DENSITY_VALUES: ReadonlyArray<PullRequestRowDensity> = ["detailed", "compact"];
 
 /** localStorage key for the person's last Pulls filters (v1 "t3.pullRequests.preferences", pullRequestListPreferences.ts:89). */
 export const PULL_REQUEST_FILTERS_STORAGE_KEY = "goat2.pullRequests.preferences";
@@ -105,6 +119,7 @@ export function readPullRequestScreenFilters(storage?: FilterStorage): PullReque
     draft: pickValue(stored.draft, DRAFT_VALUES, d.draft),
     review: pickValue(stored.review, REVIEW_VALUES, d.review),
     checks: pickValue(stored.checks, CHECKS_VALUES, d.checks),
+    density: pickValue(stored.density, DENSITY_VALUES, d.density),
   };
 }
 
@@ -128,6 +143,70 @@ export interface ListedPullRequest {
   readonly projectId: string;
   readonly projectTitle: string;
   readonly cwd: string;
+  readonly bodyExcerpt?: string | undefined;
+  readonly labels?: ReadonlyArray<PullRequestLabel> | undefined;
+}
+
+/** Strips Markdown syntax, HTML comments/tags, fenced blocks, and badges into a clean 1-line ~160 char excerpt. */
+export function extractPullRequestExcerpt(
+  body: string | null | undefined,
+  maxLength = 160,
+): string | undefined {
+  if (!body) return undefined;
+  const cleaned = body
+    .replace(/<!--[\s\S]*?-->/gu, " ")
+    .replace(/```[\s\S]*?```/gu, " ")
+    .replace(/<[^>]+>/gu, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/gu, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .split(/\r?\n/u)
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^#{1,6}\s+/u, "")
+        .replace(/^>\s*/u, "")
+        .replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/u, "")
+        .replace(/^\d+\.\s+/u, "")
+        .replace(/[*_~`]/gu, "")
+        .trim(),
+    )
+    .filter((line) => line.length > 0 && !/^[-=_*]{3,}$/u.test(line))
+    .join(" · ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!cleaned) return undefined;
+  if (cleaned.length <= maxLength) return cleaned;
+  const slice = cleaned.slice(0, maxLength - 1);
+  const lastSpace = slice.lastIndexOf(" ");
+  const clipped = lastSpace > Math.floor(maxLength * 0.6) ? slice.slice(0, lastSpace) : slice;
+  return `${clipped.trimEnd()}…`;
+}
+
+/** Reads optional forward-compatible `bodyExcerpt` and `labels` fields if carried on a wire summary. */
+export function readSummaryOptionalFields(summary: PullRequestSummary): PullRequestRowEnrichment {
+  const raw = summary as PullRequestSummary & {
+    readonly bodyExcerpt?: unknown;
+    readonly labels?: unknown;
+  };
+  const bodyExcerpt =
+    typeof raw.bodyExcerpt === "string" && raw.bodyExcerpt.trim().length > 0
+      ? extractPullRequestExcerpt(raw.bodyExcerpt)
+      : undefined;
+  let labels: PullRequestLabel[] | undefined;
+  if (Array.isArray(raw.labels)) {
+    const parsed: PullRequestLabel[] = [];
+    for (const item of raw.labels) {
+      if (item && typeof item === "object" && "name" in item && typeof item.name === "string" && item.name.trim()) {
+        const color = "color" in item && typeof item.color === "string" ? item.color : null;
+        parsed.push({ name: item.name.trim(), color });
+      }
+    }
+    if (parsed.length > 0) labels = parsed;
+  }
+  return {
+    ...(bodyExcerpt ? { bodyExcerpt } : {}),
+    ...(labels ? { labels } : {}),
+  };
 }
 
 export interface ProjectPullRequestError {
@@ -224,13 +303,18 @@ export function buildListedPullRequests(
   project: WorkspacePullRequestProject,
   items: ReadonlyArray<PullRequestSummary>,
 ): ReadonlyArray<ListedPullRequest> {
-  return items.map((summary) => ({
-    key: pullRequestKey(summaryToRef(summary)),
-    summary,
-    projectId: project.id,
-    projectTitle: project.title,
-    cwd: project.workspaceRoot,
-  }));
+  return items.map((summary) => {
+    const optional = readSummaryOptionalFields(summary);
+    return {
+      key: pullRequestKey(summaryToRef(summary)),
+      summary,
+      projectId: project.id,
+      projectTitle: project.title,
+      cwd: project.workspaceRoot,
+      ...(optional.bodyExcerpt ? { bodyExcerpt: optional.bodyExcerpt } : {}),
+      ...(optional.labels ? { labels: optional.labels } : {}),
+    };
+  });
 }
 
 export function hasSecondaryFilters(filters: PullRequestScreenFilters): boolean {
@@ -271,6 +355,8 @@ function matchesPullRequestQuery(entry: ListedPullRequest, rawQuery: string): bo
       summary.baseBranch.toLowerCase().includes(term) ||
       (summary.author?.login.toLowerCase().includes(term) ?? false) ||
       (summary.author?.name?.toLowerCase().includes(term) ?? false) ||
+      (entry.bodyExcerpt?.toLowerCase().includes(term) ?? false) ||
+      (entry.labels?.some((label) => label.name.toLowerCase().includes(term)) ?? false) ||
       entry.projectTitle.toLowerCase().includes(term)
     );
   });

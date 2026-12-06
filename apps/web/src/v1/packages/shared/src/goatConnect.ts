@@ -16,13 +16,13 @@ const GOAT_CONNECT_TAILSCALE_GUIDE_URL = "https://tailscale.com/kb/1153/enabling
 
 export const GOAT_CONNECT_COMING_SOON = {
   title: "GOAT Connect",
-  status: "Coming soon",
+  status: "Tailscale only",
   description: "Connect with Tailscale for now.",
   guideUrl: GOAT_CONNECT_TAILSCALE_GUIDE_URL,
 } as const;
 
 export const GOAT_CONNECT_CLI_COMING_SOON_MESSAGE =
-  "GOAT Connect is coming soon. Use `goat pair --tailscale` to connect a device over Tailscale.";
+  "Use `goat pair --tailscale` to connect a device over Tailscale.";
 
 export function isGoatConnectPushEnabled(): boolean {
   return false;

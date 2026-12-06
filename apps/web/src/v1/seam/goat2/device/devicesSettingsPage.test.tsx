@@ -12,7 +12,7 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import { resetDeviceStateStoreForTests } from "../../state/device.ts";
 import { SETTINGS_DEVICES_PATH } from "../../../../settings/SettingsMode.tsx";
-import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav } from "../../../../settings/SettingsNav.tsx";
+import { SETTINGS_FLEET_JUMP_PATH, SETTINGS_GROUPS, SettingsNav, searchSettingsNav } from "../../../../settings/SettingsNav.tsx";
 import { DevicesSettingsMain, deviceSettingsTarget } from "../../../../settings/DevicesSettingsPage.tsx";
 import type { SettingsMachineScopeContextValue } from "../../../../settings/settingsScope.tsx";
 
@@ -121,19 +121,20 @@ const buttonNamed = (container: HTMLElement, name: string) =>
 const isDisabled = (el: HTMLElement | null) => el !== null && (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true" || el.hasAttribute("data-disabled"));
 
 describe("Settings › Devices in the sidebar and search", () => {
-  it("lists Devices in the sidebar and opens it", () => {
-    const section = SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === SETTINGS_DEVICES_PATH);
-    expect(section?.label).toBe("Devices");
+  it("lists Fleet & Devices jump in the sidebar and invokes onOpenFleet", () => {
+    const section = SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === SETTINGS_FLEET_JUMP_PATH);
+    expect(section?.label).toBe("Fleet & Devices");
+    expect(section?.jumpTo).toBe("fleet");
     expect(section?.live).toBe(true);
-    const opened: string[] = [];
+    const openedFleet: number[] = [];
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
-    act(() => root.render(<SettingsNav path="/settings/general" onOpen={(p) => opened.push(p)} />));
-    const button = container.querySelector<HTMLButtonElement>('[data-settings-section="/settings/devices"]');
-    expect(button?.textContent).toContain("Devices");
+    act(() => root.render(<SettingsNav path="/settings/general" onOpen={() => {}} onOpenFleet={() => openedFleet.push(1)} />));
+    const button = container.querySelector<HTMLButtonElement>('[data-settings-jump="fleet"]');
+    expect(button?.textContent).toContain("Fleet & Devices");
     act(() => button?.click());
-    expect(opened).toEqual([SETTINGS_DEVICES_PATH]);
+    expect(openedFleet).toEqual([1]);
     act(() => root.unmount());
   });
 

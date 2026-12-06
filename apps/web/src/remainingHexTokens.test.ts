@@ -31,10 +31,10 @@ describe("remaining raw hex CSS tokenization (W7-3c)", () => {
     expect(darkBlock).toContain("--goat2-accent-blue: #339CFF;");
 
     expect(rootBlock).toContain("--goat2-surface: #FFFFFF;");
-    expect(darkBlock).toContain("--goat2-surface: #181818;");
+    expect(darkBlock).toContain("--goat2-surface: #020203;");
 
-    expect(rootBlock).toContain("--goat2-sidebar-muted: #F9F9F9;");
-    expect(darkBlock).toContain("--goat2-sidebar-muted: #1C1C1C;");
+    expect(rootBlock).toContain("--goat2-sidebar-muted: #F4F4F5;");
+    expect(darkBlock).toContain("--goat2-sidebar-muted: #0E0E10;");
 
     // Member bot eyes stay white against colored faces in both light and dark themes.
     expect(rootBlock).toContain("--goat2-bot-face-eyes: #FFFFFF;");

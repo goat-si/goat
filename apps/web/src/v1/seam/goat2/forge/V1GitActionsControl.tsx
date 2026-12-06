@@ -749,7 +749,12 @@ function LocalGitActionsControl({
       {gitStatus !== null &&
       gitStatus.isRepo &&
       (isPanel || gitStatus.hasWorkingTreeChanges || onOpenChanges !== undefined) ? (
-        <ChangesAction {...(isPanel ? changesTotals : { insertions: gitStatus.workingTree.insertions, deletions: gitStatus.workingTree.deletions })} isPanel={isPanel} onOpenChanges={onOpenChanges} />
+        <ChangesAction
+          {...(isPanel ? changesTotals : { insertions: gitStatus.workingTree.insertions, deletions: gitStatus.workingTree.deletions })}
+          isPanel={isPanel}
+          prLoading={isPanel && !compact && prLoading && !gitStatus.pr}
+          onOpenChanges={onOpenChanges}
+        />
       ) : null}
       {isPanel && !compact && gitStatus !== null && gitStatus.isRepo ? (
         <GitBranchPrRow

@@ -1699,9 +1699,23 @@ function ChatMarkdown({
     useChatMarkdownState({ text, inline, ...props });
   const hasInsights = renderInsights && text.includes("★ Insight");
   const shouldFadeStreaming = useShouldFadeStreaming(text, props.isStreaming, props.streamingId);
+  // RENDER-STABILITY-01: keep split MarkdownSource blocks mounted with stable keys across
+  // stream completion (isStreaming true -> false) so completed messages never collapse N -> 1
+  // and flash/remount.
+  const [streamSession, setStreamSession] = useState<{
+    readonly streamingId: string | undefined;
+    readonly active: boolean;
+  }>(() => ({ streamingId: props.streamingId, active: props.isStreaming === true }));
+  const sameStreamSession = streamSession.streamingId === props.streamingId;
+  if (!sameStreamSession) {
+    setStreamSession({ streamingId: props.streamingId, active: props.isStreaming === true });
+  } else if (props.isStreaming === true && !streamSession.active) {
+    setStreamSession({ streamingId: props.streamingId, active: true });
+  }
+  const keepSplitBlocks = props.isStreaming === true || (sameStreamSession && streamSession.active);
   // Streaming re-renders only the last block; offsets for task edits need the whole text.
   const streamingBlocks =
-    props.isStreaming === true &&
+    keepSplitBlocks &&
     !inline &&
     extraRemarkPlugins.length === 0 &&
     !props.onTaskListChange
@@ -1728,10 +1742,51 @@ function ChatMarkdown({
           : "plain"
     ];
   // The incremental parser keeps per-instance state, so its output is not shared.
+  // Keep the plugin array reference stable across streaming ticks so MarkdownSource memoization
+  // and the incremental parser's prefix state are preserved.
   const uncachedPlugins = incrementalParsing;
-  const remarkPlugins = incrementalParsing
-    ? [...sharedRemarkPlugins, ...extraRemarkPlugins, createIncrementalMarkdownPlugin()]
-    : withExtraPlugins(
+  const [incrementalPluginState, setIncrementalPluginState] = useState<{
+    readonly shared: PluggableList;
+    readonly extra: PluggableList;
+    readonly streamingId: string | undefined;
+    readonly plugins: PluggableList;
+  } | null>(() =>
+    incrementalParsing
+      ? {
+          shared: sharedRemarkPlugins,
+          extra: extraRemarkPlugins,
+          streamingId: props.streamingId,
+          plugins: [...sharedRemarkPlugins, ...extraRemarkPlugins, createIncrementalMarkdownPlugin()],
+        }
+      : null,
+  );
+  let activeIncrementalPlugins: PluggableList | null = null;
+  if (incrementalParsing) {
+    if (
+      incrementalPluginState !== null &&
+      incrementalPluginState.shared === sharedRemarkPlugins &&
+      incrementalPluginState.extra === extraRemarkPlugins &&
+      incrementalPluginState.streamingId === props.streamingId
+    ) {
+      activeIncrementalPlugins = incrementalPluginState.plugins;
+    } else {
+      activeIncrementalPlugins = [
+        ...sharedRemarkPlugins,
+        ...extraRemarkPlugins,
+        createIncrementalMarkdownPlugin(),
+      ];
+      setIncrementalPluginState({
+        shared: sharedRemarkPlugins,
+        extra: extraRemarkPlugins,
+        streamingId: props.streamingId,
+        plugins: activeIncrementalPlugins,
+      });
+    }
+  } else if (incrementalPluginState !== null) {
+    setIncrementalPluginState(null);
+  }
+  const remarkPlugins = activeIncrementalPlugins
+    ?? withExtraPlugins(
         hasInsights
           ? withExtraPlugins(INSIGHT_REMARK_PLUGINS, sharedRemarkPlugins)
           : sharedRemarkPlugins,

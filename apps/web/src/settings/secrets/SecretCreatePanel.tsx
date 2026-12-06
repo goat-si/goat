@@ -166,12 +166,13 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
               {copy.scopeLabel}
             </label>
             <select
+              className="goat2-select"
               id={scopeId}
               name="secretScope"
               value={scope}
               disabled={submitting}
               onChange={(event) => setScope(event.target.value as SecretScope)}
-              style={{ ...SELECT_STYLE, height: 32, padding: "5px 9px" }}
+              style={{ ...SELECT_STYLE, height: 32, padding: "5px 28px 5px 9px" }}
             >
               {SECRET_SCOPES.map((item) => (
                 <option key={item} value={item}>

@@ -2,7 +2,7 @@
 // Screen tests for the full-screen Pull Requests route: what a person sees in the list.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandBody, PullRequestListResult, PullRequestSummary } from "@goat2/contracts-rs";
 import { installForgePort } from "./forgePort.ts";
 import { DEFAULT_PULL_REQUEST_FILTERS, PULL_REQUEST_FILTERS_STORAGE_KEY } from "./pullRequestsScreen.logic.ts";
@@ -228,18 +228,27 @@ describe("V1PullRequestsScreen", () => {
       filtersButton?.click();
     });
     await flush();
-    const authorSelect = document.body.querySelector<HTMLSelectElement>('select[aria-label="Author"]');
-    expect(authorSelect).not.toBeNull();
-    expect([...(authorSelect?.options ?? [])].map((option) => option.textContent)).toEqual([
+    // Zero raw native <select> dropdowns in Pull Requests toolbar/filters.
+    expect(document.body.querySelectorAll("select").length).toBe(0);
+    const authorTrigger = document.body.querySelector<HTMLElement>(
+      '[data-slot="select-trigger"][aria-label="Author"]',
+    );
+    expect(authorTrigger).not.toBeNull();
+    await act(async () => {
+      authorTrigger?.click();
+    });
+    await flush();
+    const options = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')];
+    expect(options.map((option) => option.textContent?.trim())).toEqual([
       "All authors",
       "@jun",
       "@mira",
       "@sam",
     ]);
+    const miraOption = options.find((option) => option.textContent?.trim() === "@mira");
+    expect(miraOption).toBeDefined();
     await act(async () => {
-      if (!authorSelect) return;
-      authorSelect.value = "mira";
-      authorSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      miraOption?.click();
     });
     await flush();
     const titles = [...container.querySelectorAll("[data-pulls-row] .truncate.text-sm")].map(
@@ -265,5 +274,172 @@ describe("V1PullRequestsScreen", () => {
     expect(popover?.textContent).toContain(PR_DETAIL.checks[1]?.name ?? "missing");
     expect(popover?.textContent).toContain("Show all (2)");
     expect(container.querySelector("[data-pulls-detail-pane]")).toBeNull();
+  });
+
+  it("renders author avatars, description excerpts, label chips, and persists Detailed/Compact density", async () => {
+    installForgePort({
+      ...createTestForgePort({ enabled: true }),
+      listPullRequests: async (input) => {
+        if (input.involvement === "authored") return listResult([MINE]);
+        if (input.involvement === "reviewing") return listResult([TO_REVIEW]);
+        return listResult([MINE, TO_REVIEW]);
+      },
+      getPullRequest: async ({ pullRequest }) => ({
+        summary: pullRequest.number === 11 ? MINE : TO_REVIEW,
+        detail: {
+          ...PR_DETAIL,
+          summary: pullRequest.number === 11 ? MINE : TO_REVIEW,
+          body: "## Summary\nIsolates **per-account** model caches so accounts never overwrite one another.",
+        },
+      }),
+      getPrLabelCandidates: async () => ({
+        candidates: [
+          { name: "providers", color: "0E8A16", description: null, isApplied: true },
+          { name: "ux", color: "1D76DB", description: null, isApplied: true },
+          { name: "priority", color: "D93F0B", description: null, isApplied: true },
+          { name: "extra", color: "6E7781", description: null, isApplied: true },
+        ],
+        truncated: false,
+      }),
+    });
+    await renderScreen();
+
+    const firstRow = container.querySelector<HTMLElement>('[data-pulls-row$="#11"]');
+    expect(firstRow?.querySelector("[data-pulls-row-author] [data-pr-actor-avatar]")).not.toBeNull();
+    expect(firstRow?.querySelector("[data-pulls-row-author]")?.textContent).toContain("Jun");
+    expect(firstRow?.querySelector("[data-pulls-row-excerpt]")?.textContent).toContain(
+      "Isolates per-account model caches",
+    );
+    expect(firstRow?.querySelectorAll("[data-pr-label-chip]").length).toBe(3);
+    expect(firstRow?.querySelector("[data-pulls-row-labels]")?.textContent).toContain("+1");
+
+    const compactBtn = container.querySelector<HTMLButtonElement>('[data-pulls-density-option="compact"]');
+    expect(compactBtn).not.toBeNull();
+    await act(async () => {
+      compactBtn?.click();
+    });
+    await flush();
+    expect(container.querySelector('[data-pulls-density="compact"]')).not.toBeNull();
+    expect(container.querySelector("[data-pulls-row-excerpt]")).toBeNull();
+    expect(window.localStorage.getItem(PULL_REQUEST_FILTERS_STORAGE_KEY)).toContain('"density":"compact"');
+  });
+
+  it("auto-selects first PR on wide desktop viewports, supports J/K keyboard triage, and closes with Escape", async () => {
+    const prevMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        matches: query === "(min-width: 1024px)",
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+    try {
+      installListPort();
+      await renderScreen();
+      // Auto-selects the first visible PR (#11 in Authored group) on wide desktop.
+      expect(container.querySelector('[data-pulls-detail-pane] [data-pr-number="11"]')).not.toBeNull();
+
+      // Press J to advance to #22 (Review requested group).
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
+      });
+      await flush();
+      expect(container.querySelector('[data-pulls-detail-pane] [data-pr-number="22"]')).not.toBeNull();
+
+      // Press K to go back to #11.
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true }));
+      });
+      await flush();
+      expect(container.querySelector('[data-pulls-detail-pane] [data-pr-number="11"]')).not.toBeNull();
+
+      // Press Escape to dismiss detail pane.
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      await flush();
+      expect(container.querySelector("[data-pulls-detail-pane]")).toBeNull();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: prevMatchMedia,
+      });
+    }
+  });
+
+  it("clears stale row enrichment on manual refresh and debounces prefetch during rapid J/K triage", async () => {
+    const extraPrs: PullRequestSummary[] = Array.from({ length: 8 }, (_, idx) => ({
+      ...MINE,
+      number: 100 + idx,
+      title: `PR #${100 + idx}`,
+      url: `https://github.com/acme/repo/pull/${100 + idx}`,
+      headBranch: `feat/pr-${100 + idx}`,
+      updatedAt: new Date(Date.parse("2026-12-01T10:00:00Z") - idx * 60_000).toISOString(),
+    }));
+    let labelGeneration = 1;
+    const labelCalls: number[] = [];
+    installForgePort({
+      ...createTestForgePort({ enabled: true }),
+      listPullRequests: async (input) =>
+        listResult(input.involvement === "all" ? extraPrs : []),
+      supportsPullRequestLabels: () => true,
+      listPullRequestLabels: async ({ pullRequest }) => {
+        labelCalls.push(pullRequest.number);
+        return [{ name: `gen-${labelGeneration}-${pullRequest.number}`, color: "0E8A16" }];
+      },
+      getPullRequest: async ({ pullRequest }) => ({
+        summary: extraPrs.find((p) => p.number === pullRequest.number) ?? extraPrs[0]!,
+        detail: {
+          ...PR_DETAIL,
+          summary: extraPrs.find((p) => p.number === pullRequest.number) ?? extraPrs[0]!,
+          body: `Body for #${pullRequest.number}`,
+        },
+      }),
+    });
+    await renderScreen();
+
+    // First row shows generation-1 label.
+    const row100 = () => container.querySelector<HTMLElement>('[data-pulls-row$="#100"]');
+    expect(row100()?.textContent).toContain("gen-1-100");
+
+    // Manual refresh invalidates prefetched label sets and re-hydrates generation-2 label.
+    labelGeneration = 2;
+    const refreshBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Refresh pull requests"]');
+    expect(refreshBtn).not.toBeNull();
+    await act(async () => {
+      refreshBtn?.click();
+    });
+    await flush();
+    expect(row100()?.textContent).toContain("gen-2-100");
+
+    // Rapid J/J/J/J/J/J across rows past initial prefetch window (#104 -> #107) debounces prefetch
+    // so intermediate rows do not trigger synchronous request storms.
+    vi.useFakeTimers();
+    try {
+      labelCalls.length = 0;
+      for (let i = 0; i < 8; i += 1) {
+        act(() => {
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
+        });
+      }
+      // Before 120ms debounce fires, zero label prefetch RPCs ran for the rapid key presses.
+      expect(labelCalls).toEqual([]);
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+      });
+      // Only the final landed row (#107) was prefetched after debounce settled.
+      expect(labelCalls).toEqual([107]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

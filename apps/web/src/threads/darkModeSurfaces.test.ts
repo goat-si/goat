@@ -30,16 +30,16 @@ describe("dark mode surface tokens", () => {
     expect(darkBlockMatch).not.toBeNull();
     const darkBlock = darkBlockMatch![1] ?? "";
 
-    // Harmonized with GOAT v1 dark palette (#141414 chrome/sidebar, #181818 canvas, #1F1F1F composer, #282828 popover).
+    // OLED deep black hierarchy (DESIGN.md: Shell #0B0B0C -> Sidebar #070708 -> Well #020203, Composer #0E0E10, Popover #141416).
     for (const token of [
-      "--goat2-bg: #141414;",
-      "--goat2-canvas: #181818;",
-      "--goat2-rail: #141414;",
-      "--goat2-sidebar: #141414;",
-      "--goat2-composer: #1F1F1F;",
-      "--goat2-popover: #282828;",
-      "--goat2-ink: #ECECEC;",
-      "--goat2-muted: #AFAFAF;",
+      "--goat2-bg: #0B0B0C;",
+      "--goat2-canvas: #020203;",
+      "--goat2-rail: #0B0B0C;",
+      "--goat2-sidebar: #070708;",
+      "--goat2-composer: #0E0E10;",
+      "--goat2-popover: #141416;",
+      "--goat2-ink: #F1F2F4;",
+      "--goat2-muted: #9EA3B0;",
     ]) {
       expect(darkBlock).toContain(token);
     }
@@ -52,13 +52,13 @@ describe("dark mode surface tokens", () => {
     expect(appCss).not.toMatch(/\[data-sidebar\](?!=)/);
   });
 
-  it("aligns thread sidebar [data-v1] boundaries with v1's #141414 sidebar palette in v1-entry.css", () => {
+  it("aligns thread sidebar [data-v1] boundaries with semantic sidebar tokens in v1-entry.css", () => {
     const entryCss = readSrc("v1/seam/v1-entry.css");
     expect(entryCss).toContain("[data-v1][data-thread-sidebar-header]:is(.dark, .dark *)");
     expect(entryCss).toContain("[data-v1][data-thread-sidebar-list]:is(.dark, .dark *)");
-    expect(entryCss).toContain("--background: var(--goat2-sidebar, #141414);");
-    expect(entryCss).toContain("--card: var(--goat2-sidebar, #141414);");
-    expect(entryCss).toContain("--accent: var(--goat2-surface-muted, #242424);");
+    expect(entryCss).toContain("--background: var(--goat2-sidebar);");
+    expect(entryCss).toContain("--card: var(--goat2-sidebar);");
+    expect(entryCss).toContain("--accent: var(--goat2-surface-muted);");
     expect(entryCss).toContain("--muted: var(--goat2-sidebar-muted, #1C1C1C);");
     expect(entryCss).not.toMatch(/background-color:\s*#FFFFFF/i);
     expect(entryCss).not.toMatch(/color:\s*#111113/i);
@@ -95,18 +95,19 @@ describe("dark mode surface tokens", () => {
 
   it("wires semantic theme classes/vars on ThreadFrame, V1ThreadComposer, ComposerPromptEditor, and ModelChip", () => {
     const threadFrame = readSrc("threads/ThreadFrame.tsx");
-    expect(threadFrame).toContain("var(--goat2-bg, #FFFFFF)");
-    expect(threadFrame).toContain("var(--goat2-canvas, #FFFFFF)");
-    expect(threadFrame).toContain("var(--goat2-sidebar, #F7F7F7)");
-    expect(threadFrame).toContain("var(--goat2-card-border, #E2E2E2)");
+    expect(threadFrame).toContain("var(--surface-shell)");
+    expect(threadFrame).toContain("var(--surface-well)");
+    expect(threadFrame).toContain("var(--surface-sidebar)");
+    expect(threadFrame).toContain("var(--well-rim)");
 
     const parts = readSrc("paper/parts.tsx");
-    expect(parts).toContain("var(--goat2-rail, #FFFFFF)");
-    expect(parts).toContain("var(--goat2-sidebar, #F7F7F7)");
+    expect(parts).toContain("var(--surface-shell)");
+    expect(parts).toContain("var(--surface-sidebar)");
+    expect(parts).toContain("var(--surface-well)");
     expect(parts).toContain("var(--goat2-composer, #FFFFFF)");
 
     const composer = readSrc("v1/seam/goat2/composer/V1ThreadComposer.tsx");
-    expect(composer).toContain('backgroundColor: "var(--background)"');
+    expect(composer).toContain('backgroundColor: "transparent"');
 
     const editor = readSrc("v1/seam/goat2/composer/ComposerPromptEditor.tsx");
     expect(editor).toContain("text-foreground");

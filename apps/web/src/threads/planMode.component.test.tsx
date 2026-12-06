@@ -427,8 +427,21 @@ it("omits interactionMode from a local start while the switch is off", async () 
   expect(start).not.toHaveProperty("interactionMode");
 });
 
-it("keeps a new draft unsent until a model is explicitly picked", async () => {
+it("pre-selects the first healthy local provider on New Chat (NEW-CHAT-MODEL-01)", async () => {
   const { host, transport } = mountThreadColumn({ card: null });
+  write("start with default healthy provider");
+  await enter(host);
+  expect(transport.sent.filter((frame) => frame.type === "start_thread")).toHaveLength(1);
+  expect(transport.sent.find((frame) => frame.type === "start_thread")).toMatchObject({
+    text: "start with default healthy provider",
+    modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+  });
+});
+
+it("keeps a remote new draft unsent until a model is explicitly picked", async () => {
+  const { host, transport } = mountThreadColumn({ card: null });
+  act(() => targetNewThreadMachine({ nodeId: "remote", name: "remote" }));
+  act(() => setRemoteNewThreadOptions({ nodeId: "remote", name: "remote" }, [], handoffEntries(), []));
   write("start after selection");
   await enter(host);
   expect(transport.sent.filter((frame) => frame.type === "start_thread")).toHaveLength(0);
@@ -437,7 +450,9 @@ it("keeps a new draft unsent until a model is explicitly picked", async () => {
   await enter(host);
   expect(transport.sent.filter((frame) => frame.type === "start_thread")).toHaveLength(1);
   expect(transport.sent.find((frame) => frame.type === "start_thread")).toMatchObject({
-    text: "start after selection", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+    text: "start after selection",
+    modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+    machine: { nodeId: "remote", name: "remote" },
   });
 });
 

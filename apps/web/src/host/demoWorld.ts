@@ -2,7 +2,7 @@
 // Faces match the board avatars (2R-1: GOAT round/zinc, Reviewer squircle/ember, CI Watch bean/clay,
 // Release Notes hex/goat, Browser Hand cloud/moss, Standup shield/slate, Scout pebble/dusk).
 import { blankCard, item, line, type FakeThread, type FakeWorld } from "./fakeHost.ts";
-import type { BotProfile, LogLine, ThreadCard } from "./wire.ts";
+import type { BotProfile, LogLine, ThreadCard, TurnItem } from "./wire.ts";
 import type { Project } from "@goat2/contracts-rs";
 
 /** The boards' clock: 28 Nov 2026, 3:41 PM local. */
@@ -131,7 +131,7 @@ export function demoWorld(): FakeWorld {
     [at(15, 32), { type: "item.completed", runId: "run-b1", engineLocator: null, item: item(B, "run-b1", "b1-2", at(15, 32), { type: "file_change", fileName: "Sidebar.tsx", additions: 118, deletions: 22 }) }],
     [at(15, 33), cmd("b1-3", at(15, 33), "bun run typecheck")],
     [at(15, 34), cmd("b1-4", at(15, 34), "bun test sidebar.test.ts", true)],
-    [at(15, 34, 12), say(B, "run-b1", "b1-a", at(15, 34, 12), "The flicker came from the sidebar list re-keying every row when the active thread changed, so React remounted the whole list on each switch. I keyed rows by thread id and memoized the row renderer; typecheck passes.")],
+    [at(15, 34, 12), say(B, "run-b1", "b1-a", at(15, 34, 12), "The flicker came from the sidebar list re-keying every row when the active thread changed, so React remounted the whole list on each switch. I keyed rows by thread id and memoized the row renderer; typecheck passes. Follow-up tracked in [Thread: Fix flaky auth redirect test](thread:t-auth).")],
     [at(15, 34, 12), { type: "run.finished", runId: "run-b1", outcome: "completed" }],
     [at(15, 40, 38), { type: "run.started", runId: "run-b2", inputIds: [], generation: 1, engineRef: null }],
     [at(15, 40, 40), cmd("b2-1", at(15, 40, 40), "bun test sidebar.test.ts", false, "running")],
@@ -298,7 +298,7 @@ export function withRunningSubagents(w: FakeWorld): FakeWorld {
       i % 3 === 2 ? say(A, "run-a2", `a2-s${i}`, ago(2700 - i * 80), `Step ${i + 1}: checked the next GOAT 1 file and noted where GOAT 2 differs.`)
         : tool(A, "run-a2", `a2-${i}`, ago(2700 - i * 80), i % 3 === 0 ? "Read" : "Ran", i % 3 === 0 ? `apps/web/src/agents/part${i}.tsx` : "pnpm --filter @goat2/web test:browser")]),
   ];
-  child(A, "[goat2_ts_agents_panel_render] Agents panel audit", { status: "running", updatedAt: ago(5) }, [...firstRound, ...secondRound]);
+  child(A, "[goat2_ts_agents_panel_render] Agents panel audit", { status: "running", activeRunId: "run-a2", updatedAt: ago(5) }, [...firstRound, ...secondRound]);
   child("t-sub-review", "Review the merge gate output", { updatedAt: ago(1800), latestAnswerExcerpt: "Gate green.", latestRunOutcome: "completed" }, [
     [ago(3000), userIn("in-r1", "Review the merge gate output and say whether it is green.")],
     [ago(3000), { type: "run.started", runId: "run-r1", inputIds: ["in-r1"], generation: 1, engineRef: null }],
@@ -310,7 +310,7 @@ export function withRunningSubagents(w: FakeWorld): FakeWorld {
     [ago(1500), { type: "run.started", runId: "run-fl1", inputIds: ["in-f1"], generation: 1, engineRef: null }],
     [ago(900), { type: "run.finished", runId: "run-fl1", outcome: "failed" }],
   ]);
-  child("t-sub-docs", "Update the lane doc", { status: "running", updatedAt: ago(5) }, [
+  child("t-sub-docs", "Update the lane doc", { status: "running", activeRunId: "run-d1", updatedAt: ago(5) }, [
     [ago(300), userIn("in-d1", "Update the lane doc with the audit table.")],
     [ago(300), { type: "run.started", runId: "run-d1", inputIds: ["in-d1"], generation: 1, engineRef: null }],
   ]);
@@ -326,6 +326,102 @@ export function withRunningSubagents(w: FakeWorld): FakeWorld {
     [ago(900), { type: "child.reported", childThreadId: "t-sub-flake", childRunId: "run-fl1", status: "failed", summary: "Failed twice out of three.", childCursor: { epoch: "demo", seq: 4 } }],
     [ago(300), { type: "child.started", childThreadId: "t-sub-docs", task: "Update the lane doc with the audit table.", byItemId: "co-t-sub-docs" }],
   ]);
+  return w;
+}
+
+/** Verification scene "agents-native": extends agents-running with Codex and Antigravity provider-native subagents
+ * carrying model, durationMs, and structured subagentActivity steps via get_turn_item. */
+export function withNativeSubagents(w: FakeWorld): FakeWorld {
+  withRunningSubagents(w);
+  const ago = (seconds: number) => new Date(DEMO_NOW.getTime() - seconds * 1000).toISOString();
+  const P = AGENTS_SCENE_PARENT;
+  const parent = w.threads[P];
+  if (!parent) return w;
+  const codexItemId = "call-native-codex:sub-codex-1";
+  const agyItemId = "run-co1:subagent:sub-agy-1";
+  const nextSeq = parent.lines.length + 1;
+  const codexSubagent: TurnItem = {
+    id: codexItemId,
+    threadId: P,
+    runId: "run-co1",
+    providerThreadId: "codex-parent-1",
+    providerTurnId: "turn-1",
+    nativeItemRef: { driver: "codex", nativeId: codexItemId, strength: "strong" },
+    parentItemId: null,
+    ordinal: 10,
+    status: "completed",
+    title: "Galileo",
+    startedAt: ago(180),
+    completedAt: ago(138),
+    updatedAt: ago(138),
+    type: "subagent",
+    subagentId: "sub-codex-1",
+    origin: "provider_native",
+    driver: "codex",
+    providerInstanceId: "codex",
+    childThreadId: null,
+    childSessionId: "sub-codex-1",
+    model: "gpt-5.4",
+    durationMs: 42_000,
+    prompt: "Audit the Codex native subagent lifecycle and verify step capture.",
+    result: "Verified all step hooks (`CommandExecution`, `McpToolCall`, `FileChange`, `AgentMessage`) and bounded truncation at 128 steps.",
+  };
+  const agySubagent: TurnItem = {
+    id: agyItemId,
+    threadId: P,
+    runId: "run-co1",
+    providerThreadId: "agy-parent-1",
+    providerTurnId: "turn-1",
+    nativeItemRef: { driver: "antigravity", nativeId: "sub-agy-1", strength: "strong" },
+    parentItemId: null,
+    ordinal: 11,
+    status: "running",
+    title: "Verifier",
+    startedAt: ago(45),
+    completedAt: null,
+    updatedAt: ago(5),
+    type: "subagent",
+    subagentId: "sub-agy-1",
+    origin: "provider_native",
+    driver: "antigravity",
+    providerInstanceId: "antigravity",
+    childThreadId: null,
+    childSessionId: "f35081eb-9caf-4a72-97e3-0b8a33c7f023",
+    model: "gemini-3-pro",
+    durationMs: 40_000,
+    prompt: "Check visual contrast across Dark OLED and Light Carbon panels.",
+    progress: "Inspecting apps/web/src/agents/AgentDetail.tsx",
+    result: null,
+  };
+  parent.lines.push(
+    line(nextSeq, ago(138), { type: "item.completed", runId: "run-co1", engineLocator: null, item: codexSubagent }),
+  );
+  parent.running = [
+    ...(parent.running ?? []),
+    { item: agySubagent, output: "" },
+  ];
+  parent.subagentActivities = {
+    ...(parent.subagentActivities ?? {}),
+    [codexItemId]: {
+      truncated: false,
+      steps: [
+        { kind: "input", at: ago(180), text: "Audit the Codex native subagent lifecycle and verify step capture." },
+        { kind: "tool_output", at: ago(172), tools: ["rg -n subagents crates/goat2-engine-codex/src/"], text: "src/subagents.rs:103: struct Agent" },
+        { kind: "tool_output", at: ago(164), tools: ["Edit crates/goat2-engine-codex/src/subagents.rs"], text: "crates/goat2-engine-codex/src/subagents.rs" },
+        { kind: "tool_output", at: ago(150), tools: ["cargo test -p goat2-engine-codex"], text: "test result: ok. 6 passed; 0 failed" },
+        { kind: "model", at: ago(142), model: "gpt-5.4", text: "All step capture and redaction checks passed." },
+      ],
+    },
+    [agyItemId]: {
+      truncated: false,
+      steps: [
+        { kind: "input", at: ago(45), text: "Check visual contrast across Dark OLED and Light Carbon panels." },
+        { kind: "model", at: ago(38), model: "gemini-3-pro", tools: ["read_file"] },
+        { kind: "tool_output", at: ago(36), tools: ["read_file"], text: "apps/web/src/agents/AgentDetail.tsx" },
+        { kind: "model", at: ago(20), model: "gemini-3-pro", text: "Checking header alignment and focus-visible contrast." },
+      ],
+    },
+  };
   return w;
 }
 

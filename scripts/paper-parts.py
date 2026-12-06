@@ -396,7 +396,6 @@ P("ComposerStop", T1, TC + ".0.0.0.1.2", "svg", "button: object", attrs={"0": "{
 P("ThreadHeader", T1, "0.0.2.0", "api-server", "icon: ReactNode; project: ReactNode; title: ReactNode", slots={"0.0.0.0.0": "{icon}"}, texts={"api-server": "{project}", "Refactor billing webhooks": "{title}"})
 P("ThreadSidebarCol", T1, TSB, "Priority (2)", "top: ReactNode; search: ReactNode; list: ReactNode", slots={"0": "{top}", "1": "{search}", "2": "{list}"})
 # ThreadSidebarTop: retired; the thread sidebar top bar renders from v1 (seam goat2/ThreadSidebarTopBar.tsx).
-P("ThreadSidebarSearch", T1, TSB + ".1", "Search", "search: object; compose: object", attrs={"0.0": "{...search}", "0.1": "{...compose}"})
 P("ThreadList", T1, TLIST, "Priority (2)", "children: ReactNode", slots={"0": "{children}"}, drop=[str(i) for i in range(1, 11)])
 P("TlsSection", T1, TLIST + ".0", "Priority (2)", "label: ReactNode", texts={"Priority (2)": "{label}"})
 P("TlsSectionThreads", T1, TLIST + ".3", "Threads", "label: ReactNode", texts={"Threads": "{label}"})

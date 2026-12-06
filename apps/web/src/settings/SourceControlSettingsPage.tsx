@@ -179,8 +179,8 @@ export function SourceControlSettingsMain() {
           display: "flex",
           flexDirection: "column",
           gap: 18,
-          maxWidth: 1180,
-          padding: "28px 36px 48px",
+          maxWidth: 720,
+          padding: "28px 28px 48px",
           width: "100%",
         }}
       >

@@ -1,0 +1,290 @@
+// Settings › Bots & Channels (Agents group): strict 720px single-column vertical stack combining
+// Bots (list + `>` drill-down to all 7 Bot edit cards) and Channels (Slack `>` drill-down + Telegram/Discord).
+import { useState, type ReactNode } from "react";
+import type { BotProfile } from "@goat2/contracts-rs";
+import { Face } from "../bot-home/Face.tsx";
+import { NewBotDialog } from "../bot-home/NewBot.tsx";
+import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
+import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useWebT } from "../i18n/index.ts";
+import { BotModelCard } from "../providers/BotSettings.tsx";
+import { DEFAULT_SELECTION, useBotModelChange, type Selection } from "../providers/ModelChip.tsx";
+import { Button, FAINT, INK, MUTED, Plus, text } from "../providers/ui.tsx";
+import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
+import { BackupModelsCard } from "./bot/BackupModelsCard.tsx";
+import { ArchivedBanner, LifecycleCard } from "./bot/LifecycleCard.tsx";
+import { ToolsCard } from "./bot/ToolsCard.tsx";
+import { hasUnsavedDrafts, orderBots, resolveBot, type BotDrafts } from "./bot/botSettingsModel.ts";
+import { IdentityCard, InstructionsCard } from "./bot/editCards.tsx";
+import { ComputersCard, MemoryCard, VisibilityCard } from "./bot/linkCards.tsx";
+import { BORDER, CardCommandsProvider, SUBTLE } from "./bot/ui.tsx";
+import { SettingsDrilldownRow, SettingsPageShell, SettingsSubpageBackButton } from "./SettingsPageShell.tsx";
+import { CARD_STYLE, CardHeader, StatusPill } from "./projects/styles.tsx";
+import type { SlackBotOption } from "./slackSettingsModel.ts";
+
+function BotModelSection({ bot, editable, online }: { readonly bot: BotProfile; readonly editable: boolean; readonly online: boolean }) {
+  const tr = useWebT();
+  const client = useClient();
+  const welcome = useWelcomeBotModel(client, bot.botId, bot.role === "main");
+  const cardSelection = useHostSelector((s) => s.state.cards[bot.sessionThreadId]?.engine.modelSelection, Object.is);
+  const { change, error, selection, applying } = useBotModelChange(
+    bot.botId,
+    bot.sessionThreadId,
+    cardSelection ?? bot.defaultModelSelection,
+  );
+  const lockedNote = !online
+    ? tr("settings.bot.model.connectToChange", { name: bot.name })
+    : tr("settings.bot.model.restoreToChange", { name: bot.name });
+  return (
+    <>
+      <BotModelCard
+        name={bot.name}
+        selection={
+          welcome.kind === "needs-choice" || welcome.kind === "loading" || welcome.kind === "error"
+            ? null
+            : welcome.selected ?? selection ?? DEFAULT_SELECTION
+        }
+        onChange={
+          !editable || welcome.kind === "loading" || welcome.kind === "saving" || (welcome.kind === "error" && !welcome.canChoose)
+            ? null
+            : welcome.kind === "needs-choice" || welcome.kind === "preference" || welcome.kind === "error"
+              ? (next: Selection) => {
+                  void welcome.choose(next);
+                }
+              : (next: Selection) => {
+                  welcome.release();
+                  change?.(next);
+                }
+        }
+        error={welcome.error ?? error}
+        applying={applying || welcome.kind === "saving"}
+        lockedNote={lockedNote}
+        {...(welcome.canRetry ? { onRetry: welcome.retry } : {})}
+      />
+      {welcome.kind === "needs-choice" || (welcome.kind === "error" && welcome.canChoose) ? null : (
+        <BackupModelsCard
+          bot={bot}
+          selection={welcome.selected ?? cardSelection ?? bot.defaultModelSelection}
+          editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")}
+        />
+      )}
+    </>
+  );
+}
+
+export interface BotsChannelsSettingsMainProps {
+  readonly botId: string | null;
+  readonly channel: string | null;
+  readonly availableBots: ReadonlyArray<SlackBotOption>;
+  readonly onSelectBot: (botId: string | null) => void;
+  readonly onOpenChannel: (channel: "slack" | null) => void;
+  readonly onOpenSettings: (path: string) => void;
+  readonly onBotDeleted: (botId: string) => void;
+}
+
+export function BotsChannelsSettingsMain(props: BotsChannelsSettingsMainProps): ReactNode {
+  return (
+    <CardCommandsProvider>
+      <BotsChannelsInner {...props} />
+    </CardCommandsProvider>
+  );
+}
+
+function BotsChannelsInner({
+  botId,
+  channel,
+  availableBots,
+  onSelectBot,
+  onOpenChannel,
+  onOpenSettings,
+  onBotDeleted,
+}: BotsChannelsSettingsMainProps) {
+  const tr = useWebT();
+  const bots = useHostSelector((s) => s.state.bots, Object.is);
+  const caughtUp = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
+  const online = useHostSelector((s) => s.connection === "open", Object.is);
+  const [creating, setCreating] = useState(false);
+  const [drafts, setDrafts] = useState<Readonly<Record<string, BotDrafts>>>({});
+
+  const updateDraft =
+    <K extends keyof BotDrafts>(id: string, key: K) =>
+    (update: (current: BotDrafts[K] | undefined) => BotDrafts[K] | undefined) =>
+      setDrafts((all) => {
+        const { [key]: current, ...rest } = all[id] ?? {};
+        const next = update(current as BotDrafts[K] | undefined);
+        return { ...all, [id]: next === undefined ? rest : { ...rest, [key]: next } };
+      });
+
+  const unsavedIds = new Set(
+    Object.keys(drafts).filter((id) => {
+      const b = bots[id];
+      return b !== undefined && hasUnsavedDrafts(b, drafts[id]);
+    }),
+  );
+  const ordered = orderBots(bots);
+  const flatBots: BotProfile[] = [
+    ...(ordered.main ? [ordered.main] : []),
+    ...ordered.active,
+    ...ordered.archived,
+  ];
+
+  // Drill-down 1: Slack Channel Detail
+  if (channel === "slack") {
+    return (
+      <div data-settings-page="bots-channels" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto" }}>
+        <ChannelsSettingsMain
+          channel="slack"
+          onOpenChannel={onOpenChannel}
+          availableBots={availableBots}
+        />
+      </div>
+    );
+  }
+
+  // Drill-down 2: Single Bot Detail (720px single column)
+  if (botId) {
+    const bot = resolveBot(bots, botId);
+    const loading = bot === null && !caughtUp;
+    const archived = Boolean(bot?.archivedAt);
+    const editable = online && !archived;
+    return (
+      <SettingsPageShell dataPage="bots-channels">
+        <SettingsSubpageBackButton
+          pageLabel={tr("settings.section.botsChannels")}
+          onBack={() => onSelectBot(null)}
+          dataAttr="bots-channels"
+        />
+        {online ? null : (
+          <div role="status" data-offline-banner="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+            {tr("settings.bot.offline")}
+          </div>
+        )}
+        {loading ? (
+          <div aria-busy="true" data-bot-settings-loading="" style={text(13, MUTED)}>
+            {tr("settings.bot.loading")}
+          </div>
+        ) : bot ? (
+          <div key={bot.botId} data-bot-detail={bot.botId} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            {archived ? <ArchivedBanner bot={bot} online={online} /> : null}
+            <IdentityCard
+              bot={bot}
+              editable={editable}
+              draft={drafts[bot.botId]?.identity}
+              setDraft={updateDraft(bot.botId, "identity")}
+              sent={drafts[bot.botId]?.identitySent}
+              setSent={updateDraft(bot.botId, "identitySent")}
+            />
+            <BotModelSection bot={bot} editable={editable} online={online} />
+            <InstructionsCard
+              bot={bot}
+              editable={editable}
+              draft={drafts[bot.botId]?.instructions}
+              setDraft={updateDraft(bot.botId, "instructions")}
+              sent={drafts[bot.botId]?.instructionsSent}
+              setSent={updateDraft(bot.botId, "instructionsSent")}
+            />
+            <ToolsCard bot={bot} editable={editable} />
+            <MemoryCard bot={bot} editable={editable} onOpenSettings={onOpenSettings} />
+            <ComputersCard onOpenSettings={onOpenSettings} />
+            <VisibilityCard onOpenSettings={onOpenSettings} />
+            <LifecycleCard
+              bot={bot}
+              online={online}
+              onDeleted={(deletedId) => {
+                onBotDeleted(deletedId);
+                onSelectBot(null);
+              }}
+            />
+          </div>
+        ) : null}
+      </SettingsPageShell>
+    );
+  }
+
+  // Top-level 720px single-column vertical stack: Bots + Channels
+  const loading = flatBots.length === 0 && !caughtUp;
+  return (
+    <SettingsPageShell dataPage="bots-channels">
+      <header style={{ alignItems: "flex-start", display: "flex", gap: 16, justifyContent: "space-between", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+          <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{tr("settings.section.botsChannels")}</h1>
+          <p style={{ margin: 0, ...text(13, MUTED) }}>{tr("settings.lead.botsChannels")}</p>
+        </div>
+        <Button primary label={tr("settings.bot.newBot")} disabled={!online} onClick={() => setCreating(true)}>
+          <Plus />
+          {tr("settings.bot.newBot")}
+        </Button>
+      </header>
+
+      {online ? null : (
+        <div role="status" data-offline-banner="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+          {tr("settings.bot.offline")}
+        </div>
+      )}
+
+      <section aria-label={tr("settings.section.bots")} data-bots-section="" style={CARD_STYLE}>
+        <CardHeader title={tr("settings.bot.title")} description={tr("settings.bot.subtitle")} />
+        {loading ? (
+          <div aria-busy="true" data-bot-settings-loading="" style={text(13, MUTED)}>
+            {tr("settings.bot.loading")}
+          </div>
+        ) : flatBots.length === 0 ? (
+          <div style={text(13, MUTED)}>{tr("settings.bot.subtitle")}</div>
+        ) : (
+          <div data-bots-list="" style={{ display: "flex", flexDirection: "column" }}>
+            {flatBots.map((bot, index) => (
+              <SettingsDrilldownRow
+                key={bot.botId}
+                first={index === 0}
+                dataAttr={{ "data-bot-row": bot.botId }}
+                leading={
+                  <Face
+                    bot={{
+                      botId: bot.botId,
+                      name: bot.name,
+                      role: bot.role,
+                      face: bot.face,
+                      threadId: bot.sessionThreadId,
+                      card: null,
+                      state: "idle",
+                    }}
+                    size={28}
+                  />
+                }
+                title={bot.name}
+                subtitle={bot.purpose || (bot.role === "main" ? tr("settings.lead.goatBotTitle") : undefined)}
+                trailing={
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    {unsavedIds.has(bot.botId) ? <StatusPill label="*" tone="warn" /> : null}
+                    {bot.archivedAt ? <StatusPill label={tr("settings.projects.archived")} tone="muted" /> : null}
+                    {bot.role === "main" ? <span style={text(11, FAINT)}>{tr("settings.lead.goatBotTitle")}</span> : null}
+                  </span>
+                }
+                onClick={() => onSelectBot(bot.botId)}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section id="channels" aria-label={tr("settings.section.channels")} style={{ display: "flex", flexDirection: "column" }}>
+        <ChannelsSettingsMain
+          embedded
+          channel={null}
+          onOpenChannel={onOpenChannel}
+          availableBots={availableBots}
+        />
+      </section>
+
+      {creating ? (
+        <NewBotDialog
+          onClose={() => setCreating(false)}
+          onCreated={(id) => {
+            setCreating(false);
+            onSelectBot(id);
+          }}
+        />
+      ) : null}
+    </SettingsPageShell>
+  );
+}

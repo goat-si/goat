@@ -16,8 +16,11 @@
 use std::collections::HashMap;
 
 use goat2_contracts::{
-    ItemId, NativeItemRef, NativeRefStrength, SubagentOrigin, ThreadId, TurnItem, TurnItemBody,
-    TurnItemStatus,
+    ItemId, NativeItemRef, NativeRefStrength, SubagentActivity, SubagentOrigin, SubagentStep,
+    SubagentStepKind, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
+    limits::{
+        SUBAGENT_ACTIVITY_MAX_BYTES, SUBAGENT_STEP_TEXT_MAX_UTF16, TOOL_OUTPUT_TRUNCATED_MARKER,
+    },
 };
 use goat2_engine_api::EngineEvent;
 use serde_json::{Map, Value, json};
@@ -32,6 +35,146 @@ use crate::wire::text_field;
 const MAX_PENDING_PER_CHILD: usize = 256;
 /// GOAT 2 bound on how many unclaimed child sessions are buffered at once.
 const MAX_PENDING_CHILDREN: usize = 64;
+/// Bounded live step history kept per ACP native subagent for fallback `read_subagent_detail`.
+const MAX_LIVE_STEPS: usize = 128;
+
+#[derive(Debug, Clone)]
+struct LiveStep {
+    key: Option<String>,
+    kind: SubagentStepKind,
+    at_ms: i64,
+    model: Option<String>,
+    text: Option<String>,
+    tools: Vec<String>,
+    error: bool,
+}
+
+#[derive(Debug, Clone)]
+struct FinishedSubagentDetail {
+    started_ms: i64,
+    last_ms: i64,
+    model: Option<String>,
+    result: Option<String>,
+    steps: Vec<LiveStep>,
+    truncated: bool,
+}
+
+fn cut_live_step_text(text: &str) -> (String, bool) {
+    if text.encode_utf16().count() <= SUBAGENT_STEP_TEXT_MAX_UTF16 {
+        return (text.to_owned(), false);
+    }
+    let marker_utf16 = TOOL_OUTPUT_TRUNCATED_MARKER.encode_utf16().count();
+    let budget = SUBAGENT_STEP_TEXT_MAX_UTF16.saturating_sub(marker_utf16);
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let w = ch.len_utf16();
+        if used + w > budget {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out.push_str(TOOL_OUTPUT_TRUNCATED_MARKER);
+    (out, true)
+}
+
+fn sanitize_live_name(raw: &str, max_utf16: usize) -> Option<String> {
+    let mut cleaned = String::new();
+    let mut used = 0usize;
+    let mut last_space = false;
+    for ch in raw.chars() {
+        let mapped = if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
+            ' '
+        } else {
+            ch
+        };
+        if mapped.is_whitespace() {
+            if cleaned.is_empty() || last_space {
+                continue;
+            }
+            if used + 1 > max_utf16 {
+                break;
+            }
+            cleaned.push(' ');
+            used += 1;
+            last_space = true;
+        } else {
+            let w = mapped.len_utf16();
+            if used + w > max_utf16 {
+                break;
+            }
+            cleaned.push(mapped);
+            used += w;
+            last_space = false;
+        }
+    }
+    let trimmed = cleaned.trim().to_owned();
+    contract_name(&trimmed, max_utf16).then_some(trimmed)
+}
+
+fn build_live_detail(
+    started_ms: i64,
+    last_ms: i64,
+    model: Option<&str>,
+    result: Option<&str>,
+    raw_steps: &[LiveStep],
+    was_truncated: bool,
+    scrub: &dyn Fn(&str) -> String,
+) -> goat2_engine_api::SubagentDetail {
+    let mut total = 32usize;
+    let mut steps = Vec::new();
+    let mut truncated = was_truncated;
+    for step in raw_steps.iter().rev() {
+        let text = step.text.as_deref().map(|t| {
+            let s = scrub(t);
+            let (bounded, cut) = cut_live_step_text(&s);
+            if cut {
+                truncated = true;
+            }
+            bounded
+        });
+        let tools: Vec<String> = step
+            .tools
+            .iter()
+            .take(16)
+            .filter_map(|t| sanitize_live_name(&scrub(t), 200))
+            .collect();
+        let at = serde_json::from_value(Value::String(rfc3339_ms(step.at_ms))).ok();
+        let kept = SubagentStep {
+            kind: step.kind.clone(),
+            at,
+            model: step
+                .model
+                .as_deref()
+                .and_then(|m| sanitize_live_name(m, 200)),
+            text,
+            tools: (!tools.is_empty()).then_some(tools),
+            error: step.error.then_some(true),
+        };
+        let Ok(bytes) = serde_json::to_vec(&kept) else {
+            truncated = true;
+            continue;
+        };
+        if total + bytes.len() + 1 > SUBAGENT_ACTIVITY_MAX_BYTES {
+            truncated = true;
+            break;
+        }
+        total += bytes.len() + 1;
+        steps.push(kept);
+    }
+    if steps.len() < raw_steps.len() {
+        truncated = true;
+    }
+    steps.reverse();
+    let duration_ms = (last_ms > started_ms).then(|| (last_ms - started_ms) as u64);
+    goat2_engine_api::SubagentDetail {
+        activity: SubagentActivity { steps, truncated },
+        result: result.map(scrub),
+        model: model.and_then(|m| sanitize_live_name(m, 200)),
+        duration_ms,
+    }
+}
 
 /// v1 `acpSubagentStatusIsTerminal`.
 pub fn is_terminal(status: TurnItemStatus) -> bool {
@@ -104,8 +247,12 @@ struct Subagent {
     /// Latest live progress line (the child's newest reply text or tool label).
     live_progress: Option<String>,
     child_tools: HashMap<String, ToolState>,
+    /// Bounded live activity steps for fallback `read_subagent_detail` across all ACP drivers.
+    live_steps: Vec<LiveStep>,
+    live_truncated: bool,
     ordinal: u32,
     started_ms: i64,
+    last_ms: i64,
     /// The terminal status last written as an item (v1 `terminalStatusProjected`).
     written: Option<TurnItemStatus>,
     /// Last live `ItemStarted` payload emitted for this subagent, so visible changes re-emit
@@ -154,6 +301,8 @@ pub struct SubagentTracker {
     /// transcript stays readable after the subagent itself is dropped. At most
     /// [MAX_FINISHED_CHILDREN].
     finished_children: std::collections::VecDeque<(String, String)>,
+    /// Finished subagents' bounded live step snapshots for drivers without a disk transcript.
+    finished_details: std::collections::VecDeque<(String, FinishedSubagentDetail)>,
 }
 
 /// Finished subagents whose child session a session keeps for transcript reads.
@@ -375,6 +524,22 @@ impl SubagentTracker {
                     return;
                 };
                 let ordinal = active.projector.take_ordinal();
+                let started_ms = now_ms();
+                let mut live_steps = Vec::new();
+                let mut live_truncated = false;
+                if !update.prompt.trim().is_empty() {
+                    let (text, cut) = cut_live_step_text(&update.prompt);
+                    live_truncated |= cut;
+                    live_steps.push(LiveStep {
+                        key: Some("prompt".into()),
+                        kind: SubagentStepKind::Input,
+                        at_ms: started_ms,
+                        model: None,
+                        text: Some(text),
+                        tools: Vec::new(),
+                        error: false,
+                    });
+                }
                 self.subagents.push(Subagent {
                     native_task_id: update.native_task_id.clone(),
                     owner_turn_id: active.turn_id.to_owned(),
@@ -388,8 +553,11 @@ impl SubagentTracker {
                     assistant_text: String::new(),
                     live_progress: None,
                     child_tools: HashMap::new(),
+                    live_steps,
+                    live_truncated,
                     ordinal,
-                    started_ms: now_ms(),
+                    started_ms,
+                    last_ms: started_ms,
                     written: None,
                     last_live: None,
                     quiet: false,
@@ -464,13 +632,30 @@ impl SubagentTracker {
                 kept.push(s);
                 continue;
             }
+            let item = Self::item_id_of(&s);
             if let Some(child) = s.child_session_id.clone() {
-                let item = Self::item_id_of(&s);
                 self.finished_children.retain(|(id, _)| *id != item);
                 if self.finished_children.len() >= MAX_FINISHED_CHILDREN {
                     self.finished_children.pop_front();
                 }
-                self.finished_children.push_back((item, child));
+                self.finished_children.push_back((item.clone(), child));
+            }
+            if !s.live_steps.is_empty() || s.result.is_some() || s.model.is_some() {
+                self.finished_details.retain(|(id, _)| *id != item);
+                if self.finished_details.len() >= MAX_FINISHED_CHILDREN {
+                    self.finished_details.pop_front();
+                }
+                self.finished_details.push_back((
+                    item,
+                    FinishedSubagentDetail {
+                        started_ms: s.started_ms,
+                        last_ms: s.last_ms,
+                        model: s.model,
+                        result: s.result,
+                        steps: s.live_steps,
+                        truncated: s.live_truncated,
+                    },
+                ));
             }
         }
         self.subagents = kept;
@@ -497,6 +682,64 @@ impl SubagentTracker {
                     .find(|(id, _)| id == item_id)
                     .map(|(_, child)| child.clone())
             })
+    }
+
+    /// Fallback live/finished subagent detail for ACP drivers without a disk transcript (or before
+    /// the transcript file flushes on disk).
+    pub fn detail_for_item(
+        &self,
+        item_id: &str,
+        scrub: &dyn Fn(&str) -> String,
+    ) -> Option<goat2_engine_api::SubagentDetail> {
+        if let Some(subagent) = self
+            .subagents
+            .iter()
+            .find(|s| Self::item_id_of(s) == item_id)
+        {
+            return Some(build_live_detail(
+                subagent.started_ms,
+                subagent.last_ms,
+                subagent.model.as_deref(),
+                subagent.result.as_deref(),
+                &subagent.live_steps,
+                subagent.live_truncated,
+                scrub,
+            ));
+        }
+        self.finished_details
+            .iter()
+            .rev()
+            .find(|(id, _)| id == item_id)
+            .map(|(_, detail)| {
+                build_live_detail(
+                    detail.started_ms,
+                    detail.last_ms,
+                    detail.model.as_deref(),
+                    detail.result.as_deref(),
+                    &detail.steps,
+                    detail.truncated,
+                    scrub,
+                )
+            })
+    }
+
+    fn upsert_live_step(subagent: &mut Subagent, step: LiveStep) {
+        subagent.last_ms = subagent.last_ms.max(step.at_ms);
+        if let Some(key) = step.key.as_deref()
+            && let Some(existing) = subagent
+                .live_steps
+                .iter_mut()
+                .rev()
+                .find(|s| s.key.as_deref() == Some(key))
+        {
+            *existing = step;
+            return;
+        }
+        if subagent.live_steps.len() >= MAX_LIVE_STEPS {
+            subagent.live_steps.remove(0);
+            subagent.live_truncated = true;
+        }
+        subagent.live_steps.push(step);
     }
 
     /// Bind a child session; replays what it sent before (v1 :1957-1991). Returns any stashed
@@ -549,6 +792,20 @@ impl SubagentTracker {
         tool.merge(update);
         let normalized = flavor.normalize_tool_call(tool.clone());
         let label = child_tool_label(&normalized);
+        let failed = matches!(normalized.status.as_deref(), Some("failed" | "error"));
+        let at_ms = now_ms();
+        Self::upsert_live_step(
+            subagent,
+            LiveStep {
+                key: Some(format!("tool:{}", normalized.tool_call_id)),
+                kind: SubagentStepKind::ToolOutput,
+                at_ms,
+                model: None,
+                text: None,
+                tools: vec![label.clone()],
+                error: failed,
+            },
+        );
         if is_new
             || (prev_label.as_deref() != Some(label.as_str())
                 && prev_label
@@ -701,7 +958,7 @@ impl SubagentTracker {
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("agent_message_chunk") => {
                 let text = content_text(update.get("content"))?;
-                let message = subagent.messages.entry(key).or_default();
+                let message = subagent.messages.entry(key.clone()).or_default();
                 message.push_str(&text);
                 subagent.assistant_text = message.clone();
             }
@@ -712,12 +969,30 @@ impl SubagentTracker {
                     .filter_map(|block| content_text(Some(block)))
                     .collect::<Vec<_>>()
                     .join("\n");
-                subagent.messages.insert(key, text.clone());
+                subagent.messages.insert(key.clone(), text.clone());
                 subagent.assistant_text = text;
             }
             _ => return None,
         }
         subagent.live_progress = nonempty(&subagent.assistant_text);
+        let trimmed = subagent.assistant_text.trim();
+        if !trimmed.is_empty() {
+            let (bounded, cut) = cut_live_step_text(trimmed);
+            subagent.live_truncated |= cut;
+            let model = subagent.model.clone();
+            Self::upsert_live_step(
+                subagent,
+                LiveStep {
+                    key: Some(format!("msg:{key}")),
+                    kind: SubagentStepKind::Model,
+                    at_ms: now_ms(),
+                    model,
+                    text: Some(bounded),
+                    tools: Vec::new(),
+                    error: false,
+                },
+            );
+        }
         Some(subagent.assistant_text.clone())
     }
 
@@ -814,6 +1089,19 @@ impl SubagentTracker {
                     return;
                 }
                 let label = child_tool_label(&normalized);
+                let failed = matches!(normalized.status.as_deref(), Some("failed" | "error"));
+                Self::upsert_live_step(
+                    subagent,
+                    LiveStep {
+                        key: Some(format!("tool:{}", normalized.tool_call_id)),
+                        kind: SubagentStepKind::ToolOutput,
+                        at_ms: now_ms(),
+                        model: None,
+                        text: None,
+                        tools: vec![label.clone()],
+                        error: failed,
+                    },
+                );
                 let upgraded = prev_label.as_deref() != Some(label.as_str())
                     && prev_label
                         .as_deref()
@@ -2031,5 +2319,100 @@ mod tests {
             tracker.launch_tools.is_empty(),
             "launch_tools must be cleared on exit"
         );
+    }
+
+    #[test]
+    fn detail_for_item_captures_live_and_finished_steps_with_redaction() {
+        let flavor = crate::agents::antigravity::Antigravity::default();
+        let mut tracker = SubagentTracker::default();
+        tracker.configure(ThreadId::new("t-acp"), "antigravity", "antigravity");
+        tracker.set_session("root-1");
+        let mut projector =
+            TurnProjector::new(ThreadId::new("t-acp"), "antigravity", "root-1", "turn-1", 0);
+        let mut out = Vec::new();
+        {
+            let mut turn = Some(TurnRef {
+                turn_id: "turn-1",
+                projector: &mut projector,
+            });
+            tracker.apply(
+                &flavor,
+                SubagentUpdate {
+                    native_task_id: "task-1".into(),
+                    child_session_id: Some("child-sess-1".into()),
+                    prompt: "Audit secret-token-abc".into(),
+                    title: Some("Auditor".into()),
+                    model: Some("gemini-3-pro".into()),
+                    status: TurnItemStatus::Running,
+                    result: None,
+                },
+                &mut turn,
+                &mut out,
+            );
+            tracker.child_update(
+                &flavor,
+                true,
+                "child-sess-1",
+                &json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-1",
+                    "title": "Read README.md",
+                    "status": "completed"
+                }),
+                &mut turn,
+                &mut out,
+            );
+            tracker.child_update(
+                &flavor,
+                true,
+                "child-sess-1",
+                &json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "m-1",
+                    "content": { "type": "text", "text": "Checked secret-token-abc safely." }
+                }),
+                &mut turn,
+                &mut out,
+            );
+        }
+        let item_id = "turn-1:subagent:task-1";
+        let live_detail = tracker
+            .detail_for_item(item_id, &|s| s.replace("secret-token-abc", "[REDACTED]"))
+            .expect("live fallback detail");
+        assert_eq!(live_detail.model.as_deref(), Some("gemini-3-pro"));
+        assert_eq!(live_detail.activity.steps.len(), 3);
+        assert!(
+            live_detail.activity.steps[0]
+                .text
+                .as_deref()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+        assert_eq!(
+            live_detail.activity.steps[1].tools.as_deref(),
+            Some(&["Read README.md".to_string()][..])
+        );
+        assert!(
+            live_detail.activity.steps[2]
+                .text
+                .as_deref()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+        // Settle and prune: finished_details still serves the detail.
+        let mut no_turn: Option<TurnRef<'_>> = None;
+        tracker.child_state(
+            &flavor,
+            "child-sess-1",
+            TurnItemStatus::Completed,
+            Some("Done".into()),
+            &mut no_turn,
+            &mut out,
+        );
+        let settled = tracker
+            .detail_for_item(item_id, &|s| s.replace("secret-token-abc", "[REDACTED]"))
+            .expect("finished fallback detail");
+        assert_eq!(settled.result.as_deref(), Some("Done"));
+        assert_eq!(settled.activity.steps.len(), 3);
     }
 }

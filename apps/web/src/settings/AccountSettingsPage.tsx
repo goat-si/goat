@@ -587,36 +587,44 @@ export function AccountSettingsMain({
                 </button>
               </div>
             ) : null}
-            <div style={DIVIDED_ROW}>
-              <div style={{ ...STACK_2, flex: "1 1 220px" }}>
-                <div data-account-machines-count="" style={COUNT_ROW}>
-                  <LaptopIcon size={14} style={{ color: MUTED, flexShrink: 0 }} />
-                  <span>
-                    {resolvedMachinesCount !== null
-                      ? webT("settings.account.linkedMachinesCount", { count: resolvedMachinesCount })
-                      : webT("settings.account.machinesRowTitle")}
-                  </span>
-                  {resolvedMachinesCount === null ? <span style={text(12, MUTED)}>{machinesStatusText}</span> : null}
+            <div data-account-fleet-row="" style={DIVIDED_ROW}>
+              <div style={{ ...STACK_2, flex: "1 1 240px" }}>
+                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+                  <div data-account-machines-count="" style={COUNT_ROW}>
+                    <LaptopIcon size={14} style={{ color: MUTED, flexShrink: 0 }} />
+                    <span>
+                      {resolvedMachinesCount !== null
+                        ? webT("settings.account.linkedMachinesCount", { count: resolvedMachinesCount })
+                        : webT("settings.account.machinesRowTitle")}
+                    </span>
+                    {resolvedMachinesCount === null ? <span style={text(12, MUTED)}>{machinesStatusText}</span> : null}
+                  </div>
+                  <div data-account-phones-count="" style={COUNT_ROW}>
+                    <SmartphoneIcon size={14} style={{ color: MUTED, flexShrink: 0 }} />
+                    <span>
+                      {resolvedDevicesCount !== null
+                        ? webT("settings.account.pairedDevicesCount", { count: resolvedDevicesCount })
+                        : webT("settings.account.pairedDevicesRowTitle")}
+                    </span>
+                    {resolvedDevicesCount === null ? <span style={text(12, MUTED)}>{phonesStatusText}</span> : null}
+                  </div>
                 </div>
-                {machinesOnlineDescription !== undefined ? <div style={text(12, MUTED)}>{machinesOnlineDescription}</div> : null}
+                <div style={text(12, MUTED)}>
+                  {machinesOnlineDescription !== undefined
+                    ? `${machinesOnlineDescription} · ${webT("settings.account.fleetSummaryRow")}`
+                    : webT("settings.account.fleetSummaryRow")}
+                </div>
               </div>
-              {onOpenMachines ? (
-                <button type="button" data-account-open-machines="" onClick={onOpenMachines} style={SECONDARY_BUTTON}>
-                  {webT("settings.account.openMachinesAction")}
+              {onOpenMachines || onOpenFleetControlCenter ? (
+                <button
+                  type="button"
+                  data-account-open-machines=""
+                  onClick={onOpenMachines ?? onOpenFleetControlCenter}
+                  style={SECONDARY_BUTTON}
+                >
+                  {webT("settings.account.openFleetLink")}
                 </button>
               ) : null}
-            </div>
-
-            <div style={DIVIDED_ROW}>
-              <div data-account-phones-count="" style={COUNT_ROW}>
-                <SmartphoneIcon size={14} style={{ color: MUTED, flexShrink: 0 }} />
-                <span>
-                  {resolvedDevicesCount !== null
-                    ? webT("settings.account.pairedDevicesCount", { count: resolvedDevicesCount })
-                    : webT("settings.account.pairedDevicesRowTitle")}
-                </span>
-                {resolvedDevicesCount === null ? <span style={text(12, MUTED)}>{phonesStatusText}</span> : null}
-              </div>
             </div>
           </div>
         </section>

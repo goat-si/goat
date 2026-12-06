@@ -95,6 +95,7 @@ export function SidebarResizeHandle({
       aria-valuemax={Math.round(maxWidth)}
       tabIndex={0}
       data-sidebar-resize-handle=""
+      data-resize-handle="vertical"
       title={t("sidebar.resize.title")}
       onPointerDown={drag.onPointerDown}
       onPointerMove={drag.onPointerMove}
@@ -112,23 +113,24 @@ export function SidebarResizeHandle({
         boxSizing: "border-box",
         cursor: "col-resize",
         position: "absolute",
-        right: -4,
+        right: -5,
         top: 0,
         touchAction: "none",
-        width: 8,
+        width: 10,
         zIndex: 25,
       }}
     >
       <span
         aria-hidden="true"
         data-sidebar-resize-hairline=""
+        data-resize-rail=""
         style={{
           bottom: 0,
-          left: 3.5,
+          left: 4.25,
           pointerEvents: "none",
           position: "absolute",
           top: 0,
-          width: 1,
+          width: 1.5,
         }}
       />
     </div>

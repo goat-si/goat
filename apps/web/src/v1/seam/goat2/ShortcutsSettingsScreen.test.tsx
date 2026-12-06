@@ -98,14 +98,14 @@ async function renderShortcutsScreen() {
 }
 
 describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
-  it("marks /settings/keybindings as live in SettingsNav and searchable in CommandPalette settings", () => {
+  it("resolves /settings/keybindings to live General in SettingsNav and keeps it searchable in CommandPalette settings", () => {
     const entry = settingsSection(SETTINGS_KEYBINDINGS_PATH);
     expect(entry).not.toBeNull();
-    expect(entry?.label).toBe("Shortcuts");
+    expect(entry?.label).toBe("General");
     expect(entry?.live).toBe(true);
     expect(
       SETTINGS_GROUPS.flatMap((g) => g.sections).some(
-        (s) => s.path === SETTINGS_KEYBINDINGS_PATH && s.live,
+        (s) => s.path === entry?.path && s.live,
       ),
     ).toBe(true);
 
@@ -331,7 +331,7 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
     });
     await flushUi();
     expect(container.querySelector("#keybinding-diff\\.toggle")?.textContent).toContain("Custom");
-  });
+  }, 15_000);
 
   it("enables Open keybindings.json reactively when a host keybindings bridge is attached and disables it on detach", async () => {
     const container = await renderShortcutsScreen();

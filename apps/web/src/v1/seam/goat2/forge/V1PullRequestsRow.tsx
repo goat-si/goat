@@ -1,14 +1,16 @@
 // PR row and loading skeleton for GOAT 2's full-screen Pull Requests route (`V1PullRequestsScreen`).
-// Adapted from GOAT 1 `PullRequestRow.tsx`, `PullRequestListRow.tsx` and `PullRequestChecksPopover.tsx` (T3 Code / goat-si, MIT).
 import { useState } from "react";
 import type { PullRequestCheck, PullRequestChecksState } from "@goat2/contracts-rs";
-import { ArrowUpRightIcon } from "../../../components/solar";
+import { ArrowUpRightIcon, LinkIcon } from "../../../components/solar";
 import { MiddleTruncate } from "../../../components/ui/middle-truncate";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
+import { toastManager } from "../../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
 import { cn } from "../../../lib/utils";
 import { useWebT } from "../../../../i18n/index.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
+import { PullRequestActorAvatar, PullRequestLabelChip } from "./V1PullRequestDetailHeader.tsx";
 import {
   formatShortRelativeTime,
   pullRequestChecksStatePresentation,
@@ -19,14 +21,21 @@ import {
   PullRequestStateGlyph,
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
-import type { ListedPullRequest } from "./pullRequestsScreen.logic.ts";
+import type {
+  ListedPullRequest,
+  PullRequestLabel,
+  PullRequestRowDensity,
+  PullRequestRowEnrichment,
+} from "./pullRequestsScreen.logic.ts";
+
+const MAX_ROW_LABELS = 3;
 
 type RowChecksLoad =
   | { readonly status: "idle" | "loading" }
   | { readonly status: "loaded"; readonly checks: ReadonlyArray<PullRequestCheck> }
   | { readonly status: "error"; readonly message: string };
 
-/** CI icon that opens the PR's checks, fetched only when opened (v1 PullRequestChecksPopover.tsx:28-52, :131-196). */
+/** CI icon that opens the PR's checks, fetched only when opened. */
 function PullRequestRowChecks({
   entry,
   checksState,
@@ -90,6 +99,30 @@ function PullRequestRowChecks({
   );
 }
 
+function PullRequestRowLabels({
+  labels,
+  className,
+}: {
+  readonly labels: ReadonlyArray<PullRequestLabel>;
+  readonly className?: string;
+}) {
+  if (labels.length === 0) return null;
+  const visible = labels.slice(0, MAX_ROW_LABELS);
+  const overflow = labels.length - visible.length;
+  return (
+    <span data-pulls-row-labels="" className={cn("inline-flex flex-wrap items-center gap-1", className)}>
+      {visible.map((label) => (
+        <PullRequestLabelChip key={label.name} label={label} />
+      ))}
+      {overflow > 0 ? (
+        <span className="shrink-0 rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-2xs leading-none text-muted-foreground tabular-nums">
+          +{overflow}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 export function PullRequestListSkeleton() {
   const webT = useWebT();
   return (
@@ -104,11 +137,12 @@ export function PullRequestListSkeleton() {
         <div
           key={index}
           aria-hidden="true"
-          className="flex items-center gap-3 rounded-md px-3 py-2.5"
+          className="flex items-center gap-3 rounded-lg border border-transparent px-3 py-2.5"
         >
           <span className="size-4 shrink-0 animate-pulse rounded-full bg-muted" />
           <div className="min-w-0 flex-1 space-y-1.5">
             <span className="block h-3.5 w-2/3 animate-pulse rounded bg-muted" />
+            <span className="block h-3 w-4/5 animate-pulse rounded bg-muted/70" />
             <span className="block h-2.5 w-1/2 animate-pulse rounded bg-muted" />
           </div>
           <span className="h-3 w-12 shrink-0 animate-pulse rounded bg-muted" />
@@ -121,24 +155,47 @@ export function PullRequestListSkeleton() {
 export function V1PullRequestsRow({
   entry,
   selected,
+  density = "detailed",
+  enrichment,
   onSelect,
+  onIntent,
   loadChecks,
 }: {
   readonly entry: ListedPullRequest;
   readonly selected: boolean;
+  readonly density?: PullRequestRowDensity;
+  readonly enrichment?: PullRequestRowEnrichment | undefined;
   readonly onSelect: (entry: ListedPullRequest) => void;
+  readonly onIntent?: (entry: ListedPullRequest | null) => void;
   readonly loadChecks: (entry: ListedPullRequest) => Promise<ReadonlyArray<PullRequestCheck>>;
 }) {
   const webT = useWebT();
   const { summary } = entry;
   const updated = formatShortRelativeTime(summary.updatedAt ?? summary.syncedAt);
+  const bodyExcerpt = enrichment?.bodyExcerpt ?? entry.bodyExcerpt;
+  const labels = enrichment?.labels ?? entry.labels ?? [];
+  const safeUrl = safeHttpUrl(summary.url);
+  const authorDisplay = summary.author?.name?.trim() || (summary.author ? `@${summary.author.login}` : null);
+  const { copyToClipboard: copyLink } = useCopyToClipboard<string>({
+    target: "pull request link",
+    onCopy: (label) => toastManager.add({ type: "success", title: webT("pullRequest.referenceCopied", { label }) }),
+    onError: (error, label) =>
+      toastManager.add({
+        type: "error",
+        title: webT("pullRequest.referenceCopyFailed", { label }),
+        description: error.message,
+      }),
+  });
 
   return (
     <div
       data-pulls-row={entry.key}
+      data-pulls-row-density={density}
       className={cn(
-        "group/pr-row flex items-center gap-1 rounded-md transition-colors",
-        selected ? "bg-accent" : "hover:bg-accent/60",
+        "group/pr-row relative flex items-stretch rounded-lg border transition-[background-color,border-color] duration-[90ms] ease-out hover:duration-0",
+        selected
+          ? "border-[var(--border-bevel-inner,var(--border))] bg-[var(--surface-row-selected,var(--accent))]"
+          : "border-transparent hover:bg-[var(--surface-row-hover,color-mix(in_srgb,var(--accent)_60%,transparent))]",
       )}
     >
       <button
@@ -146,9 +203,20 @@ export function V1PullRequestsRow({
         data-pulls-row-select=""
         aria-current={selected ? "true" : undefined}
         onClick={() => onSelect(entry)}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-3 py-2.5 text-left focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+        onPointerEnter={() => onIntent?.(entry)}
+        onPointerLeave={(event) => {
+          if (event.currentTarget !== document.activeElement) onIntent?.(null);
+        }}
+        onFocus={() => onIntent?.(entry)}
+        onBlur={(event) => {
+          if (!event.currentTarget.matches(":hover")) onIntent?.(null);
+        }}
+        className={cn(
+          "flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-lg px-3 text-left focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+          density === "detailed" ? "py-2.5" : "py-1.5",
+        )}
       >
-        <span className="relative mt-0.5 inline-flex w-4 shrink-0 self-start justify-center">
+        <span className="relative mt-0.5 inline-flex w-4 shrink-0 justify-center">
           <PullRequestStateGlyph state={summary.state} isDraft={summary.isDraft} />
           <span className="absolute -right-1 -bottom-1 inline-flex">
             <PullRequestConflictGlyph
@@ -166,7 +234,7 @@ export function V1PullRequestsRow({
             <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
               #{summary.number}
             </span>
-            <span className="min-w-0 truncate text-sm text-foreground">{summary.title}</span>
+            <span className="min-w-0 truncate text-sm font-medium text-foreground">{summary.title}</span>
             <span className="flex shrink-0 items-center gap-1 text-2xs">
               {summary.checksState ? (
                 <PullRequestRowChecks entry={entry} checksState={summary.checksState} loadChecks={loadChecks} />
@@ -179,45 +247,101 @@ export function V1PullRequestsRow({
               <PullRequestDiffStat
                 additions={summary.additions}
                 deletions={summary.deletions}
-                className="ml-auto"
+                className="ml-auto shrink-0"
               />
             ) : null}
           </span>
 
-          <span className="mt-0.5 flex min-w-0 items-center gap-2 overflow-hidden text-2xs text-muted-foreground">
-            {summary.author ? (
-              <span className="shrink-0 truncate">@{summary.author.login}</span>
-            ) : null}
-            <span className="shrink-0 truncate">{summary.repository}</span>
-            <span className="hidden min-w-0 items-center gap-1 font-mono sm:flex">
+          {density === "detailed" && bodyExcerpt ? (
+            <span
+              data-pulls-row-excerpt=""
+              className="mt-1 block min-w-0 truncate text-xs leading-snug text-muted-foreground"
+            >
+              {bodyExcerpt}
+            </span>
+          ) : null}
+
+          <span
+            className={cn(
+              "flex min-w-0 items-center gap-2 overflow-hidden text-xs text-muted-foreground",
+              density === "detailed" ? "mt-1.5" : "mt-0.5",
+            )}
+          >
+            <span
+              data-pulls-row-author=""
+              className="inline-flex min-w-0 max-w-44 shrink-0 items-center gap-1.5"
+            >
+              <PullRequestActorAvatar actor={summary.author ?? null} className="size-5" />
+              {authorDisplay ? (
+                <span className="truncate font-medium text-foreground/85">{authorDisplay}</span>
+              ) : null}
+            </span>
+            <span className="shrink-0 truncate text-muted-foreground/80">{summary.repository}</span>
+            <span
+              className={cn(
+                "min-w-0 items-center gap-1 font-mono text-2xs text-muted-foreground/80",
+                density === "detailed" ? "hidden sm:flex" : "hidden @[620px]/pr-list:flex",
+              )}
+            >
               <MiddleTruncate value={summary.headBranch} />
               <span className="shrink-0">→</span>
               <MiddleTruncate value={summary.baseBranch} className="max-w-[45%] shrink-0" />
             </span>
+            {density === "compact" ? (
+              <PullRequestRowLabels labels={labels} className="shrink-0 flex-nowrap" />
+            ) : null}
             {updated ? (
-              <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums">{updated}</span>
+              <span className="ml-auto shrink-0 whitespace-nowrap text-2xs tabular-nums">{updated}</span>
             ) : null}
           </span>
+
+          {density === "detailed" && labels.length > 0 ? (
+            <PullRequestRowLabels labels={labels} className="mt-1.5" />
+          ) : null}
         </span>
       </button>
 
-      {safeHttpUrl(summary.url) ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <a
-                href={safeHttpUrl(summary.url) ?? undefined}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={webT("pulls.openExternalAria", { number: summary.number, host: summary.host })}
-                className="mr-1.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity group-hover/pr-row:opacity-100 focus-visible:opacity-100 hover:bg-accent hover:text-foreground"
-              />
-            }
-          >
-            <ArrowUpRightIcon aria-hidden className="size-3.5" />
-          </TooltipTrigger>
-          <TooltipPopup>{webT("threadPr.openOnHost", { host: summary.host })}</TooltipPopup>
-        </Tooltip>
+      {safeUrl ? (
+        <div
+          data-pulls-row-actions=""
+          className="pointer-events-none absolute top-1.5 right-2 z-10 flex items-center gap-0.5 rounded-md border border-border/70 bg-background/95 p-0.5 opacity-0 shadow-xs backdrop-blur-xs transition-opacity duration-[90ms] group-hover/pr-row:pointer-events-auto group-hover/pr-row:opacity-100 group-hover/pr-row:duration-0 focus-within:pointer-events-auto focus-within:opacity-100"
+        >
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-pulls-row-copy-link=""
+                  aria-label={webT("pulls.copyLinkAria", { number: summary.number })}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    copyLink(safeUrl, webT("pullRequest.referenceLink"));
+                  }}
+                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+                />
+              }
+            >
+              <LinkIcon aria-hidden className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipPopup>{webT("pullRequest.copyLink")}</TooltipPopup>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <a
+                  href={safeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={webT("pulls.openExternalAria", { number: summary.number, host: summary.host })}
+                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+                />
+              }
+            >
+              <ArrowUpRightIcon aria-hidden className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipPopup>{webT("threadPr.openOnHost", { host: summary.host })}</TooltipPopup>
+          </Tooltip>
+        </div>
       ) : null}
     </div>
   );

@@ -84,19 +84,14 @@ export declare const RailDestinationTooltip: ComponentType<{
 /** Gap G11: the open thread's header breadcrumb (v1 ChatHeader.tsx:330-372, :421): the project middle-truncates within
  * half the row, the title takes the rest and ellipsizes before the window controls. */
 export declare const ThreadHeaderBreadcrumb: ComponentType<{ project: string; title: string; parent?: { threadId: string; title: string } | null; launchedBy?: { readonly threadId: string; readonly title?: string | null; readonly threadTitle?: string | null } | null; onOpenThread?: (id: string) => void }>;
-/** Thread-mode title bar controls from v1 (sidebar toggle, back, forward, GOAT logo; seam goat2/ThreadSidebarTopBar.tsx). */
+/** Thread-mode title bar controls from v1 (sidebar toggle, back, forward, right-aligned GOAT logo SVG; seam goat2/ThreadSidebarTopBar.tsx). */
 export declare const ThreadTitlebarControls: ComponentType<{
   readonly sidebarOpen: boolean;
   readonly onToggleSidebar: () => void;
   readonly onOpenGoat: () => void;
-  /** Open sidebar: the row's width (to the sidebar's right edge) and the bell + needs-you count at its end. */
+  /** Open sidebar: the row's width (to the sidebar's right edge). */
   readonly width?: number | undefined;
-  readonly bell?: {
-    readonly count: number;
-    readonly props: HTMLAttributes<HTMLButtonElement>;
-    readonly tooltip?: string | undefined;
-  } | undefined;
-  /** Whether to show the full GOAT wordmark (defaults to sidebarOpen). */
+  /** Retained for caller compatibility; topbar brand renders logo SVG only. */
   readonly wordmark?: boolean | undefined;
   /** Fill available horizontal width inside a flex container (shared TopBar). */
   readonly fill?: boolean | undefined;
@@ -220,6 +215,17 @@ export declare const V1StartedThreadDetailsProvider: ComponentType<{ readonly ch
 export declare const V1StartedThreadCanvas: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode; stamp?: ReactNode; readonly children: ReactNode }>;
 export declare const V1ThreadDetailsPopover: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode }>;
 /** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
+export interface PersistedModelSelection {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly options?: Array<{ id: string; value: string | boolean }> | null;
+}
+export declare function readPersistedLastUsedModel(): PersistedModelSelection | null;
+export declare function writePersistedLastUsedModel(selection: PersistedModelSelection | null): void;
+export declare function useLastUsedModelSelection(): PersistedModelSelection | null;
+export declare function firstHealthyProviderSelection(
+  entries: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null | undefined,
+): PersistedModelSelection | null;
 export declare function resetNewThreadWorkspace(): void;
 export declare function targetNewThreadMachine(machine: import("@goat2/contracts-rs").MachineRef | null): void;
 /** The chosen remote machine's catalog (S1b picker; tests stand in for the peer options RPC). */
@@ -247,12 +253,15 @@ export declare const ThreadSidebarHeader: ComponentType<{
   readonly projectsUnavailable?: string | null;
   readonly onNewThread: () => void;
   readonly onOpenThread: (threadId: string) => void;
+  readonly activityActive?: boolean | undefined;
+  readonly onToggleActivity?: (() => void) | undefined;
+  readonly activityShortcutLabel?: string | null | undefined;
 }>;
 /** Persisted, clamped second-sidebar width shared across Threads, Bots, and Settings (G23 Item B). Render `probe` inside a V1Boundary in Thread mode. */
 export declare function useThreadSidebarWidth(input: {
   readonly insetLeft: number;
   readonly railWidth: number;
-  readonly bellCount: number;
+  readonly bellCount?: number | undefined;
   readonly minWidth?: number;
 }): {
   readonly width: number;

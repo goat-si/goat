@@ -1,11 +1,12 @@
-// Settings › General (U-04): dedicated GOAT 2 wrapper inside V1Boundary, combining live HostSettings
-// controls (GeneralSettingsScreen) with modular client-local sections (Reading & accessibility, Diff,
-// Sidebar & navigation, Links & browser, Side-chat confirmation, Related settings) and in-page search.
-import { useLayoutEffect, type ReactNode } from "react";
+// Settings › General (App group): single-column 720px surface with segmented tabs for
+// General (#general), Notifications (#notifications), and Shortcuts (#shortcuts incl. Voice & Snapshots).
+// Duplicate in-page search bar removed (SettingsNav `/` search is canonical).
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import {
   GeneralSettingsScreen,
   setV1Location,
   V1Boundary,
+  V1SettingsButton,
   V1SettingsRow,
   V1SettingsSection,
   V1SettingsSwitch,
@@ -17,20 +18,30 @@ import {
   setMenuBarResidencyEnabled,
   useMenuBarResidencyEnabled,
 } from "../onboarding/residencyStore.ts";
-import { SETTINGS_GENERAL_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
+import {
+  SETTINGS_GENERAL_PATH,
+  SETTINGS_PROVIDERS_PATH,
+  type GeneralSettingsTab,
+} from "./SettingsMode.tsx";
 import type { SettingsPagePath } from "./settingsSearch.ts";
 import { GeneralBrowserSection } from "./general/GeneralBrowserSection.tsx";
 import { GeneralDevImportSection } from "./general/GeneralDevImportSection.tsx";
 import { GeneralDiffSection } from "./general/GeneralDiffSection.tsx";
 import { GeneralDisplayReadingSection } from "./general/GeneralDisplayReadingSection.tsx";
 import { GeneralRelatedLinksSection } from "./general/GeneralRelatedLinksSection.tsx";
-import { GeneralSettingsSearchBar } from "./general/GeneralSettingsSearchBar.tsx";
 import { GeneralSideChatConfirmRow } from "./general/GeneralSideChatConfirmRow.tsx";
 import { GeneralSidebarSection } from "./general/GeneralSidebarSection.tsx";
+import { NotificationsSettingsMain } from "./NotificationsPage.tsx";
+import { ShortcutsSettingsMain } from "./ShortcutsSettingsPage.tsx";
+import { VoiceSettingsMain } from "./VoiceSettingsPage.tsx";
+import { SnapShotSettingsMain } from "./SnapShotSettingsPage.tsx";
+import { SettingsSegmentTabs, SETTINGS_SINGLE_COLUMN_MAX_WIDTH } from "./SettingsPageShell.tsx";
 
 export { SETTINGS_GENERAL_PATH };
 
 export interface GeneralSettingsMainProps {
+  readonly tab?: GeneralSettingsTab | undefined;
+  readonly onSelectTab?: ((tab: GeneralSettingsTab) => void) | undefined;
   readonly hash?: string | undefined;
   readonly railCustomized?: boolean | undefined;
   readonly onResetRail?: (() => void) | undefined;
@@ -76,7 +87,18 @@ function GeneralMenuBarResidencySection() {
   );
 }
 
+function tabFromHash(hash?: string): GeneralSettingsTab | null {
+  const clean = hash?.startsWith("#") ? hash.slice(1) : (hash ?? "");
+  if (clean === "notifications" || clean === "thread-notifications") return "notifications";
+  if (clean === "shortcuts" || clean === "keybindings" || clean === "voice" || clean === "snapshots" || clean === "snap-shot") {
+    return "shortcuts";
+  }
+  return null;
+}
+
 export function GeneralSettingsMain({
+  tab,
+  onSelectTab,
   hash,
   railCustomized = false,
   onResetRail,
@@ -85,6 +107,14 @@ export function GeneralSettingsMain({
   renderModelPicker,
 }: GeneralSettingsMainProps = {}) {
   const webT = useWebT();
+  const [localTab, setLocalTab] = useState<GeneralSettingsTab>(() => tab ?? tabFromHash(hash) ?? "general");
+  const activeTab: GeneralSettingsTab = tab ?? localTab;
+
+  const handleSelectTab = (next: GeneralSettingsTab) => {
+    setLocalTab(next);
+    onSelectTab?.(next);
+  };
+
   // oxlint-disable-next-line goat/react-effect-budget -- sync lifted v1 router location and hash for SettingsPageLead and #hash scroll targets
   useLayoutEffect(() => {
     setV1Location({ pathname: SETTINGS_GENERAL_PATH, ...(hash ? { hash } : {}) });
@@ -92,36 +122,106 @@ export function GeneralSettingsMain({
   }, [hash]);
 
   return (
-    <V1Boundary
+    <div
       data-settings-page="general"
+      data-general-tab={activeTab}
       style={{
-        backgroundColor: "var(--background)",
+        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
         minHeight: 0,
         minWidth: 0,
         overflow: "auto",
-        paddingBlock: 28,
       }}
     >
-      <GeneralSettingsScreen
-        {...(renderModelPicker ? { renderModelPicker } : {})}
-        topSlot={<GeneralSettingsSearchBar onOpenSettings={onOpenSettings} />}
-        afterGeneralSlot={
-          <>
-            <V1SettingsSection id="welcome" title={webT("welcome.flow.dialog")}><button type="button" onClick={openWelcomeReplay}>{webT("welcome.flow.replay")}</button></V1SettingsSection>
-            <GeneralDevImportSection />
-            {showMenuBarResidency ? <GeneralMenuBarResidencySection /> : null}
-            <GeneralDisplayReadingSection />
-            <GeneralDiffSection />
-            <GeneralSidebarSection railCustomized={railCustomized} onResetRail={onResetRail} />
-            <GeneralBrowserSection />
-          </>
-        }
-        confirmationsExtraRows={<GeneralSideChatConfirmRow />}
-        afterConfirmationsSlot={<GeneralRelatedLinksSection onOpenSettings={onOpenSettings} />}
-      />
-    </V1Boundary>
+      <div
+        style={{
+          boxSizing: "border-box",
+          marginInline: "auto",
+          maxWidth: SETTINGS_SINGLE_COLUMN_MAX_WIDTH,
+          padding: "20px 28px 0",
+          width: "100%",
+        }}
+      >
+        <SettingsSegmentTabs
+          dataGroup="general"
+          ariaLabel={webT("settings.section.general")}
+          activeId={activeTab}
+          onSelect={handleSelectTab}
+          tabs={[
+            { id: "general", label: webT("settings.section.general") },
+            { id: "notifications", label: webT("settings.section.notifications") },
+            { id: "shortcuts", label: webT("settings.section.shortcuts") },
+          ]}
+        />
+      </div>
+
+      {activeTab === "notifications" ? (
+        <div id="notifications" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+          <NotificationsSettingsMain />
+        </div>
+      ) : activeTab === "shortcuts" ? (
+        <div
+          id="shortcuts"
+          style={{
+            display: "flex",
+            flex: "1 1 0%",
+            flexDirection: "column",
+            gap: 24,
+            minWidth: 0,
+          }}
+        >
+          <section id="keybindings" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+            <ShortcutsSettingsMain hash={hash} />
+          </section>
+          <section id="voice" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+            <VoiceSettingsMain />
+          </section>
+          <section id="snapshots" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+            <SnapShotSettingsMain />
+          </section>
+        </div>
+      ) : (
+        <V1Boundary
+          style={{
+            backgroundColor: "var(--background)",
+            display: "flex",
+            flex: "1 1 0%",
+            flexDirection: "column",
+            minHeight: 0,
+            minWidth: 0,
+          }}
+        >
+          <GeneralSettingsScreen
+            {...(renderModelPicker ? { renderModelPicker } : {})}
+            afterGeneralSlot={
+              <>
+                <V1SettingsSection id="welcome" title={webT("welcome.flow.dialog")}>
+                  <V1SettingsRow
+                    id="welcome-replay"
+                    title={webT("welcome.flow.dialog")}
+                    description={webT("welcome.flow.greeting")}
+                    control={
+                      <V1SettingsButton variant="outline" size="sm" onClick={openWelcomeReplay}>
+                        {webT("welcome.flow.replay")}
+                      </V1SettingsButton>
+                    }
+                  />
+                </V1SettingsSection>
+                <GeneralDevImportSection />
+                {showMenuBarResidency ? <GeneralMenuBarResidencySection /> : null}
+                <GeneralDisplayReadingSection />
+                <GeneralDiffSection />
+                <GeneralSidebarSection railCustomized={railCustomized} onResetRail={onResetRail} />
+                <GeneralBrowserSection />
+              </>
+            }
+            confirmationsExtraRows={<GeneralSideChatConfirmRow />}
+            afterConfirmationsSlot={<GeneralRelatedLinksSection onOpenSettings={onOpenSettings} />}
+          />
+        </V1Boundary>
+      )}
+    </div>
   );
 }

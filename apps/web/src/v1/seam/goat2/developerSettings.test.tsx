@@ -120,14 +120,14 @@ function renderDeveloperScreen(
 }
 
 describe("Settings › Developer", () => {
-  it("marks /settings/developer as live in SettingsNav and searchable in CommandPalette", () => {
+  it("resolves /settings/developer to live Security & System in SettingsNav and keeps it searchable in CommandPalette", () => {
     const entry = settingsSection(SETTINGS_DEVELOPER_PATH);
     expect(entry).not.toBeNull();
-    expect(entry?.label).toBe("Developer");
+    expect(entry?.label).toBe("Security & System");
     expect(entry?.live).toBe(true);
     expect(
       SETTINGS_GROUPS.flatMap((g) => g.sections).some(
-        (s) => s.path === SETTINGS_DEVELOPER_PATH && s.live,
+        (s) => s.path === entry?.path && s.live,
       ),
     ).toBe(true);
 

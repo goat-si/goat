@@ -655,4 +655,72 @@ describe("useTimelineFollow", () => {
       vi.useRealTimers();
     }
   });
+
+  it("RENDER-STABILITY-02: always bottom-locks with 2-frame settle and post-send guard even when already following at end", () => {
+    vi.useFakeTimers();
+    installReducedMotionMock(false);
+    const rafQueue: Array<FrameRequestCallback> = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    window.cancelAnimationFrame = vi.fn();
+
+    try {
+      const hook = mountHook({
+        threadKey: "bot-scroll-stability",
+        pending: [],
+      });
+      const { scroller } = hook.attachRealViewport({
+        scrollTop: 1200,
+        scrollHeight: 2000,
+        clientHeight: 800,
+      });
+
+      // Already following & at end (desktop Bot Chat state with anchorMessageId={null}).
+      expect(hook.current.liveFollowEnabled).toBe(true);
+      expect(hook.current.isAtEnd).toBe(true);
+      expect(hook.current.isPostSendGuarded()).toBe(false);
+
+      // Sending a message MUST trigger bottom-lock immediately even when already following at end.
+      hook.rerender({
+        threadKey: "bot-scroll-stability",
+        pending: [{ id: "bot-msg-1" }],
+      });
+      expect(hook.scrollToEndMock).toHaveBeenCalledTimes(1);
+      expect(hook.current.isPostSendGuarded()).toBe(true);
+
+      // Transient scrollTop=0 glitch during post-send guard must NOT drop isAtEnd while still following.
+      scroller.setMetrics({ scrollTop: 0 });
+      act(() => hook.current.handleIsAtEndChange(false));
+      expect(hook.current.liveFollowEnabled).toBe(true);
+      expect(hook.current.isAtEnd).toBe(true);
+
+      // Frame 1 & Frame 2 settle re-pin to end cleanly.
+      expect(rafQueue.length).toBeGreaterThanOrEqual(1);
+      act(() => {
+        const f1 = rafQueue.shift();
+        f1?.(16);
+      });
+      expect(hook.scrollToEndMock).toHaveBeenCalledTimes(2);
+      expect(rafQueue.length).toBeGreaterThanOrEqual(1);
+      act(() => {
+        const f2 = rafQueue.shift();
+        f2?.(32);
+      });
+      expect(hook.scrollToEndMock).toHaveBeenCalledTimes(3);
+
+      // Guard expires after 300ms so normal history loads work again.
+      act(() => {
+        vi.advanceTimersByTime(310);
+      });
+      expect(hook.current.isPostSendGuarded()).toBe(false);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+      vi.useRealTimers();
+    }
+  });
 });

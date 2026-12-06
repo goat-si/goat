@@ -163,7 +163,7 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     expect(composerRoot.hasAttribute("data-composer-layout")).toBe(false);
     expect(surface.hasAttribute("data-composer-layout")).toBe(false);
     expect(host.querySelector("[data-chat-composer-layout-grid]")).toBeNull();
-    expect(surface.className).toContain("rounded-2xl");
+    expect(surface.className).toContain("rounded-[14px]");
     expect(body.parentElement).toBe(surface);
     expect(footer.parentElement).toBe(surface);
     // Row 1 body precedes Row 2 footer in DOM order

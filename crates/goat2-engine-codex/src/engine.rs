@@ -998,6 +998,8 @@ async fn start_launched(
                     goat2_engine_api::ResolvedExternalMcpServer::redactable_secret_values,
                 ),
             );
+    let mut subagents = crate::subagents::Subagents::default();
+    subagents.set_default_model(&spec.engine.model_selection.model);
     let actor = Actor {
         rejected,
         instance,
@@ -1045,7 +1047,7 @@ async fn start_launched(
         status_gen: 0,
         stopped_turns: HashSet::new(),
         usage: Default::default(),
-        subagents: Default::default(),
+        subagents,
         early: Vec::new(),
         pending: HashMap::new(),
         allowance: SessionAllowance::default(),
@@ -1477,6 +1479,10 @@ enum Command {
         answer: RequestAnswer,
         reply: oneshot::Sender<Result<(), EngineError>>,
     },
+    ReadSubagentDetail {
+        item_id: String,
+        reply: oneshot::Sender<Option<goat2_engine_api::SubagentDetail>>,
+    },
     Shutdown {
         reply: oneshot::Sender<()>,
     },
@@ -1638,6 +1644,29 @@ impl EngineSession for CodexSession {
             .await
             .unwrap_or(Ok(goat2_contracts::StopHeldTurnOutcome::None))
             .map_err(|e| redact_error(&self.redact, e))
+    }
+
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
+        let (reply, answer) = oneshot::channel();
+        if self
+            .commands
+            .send(Command::ReadSubagentDetail {
+                item_id: item_id.to_string(),
+                reply,
+            })
+            .is_err()
+        {
+            return Ok(None);
+        }
+        let detail = tokio::time::timeout(Duration::from_secs(5), answer)
+            .await
+            .ok()
+            .and_then(|res| res.ok())
+            .flatten();
+        Ok(detail)
     }
 
     async fn goal_control(
@@ -2384,6 +2413,12 @@ impl Actor {
             Command::Answer { key, answer, reply } => {
                 let _ = reply.send(self.answer(&key, answer));
             }
+            Command::ReadSubagentDetail { item_id, reply } => {
+                let detail = self.subagents.detail_for_item(&item_id, &|text| {
+                    self.output_redaction.scrub_output_text(text)
+                });
+                let _ = reply.send(detail);
+            }
             Command::Shutdown { reply } => {
                 self.exit("shut down by GOAT", true).await;
                 let _ = reply.send(());
@@ -2413,6 +2448,9 @@ impl Actor {
             Command::Answer { reply, .. } => {
                 let _ = reply.send(Err(EngineError::Transport(reason)));
             }
+            Command::ReadSubagentDetail { reply, .. } => {
+                let _ = reply.send(None);
+            }
             Command::Shutdown { reply } => {
                 let _ = reply.send(());
             }
@@ -2426,6 +2464,8 @@ impl Actor {
         gate: Option<Arc<dyn SendGate>>,
         reply: oneshot::Sender<TurnStartResult>,
     ) {
+        self.subagents
+            .set_default_model(&settings.model_selection.model);
         if self.owned.is_some() || self.dispatch.is_some() {
             let _ = reply.send(TurnStartResult::Declined {
                 reason: "a turn is already running in this thread".into(),
@@ -4234,6 +4274,7 @@ impl Actor {
             }
             Notification::TurnCompleted(n) => {
                 let status = turn_status(n.turn.status);
+                self.subagents.touch(&n.thread_id, now_ms());
                 if let Some(emit) = self
                     .subagents
                     .turn_completed(&n.thread_id, &n.turn.id, status)
@@ -4270,28 +4311,98 @@ impl Actor {
                     self.emit_subagent(emit);
                 }
             }
-            Notification::ItemCompleted(n) => match &n.item {
-                // v1 :4825-4840: the child's final answer is the subagent's result.
-                ThreadItem::AgentMessage { text, phase, .. }
-                    if matches!(phase.as_deref(), None | Some("final_answer")) =>
-                {
-                    if let Some(emit) = self.subagents.result(&n.thread_id, text) {
-                        self.emit_subagent(emit);
+            Notification::ItemCompleted(n) => {
+                let at_ms = n.completed_at_ms.unwrap_or_else(now_ms);
+                match &n.item {
+                    // v1 :4825-4840: the child's final answer is the subagent's result; record
+                    // commentary and final assistant messages as bounded model steps.
+                    ThreadItem::AgentMessage { text, phase, .. } => {
+                        self.subagents
+                            .record_model_message(&n.thread_id, text, None, at_ms);
+                        if matches!(phase.as_deref(), None | Some("final_answer"))
+                            && let Some(emit) = self.subagents.result(&n.thread_id, text)
+                        {
+                            self.emit_subagent(emit);
+                        }
                     }
-                }
-                // A child's wait or close reports its own children's states (v1 runs
-                // updateSubagentStates for every non-spawn collab item).
-                ThreadItem::CollabAgentToolCall {
-                    tool,
-                    agents_states,
-                    ..
-                } if tool.as_deref() != Some("spawnAgent") => {
-                    for emit in self.subagents.states(agents_states) {
-                        self.emit_subagent(emit);
+                    ThreadItem::CommandExecution {
+                        command,
+                        exit_code,
+                        status,
+                        aggregated_output,
+                        ..
+                    } => {
+                        let failed = exit_code.is_some_and(|code| code != 0)
+                            || matches!(status.as_deref(), Some("failed" | "error" | "declined"));
+                        self.subagents.record_command(
+                            &n.thread_id,
+                            command,
+                            aggregated_output.as_deref(),
+                            failed,
+                            at_ms,
+                        );
                     }
+                    ThreadItem::McpToolCall {
+                        server,
+                        tool,
+                        status,
+                        error,
+                        ..
+                    } => {
+                        let failed = error.is_some()
+                            || matches!(status.as_deref(), Some("failed" | "error"));
+                        let name = if server.is_empty() {
+                            tool.clone()
+                        } else {
+                            format!("{server}.{tool}")
+                        };
+                        self.subagents.record_tool(
+                            &n.thread_id,
+                            &name,
+                            error.as_ref().map(|e| e.message.as_str()),
+                            failed,
+                            at_ms,
+                        );
+                    }
+                    ThreadItem::DynamicToolCall {
+                        tool,
+                        namespace,
+                        status,
+                        success,
+                        ..
+                    } => {
+                        let failed = *success == Some(false)
+                            || matches!(status.as_deref(), Some("failed" | "error"));
+                        let name = namespace
+                            .as_deref()
+                            .filter(|ns| !ns.is_empty())
+                            .map_or_else(|| tool.clone(), |ns| format!("{ns}.{tool}"));
+                        self.subagents
+                            .record_tool(&n.thread_id, &name, None, failed, at_ms);
+                    }
+                    ThreadItem::FileChange {
+                        changes, status, ..
+                    } => {
+                        let failed =
+                            matches!(status.as_deref(), Some("failed" | "error" | "declined"));
+                        let paths: Vec<String> = changes.iter().map(|c| c.path.clone()).collect();
+                        self.subagents
+                            .record_file_change(&n.thread_id, &paths, failed, at_ms);
+                    }
+                    // A child's wait or close reports its own children's states (v1 runs
+                    // updateSubagentStates for every non-spawn collab item).
+                    ThreadItem::CollabAgentToolCall {
+                        tool,
+                        agents_states,
+                        ..
+                    } if tool.as_deref() != Some("spawnAgent") => {
+                        for emit in self.subagents.states(agents_states) {
+                            self.emit_subagent(emit);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             // A child thread's status never changes this thread's.
             _ => {}
         }

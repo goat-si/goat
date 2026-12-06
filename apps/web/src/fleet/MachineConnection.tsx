@@ -53,14 +53,14 @@ export function MachineConnection({ status, live, send, store: suppliedStore, co
     <div onClick={(event) => event.stopPropagation()} style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
       {compact ? null : <MachineConnectionStatus status={status} />}
       {status.enabled === undefined ? null : (
-        <button type="button" role="switch" aria-label={t("fleet.machineConnection.enabled", { name: status.machine.name })}
+        <button type="button" role="switch" className="goat2-switch-pill" aria-label={t("fleet.machineConnection.enabled", { name: status.machine.name })}
           aria-checked={status.enabled} disabled={!live || pending}
           onClick={() => void run({ type: "set_machine_enabled", machine: status.machine, enabled: !status.enabled })}>
           {status.enabled ? t("fleet.machineConnection.on") : t("fleet.machineConnection.off")}
         </button>
       )}
       {retry ? (
-        <button type="button" data-machine-retry="" disabled={pending} onClick={() => void run({ type: "retry_machine", machine: status.machine })}>
+        <button type="button" className="goat2-btn goat2-btn--sm" data-machine-retry="" disabled={pending} onClick={() => void run({ type: "retry_machine", machine: status.machine })}>
           {t("fleet.machineConnection.retryNow")}
         </button>
       ) : null}

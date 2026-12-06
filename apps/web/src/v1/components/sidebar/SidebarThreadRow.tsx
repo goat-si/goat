@@ -1666,7 +1666,6 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
               aria-current={accessibility.current}
               aria-describedby={`${props.resultId}-pr`}
               aria-label={accessibility.label}
-              onMouseMove={props.onHighlight}
               onPointerDown={(event) => {
                 contextDragListeners?.onPointerDown?.(event);
                 event.preventDefault();

@@ -1,11 +1,11 @@
 # lane F: v1 message markdown (owner 2026-11-29: Part 1 requirement). Assistant answers render with v1's ChatMarkdown.
 # GOAT 2 adaptation (Part 12 Visualize): render streaming ```live-html fences via LiveVisualFrame and ```chart-json fences via ChartJsonCard inside RenderErrorBoundary
 # GOAT 2 adaptation (2026-12-06): a live-html visual without a streamingId is keyed by its document's visual scope (visualScopeKey prop or ChatMarkdownVisualScopeContext) and fence ordinal, so two previews keep separate WidgetViewportLru height slots and edits keep the frame mounted
-adapted:apps/web/src/components/ChatMarkdown.tsx 7fb6f81dff7382f99b4550f8fd7cbfd14c17c5eef709b024a52860e6bc8fbf0f
+adapted:apps/web/src/components/ChatMarkdown.tsx fd012e8c754524e5403548654c5a14a039bce404d52c8556c67089f62f446591
 apps/web/src/components/chat/markdownRenderer.ts
 apps/web/src/components/chat/markdownStreamBlocks.ts
 # GOAT 2 adaptation (Perf #10): cap Shiki syntax-highlight LRU cache at 16 MB instead of 50 MB
-adapted:apps/web/src/components/chat/MarkdownCodeBlock.tsx 4fc6532f2fad702d741ab11140b4024018dea4d5aa280ef57ab0ebd84f75cf10
+adapted:apps/web/src/components/chat/MarkdownCodeBlock.tsx 9aeb8e700b8a089a2471f8a8b184021dfcb701cb68f3c61d04f6464bfa6c3f39
 apps/web/src/components/chat/MarkdownCodeBlock.logic.ts
 apps/web/src/components/chat/MarkdownTable.tsx
 apps/web/src/components/chat/MarkdownExternalLink.tsx
@@ -40,7 +40,7 @@ apps/web/src/hooks/useWordWrap.ts
 apps/web/src/lib/lruCache.ts
 apps/web/src/lib/syntaxHighlighting.ts
 apps/web/src/lib/incrementalHighlighting.ts
-apps/web/src/lib/diffRendering.ts
+adapted:apps/web/src/lib/diffRendering.ts 669ed16d33ad605e04d35bf6f97c9b330195fc66e6b301ff2f16791b76967ab7  # GOAT 2 desktop redesign adaptation
 apps/web/src/markdown-incremental.ts
 apps/web/src/markdown-links.ts
 apps/web/src/markdownFileHostPath.ts

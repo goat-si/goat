@@ -22,7 +22,7 @@ apps/web/src/components/chat/ModelPickerContent.tsx
 apps/web/src/components/chat/ModelPickerSidebar.tsx
 apps/web/src/components/chat/ModelPickerProviderNotices.tsx
 apps/web/src/components/chat/ModelListRow.tsx
-apps/web/src/components/chat/ProviderInstanceIcon.tsx
+adapted:apps/web/src/components/chat/ProviderInstanceIcon.tsx c358ad57f548137548d29b898ede1637d304dc6cb099d13e13eba122cab1f76d  # GOAT 2 desktop redesign adaptation
 apps/web/src/components/chat/ProviderPackageIcon.tsx
 apps/web/src/components/chat/ProviderStatusBanner.tsx
 apps/web/src/components/chat/modelPickerAvailability.ts
@@ -58,7 +58,7 @@ apps/web/src/commandPaletteBus.ts
 apps/web/src/lib/announce.ts
 apps/web/src/hooks/useMediaQuery.ts
 apps/web/src/providerModels.ts
-apps/web/src/components/chat/ComposerControl.tsx
+adapted:apps/web/src/components/chat/ComposerControl.tsx fc8a045d15a2609683e89ace70172715a9ec55480fe17be5b218f9e17c0e859c  # GOAT 2 desktop redesign adaptation
 apps/web/src/components/ui/separator.tsx
 apps/web/src/state/use-atom-command.ts
 pkg:@goat/client-runtime/model-short-name

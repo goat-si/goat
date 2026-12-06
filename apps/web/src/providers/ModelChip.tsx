@@ -241,6 +241,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const entries = (entriesOverride === undefined ? localEntries : entriesOverride) ?? [];
   const [open, setOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
+  const [effortHovered, setEffortHovered] = useState(false);
   const effortRef = useRef<HTMLButtonElement>(null);
   const focusEffortSlider = useRef((input: HTMLInputElement | null) => {
     if (input) queueMicrotask(() => {
@@ -373,11 +374,12 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const reasoning = reasoningOf(model);
   const effortChoices = reasoning ? selectableProviderOptionChoices(reasoning) : [];
   const effortText = translateTrait(effort ?? "", t);
+  const hasComposerEffort = composer && Boolean(reasoning) && effortChoices.length > 1;
   const frame = composer
-    ? { alignItems: "center", backgroundColor: open ? bg : "transparent", borderRadius: 8, display: "flex", gap: 6, height: 28, paddingInline: 8 } as const
+    ? { alignItems: "center", backgroundColor: open ? bg : "transparent", borderRadius: 8, display: "flex", gap: 5, height: 28, paddingLeft: 6, paddingRight: hasComposerEffort ? 3 : 6 } as const
     : { alignItems: "center", backgroundColor: bg, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
   return (
-    <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 2 : 8, minWidth: 0, flexShrink: 1 }}>
+    <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 0 : 8, minWidth: 0, flexShrink: 1 }}>
       <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? selection.model : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off} title={lockedReason ?? undefined}
         onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
         <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
@@ -385,12 +387,14 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
           {tierChoice ? <span data-model-chip-speed={tierChoice.key} title={tierChoice.label} style={{ display: "flex", flexShrink: 0 }}><Bolt ultra={tierChoice.key === "ultrafast"} size={12} color={INK} /></span> : null}
         </span>
       </button>
-      {composer && reasoning && effortChoices.length > 1 ? (
+      {hasComposerEffort && reasoning ? (
         <>
           <button ref={effortRef} type="button" data-model-effort="" aria-label={effortText ? t("providers.modelChip.effortAria", { label, effort: effortText }) : t("providers.modelChip.effortAriaEmpty", { label })} aria-haspopup="dialog" aria-expanded={effortOpen}
             disabled={off || applying} title={applying ? t("modelChip.effort.pending") : effortText || undefined}
+            onMouseEnter={() => setEffortHovered(true)}
+            onMouseLeave={() => setEffortHovered(false)}
             onClick={() => { setOpen(false); setEffortOpen((value) => !value); }}
-            style={{ all: "unset", ...text(13, INK, 500), alignItems: "center", borderRadius: 8, cursor: off || applying ? "default" : "pointer", display: "inline-flex", flexShrink: 0, gap: 4, height: 28, justifyContent: "center", paddingInline: 8, whiteSpace: "nowrap", opacity: off || applying ? 0.6 : 1 }}>
+            style={{ all: "unset", ...text(13, effortOpen || effortHovered ? INK : MUTED), alignItems: "center", borderRadius: 8, cursor: off || applying ? "default" : "pointer", display: "inline-flex", flexShrink: 0, gap: 4, height: 28, justifyContent: "center", paddingLeft: 3, paddingRight: 6, transition: "color 120ms ease", whiteSpace: "nowrap", opacity: off || applying ? 0.6 : 1 }}>
             <svg data-model-effort-icon="" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ display: "none", flexShrink: 0 }}><path d="m12 14 4-4" /><path d="M3.34 19a10 10 0 1 1 17.32 0" /></svg>
             <span data-model-effort-label="">{effortText}</span>
           </button>

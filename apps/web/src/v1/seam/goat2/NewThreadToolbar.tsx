@@ -16,16 +16,16 @@ import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
 import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, listedProjects, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
 import type { ThreadId } from "@goat/contracts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
+import { newThreadMachineRows } from "./newThreadMachines";
+import { findLocalFleetMachine } from "../../../fleet/localMachine.ts";
+import { useFleetFeed } from "../../../fleet/useFleetFeed.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { setGoat2RefsClient } from "../state/vcs";
 import { useWebT } from "../../../i18n/index.ts";
 
-export function NewThreadToolbar() {
+function NewThreadToolbarContent({ hasHostClient, hasMachinePicker }: { readonly hasHostClient: boolean; readonly hasMachinePicker: boolean }) {
   const draft = useNewThreadDraft();
   const t = useWebT();
-  // The machine picker talks to the host; a toolbar rendered without one (tests, previews) shows only this machine.
-  const hostClient = useOptionalHostClient();
-  if (hostClient) setGoat2RefsClient(hostClient);
   const project = newThreadProject(draft);
   const missingProject = draft.projectId !== GOAT2_SCRATCH_PROJECT_ID && draft.hostProjects.some((p) =>
     !p.archivedAt && !p.deletedAt && (draft.projectId === p.id || (draft.projectId === null && project.id === GOAT2_SCRATCH_PROJECT_ID)),
@@ -34,10 +34,17 @@ export function NewThreadToolbar() {
     { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" },
   ];
   const remoteOffersWorktree = draft.machine !== null && project.id !== GOAT2_SCRATCH_PROJECT_ID && draft.worktreeProjectIds.includes(project.id);
+  const showGitControls = !draft.machine && project.id !== GOAT2_SCRATCH_PROJECT_ID;
+
+  // Omit the sub-tray completely when there are no visible controls (e.g. No project on a single-machine host).
+  if (!hasMachinePicker && !remoteOffersWorktree && !missingProject && !showGitControls) {
+    return null;
+  }
+
   return (
     <div data-new-thread-toolbar="" className="pointer-events-auto">
-      <ComposerSurface.ContextStrip className="flex-wrap gap-1 text-xs font-normal text-foreground/70 dark:text-muted-foreground">
-      {hostClient ? <NewThreadMachinePicker /> : null}
+      <ComposerSurface.ContextStrip className="flex-wrap items-center gap-1 text-xs font-normal text-foreground/75 dark:text-muted-foreground">
+      {hasHostClient ? <NewThreadMachinePicker /> : null}
       {draft.machine ? remoteOffersWorktree ? <>
         <BranchToolbarEnvModeSelector
           envLocked={false}
@@ -57,13 +64,13 @@ export function NewThreadToolbar() {
         /> : null}
       </> : null : missingProject ? (
         <span role="status" className="text-sm text-muted-foreground">{t("newThread.projectDetailsUnavailable")}</span>
-      ) : <div className="contents [&>[data-slot=composer-context-strip]]:contents [&>[data-slot=composer-context-strip]]:before:hidden"><BranchToolbar
+      ) : showGitControls ? <div className="contents [&>[data-slot=composer-context-strip]]:contents [&>[data-slot=composer-context-strip]]:before:hidden"><BranchToolbar
         environmentId={GOAT2_ENVIRONMENT_ID}
         threadId={GOAT2_NEW_THREAD_DRAFT_ID as ThreadId}
         projectId={project.id}
         worktreePath={null}
         isServerThread={false}
-        showGitControls={!draft.machine && project.id !== GOAT2_SCRATCH_PROJECT_ID}
+        showGitControls={showGitControls}
         draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
         envMode={draft.workspace.envMode}
         onEnvModeChange={chooseNewThreadEnvMode}
@@ -71,8 +78,32 @@ export function NewThreadToolbar() {
         onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
         envLocked={false}
         availableEnvironments={environments}
-      /></div>}
+      /></div> : null}
       </ComposerSurface.ContextStrip>
     </div>
   );
+}
+
+function NewThreadToolbarWithHost() {
+  const draft = useNewThreadDraft();
+  const t = useWebT();
+  const { snapshot, live } = useFleetFeed();
+  const rows = newThreadMachineRows(
+    snapshot,
+    live,
+    findLocalFleetMachine(snapshot)?.status.machine.nodeId ?? null,
+    t("newThread.thisMachine"),
+  );
+  const hasMachinePicker = draft.machine !== null || rows.length > 1;
+  return <NewThreadToolbarContent hasHostClient hasMachinePicker={hasMachinePicker} />;
+}
+
+export function NewThreadToolbar() {
+  // The machine picker talks to the host; a toolbar rendered without one (tests, previews) shows only this machine.
+  const hostClient = useOptionalHostClient();
+  if (hostClient) {
+    setGoat2RefsClient(hostClient);
+    return <NewThreadToolbarWithHost />;
+  }
+  return <NewThreadToolbarContent hasHostClient={false} hasMachinePicker={false} />;
 }

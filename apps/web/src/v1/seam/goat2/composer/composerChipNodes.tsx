@@ -426,13 +426,16 @@ function ComposerTabNodeView({ node, selected }: NodeViewProps) {
   );
 }
 
-function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
+export function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
   const t = useWebT();
   const threadId = String(node.attrs.threadId ?? "");
   const host = String(node.attrs.host ?? "").trim();
   const machineName = String(node.attrs.machineName ?? "").trim();
   const title = String(node.attrs.title ?? "") || threadId;
   const source = String(node.attrs.source ?? "");
+  const accessibleLabel = machineName
+    ? `${t("composer.threadTitle", { title })} · ${machineName}`
+    : t("composer.threadTitle", { title });
   return (
     <NodeViewWrapper
       as="span"
@@ -446,12 +449,21 @@ function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
       <ContextChip
         kind="thread"
         dir="ltr"
-        title={t("composer.threadTitle", { title })}
+        aria-label={accessibleLabel}
         spellCheck={false}
         data-composer-thread-chip="true"
+        className={cn(selected && "ring-1 ring-ring")}
       >
         <MessagesSquareIcon aria-hidden="true" />
         <ContextChipLabel>{title}</ContextChipLabel>
+        {machineName ? (
+          <span
+            data-composer-thread-machine=""
+            className="shrink-0 text-[0.9em] text-muted-foreground"
+          >
+            · {machineName}
+          </span>
+        ) : null}
       </ContextChip>
     </NodeViewWrapper>
   );

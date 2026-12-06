@@ -589,6 +589,7 @@ export function RemoteMcpConnectBand({
                   {tr("fleet.remoteMcp.expiryLabel")}
                 </label>
                 <select
+                  className="goat2-select"
                   id="remote-mcp-ttl-select"
                   data-remote-mcp-ttl-select=""
                   disabled={mutationsLocked}
@@ -599,7 +600,7 @@ export function RemoteMcpConnectBand({
                   }}
                   style={{
                     minHeight: 34,
-                    padding: "6px 10px",
+                    padding: "6px 28px 6px 10px",
                     borderRadius: 8,
                     border: `1px solid ${INPUT_BORDER}`,
                     backgroundColor: SURFACE,

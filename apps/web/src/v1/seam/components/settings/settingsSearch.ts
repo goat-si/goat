@@ -12,7 +12,9 @@ import { validateSettingsScopeSearch, type SettingsScopeSearch } from "../../../
 // Copied from v1 settingsSearch.ts lines 34–120.
 export type SettingsPath =
   | "/settings/memory"
+  | "/settings/memory-storage"
   | "/settings/projects"
+  | "/settings/projects-git"
   | "/settings/general"
   | "/settings/diagnostics"
   | "/settings/developer"
@@ -25,7 +27,9 @@ export type SettingsPath =
   | "/settings/snap-shot"
   | "/settings/providers"
   | "/settings/integrations"
+  | "/settings/skills-mcp"
   | "/settings/goat-bot"
+  | "/settings/bots-channels"
   | "/settings/decision-inbox"
   | "/settings/hub"
   | "/settings/scheduled-tasks"
@@ -34,7 +38,8 @@ export type SettingsPath =
   | "/settings/connections"
   | "/settings/beta"
   | "/settings/archived"
-  | "/settings/about";
+  | "/settings/about"
+  | "/settings/security-system";
 
 export type SettingsSearchScope =
   | "environment"
@@ -88,6 +93,7 @@ const SETTINGS_SECTION_LABELS_EN: Readonly<Record<SettingsPath, string>> = {
   "/settings/diagnostics": msg("Diagnostics"),
   "/settings/developer": "Developer",
   "/settings/projects": msg("Project"),
+  "/settings/projects-git": "Projects & Git",
   "/settings/general": msg("General"),
   "/settings/appearance": msg("Appearance"),
   "/settings/computer-use": msg("Computer use"),
@@ -98,8 +104,11 @@ const SETTINGS_SECTION_LABELS_EN: Readonly<Record<SettingsPath, string>> = {
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
   "/settings/memory": msg("Memory"),
+  "/settings/memory-storage": "Memory & Storage",
   "/settings/integrations": msg("Integrations"),
+  "/settings/skills-mcp": "Skills & MCP",
   "/settings/goat-bot": msg("Bots"),
+  "/settings/bots-channels": "Bots & Channels",
   "/settings/decision-inbox": msg("Decision Inbox"),
   "/settings/hub": msg("Hub"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
@@ -109,6 +118,7 @@ const SETTINGS_SECTION_LABELS_EN: Readonly<Record<SettingsPath, string>> = {
   "/settings/beta": msg("Beta"),
   "/settings/archived": msg("Archived Threads"),
   "/settings/about": msg("About"),
+  "/settings/security-system": "Security & System",
 };
 
 // Section names as gt-react's m() shows them. GOAT 1's catalog has no "Developer", so that one comes from GOAT 2's
@@ -267,7 +277,7 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = ([
   { id: "general-browser-default-zoom", title: "Default browser zoom", to: "/settings/general", targetId: "browser-default-zoom", searchTerms: ["browser", "zoom", "scale", "webview"] },
   { id: "general-browser-default-appearance", title: "Default browser appearance", to: "/settings/general", targetId: "browser-default-appearance", searchTerms: ["browser", "theme", "light", "dark", "color scheme"] },
   { id: "general-browser-recording", title: "Browser recording", to: "/settings/general", targetId: "browser-recording-fps", searchTerms: ["recording", "fps", "frame rate", "key presses", "mouse clicks"] },
-  { id: "general-start-from-origin", title: "Start new worktrees from remote by default", to: "/settings/general", targetId: "start-from-origin", searchTerms: ["worktree", "git", "origin", "remote", "branch"] },
+  { id: "general-start-from-origin", title: "Start new worktrees from remote by default", to: "/settings/projects-git", targetId: "source-control", searchTerms: ["worktree", "git", "origin", "remote", "branch"] },
   { id: "general-snooze-options", title: "Snooze options", to: "/settings/general", targetId: "snooze-options", searchTerms: ["snooze", "presets", "remind", "later", "schedule"] },
   { id: "general-text-generation-model", title: "Text generation model", to: "/settings/general", targetId: "text-generation-model", searchTerms: ["title", "model", "thread title", "background"] },
   { id: "general-thread-title-instructions", title: "Thread title instructions", to: "/settings/general", targetId: "thread-title-instructions", searchTerms: ["title", "prompt", "instructions"] },

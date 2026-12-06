@@ -711,7 +711,7 @@ describe("AccountSettingsPage states and interactions", () => {
     expect(container.textContent).toContain("로그인됨");
     expect(container.textContent).toContain("연결된 기기 · 1");
     expect(container.textContent).toContain("페어링된 기기 · 1");
-    expect(container.textContent).toContain("기기 관리");
+    expect(container.textContent).toContain("플릿 열기");
 
     const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
     expect(buttons.length).toBeGreaterThanOrEqual(2);

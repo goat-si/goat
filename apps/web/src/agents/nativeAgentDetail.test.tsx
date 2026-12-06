@@ -22,15 +22,26 @@ vi.mock("./AgentTranscript", () => ({
     ),
 }));
 
+const timelineSpy = vi.hoisted(() => vi.fn());
+
 vi.mock("@v1/surfaces", async () => {
   const React = await import("react");
   return {
-    V1ProviderSubagentRow: () => createElement("div", { "data-testid": "mock-provider-row" }),
+    V1ThreadTimeline: (props: { threadId?: string; stopped?: boolean }) => {
+      timelineSpy(props);
+      return createElement("div", {
+        "data-testid": "captured-timeline",
+        "data-thread-id": props.threadId ?? "",
+        "data-stopped": String(props.stopped),
+      });
+    },
+    V1ProviderSubagentRow: ({ modelLabel, actions }: { modelLabel?: string; actions?: unknown }) =>
+      createElement("div", { "data-testid": "mock-provider-row", "data-model-label": modelLabel ?? "" }, modelLabel ?? "", actions as never),
     // The detail header's status (AgentRowStatus) and provider face (AgentAvatar).
     V1AgentTimeLabel: () => null,
     V1AgentProviderIcon: () => null,
     V1BotFaceAt: () => null,
-    V1Boundary: ({ children }: { children?: unknown }) => createElement("div", null, children as never),
+    V1Boundary: ({ children, ...rest }: { children?: unknown; [k: string]: unknown }) => createElement("div", rest, children as never),
     hasActiveComputerUseStrip: () => false,
     ThreadComputerUseStrip: () => null,
     V1ThreadComposer: ({ input, picker, send, statusStrip, drawer }: {
@@ -259,6 +270,8 @@ describe("AgentDetail native refresh without loading flicker", () => {
               prompt: "Inspect code",
               progress: pollCount === 1 ? "Reading files" : "Done",
               result: pollCount === 1 ? null : "Fixed bug",
+              model: "gpt-5.4",
+              durationMs: pollCount === 1 ? 1500 : 4000,
             },
             subagentActivity: {
               truncated: false,
@@ -294,6 +307,8 @@ describe("AgentDetail native refresh without loading flicker", () => {
       expect(initial.kind).toBe("available");
       if (initial.kind === "available") {
         expect(initial.subagentActivity?.steps).toEqual([{ kind: "model", text: "Step one" }]);
+        expect(initial.model).toBe("gpt-5.4");
+        expect(initial.durationMs).toBe(1500);
       }
 
       // Advance one poll interval -> receives settled update with 2 steps and stops polling.
@@ -304,6 +319,8 @@ describe("AgentDetail native refresh without loading flicker", () => {
       if (latest?.kind === "available") {
         expect(latest.finalResponse).toBe("Fixed bug");
         expect(latest.subagentActivity?.steps).toHaveLength(2);
+        expect(latest.model).toBe("gpt-5.4");
+        expect(latest.durationMs).toBe(4000);
       }
 
       // Further timer ticks do not poll after settlement.
@@ -358,5 +375,79 @@ describe("AgentDetail native refresh without loading flicker", () => {
     await vi.waitFor(() => {
       expect(container.querySelector("[data-child-inline-dock]")).not.toBeNull();
     });
+  });
+
+  it("hydrates provider_native bottom bar with get_turn_item model and renders Stop action when canStop+onStop", async () => {
+    const onStop = vi.fn();
+    const loadDetail = vi.fn<LoadAgentDetail>(async () => ({
+      kind: "available",
+      activity: "Scanning repo",
+      finalResponse: null,
+      model: "gpt-5.4",
+      durationMs: 3200,
+      subagentActivity: { truncated: false, steps: [{ kind: "model", text: "Scanning repo" }] },
+    }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+    act(() => {
+      root.render(
+        createElement(AgentDetail, {
+          agent: makeNativeAgent({ model: null, canStop: true }),
+          visible: true,
+          loadDetail,
+          onBack: vi.fn(),
+          onOpenThread: vi.fn(),
+          onStop,
+        }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="mock-provider-row"]')?.getAttribute("data-model-label")).toBe("gpt-5.4");
+    });
+    const stopBtn = container.querySelector<HTMLButtonElement>('button[data-native-agent-stop]');
+    expect(stopBtn).not.toBeNull();
+    act(() => stopBtn!.click());
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("AgentTranscript synthetic timeline isolation for provider_native subagents", () => {
+  it("uses a non-colliding synthetic threadId and stopped=true for completed provider_native subagents instead of parentThreadId", async () => {
+    timelineSpy.mockClear();
+    const actualTranscript = await vi.importActual<typeof import("./AgentTranscript.tsx")>("./AgentTranscript.tsx");
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    const doneNative = makeNativeAgent({
+      parentThreadId: "t-coordinator",
+      childThreadId: null,
+      lifecycle: "done",
+    });
+    act(() => {
+      root.render(
+        createElement(actualTranscript.AgentTranscript, {
+          agent: doneNative,
+          data: { kind: "available", activity: null, finalResponse: "Finished audit." },
+          onOpenThread: vi.fn(),
+        }),
+      );
+    });
+
+    expect(timelineSpy).toHaveBeenCalledTimes(1);
+    const props = timelineSpy.mock.calls[0]?.[0] as { threadId?: string; stopped?: boolean } | undefined;
+    expect(props?.threadId).toBe(doneNative.key);
+    expect(props?.threadId).not.toBe("t-coordinator");
+    expect(props?.stopped).toBe(true);
+    expect(container.querySelector('[data-timeline]')?.getAttribute("data-timeline")).toBe(doneNative.key);
   });
 });

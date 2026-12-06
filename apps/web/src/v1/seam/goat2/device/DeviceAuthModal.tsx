@@ -223,7 +223,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
                   value={apple?.id ?? ""}
                   disabled={pending !== null}
                   onChange={(event) => { setSelectedAppleId(event.target.value); setConfirmWifiOff(false); setPairedStatus(null); }}
-                  className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="goat2-select h-8 w-full appearance-none rounded-md border border-border bg-background pl-2.5 pr-7 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {availableApples.map((device) => (
                     <option key={device.id} value={device.id}>

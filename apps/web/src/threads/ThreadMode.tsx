@@ -21,7 +21,7 @@ import { PressureHoldBanner } from "./PressureHoldBanner.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useMachineInterest, useMachineOpenState, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { keyMachine, resolveLauncherOwnerKey, resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyNodeId, threadKeyParts } from "../host/threadIdentity.ts";
-import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, stopParentBackgroundWork, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, firstHealthyProviderSelection, stopParentBackgroundWork, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useLastUsedModelSelection, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, writePersistedLastUsedModel } from "@v1/surfaces";
 import { composerStopButtonProps, usePersistentComposerStop } from "./usePersistentComposerStop.ts";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
 import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
@@ -666,9 +666,17 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
         {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
       </>}
-      search={<><V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
-        {/* v1's top row (SidebarThreadHeader): search, the project filter (when there are projects) and new thread. */}
-        <ThreadSidebarHeader projects={hostProjects.projects} projectsUnavailable={hostProjects.unavailable} onNewThread={() => { setUi({ threadId: null }); if (sidebarOverlay) onDismissOverlay?.(); }} onOpenThread={open} />
+      search={<><V1Boundary data-thread-sidebar-header="" style={{ padding: "6px 4px" }}>
+        {/* Row 1: Search + Folder scope; Row 2: + New chat keycap CTA + Activity View toggle. */}
+        <ThreadSidebarHeader
+          projects={hostProjects.projects}
+          projectsUnavailable={hostProjects.unavailable}
+          onNewThread={() => { setUi({ threadId: null }); if (sidebarOverlay) onDismissOverlay?.(); }}
+          onOpenThread={open}
+          activityActive={effectiveActivityActive}
+          onToggleActivity={effectiveToggleActivity}
+          activityShortcutLabel={effectiveActivityShortcutLabel}
+        />
       </V1Boundary>
       {/* D5: every bot's running coding work as one collapsed line above the list (BotCodingFold.tsx). */}
       <BotCodingFold activeThreadId={ui.threadId} foldKeys={botFoldKeys} projectNames={projectNames} onOpenThread={open} /></>}
@@ -771,14 +779,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       toggle={
         <SharedTitlebarControls
           sidebarOpen={effectiveSidebarOpen}
-          wordmark={inlineSidebarOpen}
+          wordmark={false}
           onToggleSidebar={toggleSidebar}
           onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
-          onToggleActivity={effectiveToggleActivity}
-          activityActive={effectiveActivityActive}
-          activityShortcutLabel={effectiveActivityShortcutLabel}
           width={inlineSidebarOpen ? RAIL_WIDTH + sidebarWidth.width - TITLEBAR_CONTROLS_LEFT - 12 : undefined}
-          bellCount={inlineSidebarOpen ? bellCount : undefined}
           probe={sidebarWidthProp ? undefined : fallbackSidebarWidth.probe}
         />
       }
@@ -1238,11 +1242,32 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   // Gap G9 / G16: once the thread has started, its provider is locked unless the host advertises `providerHandoff: true`
   // and both providers support context handoff; a new thread picks freely.
   const providerLock = useProviderLock(card);
-  // A draft starts without a model until a person or project supplies one.
-  const [pickedNewSelection, setPickedNewSelection] = useState<{ machine: string; selection: Selection } | null>(null); const selectionMachine = newTarget.selectionMachineKey; const setNewSelection = (selection: Selection | null) => setPickedNewSelection(selection ? { machine: selectionMachine, selection } : null);
+  // NEW-CHAT-MODEL-01: pre-select last-used model/effort on New Chat (falling back to welcome default or first healthy provider).
+  const [pickedNewSelection, setPickedNewSelection] = useState<{ machine: string; selection: Selection } | null>(null);
+  const selectionMachine = newTarget.selectionMachineKey;
+  const setNewSelection = (selection: Selection | null) => {
+    setPickedNewSelection(selection ? { machine: selectionMachine, selection } : null);
+    if (selection && !newTarget.machine) writePersistedLastUsedModel(selection);
+  };
+  const lastUsedModel = useLastUsedModelSelection();
   const savedDefault = useWelcomeDefault();
-  const newSelection = selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null, savedDefault) ?? (newTarget.machine ? null : savedDefault);
+  const localNewChatFallback: Selection | null = newTarget.machine
+    ? null
+    : lastUsedModel && (providerEntries === null || startableSelection(lastUsedModel, providerEntries, null).ok)
+      ? lastUsedModel
+      : savedDefault && (providerEntries === null || startableSelection(savedDefault, providerEntries, null).ok)
+        ? savedDefault
+        : firstHealthyProviderSelection(providerEntries);
+  const newSelection =
+    selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null, localNewChatFallback ?? savedDefault) ??
+    (newTarget.machine ? null : localNewChatFallback);
   const displayedSelection = card ? modelChange.selection ?? card.engine.modelSelection : newSelection;
+  const handleThreadModelChange = modelChange.change
+    ? (next: Selection) => {
+        if (card && !card.machine) writePersistedLastUsedModel(next);
+        modelChange.change?.(next);
+      }
+    : null;
   const usage = useProviderUsage(displayedSelection);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
   const locale = useWebLocale();
@@ -1512,6 +1537,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       );
       // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
       if (await followUp(card, outgoingText, { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : {}) })) {
+        if (!card.machine && displayedSelection) writePersistedLastUsedModel(displayedSelection);
         setError(null);
         if (text) composer.recordSent(text);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes);
@@ -1527,6 +1553,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
     const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
+    if (!newTarget.machine) writePersistedLastUsedModel(startable.selection);
     const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
     const body = { type: "start_thread" as const, kind: "user" as const, title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: [...snapshot.contextRecords] } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
@@ -1919,16 +1946,35 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         ? () => void run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) })
         : stopState.requestStop,
   };
-  // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
+  // While a turn runs, a single circular primary action slot switches between Send (when sendable draft content
+  // exists and the turn is not stopping, steering/queuing while Esc remains active) and Stop (empty or stopping).
+  const hasRunningDraft =
+    composer.hasContent ||
+    editing !== null ||
+    reviewComments.length > 0 ||
+    browserAnnotations.length > 0 ||
+    uploads.attachments.length > 0;
+  const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
+  const primaryRunningAction =
+    hasRunningDraft && !stopRequested
+      ? send
+      : <P.ComposerStop button={composerStopButtonProps(effectiveStopButton)} />;
   const sendButton = runningPrimary && card
-    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={composerStopButtonProps(effectiveStopButton)} /></div>
+    ? (toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{primaryRunningAction}</div> : primaryRunningAction)
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
       {!card && startPending && <div role="status" style={{ padding: "8px 16px" }}>{webT("thread.starting", undefined, locale)}</div>}
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
-      {card && view?.subscriptionError ? <div role="alert" style={{ padding: 16 }}>{view.subscriptionError} <button type="button" onClick={() => client.retryThreadView(viewId!)}>{webT("status.action.retry", undefined, locale)}</button></div> : card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !view.lines.some((line) => line.type === "input.accepted")
+      {card && view?.subscriptionError ? (
+        <div role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, margin: 16, padding: "10px 14px", borderRadius: 10, border: "1px solid var(--goat2-danger-border)", backgroundColor: "var(--goat2-surface-subtle)", color: "var(--goat2-ink)", fontSize: 13, lineHeight: "18px" }}>
+          <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{view.subscriptionError}</span>
+          <button type="button" className="goat2-btn goat2-btn--sm" onClick={() => client.retryThreadView(viewId!)}>
+            {webT("status.action.retry", undefined, locale)}
+          </button>
+        </div>
+      ) : card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !view.lines.some((line) => line.type === "input.accepted")
         && (view.caughtUp || card.latestAnswerExcerpt === "") ? empty
         : card && view && settled.replaying && settled.lines.length === 0 && outbox.length === 0 && thread.starting.length === 0 ? <TimelineReplaySkeleton />
         : card && view ? (
@@ -2052,8 +2098,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: card?.machine !== undefined }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
-          picker={<><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? (remoteLocked ? null : modelChange.change) : setNewSelection} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
-            {...(card?.machine ? { entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></>}
+          picker={<div style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? (remoteLocked ? null : handleThreadModelChange) : setNewSelection} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
+            {...(card?.machine ? { entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></div>}
           voice={{ scopeKey: card?.id ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           runtimeMode={runtimeMode} onRuntimeModeChange={remoteLocked ? null : changeRuntimeMode}
           interactionMode={interactionMode} showInteractionModeToggle={planModeEnabled}

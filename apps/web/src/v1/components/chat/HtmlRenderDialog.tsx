@@ -59,7 +59,7 @@ function LiveDialogDocument(props: {
 
   // oxlint-disable-next-line goat/react-effect-budget -- Syncs live theme updates into fullscreen dialog port.
   useEffect(() => {
-    portRef.current?.postMessage(goatVizThemeMessage(theme));
+    portRef.current?.postMessage(goatVizThemeMessage(theme, { fullscreen: true }));
   }, [theme]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Closes fullscreen MessagePort when dialog unmounts.
@@ -100,7 +100,7 @@ function LiveDialogDocument(props: {
         } catch {
           frame.contentWindow?.postMessage({ type: GOAT_VIZ_HANDSHAKE_TYPE }, "*");
         }
-        channel.port1.postMessage(goatVizThemeMessage(theme));
+        channel.port1.postMessage(goatVizThemeMessage(theme, { fullscreen: true }));
         seqRef.current += 1;
         channel.port1.postMessage(
           goatVizPatchMessage(props.liveHtml.html, props.liveHtml.isFinal, seqRef.current),
@@ -174,35 +174,37 @@ export function HtmlRenderDialog(props: {
               </div>
             </div>
           </div>
-          <div className="mt-2 flex min-w-0 items-center justify-center gap-3 text-xs text-white/80">
-            <span className="truncate">{props.htmlRender.title}</span>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                aria-label="Zoom out"
-                size="icon-sm"
-                variant="overlay"
-                disabled={zoom === 0.5}
-                onClick={() => setZoom((value) => value - 0.25)}
-              >
-                <MinusIcon />
-              </Button>
-              <Button
-                aria-label="Reset zoom"
-                size="sm"
-                variant="overlay"
-                onClick={() => setZoom(1)}
-              >
-                {Math.round(zoom * 100)}%
-              </Button>
-              <Button
-                aria-label="Zoom in"
-                size="icon-sm"
-                variant="overlay"
-                disabled={zoom === 2}
-                onClick={() => setZoom((value) => value + 0.25)}
-              >
-                <PlusIcon />
-              </Button>
+          <div className="mt-2 flex min-w-0 items-center justify-center">
+            <div className="inline-flex min-w-0 max-w-full items-center gap-3 rounded-lg border border-border/70 bg-popover/95 px-3 py-1 text-xs text-popover-foreground">
+              <span className="truncate">{props.htmlRender.title}</span>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  aria-label="Zoom out"
+                  size="icon-sm"
+                  variant="ghost"
+                  disabled={zoom === 0.5}
+                  onClick={() => setZoom((value) => value - 0.25)}
+                >
+                  <MinusIcon />
+                </Button>
+                <Button
+                  aria-label="Reset zoom"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setZoom(1)}
+                >
+                  {Math.round(zoom * 100)}%
+                </Button>
+                <Button
+                  aria-label="Zoom in"
+                  size="icon-sm"
+                  variant="ghost"
+                  disabled={zoom === 2}
+                  onClick={() => setZoom((value) => value + 0.25)}
+                >
+                  <PlusIcon />
+                </Button>
+              </div>
             </div>
           </div>
         </div>

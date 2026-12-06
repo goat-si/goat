@@ -781,4 +781,114 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     expect(h.sent.some((f) => f.type === "unsubscribe" && vcsSub?.type === "subscribe_vcs_status" && f.subId === vcsSub.subId)).toBe(true);
     unsubPort();
   });
+
+  it("reads applied PR labels via listPullRequestLabels without requiring mutation capabilities and caches them", async () => {
+    const h = makeHarness();
+    h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const sub = h.sent.find((f) => f.type === "subscribe_host_status");
+    if (sub?.type === "subscribe_host_status") {
+      h.emit({
+        type: "host_status",
+        subId: sub.subId,
+        forge: true,
+        pullRequestMethods: ["pull_request_label_candidates"],
+      } as HostFrame);
+    }
+
+    expect(port.supportsPullRequestLabels?.()).toBe(true);
+    const ref = { host: "github.com", repository: "goat-si/goat", number: 418 };
+    const reqA = port.listPullRequestLabels?.({ cwd: "/repo", pullRequest: ref });
+    const reqB = port.listPullRequestLabels?.({ cwd: "/repo", pullRequest: ref });
+    const frames = h.sent.filter((f) => f.type === "pull_request_label_candidates");
+    expect(frames).toHaveLength(1);
+    if (frames[0]?.type === "pull_request_label_candidates") {
+      h.emit({
+        type: "command_result",
+        reqId: frames[0].reqId,
+        ok: true,
+        value: {
+          pullRequestLabelCandidates: {
+            candidates: [
+              { name: "auth", color: "0E8A16", description: null, isApplied: true },
+              { name: "unused", color: "CCCCCC", description: null, isApplied: false },
+            ],
+            truncated: false,
+          },
+        },
+      });
+    }
+    await expect(reqA).resolves.toEqual([{ name: "auth", color: "0E8A16" }]);
+    await expect(reqB).resolves.toEqual([{ name: "auth", color: "0E8A16" }]);
+
+    // Cached second read sends zero extra RPCs.
+    await expect(port.listPullRequestLabels?.({ cwd: "/repo", pullRequest: ref })).resolves.toEqual([
+      { name: "auth", color: "0E8A16" },
+    ]);
+    expect(h.sent.filter((f) => f.type === "pull_request_label_candidates")).toHaveLength(1);
+    // Write-gated candidate read still enforces stale_capability without getPrCapabilities.
+    await expect(
+      port.getPrLabelCandidates?.({ cwd: "/repo", pullRequest: ref, input: {} }),
+    ).rejects.toMatchObject({ reason: "stale_capability" });
+    stop();
+  });
+
+  it("evicts oldest entries from labelCache once the 256-entry LRU cap is exceeded", async () => {
+    const h = makeHarness();
+    h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const sub = h.sent.find((f) => f.type === "subscribe_host_status");
+    if (sub?.type === "subscribe_host_status") {
+      h.emit({
+        type: "host_status",
+        subId: sub.subId,
+        forge: true,
+        pullRequestMethods: ["pull_request_label_candidates"],
+      } as HostFrame);
+    }
+
+    const loadPr = async (num: number) => {
+      const p = port.listPullRequestLabels?.({
+        cwd: "/repo",
+        pullRequest: { host: "github.com", repository: "goat-si/goat", number: num },
+      });
+      const frame = h.sent.at(-1);
+      if (frame?.type === "pull_request_label_candidates") {
+        h.emit({
+          type: "command_result",
+          reqId: frame.reqId,
+          ok: true,
+          value: {
+            pullRequestLabelCandidates: {
+              candidates: [{ name: `lbl-${num}`, color: "0E8A16", description: null, isApplied: true }],
+              truncated: false,
+            },
+          },
+        });
+      }
+      return p;
+    };
+
+    for (let n = 1; n <= 260; n += 1) {
+      await loadPr(n);
+    }
+    const countAfter260 = h.sent.filter((f) => f.type === "pull_request_label_candidates").length;
+    expect(countAfter260).toBe(260);
+
+    // Recent PR #260 stays cached (0 extra RPCs).
+    await expect(
+      port.listPullRequestLabels?.({
+        cwd: "/repo",
+        pullRequest: { host: "github.com", repository: "goat-si/goat", number: 260 },
+      }),
+    ).resolves.toEqual([{ name: "lbl-260", color: "0E8A16" }]);
+    expect(h.sent.filter((f) => f.type === "pull_request_label_candidates").length).toBe(260);
+
+    // Oldest PR #1 was evicted past 256 cap -> re-reading sends a new RPC.
+    await loadPr(1);
+    expect(h.sent.filter((f) => f.type === "pull_request_label_candidates").length).toBe(261);
+    stop();
+  });
 });

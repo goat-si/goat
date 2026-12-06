@@ -722,8 +722,9 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
       style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", opacity: act.busy !== null ? 0.6 : 1, ...text(13) }} />
   );
   const selectStyle = {
-    boxSizing: "border-box" as const, height: 28, paddingInline: 8, borderRadius: 8, border: "1px solid var(--goat2-input-border, #DFDFDF)",
-    backgroundColor: "var(--goat2-surface, #FFFFFF)", opacity: act.busy !== null ? 0.6 : 1, ...text(13),
+    appearance: "none" as const, WebkitAppearance: "none" as const,
+    boxSizing: "border-box" as const, height: 28, padding: "0 28px 0 9px", borderRadius: 7, border: "1px solid var(--goat2-input-border, #DFDFDF)",
+    backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", opacity: act.busy !== null ? 0.6 : 1, ...text(13),
   };
   const showAgyApiKey = agyMethod === "gemini-api-key" || agyMethod === "agent-platform" || config.includes("apiKey");
   const showAgyGcp = agyMethod === "oauth-business" || agyMethod === "agent-platform" || config.includes("gcpProject") || config.includes("gcpLocation");

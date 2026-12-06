@@ -141,8 +141,8 @@ export function BackupModelsCard({ bot, selection, editable }: { bot: BotProfile
       <div style={{ alignItems: "flex-end", display: "flex", gap: 8 }}>
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 0 }}>
           <FieldLabel htmlFor={ids + "pick"}>{t("settings.bot.backups.addModel")}</FieldLabel>
-          <select id={ids + "pick"} aria-label={t("settings.bot.backups.addModel")} value={choice} disabled={!editable || full || asking !== null || cmd.busy}
-            onChange={(e) => setChoice(e.target.value)} style={fieldStyle(!editable || full)}>
+          <select className="goat2-select" id={ids + "pick"} aria-label={t("settings.bot.backups.addModel")} value={choice} disabled={!editable || full || asking !== null || cmd.busy}
+            onChange={(e) => setChoice(e.target.value)} style={{ ...fieldStyle(!editable || full), paddingRight: 28 }}>
             <option value="">{full ? t(limitKey(APPROVED_FALLBACKS_LIMIT), { count: APPROVED_FALLBACKS_LIMIT }) : t("providers.modelChip.choose")}</option>
             {(entries ?? []).filter((e) => e.enabled).map((e) => {
               const rows = options.filter((o) => o.entry === e);

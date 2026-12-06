@@ -33,7 +33,8 @@ const contextChipVariants = cva(
         "pr-merged": "[--context-chip-accent:oklch(0.62_0.16_292)]",
         "pr-closed": "[--context-chip-accent:oklch(0.62_0.16_16)]",
         skill: "[--context-chip-accent:oklch(0.62_0.16_322)]",
-        thread: "[--context-chip-accent:oklch(0.62_0.12_190)]",
+        thread:
+          "h-[1.4em] max-w-[min(24rem,100%)] rounded-[6px] border-[var(--border-bevel-inner,var(--border))] bg-[var(--surface-code-well,var(--muted))] px-[0.42em] gap-[0.3em] align-[-0.14em] text-[0.88em] font-medium leading-none text-foreground transition-[background-color,border-color,color] duration-[90ms] ease-out hover:duration-0 [&_svg]:size-[1em] [&_svg]:text-muted-foreground [button:enabled&,a&]:hover:border-[var(--border-strong,var(--border))] [button:enabled&,a&]:hover:bg-[var(--surface-row-hover,var(--accent))] [button:enabled&,a&]:hover:[&_svg]:text-foreground",
         capability: "[--context-chip-accent:oklch(0.62_0.15_145)]",
         citation: "[--context-chip-accent:oklch(0.62_0.16_259)]",
       },
@@ -85,13 +86,12 @@ const contextChipVariants = cva(
 
 type ContextChipKind = NonNullable<VariantProps<typeof contextChipVariants>["kind"]>;
 
-/** Named references (a skill, a capability, a file, a thread) read as links in the text;
- *  attached or quoted context keeps the pill. */
+/** Named references (a skill, a capability, a file mention) read as links in the text;
+ *  thread references and attached/quoted context render as inline pills (INLINE-THREAD-REF-01). */
 const LINK_KINDS: ReadonlySet<ContextChipKind> = new Set([
   "skill",
   "capability",
   "mention",
-  "thread",
 ]);
 
 interface ContextChipProps extends useRender.ComponentProps<"span"> {

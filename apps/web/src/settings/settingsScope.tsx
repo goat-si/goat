@@ -35,6 +35,8 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/secrets",
   "/settings/permissions",
   "/settings/goat-bot",
+  "/settings/bots-channels",
+  "/settings/security-system",
   "/settings/notifications",
 ]);
 

@@ -14,7 +14,7 @@ export {
 import { READABLE_DARK_THEME_NAME, READABLE_LIGHT_THEME_NAME } from "./readableSyntaxTheme";
 
 export const DIFF_THEME_NAMES = {
-  light: "pierre-light",
+  light: READABLE_LIGHT_THEME_NAME,
   dark: READABLE_DARK_THEME_NAME,
   readableLight: READABLE_LIGHT_THEME_NAME,
 } as const;
@@ -22,11 +22,7 @@ export const DIFF_THEME_NAMES = {
 export type DiffThemeName = (typeof DIFF_THEME_NAMES)[keyof typeof DIFF_THEME_NAMES];
 
 export function resolveDiffThemeName(theme: "light" | "dark"): DiffThemeName {
-  if (theme === "dark") return DIFF_THEME_NAMES.dark;
-  // The New design (data-redesign on <html>) keeps light syntax readable on every code surface.
-  return typeof document !== "undefined" && document.documentElement.hasAttribute("data-redesign")
-    ? DIFF_THEME_NAMES.readableLight
-    : DIFF_THEME_NAMES.light;
+  return theme === "dark" ? DIFF_THEME_NAMES.dark : DIFF_THEME_NAMES.readableLight;
 }
 
 const FNV_OFFSET_BASIS_32 = 0x811c9dc5;
@@ -297,33 +293,35 @@ export const DIFF_SURFACE_THEME_UNSAFE_CSS = `
 [data-virtualizer-buffer] {
   --diffs-header-font-family: var(--font-sans) !important;
   --diffs-font-family: var(--font-mono) !important;
-  --diffs-bg: var(--code-background) !important;
-  --diffs-light-bg: var(--code-background) !important;
-  --diffs-dark-bg: var(--code-background) !important;
+  --diffs-bg: var(--surface-code-well, var(--code-background)) !important;
+  --diffs-light-bg: var(--surface-code-well, var(--code-background)) !important;
+  --diffs-dark-bg: var(--surface-code-well, var(--code-background)) !important;
   --diffs-token-light-bg: transparent;
   --diffs-token-dark-bg: transparent;
 
-  /* Gutter, context, and row tints all derive from the code surface the diff
-     body sits on. Mixing from the canvas leaves the gutter looking unthemed
-     when a palette separates the two. */
-  --diffs-bg-context-override: color-mix(in srgb, var(--code-background) 97%, var(--code-foreground));
-  --diffs-bg-hover-override: color-mix(in srgb, var(--code-background) 94%, var(--code-foreground));
+  /* Gutter, context, and row tints all derive from the unified code well surface. */
+  --diffs-bg-context-override: color-mix(in srgb, var(--surface-code-well, var(--code-background)) 97%, var(--code-foreground));
+  --diffs-bg-hover-override: color-mix(in srgb, var(--surface-code-well, var(--code-background)) 94%, var(--code-foreground));
   --diffs-bg-separator-override: color-mix(
     in srgb,
-    var(--code-background) 95%,
+    var(--surface-code-well, var(--code-background)) 95%,
     var(--code-foreground)
   );
-  --diffs-bg-buffer-override: color-mix(in srgb, var(--code-background) 90%, var(--code-foreground));
+  --diffs-bg-buffer-override: color-mix(in srgb, var(--surface-code-well, var(--code-background)) 90%, var(--code-foreground));
 
+  /* Calm 10-13% diff washes with +5% hover deepening (no harsh 50%/65% saturation or inverted hover). */
   --diffs-bg-addition-override: light-dark(
-    color-mix(in srgb, var(--code-background) calc(50% - var(--appearance-contrast-boost, 0%) / 4), var(--diff-addition)),
-    color-mix(in srgb, var(--code-background) calc(70% - var(--appearance-contrast-boost, 0%) / 4), var(--diff-addition))
+    color-mix(in srgb, var(--surface-code-well, var(--code-background)) calc(89% - var(--appearance-contrast-boost, 0%) / 8), var(--diff-addition)),
+    color-mix(in srgb, var(--surface-code-well, var(--code-background)) calc(88% - var(--appearance-contrast-boost, 0%) / 8), var(--diff-addition))
   );
   --diffs-bg-addition-number-override: light-dark(
-    color-mix(in srgb, var(--code-background) calc(35% - var(--appearance-contrast-boost, 0%) / 4), var(--diff-addition)),
-    color-mix(in srgb, var(--code-background) calc(60% - var(--appearance-contrast-boost, 0%) / 4), var(--diff-addition))
+    color-mix(in srgb, var(--surface-code-well, var(--code-background)) calc(86% - var(--appearance-contrast-boost, 0%) / 8), var(--diff-addition)),
+    color-mix(in srgb, var(--surface-code-well, var(--code-background)) calc(84% - var(--appearance-contrast-boost, 0%) / 8), var(--diff-addition))
   );
-  --diffs-bg-addition-hover-override: color-mix(in srgb, var(--code-background) 85%, var(--diff-addition));
+  --diffs-bg-addition-hover-override: light-dark(
+    color-mix(in srgb, var(--surface-code-well, var(--code-background)) 84%, var(--diff-addition)),
+    color-mix(in srgb, var(--surface-code-well, var(--code-background)) 83%, var(--diff-addition))
+  );
   /* Pierre resolves emphasis on the host, before the diff's overrides can inherit. */
   --diffs-bg-addition-emphasis: light-dark(
     rgb(from var(--diffs-addition-base) r g b / 15%),
@@ -331,17 +329,16 @@ export const DIFF_SURFACE_THEME_UNSAFE_CSS = `
   );
 
   --diffs-bg-deletion-override: light-dark(
-    color-mix(in srgb, var(--code-background) calc(50% - var(--appearance-contrast-boost, 0%) / 4), var(--diff-deletion)),
-    color-mix(in srgb, var(--code-background) calc(70% - var(--appearance-contrast-boost, 0%) / 4), var(--diff-deletion))
+    color-mix(in srgb, var(--surface-code-well, var(--code-background)) calc(90% - var(--appearance-contrast-boost, 0%) / 8), var(--diff-deletion)),
+    color-mix(in srgb, var(--surface-code-well, var(--code-background)) calc(87% - var(--appearance-contrast-boost, 0%) / 8), var(--diff-deletion))
   );
   --diffs-bg-deletion-number-override: light-dark(
-    color-mix(in srgb, var(--code-background) calc(35% - var(--appearance-contrast-boost, 0%) / 4), var(--diff-deletion)),
-    color-mix(in srgb, var(--code-background) calc(60% - var(--appearance-contrast-boost, 0%) / 4), var(--diff-deletion))
+    color-mix(in srgb, var(--surface-code-well, var(--code-background)) calc(87% - var(--appearance-contrast-boost, 0%) / 8), var(--diff-deletion)),
+    color-mix(in srgb, var(--surface-code-well, var(--code-background)) calc(83% - var(--appearance-contrast-boost, 0%) / 8), var(--diff-deletion))
   );
-  --diffs-bg-deletion-hover-override: color-mix(
-    in srgb,
-    var(--code-background) 85%,
-    var(--diff-deletion)
+  --diffs-bg-deletion-hover-override: light-dark(
+    color-mix(in srgb, var(--surface-code-well, var(--code-background)) 85%, var(--diff-deletion)),
+    color-mix(in srgb, var(--surface-code-well, var(--code-background)) 82%, var(--diff-deletion))
   );
   --diffs-bg-deletion-emphasis: light-dark(
     rgb(from var(--diffs-deletion-base) r g b / 15%),

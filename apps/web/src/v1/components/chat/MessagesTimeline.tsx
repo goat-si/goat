@@ -258,6 +258,8 @@ interface MessagesTimelineProps {
   onIsAtEndChange: (isAtEnd: boolean) => void;
   /** Disable while reading history to prevent LegendList re-pinning near the bottom. */
   liveFollowEnabled: boolean;
+  /** True during the post-send settle window so transient scrollTop=0 layout frames cannot trigger load-older or poison remembered scroll. */
+  isPostSendGuarded?: (() => boolean) | undefined;
   onContentOverflowChange?: (overflows: boolean) => void;
   onToolOutputCollapsedAtEnd?: () => void;
   /** Receives the list's viewport when it mounts; the returned cleanup runs when it goes away. */
@@ -358,6 +360,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onIsAtEndChange,
   onContentOverflowChange,
   liveFollowEnabled,
+  isPostSendGuarded,
   onToolOutputCollapsedAtEnd,
   onViewportAttach,
   hideEmptyPlaceholder = false,
@@ -989,6 +992,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
   const handleScroll = () => {
     if (restoringThreadPosition || listRef.current?.getState?.().data !== rows) return;
+    if (liveFollowEnabled && isPostSendGuarded?.()) {
+      const scrollNode = listRef.current?.getScrollableNode();
+      if (scrollNode && scrollNode.scrollTop === 0 && scrollNode.scrollHeight > scrollNode.clientHeight) {
+        return;
+      }
+    }
     const isAtEnd = rememberPosition(liveFollowEnabled && !anchoredEndSpace);
     if (isAtEnd !== undefined && !citationPositioning) {
       onIsAtEndChange(isAtEnd);
@@ -1164,10 +1173,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
         </div>
       </div>
     );
+  const guardedHistoryControls: MessagesTimelineHistoryControls | undefined = historyControls
+    ? {
+        ...historyControls,
+        onLoadEarlier: (throughEntryId?: string) => {
+          if (isPostSendGuarded?.()) return;
+          historyControls.onLoadEarlier(throughEntryId);
+        },
+      }
+    : undefined;
   const listHeader = (
     <>
       {parentThreadLink === null ? listHeaderLeadingContent : null}
-      {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}
+      {guardedHistoryControls ? <TimelineHistoryControl {...guardedHistoryControls} /> : null}
       {parentThreadLink !== null ? listHeaderLeadingContent : null}
     </>
   );

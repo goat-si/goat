@@ -1,5 +1,5 @@
 import { agentName as agentTitleName } from './agentTitle'
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import type { AgentEntry } from './model'
 import type { CommandResult, LogLine, TurnItem, ContentStreamKind } from '../host/wire'
 import { useClient, useHostSelector, useOptionalHostClient, useThread } from '../host/HostProvider.tsx'
@@ -9,8 +9,14 @@ import { useDesktopAgentCursor } from '../host/useDesktopAgentCursor.ts'
 import { useComposerDock } from '../requests/useDock.tsx'
 import { useWebLocale, useWebT, webT } from '../i18n/index.ts'
 import { useNavigate } from '../v1/seam/npm/tanstack-react-router'
+import { ModelChip, useThreadModelChange, type Selection } from '../providers/ModelChip.tsx'
+import { useProviderEntries } from '../providers/context.tsx'
+import { useProviderLock } from '../providers/lock.ts'
+import { useMachineProviders } from '../providers/machineProviders.ts'
+import { composerStopButtonProps, usePersistentComposerStop } from '../threads/usePersistentComposerStop.ts'
+import { interactionModeAvailable } from '../threads/planMode.ts'
+import * as P from '../paper/parts.tsx'
 import { AgentTranscript } from './AgentTranscript'
-import { AgentAvatar } from './AgentAvatar'
 import { AgentRowStatus } from './AgentListRow'
 import {
   hasActiveComputerUseStrip,
@@ -20,12 +26,12 @@ import {
   V1ThreadComposer,
   type V1ComposerEditorHandle,
 } from '@v1/surfaces'
-import type { MachineRef, ServerProviderEntry, SubagentActivity } from '@goat2/contracts-rs'
+import type { MachineRef, RuntimeModeKnown, ServerProviderEntry, SubagentActivity } from '@goat2/contracts-rs'
 
-function ArrowLeftIcon() {
+function ListRosterIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" className="shrink-0">
-      <path d="M10.5 3.5 6 8l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2.5 4.25h11M2.5 8h11M2.5 11.75h11" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   )
 }
@@ -48,8 +54,16 @@ function ChevronRightIcon() {
 
 function ExternalLinkIcon() {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" className="shrink-0">
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" className="shrink-0">
       <path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M6.5 3.5H4a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 4 13.5h7a1.5 1.5 0 0 0 1.5-1.5V9.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function StopSquareIcon() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0">
+      <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
     </svg>
   )
 }
@@ -57,7 +71,23 @@ function ExternalLinkIcon() {
 export type AgentDetailData =
   /** task: the full recorded delegated task when the read returns it; the projected task can be bounded (native
    * summaries keep at most 200 UTF-16 units). subagentActivity: reply-only native transcript steps from get_turn_item. */
-  | { kind: 'available'; activity: string | null; finalResponse: string | null; task?: string | null; subagentActivity?: SubagentActivity | null; thread?: { lines: readonly LogLine[]; streaming: Readonly<Record<string, string>>; running: Readonly<Record<string, TurnItem>>; streamKinds: Readonly<Record<string, ContentStreamKind>>; cwd?: string | undefined; stopped?: boolean | undefined } }
+  | {
+      kind: 'available';
+      activity: string | null;
+      finalResponse: string | null;
+      task?: string | null;
+      model?: string | null;
+      durationMs?: number | null;
+      subagentActivity?: SubagentActivity | null;
+      thread?: {
+        lines: readonly LogLine[];
+        streaming: Readonly<Record<string, string>>;
+        running: Readonly<Record<string, TurnItem>>;
+        streamKinds: Readonly<Record<string, ContentStreamKind>>;
+        cwd?: string | undefined;
+        stopped?: boolean | undefined;
+      };
+    }
   | { kind: 'error'; message: string }
   | { kind: 'unavailable'; reason: string }
 export type LoadAgentDetail = (agent: AgentEntry, signal: AbortSignal, onUpdate?: (data: AgentDetailData) => void) => Promise<AgentDetailData>
@@ -71,6 +101,8 @@ export function taskTitle(task: string | null): string {
   const title = (task ?? '').replace(/^(\s*\[[A-Z0-9_-]+\][^\n]*\n?)+/u, '').replace(/^This is one bounded delegated task[^.]*\.\s*/i, '').replace(/[#*_`\[\]]/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? ''
   return title.length > 60 ? `${title.slice(0, 59).trimEnd()}…` : title
 }
+
+const NO_SUBSCRIBE = () => () => {}
 
 interface AgentDetailDockedComposerProps {
   readonly agent: AgentEntry;
@@ -114,17 +146,160 @@ function AgentDetailDockedComposer({
   const childThread = useThread(childThreadTarget);
   const childCard = useHostSelector((s) => s.state.cards[childThreadTarget], Object.is);
   const computerUseState = useHostSelector((s) => s.computerUseState ?? INITIAL_COMPUTER_USE_STATE, Object.is);
+  const providerEntries = useProviderEntries();
   const dockThreadId = childCard?.id ?? agent.childThreadId ?? childThreadTarget;
   const cursorThreadKey = childCard ? threadKey(childCard.id, childCard.machine) : childThreadTarget;
   const desktopCursor = useDesktopAgentCursor(hostClient, cursorThreadKey);
   const [cuaError, setCuaError] = useState<string | null>(null);
+  const [modePending, setModePending] = useState<{ threadId: string; mode: RuntimeModeKnown } | null>(null);
+  const [interactionPending, setInteractionPending] = useState<{ threadId: string; mode: 'default' | 'plan' } | null>(null);
   const [remoteCuaStop, setRemoteCuaStop] = useState<{
     readonly scopeKey: string;
     readonly reason: string | null;
     readonly stoppedAt: number;
   } | null>(null);
   const returningToBotRef = useRef(false);
+  const hasEngine = childCard?.engine !== undefined;
   const isRemoteThread = childCard?.machine != null || threadKeyParts(childThreadTarget) !== null;
+  const hasRemoteStatusApi = typeof (hostClient as { remoteThreadCommands?: unknown }).remoteThreadCommands === 'function';
+  const remoteCommandsSupported = useSyncExternalStore(
+    hasRemoteStatusApi ? (onChange) => hostClient.watchHostStatus(() => onChange()) : NO_SUBSCRIBE,
+    hasRemoteStatusApi ? () => hostClient.remoteThreadCommands() === true : () => false,
+    () => false,
+  );
+  const remoteLocked = Boolean(childCard?.machine && !remoteCommandsSupported);
+  const childMachineProviders = useMachineProviders(hasEngine && childCard?.machine ? childCard.machine : null);
+  const providerLock = useProviderLock(hasEngine ? childCard : null);
+  const modelChange = useThreadModelChange(
+    hasEngine ? childCard.id : null,
+    childCard?.engine?.modelSelection,
+    childCard?.machine,
+  );
+  const displayedSelection = hasEngine ? (modelChange.selection ?? childCard.engine.modelSelection) : null;
+  const handleChildModelChange = modelChange.change
+    ? (next: Selection) => {
+        modelChange.change?.(next);
+      }
+    : null;
+
+  const childFenced = Boolean(childCard?.fenced);
+  const childActiveRunId = childCard?.activeRunId ?? childThread.activeRunId ?? agent.runId;
+  const childRunning = !childFenced && (agent.lifecycle === 'running' || Boolean(childActiveRunId));
+  const stopState = usePersistentComposerStop({
+    threadKey: cursorThreadKey,
+    rawThreadId: childCard?.id ?? agent.childThreadId ?? null,
+    activeRunId: childActiveRunId,
+    running: childRunning,
+    fenced: childFenced,
+    onStop: () =>
+      childCard
+        ? hostClient.command({
+            type: 'stop_thread',
+            threadId: childCard.id,
+            ...(childCard.machine ? { machine: childCard.machine } : {}),
+          })
+        : Promise.resolve({ ok: false }),
+  });
+  const hostRunStop =
+    !childFenced &&
+    childCard?.runStop &&
+    ((childRunning && childActiveRunId !== null && childCard.runStop.runId === childActiveRunId) ||
+      (childCard.runStop.background && childCard.runStop.unresponsiveAt !== undefined))
+      ? {
+          state: childCard.runStop.unresponsiveAt !== undefined ? ('unresponsive' as const) : ('stopping' as const),
+          runId: childCard.runStop.runId,
+          requestedAt: childCard.runStop.requestedAt,
+          background: childCard.runStop.background,
+          cloud: false,
+          forceStopSupported: false,
+        }
+      : null;
+  const activeRunStop =
+    hostRunStop !== null
+      ? stopState.runStop?.state === 'unresponsive' &&
+        stopState.runStop.runId === hostRunStop.runId &&
+        hostRunStop.state !== 'unresponsive'
+        ? { ...hostRunStop, state: 'unresponsive' as const }
+        : hostRunStop
+      : stopState.runStop;
+  const effectiveStopButton = {
+    isStopping:
+      activeRunStop?.state === 'unresponsive'
+        ? false
+        : stopState.isStopping || hostRunStop?.state === 'stopping',
+    requestStop:
+      hostRunStop?.state === 'unresponsive' && childCard
+        ? () =>
+            void hostClient.command({
+              type: 'stop_thread',
+              threadId: childCard.id,
+              ...(childCard.machine ? { machine: childCard.machine } : {}),
+            })
+        : stopState.requestStop,
+  };
+
+  const activeModePending =
+    hasEngine && modePending !== null && modePending.threadId === childCard.id && modePending.mode !== childCard.engine.runtimeMode
+      ? modePending
+      : null;
+  const runtimeMode = hasEngine
+    ? (activeModePending?.mode ?? childCard.engine.runtimeMode)
+    : undefined;
+  const changeRuntimeMode = (mode: RuntimeModeKnown) => {
+    if (!hasEngine || !childCard || mode === runtimeMode) return;
+    const threadId = childCard.id;
+    setModePending({ threadId, mode });
+    void hostClient
+      .command({
+        type: 'change_thread',
+        threadId,
+        runtimeMode: mode,
+        ...(childCard.machine ? { machine: childCard.machine } : {}),
+      })
+      .then((r) => {
+        if (!r.ok) {
+          setModePending((prev) => (prev?.threadId === threadId && prev.mode === mode ? null : prev));
+        }
+      });
+  };
+
+  const activeEntries = childCard?.machine ? childMachineProviders.entries : providerEntries;
+  const planModeEnabled =
+    hasEngine &&
+    interactionModeAvailable({
+      bot: childCard.kind === 'bot',
+      remote: Boolean(childCard.machine),
+      supported: activeEntries?.find((p) => p.instanceId === displayedSelection?.instanceId)?.planMode?.supported === true,
+    });
+  const effectiveCardInteractionMode = childCard?.interactionMode === 'plan' ? 'plan' : 'default';
+  const activeInteractionPending =
+    hasEngine &&
+    interactionPending !== null &&
+    interactionPending.threadId === childCard.id &&
+    interactionPending.mode !== effectiveCardInteractionMode
+      ? interactionPending
+      : null;
+  const interactionMode: 'default' | 'plan' = !planModeEnabled
+    ? 'default'
+    : (activeInteractionPending?.mode ?? effectiveCardInteractionMode);
+  const changeInteractionMode = (mode: 'default' | 'plan') => {
+    if (!planModeEnabled || !childCard || mode === interactionMode) return;
+    const threadId = childCard.id;
+    setInteractionPending({ threadId, mode });
+    void hostClient
+      .command({
+        type: 'change_thread',
+        threadId,
+        interactionMode: mode,
+        ...(childCard.machine ? { machine: childCard.machine } : {}),
+      })
+      .then((r) => {
+        if (!r.ok) {
+          setInteractionPending((prev) => (prev?.threadId === threadId && prev.mode === mode ? null : prev));
+        }
+      });
+  };
+
   const cuaScopeKey = childCard?.machine
     ? `${cursorThreadKey}:${childCard.machine.nodeId}`
     : cursorThreadKey;
@@ -230,7 +405,7 @@ function AgentDetailDockedComposer({
       aria-label={tr('agents.detail.send')}
       disabled={!canSend || dock.inputDisabled}
       onClick={() => void submitWithDock()}
-      className="cursor-pointer transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
+      className="cursor-pointer transition-opacity hover:opacity-90 outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
       style={{
         alignItems: 'center',
         backgroundColor: canSend && !dock.inputDisabled ? 'var(--goat2-ink, #0D0D0D)' : 'var(--goat2-primary-disabled, #0D0D0D33)',
@@ -249,6 +424,12 @@ function AgentDetailDockedComposer({
       </svg>
     </button>
   );
+  const hasRunningDraft = draft.trim().length > 0;
+  const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
+  const primaryAction =
+    childRunning && childCard && (!hasRunningDraft || stopRequested)
+      ? <P.ComposerStop button={composerStopButtonProps(effectiveStopButton, { 'data-stop': '' })} />
+      : dockedSendButton;
   const errorText = dock.error ?? cuaError ?? sendError;
   const cuaStrip = showCuaStrip ? (
     <ThreadComputerUseStrip
@@ -276,6 +457,37 @@ function AgentDetailDockedComposer({
         {cuaStrip}
       </div>
     ) : undefined;
+  const pickerNode = hasEngine && childCard ? (
+    <ModelChip
+      selection={displayedSelection}
+      onChange={remoteLocked ? null : handleChildModelChange}
+      label={childCard.title || name}
+      error={modelChange.error}
+      applying={modelChange.applying}
+      handoffReady={Boolean(childCard.handoffPending && !childRunning)}
+      switchingStopsTurn={childRunning}
+      locked={providerLock}
+      {...(childCard.machine
+        ? {
+            entriesOverride: childMachineProviders.entries,
+            ...(remoteLocked
+              ? {
+                  lockedReason: [
+                    webT('modelChip.remoteLocked', { machine: childCard.machine.name || childCard.machine.nodeId }, locale),
+                    childMachineProviders.error,
+                  ]
+                    .filter(Boolean)
+                    .join(' '),
+                }
+              : {}),
+          }
+        : {})}
+    />
+  ) : modelMeta ? (
+    <span data-agent-composer-model="" className="min-w-0 truncate text-xs text-muted-foreground">
+      {modelMeta}
+    </span>
+  ) : null;
   return (
     <V1ThreadComposer
       variant="thread"
@@ -290,21 +502,25 @@ function AgentDetailDockedComposer({
           placeholder={dock.placeholder ?? reason ?? tr('agents.detail.messagePlaceholder', { name })}
           ariaLabel={tr('agents.detail.messageAria', { name })}
           disabled={Boolean(reason) || dock.inputDisabled}
-          isRunning={agent.lifecycle === 'running' && dock.active !== 'question'}
+          isRunning={childRunning && dock.active !== 'question'}
           enableInlineChips={false}
           onChange={dock.onInput}
           onSubmit={() => void submitWithDock()}
         />
       }
-      picker={modelMeta ? <span data-agent-composer-model="" className="min-w-0 truncate text-xs text-muted-foreground">{modelMeta}</span> : null}
+      picker={pickerNode}
+      {...(runtimeMode !== undefined ? { runtimeMode, onRuntimeModeChange: remoteLocked ? null : changeRuntimeMode } : {})}
+      interactionMode={interactionMode}
+      showInteractionModeToggle={planModeEnabled}
+      onToggleInteractionMode={() => changeInteractionMode(interactionMode === 'plan' ? 'default' : 'plan')}
       voice={reason || dock.inputDisabled ? undefined : { scopeKey: `agent:${agent.key}`, disabled: sending, onTranscript: (text) => editorRef.current?.insertTextAtCursor(text) }}
-      send={dock.primary ?? dockedSendButton}
+      send={dock.primary ?? primaryAction}
     />
   );
 }
 
-export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, onFullView, sendMessage, onOpenComputerUseSettings, nativeMain = false, provider = null, agentCount, agentIndex, onPreviousAgent, onNextAgent }: {
-  agent: AgentEntry; visible: boolean; loadDetail: LoadAgentDetail; onBack: () => void; onOpenThread: (threadId: string) => void; onFullView?: () => void; sendMessage?: (threadId: string, text: string) => Promise<void>; onOpenComputerUseSettings?: () => void; nativeMain?: boolean; provider?: ServerProviderEntry | null; agentCount?: number; agentIndex?: number; onPreviousAgent?: (() => void) | undefined; onNextAgent?: (() => void) | undefined
+export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, onFullView, sendMessage, onStop, stopping = false, onOpenComputerUseSettings, nativeMain = false, provider = null, agentCount, agentIndex, onPreviousAgent, onNextAgent }: {
+  agent: AgentEntry; visible: boolean; loadDetail: LoadAgentDetail; onBack: () => void; onOpenThread: (threadId: string) => void; onFullView?: () => void; sendMessage?: (threadId: string, text: string) => Promise<void>; onStop?: () => void; stopping?: boolean; onOpenComputerUseSettings?: () => void; nativeMain?: boolean; provider?: ServerProviderEntry | null; agentCount?: number; agentIndex?: number; onPreviousAgent?: (() => void) | undefined; onNextAgent?: (() => void) | undefined
 }) {
   const tr = useWebT()
   const hostClient = useOptionalHostClient()
@@ -372,14 +588,20 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   const submit = () => submitText()
   const showStepper = (agentCount === undefined || agentCount > 1) && (onPreviousAgent !== undefined || onNextAgent !== undefined)
   const canSend = !reason && !sending && draft.trim().length > 0
-  const modelMeta = [agent.model, agent.effort].filter(Boolean).join(' · ')
-  // The subtitle describes the agent as GOAT 1 does (mobile SubagentRow.tsx:57-99 + SubagentMetadata :105-190, desktop
-  // SubagentTooltipContent.tsx:121-186, RemoteLineageRow.tsx:58-59 @ 916b5ccc1b2): the task it was given, then what it is
-  // (GOAT thread / provider subagent), its provider, model and effort, and the machine it runs on.
-  const task = taskTitle(agent.task)
-  const role = agent.origin === 'provider_native' ? (agent.driver === 'codex' ? tr('agents.detail.codexSubagent') : tr('agents.detail.providerSubagent')) : tr('agents.detail.goatThread')
-  const providerName = provider?.displayName?.trim() || null
-  const meta = [role, providerName && !role.toLowerCase().includes(providerName.toLowerCase()) ? providerName : null, agent.model, agent.effort, agent.remotePeerLabel ?? null].filter(Boolean).join(' · ')
+  const hydratedModel = (state.kind === 'available' ? state.model : null) ?? agent.model
+  const hydratedDurationMs = state.kind === 'available' ? (state.durationMs ?? null) : null
+  const modelMeta = [hydratedModel, agent.effort].filter(Boolean).join(' · ')
+  const nativeStartedMs =
+    agent.createdAt ??
+    (agent.updatedAt !== null && hydratedDurationMs !== null && hydratedDurationMs > 0
+      ? Math.max(0, agent.updatedAt - hydratedDurationMs)
+      : null)
+  const nativeCompletedMs =
+    agent.lifecycle === 'running'
+      ? null
+      : nativeStartedMs !== null && hydratedDurationMs !== null && hydratedDurationMs > 0
+        ? nativeStartedMs + hydratedDurationMs
+        : agent.updatedAt
   const composerStatusStrip = sendError
     ? <p role="alert" className="px-1 text-xs text-destructive">{sendError}</p>
     : undefined
@@ -390,7 +612,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
       aria-label={tr('agents.detail.send')}
       disabled={!canSend}
       onClick={() => void submit()}
-      className="cursor-pointer transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
+      className="cursor-pointer transition-opacity hover:opacity-90 outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
       style={{
         alignItems: 'center',
         backgroundColor: canSend ? 'var(--goat2-ink, #0D0D0D)' : 'var(--goat2-primary-disabled, #0D0D0D33)',
@@ -409,35 +631,33 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
       </svg>
     </button>
   )
-  return <section aria-label={tr('agents.detail.sectionAria')} style={{ containerType: 'inline-size' }} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-    {!nativeMain && <header className="flex shrink-0 items-start gap-2 border-b border-border px-3 py-2.5 text-sm">
+  const nativeStopAction =
+    agent.origin === 'provider_native' && agent.canStop && onStop ? (
       <button
         type="button"
-        aria-label={tr('agents.detail.back')}
-        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={onBack}
+        data-native-agent-stop=""
+        disabled={stopping}
+        onClick={onStop}
+        aria-label={tr('agents.stopAgent', { name })}
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
       >
-        <ArrowLeftIcon />
+        <StopSquareIcon />
+        <span>{tr('sidebar.childMenu.stop')}</span>
       </button>
-      <div className="min-w-0 flex-1 pt-0.5">
-        <div className="flex min-h-6 min-w-0 items-center gap-2">
-          <h2 className="min-w-0 truncate text-sm font-medium leading-5 text-foreground">{name}</h2>
-          <span data-agent-detail-status="" className="shrink-0"><AgentRowStatus agent={agent} /></span>
-        </div>
-        {task && task !== name && <p data-agent-detail-task="" className="truncate text-xs leading-4 text-foreground/80">{task}</p>}
-        <p data-agent-detail-meta="" className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground">
-          <AgentAvatar agent={{ ...agent, needsYou: false, lifecycle: 'unknown' }} provider={provider} />
-          <span className="min-w-0 truncate">{meta}</span>
-        </p>
+    ) : undefined
+  return <section aria-label={tr('agents.detail.sectionAria')} style={{ containerType: 'inline-size' }} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    {!nativeMain && <header className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-3 text-sm">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <h2 className="min-w-0 truncate text-sm font-medium leading-5 text-foreground">{name}</h2>
+        <span data-agent-detail-status="" className="shrink-0"><AgentRowStatus agent={agent} /></span>
       </div>
-      <div className="flex shrink-0 items-center gap-1 pt-0.5">
+      <div className="flex shrink-0 items-center gap-1">
         {showStepper && (
-          // GOAT 1's find-bar pager (ThreadFindBar.tsx:105-140 @ 916b5ccc1b2): position first, then Previous and Next.
           <div className="flex items-center gap-0.5" role="group" aria-label={tr('agents.detail.navAria')}>
             {agentIndex !== undefined && agentCount !== undefined && (
               <>
                 <span aria-live="polite" className="sr-only">{tr('agents.detail.position', { index: agentIndex + 1, count: agentCount })}</span>
-                <span aria-hidden="true" className="min-w-10 text-center text-xs tabular-nums text-muted-foreground" data-agent-stepper-position="">{agentIndex + 1}/{agentCount}</span>
+                <span aria-hidden="true" className="px-1 text-center text-xs tabular-nums text-muted-foreground" data-agent-stepper-position="">{agentIndex + 1}/{agentCount}</span>
               </>
             )}
             <button
@@ -445,7 +665,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
               aria-label={tr('agents.detail.previous')}
               disabled={!onPreviousAgent}
               onClick={() => onPreviousAgent?.()}
-              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
             >
               <ChevronLeftIcon />
             </button>
@@ -454,23 +674,31 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
               aria-label={tr('agents.detail.next')}
               disabled={!onNextAgent}
               onClick={() => onNextAgent?.()}
-              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
             >
               <ChevronRightIcon />
             </button>
           </div>
         )}
-        {showStepper && onFullView && <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />}
         {onFullView && (
           <button
             type="button"
             aria-label={tr('agents.detail.fullView')}
-            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
             onClick={onFullView}
           >
+            <span>{tr('agents.detail.fullView')}</span>
             <ExternalLinkIcon />
           </button>
         )}
+        <button
+          type="button"
+          aria-label={tr('agents.detail.back')}
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          onClick={onBack}
+        >
+          <ListRosterIcon />
+        </button>
       </div>
     </header>}
     {state.kind === 'loading' && (
@@ -494,7 +722,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
       </div>
     )}
     {state.kind === 'unavailable' && <div className="flex-1 overflow-y-auto p-4 text-sm text-muted-foreground"><p>{state.reason}</p><dl className="mt-3 space-y-3"><div><dt className="font-medium text-foreground">{tr('agents.detail.delegatedTask')}</dt><dd className="whitespace-pre-wrap">{agent.task || tr('agents.detail.noTaskRecorded')}</dd></div>{agent.summary && <div><dt className="font-medium text-foreground">{tr('agents.detail.lastUpdate')}</dt><dd className="whitespace-pre-wrap">{agent.summary}</dd></div>}</dl></div>}
-    {state.kind === 'error' && <p className="flex-1 p-4 text-sm" role="alert">{tr('agents.detail.loadError', { message: state.message })} <button type="button" className="rounded underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setAttempt(n => n + 1)}>{tr('agents.detail.retry')}</button></p>}
+    {state.kind === 'error' && <p className="flex-1 p-4 text-sm" role="alert">{tr('agents.detail.loadError', { message: state.message })} <button type="button" className="rounded underline outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => setAttempt(n => n + 1)}>{tr('agents.detail.retry')}</button></p>}
     {state.kind === 'available' && <AgentTranscript agent={agent} data={state} onOpenThread={onOpenThread} scrollToEndDock={nativeMain ? null : scrollToEndDock} />}
     {/* A fixed band between the timeline and the composer, where the Scroll to end pill shows, never on the timeline's
       * text. GOAT 1 keeps the same air above its composer (MessagesTimeline TimelineListFooter h-4 + composer overlay pt-2,
@@ -547,7 +775,19 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
     )}
     {(nativeMain || agent.origin === 'provider_native') && <div data-agent-provider-bar="" className={nativeMain ? 'border-t border-border px-4 pb-3' : 'px-3 pb-3'} style={{ containerType: 'inline-size', containerName: 'composer-surface' }}>
       {nativeMain && <p className="px-5 pt-2 text-xs text-muted-foreground">{reason}</p>}
-      <V1ProviderSubagentRow provider={provider} showInstanceBadge={false} modelLabel={agent.model ?? tr('agents.detail.modelNotReported')} effortLabel={agent.effort} status={{ status: agent.lifecycle === 'done' ? 'completed' : agent.lifecycle === 'queued' ? 'pending' : agent.lifecycle === 'unknown' ? 'idle' : agent.lifecycle, startedAt: agent.createdAt === null ? null : new Date(agent.createdAt).toISOString(), completedAt: agent.lifecycle === 'running' || agent.updatedAt === null ? null : new Date(agent.updatedAt).toISOString() }} onOpenParent={nativeMain ? onBack : null} />
+      <V1ProviderSubagentRow
+        provider={provider}
+        showInstanceBadge={false}
+        modelLabel={hydratedModel ?? tr('agents.detail.modelNotReported')}
+        effortLabel={agent.effort}
+        status={{
+          status: agent.lifecycle === 'done' ? 'completed' : agent.lifecycle === 'queued' ? 'pending' : agent.lifecycle === 'unknown' ? 'idle' : agent.lifecycle,
+          startedAt: nativeStartedMs === null ? null : new Date(nativeStartedMs).toISOString(),
+          completedAt: nativeCompletedMs === null ? null : new Date(nativeCompletedMs).toISOString(),
+        }}
+        actions={nativeStopAction}
+        onOpenParent={nativeMain ? onBack : null}
+      />
     </div>}
   </section>
 }

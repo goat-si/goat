@@ -92,7 +92,7 @@ afterEach(() => {
 });
 
 describe("G23 Item B: resizable second sidebar (useThreadSidebarWidth + SidebarResizeHandle)", () => {
-  it("clamps width using v1's 640px main-content reserve (capped at 480px), persists to localStorage, and resets to 256", () => {
+  it("clamps width using v1's 640px main-content reserve (capped at 480px), persists to localStorage, and resets to 236", () => {
     let latest: ReturnType<typeof useThreadSidebarWidth> | null = null;
     function Harness() {
       latest = useThreadSidebarWidth({ insetLeft: 47, railWidth: 44, bellCount: 0 });
@@ -101,8 +101,8 @@ describe("G23 Item B: resizable second sidebar (useThreadSidebarWidth + SidebarR
 
     render(createElement(Harness));
     expect(latest).not.toBeNull();
-    expect(latest!.width).toBe(256);
-    expect(latest!.minWidth).toBeGreaterThanOrEqual(180);
+    expect(latest!.width).toBe(236);
+    expect(latest!.minWidth).toBeGreaterThanOrEqual(168);
     expect(latest!.maxWidth).toBe(480);
 
     // Persists clamped value.
@@ -110,7 +110,7 @@ describe("G23 Item B: resizable second sidebar (useThreadSidebarWidth + SidebarR
     expect(latest!.width).toBe(360);
     expect(window.localStorage.getItem("chat_thread_sidebar_width")).toBe("360");
 
-    // Clamps above maxWidth (480) and below minWidth (180).
+    // Clamps above maxWidth (480) and below minWidth (168).
     act(() => latest!.setWidth(999));
     expect(latest!.width).toBe(480);
     expect(window.localStorage.getItem("chat_thread_sidebar_width")).toBe("480");
@@ -133,10 +133,10 @@ describe("G23 Item B: resizable second sidebar (useThreadSidebarWidth + SidebarR
     act(() => latest!.setWidth(450));
     expect(latest!.width).toBe(340);
 
-    // Double-click / resetWidth restores 256px.
+    // Double-click / resetWidth restores 236px.
     act(() => latest!.resetWidth());
-    expect(latest!.width).toBe(256);
-    expect(window.localStorage.getItem("chat_thread_sidebar_width")).toBe("256");
+    expect(latest!.width).toBe(236);
+    expect(window.localStorage.getItem("chat_thread_sidebar_width")).toBe("236");
   });
 
   it("keeps last written width in memory fallback when localStorage.setItem throws (private mode)", () => {
@@ -152,14 +152,14 @@ describe("G23 Item B: resizable second sidebar (useThreadSidebarWidth + SidebarR
 
     render(createElement(Harness));
     expect(latest!.minWidth).toBe(208);
-    expect(latest!.width).toBe(256);
+    expect(latest!.width).toBe(236);
 
     act(() => latest!.setWidth(332));
     expect(setItemSpy).toHaveBeenCalled();
     expect(latest!.width).toBe(332);
 
     act(() => latest!.resetWidth());
-    expect(latest!.width).toBe(256);
+    expect(latest!.width).toBe(236);
   });
 
   it("supports accessible separator attrs, keyboard ArrowLeft/ArrowRight (16px step), Home reset, and double-click reset", () => {
@@ -633,10 +633,10 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     const composerSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/composer/V1ThreadComposer.tsx"), "utf8");
     // Footer row keeps its fluid base gutters; the GOAT 1 narrow compacting (ComposerControlsBar: <=560px mode and
     // effort go icon-only, <=420px the model label too) is layered on in the same cn() call.
-    expect(composerSrc).toContain('"flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 [--composer-control-text-scale:0.8] sm:ps-2.5 sm:pe-4",');
+    expect(composerSrc).toContain('"flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.5 pe-2 pb-1.5 [--composer-control-text-scale:0.8]",');
     expect(composerSrc).toContain("@max-[560px]/composer-surface:[&_[data-model-effort-label]]:sr-only");
     expect(composerSrc).toContain("@max-[420px]/composer-surface:[&_[data-model-chip-label]]:hidden!");
-    expect(composerSrc).toContain('className="ms-1 flex shrink-0 flex-nowrap items-center justify-end gap-2"');
+    expect(composerSrc).toContain('className="ms-0 flex shrink-0 flex-nowrap items-center justify-end gap-0.5"');
     expect(composerSrc).toContain("clamp(12px, 3.5cqi, 24px)");
 
     const sideChatSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/sideChat/V1SideChatSurface.tsx"), "utf8");

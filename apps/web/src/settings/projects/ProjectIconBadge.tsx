@@ -85,7 +85,9 @@ export function ProjectIconBadge({
 
   if (isKnownIcon(icon)) {
     if (icon.kind === "emoji") {
-      content = <span style={{ fontSize: Math.round(size * 0.56), lineHeight: 1 }}>{icon.emoji}</span>;
+      content = icon.emoji.trim()
+        ? <span style={{ fontSize: Math.round(size * 0.56), lineHeight: 1 }}>{icon.emoji}</span>
+        : <LucideSymbolGlyph name="folder" color={MUTED} size={Math.round(size * 0.54)} />;
     } else if (icon.kind === "monogram") {
       const palette = projectIconColorSpec(icon.color);
       bg = palette.tint;
@@ -183,7 +185,7 @@ export function ProjectIconEditorRow({
     kind === "monogram"
       ? { kind: "monogram", text: monogram || deriveProjectMonogram(project.title), color }
       : kind === "emoji"
-        ? { kind: "emoji", emoji: emoji || "📁" }
+        ? { kind: "emoji", emoji: emoji.trim() }
         : { kind: "lucide", name: lucideName || "folder", color };
 
   const handleApply = async () => {

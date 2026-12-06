@@ -136,7 +136,24 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
       <div className={`min-h-0 min-w-0 w-full overflow-hidden ${active ? 'invisible pointer-events-none absolute inset-0' : ''}`}>
         <AgentsVirtualList entries={entries} providers={providers} bot={bot} activeKey={activeKey} results={results} pending={pending} stopEnabled={!!controller} toolbarAction={stopAllButton} runningCount={projection.counts.running} onDetail={agent => setActiveKey(agent.key)} onOpenThread={onOpenThread} onStop={agent => void submit([agent])} />
       </div>
-      {active && <AgentDetail key={JSON.stringify([active.key, active.runId])} agent={active} provider={activeProvider} agentCount={orderedEntries.length} agentIndex={activeIndex} {...(previousAgent ? { onPreviousAgent: () => setActiveKey(previousAgent.key) } : {})} {...(nextAgent ? { onNextAgent: () => setActiveKey(nextAgent.key) } : {})} visible={visible} loadDetail={loadDetail} {...(sendMessage ? { sendMessage } : {})} {...(onOpenAgent ? { onFullView: () => onOpenAgent(active) } : {})} onBack={() => setActiveKey(null)} onOpenThread={onOpenThread} />}
+      {active && (
+        <AgentDetail
+          key={JSON.stringify([active.key, active.runId])}
+          agent={active}
+          provider={activeProvider}
+          agentCount={orderedEntries.length}
+          agentIndex={activeIndex}
+          {...(previousAgent ? { onPreviousAgent: () => setActiveKey(previousAgent.key) } : {})}
+          {...(nextAgent ? { onNextAgent: () => setActiveKey(nextAgent.key) } : {})}
+          visible={visible}
+          loadDetail={loadDetail}
+          {...(sendMessage ? { sendMessage } : {})}
+          {...(onOpenAgent ? { onFullView: () => onOpenAgent(active) } : {})}
+          {...(controller && active.canStop && stopTarget(active) ? { onStop: () => void submit([active]), stopping: pending.has(active.key) } : {})}
+          onBack={() => setActiveKey(null)}
+          onOpenThread={onOpenThread}
+        />
+      )}
     </div>
   </section>
 }

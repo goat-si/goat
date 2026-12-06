@@ -61,7 +61,7 @@ packages/client-runtime/src/filePreview.ts
 adapted:apps/web/src/components/files/projectFilesQueryState.ts ce2e42af4b15fb044300f331139b4490e598c4512af811be751e50233dac2ea9
 apps/web/src/components/files/AudioPreview.tsx
 apps/web/src/components/files/pdf/usePdfViewState.ts
-apps/web/src/components/ContextChip.tsx
+adapted:apps/web/src/components/ContextChip.tsx ca553c65d51898c3853e16d658c6aff41249741e1e543f2800f268b070fdea51  # GOAT 2 desktop redesign adaptation
 apps/web/src/components/composerInlineChip.ts
 apps/web/src/components/files/pdf/pdfLayout.ts
 # S14 PDF viewer (PRD part3/files.md decision 4: PDF in the first batch), replacing P3-R's placeholder seam.

@@ -15,6 +15,13 @@ import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import { RefreshIcon } from "../../../components/ui/refresh-icon";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "../../../components/ui/select";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
@@ -23,10 +30,19 @@ import {
   type PullRequestChecksFilter,
   type PullRequestDraftFilter,
   type PullRequestReviewFilter,
+  type PullRequestRowDensity,
   type PullRequestScreenFilters,
   type PullRequestSortOption,
   type WorkspacePullRequestProject,
 } from "./pullRequestsScreen.logic.ts";
+
+const DENSITY_OPTIONS: ReadonlyArray<{
+  readonly value: PullRequestRowDensity;
+  readonly labelKey: WebTranslationKey;
+}> = [
+  { value: "detailed", labelKey: "pulls.density.detailed" },
+  { value: "compact", labelKey: "pulls.density.compact" },
+];
 
 const STATE_OPTIONS: ReadonlyArray<{
   readonly value: PullRequestListState;
@@ -90,6 +106,59 @@ const CHECKS_OPTIONS: ReadonlyArray<{
   { value: "failing", labelKey: "pulls.filter.checksFailing" },
   { value: "pending", labelKey: "pulls.filter.checksPending" },
 ];
+
+const ALL_FILTER_SENTINEL = "__all__";
+
+interface ToolbarFilterOption {
+  readonly value: string;
+  readonly label: string;
+}
+
+function ToolbarFilterSelect({
+  ariaLabel,
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  readonly ariaLabel: string;
+  readonly label: string;
+  readonly value: string;
+  readonly options: ReadonlyArray<ToolbarFilterOption>;
+  readonly onChange: (value: string) => void;
+}) {
+  const effectiveValue = value === "" ? ALL_FILTER_SENTINEL : value;
+  const selectedLabel =
+    options.find((option) => option.value === effectiveValue)?.label ?? options[0]?.label ?? "";
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="font-medium text-muted-foreground">{label}</span>
+      <Select
+        value={effectiveValue}
+        onValueChange={(next) => {
+          if (next === null) return;
+          const raw = String(next);
+          onChange(raw === ALL_FILTER_SENTINEL ? "" : raw);
+        }}
+      >
+        <SelectTrigger
+          size="sm"
+          aria-label={ariaLabel}
+          className="w-full min-w-0 text-xs font-normal"
+        >
+          <SelectValue>{selectedLabel}</SelectValue>
+        </SelectTrigger>
+        <SelectPopup align="start" alignItemWithTrigger={false}>
+          {options.map((option) => (
+            <SelectItem key={option.value} value={option.value} className="text-xs sm:text-xs">
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    </div>
+  );
+}
 
 export interface V1PullRequestsToolbarProps {
   readonly filters: PullRequestScreenFilters;
@@ -165,23 +234,35 @@ export function V1PullRequestsToolbar({
           ) : null}
         </div>
 
-        <label className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background px-2 py-1 text-xs text-muted-foreground">
-          <ArrowDownUpIcon aria-hidden className="size-3.5 shrink-0" />
-          <select
-            aria-label={webT("pulls.sortAria")}
-            value={filters.sort}
-            onChange={(event) =>
-              onUpdateFilters({ sort: event.target.value as PullRequestSortOption })
+        <Select
+          value={filters.sort}
+          onValueChange={(next) => {
+            if (next !== null) {
+              onUpdateFilters({ sort: String(next) as PullRequestSortOption });
             }
-            className="cursor-pointer bg-transparent text-xs text-foreground outline-hidden"
+          }}
+        >
+          <SelectTrigger
+            size="sm"
+            aria-label={webT("pulls.sortAria")}
+            className="w-auto min-w-0 gap-1.5 px-2.5 text-xs font-medium"
           >
+            <ArrowDownUpIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <SelectValue>
+              {webT(
+                SORT_OPTIONS.find((option) => option.value === filters.sort)?.labelKey ??
+                  "pulls.sort.ready",
+              )}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
             {SORT_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
+              <SelectItem key={option.value} value={option.value} className="text-xs sm:text-xs">
                 {webT(option.labelKey)}
-              </option>
+              </SelectItem>
             ))}
-          </select>
-        </label>
+          </SelectPopup>
+        </Select>
 
         <Popover>
           <PopoverTrigger
@@ -199,127 +280,83 @@ export function V1PullRequestsToolbar({
           <PopoverPopup align="end" className="w-72 p-3">
             <div className="space-y-3 text-xs">
               {workspaceProjects.length > 1 ? (
-                <label className="flex flex-col gap-1">
-                  <span className="font-medium text-muted-foreground">
-                    {webT("pulls.filter.project")}
-                  </span>
-                  <select
-                    aria-label={webT("pulls.filter.project")}
-                    value={filters.projectId}
-                    onChange={(event) => onUpdateFilters({ projectId: event.target.value })}
-                    className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-                  >
-                    <option value="">{webT("pulls.filter.allProjects")}</option>
-                    {workspaceProjects.map((project) => (
-                      <option key={project.id} value={project.id}>
-                        {project.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <ToolbarFilterSelect
+                  ariaLabel={webT("pulls.filter.project")}
+                  label={webT("pulls.filter.project")}
+                  value={filters.projectId}
+                  onChange={(projectId) => onUpdateFilters({ projectId })}
+                  options={[
+                    { value: ALL_FILTER_SENTINEL, label: webT("pulls.filter.allProjects") },
+                    ...workspaceProjects.map((project) => ({
+                      value: project.id,
+                      label: project.title,
+                    })),
+                  ]}
+                />
               ) : null}
 
               {availableHosts.length > 1 ? (
-                <label className="flex flex-col gap-1">
-                  <span className="font-medium text-muted-foreground">
-                    {webT("pulls.filter.host")}
-                  </span>
-                  <select
-                    aria-label={webT("pulls.filter.host")}
-                    value={filters.host}
-                    onChange={(event) => onUpdateFilters({ host: event.target.value })}
-                    className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-                  >
-                    <option value="">{webT("pulls.filter.allHosts")}</option>
-                    {availableHosts.map((host) => (
-                      <option key={host} value={host}>
-                        {host}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <ToolbarFilterSelect
+                  ariaLabel={webT("pulls.filter.host")}
+                  label={webT("pulls.filter.host")}
+                  value={filters.host}
+                  onChange={(host) => onUpdateFilters({ host })}
+                  options={[
+                    { value: ALL_FILTER_SENTINEL, label: webT("pulls.filter.allHosts") },
+                    ...availableHosts.map((host) => ({ value: host, label: host })),
+                  ]}
+                />
               ) : null}
 
               {authorChoices.length > 0 ? (
-                <label className="flex flex-col gap-1">
-                  <span className="font-medium text-muted-foreground">
-                    {webT("pulls.filter.author")}
-                  </span>
-                  <select
-                    aria-label={webT("pulls.filter.author")}
-                    value={filters.author}
-                    onChange={(event) => onUpdateFilters({ author: event.target.value })}
-                    className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-                  >
-                    <option value="">{webT("pulls.filter.allAuthors")}</option>
-                    {authorChoices.map((login) => (
-                      <option key={login} value={login}>
-                        @{login}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <ToolbarFilterSelect
+                  ariaLabel={webT("pulls.filter.author")}
+                  label={webT("pulls.filter.author")}
+                  value={filters.author}
+                  onChange={(author) => onUpdateFilters({ author })}
+                  options={[
+                    { value: ALL_FILTER_SENTINEL, label: webT("pulls.filter.allAuthors") },
+                    ...authorChoices.map((login) => ({ value: login, label: `@${login}` })),
+                  ]}
+                />
               ) : null}
 
-              <label className="flex flex-col gap-1">
-                <span className="font-medium text-muted-foreground">
-                  {webT("pulls.filter.draft")}
-                </span>
-                <select
-                  aria-label={webT("pulls.filter.draft")}
-                  value={filters.draft}
-                  onChange={(event) =>
-                    onUpdateFilters({ draft: event.target.value as PullRequestDraftFilter })
-                  }
-                  className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-                >
-                  {DRAFT_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {webT(option.labelKey)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <ToolbarFilterSelect
+                ariaLabel={webT("pulls.filter.draft")}
+                label={webT("pulls.filter.draft")}
+                value={filters.draft}
+                onChange={(draft) => onUpdateFilters({ draft: draft as PullRequestDraftFilter })}
+                options={DRAFT_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: webT(option.labelKey),
+                }))}
+              />
 
-              <label className="flex flex-col gap-1">
-                <span className="font-medium text-muted-foreground">
-                  {webT("pulls.filter.review")}
-                </span>
-                <select
-                  aria-label={webT("pulls.filter.review")}
-                  value={filters.review}
-                  onChange={(event) =>
-                    onUpdateFilters({ review: event.target.value as PullRequestReviewFilter })
-                  }
-                  className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-                >
-                  {REVIEW_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {webT(option.labelKey)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <ToolbarFilterSelect
+                ariaLabel={webT("pulls.filter.review")}
+                label={webT("pulls.filter.review")}
+                value={filters.review}
+                onChange={(review) =>
+                  onUpdateFilters({ review: review as PullRequestReviewFilter })
+                }
+                options={REVIEW_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: webT(option.labelKey),
+                }))}
+              />
 
-              <label className="flex flex-col gap-1">
-                <span className="font-medium text-muted-foreground">
-                  {webT("pulls.filter.checks")}
-                </span>
-                <select
-                  aria-label={webT("pulls.filter.checks")}
-                  value={filters.checks}
-                  onChange={(event) =>
-                    onUpdateFilters({ checks: event.target.value as PullRequestChecksFilter })
-                  }
-                  className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-                >
-                  {CHECKS_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {webT(option.labelKey)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <ToolbarFilterSelect
+                ariaLabel={webT("pulls.filter.checks")}
+                label={webT("pulls.filter.checks")}
+                value={filters.checks}
+                onChange={(checks) =>
+                  onUpdateFilters({ checks: checks as PullRequestChecksFilter })
+                }
+                options={CHECKS_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: webT(option.labelKey),
+                }))}
+              />
 
               {secondaryFilterActive ? (
                 <Button
@@ -343,6 +380,35 @@ export function V1PullRequestsToolbar({
             </div>
           </PopoverPopup>
         </Popover>
+
+        <div
+          role="group"
+          aria-label={webT("pulls.density.aria")}
+          data-pulls-density-toggle=""
+          data-pulls-density={filters.density}
+          className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 p-0.5"
+        >
+          {DENSITY_OPTIONS.map((option) => {
+            const active = filters.density === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={active}
+                data-pulls-density-option={option.value}
+                onClick={() => onUpdateFilters({ density: option.value })}
+                className={cn(
+                  "cursor-pointer rounded-[5px] px-2 py-0.5 text-xs transition-[background-color,color] duration-[90ms] ease-out hover:duration-0",
+                  active
+                    ? "bg-background font-medium text-foreground shadow-2xs ring-1 ring-border/70"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {webT(option.labelKey)}
+              </button>
+            );
+          })}
+        </div>
 
         <Tooltip>
           <TooltipTrigger

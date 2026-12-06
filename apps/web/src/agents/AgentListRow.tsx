@@ -21,7 +21,7 @@ export function AgentListRow({ agent, onOpen, provider, bot, index = 0 }: {
   return (
     <div data-agent-row={agent.key} title={tooltip ? t('agents.row.uses', { model: tooltip }) : undefined} className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-sm text-muted-foreground">
       <AgentAvatar agent={agent} provider={provider ?? null} bot={bot ?? null} />
-      {onOpen && (agent.canOpen || agent.canOpenDetail) ? <button type="button" aria-label={t('agents.row.open')} className="min-w-0 flex-1 text-left" onClick={() => onOpen(agent)}>{content}</button> : <span className="min-w-0 flex-1">{content}</span>}
+      {onOpen && (agent.canOpen || agent.canOpenDetail) ? <button type="button" aria-label={t('agents.row.open')} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => onOpen(agent)}>{content}</button> : <span className="min-w-0 flex-1">{content}</span>}
       <AgentRowStatus agent={agent} />
     </div>
   )

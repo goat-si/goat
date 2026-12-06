@@ -170,3 +170,96 @@ it("releases the final activity snapshot after its last consumer closes", async 
   expect(released.map(ref => ref.deref() === undefined)).toEqual([true, true]);
   expect(sidebarProjectGroupsOf(projects, preferences).map(group => group.displayName)).toEqual(["a", "b"]);
 });
+
+it("excludes pinned threads from project activity order for updated_at and created_at", () => {
+  const at = "2026-11-29T00:00:00Z";
+  const project = (id: string) => ({
+    id,
+    title: id,
+    workspaceRoot: `/work/${id}`,
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: at,
+    updatedAt: at,
+    deletedAt: null,
+  }) as unknown as Project;
+  const projects = environmentProjectsOf([project("a"), project("b")]);
+  const grouping = { sidebarProjectGroupingMode: "separate" as const, sidebarProjectGroupingOverrides: {} };
+  const makeCard = (
+    id: string,
+    projectId: string,
+    timestamps: { readonly createdAt: string; readonly updatedAt: string; readonly pinnedAt?: string },
+  ) => ({
+    id,
+    kind: "user",
+    projectId,
+    machine: null,
+    archivedAt: null,
+    ...timestamps,
+  }) as unknown as Goat2SidebarCard;
+
+  // Project B has a newer unpinned thread than Project A's unpinned thread.
+  // Project A has a pinned thread with a much newer updatedAt & createdAt.
+  let cards: Record<string, Goat2SidebarCard> = {
+    "a-unpinned": makeCard("a-unpinned", "a", {
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-01T00:00:00Z",
+    }),
+    "a-pinned": makeCard("a-pinned", "a", {
+      createdAt: "2026-12-05T00:00:00Z",
+      updatedAt: "2026-12-05T00:00:00Z",
+      pinnedAt: "2026-12-05T00:00:00Z",
+    }),
+    "b-unpinned": makeCard("b-unpinned", "b", {
+      createdAt: "2026-12-03T00:00:00Z",
+      updatedAt: "2026-12-03T00:00:00Z",
+    }),
+  };
+
+  const read = (sortOrder: "updated_at" | "created_at") =>
+    sidebarProjectGroupsOf(projects, { grouping, sortOrder, cards }).map((g) => g.displayName);
+
+  expect(read("updated_at")).toEqual(["b", "a"]);
+  expect(read("created_at")).toEqual(["b", "a"]);
+
+  // Incremental update to the pinned thread in Project A must NOT pull Project A above Project B.
+  const prev = cards;
+  cards = {
+    ...cards,
+    "a-pinned": makeCard("a-pinned", "a", {
+      createdAt: "2026-12-06T00:00:00Z",
+      updatedAt: "2026-12-06T12:00:00Z",
+      pinnedAt: "2026-12-05T00:00:00Z",
+    }),
+  };
+  publishCardRevision(prev as unknown as Record<string, ThreadCard>, cards as unknown as Record<string, ThreadCard>, new Set(["a-pinned"]));
+  expect(read("updated_at")).toEqual(["b", "a"]);
+  expect(read("created_at")).toEqual(["b", "a"]);
+
+  // Unpinning the thread in Project A restores its timestamp to Project A's heap, moving Project A first.
+  const beforeUnpin = cards;
+  cards = {
+    ...cards,
+    "a-pinned": makeCard("a-pinned", "a", {
+      createdAt: "2026-12-06T00:00:00Z",
+      updatedAt: "2026-12-06T12:00:00Z",
+    }),
+  };
+  publishCardRevision(beforeUnpin as unknown as Record<string, ThreadCard>, cards as unknown as Record<string, ThreadCard>, new Set(["a-pinned"]));
+  expect(read("updated_at")).toEqual(["a", "b"]);
+  expect(read("created_at")).toEqual(["a", "b"]);
+
+  // Re-pinning the thread removes it from Project A's heap again, returning Project B to the top.
+  const beforeRepin = cards;
+  cards = {
+    ...cards,
+    "a-pinned": makeCard("a-pinned", "a", {
+      createdAt: "2026-12-06T00:00:00Z",
+      updatedAt: "2026-12-06T12:00:00Z",
+      pinnedAt: "2026-12-06T12:05:00Z",
+    }),
+  };
+  publishCardRevision(beforeRepin as unknown as Record<string, ThreadCard>, cards as unknown as Record<string, ThreadCard>, new Set(["a-pinned"]));
+  expect(read("updated_at")).toEqual(["b", "a"]);
+  expect(read("created_at")).toEqual(["b", "a"]);
+});

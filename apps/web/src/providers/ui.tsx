@@ -1,7 +1,7 @@
 import { HostErrorText } from "../i18n/HostErrorText";
 // Small building blocks of the provider boards (1PBB-2 and siblings). Every value is copied from the board export
 // (design/paper/part2/*.jsx): type sizes, colours, radii, spacing. No values that are not on the boards.
-import { useId, type CSSProperties, type ReactNode } from "react";
+import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { resolveOfficialAcpRegistryIconUrl } from "../v1/packages/contracts/src/acpRegistry.ts";
 import { DOT_COLOR, type Dot } from "./view.ts";
@@ -61,43 +61,105 @@ function isMonochromeRegistryIconUrl(url: string): boolean {
   }
 }
 
-/** Matches v1 AcpRegistryIcon: recolor monochrome external/data SVGs via a local SVG filter (works despite CDN CORS). */
+/** Crisp monochrome fallback glyph when a registry or custom agent lacks a brand icon or its CDN asset fails. */
+function FallbackAgentGlyph({ size, color }: { readonly size: number; readonly color: string }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color}
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      data-provider-fallback-icon=""
+      aria-hidden="true"
+      style={{ flexShrink: 0 }}
+    >
+      <rect x="4" y="4" width="16" height="16" rx="3.5" />
+      <path d="m9 10 2.5 2L9 14" />
+      <path d="M13 14h2.5" />
+    </svg>
+  );
+}
+
+/** Matches v1 AcpRegistryIcon: recolor monochrome external/data SVGs via a local SVG filter (works despite CDN CORS),
+ *  and always keeps a crisp monochrome fallback SVG visible while loading or when the remote asset cannot load. */
 function RegistryIcon({ url, size, dark }: { url: string; size: number; dark?: boolean | undefined }) {
   const filterId = useId();
+  const trimmed = url.trim();
+  const isDataUri = trimmed.startsWith("data:image/");
+  const [imgState, setImgState] = useState<{
+    readonly url: string;
+    readonly status: "loaded" | "failed";
+  } | null>(null);
+  const color = dark === undefined ? INK : dark ? "rgb(255 255 255)" : "rgb(0 0 0)";
+  if (!trimmed) {
+    return <FallbackAgentGlyph size={size} color={color} />;
+  }
+  const status: "loading" | "loaded" | "failed" =
+    imgState?.url === trimmed ? imgState.status : isDataUri ? "loaded" : "loading";
+  if (status === "failed") {
+    return <FallbackAgentGlyph size={size} color={color} />;
+  }
+  const monochrome = isMonochromeRegistryIconUrl(trimmed);
   const imgStyle: CSSProperties = {
-    backgroundImage: `url("${url}")`,
-    backgroundPosition: "50%",
-    backgroundRepeat: "no-repeat",
-    backgroundSize: "contain",
     flexShrink: 0,
     height: size,
+    objectFit: "contain",
     width: size,
+    ...(monochrome ? { filter: `url(#${filterId})` } : {}),
+    ...(status !== "loaded"
+      ? { inset: 0, opacity: 0, pointerEvents: "none", position: "absolute" }
+      : {}),
   };
-  if (!isMonochromeRegistryIconUrl(url)) return <span style={imgStyle} />;
-  const color = dark === undefined ? INK : dark ? "rgb(255 255 255)" : "rgb(0 0 0)";
   return (
     <span
-      data-registry-icon="monochrome"
-      style={{ color, display: "flex", flexShrink: 0, height: size, position: "relative", width: size }}
+      data-registry-icon={monochrome ? "monochrome" : undefined}
+      style={{
+        alignItems: "center",
+        color,
+        display: "inline-flex",
+        flexShrink: 0,
+        height: size,
+        justifyContent: "center",
+        position: "relative",
+        width: size,
+      }}
     >
-      <svg aria-hidden="true" focusable="false" style={{ height: 0, pointerEvents: "none", position: "absolute", width: 0 }}>
-        <defs>
-          <filter id={filterId} colorInterpolationFilters="sRGB">
-            <feFlood floodColor="currentColor" />
-            <feComposite in2="SourceAlpha" operator="in" />
-          </filter>
-        </defs>
-      </svg>
-      <span style={{ ...imgStyle, filter: `url(#${filterId})` }} />
+      {monochrome ? (
+        <svg aria-hidden="true" focusable="false" style={{ height: 0, pointerEvents: "none", position: "absolute", width: 0 }}>
+          <defs>
+            <filter id={filterId} colorInterpolationFilters="sRGB">
+              <feFlood floodColor="currentColor" />
+              <feComposite in2="SourceAlpha" operator="in" />
+            </filter>
+          </defs>
+        </svg>
+      ) : null}
+      {status !== "loaded" ? <FallbackAgentGlyph size={size} color={color} /> : null}
+      <img
+        alt=""
+        src={trimmed}
+        decoding="async"
+        referrerPolicy="no-referrer"
+        style={imgStyle}
+        onLoad={() => setImgState({ url: trimmed, status: "loaded" })}
+        onError={() => setImgState({ url: trimmed, status: "failed" })}
+      />
     </span>
   );
 }
 
 /** Provider logo: the real mark (@goat2/provider-icons) or a registry icon, on the board's grey tile when sized. */
 export function Logo({ icon, tile, size = 16, dark }: { icon: { driver: string } | { url: string }; tile?: 32 | 36; size?: number; dark?: boolean | undefined }) {
+  const fallbackColor = dark === undefined ? INK : dark ? "rgb(255 255 255)" : "rgb(0 0 0)";
   const mark = "url" in icon
     ? <RegistryIcon url={icon.url} size={size} dark={dark} />
-    : <ProviderGlyph driver={icon.driver} size={size} dark={dark} />;
+    : icon.driver === "acpRegistry"
+      ? <FallbackAgentGlyph size={size} color={fallbackColor} />
+      : <ProviderGlyph driver={icon.driver} size={size} dark={dark} />;
   if (!tile) return <span style={{ display: "flex", flexShrink: 0, height: size, width: size, alignItems: "center", justifyContent: "center" }}>{mark}</span>;
   return <span style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 8, display: "flex", flexShrink: 0, height: tile, width: tile, justifyContent: "center" }}>{mark}</span>;
 }

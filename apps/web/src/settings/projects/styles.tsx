@@ -15,8 +15,8 @@ export const PAGE_SHELL: CSSProperties = {
 export const PAGE_COLUMN: CSSProperties = {
   boxSizing: "border-box",
   width: "100%",
-  maxWidth: 1180,
-  padding: "28px 36px 48px",
+  maxWidth: 720,
+  padding: "28px 28px 48px",
   display: "flex",
   flexDirection: "column",
   gap: 18,
@@ -63,13 +63,16 @@ export const INPUT_STYLE: CSSProperties = {
 };
 
 export const SELECT_STYLE: CSSProperties = {
+  appearance: "none",
+  WebkitAppearance: "none",
   boxSizing: "border-box",
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
+  backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
   color: INK,
-  border: "1px solid var(--goat2-border-strong, #DADADA)",
-  borderRadius: 6,
-  padding: "5px 9px",
-  ...text(12, INK),
+  border: "1px solid var(--goat2-input-border, #D8DADF)",
+  borderRadius: 7,
+  padding: "5px 28px 5px 10px",
+  cursor: "pointer",
+  ...text(12, INK, 500),
 };
 
 export const SECONDARY_BUTTON: CSSProperties = {

@@ -3,37 +3,37 @@
   "part": "Frame",
   "find": "'#FFFFFF'",
   "nth": 0,
-  "replace": "'var(--goat2-bg, #FFFFFF)'"
+  "replace": "'var(--surface-shell)'"
  },
  {
   "part": "Frame",
   "find": "'#FFFFFF'",
   "nth": 1,
-  "replace": "'var(--goat2-bg, #FFFFFF)'"
+  "replace": "'var(--surface-shell)'"
  },
  {
   "part": "Frame",
   "find": "'#FFFFFF'",
   "nth": 2,
-  "replace": "'var(--goat2-canvas, #FFFFFF)'"
+  "replace": "'var(--surface-sidebar)'"
  },
  {
   "part": "Frame",
   "find": "'#E2E2E2'",
   "nth": 0,
-  "replace": "'var(--goat2-card-border, #E2E2E2)'"
+  "replace": "'var(--well-rim)'"
  },
  {
   "part": "Frame",
   "find": "'#E2E2E2'",
   "nth": 1,
-  "replace": "'var(--goat2-card-border, #E2E2E2)'"
+  "replace": "'var(--well-rim)'"
  },
  {
   "part": "Main",
   "find": "'#FFFFFF'",
   "nth": 0,
-  "replace": "'var(--goat2-canvas, #FFFFFF)'"
+  "replace": "'var(--surface-well)'"
  },
  {
   "part": "NavButtons",
@@ -147,13 +147,13 @@
   "part": "Rail",
   "find": "'#FFFFFF'",
   "nth": 0,
-  "replace": "'var(--goat2-rail, #FFFFFF)'"
+  "replace": "'var(--surface-shell)'"
  },
  {
   "part": "Rail",
   "find": "'#ECECEC'",
   "nth": 0,
-  "replace": "'var(--goat2-border, #ECECEC)'"
+  "replace": "'var(--border-subtle)'"
  },
  {
   "part": "RailMainBot",
@@ -1348,36 +1348,6 @@
   "find": "\"#5D5D5D\"",
   "nth": 0,
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
- },
- {
-  "part": "ThreadSidebarSearch",
-  "find": "\"#747474\"",
-  "nth": 0,
-  "replace": "\"var(--goat2-muted, #747474)\""
- },
- {
-  "part": "ThreadSidebarSearch",
-  "find": "\"#747474\"",
-  "nth": 1,
-  "replace": "\"var(--goat2-muted, #747474)\""
- },
- {
-  "part": "ThreadSidebarSearch",
-  "find": "'#5D5D5D'",
-  "nth": 0,
-  "replace": "'var(--goat2-muted, #5D5D5D)'"
- },
- {
-  "part": "ThreadSidebarSearch",
-  "find": "\"#747474\"",
-  "nth": 2,
-  "replace": "\"var(--goat2-muted, #747474)\""
- },
- {
-  "part": "ThreadSidebarSearch",
-  "find": "\"#747474\"",
-  "nth": 3,
-  "replace": "\"var(--goat2-muted, #747474)\""
  },
  {
   "part": "TlsSection",

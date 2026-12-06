@@ -152,14 +152,14 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
       {(showSearch || toolbarAction) && (
         <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
           {showSearch ? (
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs focus-within:border-foreground/40 focus-within:ring-2 focus-within:ring-ring">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-xs focus-within:border-foreground/30 focus-within:ring-1 focus-within:ring-ring">
               <input
                 type="search"
                 value={query}
                 onChange={event => setQuery(event.target.value)}
                 placeholder={tr('agents.filterPlaceholder')}
                 aria-label={tr('agents.filterAria')}
-                className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
+                className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none focus-visible:outline-none"
               />
               {normalizedQuery && (
                 <span className="shrink-0 tabular-nums text-muted-foreground" data-agent-filter-count="">
@@ -171,7 +171,7 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
                   type="button"
                   onClick={() => setQuery('')}
                   aria-label={tr('agents.clearFilter')}
-                  className="shrink-0 rounded px-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="shrink-0 rounded px-1 text-xs text-muted-foreground hover:text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
                   {tr('agents.clear')}
                 </button>
@@ -215,18 +215,18 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
               return (
                 <>
                   {heading && (
-                    <div data-agent-group-heading={group} className="px-3 pt-3 text-xs font-medium text-muted-foreground">
+                    <div data-agent-group-heading={group} className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">
                       {tr(AGENT_GROUP_LABEL_KEYS[group])}
                     </div>
                   )}
                   <div
                     data-agent-row={agent.key}
-                    className={`group relative flex min-w-0 overflow-hidden items-center gap-2.5 px-3 py-2 text-sm transition-colors hover:bg-accent/60 ${activeKey === agent.key ? 'bg-muted' : ''}`}
+                    className={`group relative mx-1.5 flex min-w-0 overflow-hidden items-center gap-2.5 rounded-lg px-2 py-2 text-sm transition-colors hover:bg-accent ${activeKey === agent.key ? 'bg-accent/70' : ''}`}
                   >
                     <AgentAvatar agent={agent} provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} bot={bot} />
                     <button
                       type="button"
-                      className="min-w-0 flex-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
                       aria-label={tr('agents.detailsFor', { name: label })}
                       onClick={() => onDetail(agent)}
                     >
@@ -234,24 +234,31 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
                       <span className="block truncate text-xs text-muted-foreground">{task}</span>
                       {result && <span className="text-xs text-muted-foreground">{result.status}{result.message ? `: ${result.message}` : ''}</span>}
                     </button>
-                    <AgentRowStatus
-                      agent={agent}
-                      {...(stopEnabled && agent.canStop && stopTarget(agent)
-                        ? {
-                            action: (
-                              <button
-                                type="button"
-                                disabled={pending.has(agent.key) || result?.status === 'stopped'}
-                                onClick={() => onStop(agent)}
-                                aria-label={tr('agents.stopAgent', { name: label })}
-                                className="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
-                              >
-                                {pending.has(agent.key) ? <PendingStopIcon /> : <StopIcon />}
-                              </button>
-                            ),
-                          }
-                        : {})}
-                    />
+                    <div className="flex shrink-0 flex-col items-end gap-0.5">
+                      <AgentRowStatus
+                        agent={agent}
+                        {...(stopEnabled && agent.canStop && stopTarget(agent)
+                          ? {
+                              action: (
+                                <button
+                                  type="button"
+                                  disabled={pending.has(agent.key) || result?.status === 'stopped'}
+                                  onClick={() => onStop(agent)}
+                                  aria-label={tr('agents.stopAgent', { name: label })}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40"
+                                >
+                                  {pending.has(agent.key) ? <PendingStopIcon /> : <StopIcon />}
+                                </button>
+                              ),
+                            }
+                          : {})}
+                      />
+                      {agent.model && (
+                        <span className="max-w-28 truncate text-[11px] leading-3 text-muted-foreground/80">
+                          {agent.model}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </>
               )

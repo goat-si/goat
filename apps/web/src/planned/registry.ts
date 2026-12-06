@@ -2,12 +2,10 @@
 // when a surface becomes live, delete its entry here and the shell that uses it.
 export type PlannedState = "planned" | "undecided";
 export const PLANNED = {
-  machines: { state: "planned" as PlannedState, what: "Pick and wake the machines your bots run on" },
-  "settings-section": { state: "planned", what: "This part of Settings" },
+  "settings-section": { state: "planned" as PlannedState, what: "This part of Settings" },
   activity: { state: "planned", what: "What every bot did, as a feed" },
   // Dynamically bypassed when host_status.forge === true; delete once forge host is always active.
   "pull-requests": { state: "planned", what: "Pull requests your bots opened or reviewed" },
-  routines: { state: "planned", what: "Schedules and triggers that start bots" },
   // File viewers not yet wired (office documents; archives and SQLite need jszip and sql.js).
   "files-office": { state: "planned", what: "Preview Word, Excel and PowerPoint files" },
   "files-archive": { state: "planned", what: "List what is inside zip archives and SQLite files" },

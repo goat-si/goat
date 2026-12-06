@@ -12,17 +12,18 @@ State: `real` = has working code, `stub` = placeholder, `legacy` = superseded, t
 | `crates/goat2-parity` | Rust | v1 behaviour scenarios (recorded sessions) runnable against v1 and GOAT 2 | D | real: Part 1 v1 parity `cb60db2` (14 PASS), GOAT 2 real-host Codex parity `3ef59c5` (9 PASS) |
 | `crates/goat2-host` | Rust (bin `goat2-host`) | The host: mailbox/lane, caps, follow-ups, child wake, restart settlement, MCP (`rmcp`), WebSocket API | E | real: host `635e915`, providers `1a7ef85`, write-failure fence `1348bab`, continuations/runless requests `761e737`, Codex/Claude/ACP factories registered |
 | `packages/contracts-rs` | TS (generated) | TS types + JSON Schema from goat2-contracts. Never hand-edit | C | generated (`a2c6b7c`) |
-| `apps/web` | TS/React | UI: Paper look 1:1 (bot home, thread view), talks only to the host WebSocket; generated parts `src/paper/parts.tsx`, Planned shells `src/planned/` | F | real: bot home, thread mode, worker panel, new bot `4810055`/`a114b0e`; v1 component lift and providers UI in progress |
+| `apps/web` | TS/React | Desktop/Web UI governed by root `DESIGN.md` (pure carbon Light / OLED Dark, dual `14px` left-arc panes, 9 rail modes, unified `Fleet`, 4-group/10-page single-column Settings, TipTap 3 Live WYSIWYG Memory), wired to `goat2-host` over WebSocket (`packages/contracts-rs`) | F / UI | real: Phase 1 Desktop shipped (zero stubs on shipped surfaces; `src/planned/` holds only unshipped backend-gated items) |
 | `apps/desktop` | TS/Electron | Window shell; spawns and supervises `goat2-host` (target: or attaches to the machine's running one); packages GOAT 2 (Dev) | G | real: v1 desktop lift `1212962`, mac-studio Dev builds `d8fc0b4`, login-shell PATH + Restart Host `ba5ef66` |
 | ~~`apps/server`~~ | - | removed `5d9368c` | - | gone |
 | `packages/contracts` | TS | v1-lifted provider/model/bot types used by the UI | F | real, keep until UI only needs contracts-rs |
 | `packages/provider-icons` | TS | Real provider marks from v1 + `ProviderChip` | F | real |
 | `packages/runtime-stamp` | TS | RuntimeStamp schema | F | real |
 | `packages/bot-face` | TS | Face poses + motion tokens | F | real |
-| `design/paper/part1/` | - | Paper exports (JSX + jpg + manifest) the UI follows | owner | generated |
-| `scripts/paper-parts.py` | Py | Paper export → `apps/web/src/paper/parts.tsx` | F | real |
+| `DESIGN.md` | md | Canonical UI design philosophy, token table, chrome, Settings IA, Memory, motion & stability SSOT | owner | real |
+| `design/paper/part1/` | - | Historical Part 1 Paper exports (reference only; superseded by root `DESIGN.md` for Phase 1 Desktop) | owner | legacy |
+| `scripts/paper-parts.py` | Py | Historical Paper export generator for `apps/web/src/paper/parts.tsx` | F | legacy |
 | `scripts/build-dev-app.sh` | sh | Build + install GOAT 2 (Dev), only from `goat2`, gate: `pnpm -r typecheck` + `cargo test --workspace --locked` | G | real (`1212962`) |
-| `docs/` | md | DECISIONS, PAPER, DESIGN, MOTION, PROVENANCE, lanes, parity (D) | owner + lanes | real |
+| `docs/` | md | DECISIONS, MOTION, PROVENANCE, lanes, parity, structure (`docs/DESIGN.md` redirects to root `DESIGN.md`) | owner + lanes | real |
 | `structure/` | md | This SSOT | owner | real |
 
 ## Part 2 additions (status 2026-11-29)

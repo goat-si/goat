@@ -13,10 +13,10 @@
 // - logo: v1 SidebarChrome.tsx:221-236 SidebarBrandMark (verbatim) inside v1 SidebarBrand's link classes
 //   (SidebarChrome.tsx:146-168, "collapsed" placement); it opens the GOAT bot home.
 // Listed in docs/PROVENANCE.md.
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type HTMLAttributes, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { Button } from "../../components/ui/button.tsx";
-import { BellIcon, PanelLeftCloseIcon, PanelLeftIcon } from "../../components/solar/index.tsx";
+import { PanelLeftCloseIcon, PanelLeftIcon } from "../../components/solar/index.tsx";
 import { HistoryNavigationButtons } from "../../components/sidebar/HistoryNavigationButtons.tsx";
 import { GoatWordmark } from "../../components/GoatWordmark.tsx";
 import { observeResize } from "../../lib/observeResize.ts";
@@ -56,24 +56,8 @@ function SidebarTrigger({ isOpen, onToggle, className, onClick, disabled, ...pro
   );
 }
 
-function SidebarBrandMark({ wordmark }: { wordmark: boolean }) {
-  if (!wordmark) return <GoatWordmark aria-hidden className="size-4 shrink-0" />;
-  return (
-    // Center the visible capitals, without the font's ascender/descender space.
-    // Padding keeps ascenders and round-letter overshoot inside the truncation clip.
-    <span className="inline-flex min-w-0 items-center gap-1.5 text-sm">
-      <GoatWordmark aria-hidden className="size-4 shrink-0" />
-      <span
-        className={cn(
-          // oxlint-disable-next-line shadcn/no-arbitrary-values -- Brand letter spacing follows the approved wordmark.
-          "font-brand truncate font-bold tracking-[0.04em] [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
-          "text-foreground",
-        )}
-      >
-        GOAT
-      </span>
-    </span>
-  );
+function SidebarBrandMark() {
+  return <GoatWordmark aria-hidden className="size-4 shrink-0" />;
 }
 
 function hasNavigationApi(): boolean {
@@ -93,14 +77,9 @@ export function ThreadTitlebarControls(props: {
   readonly sidebarOpen: boolean;
   readonly onToggleSidebar: () => void;
   readonly onOpenGoat: () => void;
-  /** Open sidebar: the row's width (to the sidebar's right edge) and the bell at its end. */
+  /** Open sidebar: the row's width (to the sidebar's right edge) so the GOAT logo aligns flush to the sidebar edge. */
   readonly width?: number | undefined;
-  readonly bell?: {
-    readonly count: number;
-    readonly props: HTMLAttributes<HTMLButtonElement>;
-    readonly tooltip?: string | undefined;
-  } | undefined;
-  /** Whether to show the full GOAT wordmark (defaults to sidebarOpen). */
+  /** Retained for caller compatibility; topbar brand renders logo SVG only (no text wordmark). */
   readonly wordmark?: boolean | undefined;
   /** Fill available horizontal width inside a flex container (shared TopBar). */
   readonly fill?: boolean | undefined;
@@ -109,7 +88,7 @@ export function ThreadTitlebarControls(props: {
   /** Width probe copy: inert, no ids. */
   readonly probe?: boolean | undefined;
 }) {
-  const showWordmark = props.wordmark ?? props.sidebarOpen;
+  const alignLogoEnd = Boolean(props.fill || props.width !== undefined || props.sidebarOpen);
   const t = useWebT();
   if (props.probe) {
     return (
@@ -121,10 +100,9 @@ export function ThreadTitlebarControls(props: {
             <span className="size-8 shrink-0 sm:size-7" />
           </div>
         ) : null}
-        <span className="inline-flex h-7 w-fit min-w-0 max-w-full shrink-0 items-center overflow-hidden rounded-md px-1.5">
-          <SidebarBrandMark wordmark={showWordmark} />
+        <span className={cn("inline-flex h-7 w-fit min-w-0 max-w-full shrink-0 items-center overflow-hidden rounded-md px-1.5", alignLogoEnd && "ml-auto")}>
+          <SidebarBrandMark />
         </span>
-        {props.bell ? <ThreadSidebarBell count={props.bell.count} bell={props.bell.props} probe /> : null}
       </div>
     );
   }
@@ -165,62 +143,18 @@ export function ThreadTitlebarControls(props: {
         className={cn(
           "relative z-10 h-7 w-fit min-w-0 max-w-full shrink-0 items-center overflow-hidden rounded-md px-1.5 outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset",
           "pointer-events-auto flex [-webkit-app-region:no-drag]",
-          "text-foreground",
+          "text-foreground hover:bg-accent",
+          alignLogoEnd && "ml-auto",
         )}
       >
-        <SidebarBrandMark wordmark={showWordmark} />
+        <SidebarBrandMark />
       </a>
-      {props.bell ? <ThreadSidebarBell count={props.bell.count} bell={props.bell.props} tooltip={props.bell.tooltip} /> : null}
-    </div>
-  );
-}
-
-/** The bell and the needs-you count at the right of the thread sidebar's top row (owner 2026-11-29, structure/71). */
-function ThreadSidebarBell(props: {
-  readonly count: number;
-  readonly bell: HTMLAttributes<HTMLButtonElement>;
-  readonly tooltip?: string | undefined;
-  readonly probe?: boolean | undefined;
-}) {
-  const t = useWebT();
-  const countLabel = props.count === 1 ? t("sidebar.topBar.waitingOne") : t("sidebar.topBar.waitingOther", { count: props.count });
-  if (props.probe) {
-    return (
-      <div className="ml-auto flex shrink-0 items-center gap-1">
-        <span className="size-8 sm:size-7" />
-        {props.count > 0 ? <span className="text-xs tabular-nums">{props.count}</span> : null}
-      </div>
-    );
-  }
-  const button = (
-    <Button
-      size="icon-sm"
-      variant="ghost"
-      className="relative top-auto translate-y-0"
-      aria-label={t("sidebar.topBar.notifications")}
-      {...props.bell}
-      aria-describedby={props.count > 0 ? "thread-sidebar-bell-count" : undefined}
-    >
-      <BellIcon className="size-4" />
-    </Button>
-  );
-  return (
-    <div data-thread-sidebar-bell="" className="ml-auto flex shrink-0 items-center gap-1">
-      {props.tooltip ? (
-        <Tooltip>
-          <TooltipTrigger render={button} />
-          <TooltipPopup side="bottom">{props.tooltip}</TooltipPopup>
-        </Tooltip>
-      ) : (
-        button
-      )}
-      {props.count > 0 ? <span id="thread-sidebar-bell-count" aria-label={countLabel} className="text-xs tabular-nums text-muted-foreground">{props.count}</span> : null}
     </div>
   );
 }
 
 const DEFAULT_SIDEBAR_WIDTH = resolveInitialThreadSidebarWidth(null);
-const SIDEBAR_MIN_FLOOR_PX = 180;
+const SIDEBAR_MIN_FLOOR_PX = 168;
 const SIDEBAR_MAX_CEILING_PX = 480;
 
 const sidebarWidthListeners = new Set<() => void>();
@@ -286,8 +220,9 @@ export function useThreadSidebarWidth(input: {
   readonly insetLeft: number;
   /** The rail's width; the sidebar and main pane share the viewport minus the rail (v1 AppSidebarLayout.tsx:464). */
   readonly railWidth: number;
-  readonly bellCount: number;
-  /** Optional minimum width floor (defaults to 180px; shared Bot/Settings chrome passes 208px to match TopLeft). */
+  /** Deprecated: topbar bell has been removed; accepted optionally for caller compatibility. */
+  readonly bellCount?: number | undefined;
+  /** Optional minimum width floor (defaults to 168px). */
   readonly minWidth?: number;
 }): {
   readonly width: number;
@@ -355,7 +290,6 @@ export function useThreadSidebarWidth(input: {
         sidebarOpen
         onToggleSidebar={() => {}}
         onOpenGoat={() => {}}
-        bell={{ count: input.bellCount, props: {} }}
       />
     </div>
     <div aria-hidden="true" data-thread-titlebar-collapsed-probe="" inert className={probeClass} ref={collapsedRef}>

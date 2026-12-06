@@ -550,3 +550,125 @@ describe("ThreadSidebarProjectsView Show more across a collapse", () => {
     expect(showLess(host)).not.toBeNull();
   });
 });
+
+describe("ThreadSidebarProjectsView pinned thread isolation", () => {
+  it("keeps running, needs-you, and unread pinned threads inside Pinned and out of collapsed project folders", () => {
+    const cards = [
+      makeCard("pin-running", {
+        title: "Pinned running",
+        status: "running",
+        pinnedAt: "2026-12-01T10:00:00.000Z",
+        pinOrderKey: "a0",
+        updatedAt: "2026-12-01T15:00:00.000Z",
+      }),
+      makeCard("pin-needs-you", {
+        title: "Pinned needs you",
+        status: "needs_you",
+        needsYou: { kind: "approval", summary: "Approve build" },
+        pinnedAt: "2026-12-01T10:01:00.000Z",
+        pinOrderKey: "a1",
+        updatedAt: "2026-12-01T14:30:00.000Z",
+      }),
+      makeCard("pin-unread", {
+        title: "Pinned unread",
+        status: "idle",
+        unread: true,
+        latestAnswerExcerpt: "Done",
+        pinnedAt: "2026-12-01T10:02:00.000Z",
+        pinOrderKey: "a2",
+        updatedAt: "2026-12-01T14:00:00.000Z",
+      }),
+      makeCard("unpinned-idle", {
+        title: "Unpinned idle",
+        status: "idle",
+        updatedAt: "2026-12-01T12:00:00.000Z",
+      }),
+    ];
+    const { shells, cardByKey } = buildShells(cards);
+    const groups = [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")];
+
+    // Simulate priority winning over pinned (caller passes empty pinnedRows because section === "priority").
+    const { host } = mount(
+      createElement(ThreadSidebarProjectsView, {
+        roots: shells,
+        pinnedRows: [],
+        urgentKeys: new Set(shells.slice(0, 2).map(keyOf)),
+        projectGroups: groups,
+        scopedKeys: null,
+        cardByKey,
+        activeRootKey: null,
+        sidebarThreadSortOrder: "updated_at",
+        nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
+        keyOf,
+        sectionOf: (t) => (t.id.startsWith("pin-") ? "priority" : "settled"),
+        renderRow: (t, section) =>
+          createElement("li", { key: keyOf(t), "data-row-id": t.id, "data-row-section": section }, t.title),
+      }),
+    );
+
+    // All three pinned threads must render in the top Pinned section, never inside the project bucket.
+    const alphaGroup = host.querySelector('[data-project-group="repo:proj-alpha"]');
+    expect(alphaGroup).not.toBeNull();
+    expect(alphaGroup?.querySelector('[data-row-id="pin-running"]')).toBeNull();
+    expect(alphaGroup?.querySelector('[data-row-id="pin-needs-you"]')).toBeNull();
+    expect(alphaGroup?.querySelector('[data-row-id="pin-unread"]')).toBeNull();
+    expect(alphaGroup?.querySelector('[data-row-id="unpinned-idle"]')).not.toBeNull();
+
+    // Pinned section renders all three pinned rows with section="pinned".
+    expect(host.querySelector('[data-testid="sidebar-pinned-header"]')).not.toBeNull();
+    expect(host.querySelector('[data-row-id="pin-running"]')?.getAttribute("data-row-section")).toBe("pinned");
+    expect(host.querySelector('[data-row-id="pin-needs-you"]')?.getAttribute("data-row-section")).toBe("pinned");
+    expect(host.querySelector('[data-row-id="pin-unread"]')?.getAttribute("data-row-section")).toBe("pinned");
+
+    // Collapsing Alpha Repo must NOT burst out any pinned running/needs-you thread or show an attention dot for them.
+    const toggleBtn = host.querySelector<HTMLButtonElement>('[data-project-group-toggle="repo:proj-alpha"]');
+    act(() => toggleBtn?.click());
+    expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(alphaGroup?.querySelectorAll("[data-row-id]").length).toBe(0);
+    expect(host.querySelector('[data-project-attention-dot="repo:proj-alpha"]')).toBeNull();
+  });
+
+  it("merges priority-ranked pinned roots with settled pinnedRows in pinOrderKey order", () => {
+    const cards = [
+      makeCard("pin-first", {
+        title: "Pinned first (running)",
+        status: "running",
+        pinnedAt: "2026-12-01T10:00:00.000Z",
+        pinOrderKey: "a0",
+        updatedAt: "2026-12-01T15:00:00.000Z",
+      }),
+      makeCard("pin-second", {
+        title: "Pinned second (settled)",
+        status: "idle",
+        pinnedAt: "2026-12-01T10:01:00.000Z",
+        pinOrderKey: "a1",
+        updatedAt: "2026-12-01T14:00:00.000Z",
+      }),
+    ];
+    const { shells, cardByKey } = buildShells(cards);
+    const groups = [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")];
+
+    // Caller passes only the settled pin ("a1") in pinnedRows; the running pin ("a0") arrives via roots.
+    const { host } = mount(
+      createElement(ThreadSidebarProjectsView, {
+        roots: shells,
+        pinnedRows: [shells[1]!],
+        projectGroups: groups,
+        scopedKeys: null,
+        cardByKey,
+        activeRootKey: null,
+        sidebarThreadSortOrder: "updated_at",
+        nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
+        keyOf,
+        sectionOf: (t) => (t.id === "pin-first" ? "priority" : "pinned"),
+        renderRow: (t, section) =>
+          createElement("li", { key: keyOf(t), "data-row-id": t.id, "data-row-section": section }, t.title),
+      }),
+    );
+
+    const pinnedIds = [...host.querySelectorAll<HTMLElement>('[data-row-section="pinned"]')].map(
+      (el) => el.dataset.rowId,
+    );
+    expect(pinnedIds).toEqual(["pin-first", "pin-second"]);
+  });
+});

@@ -122,14 +122,15 @@ describe("Home: Suggested, Tasks, Computers, Customize", () => {
     expect(store.get()).toMatchObject({ mode: "threads", threadId: "t-review-7712" });
   });
 
-  it("keeps connected computers apart from the bot's own running work, then Routines and Customize", async () => {
+  it("keeps connected computers apart from the bot's own running work, omits the duplicate Customize card, and Edit opens bot settings", async () => {
     const { container, store } = await mountBotHome();
     const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
     const scope = await waitFor(() => q(panel, "[data-computers-scope]"), "the Computers note");
     expect(scope.textContent).toBe("Computers connected to GOAT. Reviewer is running 1 task, listed under Tasks.");
     expect(q(panel, "[data-bot-routines]")).not.toBeNull();
     expect(q(panel, "[data-bot-computers]")).not.toBeNull();
-    await click(q(panel, "[data-inspector-customize]"), "Open bot settings");
+    expect(q(panel, "[data-inspector-customize]")).toBeNull();
+    await click(q(panel, "[data-inspector-edit]"), "Edit bot settings");
     expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/goat-bot", settingsSearch: { botId: "reviewer" }, returnTo: { botId: "reviewer" } });
   });
 });

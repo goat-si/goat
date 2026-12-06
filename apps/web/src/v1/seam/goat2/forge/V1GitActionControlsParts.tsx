@@ -84,6 +84,7 @@ export function ChangesAction({
   onOpenChanges,
   baseRef = null,
   breakdown = null,
+  prLoading = false,
 }: {
   readonly insertions: number;
   readonly deletions: number;
@@ -92,6 +93,8 @@ export function ChangesAction({
   /** v1 ChangesLineTotals.baseRef: the ref the counts compare against; null = uncommitted against HEAD. */
   readonly baseRef?: string | null | undefined;
   readonly breakdown?: PullRequestChangeBreakdown | undefined;
+  /** Quiet inline PR lookup indicator rendered inside the existing panel row (0px vertical shift). */
+  readonly prLoading?: boolean | undefined;
 }) {
   const t = useWebT();
   const plusLabel = `+${formatDiffCount(insertions)}`;
@@ -118,7 +121,16 @@ export function ChangesAction({
         <span className={cn("flex-1 text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
           {baseRef === null ? t("forge.changesUncommitted") : t("forge.changesVs", { ref: baseRef })}
         </span>
-        <span className="flex items-center gap-1.5 font-mono text-xs tabular-nums">
+        <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums">
+          {prLoading ? (
+            <Spinner
+              data-git-pr-loading=""
+              aria-label={t("forge.loadingPullRequest")}
+              size="xs"
+              tone="muted"
+              className="shrink-0"
+            />
+          ) : null}
           <span className={insertions ? "text-diff-addition-foreground" : "text-muted-foreground"}>
             {plusLabel}
           </span>
@@ -270,17 +282,7 @@ export function GitBranchPrRow({
 }) {
   const t = useWebT();
   if (prLoading && !pr) {
-    return (
-      <div
-        role="status"
-        data-git-pr-row=""
-        data-git-pr-loading=""
-        className="mx-2 my-1 flex items-center gap-2 text-xs text-muted-foreground"
-      >
-        <Spinner aria-hidden className="size-3 shrink-0" />
-        <span>{t("forge.loadingPullRequest")}</span>
-      </div>
-    );
+    return null;
   }
   if (!pr || pr.state !== "open" || branchToolbarShowsPr) {
     return null;

@@ -75,9 +75,15 @@ const BUILT_IN_THEMES = MOBILE_THEME_IDS.filter((id) => id !== "material-you").f
 );
 
 describe("contextChipAccent", () => {
-  it("renders a browser tab mention sent from web as a tab chip", () => {
+  it("renders a browser tab mention and thread chip as neutral monochrome pills (INLINE-THREAD-REF-01)", () => {
     expect(contextChipPresentation("preview-tab")).not.toBe(UNAVAILABLE_CONTEXT_CHIP_PRESENTATION);
     expect(contextChipPresentation("preview-tab").icon).toBe("mouse-pointer-click");
+    expect(contextChipPresentation("preview-tab").accent).toBeUndefined();
+    expect(contextChipPresentation("preview-tab").neutralPill).toBe(true);
+    expect(contextChipPresentation("thread")).toEqual({
+      icon: "messages-square",
+      neutralPill: true,
+    });
   });
 
   it("draws one color per theme that reads at 5:1 in messages, replies and the composer", () => {

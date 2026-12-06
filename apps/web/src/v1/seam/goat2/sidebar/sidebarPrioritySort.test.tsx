@@ -216,13 +216,13 @@ describe("Sidebar Priority sorting, child group status order/dots, worktree indi
     });
 
     const ids = rowIdsInOrder(container);
-    // GOAT 1 Priority order: needs-you (0) -> running by latestUserMessageAt DESC (1) -> unread (2) -> Pinned
+    // PRD §8.4 section order: Pinned first -> Priority (needs-you -> running by latestUserMessageAt DESC -> unread)
     expect(ids).toEqual([
+      "goat2-local:t-pin",
       "goat2-local:t-needs",
       "goat2-local:t-run-new",
       "goat2-local:t-run-old",
       "goat2-local:t-unread",
-      "goat2-local:t-pin",
     ]);
   });
 

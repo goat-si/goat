@@ -745,9 +745,9 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview" }: Memo
         style={{
           boxSizing: "border-box",
           width: "100%",
-          maxWidth: 1240,
+          maxWidth: 1040,
           marginInline: "auto",
-          padding: "28px 36px 48px",
+          padding: "24px 28px 48px",
           display: "flex",
           flexDirection: "column",
           gap: 18,

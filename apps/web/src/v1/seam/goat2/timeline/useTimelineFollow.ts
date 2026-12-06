@@ -20,6 +20,7 @@ import {
 
 export const SHOW_SCROLL_TO_END_DEBOUNCE_MS = 150;
 export const KEY_UP_RELEASE_GUARD_MS = 250;
+export const POST_SEND_GUARD_MS = 300;
 
 export interface UseTimelineFollowInput {
   readonly threadKey: string;
@@ -36,6 +37,7 @@ export interface UseTimelineFollowResult {
   readonly handleIsAtEndChange: (nextIsAtEnd: boolean) => void;
   readonly handleToolOutputCollapsedAtEnd: () => void;
   readonly scrollToEnd: () => void;
+  readonly isPostSendGuarded: () => boolean;
 }
 
 function initialFollowFor(threadKey: string): TimelineFollow {
@@ -71,6 +73,7 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
   const { threadKey, listRef, pending } = input;
   const viewportRef = useRef<TimelineViewport | null>(null);
   const keyUpGuardUntilRef = useRef(0);
+  const postSendGuardUntilRef = useRef(0);
   const deferredEndCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearDeferredEndCheck = () => {
@@ -119,6 +122,7 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
 
   if (followState.threadKey !== threadKey) {
     keyUpGuardUntilRef.current = 0;
+    postSendGuardUntilRef.current = 0;
     setFollowState({ threadKey, follow });
   }
   if (isAtEndState.threadKey !== threadKey) {
@@ -141,7 +145,7 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
 
     if (hasNewPending) {
       keyUpGuardUntilRef.current = 0;
-      const needsScroll = follow.mode !== "following" || !isAtEnd;
+      postSendGuardUntilRef.current = Date.now() + POST_SEND_GUARD_MS;
       if (follow.mode !== "following") {
         follow = FOLLOWING;
         setFollowState({ threadKey, follow: FOLLOWING });
@@ -150,9 +154,10 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
         isAtEnd = true;
         setIsAtEndState({ threadKey, isAtEnd: true });
       }
-      if (needsScroll) {
-        setSendScrollNonce((n) => n + 1);
-      }
+      // RENDER-STABILITY-02: always trigger bottom-lock on user send (even when
+      // already following at end or with anchorMessageId === null) so Bot Chat
+      // cannot jump to scrollTop = 0 across pending -> committed row transitions.
+      setSendScrollNonce((n) => n + 1);
     }
   }
 
@@ -181,11 +186,31 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
     return () => clearTimeout(timer);
   }, [shouldOfferScrollToEnd, threadKey]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- scroll LegendList to end after a newly sent user message commits
+  // oxlint-disable-next-line goat/react-effect-budget -- scroll LegendList to end with a 2-frame settle after a newly sent user message commits
   useLayoutEffect(() => {
     if (sendScrollNonce === 0) return;
     viewportRef.current?.navigate({ releasesFollow: false });
     listRef.current?.scrollToEnd({ animated: !prefersReducedMotion() });
+    if (typeof requestAnimationFrame !== "function") return;
+    let frame1: number | null = null;
+    let frame2: number | null = null;
+    const settlePin = () => {
+      if (followRef.current.mode !== "following") return;
+      viewportRef.current?.navigate({ releasesFollow: false });
+      listRef.current?.scrollToEnd({ animated: false });
+    };
+    frame1 = requestAnimationFrame(() => {
+      frame1 = null;
+      settlePin();
+      frame2 = requestAnimationFrame(() => {
+        frame2 = null;
+        settlePin();
+      });
+    });
+    return () => {
+      if (frame1 !== null) cancelAnimationFrame(frame1);
+      if (frame2 !== null) cancelAnimationFrame(frame2);
+    };
   }, [listRef, sendScrollNonce]);
 
   const applyFollowEvent = useStableCallback((event: TimelineFollowEvent) => {
@@ -217,6 +242,7 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
         awayFromEnd,
       });
       if (!releases) return;
+      postSendGuardUntilRef.current = 0;
       const wasFollowing = followRef.current.mode === "following";
       const alreadyAwayFromEnd = awayFromEnd();
       if (navigation.source === "key" && navigation.direction === "up") {
@@ -257,7 +283,20 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
     };
   });
 
+  const isPostSendGuarded = useStableCallback(
+    () => Date.now() < postSendGuardUntilRef.current,
+  );
+
   const handleIsAtEndChange = useStableCallback((nextIsAtEnd: boolean) => {
+    // Ignore transient leftEnd glitches during the post-send settle window while
+    // follow is still active (e.g. LegendList resetting scrollTop=0 on row swap).
+    if (
+      !nextIsAtEnd &&
+      followRef.current.mode === "following" &&
+      Date.now() < postSendGuardUntilRef.current
+    ) {
+      return;
+    }
     // Defer transient reachedEnd signals right after an upward scroll key (PageUp/ArrowUp/Home)
     // so streaming layout/resize jitter never snaps back, then re-verify once the guard expires.
     const remainingGuardMs = keyUpGuardUntilRef.current - Date.now();
@@ -317,5 +356,6 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
     handleIsAtEndChange,
     handleToolOutputCollapsedAtEnd,
     scrollToEnd,
+    isPostSendGuarded,
   };
 }

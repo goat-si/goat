@@ -235,11 +235,12 @@ describe("skillsMcpLogic", () => {
     expect(SETTINGS_INTEGRATIONS_PATH).toBe("/settings/integrations");
     const entry = settingsSection(SETTINGS_INTEGRATIONS_PATH);
     expect(entry).not.toBeNull();
+    expect(entry?.path).toBe("/settings/skills-mcp");
     expect(entry?.label).toBe("Skills & MCP");
     expect(entry?.live).toBe(true);
     expect(
       SETTINGS_GROUPS.flatMap((g) => g.sections).some(
-        (s) => s.path === SETTINGS_INTEGRATIONS_PATH && s.live,
+        (s) => s.path === entry?.path && s.live,
       ),
     ).toBe(true);
   });

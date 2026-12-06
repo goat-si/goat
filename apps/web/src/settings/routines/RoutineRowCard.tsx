@@ -336,13 +336,14 @@ export function RoutineRowCard({
           <span style={text(11, FAINT, 500)}>{copy.botFieldLabel}</span>
           {onChangeBot ? (
             <select
+              className="goat2-select"
               data-routine-bot-select=""
               aria-label={copy.botSelectLabel(routine.title)}
               aria-busy={botPending || undefined}
               value={routine.boundThreadId ?? ""}
               disabled={busy}
               onChange={(event) => void handleChangeBot(event.target.value)}
-              style={{ ...SELECT_STYLE, height: 28, maxWidth: 220, padding: "3px 8px", ...disabledStyle(busy) }}
+              style={{ ...SELECT_STYLE, height: 28, maxWidth: 220, padding: "3px 28px 3px 8px", ...disabledStyle(busy) }}
             >
               {botChoices.map((choice) => (
                 <option key={choice.value} value={choice.value}>

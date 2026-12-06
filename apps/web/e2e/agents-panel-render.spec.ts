@@ -45,11 +45,12 @@ test("subagent detail: formatted duration, a subtitle about the agent, Scroll to
   await expect(header).toContainText(/Working\s*46m 17s/);
   await expect(header).not.toContainText(/\d{3,}s/);
   await expect(detail.locator("[data-goat2-timeline-root]")).toContainText("Working for 46m 17s");
-  // The delegated task and what the agent is, never the latest message ("ㄱㄱ").
-  await expect(header).toContainText("Audit the right panel's Agents tab against GOAT 1");
-  await expect(header).toContainText("GOAT thread");
-  await expect(header).toContainText("gpt-6.1-sol");
+  // Clean 1-row header (name + formatted duration + stepper + Full View + Back), never the latest message ("ㄱㄱ").
+  await expect(header.getByRole("button", { name: "Full View" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Back" })).toBeVisible();
   await expect(header).not.toContainText("ㄱㄱ");
+  // Interactive ModelChip in the subagent composer displays the child thread's model.
+  await expect(detail.locator("[data-model-chip-trigger]")).toContainText(/6\.1 Sol|gpt-6\.1-sol/i);
   // GOAT 1 find-bar pager: position, then Previous and Next.
   await expect(header.locator("[data-agent-stepper-position]")).toHaveText(/^\d\/4$/);
   // Scrolled up: the Scroll to end pill shows below the timeline's text, above the composer.

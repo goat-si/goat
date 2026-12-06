@@ -5209,34 +5209,36 @@ impl EngineSession for AcpSession {
         &self,
         item_id: &str,
     ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
-        let child = self
-            .shared
-            .state
-            .lock()
-            .expect("state")
-            .subagents
-            .child_session_of_item(item_id);
-        let Some(child) = child else {
-            return Ok(None);
-        };
-        let flavor = Arc::clone(&self.shared.flavor);
         let redaction = Arc::clone(&self.shared.tool_redaction);
-        // The session's own GOAT MCP token and home, as on the parent's tool rows, replaced in
-        // every text before it is cut (review P1: the shared ruleset alone misses a bare token).
-        let transcript = tokio::task::spawn_blocking(move || {
-            flavor.subagent_transcript(&child, &|text| redaction.replace_all(text))
-        })
-        .await
-        .ok()
-        .flatten();
-        Ok(
-            transcript.map(|transcript| goat2_engine_api::SubagentDetail {
-                activity: transcript.activity(),
-                result: transcript.final_response.clone(),
-                model: transcript.model.clone(),
-                duration_ms: transcript.duration_ms,
-            }),
-        )
+        let (child, live_fallback) = {
+            let state = self.shared.state.lock().expect("state");
+            let child = state.subagents.child_session_of_item(item_id);
+            let fallback = state
+                .subagents
+                .detail_for_item(item_id, &|text| redaction.replace_all(text));
+            (child, fallback)
+        };
+        if let Some(child) = child {
+            let flavor = Arc::clone(&self.shared.flavor);
+            let scrub_redaction = Arc::clone(&redaction);
+            // The session's own GOAT MCP token and home, as on the parent's tool rows, replaced in
+            // every text before it is cut (review P1: the shared ruleset alone misses a bare token).
+            let transcript = tokio::task::spawn_blocking(move || {
+                flavor.subagent_transcript(&child, &|text| scrub_redaction.replace_all(text))
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(transcript) = transcript {
+                return Ok(Some(goat2_engine_api::SubagentDetail {
+                    activity: transcript.activity(),
+                    result: transcript.final_response.clone(),
+                    model: transcript.model.clone(),
+                    duration_ms: transcript.duration_ms,
+                }));
+            }
+        }
+        Ok(live_fallback)
     }
 
     fn program_status(&self) -> goat2_engine_api::ProgramStatus {

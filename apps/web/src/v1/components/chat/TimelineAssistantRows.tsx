@@ -110,6 +110,29 @@ function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   const messageText =
     text ||
     (row.message.streaming || row.suppressEmptyResponse || hasAttachments ? "" : "(empty response)");
+  const isStreaming = Boolean(row.message.streaming);
+  const computedLineBreaks = shouldPreserveAssistantLineBreaks(messageText);
+  // RENDER-STABILITY-01: keep lineBreaks locked for the active streaming message so
+  // MarkdownSource remarkPlugins never flip mid-stream and thrash memoized blocks.
+  const [streamingLineBreaks, setStreamingLineBreaks] = useState<{
+    readonly messageId: string;
+    readonly value: boolean;
+  } | null>(() =>
+    isStreaming && messageText
+      ? { messageId: row.message.id, value: computedLineBreaks }
+      : null,
+  );
+  let lineBreaks = computedLineBreaks;
+  if (isStreaming) {
+    if (streamingLineBreaks !== null && streamingLineBreaks.messageId === row.message.id) {
+      lineBreaks = streamingLineBreaks.value;
+    } else if (messageText) {
+      setStreamingLineBreaks({ messageId: row.message.id, value: computedLineBreaks });
+      lineBreaks = computedLineBreaks;
+    }
+  } else if (streamingLineBreaks !== null) {
+    setStreamingLineBreaks(null);
+  }
 
   return (
     <>
@@ -129,9 +152,9 @@ function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind
                 renderInsights
                 cwd={ctx.markdownCwd}
                 threadRef={ctx.threadRef ?? undefined}
-                isStreaming={Boolean(row.message.streaming)}
+                isStreaming={isStreaming}
                 streamingId={row.message.id}
-                lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
+                lineBreaks={lineBreaks}
                 skills={ctx.skills}
                 headingLevelOffset={MESSAGE_HEADING_LEVEL}
                 onUseArtifactTemplate={ctx.onUseArtifactTemplate}

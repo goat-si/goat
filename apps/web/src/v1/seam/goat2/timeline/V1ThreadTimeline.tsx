@@ -565,11 +565,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     handleIsAtEndChange,
     handleToolOutputCollapsedAtEnd,
     scrollToEnd: handleScrollToEnd,
-  } = useTimelineFollow({
-    threadKey,
-    listRef,
-    pending,
-  });
+    isPostSendGuarded,
+  } = useTimelineFollow({ threadKey, listRef, pending });
   const isThreadFindActive = useThreadFindStore((state) => enableFind && state.threadKey === threadKey);
   const scrollToEndVisible = showScrollToEnd && contentOverflows && !isThreadFindActive;
   const scrollToEndPlacement = useScrollToEndClearance({
@@ -809,7 +806,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   });
   const latestRun = latestRunOf(projected.runs);
   const historyControls: MessagesTimelineHistoryControls | undefined = history
-    ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: history.onLoadOlder }
+    ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: () => { if (!isPostSendGuarded()) history.onLoadOlder(); } }
     : undefined;
   const undecodable = projected.undecodable.length;
 
@@ -894,6 +891,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             emptyPlaceholderInset={0}
             hideEmptyPlaceholder
             liveFollowEnabled={liveFollowEnabled}
+            isPostSendGuarded={isPostSendGuarded}
             onViewportAttach={attachTimelineViewport}
             onIsAtEndChange={handleIsAtEndChange}
             onToolOutputCollapsedAtEnd={handleToolOutputCollapsedAtEnd}

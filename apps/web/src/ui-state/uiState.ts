@@ -52,8 +52,10 @@ export interface UiState {
   providersHidden?: string[];
   /** A bot just made with New bot: the sidebar offers to pin it (one click, reversible) instead of pinning it silently. */
   pinSuggestion?: string | null;
-  /** The bot chat a Connect Hub, Suggested or Settings link left from: Settings and Routines show a banner back to it. */
+  /** The bot chat a Connect Hub, Suggested or Settings link left from: kept for compatibility alongside returnContext. */
   returnTo?: BotReturnTarget | null;
+  /** Universal return target captured automatically on entering Settings (or Routines from a bot) for 1-step Esc/back return. */
+  returnContext?: SettingsReturnContext | null;
   /** Suggested cards (bot inspector) the person hid with Hide, by suggestion id. */
   hiddenBotSuggestions?: string[];
   /** The bot whose New routine opened Routines: its new-routine form opens bound to that bot's chat. Routines only. */
@@ -65,8 +67,64 @@ export interface BotReturnTarget {
   readonly botId: string;
 }
 
-/** Modes that keep a return target: the connection and settings flows opened from a bot chat. */
-const RETURN_MODES: ReadonlySet<UiState["mode"]> = new Set(["settings", "routines"]);
+/** Universal return context captured when entering Settings from any operating workspace. */
+export interface SettingsReturnContext {
+  readonly mode: Exclude<UiState["mode"], "settings">;
+  readonly botId?: string | null;
+  readonly threadId?: string | null;
+  readonly fleetTab?: UiState["fleetTab"];
+}
+
+/** Capture the active operating workspace before transitioning into Settings. */
+export function buildReturnContext(state: UiState): SettingsReturnContext | null {
+  if (state.mode === "settings") return state.returnContext ?? null;
+  return {
+    mode: state.mode,
+    ...(state.mode === "bots" ? { botId: state.botId } : {}),
+    ...(state.mode === "threads" ? { threadId: state.threadId } : {}),
+    ...(state.mode === "fleet" && state.fleetTab ? { fleetTab: state.fleetTab } : {}),
+  };
+}
+
+/** Build the UiState patch that restores a previously captured returnContext in one step. */
+export function buildReturnPatch(ctx: SettingsReturnContext | null | undefined): Partial<UiState> {
+  if (!ctx) {
+    return { mode: "threads", returnContext: null, returnTo: null };
+  }
+  switch (ctx.mode) {
+    case "bots":
+      return {
+        mode: "bots",
+        ...(ctx.botId ? { botId: ctx.botId } : {}),
+        panelThreadId: null,
+        returnContext: null,
+        returnTo: null,
+      };
+    case "threads":
+      return {
+        mode: "threads",
+        threadId: ctx.threadId ?? null,
+        returnContext: null,
+        returnTo: null,
+      };
+    case "fleet":
+      return {
+        mode: "fleet",
+        ...(ctx.fleetTab ? { fleetTab: ctx.fleetTab } : {}),
+        returnContext: null,
+        returnTo: null,
+      };
+    default:
+      return {
+        mode: ctx.mode,
+        returnContext: null,
+        returnTo: null,
+      };
+  }
+}
+
+/** Modes that keep a return target: the connection, fleet, and settings flows opened from a workspace. */
+const RETURN_MODES: ReadonlySet<UiState["mode"]> = new Set(["settings", "routines", "fleet"]);
 
 export const DEFAULT_UI: UiState = {
   mode: "bots", botId: "main", sidebarOpen: true, panelOpen: true, panelThreadId: null, threadId: null,
@@ -89,11 +147,22 @@ export class UiStore {
   set = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => {
     const p = typeof patch === "function" ? patch(this.state) : patch;
     const leavingThread = (p.threadId !== undefined && p.threadId !== this.state.threadId) || (p.mode !== undefined && p.mode !== this.state.mode);
+    const enteringSettings = p.mode === "settings" && this.state.mode !== "settings" && p.returnContext === undefined;
+    const capturedReturnContext = enteringSettings ? buildReturnContext(this.state) : undefined;
     // Going anywhere but Settings or Routines ends the return trip, so a later visit to Settings never offers a stale way back.
     const leavingReturnFlow = p.mode !== undefined && !RETURN_MODES.has(p.mode) && p.returnTo === undefined && this.state.returnTo != null;
+    const clearingReturnContext = p.mode !== undefined && !RETURN_MODES.has(p.mode) && p.returnContext === undefined && this.state.returnContext != null;
     // A bot's new-routine draft belongs to the visit that opened Routines; any other destination drops it.
     const leavingRoutineDraft = p.mode !== undefined && p.mode !== "routines" && p.routineDraftBotId === undefined && this.state.routineDraftBotId != null;
-    this.state = { ...this.state, ...(leavingThread && p.nativeAgent === undefined ? { nativeAgent: null } : {}), ...(leavingReturnFlow ? { returnTo: null } : {}), ...(leavingRoutineDraft ? { routineDraftBotId: null } : {}), ...p };
+    this.state = {
+      ...this.state,
+      ...(leavingThread && p.nativeAgent === undefined ? { nativeAgent: null } : {}),
+      ...(capturedReturnContext !== undefined ? { returnContext: capturedReturnContext } : {}),
+      ...(leavingReturnFlow ? { returnTo: null } : {}),
+      ...(clearingReturnContext ? { returnContext: null } : {}),
+      ...(leavingRoutineDraft ? { routineDraftBotId: null } : {}),
+      ...p,
+    };
     if (this.key) { try { localStorage.setItem(this.key, JSON.stringify(this.state)); } catch { /* ignore */ } }
     for (const l of this.listeners) l();
   };

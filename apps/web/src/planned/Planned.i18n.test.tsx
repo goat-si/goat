@@ -11,7 +11,7 @@ afterEach(() => setWebLocaleForTest(null));
 it("shows the planned badge in Korean", async () => {
   await loadWebLocale("ko"); setWebLocaleForTest("ko");
   const el = document.createElement("div"); const root = createRoot(el);
-  act(() => root.render(<Planned id="machines" />));
+  act(() => root.render(<Planned id="files-office" />));
   expect(el.textContent).toBe(ko["settings.account.plannedBadge"]);
   act(() => root.unmount());
 });

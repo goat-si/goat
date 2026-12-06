@@ -16,6 +16,7 @@ export type ContextChipIcon = keyof typeof CONTEXT_CHIP_ICON_SOURCES;
 interface ContextChipPresentation {
   readonly accent?: string;
   readonly icon: ContextChipIcon | null;
+  readonly neutralPill?: boolean;
 }
 
 /**
@@ -40,11 +41,11 @@ const CONTEXT_CHIP_PRESENTATIONS = {
   },
   skill: { accent: "#b261be", icon: "skill" },
   thread: {
-    accent: "#009c96",
     icon: "messages-square",
+    neutralPill: true,
   },
-  // A tab mention is picked on web or desktop; web draws it with the thread accent.
-  "preview-tab": { accent: "#009c96", icon: "mouse-pointer-click" },
+  // A tab mention is picked on web or desktop; rendered as a neutral chip.
+  "preview-tab": { icon: "mouse-pointer-click", neutralPill: true },
   capability: { accent: "#3f9a55", icon: "monitor" },
   // An earlier response a message replies to. Mobile shows it as a plain labelled chip.
   response: { accent: "#7f8793", icon: null },

@@ -65,7 +65,7 @@ export function MarkdownCodeBlockFrame({
   return (
     <Wrapper
       dir="ltr"
-      className="chat-markdown-codeblock text-start group/codeblock my-[0.65rem] overflow-hidden rounded-lg border border-border/70 bg-secondary leading-snug dark:border-transparent dark:bg-code"
+      className="chat-markdown-codeblock text-start group/codeblock my-[0.65rem] overflow-hidden rounded-[10px] border border-border/70 bg-[var(--surface-code-well,var(--code-background))] leading-snug"
       data-language={language}
       data-wrap={wrapped ? "true" : "false"}
     >

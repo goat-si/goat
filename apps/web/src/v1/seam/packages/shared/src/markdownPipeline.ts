@@ -9,8 +9,9 @@
 //    reconfigures their remark-gfm entry the way v1's CHAT_USER_MARKDOWN_REMARK_PLUGINS does for user messages
 //    (markdownPipeline.ts:306-311). Korean answers write ranges with '~' ('1만~2만 줄, 3~4일'), and v1's GFM default struck
 //    the text between two of them; ~~double~~ still strikes.
-// 3. G25-5: Antigravity `conversation://<uuid>` links are normalized (lowercase scheme + UUID) and allowed through
-//    rehype-sanitize while non-UUID `conversation:...` links are stripped before sanitization.
+// 3. G25-5 & INLINE-THREAD-REF-01: Antigravity `conversation://<uuid>` links and composer `thread:<id>` /
+//    `thread:<host>:<id>` links are normalized and allowed through rehype-sanitize while malformed
+//    `conversation:...` or `thread:...` links are stripped before sanitization.
 // 4. P0-03.1 (GOAT 1 #3302): `data-alert` on a blockquote survives sanitizing only with a known alert kind. v1 allowed any
 //    value (markdownPipeline.ts:245), so raw HTML `<blockquote data-alert="constructor">` reached ChatMarkdown, whose
 //    GITHUB_ALERT_PRESENTATIONS lookup returned Object.prototype.constructor and crashed the renderer.
@@ -19,7 +20,13 @@ import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import type { Pluggable, PluggableList } from "unified";
 import * as v1 from "../../../../packages/shared/src/markdownPipeline.ts";
-import { CONVERSATION_LINK_HREF_PREFIX, CONVERSATION_LINK_PROTOCOL, parseConversationLinkHref } from "./threadLinks.ts";
+import {
+  COMPOSER_THREAD_LINK_PREFIX,
+  CONVERSATION_LINK_HREF_PREFIX,
+  CONVERSATION_LINK_PROTOCOL,
+  parseComposerThreadLinkHref,
+  parseConversationLinkHref,
+} from "./threadLinks.ts";
 
 export * from "../../../../packages/shared/src/markdownPipeline.ts";
 
@@ -44,6 +51,8 @@ interface HastNodeLike {
 }
 
 const CONVERSATION_SCHEME_RE = /^[\u0000-\u0020]*conversation:/i;
+const COMPOSER_THREAD_LINK_PROTOCOL = "thread";
+const COMPOSER_THREAD_SCHEME_RE = /^[\u0000-\u0020]*thread:/i;
 
 /** Kinds remarkGithubAlerts (GITHUB_ALERT_MARKER) and remarkAssistantInsights emit; ChatMarkdown has a presentation for each. */
 export const MARKDOWN_ALERT_KINDS = ["note", "tip", "important", "warning", "caution", "insight"] as const;
@@ -57,6 +66,15 @@ function withAllowedAlertKinds(attributes: Record<string, SanitizeAttributeList 
   return { ...attributes, blockquote: [...blockquote, ["dataAlert", ...MARKDOWN_ALERT_KINDS]] };
 }
 
+function normalizeComposerThreadHref(href: string): string | undefined {
+  const canonicalScheme = href.trim().replace(/^thread:/i, COMPOSER_THREAD_LINK_PREFIX);
+  const parsed = parseComposerThreadLinkHref(canonicalScheme);
+  if (!parsed) return undefined;
+  return parsed.host
+    ? `${COMPOSER_THREAD_LINK_PREFIX}${encodeURIComponent(parsed.host)}:${encodeURIComponent(parsed.threadId)}`
+    : `${COMPOSER_THREAD_LINK_PREFIX}${encodeURIComponent(parsed.threadId)}`;
+}
+
 function rehypeNormalizeConversationLinks() {
   return (tree: HastNodeLike) => {
     const visit = (node: HastNodeLike) => {
@@ -67,6 +85,11 @@ function rehypeNormalizeConversationLinks() {
           node.properties = {
             ...node.properties,
             href: conversationId !== null ? `${CONVERSATION_LINK_HREF_PREFIX}${conversationId}` : undefined,
+          };
+        } else if (typeof href === "string" && COMPOSER_THREAD_SCHEME_RE.test(href)) {
+          node.properties = {
+            ...node.properties,
+            href: normalizeComposerThreadHref(href),
           };
         }
       }
@@ -85,7 +108,13 @@ function withConversationLinkSanitizer(plugins: PluggableList): PluggableList {
         readonly attributes?: Record<string, SanitizeAttributeList | undefined>;
         readonly [key: string]: unknown;
       };
-      const hrefProtocols = schema.protocols?.href ?? [];
+      const hrefProtocols = [...(schema.protocols?.href ?? [])];
+      if (!hrefProtocols.includes(CONVERSATION_LINK_PROTOCOL)) {
+        hrefProtocols.push(CONVERSATION_LINK_PROTOCOL);
+      }
+      if (!hrefProtocols.includes(COMPOSER_THREAD_LINK_PROTOCOL)) {
+        hrefProtocols.push(COMPOSER_THREAD_LINK_PROTOCOL);
+      }
       out.push(rehypeNormalizeConversationLinks);
       out.push([
         rehypeSanitize,
@@ -94,9 +123,7 @@ function withConversationLinkSanitizer(plugins: PluggableList): PluggableList {
           attributes: withAllowedAlertKinds(schema.attributes),
           protocols: {
             ...schema.protocols,
-            href: hrefProtocols.includes(CONVERSATION_LINK_PROTOCOL)
-              ? hrefProtocols
-              : [...hrefProtocols, CONVERSATION_LINK_PROTOCOL],
+            href: hrefProtocols,
           },
         },
       ]);

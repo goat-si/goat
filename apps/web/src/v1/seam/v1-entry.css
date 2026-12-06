@@ -31,20 +31,81 @@
   color: var(--foreground);
 }
 
-/* Thread sidebar [data-v1] boundaries match v1's [data-app-sidebar] dark hierarchy (#141414 surface one step below
-   the #181818 canvas) without !important overrides. */
+/* Thread sidebar [data-v1] boundaries inherit the semantic light/OLED dark hierarchy without raw hexes. */
+[data-v1][data-thread-sidebar-header],
+[data-v1][data-thread-sidebar-list] {
+  --background: var(--goat2-sidebar);
+  --card: var(--goat2-sidebar);
+  --sidebar: var(--goat2-sidebar);
+  --sidebar-control-surface: var(--goat2-sidebar-muted, #1C1C1C);
+  --sidebar-row-hover: var(--surface-row-hover);
+  --sidebar-row-active: var(--surface-row-selected);
+  --sidebar-row-selected: var(--surface-row-selected);
+}
+
 [data-v1][data-thread-sidebar-header]:is(.dark, .dark *),
 [data-v1][data-thread-sidebar-list]:is(.dark, .dark *) {
-  --background: var(--goat2-sidebar, #141414);
-  --card: var(--goat2-sidebar, #141414);
-  --accent: var(--goat2-surface-muted, #242424);
+  --background: var(--goat2-sidebar);
+  --card: var(--goat2-sidebar);
+  --accent: var(--goat2-surface-muted);
   --accent-opaque: var(--accent);
   --muted: var(--goat2-sidebar-muted, #1C1C1C);
   --sidebar: var(--card);
   --sidebar-control-surface: var(--muted);
-  --sidebar-row-hover: color-mix(in srgb, var(--contrast-foreground) 8%, transparent);
-  --sidebar-row-active: color-mix(in srgb, var(--contrast-foreground) 11%, transparent);
-  --sidebar-row-selected: color-mix(in srgb, var(--contrast-foreground) 7%, transparent);
+  --sidebar-row-hover: var(--surface-row-hover);
+  --sidebar-row-active: var(--surface-row-selected);
+  --sidebar-row-selected: var(--surface-row-selected);
+}
+
+/* Snappy pure CSS hover (MOTION-HOVER-01): 0ms enter / 90ms ease-out leave across rows and buttons. */
+[data-v1] :is(button, [role="button"], [data-sidebar-row]) {
+  transition-property: background-color, color, border-color, opacity, box-shadow;
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
+}
+[data-v1] :is(button, [role="button"], [data-sidebar-row]):hover,
+[data-v1] :is(button, [role="button"], [data-sidebar-row]):active {
+  transition-duration: 0ms;
+}
+
+/* Unified 55ms resize handles inside [data-v1] boundaries (RightPanelResizeHandle, ThreadTerminalDrawer). */
+[data-v1] [data-resize-handle="vertical"] > [data-resize-rail=""] {
+  background-color: var(--border-strong);
+  opacity: 0;
+  transform: scaleY(0);
+  transform-origin: center;
+  transition: transform 80ms ease-out 0ms, opacity 80ms ease-out 0ms, background-color 80ms ease-out 0ms;
+}
+[data-v1] [data-resize-handle="vertical"]:hover > [data-resize-rail=""] {
+  opacity: 1;
+  transform: scaleY(1);
+  transition: transform 90ms ease-out 55ms, opacity 90ms ease-out 55ms, background-color 90ms ease-out 55ms;
+}
+[data-v1] [data-resize-handle="vertical"]:is(:focus-visible, :active, [data-dragging="true"]) > [data-resize-rail=""] {
+  background-color: var(--goat2-focus-ring);
+  opacity: 1;
+  transform: scaleY(1);
+  transition-duration: 0ms;
+  transition-delay: 0ms;
+}
+[data-v1] [data-resize-handle="horizontal"] > [data-resize-rail=""] {
+  background-color: var(--border-strong);
+  opacity: 0;
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 80ms ease-out 0ms, opacity 80ms ease-out 0ms, background-color 80ms ease-out 0ms;
+}
+[data-v1] [data-resize-handle="horizontal"]:hover > [data-resize-rail=""] {
+  opacity: 1;
+  transform: scaleX(1);
+  transition: transform 90ms ease-out 55ms, opacity 90ms ease-out 55ms, background-color 90ms ease-out 55ms;
+}
+[data-v1] [data-resize-handle="horizontal"]:is(:focus-visible, :active, [data-dragging="true"]) > [data-resize-rail=""] {
+  background-color: var(--goat2-focus-ring);
+  opacity: 1;
+  transform: scaleX(1);
+  transition-duration: 0ms;
+  transition-delay: 0ms;
 }
 
 /* Wave 6-W3: live chat width, diff color scheme, and high-contrast hooks inside [data-v1].
@@ -79,6 +140,26 @@
   --appearance-contrast-border-boost: 22%;
 }
 
+/* Suppress Chromium's default blue :focus ring on mouse-clicked timeline work rows and tool groups;
+   keyboard navigation still shows a crisp 1px themed focus-visible ring. */
+[data-v1] [data-work-entry-id] [role="button"]:focus:not(:focus-visible),
+[data-v1] [data-tool-group-scroll]:focus:not(:focus-visible),
+[data-v1] .group\/timeline-row:focus:not(:focus-visible),
+[data-v1] .group\/timeline-row [role="button"]:focus:not(:focus-visible),
+[data-v1] .group\/live-work:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+[data-v1] [data-work-entry-id] [role="button"]:focus-visible,
+[data-v1] [data-tool-group-scroll]:focus-visible,
+[data-v1] .group\/timeline-row:focus-visible,
+[data-v1] .group\/timeline-row [role="button"]:focus-visible,
+[data-v1] .group\/live-work:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--ring);
+}
+
 /* Timeline minimap (v1 TimelineMinimap.tsx): Jun 2026-11-30 "hover-only". v1 keeps the strips visible whenever the
    side gutter is >= 48px (timelineMinimapGeometry.ts TIMELINE_MINIMAP_PERSISTENT_GUTTER), which read as a stray
    "☰/=" beside the first message. GOAT 2 shows them only while the rail is hovered or focused, the same opacity and
@@ -100,6 +181,8 @@
 
 [data-v1] [data-goat2-timeline-root] .messages-timeline-scroll {
   padding-inline: clamp(16px, 4.5cqi, 48px);
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 40px), transparent 100%);
+  mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 40px), transparent 100%);
 }
 
 /* Inside a real v1 ChatCanvas, keep GOAT 2's fluid gutter but add v1's inline-details and preview
@@ -237,4 +320,12 @@
 
 [data-v1] [data-pr-detail-body] .chat-markdown > p {
   margin: 0.5rem 0;
+}
+
+/* Phase 1 Desktop strict 720px single-column Settings alignment (DESIGN.md):
+   align every lifted v1 SettingsPageContainer 1:1 with SettingsPageShell & SettingsSegmentTabs (720px + 28px padding). */
+[data-v1] [data-settings-page-scroll] > div {
+  box-sizing: border-box;
+  max-width: 720px;
+  padding-inline: 28px;
 }

@@ -1612,13 +1612,22 @@ export default function ThreadTerminalDrawer({
 
   const resizeHandle = isPanel ? null : (
     <div
-      className="absolute inset-x-0 top-0 z-20 h-1.5 cursor-row-resize touch-none any-pointer-coarse:h-4"
+      role="separator"
+      aria-orientation="horizontal"
+      data-resize-handle="horizontal"
+      className="group absolute inset-x-0 -top-1 z-20 h-2.5 cursor-row-resize touch-none select-none any-pointer-coarse:h-4"
       onPointerDown={handleResizePointerDown}
       onPointerMove={handleResizePointerMove}
       onPointerUp={handleResizePointerEnd}
       onPointerCancel={handleResizePointerEnd}
       onLostPointerCapture={handleResizePointerEnd}
-    />
+    >
+      <span
+        aria-hidden
+        data-resize-rail=""
+        className="pointer-events-none absolute inset-x-0 top-1 h-[1.5px] -translate-y-1/2"
+      />
+    </div>
   );
 
   if (normalizedTerminalIds.length === 0) {

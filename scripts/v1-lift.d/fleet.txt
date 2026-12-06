@@ -4,7 +4,7 @@
 # strokes/fills (v1 stroke-warning / fill-warning) are #0169CC; every other colour stays v1's.
 # Adapted (owner 2026-12-01, Fleet graph fullscreen): optional `fillHeight` prop tracks container height via
 # observeResize and centers both scroll axes so the fullscreen overlay fills the viewport cleanly.
-adapted:apps/web/src/components/fleet/FleetGraph.tsx 637772a9e427e943ea628a0399791a432b053bb8ddfa892aa42dfc53d6e70077
+adapted:apps/web/src/components/fleet/FleetGraph.tsx 75b9ae17d0a4735714eb085c2247c2defc2ab8de17bb88a4234b1e7943196cb7
 apps/web/src/components/fleet/FleetConnectionGlyph.tsx
 apps/web/src/components/fleet/fleetConnection.ts
 apps/web/src/components/fleet/fleetDrag.ts

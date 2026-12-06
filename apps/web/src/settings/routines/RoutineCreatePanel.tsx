@@ -236,6 +236,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
               {copy.botFieldLabel}
             </label>
             <select
+              className="goat2-select"
               id={botId}
               name="routineBot"
               data-routine-bot-select=""
@@ -243,7 +244,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
               disabled={submitting}
               aria-describedby={`${botId}-hint`}
               onChange={(event) => chooseBot(event.target.value)}
-              style={{ ...SELECT_STYLE, height: 32, padding: "5px 9px" }}
+              style={{ ...SELECT_STYLE, height: 32, padding: "5px 28px 5px 9px" }}
             >
               {botChoices.map((choice) => (
                 <option key={choice.value} value={choice.value}>
@@ -261,6 +262,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
               {copy.notificationPolicyFieldLabel}
             </label>
             <select
+              className="goat2-select"
               id={policyId}
               name="notificationPolicy"
               value={notificationPolicy}
@@ -268,7 +270,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
               onChange={(event) =>
                 setNotificationPolicy(event.target.value as RoutineNotificationPolicy)
               }
-              style={{ ...SELECT_STYLE, height: 32, padding: "5px 9px" }}
+              style={{ ...SELECT_STYLE, height: 32, padding: "5px 28px 5px 9px" }}
             >
               {allowedNotificationPolicies(botThreadId).map((policy) => (
                 <option key={policy} value={policy}>

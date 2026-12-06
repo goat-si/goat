@@ -30,13 +30,13 @@ export function SplitThreadDialog({ cards, currentThreadId, onClose, onSelect }:
         if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
         else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
       }
-    }} style={{ background: "var(--goat2-canvas, white)", borderRadius: 12, padding: 20, width: "min(440px, calc(100vw - 32px))", boxSizing: "border-box", boxShadow: "var(--goat2-shadow-dialog)" }}>
-      <h2 id="split-dialog-title">{t("split.open")}</h2>
-      <input aria-label={t("split.search")} value={query} onChange={(e) => setQuery(e.target.value)} style={{ boxSizing: "border-box", width: "100%", padding: 8 }} />
-      <div style={{ maxHeight: "50vh", overflow: "auto", display: "flex", flexDirection: "column", marginTop: 8 }}>
-        {matches.length ? matches.map(([id, card]) => <button key={id} type="button" onClick={() => onSelect(id)} style={{ textAlign: "left", padding: 10 }}>{card.title}</button>) : <p>{t("split.empty")}</p>}
+    }} style={{ position: "relative", background: "var(--surface-popover, var(--goat2-popover))", border: "1px solid var(--goat2-border)", borderRadius: 12, color: "var(--goat2-ink)", padding: 18, width: "min(440px, calc(100vw - 32px))", boxSizing: "border-box", boxShadow: "var(--goat2-shadow-dialog)" }}>
+      <h2 id="split-dialog-title" style={{ margin: "0 32px 12px 0", fontSize: 15, fontWeight: 600, color: "var(--goat2-ink)" }}>{t("split.open")}</h2>
+      <input aria-label={t("split.search")} className="goat2-input-field" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: "100%" }} />
+      <div style={{ maxHeight: "50vh", overflow: "auto", display: "flex", flexDirection: "column", gap: 2, marginTop: 10 }}>
+        {matches.length ? matches.map(([id, card]) => <button key={id} type="button" className="goat2-menu-item" onClick={() => onSelect(id)} style={{ padding: "8px 10px" }}>{card.title}</button>) : <p style={{ margin: "12px 4px", fontSize: 12.5, color: "var(--goat2-muted)" }}>{t("split.empty")}</p>}
       </div>
-      <button type="button" onClick={onClose} aria-label={t("split.close")}>×</button>
+      <button type="button" className="goat2-btn goat2-btn--icon" onClick={onClose} aria-label={t("split.close")} style={{ position: "absolute", top: 14, right: 14 }}>×</button>
     </div>
   </div>;
 }

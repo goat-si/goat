@@ -1,7 +1,7 @@
 # lane F (goat2_ui): timeline, work log, queue, composer closure (devlog 070)
 apps/web/src/components/chat/WorkLog.tsx
 apps/web/src/components/chat/TurnFoldLabel.tsx
-apps/web/src/components/chat/TimelineWorkGroupRows.tsx
+adapted:apps/web/src/components/chat/TimelineWorkGroupRows.tsx 7d692c9dcae8559f343a5a9146ceb8753ec3bc240a55ca1d340aa29a5e654194  # GOAT 2 desktop redesign adaptation
 apps/web/src/components/chat/TimelineWorkGroupRows.logic.ts
 adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx 64e021c25e61b7bf543f2034e09c6fbce5d330b52a0c5f19e1c77a5f083babab  # GOAT 2 (goat2_chat_media_parity S2): render inline promoted generated/viewed tool images via seam ViewedToolImages (2-line hook, timelineWorkEntryRowAdaptation.test.ts)
 apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts
@@ -16,7 +16,7 @@ apps/web/src/components/ui/popover.tsx
 apps/web/src/components/ui/scroll-area.tsx
 apps/web/src/components/ui/tooltip.tsx
 apps/web/src/lib/utils.ts
-apps/web/src/index.css
+adapted:apps/web/src/index.css 1bdca7a2a0a4b6c660415deb828e0dca2947ed5a9646abe4703612cac41c98f7  # GOAT 2 desktop redesign adaptation
 dir:apps/web/src/components/solar
 pkg:@goat/client-runtime/work-log/line-counts
 pkg:@goat/client-runtime/work-log/presentation
@@ -46,7 +46,7 @@ pkg:@goat/client-runtime/state/thread-execution
 pkg:@goat/client-runtime/handoff
 apps/web/src/components/chat/ElapsedDuration.tsx
 apps/web/src/components/ui/middle-truncate.tsx
-apps/web/src/components/WorkspaceBreadcrumb.tsx
+adapted:apps/web/src/components/WorkspaceBreadcrumb.tsx 2a3b51667ef774c466bea0739327fe584ec10c16aa73c2f676fce1f8ff1bd533  # GOAT 2 desktop redesign adaptation
 apps/web/src/lib/assistantTextSelection.ts
 packages/client-runtime/src/modelTraits.ts
 packages/client-runtime/src/state/subagentDisplay.ts
@@ -101,7 +101,7 @@ apps/web/src/components/chat/ComposerPendingApprovalPanel.tsx
 apps/web/src/components/chat/ComposerPendingApprovalActions.tsx
 adapted:apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx 8808e1b7b5551cfafd07c85244a78d19273af0f90ccfc29ad3c544b437247dd0  # GOAT 2: restart-resumed note uses webT with English/Korean copy and no em dash (orch O1, D-2026-12-03-A)
 # SecretRequestCard: next step (sign-in dock over provider_auth_respond)
-apps/web/src/components/chat/ComposerPrimaryActions.tsx
+adapted:apps/web/src/components/chat/ComposerPrimaryActions.tsx 2af2338c748413ef8282d5e0ca68c6fe9320d9ad1667c4e4a20c70f6dcd04612  # GOAT 2 desktop redesign adaptation
 apps/web/src/composerPlaceholder.ts
 apps/web/src/components/chat/ComposerBanner.tsx
 adapted:apps/web/src/components/chat/ComposerBannerStack.tsx 2acb6e649e08d30036280c20dd143474024beef1c68e30c4ed7d7c3bea3e4ec5  # GOAT 2 (W2): deduplicate narrow-width (i) overflow popover to a single trigger displaying title + description
@@ -129,8 +129,8 @@ apps/web/src/components/ProjectMonogram.tsx
 apps/web/src/projectIdentity.ts
 apps/web/src/projectIconColors.ts
 # wp7 (owner 2026-11-29 direction: the whole thread view from v1): MessagesTimeline and its message rows
-adapted:apps/web/src/components/chat/MessagesTimeline.tsx eeb9b595bd124d2fa626a2e138ea9714adf70ec77b104f862d5a554fb14ce607  # GOAT 2: memory activity in timeline work; useTimelineEndPin viewport binding, liveFollowEnabled initialScrollAtEnd guard, data-timeline-ready (b741d5754e5)
-adapted:apps/web/src/components/chat/TimelineAssistantRows.tsx 98aa9a406852181310f6032218c713d033ff1b23e286ec6a15918b73045c29fd  # GOAT 2: plan card live-html visuals keyed by the plan row (ChatMarkdownVisualScopeContext); show the final-answer card with run-specific host diff statistics and checkpoint-reverted badge; goat2_chat_media_parity S2: render assistant_message attachments inline via MessageMediaGrid / InlineAudioPreview / file chips; multi-segment turn copy text
+adapted:apps/web/src/components/chat/MessagesTimeline.tsx ee85e77b0eab2ce2f7334fd54c0674e9200383179d8e899d7d530a5f2abd1cc3  # GOAT 2: memory activity in timeline work; useTimelineEndPin viewport binding, liveFollowEnabled initialScrollAtEnd guard, data-timeline-ready (b741d5754e5)
+adapted:apps/web/src/components/chat/TimelineAssistantRows.tsx f09997ba217cae376d883b2b6bb793d3cf41744d6b03f48463f7e635be23fc6f  # GOAT 2: plan card live-html visuals keyed by the plan row (ChatMarkdownVisualScopeContext); show the final-answer card with run-specific host diff statistics and checkpoint-reverted badge; goat2_chat_media_parity S2: render assistant_message attachments inline via MessageMediaGrid / InlineAudioPreview / file chips; multi-segment turn copy text
 adapted:apps/web/src/components/chat/TimelineUserMessageRow.tsx cf379ca26b09f1f35c7e756f334d7473b8ed0b389915b7436eb3608a021c7292  # GOAT 2: composer action in the message footer; memory rendered as timeline work; focusable unavailable checkpoint controls while checkpoints load or fail; goat2_chat_media_parity S2: standalone natural-aspect-ratio and 2/3/4+ collage attachments via MessageMediaGrid
 adapted:apps/web/src/components/chat/TimelineUserMessageRow.logic.ts bee8166c8066339a0aa5ddad7d33c7a3a6335d7926f897a053f46a9b9e9d862c  # GOAT 2: a bare @path file mention links like a composer-picked file (seam/goat2/timeline/messageFileMentions.ts)
 apps/web/src/components/chat/MessageCopyButton.tsx

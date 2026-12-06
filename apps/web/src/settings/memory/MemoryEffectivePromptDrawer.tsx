@@ -200,6 +200,7 @@ export function MemoryEffectivePromptDrawer({
               {webT("settings.memory.prompt.scopeLabel")}
             </label>
             <select
+              className="goat2-select"
               id={scopeSelectId}
               data-memory-prompt-bot-select=""
               value={selectedBotId ?? ""}
@@ -212,7 +213,7 @@ export function MemoryEffectivePromptDrawer({
                 flex: "1 1 200px",
                 minWidth: 0,
                 height: 32,
-                padding: "0 10px",
+                padding: "0 28px 0 10px",
                 borderRadius: 8,
                 border: "1px solid var(--goat2-border-strong, #DADADA)",
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",

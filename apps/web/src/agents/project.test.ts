@@ -460,4 +460,18 @@ describe('reopened native agents through the host store', () => {
     expect(before).toMatchObject({ total: 1, running: 0, done: 1 })
     expect(after).toMatchObject({ total: 1, running: 1, done: 0 })
   })
+  it('preserves item.model on provider_native subagent items instead of dropping it to null', () => {
+    const withModel = {
+      ...native(last, 'completed', 'done'),
+      model: 'gpt-5.4',
+    }
+    let s = setup(true)
+    s = apply(s, {
+      type: 'thread_event',
+      subId: 'sub',
+      threadId: 'p',
+      line: { v: 1, seq: 3, at: last, type: 'item.completed', runId: 'r', engineLocator: null, item: withModel },
+    }).state
+    expect(view(s).entries[0]?.model).toBe('gpt-5.4')
+  })
 })

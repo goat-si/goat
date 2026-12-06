@@ -133,9 +133,9 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
     }
 
     if (isChunkLoadError(error) && this.props.route) {
-      return <div role="alert" style={{ padding: 24, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
-        <p>{safeTranslate("app.chunkLoadFailed", "This page could not be loaded.")}</p>
-        <button type="button" onClick={this.handleReload}>{safeTranslate("app.reload", "Reload")}</button>
+      return <div role="alert" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 12, padding: 24, color: "var(--goat2-muted, #5D5D5D)", fontFamily: 'var(--font-sans, "SF Pro", system-ui, sans-serif)', fontSize: 13 }}>
+        <p style={{ margin: 0 }}>{safeTranslate("app.chunkLoadFailed", "This page could not be loaded.")}</p>
+        <button type="button" className="goat2-btn" onClick={this.handleReload} style={{ backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-input-border, #D8DADF)", borderRadius: 8, color: "var(--goat2-ink, #111215)", cursor: "pointer", fontSize: 13, fontWeight: 500, padding: "7px 14px" }}>{safeTranslate("app.reload", "Reload")}</button>
       </div>;
     }
 
@@ -267,7 +267,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
           </div>
           <details
             style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F7F7F8))",
               border: "1px solid var(--goat2-border, #ECECEC)",
               borderRadius: 8,
               padding: "8px 12px",
@@ -286,6 +286,8 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
             <pre
               data-error-boundary-details=""
               style={{
+                backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F7F7F8))",
+                borderRadius: 6,
                 color: "var(--goat2-ink, #0D0D0D)",
                 fontFamily:
                   'var(--font-mono, "SF Mono", "SFMono-Regular", Menlo, Consolas, monospace)',
@@ -294,6 +296,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
                 margin: "8px 0 0",
                 maxHeight: 180,
                 overflow: "auto",
+                padding: "8px 10px",
                 whiteSpace: "pre-wrap",
                 wordBreak: "break-word",
               }}

@@ -1,0 +1,3 @@
+# GOAT 2 desktop redesign adaptations for auto-lifted shared modules
+adapted:packages/shared/src/goatConnect.ts 3f8fe0c1136df47b8dfa81b09f905ad5a9736dd6a32ac17b95e30aee80e41276  # GOAT 2 desktop redesign adaptation
+adapted:packages/shared/src/themePalettes.ts 875b99ec45507698fc02fb7a715ccf2ef8248e32681c01b514b4e624de6d1b5a  # GOAT 2 desktop redesign adaptation

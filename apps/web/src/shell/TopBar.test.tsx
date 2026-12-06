@@ -29,9 +29,9 @@ function mount(node: React.ReactElement) {
   };
 }
 
-describe("TopBar / SharedTitlebarControls bell -> Activity/Projects view toggle", () => {
-  it("renders a live pressed Bell in Activity view with needs-you count and invokes onToggleActivity", () => {
-    const onToggleActivity = vi.fn();
+describe("TopBar / SharedTitlebarControls lineless logo-only chrome (no topbar bell)", () => {
+  it("renders ONLY the GOAT logo SVG right-aligned flush to the sidebar edge and omits the legacy bell", () => {
+    const onOpenGoat = vi.fn();
     const view = mount(
       <TopBar
         lights={<div />}
@@ -40,106 +40,54 @@ describe("TopBar / SharedTitlebarControls bell -> Activity/Projects view toggle"
         showBell={true}
         bellCount={3}
         onToggleSidebar={vi.fn()}
-        onOpenGoat={vi.fn()}
-        onToggleActivity={onToggleActivity}
+        onOpenGoat={onOpenGoat}
+        onToggleActivity={vi.fn()}
         activityActive={true}
         activityShortcutLabel="⌥⌘U"
         title={<span>Workspace</span>}
       />,
     );
 
-    const bellContainer = view.container.querySelector("[data-thread-sidebar-bell]");
-    expect(bellContainer).not.toBeNull();
-    const bellButton = bellContainer?.querySelector("button");
-    expect(bellButton).not.toBeNull();
-    expect(bellButton?.disabled).toBe(false);
-    expect(bellButton?.getAttribute("aria-disabled")).toBeNull();
-    expect(bellButton?.getAttribute("data-planned")).toBeNull();
-    expect(bellButton?.getAttribute("title")).toBeNull();
-    expect(bellButton?.getAttribute("aria-current")).toBeNull();
-    expect(bellButton?.getAttribute("aria-label")).toBe("Turn off activity view, 3 in Priority");
-    expect(bellButton?.getAttribute("aria-pressed")).toBe("true");
-    expect(bellButton?.hasAttribute("data-pressed")).toBe(true);
-    expect(bellButton?.getAttribute("aria-describedby")).toBe("thread-sidebar-bell-count");
-    expect(bellContainer?.textContent).toContain("3");
+    expect(view.container.querySelector("[data-thread-sidebar-bell]")).toBeNull();
+    const brandLink = view.container.querySelector<HTMLAnchorElement>("[data-goat-brand]");
+    expect(brandLink).not.toBeNull();
+    expect(brandLink?.className).toContain("ml-auto");
+    expect(brandLink?.querySelector("svg")).not.toBeNull();
+    expect(brandLink?.textContent?.trim()).toBe("");
 
     act(() => {
-      bellButton?.click();
+      brandLink?.click();
     });
-    expect(onToggleActivity).toHaveBeenCalledTimes(1);
+    expect(onOpenGoat).toHaveBeenCalledTimes(1);
 
     view.unmount();
   });
 
-  it("renders unpressed Bell in Projects view with GOAT 1 'View activity' labels", () => {
-    const onToggleActivity = vi.fn();
+  it("keeps sidebar toggle anchored left and never renders a topbar bell even when bellCount is passed", () => {
+    const onToggleSidebar = vi.fn();
     const view = mount(
       <SharedTitlebarControls
-        sidebarOpen={true}
-        wordmark={true}
-        onToggleSidebar={vi.fn()}
+        sidebarOpen={false}
+        onToggleSidebar={onToggleSidebar}
         onOpenGoat={vi.fn()}
-        onToggleActivity={onToggleActivity}
-        activityActive={false}
-        bellCount={0}
-      />,
-    );
-
-    const bellButton = view.container.querySelector("[data-thread-sidebar-bell] button");
-    expect(bellButton).not.toBeNull();
-    expect(bellButton?.getAttribute("aria-label")).toBe("View activity");
-    expect(bellButton?.getAttribute("aria-pressed")).toBe("false");
-    expect(bellButton?.hasAttribute("data-pressed")).toBe(false);
-    expect(bellButton?.getAttribute("aria-current")).toBeNull();
-    expect(bellButton?.getAttribute("data-planned")).toBeNull();
-
-    act(() => {
-      bellButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    expect(onToggleActivity).toHaveBeenCalledTimes(1);
-
-    view.unmount();
-  });
-
-  it("includes Priority count in 'View activity' label when Projects view is active and bellCount > 0", () => {
-    const view = mount(
-      <SharedTitlebarControls
-        sidebarOpen={true}
-        wordmark={true}
-        onToggleSidebar={vi.fn()}
-        onOpenGoat={vi.fn()}
-        onToggleActivity={vi.fn()}
-        activityActive={false}
-        bellCount={2}
-      />,
-    );
-
-    const bellButton = view.container.querySelector("[data-thread-sidebar-bell] button");
-    expect(bellButton?.getAttribute("aria-label")).toBe("View activity, 2 in Priority");
-    expect(bellButton?.getAttribute("aria-pressed")).toBe("false");
-    expect(bellButton?.hasAttribute("data-pressed")).toBe(false);
-    expect(view.container.querySelector("#thread-sidebar-bell-count")?.textContent).toBe("2");
-
-    view.unmount();
-  });
-
-  it("omits the Bell toggle completely when showBell is false (non-Threads modes)", () => {
-    const view = mount(
-      <TopBar
-        lights={<div />}
-        sidebarOpen={true}
-        expandedWithSidebar={true}
-        showBell={false}
-        bellCount={4}
-        onToggleSidebar={vi.fn()}
-        onOpenGoat={vi.fn()}
-        onToggleActivity={vi.fn()}
-        activityActive={true}
-        title={<span>Settings</span>}
+        bellCount={5}
       />,
     );
 
     expect(view.container.querySelector("[data-thread-sidebar-bell]")).toBeNull();
+    const toggleBtn = view.container.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]');
+    expect(toggleBtn).not.toBeNull();
+    expect(toggleBtn?.getAttribute("aria-pressed")).toBe("false");
+
+    act(() => {
+      toggleBtn?.click();
+    });
+    expect(onToggleSidebar).toHaveBeenCalledTimes(1);
+
+    const brandLink = view.container.querySelector<HTMLAnchorElement>("[data-goat-brand]");
+    expect(brandLink?.className).not.toContain("ml-auto");
+    expect(brandLink?.textContent?.trim()).toBe("");
+
     view.unmount();
   });
 });

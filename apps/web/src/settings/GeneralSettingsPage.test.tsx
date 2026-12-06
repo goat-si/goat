@@ -317,25 +317,10 @@ describe("GeneralSettingsPage integration", () => {
     );
     expect(keepAwakeSwitch.getAttribute("aria-checked")).toBe("false");
 
-    // 2. Start new worktrees from remote by default
-    const originSwitch = requireElement<HTMLElement>(
-      container,
-      '[role="switch"][aria-label="Start new worktrees from remote by default"]',
-    );
-    expect(originSwitch.getAttribute("aria-checked")).toBe("true");
-
-    await act(async () => {
-      originSwitch.click();
-    });
-    await flushMacrotasks();
-
-    expect(fake.received).toContainEqual(
-      expect.objectContaining({
-        type: "update_settings",
-        newWorktreesStartFromOrigin: false,
-      }),
-    );
-    expect(originSwitch.getAttribute("aria-checked")).toBe("false");
+    // 2. Duplicate Start new worktrees from remote toggle is removed from General (canonical copy lives in Projects & Git)
+    expect(
+      container.querySelector('[role="switch"][aria-label="Start new worktrees from remote by default"]'),
+    ).toBeNull();
 
     // 3. Thread title instructions edit/blur (trimmed) and Reset back to ""
     const textarea = requireElement<HTMLTextAreaElement>(
@@ -602,128 +587,24 @@ describe("GeneralSettingsPage integration", () => {
     expect(sideChatSwitch.getAttribute("aria-checked")).toBe("true");
   }, 15_000);
 
-  it("supports section quick-jumps, in-page/cross-page settings search, and honest Related settings", async () => {
+  it("removes duplicate in-page search bar, exposes General/Notifications/Shortcuts tabs, and keeps honest Related settings", async () => {
     const onOpenSettings = vi.fn<(path: SettingsPagePath, hash?: string) => void>();
     const { container } = await mountGeneralPage({ onOpenSettings });
 
-    // 1. Section quick-jump pills render when query is empty and scroll + focus target section
-    const jumpsNav = requireElement<HTMLElement>(container, "[data-general-section-jumps]");
-    const jumpButtons = Array.from(jumpsNav.querySelectorAll<HTMLButtonElement>("button"));
-    expect(jumpButtons).toHaveLength(GENERAL_SECTION_ANCHORS.length);
+    // 1. Duplicate GeneralSettingsSearchBar is removed (SettingsNav `/` search is canonical)
+    expect(container.querySelector("[data-general-section-jumps]")).toBeNull();
+    expect(container.querySelector("input[data-general-settings-search]")).toBeNull();
 
-    const diffPill = jumpButtons.find((btn) => btn.textContent?.trim() === "Diff");
-    expect(diffPill).toBeDefined();
-    await act(async () => {
-      diffPill?.click();
-    });
-    expect(scrollIntoViewSpy).toHaveBeenCalled();
-    expect(document.activeElement).toBe(document.getElementById("diff-settings"));
+    // 2. Segmented tabs expose General, Notifications, and Shortcuts cleanly in 1 column
+    const tabBar = requireElement<HTMLElement>(container, '[data-settings-tabs="general"]');
+    const tabs = Array.from(tabBar.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs.map((tab) => tab.getAttribute("data-settings-tab"))).toEqual([
+      "general",
+      "notifications",
+      "shortcuts",
+    ]);
 
-    // 2. Typing "whitespace" shows "Ignore whitespace in diffs" under "On this page"; clicking focuses target & clears input
-    const searchInput = requireElement<HTMLInputElement>(
-      container,
-      "input[data-general-settings-search]",
-    );
-    scrollIntoViewSpy.mockClear();
-
-    await act(async () => {
-      searchInput.focus();
-      setNativeControlValue(searchInput, "whitespace");
-    });
-    await flushMicrotasks();
-
-    const listbox = requireElement<HTMLElement>(
-      container,
-      '[role="listbox"][aria-label="Matching settings"]',
-    );
-    expect(listbox.textContent).toContain("On this page");
-    const whitespaceOption = Array.from(
-      listbox.querySelectorAll<HTMLButtonElement>('[role="option"]'),
-    ).find((el) => el.textContent?.includes("Ignore whitespace in diffs"));
-    expect(whitespaceOption).toBeDefined();
-
-    await act(async () => {
-      whitespaceOption?.click();
-    });
-    await flushMicrotasks();
-
-    expect(scrollIntoViewSpy).toHaveBeenCalled();
-    expect(document.activeElement).toBe(document.getElementById("diff-ignore-whitespace"));
-    expect(searchInput.value).toBe("");
-
-    // 3. Typing "diagnostics" shows "Developer" under "Other settings pages"; pressing Enter opens it and clears search
-    await act(async () => {
-      searchInput.focus();
-      setNativeControlValue(searchInput, "diagnostics");
-    });
-    await flushMicrotasks();
-
-    const diagnosticsListbox = requireElement<HTMLElement>(
-      container,
-      '[role="listbox"][aria-label="Matching settings"]',
-    );
-    expect(diagnosticsListbox.textContent).toContain("Other settings pages");
-    expect(diagnosticsListbox.textContent).toContain("Developer");
-
-    await act(async () => {
-      searchInput.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
-      );
-    });
-    await flushMicrotasks();
-
-    expect(onOpenSettings).toHaveBeenCalledWith("/settings/developer", undefined);
-    expect(searchInput.value).toBe("");
-
-    // 4. Typing "worktree cleanup" and clicking "Storage" opens "/settings/storage" with "storage-worktrees"
-    onOpenSettings.mockClear();
-    await act(async () => {
-      searchInput.focus();
-      setNativeControlValue(searchInput, "worktree cleanup");
-    });
-    await flushMicrotasks();
-
-    const storageListbox = requireElement<HTMLElement>(
-      container,
-      '[role="listbox"][aria-label="Matching settings"]',
-    );
-    const storageOption = Array.from(
-      storageListbox.querySelectorAll<HTMLButtonElement>('[role="option"]'),
-    ).find((el) => el.textContent?.includes("Storage"));
-    expect(storageOption).toBeDefined();
-
-    await act(async () => {
-      storageOption?.click();
-    });
-    await flushMicrotasks();
-
-    expect(onOpenSettings).toHaveBeenCalledWith("/settings/storage", "storage-worktrees");
-    expect(searchInput.value).toBe("");
-
-    // 5. Typing "zzzznonexistent" shows empty state; pressing Escape clears input
-    await act(async () => {
-      searchInput.focus();
-      setNativeControlValue(searchInput, "zzzznonexistent");
-    });
-    await flushMicrotasks();
-
-    const emptyListbox = requireElement<HTMLElement>(
-      container,
-      '[role="listbox"][aria-label="Matching settings"]',
-    );
-    expect(emptyListbox.textContent).toContain("No matching settings found.");
-
-    await act(async () => {
-      searchInput.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-      );
-    });
-    await flushMicrotasks();
-
-    expect(searchInput.value).toBe("");
-    expect(container.querySelector("[data-general-section-jumps]")).not.toBeNull();
-
-    // 6. Related settings buttons & honest PR/Forge status (zero fake switch)
+    // 3. Related settings buttons & honest PR/Forge status (zero fake switch)
     onOpenSettings.mockClear();
     const relatedSection = requireElement<HTMLElement>(container, "#related-settings");
     const relatedButtons = Array.from(relatedSection.querySelectorAll<HTMLButtonElement>("button"));

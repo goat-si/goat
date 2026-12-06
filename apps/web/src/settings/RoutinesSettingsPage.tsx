@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type CSSProperties } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { useWebLocale } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import {
   CARD_STYLE,
@@ -119,6 +119,13 @@ export interface RoutinesSettingsMainProps {
   readonly draftBotThreadId?: string | null;
   /** The draft was used (saved or cancelled), so a later visit opens no form. */
   readonly onDraftDone?: () => void;
+  /** Optional return link when Routines was entered from a bot chat. */
+  readonly returnBanner?: {
+    readonly targetId: string;
+    readonly label: string;
+    readonly onReturn: () => void;
+    readonly onDismiss: () => void;
+  } | null;
 }
 
 function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
@@ -167,8 +174,9 @@ function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
   );
 }
 
-export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotThreadId = null, onDraftDone }: RoutinesSettingsMainProps = {}) {
+export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotThreadId = null, onDraftDone, returnBanner = null }: RoutinesSettingsMainProps = {}) {
   const locale = useWebLocale();
+  const webT = useWebT();
   const copy = getRoutinesCopy(locale);
   const hostClient = useOptionalHostClient();
   const searchId = useId();
@@ -178,6 +186,7 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
   const [statusFilter, setStatusFilter] = useState<RoutineStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(draftBotThreadId !== null);
+  const [defaultsOpen, setDefaultsOpen] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   // The draft's bot can resolve after the page mounted (a reload restores Routines before the host's bots load): open
   // the form then, bound to that bot (the panel is keyed by the draft, so an already open form takes the bot too).
@@ -349,6 +358,37 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
   return (
     <main data-routines-settings="" aria-label={copy.pageTitle} style={PAGE_SHELL}>
       <div style={WIDE_PAGE_COLUMN}>
+        {returnBanner ? (
+          <div
+            role="navigation"
+            aria-label={webT("settings.nav.backTo", { target: returnBanner.label })}
+            data-return-banner={returnBanner.targetId}
+            style={{ display: "flex", alignItems: "center", gap: 6 }}
+          >
+            <button
+              type="button"
+              data-return-banner-back=""
+              onClick={returnBanner.onReturn}
+              style={{ ...SECONDARY_BUTTON, display: "inline-flex", alignItems: "center", gap: 6, borderRadius: 8 }}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M19 12H5m6-6-6 6 6 6" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span>{webT("settings.nav.backTo", { target: returnBanner.label })}</span>
+            </button>
+            <button
+              type="button"
+              data-return-banner-dismiss=""
+              aria-label={webT("botSidebar.returnDismiss")}
+              onClick={returnBanner.onDismiss}
+              style={{ ...SECONDARY_BUTTON, padding: "5px 7px", borderRadius: 8 }}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+        ) : null}
         <header
           style={{
             display: "flex",
@@ -362,21 +402,37 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
             <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{copy.pageTitle}</h1>
             <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.pageSubtitle}</p>
           </div>
-          {canCreate ? (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
             <button
               type="button"
-              data-routine-btn={createOpen ? "secondary" : "primary"}
-              onClick={() => {
-                setStatusNotice(null);
-                if (createOpen) closeCreate();
-                else setCreateOpen(true);
-              }}
-              style={createOpen ? SECONDARY_BUTTON : PRIMARY_BUTTON}
+              aria-expanded={defaultsOpen}
+              data-routines-defaults-toggle=""
+              onClick={() => setDefaultsOpen((open) => !open)}
+              style={SECONDARY_BUTTON}
             >
-              {createOpen ? copy.closeFormButton : copy.createRoutineButton}
+              {copy.globalDefaultsTitle}
             </button>
-          ) : null}
+            {canCreate ? (
+              <button
+                type="button"
+                data-routine-btn={createOpen ? "secondary" : "primary"}
+                onClick={() => {
+                  setStatusNotice(null);
+                  if (createOpen) closeCreate();
+                  else setCreateOpen(true);
+                }}
+                style={createOpen ? SECONDARY_BUTTON : PRIMARY_BUTTON}
+              >
+                {createOpen ? copy.closeFormButton : copy.createRoutineButton}
+              </button>
+            ) : null}
+          </div>
         </header>
+        {defaultsOpen ? (
+          <div data-routines-defaults-sheet="" style={{ border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 12, overflow: "hidden" }}>
+            <RoutinesGlobalSettingsMain />
+          </div>
+        ) : null}
 
         {statusNotice ? (
           <div

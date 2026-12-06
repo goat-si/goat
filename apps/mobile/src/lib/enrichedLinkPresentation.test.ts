@@ -60,10 +60,10 @@ describe("Enriched link presentation", () => {
     expect(pattern.test("file:///workspace/app1Xtsx?line=34")).toBe(false);
   });
 
-  it("presents thread links as thread chips and leaves other links alone", () => {
+  it("presents thread links as neutral inline thread pills and leaves other links alone", () => {
     expect(enrichedThreadLinkPresentation("t3-thread://v1/thread%3Aproject%3A1")).toEqual({
-      accent: "#009c96",
       icon: { kind: "chip", name: "messages-square" },
+      neutralPill: true,
     });
     for (const href of [
       "https://github.com/example/repo/pull/7",

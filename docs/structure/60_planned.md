@@ -1,65 +1,43 @@
-# 60 Planned surfaces (UI shell now, backend later)
+# 60 Planned & Backend-Gated Surfaces
 
-Rule (owner, 2026-11-28): every surface the Paper boards show is built in the UI now. If its backend is
-not in Part 1, or its exact behaviour is not decided, the UI ships a **shell**: real layout from the
-board, controls disabled, a small `Planned` tag (tooltip: one line on what it will do + "not built yet"),
-no fake data pretending to work. One shared component (`apps/web/src/planned/Planned.tsx`) and one
-registry (`apps/web/src/planned/registry.ts`, ids below) so a shell is found and removed in one place.
+> **Zero-Stub Rule (`DESIGN.md` §10.1 & `docs/DECISIONS.md` 2026-11-30 / 2026-12-06):** Never park a shipped Phase 1 Desktop surface behind a `Planned` placeholder. Every visible control either works end-to-end through `goat2-host` or clearly states why a host capability is not yet wired.
 
-States: `live` = backed by the host in Part 1 · `planned` = decided, built later · `undecided` = exact
-behaviour still open (shell only, no behaviour guessed).
+One shared component (`apps/web/src/planned/Planned.tsx`) and one registry (`apps/web/src/planned/registry.ts`) track any remaining unshipped or conditionally gated UI entries so they are pruned cleanly as backend capabilities land.
 
-| id | Surface (board) | State | Backend / decision |
-|---|---|---|---|
-| `bot-chat` | Bot chat, composer, send-first (2R-1, 12P-1) | live | host + Codex |
-| `queued-inputs` | Queued messages banner above the composer (1MFK-1) | live | `edit_queued`, `cancel_queued`, `reorder_queued`, `promote_to_steer`, `resume_queue` (pending lane C) |
-| `worker-threads` | Right panel → Threads, open thread view (25D-0, C2Y-0) | live | host `thread.start` / child wake |
-| `thread-list` | Thread mode first entry, cached rows (LXD-0) | live | `subscribe_cards` |
-| `rail-add-bot` | Rail "…" → search, add bot to rail (1KL4-1) | live (local) | rail list in `ui-state.json`; cross-device sync planned |
-| `pinned-bots` | Pinned tiles, drag to pin/reorder (1FKW-0) | live (local) | same; sync planned |
-| `new-bot` | New bot face picker (2PU-1) | live if lane C/E add a create-bot command, else planned | gap #1 in 90_gaps |
-| `runtime-picker-codex` | Runtime picker: Codex models | live | new threads via `start_thread`; existing threads via `change_thread` (pending lane C) |
-| `runtime-picker-other` | Runtime picker: Claude, ACP agents, others | planned | Part 2 drivers |
-| `inbox` | Rail Inbox and its views (I1–I4) | planned | request feed format undecided |
-| `multiplexer` | Thread mode 2×2 / 1+2 panes (T2, T3) | planned | roadmap 5 |
-| `library-memory` | Library → Memory file viewer (MEM1–3) | undecided | forget policy and size cap open |
-| `machines` | Machine picker / remote machines | planned | roadmap R; relay design separate |
-| `archive-tiers` | Archive / restore from remote | undecided | archive location open |
-| `decision-cards` | Bot decision card (Merge / Fix first / Not now) | live | RequestKind `decision` with options, `resolve_request {optionId}` (v1 decision parity; pending lane C) |
-| `bot-reply-modes` | Ack-then-report vs answer-and-done (`send_to_user`) | undecided | PRD bot-reply proposal |
-| `search` | Search across threads | planned | index is derived, not in Part 1 |
-| `settings-accounts` | Accounts, providers, sign-in | planned | |
-| `terminal-lens` | Pane terminal lens / open in TUI | planned | herdr-core |
-| `mobile` | Mobile app | planned | not in desktop Part 1 |
-| `activity` | Rail pulse / activity view | planned | |
-| `usage` | Rail usage chart | planned | |
-| `pull-requests` | Rail git / PR view | planned | |
-| `routines` | Rail calendar, Overview Routines rows/toggles | planned | |
-| `notifications` | Title-bar bell + count | planned | |
-| `share` | Title-bar share | planned | |
-| `attachments` | Composer + (files, images) | planned | host turns >64 KB text into blobs already |
-| `voice` | Composer mic | planned | |
-| `thread-filters` | Thread list filter, new folder | planned | |
-| `bot-settings` | Overview edit pencil | planned | |
+States: `live` = shipped and backed by `goat2-host` · `gated` = live when host capability is active, fallback shell otherwise · `planned` = backend wire command or viewer dependency not yet wired · `retired` = intentionally removed in Phase 1 Desktop.
 
-When a surface goes live: flip its row here (owner), remove its registry entry, delete the shell.
+## Shipped Phase 1 Desktop Surfaces (No Stubs)
 
-Board mapping (lane F): Library tab → `library-memory`; split/grid icon → `multiplexer`; chat/terminal lens → `terminal-lens` (P3-T: the thread header's bottom-panel button is the PRD's terminal button, v1's live "Toggle terminal drawer"; `terminal-lens` keeps its row for the pane terminal lens / open in TUI and has no shell in the thread header now); Machines rows + asleep card → `machines`; search field and rail search → `search`; settings gear → `settings-accounts`.
+All 9 far-left rail workspaces, the 4-group / 10-page Settings IA, and the right-panel tabs are live in Phase 1 Desktop:
 
-## Right panel tab bodies (P3-W frame, 2026-11-29)
-
-| Piece | State | Note |
+| Surface | State | Notes |
 |---|---|---|
-| panel-browser | planned | right panel tab body until P3-B lands |
-| panel-terminal | live (P3-T) | a terminal tab draws the thread's terminals; drawer <-> tab move keeps the session. Registry entry and shell removed |
-| panel-files | planned | right panel tab body until P3-F lands |
-| panel-diff | planned | right panel tab body until P3-D lands |
-| panel-pull-requests | planned | right panel tab body until P3-G lands |
-| panel-device | planned | right panel tab body until P3-U lands |
-| panel-side-chat | planned | right panel tab body until P3-T's side chat (ChatGPT-style, several side chats) lands |
+| `Bots` (`bot-chat`, `queued-inputs`, `worker-threads`, `pinned-bots`, `rail-add-bot`, `new-bot`, `decision-cards`, `bot-settings`) | `live` | Unified single-layer composer, editorial `BotInspector`, `RENDER-STABILITY-01/02` |
+| `Threads` (`thread-list`, `thread-filters`, `attachments`, `voice`, `runtime-picker-*`, `multiplexer`) | `live` | `Pinned -> Priority -> Threads N ^` shelf, split panes, unified model/effort/speed picker, `NEW-CHAT-MODEL-01` |
+| `Inbox` | `live` | Master-detail inline decision well (`Waiting (N)` + `All v` filter) |
+| `Usage` | `live` | `Remaining / Tokens & cost` ledger with `@goat2/provider-icons` quota bars |
+| `Pulls` (`pull-requests`, `panel-pull-requests`) | `gated` | Live when `host_status.forge === true`; remove fallback registry entries once forge host is always active |
+| `Memory` (`library-memory`) | `live` | Unified Settings `Memory & Storage` with folder-accordion tree + open TipTap 3 Live WYSIWYG canvas |
+| `Routines` | `live` | Dedicated rail workspace with `Defaults` sheet (duplicate Settings page retired) |
+| `Fleet` | `live` | Unified Control Center (`Table · Devices · Routing · Analysis` + `+ Add machine or phone`); Settings `System -> Fleet & Devices ↗` jumps here |
+| `Settings` (`settings-accounts`, `search`) | `live` | 4 groups · 10 pages + single `<SettingsNav>` / `V1CommandPalette` search + `720px` single-column stack + `>` drill-down |
+| Right panel (`panel-terminal`, `panel-browser`, `panel-files`, `panel-diff`, `panel-device`, `panel-side-chat`) | `live` | Terminal drawer/tab via `herdr-core`, built-in browser preview, files, git diff, computer-use device view, side chat |
+| Topbar `notifications` bell | `retired` | Intentionally removed in Phase 1 Desktop (`DESIGN.md` §4.1); notifications configured under `General #notifications` |
 
-Shells live in `apps/web/src/planned/registry.ts` (P3-W `goat2_sidebar` 34b31a17).
+## Remaining `apps/web/src/planned/registry.ts` Entries
 
-| search | in progress | host index live after P5-S slice 1; UI frame and MCP entry next |
+When a capability below finishes host wiring, delete its entry from `apps/web/src/planned/registry.ts` and remove its row here (then run `node scripts/check-ratchets.ts --lower`):
 
-| panel-browser | done | P3-B slice 1 merged 6368451 |
+| Registry id | State | Reason / Prerequisite |
+|---|---|---|
+| `files-office` | `planned` | Office document preview (Word / Excel / PowerPoint viewer not yet bundled) |
+| `files-archive` | `planned` | Archive & SQLite inspection (`jszip` / `sql.js` viewer not yet bundled) |
+| `pull-requests`, `panel-pull-requests` | `gated` | Bypassed when `host_status.forge === true`; prune once forge host is unconditional |
+| `machines-run-agents`, `machines-connect`, `machines-phone-notifications`, `machines-pairing`, `machines-add` | `planned` | Machine-settings controls awaiting host wire commands (`machines` & `routines` retired in Phase 1 Desktop) |
+| `settings-section`, `activity` | `planned` | Residual registry keys scheduled for pruning once all remaining planned fallbacks are retired |
+
+## Phase 2 Deferral
+
+| Surface | State | Notes |
+|---|---|---|
+| `apps/mobile` design parity | `planned` (Phase 2) | Frozen during Phase 1 Desktop; adopts root `DESIGN.md` §10.2 tokens and 4-group/10-page Settings IA with `GOAT Dev iPhone` before/after simulator captures |

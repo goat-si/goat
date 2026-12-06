@@ -15,7 +15,7 @@ adapted:apps/web/src/components/useRightPanelNewShortcut.ts 6228b4e160cd66b62f54
 apps/web/src/components/pullRequestTabReference.ts
 apps/web/src/components/chat/PanelLayoutControls.tsx
 apps/web/src/components/preview/PreviewPanelShell.tsx
-apps/web/src/components/preview/RightPanelResizeHandle.tsx
+adapted:apps/web/src/components/preview/RightPanelResizeHandle.tsx 09439439e051effefc0961510ab04bd6e5e6d91cee6ed60a69ff4b96c120b816  # GOAT 2 desktop redesign adaptation
 apps/web/src/components/preview/thumbButtons.ts
 apps/web/src/components/preview/previewActionBus.ts
 apps/web/src/hooks/useResizableWidth.ts

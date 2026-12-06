@@ -146,6 +146,28 @@ function withoutAdaptation(source: string): string {
     '              data-workspace-focus-default\n              data-timeline-ready={findListReady ? "true" : undefined}\n',
     "              data-workspace-focus-default\n",
   );
+  // RENDER-STABILITY-02: post-send scroll guard prevents transient scrollTop=0 frames from firing load-older or poisoning remembered scroll.
+  s = cut(
+    s,
+    "  /** True during the post-send settle window so transient scrollTop=0 layout frames cannot trigger load-older or poison remembered scroll. */\n  isPostSendGuarded?: (() => boolean) | undefined;\n",
+    "",
+  );
+  s = cut(s, "  liveFollowEnabled,\n  isPostSendGuarded,\n", "  liveFollowEnabled,\n");
+  s = cut(
+    s,
+    "    if (liveFollowEnabled && isPostSendGuarded?.()) {\n      const scrollNode = listRef.current?.getScrollableNode();\n      if (scrollNode && scrollNode.scrollTop === 0 && scrollNode.scrollHeight > scrollNode.clientHeight) {\n        return;\n      }\n    }\n",
+    "",
+  );
+  s = cut(
+    s,
+    "  const guardedHistoryControls: MessagesTimelineHistoryControls | undefined = historyControls\n    ? {\n        ...historyControls,\n        onLoadEarlier: (throughEntryId?: string) => {\n          if (isPostSendGuarded?.()) return;\n          historyControls.onLoadEarlier(throughEntryId);\n        },\n      }\n    : undefined;\n",
+    "",
+  );
+  s = cut(
+    s,
+    "      {guardedHistoryControls ? <TimelineHistoryControl {...guardedHistoryControls} /> : null}\n",
+    "      {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}\n",
+  );
   return s;
 }
 

@@ -48,9 +48,13 @@ describe("settingsSearch", () => {
   });
 
   it("separates General on-this-page matches from other Settings pages", () => {
-    const grouped = searchGeneralPageAndOtherSettings("worktree", { isMac: true });
-    expect(grouped.onThisPage.some((entry) => entry.targetId === "start-from-origin")).toBe(true);
-    expect(grouped.otherPages.some((entry) => entry.path === "/settings/storage")).toBe(true);
+    const grouped = searchGeneralPageAndOtherSettings("diff", { isMac: true });
+    expect(grouped.onThisPage.some((entry) => entry.targetId === "diff-layout")).toBe(true);
+    expect(grouped.otherPages.some((entry) => entry.path === "/settings/appearance")).toBe(true);
+
+    const worktree = searchGeneralPageAndOtherSettings("worktree", { isMac: true });
+    expect(worktree.otherPages.some((entry) => entry.id === "general-start-from-origin" && entry.path === "/settings/projects-git")).toBe(true);
+    expect(worktree.otherPages.some((entry) => entry.path === "/settings/storage")).toBe(true);
 
     const diagnostics = searchGeneralPageAndOtherSettings("diagnostics", { isMac: false });
     expect(diagnostics.onThisPage).toEqual([]);

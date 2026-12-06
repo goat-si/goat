@@ -206,13 +206,13 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
     orderedThreadIds.push(threadId);
   };
 
-  if (input.priorityRows.length > 0) {
-    items.push({ kind: "priority-header", key: "priority-header", count: input.priorityRows.length });
-    for (const thread of input.priorityRows) pushThread(thread, "priority");
-  }
   if (input.pinnedRows.length > 0) {
     items.push({ kind: "pinned-header", key: "pinned-header" });
     for (const thread of input.pinnedRows) pushThread(thread, "pinned");
+  }
+  if (input.priorityRows.length > 0) {
+    items.push({ kind: "priority-header", key: "priority-header", count: input.priorityRows.length });
+    for (const thread of input.priorityRows) pushThread(thread, "priority");
   }
   for (const thread of input.activeRows) pushThread(thread, "active");
   items.push({

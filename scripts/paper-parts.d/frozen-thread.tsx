@@ -359,34 +359,6 @@ export function ThreadSidebarCol({ top, search, list }: { top: ReactNode; search
   );
 }
 
-// frozen-config ThreadSidebarSearch: ["Search", "search: object; compose: object", {"attrs": {"0.0": "{...search}", "0.1": "{...compose}"}}]
-/** 1NEM-1 0.0.4.1.1 */
-export function ThreadSidebarSearch({ search, compose }: { search: El; compose: El }) {
-  return (
-    <div style={{ boxSizing: 'border-box', padding: '8px' }}>
-      <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
-        <div {...search} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '8px', height: '32px', minWidth: '0px', paddingBlock: '6px', paddingInline: '8px' }}>
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0' }}>
-            <circle cx="11.5" cy="11.5" r="9.5" fill="none" stroke="#747474" strokeWidth="1.75" strokeLinecap="round" />
-            <path d="M18.217 18.218L22 22" fill="none" stroke="#747474" strokeWidth="1.75" strokeLinecap="round" />
-          </svg>
-          <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '150%' }}>
-            Search
-          </div>
-        </div>
-        <div {...compose} style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex' }}>
-          <div style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', width: '28px' }}>
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0' }}>
-              <path d="M22 10.5V12C22 16.714 22 19.071 20.535 20.535C19.071 22 16.714 22 12 22C7.286 22 4.929 22 3.464 20.535C2 19.071 2 16.714 2 12C2 7.286 2 4.929 3.464 3.464C4.929 2 7.286 2 12 2H13.5" fill="none" stroke="#747474" strokeWidth="1.75" strokeLinecap="round" />
-              <path d="M16.652 3.455L17.301 2.806C18.376 1.731 20.119 1.731 21.194 2.806C22.269 3.881 22.269 5.624 21.194 6.699L20.545 7.348M16.652 3.455C16.652 3.455 16.733 4.834 17.95 6.05C19.166 7.267 20.545 7.348 20.545 7.348M16.652 3.455L10.687 9.42C10.283 9.824 10.081 10.026 9.907 10.249C9.702 10.511 9.527 10.796 9.383 11.097C9.262 11.351 9.172 11.623 8.991 12.165L8.412 13.9M8.412 13.9L8.038 15.023C7.949 15.29 8.019 15.584 8.217 15.783C8.416 15.981 8.71 16.051 8.977 15.962L10.1 15.588L11.835 15.009C12.377 14.828 12.649 14.738 12.903 14.617C13.204 14.473 13.489 14.297 13.751 14.093C13.974 13.919 14.176 13.717 14.58 13.313L20.545 7.348M10.1 15.588L8.412 13.9" fill="none" stroke="#747474" strokeWidth="1.75" strokeLinecap="round" />
-            </svg>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // frozen-config ThreadList: ["Priority (2)", "children: ReactNode", {"drop": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], "slots": {"0": "{children}"}}]
 /** 1NEM-1 0.0.4.1.2.0 */
 export function ThreadList({ children }: { children: ReactNode }) {

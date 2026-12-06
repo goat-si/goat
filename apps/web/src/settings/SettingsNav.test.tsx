@@ -3,19 +3,21 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  SETTINGS_ABOUT_PATH,
   SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
-  SETTINGS_CHANNELS_PATH,
+  SETTINGS_BOTS_CHANNELS_PATH,
   SETTINGS_GENERAL_PATH,
   SETTINGS_MEMORY_PATH,
+  SETTINGS_MEMORY_STORAGE_PATH,
+  SETTINGS_PROJECTS_GIT_PATH,
   SETTINGS_ROUTINES_PATH,
   SETTINGS_SECRETS_PATH,
+  SETTINGS_SECURITY_SYSTEM_PATH,
   SETTINGS_SNAP_SHOT_PATH,
   SETTINGS_SOURCE_CONTROL_PATH,
   SETTINGS_VOICE_PATH,
 } from "./SettingsMode.tsx";
-import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav, settingsSection } from "./SettingsNav.tsx";
+import { SETTINGS_FLEET_JUMP_PATH, SETTINGS_GROUPS, SettingsNav, searchSettingsNav, settingsSection } from "./SettingsNav.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import koCatalog from "../i18n/translations/ko.json";
@@ -61,14 +63,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("SettingsNav keyword search & Planned badge", () => {
-  it("shows a neutral Memory review badge only when a proposal is pending", () => {
+describe("SettingsNav 4-group · 10-page navigation & unified keyword search", () => {
+  it("shows a neutral Memory review badge on Memory & Storage only when a proposal is pending", () => {
     const host = render(createElement(SettingsNav, {
       path: SETTINGS_GENERAL_PATH,
       onOpen: () => {},
       memoryReviewPending: true,
     }));
-    const badge = host.querySelector<HTMLElement>('[data-settings-section="/settings/memory"] [data-settings-memory-review]');
+    const badge = host.querySelector<HTMLElement>(
+      `[data-settings-section="${SETTINGS_MEMORY_STORAGE_PATH}"] [data-settings-memory-review]`,
+    );
     expect(badge?.textContent).toBe("Review");
     expect(badge?.getAttribute("style") ?? "").not.toContain("danger");
   });
@@ -78,9 +82,9 @@ describe("SettingsNav keyword search & Planned badge", () => {
     expect(searchSettingsNav("snooze").some((i) => i.id === "general-snooze-options" && i.path === SETTINGS_GENERAL_PATH)).toBe(true);
     expect(searchSettingsNav("worktree").some((i) => i.id === "storage-worktrees")).toBe(true);
     expect(searchSettingsNav("diff").some((i) => i.id === "general-diff-layout")).toBe(true);
-    expect(searchSettingsNav("sound").some((i) => i.path === "/settings/notifications")).toBe(true);
-    expect(searchSettingsNav("licenses").some((i) => i.id === "open-source-licenses" && i.path === SETTINGS_ABOUT_PATH)).toBe(true);
-    expect(searchSettingsNav("memory").some((i) => i.path === SETTINGS_MEMORY_PATH)).toBe(true);
+    expect(searchSettingsNav("sound").some((i) => i.path === SETTINGS_GENERAL_PATH && i.targetId === "notifications")).toBe(true);
+    expect(searchSettingsNav("licenses").some((i) => i.id === "open-source-licenses" && i.path === SETTINGS_SECURITY_SYSTEM_PATH)).toBe(true);
+    expect(searchSettingsNav("memory").some((i) => i.path === SETTINGS_MEMORY_STORAGE_PATH)).toBe(true);
   });
 
   it("supports ArrowDown / ArrowUp / Enter navigation in the sidebar search listbox and clears search on activate", () => {
@@ -98,14 +102,12 @@ describe("SettingsNav keyword search & Planned badge", () => {
     expect(options[0]?.getAttribute("aria-selected")).toBe("true");
     expect(options[1]?.getAttribute("aria-selected")).toBe("false");
 
-    // ArrowDown moves selection to option 1.
     act(() => {
       input.dispatchEvent(keyDown("ArrowDown"));
     });
     expect(options[0]?.getAttribute("aria-selected")).toBe("false");
     expect(options[1]?.getAttribute("aria-selected")).toBe("true");
 
-    // ArrowUp moves back to option 0, and another ArrowUp wraps to the last option.
     act(() => {
       input.dispatchEvent(keyDown("ArrowUp"));
     });
@@ -116,34 +118,29 @@ describe("SettingsNav keyword search & Planned badge", () => {
     });
     expect(options.at(-1)?.getAttribute("aria-selected")).toBe("true");
 
-    // Move back to Prompt font (which is an advanced typography target) and hit Enter.
     const promptIndex = options.findIndex((btn) => btn.getAttribute("data-settings-search-result") === "prompt-font");
     expect(promptIndex).toBeGreaterThanOrEqual(0);
     act(() => {
       options[promptIndex]!.click();
     });
-    expect(onOpen).toHaveBeenCalledWith(SETTINGS_APPEARANCE_PATH);
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_APPEARANCE_PATH, "#prompt-font");
     expect(localStorage.getItem("goat:typography-advanced")).toBe("true");
     expect(input.value).toBe("");
   });
 
-  it("shows empty status when no setting matches and keeps Memory and Snapshots live without Planned badges", () => {
+  it("shows empty status when no setting matches and keeps Memory & Storage and Snapshots live without Planned badges", () => {
     const onOpen = vi.fn();
     const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
 
-    expect(settingsSection(SETTINGS_MEMORY_PATH)?.live).toBe(true);
-    expect(settingsSection(SETTINGS_SNAP_SHOT_PATH)?.live).toBe(true);
+    expect(settingsSection(SETTINGS_MEMORY_PATH)?.path).toBe(SETTINGS_MEMORY_STORAGE_PATH);
+    expect(settingsSection(SETTINGS_SNAP_SHOT_PATH)?.path).toBe(SETTINGS_GENERAL_PATH);
 
-    const memoryBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_MEMORY_PATH}"]`);
+    const memoryBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_MEMORY_STORAGE_PATH}"]`);
     expect(memoryBtn).not.toBeNull();
     expect(memoryBtn?.querySelector("[data-settings-planned]")).toBeNull();
 
-    const snapshotBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_SNAP_SHOT_PATH}"]`);
-    expect(snapshotBtn).not.toBeNull();
-    expect(snapshotBtn?.querySelector("[data-settings-planned]")).toBeNull();
-
-    expect(searchSettingsNav("snapshot").some((i) => i.path === SETTINGS_SNAP_SHOT_PATH)).toBe(true);
-    expect(searchSettingsNav("screenshot").some((i) => i.path === SETTINGS_SNAP_SHOT_PATH)).toBe(true);
+    expect(searchSettingsNav("snapshot").some((i) => i.targetId === "snapshots")).toBe(true);
+    expect(searchSettingsNav("screenshot").some((i) => i.targetId === "snapshots")).toBe(true);
 
     const input = host.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')!;
     act(() => {
@@ -152,44 +149,43 @@ describe("SettingsNav keyword search & Planned badge", () => {
     expect(host.querySelector('[role="status"]')?.textContent).toBe("No setting matches.");
   });
 
-  it("includes live Source Control and Channels nav sections, keeps a single Machines item, and indexes search keywords", () => {
+  it("groups Projects & Git, Bots & Channels, and Fleet & Devices cleanly and indexes cross-domain keywords", () => {
     const onOpen = vi.fn();
-    const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
+    const onOpenFleet = vi.fn();
+    const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen, onOpenFleet }));
 
-    const machinesGroup = SETTINGS_GROUPS.find((g) => g.label === "Machines");
-    expect(machinesGroup?.sections.map((s) => s.path)).toEqual(["/settings/machines"]);
+    const systemGroup = SETTINGS_GROUPS.find((g) => g.label === "System");
+    expect(systemGroup?.sections.map((s) => s.path)).toContain(SETTINGS_FLEET_JUMP_PATH);
 
-    expect(settingsSection(SETTINGS_SOURCE_CONTROL_PATH)?.live).toBe(true);
-    expect(settingsSection(SETTINGS_CHANNELS_PATH)?.live).toBe(true);
+    expect(settingsSection(SETTINGS_SOURCE_CONTROL_PATH)?.path).toBe(SETTINGS_PROJECTS_GIT_PATH);
+    expect(settingsSection(SETTINGS_BOTS_CHANNELS_PATH)?.live).toBe(true);
 
-    const scBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_SOURCE_CONTROL_PATH}"]`);
-    expect(scBtn).not.toBeNull();
-    expect(scBtn?.querySelector("[data-settings-planned]")).toBeNull();
+    const pgBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_PROJECTS_GIT_PATH}"]`);
+    expect(pgBtn).not.toBeNull();
+    const bcBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_BOTS_CHANNELS_PATH}"]`);
+    expect(bcBtn).not.toBeNull();
+    const fleetBtn = host.querySelector<HTMLButtonElement>(`[data-settings-jump="fleet"]`);
+    expect(fleetBtn).not.toBeNull();
 
-    const chBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_CHANNELS_PATH}"]`);
-    expect(chBtn).not.toBeNull();
-    expect(chBtn?.querySelector("[data-settings-planned]")).toBeNull();
-
-    expect(searchSettingsNav("source control").some((i) => i.path === SETTINGS_SOURCE_CONTROL_PATH)).toBe(true);
-    expect(searchSettingsNav("github").some((i) => i.path === SETTINGS_SOURCE_CONTROL_PATH)).toBe(true);
-    expect(searchSettingsNav("slack").some((i) => i.path === SETTINGS_CHANNELS_PATH)).toBe(true);
-    expect(searchSettingsNav("telegram").some((i) => i.path === SETTINGS_CHANNELS_PATH)).toBe(true);
-    expect(searchSettingsNav("discord").some((i) => i.path === SETTINGS_CHANNELS_PATH)).toBe(true);
-    expect(searchSettingsNav("relay").some((i) => i.id === "machines-relay" && i.path === "/settings/machines")).toBe(true);
-    expect(searchSettingsNav("voters").some((i) => i.id === "machines-home" && i.path === "/settings/machines")).toBe(true);
-
-    act(() => {
-      scBtn?.click();
-    });
-    expect(onOpen).toHaveBeenCalledWith(SETTINGS_SOURCE_CONTROL_PATH);
+    expect(searchSettingsNav("source control").some((i) => i.path === SETTINGS_PROJECTS_GIT_PATH || i.path === SETTINGS_SOURCE_CONTROL_PATH)).toBe(true);
+    expect(searchSettingsNav("github").some((i) => i.path === SETTINGS_PROJECTS_GIT_PATH || i.path === SETTINGS_SOURCE_CONTROL_PATH)).toBe(true);
+    expect(searchSettingsNav("slack").some((i) => i.path === SETTINGS_BOTS_CHANNELS_PATH)).toBe(true);
+    expect(searchSettingsNav("telegram").some((i) => i.path === SETTINGS_BOTS_CHANNELS_PATH)).toBe(true);
+    expect(searchSettingsNav("discord").some((i) => i.path === SETTINGS_BOTS_CHANNELS_PATH)).toBe(true);
+    expect(searchSettingsNav("relay").some((i) => i.id === "machines-relay")).toBe(true);
+    expect(searchSettingsNav("voters").some((i) => i.id === "machines-home")).toBe(true);
 
     act(() => {
-      chBtn?.click();
+      pgBtn?.click();
+      bcBtn?.click();
+      fleetBtn?.click();
     });
-    expect(onOpen).toHaveBeenCalledWith(SETTINGS_CHANNELS_PATH);
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_PROJECTS_GIT_PATH);
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_BOTS_CHANNELS_PATH);
+    expect(onOpenFleet).toHaveBeenCalledTimes(1);
   });
 
-  it("includes live Account nav section in General and indexes account and sign-in search keywords", () => {
+  it("includes live Account nav section in App and indexes account and sign-in search keywords", () => {
     const onOpen = vi.fn();
     const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
 
@@ -218,65 +214,35 @@ describe("SettingsNav keyword search & Planned badge", () => {
     expect(host.querySelectorAll('button[role="switch"]').length).toBe(0);
   });
 
-  it("mounts Security & Access > Secrets and Automation > Routines as live sections with search and KO labels", () => {
+  it("mounts Security & System in System group and indexes secrets, routines, and voice in KO and EN", async () => {
     const onOpen = vi.fn();
     const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
 
-    const securityGroup = SETTINGS_GROUPS.find((g) => g.label === "Security & Access");
-    expect(securityGroup?.sections.map((s) => s.path)).toEqual([SETTINGS_SECRETS_PATH]);
+    expect(settingsSection(SETTINGS_SECRETS_PATH)?.path).toBe(SETTINGS_SECURITY_SYSTEM_PATH);
+    expect(settingsSection(SETTINGS_VOICE_PATH)?.path).toBe(SETTINGS_GENERAL_PATH);
 
-    const automationGroup = SETTINGS_GROUPS.find((g) => g.label === "Automation");
-    expect(automationGroup?.sections.map((s) => s.path)).toEqual([SETTINGS_ROUTINES_PATH]);
-
-    expect(settingsSection(SETTINGS_SECRETS_PATH)?.live).toBe(true);
-    expect(settingsSection(SETTINGS_ROUTINES_PATH)?.live).toBe(true);
-
-    const secretsBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_SECRETS_PATH}"]`);
-    expect(secretsBtn).not.toBeNull();
-    expect(secretsBtn?.querySelector("[data-settings-planned]")).toBeNull();
-
-    const routinesBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_ROUTINES_PATH}"]`);
-    expect(routinesBtn).not.toBeNull();
-    expect(routinesBtn?.querySelector("[data-settings-planned]")).toBeNull();
+    const secBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_SECURITY_SYSTEM_PATH}"]`);
+    expect(secBtn).not.toBeNull();
 
     expect(searchSettingsNav("secrets").some((i) => i.path === SETTINGS_SECRETS_PATH)).toBe(true);
     expect(searchSettingsNav("vault").some((i) => i.path === SETTINGS_SECRETS_PATH)).toBe(true);
     expect(searchSettingsNav("routines").some((i) => i.path === SETTINGS_ROUTINES_PATH)).toBe(true);
-    expect(searchSettingsNav("automation").some((i) => i.path === SETTINGS_ROUTINES_PATH)).toBe(true);
+    expect(searchSettingsNav("voice").some((i) => i.targetId === "voice" || i.path === SETTINGS_VOICE_PATH)).toBe(true);
+    expect(searchSettingsNav("dictation").some((i) => i.targetId === "voice" || i.path === SETTINGS_VOICE_PATH)).toBe(true);
 
     act(() => {
-      secretsBtn?.click();
-      routinesBtn?.click();
+      secBtn?.click();
     });
-    expect(onOpen).toHaveBeenCalledWith(SETTINGS_SECRETS_PATH);
-    expect(onOpen).toHaveBeenCalledWith(SETTINGS_ROUTINES_PATH);
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_SECURITY_SYSTEM_PATH);
 
+    await loadWebLocale("ko");
     act(() => {
       setWebLocaleForTest("ko");
     });
-    expect(host.textContent).toContain("보안 및 접근");
-    expect(host.textContent).toContain("시크릿");
-    expect(host.textContent).toContain("자동화");
-    expect(host.textContent).toContain("루틴");
-  });
-
-  it("includes live Voice nav section under General and indexes voice/dictation/microphone keywords", () => {
-    const onOpen = vi.fn();
-    const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
-
-    expect(settingsSection(SETTINGS_VOICE_PATH)?.live).toBe(true);
-    const voiceBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_VOICE_PATH}"]`);
-    expect(voiceBtn).not.toBeNull();
-    expect(voiceBtn?.querySelector("[data-settings-planned]")).toBeNull();
-
-    expect(searchSettingsNav("voice").some((i) => i.path === SETTINGS_VOICE_PATH)).toBe(true);
-    expect(searchSettingsNav("dictation").some((i) => i.path === SETTINGS_VOICE_PATH)).toBe(true);
-    expect(searchSettingsNav("microphone").some((i) => i.path === SETTINGS_VOICE_PATH)).toBe(true);
-
-    act(() => {
-      voiceBtn?.click();
-    });
-    expect(onOpen).toHaveBeenCalledWith(SETTINGS_VOICE_PATH);
+    expect(host.textContent).toContain(koCatalog["settings.group.app"]);
+    expect(host.textContent).toContain(koCatalog["settings.group.workspace"]);
+    expect(host.textContent).toContain(koCatalog["settings.section.securitySystem"]);
+    expect(host.textContent).toContain(koCatalog["settings.section.fleetDevices"]);
   });
 
   it("renders localized search result titles and section subtitles in Korean", async () => {

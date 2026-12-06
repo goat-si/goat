@@ -153,7 +153,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   const fromItem = (item: TurnItem, seq: number): NativeAgentRecord | null => {
     if (!isKnownTurnItem(item) || item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== parentId) return null
     return { epoch: epoch!, nativeKey: keyOf(item.driver, item.subagentId), itemId: item.id, runId: item.runId, ordinal: item.ordinal, driver: item.driver, subagentId: item.subagentId,
-      childThreadId: item.childThreadId, status: item.status, title: item.title, task: item.prompt, provider: item.providerInstanceId, model: null, summary: item.result ?? item.progress ?? null,
+      childThreadId: item.childThreadId, status: item.status, title: item.title, task: item.prompt, provider: item.providerInstanceId, model: item.model ?? null, summary: item.result ?? item.progress ?? null,
       firstSeq: seq, lastSeq: seq, firstAt: time(item.startedAt) ?? time(item.updatedAt) ?? 0, lastAt: time(item.updatedAt) ?? 0 }
   }
   if (valid) for (const line of view!.lines) if (line.type === 'item.completed') {

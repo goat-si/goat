@@ -1,39 +1,293 @@
-// Settings paths GOAT 2 uses: Providers (providers/ProvidersMode.tsx, boards 1PBB-2 and siblings) and a bot's settings
-// (providers/BotSettings.tsx, board 1QYE-2). v1-style links (?instanceId=) keep working through settingsSearch.
-export const SETTINGS_PROVIDERS_PATH = "/settings/providers";
-export const SETTINGS_GOAT_BOT_PATH = "/settings/goat-bot";
-/** Settings > Skills & MCP: GlobalSkills, external MCP servers, and AgentToolsSettings (W4-3). */
-export const SETTINGS_INTEGRATIONS_PATH = "/settings/integrations";
-/** Settings > General: v1's tool-call visibility row (P3-R, v1/seam/goat2/GeneralSettingsScreen.tsx). */
+// Canonical 4-group · 10-page Settings paths + permanent redirects for all 24 legacy routes (IA-RULE-02).
+import type { UiState } from "../ui-state/uiState.ts";
+
+// Canonical 10 Settings pages (4 groups):
+// App (3): General, Appearance, Account
 export const SETTINGS_GENERAL_PATH = "/settings/general";
-/** Settings > Account: GOAT account sign-in, local-only mode, and connected device summary. */
-export const SETTINGS_ACCOUNT_PATH = "/settings/account";
-/** Settings > Appearance: reactive theme mode, contrast, diff colors, typography, and motion (Wave 6-W3). */
 export const SETTINGS_APPEARANCE_PATH = "/settings/appearance";
-/** Settings > Computer use: helper status, macOS permissions guide/recovery, and C5-47 Allowed Apps (Lane C). */
+export const SETTINGS_ACCOUNT_PATH = "/settings/account";
+// Agents (3): Providers, Bots & Channels, Skills & MCP
+export const SETTINGS_PROVIDERS_PATH = "/settings/providers";
+export const SETTINGS_BOTS_CHANNELS_PATH = "/settings/bots-channels";
+export const SETTINGS_SKILLS_MCP_PATH = "/settings/skills-mcp";
+// Workspace (2): Projects & Git, Memory & Storage
+export const SETTINGS_PROJECTS_GIT_PATH = "/settings/projects-git";
+export const SETTINGS_MEMORY_STORAGE_PATH = "/settings/memory-storage";
+// System (2 + jump to Fleet): Computer Use, Security & System
 export const SETTINGS_COMPUTER_USE_PATH = "/settings/computer-use";
-/** Settings > Devices: simulator support, agent device access and per-project overrides (GOAT 1 Integrations › Devices). */
+export const SETTINGS_SECURITY_SYSTEM_PATH = "/settings/security-system";
+
+// Legacy paths preserved as constants for permanent redirects and backward compatibility.
+export const SETTINGS_GOAT_BOT_PATH = "/settings/goat-bot";
+export const SETTINGS_INTEGRATIONS_PATH = "/settings/integrations";
 export const SETTINGS_DEVICES_PATH = "/settings/devices";
-/** Settings > Shortcuts: verbatim GOAT 1 KeybindingsSettingsPanel (Wave 6-W4). */
 export const SETTINGS_KEYBINDINGS_PATH = "/settings/keybindings";
-/** Settings > Voice: local speech capability status, installed models, and dictation preferences. */
+export const SETTINGS_SHORTCUTS_PATH = "/settings/shortcuts";
 export const SETTINGS_VOICE_PATH = "/settings/voice";
-/** Settings > Archived threads: v1's archived thread list with Unarchive (P5-T, settings/ArchivedThreadsPage.tsx). */
 export const SETTINGS_ARCHIVED_PATH = "/settings/archived";
-/** Settings > SnapShots: macOS screen snapshot shortcut, permissions, and context settings (S4-08). */
 export const SETTINGS_SNAP_SHOT_PATH = "/settings/snap-shot";
 export const SETTINGS_PROJECTS_PATH = "/settings/projects";
-/** Settings > Source Control: forge provider discovery, worktree base ref, and Git/PR defaults. */
 export const SETTINGS_SOURCE_CONTROL_PATH = "/settings/source-control";
-/** Settings > Channels: messaging channel connectors (Slack, Telegram, Discord) and bot routing. */
 export const SETTINGS_CHANNELS_PATH = "/settings/channels";
-/** Settings > Storage: worktree retention, cleanup preview panel, and manual cleanup (Neon W8). */
 export const SETTINGS_STORAGE_PATH = "/settings/storage";
-/** Settings > Memory: markdown memory browser/editor, storage budget, and multi-device sync status (Lane MS-W). */
 export const SETTINGS_MEMORY_PATH = "/settings/memory";
-/** Settings > Developer: live client & host diagnostics with redacted JSON copy (#6D). */
 export const SETTINGS_DEVELOPER_PATH = "/settings/developer";
 export const SETTINGS_ABOUT_PATH = "/settings/about";
 export const SETTINGS_SECRETS_PATH = "/settings/secrets";
 export const SETTINGS_ROUTINES_PATH = "/settings/routines";
+export const SETTINGS_NOTIFICATIONS_LEGACY_PATH = "/settings/notifications";
+export const SETTINGS_PERMISSIONS_LEGACY_PATH = "/settings/permissions";
+export const SETTINGS_MACHINES_LEGACY_PATH = "/settings/machines";
 
+export type CanonicalSettingsPath =
+  | typeof SETTINGS_GENERAL_PATH
+  | typeof SETTINGS_APPEARANCE_PATH
+  | typeof SETTINGS_ACCOUNT_PATH
+  | typeof SETTINGS_PROVIDERS_PATH
+  | typeof SETTINGS_BOTS_CHANNELS_PATH
+  | typeof SETTINGS_SKILLS_MCP_PATH
+  | typeof SETTINGS_PROJECTS_GIT_PATH
+  | typeof SETTINGS_MEMORY_STORAGE_PATH
+  | typeof SETTINGS_COMPUTER_USE_PATH
+  | typeof SETTINGS_SECURITY_SYSTEM_PATH;
+
+export type GeneralSettingsTab = "general" | "notifications" | "shortcuts";
+export type MemoryStorageTab = "memory" | "storage" | "archived";
+export type SecuritySystemTab = "secrets" | "os-permissions" | "developer" | "about";
+
+export type ResolvedSettingsRoute =
+  | { readonly kind: "redirect-mode"; readonly patch: Partial<UiState> }
+  | {
+      readonly kind: "settings";
+      readonly canonicalPath: CanonicalSettingsPath;
+      readonly tab?: string;
+      readonly anchor?: string;
+      readonly search: Record<string, string>;
+      readonly redirected: boolean;
+    };
+
+/** Preserve ?scopeMachine= across any Settings search transition. */
+export function withPreservedScope(
+  currentSearch: Readonly<Record<string, string>> | undefined,
+  extra: Readonly<Record<string, string>> = {},
+): Record<string, string> {
+  const scopeMachine = currentSearch?.scopeMachine;
+  return scopeMachine ? { scopeMachine, ...extra } : { ...extra };
+}
+
+function cleanHash(hash?: string): string {
+  if (!hash) return "";
+  return hash.startsWith("#") ? hash.slice(1) : hash;
+}
+
+function resolveGeneralTab(search?: Readonly<Record<string, string>>, hash?: string): GeneralSettingsTab {
+  const tab = search?.tab;
+  if (tab === "notifications" || tab === "shortcuts" || tab === "general") return tab;
+  const h = cleanHash(hash);
+  if (h === "notifications" || h === "thread-notifications") return "notifications";
+  if (h === "shortcuts" || h === "keybindings" || h === "voice" || h === "snapshots" || h === "snap-shot") {
+    return "shortcuts";
+  }
+  return "general";
+}
+
+function resolveMemoryStorageTab(search?: Readonly<Record<string, string>>, hash?: string): MemoryStorageTab {
+  const tab = search?.tab;
+  if (tab === "memory" || tab === "storage" || tab === "archived") return tab;
+  const h = cleanHash(hash);
+  if (h === "storage" || h.startsWith("storage-")) return "storage";
+  if (h === "archived") return "archived";
+  return "memory";
+}
+
+function resolveSecuritySystemTab(search?: Readonly<Record<string, string>>, hash?: string): SecuritySystemTab {
+  const tab = search?.tab;
+  if (tab === "secrets" || tab === "os-permissions" || tab === "developer" || tab === "about") return tab;
+  const h = cleanHash(hash);
+  if (h === "os-permissions" || h === "permissions") return "os-permissions";
+  if (h === "developer" || h === "diagnostics") return "developer";
+  if (h === "about" || h === "app-version" || h === "app-updates" || h === "open-source-licenses") return "about";
+  return "secrets";
+}
+
+/**
+ * Permanently resolves any canonical or legacy `/settings/*` path into either a top-level mode redirect
+ * (Fleet, Fleet Devices, Routines) or a canonical 10-page Settings destination with preserved search & scopeMachine.
+ */
+export function resolveSettingsRoute(
+  rawPath: string | undefined,
+  rawSearch?: Readonly<Record<string, string>>,
+  rawHash?: string,
+): ResolvedSettingsRoute {
+  const path = (rawPath ?? SETTINGS_GENERAL_PATH).replace(/\/+$/, "") || SETTINGS_GENERAL_PATH;
+  const search: Record<string, string> = rawSearch ? { ...rawSearch } : {};
+  const hashAnchor = cleanHash(rawHash);
+
+  // Mode redirects (Dual-Home elimination: Machines/Devices -> Fleet, Routines -> Routines rail)
+  // Always reset settingsPath back to General so subsequent Cmd+, / Settings clicks never loop.
+  if (path === SETTINGS_MACHINES_LEGACY_PATH || path === "/settings/connections") {
+    return { kind: "redirect-mode", patch: { mode: "fleet", fleetTab: "table", settingsPath: SETTINGS_GENERAL_PATH } };
+  }
+  if (path === SETTINGS_DEVICES_PATH) {
+    return { kind: "redirect-mode", patch: { mode: "fleet", fleetTab: "devices", settingsPath: SETTINGS_GENERAL_PATH } };
+  }
+  if (path === SETTINGS_ROUTINES_PATH || path === "/settings/scheduled-tasks") {
+    return { kind: "redirect-mode", patch: { mode: "routines", settingsPath: SETTINGS_GENERAL_PATH } };
+  }
+
+  // Group 1: App
+  if (path === "/settings" || path === SETTINGS_GENERAL_PATH) {
+    const tab = resolveGeneralTab(search, rawHash);
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_GENERAL_PATH,
+      tab,
+      ...(hashAnchor ? { anchor: hashAnchor } : {}),
+      search,
+      redirected: path !== SETTINGS_GENERAL_PATH,
+    };
+  }
+  if (path === SETTINGS_NOTIFICATIONS_LEGACY_PATH) {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_GENERAL_PATH,
+      tab: "notifications",
+      anchor: hashAnchor || "notifications",
+      search: { ...search, tab: "notifications" },
+      redirected: true,
+    };
+  }
+  if (path === SETTINGS_KEYBINDINGS_PATH || path === SETTINGS_SHORTCUTS_PATH) {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_GENERAL_PATH,
+      tab: "shortcuts",
+      anchor: hashAnchor || "shortcuts",
+      search: { ...search, tab: "shortcuts" },
+      redirected: true,
+    };
+  }
+  if (path === SETTINGS_VOICE_PATH) {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_GENERAL_PATH,
+      tab: "shortcuts",
+      anchor: hashAnchor || "voice",
+      search: { ...search, tab: "shortcuts" },
+      redirected: true,
+    };
+  }
+  if (path === SETTINGS_SNAP_SHOT_PATH || path === "/settings/snapshots" || path === "/settings/snapshot") {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_GENERAL_PATH,
+      tab: "shortcuts",
+      anchor: hashAnchor || "snapshots",
+      search: { ...search, tab: "shortcuts" },
+      redirected: true,
+    };
+  }
+  if (path === SETTINGS_APPEARANCE_PATH) {
+    return { kind: "settings", canonicalPath: SETTINGS_APPEARANCE_PATH, search, redirected: false };
+  }
+  if (path === SETTINGS_ACCOUNT_PATH) {
+    return { kind: "settings", canonicalPath: SETTINGS_ACCOUNT_PATH, search, redirected: false };
+  }
+
+  // Group 2: Agents
+  if (path === SETTINGS_PROVIDERS_PATH) {
+    return { kind: "settings", canonicalPath: SETTINGS_PROVIDERS_PATH, search, redirected: false };
+  }
+  if (path === SETTINGS_BOTS_CHANNELS_PATH || path === SETTINGS_GOAT_BOT_PATH || path === SETTINGS_CHANNELS_PATH) {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_BOTS_CHANNELS_PATH,
+      ...(path === SETTINGS_CHANNELS_PATH && !search.channel ? { anchor: "channels" } : {}),
+      search,
+      redirected: path !== SETTINGS_BOTS_CHANNELS_PATH,
+    };
+  }
+  if (path === SETTINGS_SKILLS_MCP_PATH || path === SETTINGS_INTEGRATIONS_PATH) {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_SKILLS_MCP_PATH,
+      search,
+      redirected: path !== SETTINGS_SKILLS_MCP_PATH,
+    };
+  }
+
+  // Group 3: Workspace
+  if (path === SETTINGS_PROJECTS_GIT_PATH || path === SETTINGS_PROJECTS_PATH || path === SETTINGS_SOURCE_CONTROL_PATH) {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_PROJECTS_GIT_PATH,
+      ...(path === SETTINGS_SOURCE_CONTROL_PATH ? { anchor: hashAnchor || "source-control" } : hashAnchor ? { anchor: hashAnchor } : {}),
+      search,
+      redirected: path !== SETTINGS_PROJECTS_GIT_PATH,
+    };
+  }
+  if (
+    path === SETTINGS_MEMORY_STORAGE_PATH ||
+    path === SETTINGS_MEMORY_PATH ||
+    path === SETTINGS_STORAGE_PATH ||
+    path === SETTINGS_ARCHIVED_PATH
+  ) {
+    const tab: MemoryStorageTab =
+      path === SETTINGS_STORAGE_PATH
+        ? "storage"
+        : path === SETTINGS_ARCHIVED_PATH
+          ? "archived"
+          : path === SETTINGS_MEMORY_PATH
+            ? "memory"
+            : resolveMemoryStorageTab(search, rawHash);
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_MEMORY_STORAGE_PATH,
+      tab,
+      ...(hashAnchor ? { anchor: hashAnchor } : {}),
+      search: { ...search, tab },
+      redirected: path !== SETTINGS_MEMORY_STORAGE_PATH,
+    };
+  }
+
+  // Group 4: System
+  if (path === SETTINGS_COMPUTER_USE_PATH) {
+    return { kind: "settings", canonicalPath: SETTINGS_COMPUTER_USE_PATH, search, redirected: false };
+  }
+  if (
+    path === SETTINGS_SECURITY_SYSTEM_PATH ||
+    path === SETTINGS_SECRETS_PATH ||
+    path === SETTINGS_PERMISSIONS_LEGACY_PATH ||
+    path === SETTINGS_DEVELOPER_PATH ||
+    path === "/settings/diagnostics" ||
+    path === SETTINGS_ABOUT_PATH
+  ) {
+    const tab: SecuritySystemTab =
+      path === SETTINGS_PERMISSIONS_LEGACY_PATH
+        ? "os-permissions"
+        : path === SETTINGS_DEVELOPER_PATH || path === "/settings/diagnostics"
+          ? "developer"
+          : path === SETTINGS_ABOUT_PATH
+            ? "about"
+            : path === SETTINGS_SECRETS_PATH
+              ? "secrets"
+              : resolveSecuritySystemTab(search, rawHash);
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_SECURITY_SYSTEM_PATH,
+      tab,
+      ...(hashAnchor ? { anchor: hashAnchor } : {}),
+      search: { ...search, tab },
+      redirected: path !== SETTINGS_SECURITY_SYSTEM_PATH,
+    };
+  }
+
+  // Fallback: default cleanly to General instead of PlannedSettingsPage stub.
+  return {
+    kind: "settings",
+    canonicalPath: SETTINGS_GENERAL_PATH,
+    tab: "general",
+    search,
+    redirected: true,
+  };
+}

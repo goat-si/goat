@@ -179,14 +179,15 @@ afterEach(() => {
 });
 
 describe("Settings › Storage (Neon W8)", () => {
-  it("wires /settings/storage as live in SettingsNav, v1Navigation, and CommandPalette search while keeping Snapshots separate", () => {
+  it("wires /settings/storage to live Memory & Storage in SettingsNav, v1Navigation, and CommandPalette search while keeping Snapshots separate", () => {
     const storage = settingsSection(SETTINGS_STORAGE_PATH);
     expect(storage).not.toBeNull();
-    expect(storage?.label).toBe("Storage");
+    expect(storage?.path).toBe("/settings/memory-storage");
+    expect(storage?.label).toBe("Memory & Storage");
     expect(storage?.live).toBe(true);
 
-    const dataGroup = SETTINGS_GROUPS.find((g) => g.label === "Data");
-    expect(dataGroup?.sections.map((s) => s.path)).toContain(SETTINGS_STORAGE_PATH);
+    const workspaceGroup = SETTINGS_GROUPS.find((g) => g.label === "Workspace");
+    expect(workspaceGroup?.sections.map((s) => s.path)).toContain("/settings/memory-storage");
     expect(settingsSection("/settings/snap-shot")?.live).toBe(true);
 
     const navPatch = resolveV1Navigation(

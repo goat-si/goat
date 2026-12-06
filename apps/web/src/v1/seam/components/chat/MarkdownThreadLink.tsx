@@ -21,7 +21,10 @@ import type { HostClient } from "../../../../host/client.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment.ts";
+import { ContextChip, ContextChipLabel } from "../../../components/ContextChip.tsx";
+import { MessagesSquareIcon } from "../../../components/solar";
 import { toastManager } from "../../../components/ui/toast.tsx";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip.tsx";
 import {
   CONVERSATION_UNLINKED_TOAST_TITLE,
   resolveConversationLink,
@@ -109,19 +112,37 @@ function MarkdownStandardThreadLink(props: {
     });
   };
 
+  const remoteHost = scoped?.host ?? parts?.nodeId;
+  const tooltipLabel = remoteHost
+    ? `${t("chat.openThread", { title })} · ${remoteHost}`
+    : t("chat.openThread", { title });
+
   return (
-    <button
-      type="button"
-      data-markdown-thread-link={resolvedId}
-      data-markdown-thread-host={scoped?.host ?? parts?.nodeId}
-      data-markdown-copy={copyMarkdown}
-      title={t("chat.openThread", { title })}
-      aria-busy={locating || undefined}
-      onClick={handleOpen}
-      className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[0.88em] font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring align-baseline"
-    >
-      <span className="min-w-0 truncate">{title}</span>
-    </button>
+    <Tooltip>
+      <TooltipTrigger
+        data-slot="context-chip"
+        render={
+          <ContextChip
+            kind="thread"
+            render={
+              <button
+                type="button"
+                data-markdown-thread-link={resolvedId}
+                data-markdown-thread-host={remoteHost}
+                data-markdown-copy={copyMarkdown}
+                aria-label={tooltipLabel}
+                aria-busy={locating || undefined}
+                onClick={handleOpen}
+              />
+            }
+          />
+        }
+      >
+        <MessagesSquareIcon aria-hidden="true" />
+        <ContextChipLabel>{title}</ContextChipLabel>
+      </TooltipTrigger>
+      <TooltipPopup side="top">{tooltipLabel}</TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -215,32 +236,29 @@ function MarkdownConversationLink(props: {
   };
 
   return (
-    <button
-      type="button"
-      data-markdown-conversation-link={props.conversationId}
-      data-markdown-copy={copyMarkdown}
-      title={tooltip}
-      onClick={handleOpen}
-      className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[0.88em] font-medium text-foreground transition-colors hover:border-border hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring align-baseline"
-    >
-      <svg
-        width="12"
-        height="12"
-        viewBox="0 0 16 16"
-        fill="none"
-        aria-hidden="true"
-        className="shrink-0 text-muted-foreground"
+    <Tooltip>
+      <TooltipTrigger
+        data-slot="context-chip"
+        render={
+          <ContextChip
+            kind="thread"
+            render={
+              <button
+                type="button"
+                data-markdown-conversation-link={props.conversationId}
+                data-markdown-copy={copyMarkdown}
+                aria-label={tooltip}
+                onClick={handleOpen}
+              />
+            }
+          />
+        }
       >
-        <path
-          d="M2.5 3.75A1.75 1.75 0 0 1 4.25 2h7.5A1.75 1.75 0 0 1 13.5 3.75v5.5A1.75 1.75 0 0 1 11.75 11H6.5l-3 2.5V11H4.25A1.75 1.75 0 0 1 2.5 9.25v-5.5Z"
-          stroke="currentColor"
-          strokeWidth="1.3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-      <span className="min-w-0 truncate">{displayLabel}</span>
-    </button>
+        <MessagesSquareIcon aria-hidden="true" />
+        <ContextChipLabel>{displayLabel}</ContextChipLabel>
+      </TooltipTrigger>
+      <TooltipPopup side="top">{tooltip}</TooltipPopup>
+    </Tooltip>
   );
 }
 

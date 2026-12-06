@@ -37,7 +37,7 @@ function RelativeTime({ timestamp }: { readonly timestamp: string }) {
 }
 
 // v1 pullRequestPresentation.tsx PullRequestActorAvatar.
-function PullRequestActorAvatar({
+export function PullRequestActorAvatar({
   actor,
   className,
 }: {
@@ -45,17 +45,19 @@ function PullRequestActorAvatar({
   readonly className?: string;
 }) {
   const login = actor?.login ?? "ghost";
+  const label = actor?.name?.trim() || login;
   const avatarUrl = actor?.avatarUrl ?? null;
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
   return avatarUrl === null || failedAvatarUrl === avatarUrl ? (
     <span
       aria-hidden
+      data-pr-actor-avatar="fallback"
       className={cn(
-        "flex size-4 shrink-0 items-center justify-center rounded-full bg-muted text-3xs font-medium text-muted-foreground",
+        "flex size-4 shrink-0 items-center justify-center rounded-full border border-border/70 bg-muted text-3xs font-medium text-muted-foreground",
         className,
       )}
     >
-      {[...login][0]?.toUpperCase()}
+      {[...label][0]?.toUpperCase()}
     </span>
   ) : (
     <img
@@ -63,9 +65,45 @@ function PullRequestActorAvatar({
       alt=""
       src={avatarUrl}
       loading="lazy"
-      className={cn("size-4 shrink-0 rounded-full bg-muted object-cover", className)}
+      data-pr-actor-avatar="image"
+      className={cn("size-4 shrink-0 rounded-full border border-border/50 bg-muted object-cover", className)}
       onError={() => setFailedAvatarUrl(avatarUrl)}
     />
+  );
+}
+
+function normalizeLabelHex(color: string | null | undefined): string | null {
+  if (!color) return null;
+  const trimmed = color.trim().replace(/^#/u, "");
+  if (/^[0-9a-f]{6}$/iu.test(trimmed) || /^[0-9a-f]{3}$/iu.test(trimmed)) {
+    return `#${trimmed}`;
+  }
+  return null;
+}
+
+export function PullRequestLabelChip({
+  label,
+  className,
+}: {
+  readonly label: { readonly name: string; readonly color: string | null };
+  readonly className?: string;
+}) {
+  const dotHex = normalizeLabelHex(label.color);
+  return (
+    <span
+      data-pr-label-chip={label.name}
+      className={cn(
+        "inline-flex max-w-36 shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-2xs font-medium leading-none text-foreground/90",
+        className,
+      )}
+    >
+      <span
+        aria-hidden
+        className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
+        style={dotHex ? { backgroundColor: dotHex } : undefined}
+      />
+      <span className="truncate">{label.name}</span>
+    </span>
   );
 }
 
@@ -78,19 +116,34 @@ function actorTooltip(actor: PullRequestActor | null): string {
 function PullRequestActorLabel({
   actor,
   variant = "label",
+  showDisplayName = false,
+  avatarClassName,
 }: {
   readonly actor: PullRequestActor | null;
   readonly variant?: "label" | "avatar";
+  readonly showDisplayName?: boolean;
+  readonly avatarClassName?: string;
 }) {
   const login = actor?.login ?? "ghost";
+  const displayName = actor?.name?.trim() || null;
+  const hasDistinctName = showDisplayName && displayName !== null && displayName.toLowerCase() !== login.toLowerCase();
   return (
     <Tooltip>
       <TooltipTrigger render={<span className="flex min-w-0 shrink" />}>
-        <span className={cn("flex min-w-0 items-baseline", variant === "label" && "gap-1.5")}>
-          <PullRequestActorAvatar actor={actor} className="self-center" />
-          <span className={variant === "label" ? "truncate font-medium text-foreground" : "sr-only"}>
-            {login}
-          </span>
+        <span className={cn("flex min-w-0 items-center", variant === "label" && "gap-1.5")}>
+          <PullRequestActorAvatar actor={actor} className={cn("self-center", avatarClassName)} />
+          {variant === "label" ? (
+            <span className="inline-flex min-w-0 items-baseline gap-1 truncate">
+              <span className="truncate font-medium text-foreground">
+                {hasDistinctName ? displayName : login}
+              </span>
+              {hasDistinctName ? (
+                <span className="shrink-0 text-muted-foreground">@{login}</span>
+              ) : null}
+            </span>
+          ) : (
+            <span className="sr-only">{login}</span>
+          )}
         </span>
       </TooltipTrigger>
       <TooltipPopup side="bottom">{actorTooltip(actor)}</TooltipPopup>
@@ -159,11 +212,14 @@ export function V1PullRequestDetailMeta({ summary }: { readonly summary: PullReq
         data-pr-detail-author-line=""
         className="flex min-h-5 min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground"
       >
-        <PullRequestActorLabel actor={summary.author ?? null} />
+        <PullRequestActorLabel actor={summary.author ?? null} showDisplayName avatarClassName="size-5" />
         {summary.updatedAt ? (
-          <span>
-            <RelativeTime timestamp={summary.updatedAt} />
-          </span>
+          <>
+            <span aria-hidden>·</span>
+            <span>
+              <RelativeTime timestamp={summary.updatedAt} />
+            </span>
+          </>
         ) : null}
       </div>
       <div className="mt-2 flex min-h-5 min-w-0 items-center gap-2 text-xs text-muted-foreground">
