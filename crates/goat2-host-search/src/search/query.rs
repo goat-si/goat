@@ -1,6 +1,7 @@
 //! Search queries over the index (v1 `ThreadSearch.ts` hit rules; see the module docs).
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use goat2_contracts::{ProjectId, ThreadId, ThreadSearchSource};
 use rusqlite::types::Value;
@@ -17,11 +18,44 @@ use super::{
 
 /// The title with curly apostrophes straight, for matching (the shown title keeps them).
 const TITLE_STRAIGHT: &str = "replace(replace(t.title, '’', ''''), '‘', '''')";
+/// Maximum wall-clock time a single SQLite search query may hold `SearchIndex::read`.
+const SEARCH_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// SQLite VM instruction interval between deadline checks in the progress handler.
+const SEARCH_PROGRESS_OPCODES: i32 = 4_096;
+
+/// Clears the SQLite progress handler on drop (before the transaction snapshot rolls back),
+/// ensuring `SearchIndex::read` is always left clean for subsequent queries.
+struct ProgressHandlerGuard<'a> {
+    conn: &'a Connection,
+}
+
+impl<'a> ProgressHandlerGuard<'a> {
+    fn install(conn: &'a Connection, timeout: Duration, opcodes: i32) -> rusqlite::Result<Self> {
+        let deadline = Instant::now() + timeout;
+        conn.progress_handler(opcodes.max(1), Some(move || Instant::now() >= deadline))?;
+        Ok(Self { conn })
+    }
+}
+
+impl Drop for ProgressHandlerGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.conn.progress_handler(0, None::<fn() -> bool>);
+    }
+}
 
 impl SearchIndex {
     /// Search titles and finished messages (v1 `ThreadSearch.search` hit rules, `matchThreads`
     /// order): one best match per thread, threads newest first, at most 1,000 threads.
     pub fn search(&self, req: &SearchRequest) -> SearchResult<SearchResults> {
+        self.search_with_budget(req, SEARCH_QUERY_TIMEOUT, SEARCH_PROGRESS_OPCODES)
+    }
+
+    pub(super) fn search_with_budget(
+        &self,
+        req: &SearchRequest,
+        timeout: Duration,
+        progress_ops: i32,
+    ) -> SearchResult<SearchResults> {
         // Writes made before this search are found: their index writes run on the indexer
         // thread, so wait for them (bounded; a timeout searches what is indexed).
         if !self.wait_indexed(super::SEARCH_WAITS_FOR_WRITES) {
@@ -58,18 +92,21 @@ impl SearchIndex {
             peer_warnings: Vec::new(),
             unavailable_hosts: Vec::new(),
         };
+        let query = rules::bound_query(&req.query);
         let eligible = Eligibility::new(req);
-        let (mut found, order, message_rows_capped) =
-            match rules::build_message_search(&req.query, true) {
-                Some(messages) => word_matches(conn, req, &messages, &eligible)?,
-                // v1 `matchThreads` (ThreadSearch.ts:703-771, 783): a query of at least two
-                // characters with no word long enough for messages (two Latin letters such as
-                // "CI") still finds titles holding it, ASCII case ignored.
-                None if req.query.trim().chars().count() >= 2 => {
-                    short_title_matches(conn, req.query.trim(), &eligible)?
-                }
-                None => return Ok(empty),
-            };
+        // Declared after `snapshot` so it drops (clearing the handler) BEFORE `snapshot` rolls back.
+        let _deadline_guard = ProgressHandlerGuard::install(conn, timeout, progress_ops)?;
+        let (mut found, order, message_rows_capped) = match rules::build_message_search(query, true)
+        {
+            Some(messages) => word_matches(conn, query, req, &messages, &eligible)?,
+            // v1 `matchThreads` (ThreadSearch.ts:703-771, 783): a query of at least two
+            // characters with no word long enough for messages (two Latin letters such as
+            // "CI") still finds titles holding it, ASCII case ignored.
+            None if query.trim().chars().count() >= 2 => {
+                short_title_matches(conn, query.trim(), &eligible)?
+            }
+            None => return Ok(empty),
+        };
 
         // Newest first, as goat_thread_list orders; card seq, then the id, break ties.
         let rank: HashMap<String, OrderKey> =
@@ -104,13 +141,14 @@ type OrderKey = (i64, i64, String);
 /// Message and title matches for a query with a long word (v1 `ThreadSearch.search` hit rules).
 fn word_matches(
     conn: &Connection,
+    query: &str,
     req: &SearchRequest,
     messages: &MessageSearch,
     eligible: &Eligibility,
 ) -> SearchResult<Found> {
-    let titles = rules::build_message_search(&req.query, false)
+    let titles = rules::build_message_search(query, false)
         .expect("a query with a long token also has one without the index");
-    let matcher = MessageMatcher::new(&req.query);
+    let matcher = MessageMatcher::new(query);
     let rows = if req.titles_only {
         Vec::new()
     } else {

@@ -3,13 +3,14 @@
 //! connection; writes go through one writer task (bounded queue) so frames never interleave. The socket
 //! closes when the last [`HcClient`] clone is dropped.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 
@@ -19,6 +20,19 @@ use super::frame;
 pub const PROTOCOL_GENERATION: u64 = 1;
 /// Frames waiting for the socket; a sender waits when the core stops reading.
 const WRITE_QUEUE: usize = 256;
+/// Maximum byte length of the newline-delimited JSON-RPC `hello` reply line.
+const HELLO_MAX_LINE_BYTES: usize = 64 * 1024;
+/// Maximum wall-clock duration allowed for the `hello` handshake.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum number of unattached channels buffered in `State::early`.
+const MAX_EARLY_CHANNELS: usize = 64;
+/// Maximum number of frames buffered per unattached channel in `State::early`.
+const MAX_EARLY_FRAMES_PER_CHANNEL: usize = 256;
+/// Maximum total payload bytes buffered per unattached channel in `State::early`.
+const MAX_EARLY_BYTES_PER_CHANNEL: usize = 2 * 1024 * 1024;
+/// Maximum number of dropped stream channel IDs remembered until `CLOSE` arrives so trailing
+/// frames after receiver drop do not re-populate `State::early`.
+const MAX_DROPPED_STREAMS: usize = 256;
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum HcError {
@@ -75,12 +89,22 @@ pub enum StreamEvent {
 type Reply = oneshot::Sender<Result<Value, HcError>>;
 
 #[derive(Default)]
+struct EarlyChannel {
+    events: Vec<StreamEvent>,
+    bytes: usize,
+    overflowed: bool,
+}
+
+#[derive(Default)]
 struct State {
     pending: HashMap<u64, Reply>,
     streams: HashMap<u32, mpsc::UnboundedSender<StreamEvent>>,
     /// Stream frames that arrived before their channel was opened here (the attach reply precedes
     /// them, but the caller registers after reading the reply).
-    early: HashMap<u32, Vec<StreamEvent>>,
+    early: HashMap<u32, EarlyChannel>,
+    /// Channels whose stream receiver dropped before `CLOSE` arrived; trailing frames are
+    /// discarded rather than re-buffered in `early`.
+    dropped_streams: HashSet<u32>,
 }
 
 /// Authorization predicate evaluated by the socket writer right before writing a frame to `hc`.
@@ -149,34 +173,69 @@ impl HcClient {
     /// Connects, says hello and switches to framed mode. Returns the client and the hello result.
     #[cfg(unix)]
     pub async fn connect(socket: &Path) -> Result<(Self, Value), HcError> {
-        let stream = tokio::net::UnixStream::connect(socket)
-            .await
-            .map_err(|e| HcError::Unavailable(format!("{}: {e}", socket.display())))?;
-        let (read, mut write) = stream.into_split();
-        let mut reader = BufReader::new(read);
-        let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "hello",
-            "params": {"framed": true, "generation": PROTOCOL_GENERATION}});
-        let mut line = serde_json::to_vec(&hello).expect("json");
-        line.push(b'\n');
-        write
-            .write_all(&line)
-            .await
-            .map_err(|e| HcError::Unavailable(e.to_string()))?;
-        let mut reply = String::new();
-        reader
-            .read_line(&mut reply)
-            .await
-            .map_err(|e| HcError::Unavailable(e.to_string()))?;
-        let reply: Value =
-            serde_json::from_str(&reply).map_err(|e| HcError::Protocol(format!("hello: {e}")))?;
-        let result = rpc_result(&reply)?;
-        if result.get("framed") != Some(&Value::Bool(true))
-            || result.get("generation").and_then(Value::as_u64) != Some(PROTOCOL_GENERATION)
-        {
-            return Err(HcError::Protocol(format!(
-                "hello did not switch to framed mode on generation {PROTOCOL_GENERATION}: {result}"
-            )));
-        }
+        Self::connect_with_timeout(socket, HELLO_TIMEOUT).await
+    }
+
+    #[cfg(unix)]
+    async fn connect_with_timeout(
+        socket: &Path,
+        timeout: Duration,
+    ) -> Result<(Self, Value), HcError> {
+        let handshake = async {
+            let stream = tokio::net::UnixStream::connect(socket)
+                .await
+                .map_err(|e| HcError::Unavailable(format!("{}: {e}", socket.display())))?;
+            let (read, mut write) = stream.into_split();
+            let mut reader = BufReader::new(read);
+            let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "hello",
+                "params": {"framed": true, "generation": PROTOCOL_GENERATION}});
+            let mut line = serde_json::to_vec(&hello).expect("json");
+            line.push(b'\n');
+            write
+                .write_all(&line)
+                .await
+                .map_err(|e| HcError::Unavailable(e.to_string()))?;
+            let mut reply_buf = Vec::new();
+            let read_bytes = (&mut reader)
+                .take((HELLO_MAX_LINE_BYTES + 1) as u64)
+                .read_until(b'\n', &mut reply_buf)
+                .await
+                .map_err(|e| HcError::Unavailable(e.to_string()))?;
+            if read_bytes == 0 {
+                return Err(HcError::Unavailable(
+                    "hello: connection closed before reply".into(),
+                ));
+            }
+            if reply_buf.len() > HELLO_MAX_LINE_BYTES {
+                return Err(HcError::Protocol(format!(
+                    "hello reply exceeded {HELLO_MAX_LINE_BYTES} byte limit"
+                )));
+            }
+            if !reply_buf.ends_with(b"\n") {
+                return Err(HcError::Protocol("hello reply ended before newline".into()));
+            }
+            let reply: Value = serde_json::from_slice(&reply_buf)
+                .map_err(|e| HcError::Protocol(format!("hello: {e}")))?;
+            let result = rpc_result(&reply)?;
+            if result.get("framed") != Some(&Value::Bool(true))
+                || result.get("generation").and_then(Value::as_u64) != Some(PROTOCOL_GENERATION)
+            {
+                return Err(HcError::Protocol(format!(
+                    "hello did not switch to framed mode on generation {PROTOCOL_GENERATION}: {result}"
+                )));
+            }
+            Ok((reader, write, result))
+        };
+        let (mut reader, write, result) =
+            tokio::time::timeout(timeout, handshake)
+                .await
+                .map_err(|_| {
+                    HcError::Unavailable(format!(
+                        "{}: hello handshake timed out after {}ms",
+                        socket.display(),
+                        timeout.as_millis()
+                    ))
+                })??;
 
         let (out, out_rx) = mpsc::channel::<OutboundFrame>(WRITE_QUEUE);
         let inner = Arc::new(Inner {
@@ -260,7 +319,13 @@ impl HcClient {
     pub fn open_stream(&self, channel: u32) -> mpsc::UnboundedReceiver<StreamEvent> {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut state = self.inner.state.lock().expect("hc state");
-        let early = state.early.remove(&channel).unwrap_or_default();
+        state.streams.retain(|_, sender| !sender.is_closed());
+        state.dropped_streams.remove(&channel);
+        let early = state
+            .early
+            .remove(&channel)
+            .map(|entry| entry.events)
+            .unwrap_or_default();
         let ended = early.iter().any(|e| matches!(e, StreamEvent::Closed(_)));
         for event in early {
             let _ = tx.send(event);
@@ -425,12 +490,54 @@ fn dispatch(inner: &Inner, f: frame::Frame) {
     let closing = matches!(event, StreamEvent::Closed(_));
     match state.streams.get(&f.channel) {
         Some(tx) => {
-            let _ = tx.send(event);
-            if closing {
+            if tx.send(event).is_err() {
+                state.streams.remove(&f.channel);
+                if !closing && state.dropped_streams.len() < MAX_DROPPED_STREAMS {
+                    state.dropped_streams.insert(f.channel);
+                }
+            } else if closing {
                 state.streams.remove(&f.channel);
             }
         }
-        None => state.early.entry(f.channel).or_default().push(event),
+        None => {
+            if state.dropped_streams.contains(&f.channel) {
+                if closing {
+                    state.dropped_streams.remove(&f.channel);
+                }
+                return;
+            }
+            if !state.early.contains_key(&f.channel) && state.early.len() >= MAX_EARLY_CHANNELS {
+                return;
+            }
+            let event_bytes = match &event {
+                StreamEvent::Data(bytes) => bytes.len(),
+                StreamEvent::Resize { .. } | StreamEvent::Closed(_) => 0,
+            };
+            let entry = state.early.entry(f.channel).or_default();
+            if entry.overflowed {
+                return;
+            }
+            if closing {
+                if entry.events.len() >= MAX_EARLY_FRAMES_PER_CHANNEL {
+                    entry.events.pop();
+                }
+                entry.events.push(event);
+                return;
+            }
+            if entry.events.len() >= MAX_EARLY_FRAMES_PER_CHANNEL
+                || entry.bytes.saturating_add(event_bytes) > MAX_EARLY_BYTES_PER_CHANNEL
+            {
+                entry.events.clear();
+                entry.bytes = 0;
+                entry.overflowed = true;
+                entry.events.push(StreamEvent::Closed(
+                    json!({"reason": "early_buffer_overflow"}),
+                ));
+                return;
+            }
+            entry.bytes = entry.bytes.saturating_add(event_bytes);
+            entry.events.push(event);
+        }
     }
 }
 
@@ -443,6 +550,8 @@ fn shut(inner: &Inner) {
     for (_, tx) in state.streams.drain() {
         let _ = tx.send(StreamEvent::Closed(json!({"reason": "core_disconnected"})));
     }
+    state.early.clear();
+    state.dropped_streams.clear();
 }
 
 fn spawn_writer<W: AsyncWriteExt + Unpin + Send + 'static>(
@@ -661,5 +770,205 @@ mod writer_guard_tests {
             committed_local.load(Ordering::Acquire),
             "on_sent must fire for delivered frames"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn connect_rejects_oversize_hello_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("oversize-hello.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 256];
+            let _ = stream.read(&mut buf).await;
+            let mut oversize = vec![b'a'; 128 * 1024];
+            oversize.push(b'\n');
+            let _ = stream.write_all(&oversize).await;
+        });
+
+        let err = HcClient::connect(&sock).await.unwrap_err();
+        server.await.unwrap();
+        match err {
+            HcError::Protocol(msg) => {
+                assert!(
+                    msg.contains("exceeded") || msg.contains("limit"),
+                    "expected oversize protocol error, got: {msg}"
+                );
+            }
+            other => panic!("expected HcError::Protocol for oversize hello, got: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_bounds_early_buffer_prunes_dead_streams_and_shut_clears_early() {
+        let (_reader, writer_half) = tokio::io::duplex(64);
+        let client = test_client(writer_half);
+
+        // 1. Flooding an unattached channel in state.early must be capped and mark overflow.
+        for i in 0..500u32 {
+            dispatch(
+                &client.inner,
+                frame::Frame {
+                    channel: 99,
+                    kind: frame::DATA,
+                    payload: format!("chunk-{i}").into_bytes(),
+                },
+            );
+        }
+        {
+            let state = client.inner.state.lock().unwrap();
+            let early_len = state.early.get(&99).map_or(0, |c| c.events.len());
+            assert!(
+                early_len <= 256,
+                "state.early must bound per-channel buffered frames, got {early_len}"
+            );
+        }
+        let mut rx99 = client.open_stream(99);
+        let mut got_overflow_close = false;
+        while let Ok(ev) = rx99.try_recv() {
+            if let StreamEvent::Closed(v) = ev
+                && v.get("reason").and_then(Value::as_str) == Some("early_buffer_overflow")
+            {
+                got_overflow_close = true;
+            }
+        }
+        assert!(
+            got_overflow_close,
+            "overflowed early channel must surface early_buffer_overflow close event"
+        );
+
+        // 2. Dropping a stream receiver must prune its dead sender on next dispatch and not leak into early.
+        let rx42 = client.open_stream(42);
+        drop(rx42);
+        dispatch(
+            &client.inner,
+            frame::Frame {
+                channel: 42,
+                kind: frame::DATA,
+                payload: b"after-drop-1".to_vec(),
+            },
+        );
+        dispatch(
+            &client.inner,
+            frame::Frame {
+                channel: 42,
+                kind: frame::DATA,
+                payload: b"after-drop-2".to_vec(),
+            },
+        );
+        {
+            let state = client.inner.state.lock().unwrap();
+            assert!(
+                !state.streams.contains_key(&42),
+                "dead stream sender must be pruned from state.streams"
+            );
+            assert!(
+                !state.early.contains_key(&42),
+                "frames for a dropped stream must not re-populate state.early"
+            );
+        }
+
+        // 3. shut() must clear state.early.
+        dispatch(
+            &client.inner,
+            frame::Frame {
+                channel: 77,
+                kind: frame::DATA,
+                payload: b"orphan-early".to_vec(),
+            },
+        );
+        shut(&client.inner);
+        {
+            let state = client.inner.state.lock().unwrap();
+            assert!(
+                state.early.is_empty(),
+                "shut() must clear state.early, remaining: {}",
+                state.early.len()
+            );
+            assert!(
+                state.dropped_streams.is_empty(),
+                "shut() must clear state.dropped_streams"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn connect_times_out_on_stalled_hello() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("stalled-hello.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let (done_tx, done_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            // Hold the connection open without writing a hello reply until the test completes.
+            let _ = done_rx.await;
+        });
+
+        let err = HcClient::connect_with_timeout(&sock, Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        let _ = done_tx.send(());
+        server.await.unwrap();
+        match err {
+            HcError::Unavailable(msg) => {
+                assert!(
+                    msg.contains("timed out"),
+                    "expected hello timeout error, got: {msg}"
+                );
+            }
+            other => panic!("expected HcError::Unavailable for stalled hello, got: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_caps_early_channels_and_bytes_and_open_stream_prunes_dead_senders() {
+        let (_reader, writer_half) = tokio::io::duplex(64);
+        let client = test_client(writer_half);
+
+        // 1. Byte cap per unattached channel triggers early_buffer_overflow even with few frames.
+        for _ in 0..3 {
+            dispatch(
+                &client.inner,
+                frame::Frame {
+                    channel: 500,
+                    kind: frame::DATA,
+                    payload: vec![b'x'; 1024 * 1024],
+                },
+            );
+        }
+        let mut rx500 = client.open_stream(500);
+        assert!(matches!(
+            rx500.try_recv(),
+            Ok(StreamEvent::Closed(v))
+                if v.get("reason").and_then(Value::as_str) == Some("early_buffer_overflow")
+        ));
+
+        // 2. Total unattached channel count is bounded by MAX_EARLY_CHANNELS.
+        for ch in 1000..1100u32 {
+            dispatch(
+                &client.inner,
+                frame::Frame {
+                    channel: ch,
+                    kind: frame::DATA,
+                    payload: b"hi".to_vec(),
+                },
+            );
+        }
+        {
+            let state = client.inner.state.lock().unwrap();
+            assert_eq!(state.early.len(), MAX_EARLY_CHANNELS);
+        }
+
+        // 3. open_stream prunes previously dropped stream senders even if no frames arrived for them.
+        let dead_rx = client.open_stream(10);
+        drop(dead_rx);
+        let _live_rx = client.open_stream(11);
+        {
+            let state = client.inner.state.lock().unwrap();
+            assert!(!state.streams.contains_key(&10));
+            assert!(state.streams.contains_key(&11));
+        }
     }
 }

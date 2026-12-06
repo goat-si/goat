@@ -22,7 +22,7 @@ goat2-host-store.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["hooks"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

@@ -178,6 +178,155 @@ fn host_log_rotates_under_cap_and_counts_dropped_on_error() {
 }
 
 #[test]
+fn host_log_recovers_after_transient_rotation_blocker_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = HostLogWriter::open_with_rotation(dir.path(), 500, 3, 16).unwrap();
+
+    // Fill the active log and trigger normal rotation first.
+    for i in 0..10 {
+        writer.record(
+            HostLogLevel::Info,
+            "rot",
+            format!("pre-blocker-{i:02}"),
+            None,
+        );
+    }
+    let before = writer.stats();
+    assert_eq!(before.total_written, 10);
+    assert_eq!(before.dropped_on_error, 0);
+
+    // Block rotation transiently by replacing `.1` with a non-empty directory.
+    let rotated = older_log(writer.path());
+    if rotated.exists() {
+        fs::remove_file(&rotated).unwrap();
+    }
+    fs::create_dir_all(rotated.join("blocker")).unwrap();
+
+    for i in 0..15 {
+        writer.record(
+            HostLogLevel::Info,
+            "rot",
+            format!("while-blocked-{i:02}"),
+            None,
+        );
+    }
+    let blocked = writer.stats();
+    assert!(
+        blocked.dropped_on_error > 0,
+        "expected rotation blocker to drop records: {blocked:?}"
+    );
+
+    // Clear the transient blocker and wait past initial reopen backoff.
+    fs::remove_dir_all(&rotated).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+
+    writer.record(
+        HostLogLevel::Info,
+        "rot",
+        "recovered-after-transient-error",
+        None,
+    );
+    let after = writer.stats();
+    assert!(
+        after.total_written > blocked.total_written,
+        "disk logging must recover after transient error clears: blocked={blocked:?}, after={after:?}"
+    );
+    let on_disk = fs::read_to_string(writer.path()).unwrap();
+    assert!(
+        on_disk.contains("recovered-after-transient-error"),
+        "recovered record missing from host.jsonl: {on_disk:?}"
+    );
+}
+
+#[test]
+fn host_log_closes_active_handle_before_rotation_and_recovers_with_backoff() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    // 1. Verify active handle is dropped BEFORE rotation on both multi-file (rename) and
+    // single-file (max_files = 1 -> remove_file) modes so Windows never hits STATUS_DELETE_PENDING.
+    for max_files in [1usize, 3usize] {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = HostLogWriter::open_with_rotation(dir.path(), 400, max_files, 16).unwrap();
+        let rotations = Arc::new(AtomicUsize::new(0));
+        let saw_open_handle = Arc::new(AtomicBool::new(false));
+        {
+            let rotations = rotations.clone();
+            let saw_open_handle = saw_open_handle.clone();
+            writer.set_before_rotate_hook(Some(Arc::new(move |handle_open| {
+                rotations.fetch_add(1, Ordering::SeqCst);
+                if handle_open {
+                    saw_open_handle.store(true, Ordering::SeqCst);
+                }
+            })));
+        }
+
+        for i in 0..20 {
+            writer.record(
+                HostLogLevel::Info,
+                "rot",
+                format!("handle-drop-check-{max_files}-{i:02}"),
+                None,
+            );
+        }
+        let stats = writer.stats();
+        assert!(
+            rotations.load(Ordering::SeqCst) > 0,
+            "expected rotations for max_files={max_files}"
+        );
+        assert!(
+            !saw_open_handle.load(Ordering::SeqCst),
+            "active file handle must be dropped before rotate_host_logs (max_files={max_files})"
+        );
+        assert_eq!(stats.total_written, 20);
+        assert_eq!(stats.dropped_on_error, 0);
+    }
+
+    // 2. Verify bounded backoff throttles immediate retries and then self-heals once unblocked.
+    let dir = tempfile::tempdir().unwrap();
+    let writer = HostLogWriter::open_with_rotation_and_backoff(
+        dir.path(),
+        450,
+        2,
+        16,
+        Duration::from_millis(40),
+        Duration::from_millis(160),
+    )
+    .unwrap();
+    for i in 0..5 {
+        writer.record(HostLogLevel::Info, "rot", format!("seed-{i}"), None);
+    }
+    let rotated = older_log(writer.path());
+    if rotated.exists() {
+        fs::remove_file(&rotated).unwrap();
+    }
+    fs::create_dir_all(rotated.join("blocker")).unwrap();
+
+    for i in 0..10 {
+        writer.record(HostLogLevel::Info, "rot", format!("blocked-{i}"), None);
+    }
+    let blocked = writer.stats();
+    assert!(blocked.dropped_on_error > 0);
+
+    // Unblock immediately, then record within backoff window: should stay throttled until cooldown elapses.
+    fs::remove_dir_all(&rotated).unwrap();
+    writer.record(HostLogLevel::Info, "rot", "within-backoff-window", None);
+    let during_backoff = writer.stats();
+    assert_eq!(during_backoff.total_written, blocked.total_written);
+    assert_eq!(
+        during_backoff.dropped_on_error,
+        blocked.dropped_on_error + 1
+    );
+
+    // Wait past backoff and verify automatic self-healing.
+    std::thread::sleep(Duration::from_millis(60));
+    writer.record(HostLogLevel::Info, "rot", "self-healed-entry", None);
+    let recovered = writer.stats();
+    assert_eq!(recovered.total_written, blocked.total_written + 1);
+    let content = fs::read_to_string(writer.path()).unwrap();
+    assert!(content.contains("self-healed-entry"), "{content:?}");
+}
+
+#[test]
 fn host_log_tracing_layer_records_structured_fields_and_redacts() {
     use tracing_subscriber::layer::SubscriberExt;
 
