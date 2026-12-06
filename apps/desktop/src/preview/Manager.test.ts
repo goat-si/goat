@@ -3,6 +3,7 @@
 // recording, screenshots, picture-in-picture, annotation and the server relay belong to later slices.
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import { HUMAN_INPUT_IDLE_MS, HUMAN_TYPING_IDLE_MS } from "./Input.ts";
 import type { PreviewTabState } from "./Manager.ts";
 import type { KeybindingShortcut } from "./previewContracts.ts";
 import {
@@ -610,7 +611,9 @@ describe("PreviewManager", () => {
       humanInput({} as never, press as never);
     }
     assert.deepEqual(controllers, ["human"]);
-    clock.advance(750);
+    clock.advance(HUMAN_INPUT_IDLE_MS);
+    assert.deepEqual(controllers, ["human"]);
+    clock.advance(HUMAN_TYPING_IDLE_MS - HUMAN_INPUT_IDLE_MS);
     assert.deepEqual(controllers, ["human", "none"]);
   });
 
@@ -628,7 +631,7 @@ describe("PreviewManager", () => {
     press();
     clock.advance(500);
     press();
-    clock.advance(749);
+    clock.advance(HUMAN_TYPING_IDLE_MS - 1);
     assert.deepEqual(controllers, ["human"]);
     clock.advance(1);
     assert.deepEqual(controllers, ["human", "none"]);
@@ -643,7 +646,7 @@ describe("PreviewManager", () => {
     assert.equal(controllers.at(-1), "none");
     const count = controllers.length;
     staleInput({} as never, { kind: "key", key: "b", code: "KeyB" } as never);
-    clock.advance(750);
+    clock.advance(HUMAN_TYPING_IDLE_MS);
     assert.equal(controllers.length, count);
   });
 

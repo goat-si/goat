@@ -306,7 +306,8 @@ function useBrowserHostLifetime(): void {
     const openHandoffsByThread = new Map<string, boolean>();
     const syncHandoffCompletion = () => {
       if (!client) return;
-      const threads = client.getSnapshot().state.threads;
+      const threads = client.getSnapshot().state?.threads;
+      if (!threads) return;
       for (const [tid, threadView] of Object.entries(threads)) {
         const hasOpenHandoff = deriveThread(threadView).openRequests.some((req) => req.kind === "handoff");
         if (openHandoffsByThread.get(tid) === true && !hasOpenHandoff) {
