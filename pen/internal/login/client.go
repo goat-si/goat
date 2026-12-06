@@ -833,3 +833,5 @@ func (c *Client) EarlyAccessStatus(ctx context.Context, bearerToken string) (Ear
 	}
 	return EarlyAccessStatus{}, &HTTPError{Status: status, Body: string(body)}
 }
+
+// probe: hosted Pen critical timing, never merged.
