@@ -130,23 +130,38 @@ pub(crate) fn parse_target(raw: &str, policy: SsrfPolicy) -> Result<Url, SsrfBlo
     }
     Ok(url)
 }
+#[derive(Debug)]
+pub(crate) enum ResolveFailure {
+    Blocked(SsrfBlock),
+    Network(&'static str),
+}
+
 pub(crate) async fn resolve_checked(
     url: &Url,
     policy: SsrfPolicy,
-) -> Result<Vec<SocketAddr>, SsrfBlock> {
+) -> Result<Vec<SocketAddr>, ResolveFailure> {
     let port = url
         .port_or_known_default()
-        .ok_or(SsrfBlock("missing port"))?;
-    let addrs: Vec<_> = match url.host().ok_or(SsrfBlock("missing host"))? {
+        .ok_or(ResolveFailure::Blocked(SsrfBlock("missing port")))?;
+    let addrs: Vec<_> = match url
+        .host()
+        .ok_or(ResolveFailure::Blocked(SsrfBlock("missing host")))?
+    {
         Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
         Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
-        Host::Domain(host) => tokio::net::lookup_host((host, port))
-            .await
-            .map_err(|_| SsrfBlock("DNS lookup failed"))?
-            .collect(),
+        Host::Domain(host) => {
+            tokio::time::timeout(URL_TIMEOUT, tokio::net::lookup_host((host, port)))
+                .await
+                .map_err(|_| ResolveFailure::Network("DNS lookup timed out"))?
+                .map_err(|_| ResolveFailure::Network("DNS lookup failed"))?
+                .collect()
+        }
     };
-    if addrs.is_empty() || addrs.iter().any(|addr| ip_blocked(addr.ip(), policy)) {
-        return Err(SsrfBlock("blocked address"));
+    if addrs.is_empty() {
+        return Err(ResolveFailure::Network("DNS returned no addresses"));
+    }
+    if addrs.iter().any(|addr| ip_blocked(addr.ip(), policy)) {
+        return Err(ResolveFailure::Blocked(SsrfBlock("blocked address")));
     }
     Ok(addrs)
 }
@@ -163,9 +178,14 @@ pub(crate) async fn fetch(raw: &str, policy: SsrfPolicy) -> FetchOutcome {
         };
         let addrs = match resolve_checked(&url, policy).await {
             Ok(a) => a,
-            Err(e) => {
+            Err(ResolveFailure::Blocked(e)) => {
                 return FetchOutcome::Blocked {
                     reason: e.to_string(),
+                };
+            }
+            Err(ResolveFailure::Network(error)) => {
+                return FetchOutcome::Network {
+                    error: error.into(),
                 };
             }
         };
@@ -278,6 +298,12 @@ pub(crate) async fn fetch(raw: &str, policy: SsrfPolicy) -> FetchOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dns_failure_is_network_not_blocked() {
+        let result = fetch("http://does-not-exist.invalid/", SsrfPolicy::Strict).await;
+        assert!(matches!(result, FetchOutcome::Network { .. }), "{result:?}");
+    }
     #[test]
     fn targets_and_addresses() {
         for host in [

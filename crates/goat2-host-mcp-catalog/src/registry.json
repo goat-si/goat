@@ -1809,7 +1809,8 @@
                   "const": "url_contains"
                 },
                 "url": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 2048
                 },
                 "text": {
                   "type": "string",
@@ -1831,7 +1832,8 @@
                   "const": "url_missing"
                 },
                 "url": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 2048
                 },
                 "text": {
                   "type": "string",
@@ -1853,7 +1855,8 @@
                   "const": "file_exists"
                 },
                 "path": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 4096
                 }
               },
               "required": [
@@ -1869,7 +1872,8 @@
                   "const": "file_missing"
                 },
                 "path": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 4096
                 }
               },
               "required": [
@@ -1885,7 +1889,8 @@
                   "const": "file_changed"
                 },
                 "path": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 4096
                 }
               },
               "required": [
@@ -1936,7 +1941,8 @@
           "maximum": 604800
         },
         "label": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 120
         },
         "clientRequestId": {
           "type": "string"

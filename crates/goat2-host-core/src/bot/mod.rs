@@ -44,6 +44,9 @@ use crate::engine::EngineInput;
 pub struct BotState {
     pub(crate) waits: Mutex<waits::WaitsState>,
     pub(crate) waits_tick: tokio::sync::Mutex<()>,
+    pub(crate) waits_fs: std::sync::Arc<tokio::sync::Semaphore>,
+    pub(crate) wait_wake_fences:
+        Mutex<std::collections::HashMap<(ThreadId, String), waits::WakeFence>>,
     pub(crate) proposals_lock: tokio::sync::Mutex<()>,
     pub(crate) briefed: Mutex<brief::Briefed>,
     pub(crate) guards: Mutex<guards::Guards>,
@@ -85,6 +88,8 @@ impl Default for BotState {
         Self {
             waits: Mutex::default(),
             waits_tick: tokio::sync::Mutex::new(()),
+            waits_fs: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            wait_wake_fences: Mutex::default(),
             proposals_lock: tokio::sync::Mutex::new(()),
             briefed: Mutex::default(),
             guards: Mutex::default(),
