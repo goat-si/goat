@@ -96,10 +96,10 @@ function isLoopbackHost(hostname: string): boolean {
 
 /** True when built with VITE_GOAT2_HOSTED=1 or served on nightly.app.trygoat.ai / app.trygoat.ai. */
 export function isHostedBrowserOrigin(
-  loc: Pick<Location, "hostname"> | undefined = typeof window !== "undefined" ? window.location : undefined,
+  loc: Partial<Pick<Location, "hostname">> | undefined = typeof window !== "undefined" ? window.location : undefined,
 ): boolean {
   if (import.meta.env.VITE_GOAT2_HOSTED === "1") return true;
-  if (!loc) return false;
+  if (!loc || typeof loc.hostname !== "string") return false;
   const host = loc.hostname.toLowerCase();
   return host === "app.trygoat.ai" || host === "nightly.app.trygoat.ai";
 }
