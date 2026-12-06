@@ -1036,6 +1036,7 @@
   "botHome.stall.label": "Зависшая работа",
   "botHome.stall.line": "«{title}»: нет прогресса с {time}",
   "botHome.stall.openTask": "Открыть задачу",
+  "botHome.stall.stop": "Остановить",
   "botHome.stall.wait": "Продолжить ждать",
   "botHome.stall.failed": "GOAT не удалось это сделать. Попробуйте ещё раз.",
   "botHome.tasks.showDone": "Показать выполненные ({count})",

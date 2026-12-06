@@ -1036,6 +1036,7 @@
   "botHome.stall.label": "Travail bloqué",
   "botHome.stall.line": "« {title} » : aucun progrès depuis {time}",
   "botHome.stall.openTask": "Ouvrir la tâche",
+  "botHome.stall.stop": "Arrêter",
   "botHome.stall.wait": "Continuer d’attendre",
   "botHome.stall.failed": "GOAT n’a pas pu le faire. Réessayez.",
   "botHome.tasks.showDone": "Afficher {count} terminées",

@@ -1036,6 +1036,7 @@
   "botHome.stall.label": "停滞的工作",
   "botHome.stall.line": "“{title}”：自 {time} 起无进展",
   "botHome.stall.openTask": "打开任务",
+  "botHome.stall.stop": "停止",
   "botHome.stall.wait": "继续等待",
   "botHome.stall.failed": "GOAT 无法完成此操作，请重试。",
   "botHome.tasks.showDone": "显示 {count} 项已完成",

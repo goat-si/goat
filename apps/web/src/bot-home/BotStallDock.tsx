@@ -4,10 +4,10 @@
 // conversation shows it as a quiet line (projectThread.ts); this dock above the composer offers Open task and Keep
 // waiting (work_stall_wait) while that same quiet stretch lasts: the host's work ledger still has the worker at
 // no_progress since the notice's lastActivityAt and the worker is still on that run. Only from a host that says it runs
-// the watchdog (host_status.botStallAlerts). Stop is not offered here: stop_thread stops whatever run is current, so a
-// Stop from this line could end a newer run the worker started after the notice (review P1). Open task shows the worker
-// in Work Peek, where the person sees its current state before using Work Peek's Stop (stop_thread, not run-fenced
-// either), until the host offers a run-fenced stop for a stall (goat2_p7_host_events S2b work_stall_stop).
+// the watchdog (host_status.botStallAlerts). Stop goes through work_stall_stop (goat2_p7_host_events S2b,
+// host_status.botStallStop): the host stops the worker only if that exact run and quiet stretch is still stalled and
+// still the active run, so a Stop from this line can never end a newer run (review P1). A host without it gets Open task
+// instead (Work Peek), never an unfenced stop_thread from here.
 import { useState, type ReactNode } from "react";
 import type { BotWorkRow, LogLine, WorkStall } from "@goat2/contracts-rs";
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
@@ -66,6 +66,7 @@ export function BotStallDock({ botId, lines, onOpenTask }: {
   const client = useClient();
   const { now } = useHostContext();
   const supported = useHostCapability(client, "botStallAlerts") === true;
+  const fencedStop = useHostCapability(client, "botStallStop") === true;
   const rows = useHostSelector((s) => s.state.botWork?.[botId], Object.is);
   const cards = useHostSelector((s) => s.state.cards, Object.is);
   const [handled, setHandled] = useState<ReadonlySet<string>>(() => new Set());
@@ -75,12 +76,13 @@ export function BotStallDock({ botId, lines, onOpenTask }: {
   const stalls = currentStalls(lines, rows, cards).filter((s) => !handled.has(s.key));
   if (stalls.length === 0) return null;
 
-  const wait = async (s: CurrentStall) => {
+  const act = async (s: CurrentStall, kind: "stop" | "wait") => {
     if (busy) return;
     setBusy(s.key);
     setError(null);
     try {
-      const r = await client.command({ type: "work_stall_wait", threadId: s.stall.threadId, runId: s.stall.runId, lastActivityAt: s.stall.lastActivityAt });
+      const tuple = { threadId: s.stall.threadId, runId: s.stall.runId, lastActivityAt: s.stall.lastActivityAt };
+      const r = await client.command(kind === "stop" ? { type: "work_stall_stop", ...tuple } : { type: "work_stall_wait", ...tuple });
       // not_found: the host no longer tracks this stall (the worker moved on or ended); nothing is left to decide.
       if (r.ok || r.error?.code === "not_found") setHandled((h) => new Set(h).add(s.key));
       else setError({ key: s.key, message: r.error?.message ?? tr("botHome.stall.failed") });
@@ -101,8 +103,10 @@ export function BotStallDock({ botId, lines, onOpenTask }: {
             {error?.key === s.key ? <div role="alert" style={text(12, MUTED)}>{error.message}</div> : null}
           </div>
           <div style={{ alignItems: "center", display: "flex", gap: 6 }}>
-            <Button onClick={() => onOpenTask(s.stall.threadId)}>{tr("botHome.stall.openTask")}</Button>
-            <Button primary onClick={() => void wait(s)} disabled={busy !== null}>{tr("botHome.stall.wait")}</Button>
+            {fencedStop
+              ? <Button onClick={() => void act(s, "stop")} disabled={busy !== null}>{tr("botHome.stall.stop")}</Button>
+              : <Button onClick={() => onOpenTask(s.stall.threadId)}>{tr("botHome.stall.openTask")}</Button>}
+            <Button primary onClick={() => void act(s, "wait")} disabled={busy !== null}>{tr("botHome.stall.wait")}</Button>
           </div>
         </div>
       ))}
