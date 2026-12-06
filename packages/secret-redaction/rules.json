@@ -6,6 +6,17 @@
     "types": [
       "password"
     ],
+    "excludedTypes": [
+      "checkbox",
+      "radio",
+      "button",
+      "submit",
+      "reset",
+      "image",
+      "range",
+      "color",
+      "file"
+    ],
     "autocomplete": [
       "current-password",
       "new-password",

@@ -31,6 +31,7 @@ type TextRule =
 
 const REPLACEMENT: string = rules.replacement;
 const fieldTypes = new Set(rules.fields.types.map(asciiLower));
+const excludedFieldTypes = new Set((rules.fields.excludedTypes ?? []).map(asciiLower));
 const fieldAutocomplete = new Set(rules.fields.autocomplete.map(asciiLower));
 const secretName = new RegExp(rules.secretName.pattern, rules.secretName.flags);
 type CompiledRule = { rule: TextRule; regex: RegExp; issuer: RegExp | null; notFollowedBy: RegExp | null };
@@ -52,7 +53,11 @@ function asciiLower(value: string): string {
 
 /** Whether a field holds a secret: its value must never be captured, logged or mirrored. */
 export function isSensitiveField(field: FieldAttributes): boolean {
-  if (field.type && fieldTypes.has(asciiLower(field.type))) return true;
+  if (field.type) {
+    const lowerType = asciiLower(field.type);
+    if (excludedFieldTypes.has(lowerType)) return false;
+    if (fieldTypes.has(lowerType)) return true;
+  }
   const tokens = asciiLower(field.autocomplete ?? "").split(/[\t\n\f\r ]+/);
   if (tokens.some((token) => fieldAutocomplete.has(token))) return true;
   if (rules.fields.nameOrIdMatchesSecretName) {

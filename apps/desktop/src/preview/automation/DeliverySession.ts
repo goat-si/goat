@@ -32,8 +32,87 @@ import type { Cookies } from "./pageSecrets.ts";
 export const TAIL_CHARS = 4096;
 /** Values (and forms) of 3 characters or more are tracked (P3-S recheck of 13dc2f5: 4- and 5-character values too). */
 export const COVERAGE_MIN_VALUE = 3;
+/** Minimum cookie value length eligible for thread-wide coverage refusal (BD-216: excludes locale/currency/theme cookies). */
+export const COVERAGE_MIN_COOKIE_VALUE = 12;
 export const MIN_FRAGMENT = 3;
 const PROJECTION_PADDING = ["A".repeat(64), "0".repeat(64)];
+
+const MIN_COOKIE_UNIQUE_CHARS = 6;
+const MIN_COOKIE_ENTROPY_BITS = 2.5;
+const MIN_NON_HTTPONLY_COOKIE_ENTROPY_BITS = 3.0;
+const LOW_ENTROPY_COVERAGE_TOKENS: ReadonlySet<string> = new Set(["on", "off", "true", "false", "yes", "no"]);
+const UI_PREFERENCE_COOKIE_NAME =
+  /^(?:theme|mdn[-_]?theme|color[-_]?(?:scheme|mode)|dark[-_]?mode|lang|language|locale|preferred[-_]?locale|i18n[-_]?prefs?|lc-[a-z0-9_-]+|currency|timezone|tz|region|country|skin|layout|view|sort|consent|cookie[-_]?consent|optanon[-_]?consent|gdpr|ccpa|euconsent|sp-cdn|csm-hit|ab[-_]?test|pref|prefs|ui[-_]?prefs?|font[-_]?size|sidebar|banner|dismissed|_ga(?:_[a-z0-9]+)?|_gid|_gat|_fbp|_gcl_[a-z]+)$/i;
+const SECRET_COOKIE_NAME =
+  /token|secret|passw|session|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|otp|cvc|cvv|^sid$|(?:^|[._-])sid$/i;
+
+function shannonEntropy(value: string): number {
+  if (value.length === 0) return 0;
+  const counts = new Map<string, number>();
+  for (const ch of value) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  let entropy = 0;
+  for (const count of counts.values()) {
+    const p = count / value.length;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
+
+function isLowEntropyPreferenceValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase())) return true;
+  if (new Set(value).size < MIN_COOKIE_UNIQUE_CHARS) return true;
+  if (shannonEntropy(value) < MIN_COOKIE_ENTROPY_BITS) return true;
+  // IANA timezone (e.g. "America/Los_Angeles", "Asia/Seoul")
+  if (/^[A-Za-z_]+\/[A-Za-z_]+(?:\/[A-Za-z_]+)?$/.test(trimmed)) return true;
+  // Locale / Accept-Language list (e.g. "en-US,en;q=0.9,ko;q=0.8")
+  if (/^[a-z]{2,3}(?:[-_][A-Za-z]{2,4})?(?:[,;]\s*[a-z]{2,3}(?:[-_][A-Za-z]{2,4})?(?:;q=[01](?:\.\d+)?)?)*$/i.test(trimmed)) return true;
+  // Pure lowercase alphabetic slug/phrase with no digits (e.g. "default-light-theme", "os-default-mode")
+  if (/^[a-z][a-z\s._:/,;=-]*$/.test(trimmed)) return true;
+  // Packed UI key=value settings where every individual sub-value is shorter than COVERAGE_MIN_COOKIE_VALUE
+  if (trimmed.includes("=") && /[&;]/.test(trimmed)) {
+    const parts = trimmed.split(/[&;]+/).filter(Boolean);
+    if (
+      parts.length >= 2 &&
+      parts.every((part) => {
+        const eq = part.indexOf("=");
+        return eq > 0 && part.slice(eq + 1).length < COVERAGE_MIN_COOKIE_VALUE;
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function shouldTrackValueCoverage(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length < COVERAGE_MIN_VALUE) return false;
+  if (LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase())) return false;
+  return true;
+}
+
+/**
+ * Decides whether a cookie belongs in thread-wide coverage refusal (BD-216).
+ * Excludes short (<12 chars), low-entropy, and non-HttpOnly UI preference/consent/analytics cookies
+ * while keeping real high-entropy session cookies, HttpOnly cookies, CSRF tokens, and filled secrets fail-closed.
+ */
+export function shouldTrackCookieCoverage(cookie: Cookies[number]): boolean {
+  if (cookie.filled === true) return shouldTrackValueCoverage(cookie.value);
+  const value = cookie.value;
+  if (value.length < COVERAGE_MIN_COOKIE_VALUE) return false;
+  if (LOW_ENTROPY_COVERAGE_TOKENS.has(value.trim().toLowerCase())) return false;
+  // HttpOnly cookies (>= 12 chars) are server-owned session/auth state and stay strictly fail-closed.
+  if (cookie.httpOnly === true) return true;
+  const uniqueChars = new Set(value).size;
+  const entropy = shannonEntropy(value);
+  if (uniqueChars < MIN_COOKIE_UNIQUE_CHARS || entropy < MIN_COOKIE_ENTROPY_BITS) return false;
+  const secretNamed = SECRET_COOKIE_NAME.test(cookie.name);
+  if (!secretNamed && UI_PREFERENCE_COOKIE_NAME.test(cookie.name)) return false;
+  if (!secretNamed && isLowEntropyPreferenceValue(value)) return false;
+  if (cookie.httpOnly === false && !secretNamed && entropy < MIN_NON_HTTPONLY_COOKIE_ENTROPY_BITS) return false;
+  return true;
+}
 
 export interface Delivery {
   readonly recipient: string;
@@ -102,6 +181,8 @@ export function fragmentTokens(text: string): string[] {
 interface Session {
   readonly values: Set<string>;
   readonly cookies: Map<string, Cookies[number]>;
+  /** Raw values whose coverageForms have been enrolled in session.coverage (prevents untracked entries from blocking later enrollment). */
+  readonly coverageEnrolled: Set<string>;
   valueChars: number;
   /** form -> covered positions. */
   readonly coverage: Map<string, Uint8Array>;
@@ -149,6 +230,7 @@ export function createDeliverySessions(input: {
       session = {
         values: new Set(),
         cookies: new Map(),
+        coverageEnrolled: new Set(),
         valueChars: 0,
         coverage: new Map(),
         history: new Set(),
@@ -171,14 +253,17 @@ export function createDeliverySessions(input: {
      * Adds secrets a tab of this recipient holds or GOAT filled. false: a cap was hit and the recipient is lost.
      * Closing a tab does not remove anything here: the union and history belong to the thread (P3-S, 2026-11-30).
      */
-    remember(recipient: string, values: ReadonlyArray<string>, cookies: Cookies = []): boolean {
+    remember(
+      recipient: string,
+      values: ReadonlyArray<string>,
+      cookies: Cookies = [],
+      options?: { readonly selectLabels?: ReadonlyArray<string> },
+    ): boolean {
       const session = sessionFor(recipient);
       if (session === null) return false;
       // Every cap is checked before the value is encoded or anything is allocated for it.
-      const learn = (value: string): boolean => {
-        if (value.length > limits.maxValueChars || session.valueChars + value.length > limits.maxTotalValueChars) return false;
-        if (session.values.size + session.cookies.size >= limits.maxValues) return false;
-        session.valueChars += value.length;
+      const enrollCoverage = (value: string): boolean => {
+        if (session.coverageEnrolled.has(value)) return true;
         for (const form of coverageForms(value)) {
           if (session.coverage.has(form)) continue;
           if (session.coverage.size >= limits.maxForms) return false;
@@ -188,17 +273,48 @@ export function createDeliverySessions(input: {
           const covered = new Uint8Array(form.length);
           session.coverage.set(form, cover(form, covered, session.history) ?? covered);
         }
+        session.coverageEnrolled.add(value);
         return true;
       };
+      const learn = (value: string, trackCoverage: boolean): boolean => {
+        if (value.length > limits.maxValueChars || session.valueChars + value.length > limits.maxTotalValueChars) return false;
+        if (session.values.size + session.cookies.size >= limits.maxValues) return false;
+        session.valueChars += value.length;
+        return trackCoverage ? enrollCoverage(value) : true;
+      };
       for (const value of values) {
-        if (value === "" || session.values.has(value)) continue;
-        if (!learn(value)) return fail(recipient), false;
+        if (value === "") continue;
+        const trackCoverage = shouldTrackValueCoverage(value);
+        if (session.values.has(value)) {
+          if (trackCoverage && !enrollCoverage(value)) return fail(recipient), false;
+          continue;
+        }
+        if (!learn(value, trackCoverage)) return fail(recipient), false;
         session.values.add(value);
+      }
+      for (const label of options?.selectLabels ?? []) {
+        if (label === "" || session.values.has(label)) continue;
+        if (!learn(label, false)) return fail(recipient), false;
+        session.values.add(label);
       }
       for (const cookie of cookies) {
         const key = `${cookie.name}=${cookie.value}`;
-        if (session.cookies.has(key)) continue;
-        if (!learn(cookie.value)) return fail(recipient), false;
+        const existing = session.cookies.get(key);
+        if (existing !== undefined) {
+          const filled = existing.filled === true || cookie.filled === true;
+          const httpOnly = existing.httpOnly === true || cookie.httpOnly === true;
+          const merged: Cookies[number] = {
+            ...existing,
+            ...(filled ? { filled: true } : {}),
+            ...(httpOnly ? { httpOnly: true } : {}),
+          };
+          if (merged.filled !== existing.filled || merged.httpOnly !== existing.httpOnly) {
+            session.cookies.set(key, merged);
+          }
+          if (shouldTrackCookieCoverage(merged) && !enrollCoverage(merged.value)) return fail(recipient), false;
+          continue;
+        }
+        if (!learn(cookie.value, shouldTrackCookieCoverage(cookie))) return fail(recipient), false;
         session.cookies.set(key, cookie);
       }
       return true;

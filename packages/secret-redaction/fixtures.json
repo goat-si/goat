@@ -95,6 +95,91 @@
         "name": "PASSWORD"
       },
       "sensitive": true
+    },
+    {
+      "field": {
+        "type": "checkbox",
+        "name": "show_password"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "checkbox",
+        "id": "auto_auth",
+        "autocomplete": "current-password"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "CHECKBOX",
+        "name": "secret_toggle"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "radio",
+        "name": "auth"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "button",
+        "name": "reset_password"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "submit",
+        "name": "password_submit"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "reset",
+        "id": "token_reset"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "image",
+        "name": "password_icon"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "range",
+        "name": "token_limit"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "color",
+        "name": "token_color"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "file",
+        "name": "secret_upload"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "hidden",
+        "name": "csrf"
+      },
+      "sensitive": true
     }
   ],
   "texts": [

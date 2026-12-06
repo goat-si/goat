@@ -396,3 +396,58 @@ test("typed values with regex characters (emails, punctuation) are caught in nam
   const json = JSON.stringify(draft);
   for (const value of values) assert.ok(!json.includes(value.slice(0, 8)), value);
 });
+
+test("BD-216: non-typed inputs (checkbox/radio) and low-entropy boolean/short values never enter sensitiveValues", () => {
+  const snap = snapshot([
+    {
+      url: "https://login.example/",
+      frameId: "F0",
+      nodes: [
+        { type: 9, parent: -1 },
+        // Checkboxes and radios with secret-like names/ids carry HTML default value "on"
+        { type: 1, name: "INPUT", parent: 0, attrs: { type: "checkbox", name: "show_password", id: "auto_auth" }, value: "on", checked: true },
+        { type: 1, name: "INPUT", parent: 0, attrs: { type: "radio", name: "auth" }, value: "on", checked: true },
+        // Hidden inputs with boolean / short non-digit flags must not pollute sensitiveValues
+        { type: 1, name: "INPUT", parent: 0, attrs: { type: "hidden", name: "auth_enabled" }, value: "true" },
+        { type: 1, name: "INPUT", parent: 0, attrs: { type: "hidden", name: "secret_flag" }, value: "off" },
+        { type: 1, name: "INPUT", parent: 0, attrs: { type: "hidden", name: "token_mode" }, value: "on" },
+        { type: 1, name: "INPUT", parent: 0, attrs: { type: "hidden", name: "csrf_opt" }, value: "no" },
+        { type: 1, name: "INPUT", parent: 0, attrs: { type: "hidden", name: "auth_lang" }, value: "en" },
+        // Select with low-entropy boolean / short labels
+        { type: 1, name: "SELECT", parent: 0, attrs: { name: "auth_mode" } },
+        { type: 1, name: "OPTION", parent: 8, selected: true },
+        { type: 3, parent: 9, text: "on" },
+        // Real hidden CSRF token and password MUST still be collected
+        { type: 1, name: "INPUT", parent: 0, attrs: { type: "hidden", name: "csrf_token" }, value: "csrf-RealToken99" },
+        { type: 1, name: "INPUT", parent: 0, attrs: { type: "password", name: "pw" }, value: "MyRealPass42!" },
+        { type: 1, name: "P", parent: 0 },
+        { type: 3, parent: 13, text: "Documentation: Toggle strong style. Like this one!" },
+      ],
+    },
+  ]);
+  // Even if a custom classifier mistakenly returns true for every field, NOT_TYPED_INPUTS must still be skipped.
+  const alwaysSensitive = buildObservationDraft({
+    ref,
+    surfaceGeneration: 1,
+    title: "Login",
+    snapshot: snap,
+    ax: [],
+    frameTree: { frame: { id: "F0", url: "https://login.example/" } },
+    isSensitiveField: () => true,
+  });
+  assert.deepEqual([...alwaysSensitive.sensitiveValues].sort(), ["MyRealPass42!", "csrf-RealToken99"]);
+
+  const { draft, sensitiveValues } = build(snap, [], { frame: { id: "F0", url: "https://login.example/" } });
+  assert.deepEqual([...sensitiveValues].sort(), ["MyRealPass42!", "csrf-RealToken99"]);
+  assert.equal(draft.elements.find((each) => each.field?.kind === "checkbox")?.sensitive, undefined);
+  assert.equal(draft.elements.find((each) => each.field?.kind === "radio")?.sensitive, undefined);
+
+  // End-to-end: prose containing "on" is completely untouched!
+  const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+  sessions.remember("env:t", sensitiveValues);
+  const observation = finalizeObservation(draft, sessions.masking("env:t") as ObservationMasking);
+  const delivery = sessions.admit("env:t", observationSlots(observation));
+  assert.ok(!("kind" in delivery), JSON.stringify(delivery));
+  const textRun = observation.elements.find((each) => each.role === "text")?.text;
+  assert.equal(textRun, "Documentation: Toggle strong style. Like this one!");
+});

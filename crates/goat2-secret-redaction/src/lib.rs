@@ -42,6 +42,8 @@ struct Rules {
 #[serde(rename_all = "camelCase")]
 struct FieldRules {
     types: Vec<String>,
+    #[serde(default)]
+    excluded_types: Vec<String>,
     autocomplete: Vec<String>,
     name_or_id_matches_secret_name: bool,
 }
@@ -171,6 +173,7 @@ fn compile_rules(rules: Vec<TextRule>) -> Vec<CompiledRule> {
 struct Compiled {
     replacement: String,
     field_types: Vec<String>,
+    excluded_field_types: Vec<String>,
     field_autocomplete: Vec<String>,
     name_or_id: bool,
     secret_name: Regex,
@@ -188,20 +191,12 @@ static RULES: LazyLock<Compiled> = LazyLock::new(|| {
         profiles.keys().collect::<Vec<_>>()
     );
     let text = compile_rules(rules.text);
+    let lower = |list: &[String]| list.iter().map(|t| t.to_ascii_lowercase()).collect();
     Compiled {
         replacement: rules.replacement,
-        field_types: rules
-            .fields
-            .types
-            .iter()
-            .map(|t| t.to_ascii_lowercase())
-            .collect(),
-        field_autocomplete: rules
-            .fields
-            .autocomplete
-            .iter()
-            .map(|t| t.to_ascii_lowercase())
-            .collect(),
+        field_types: lower(&rules.fields.types),
+        excluded_field_types: lower(&rules.fields.excluded_types),
+        field_autocomplete: lower(&rules.fields.autocomplete),
         name_or_id: rules.fields.name_or_id_matches_secret_name,
         secret_name: compile(&rules.secret_name.pattern, &rules.secret_name.flags),
         text,
@@ -225,12 +220,14 @@ pub struct FieldAttributes {
 /// Whether a field holds a secret: its value must never be captured, logged or mirrored.
 pub fn is_sensitive_field(field: &FieldAttributes) -> bool {
     let rules = &*RULES;
-    if field
-        .r#type
-        .as_deref()
-        .is_some_and(|t| rules.field_types.contains(&t.to_ascii_lowercase()))
-    {
-        return true;
+    if let Some(t) = field.r#type.as_deref() {
+        let lower = t.to_ascii_lowercase();
+        if rules.excluded_field_types.contains(&lower) {
+            return false;
+        }
+        if rules.field_types.contains(&lower) {
+            return true;
+        }
     }
     let autocomplete = field
         .autocomplete
