@@ -13,13 +13,7 @@ function run(rule, filename, callee, { reason = '', promise = false } = {}) {
   visitor.CallExpression?.({ type: 'CallExpression', callee: expression, parent });
   return reports.length;
 }
-test('real waits require a meaningful reason', () => {
-  assert.equal(run('no-real-time-wait', 'x.test.ts', 'setTimeout', { promise: true }), 1);
-  assert.equal(run('no-real-time-wait', 'x.test.ts', 'setTimeout', { promise: true, reason: 'goat2-lint-reason: bounded child readiness' }), 0);
-  assert.equal(run('no-real-time-wait', 'x.ts', 'setTimeout', { promise: true }), 0);
-});
-test('clock, frame, and skip rules enforce test reliability', () => {
-  assert.equal(run('no-wall-clock', 'x.test.ts', 'Date.now'), 1);
+test('frame and skip rules enforce test reliability', () => {
   assert.equal(run('no-frame-wait', 'e2e/x.spec.ts', 'requestAnimationFrame'), 1);
   assert.equal(run('no-frame-wait', 'src/x.spec.ts', 'requestAnimationFrame'), 0);
   assert.equal(run('reasoned-skip', 'x.test.ts', 'test.skip'), 1);

@@ -83,4 +83,4 @@ Workflow changes run actionlint on pull requests and pushes to goat2. CODEOWNERS
 
 ### JavaScript and TypeScript lint
 
-Run `pnpm lint` before submitting changes. Existing oxlint findings are recorded per file and rule in `scripts/oxlint-baseline.json`; new findings fail the check. When you fix existing findings, run `pnpm lint:lower` and commit the reduced baseline. For a necessary real-time test deadline or readiness wait, add `// goat2-lint-reason: <why>` above the statement.
+Run `pnpm lint` before submitting changes. Existing oxlint findings are recorded per file and rule in `scripts/oxlint-baseline.json`; new findings fail the check. When you fix existing findings, run `pnpm lint:lower` and commit the reduced baseline. For a necessary skip or browser frame wait, add `// goat2-lint-reason: <why>` above the statement. Suppression directives require a reason via `pnpm check:ratchets`.
