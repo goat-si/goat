@@ -16,13 +16,14 @@ import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { commandFailureText } from "../../lib/commandFailureText";
+import { useSafeGT } from "../../i18n/safeGT";
 
 function NumberRow({
   label,
   value,
   maximum,
   disabled,
-  emptyLabel = "Off",
+  emptyLabel,
   onSave,
 }: {
   readonly label: string;
@@ -32,6 +33,8 @@ function NumberRow({
   readonly emptyLabel?: string;
   readonly onSave: (value: number | null) => Promise<boolean>;
 }) {
+  const gt = useSafeGT();
+  const resolvedEmptyLabel = emptyLabel ?? gt("Off");
   // Null shows the saved value. A newer saved value replaces the draft only outside the field.
   const [draft, setDraft] = useState<string | null>(null);
   const [focused, setFocused] = useState(false);
@@ -77,7 +80,7 @@ function NumberRow({
         keyboardType="number-pad"
         editable={!disabled}
         value={shown}
-        placeholder={emptyLabel}
+        placeholder={resolvedEmptyLabel}
         onFocus={() => setFocused(true)}
         onChangeText={(text) => {
           typedSinceSubmission.current = true;
@@ -96,6 +99,7 @@ export function WorktreeCleanupSection({
   readonly environmentId: EnvironmentId;
   readonly settings: StorageCleanupSettings;
 }) {
+  const gt = useSafeGT();
   const allowed = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
   const report = useAtomValue(serverEnvironment.storageCleanupReport({ environmentId, input: {} }));
   const update = useAtomCommand(serverEnvironment.updateSettings);
@@ -118,49 +122,49 @@ export function WorktreeCleanupSection({
     return false;
   };
   const write = (patch: Partial<StorageCleanupSettings>) =>
-    run("Could not save settings", () =>
+    run(gt("Could not save settings"), () =>
       update({ environmentId, input: { patch: { storageCleanup: patch } } }),
     );
   return (
-    <SettingsSection title="Worktree cleanup">
+    <SettingsSection title={gt("Worktree cleanup")}>
       <NumberRow
-        label="Keep most recent worktrees"
+        label={gt("Keep most recent worktrees")}
         value={settings.worktreeKeepRecent}
         maximum={1000}
         disabled={!allowed}
         onSave={(value) => write({ worktreeKeepRecent: value })}
       />
       <NumberRow
-        label="Clean up after unused days"
+        label={gt("Clean up after unused days")}
         value={settings.worktreeAfterDays}
         maximum={3650}
         disabled={!allowed}
         onSave={(value) => write({ worktreeAfterDays: value })}
       />
       <SettingsSwitchRow
-        label="Clean up when archived"
+        label={gt("Clean up when archived")}
         value={settings.worktreeOnArchive}
         disabled={!allowed}
         onValueChange={(value) => void write({ worktreeOnArchive: value })}
       />
       <SettingsSwitchRow
-        label="Clean up worktrees with uncommitted changes"
-        subtitle="A snapshot is saved first."
+        label={gt("Clean up worktrees with uncommitted changes")}
+        subtitle={gt("A snapshot is saved first.")}
         value={settings.worktreeSnapshotChanges}
         disabled={!allowed}
         onValueChange={(value) => void write({ worktreeSnapshotChanges: value })}
       />
       <NumberRow
-        label="Keep snapshots for days"
+        label={gt("Keep snapshots for days")}
         value={settings.worktreeSnapshotDays}
         maximum={3650}
         disabled={!allowed}
-        emptyLabel="Until the thread is deleted"
+        emptyLabel={gt("Until the thread is deleted")}
         onSave={(value) => write({ worktreeSnapshotDays: value })}
       />
       <SettingsSwitchRow
-        label="Preview before automatic cleanup"
-        subtitle="Cleanup waits until you have seen what it would remove."
+        label={gt("Preview before automatic cleanup")}
+        subtitle={gt("Cleanup waits until you have seen what it would remove.")}
         value={settings.worktreeCleanupPreview}
         disabled={!allowed}
         onValueChange={(value) => void write({ worktreeCleanupPreview: value })}
@@ -170,21 +174,21 @@ export function WorktreeCleanupSection({
           <View className="p-4">
             <Text>
               {preview.plannedCount === 1
-                ? "1 worktree is ready to clean up."
-                : `${preview.plannedCount} worktrees are ready to clean up.`}
+                ? gt("1 worktree is ready to clean up.")
+                : gt("{count} worktrees are ready to clean up.", { count: preview.plannedCount })}
             </Text>
           </View>
           <SettingsActionRow
-            label="Clean up now"
+            label={gt("Clean up now")}
             disabled={!allowed}
             onPress={() =>
-              void run("Could not clean up worktrees", () =>
+              void run(gt("Could not clean up worktrees"), () =>
                 respond({ environmentId, input: { previewId: preview.id, response: "confirm" } }),
               )
             }
           />
           <SettingsActionRow
-            label="Turn off"
+            label={gt("Turn off")}
             disabled={!allowed}
             onPress={() => void write(WORKTREE_CLEANUP_OFF)}
           />

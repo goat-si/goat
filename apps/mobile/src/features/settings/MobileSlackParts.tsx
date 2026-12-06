@@ -16,6 +16,7 @@ import { Linking, Pressable, Text, View } from "react-native";
 
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { mobileSlackErrorText, type MobileSlackPhoneOp } from "./mobileSlackChannel";
+import { useSafeGT } from "../../i18n/safeGT";
 
 export function SlackButton(props: {
   readonly label: string;
@@ -59,33 +60,50 @@ function Feedback(props: { readonly text: string | null; readonly error?: boolea
   );
 }
 
-const PRESETS: ReadonlyArray<{ readonly id: SlackManifestPreset; readonly label: string; readonly hint: string }> = [
-  { id: "recommended", label: "Recommended", hint: "Full agent: DMs, mentions, channel messages, files and reactions." },
-  { id: "minimal", label: "Minimal", hint: "DMs and mentions only." },
-];
-
 /** Step 1 on the phone: the preset, Create Slack App (Slack's prefilled create link) and Copy Manifest YAML. */
 export function MobileSlackManifestCard() {
+  const gt = useSafeGT();
+  const presets: ReadonlyArray<{
+    readonly id: SlackManifestPreset;
+    readonly label: string;
+    readonly hint: string;
+  }> = [
+    {
+      id: "recommended",
+      label: gt("Recommended"),
+      hint: gt("Full agent: DMs, mentions, channel messages, files and reactions."),
+    },
+    { id: "minimal", label: gt("Minimal"), hint: gt("DMs and mentions only.") },
+  ];
   const [preset, setPreset] = useState<SlackManifestPreset>("recommended");
   const [feedback, setFeedback] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const bundle = slackManifestBundle(preset);
   const open = () => {
     setFeedback(null);
     void Linking.openURL(bundle.createUrl).catch(() =>
-      setFeedback({ text: "Couldn't open Slack. Copy the YAML and paste it in Slack › Create New App › From a manifest.", error: true }),
+      setFeedback({
+        text: gt(
+          "Couldn't open Slack. Copy the YAML and paste it in Slack › Create New App › From a manifest.",
+        ),
+        error: true,
+      }),
     );
   };
   const copy = () => {
     setFeedback(null);
     void tryCopyTextWithHaptic(bundle.yaml, { target: "Slack manifest" }).then((done) =>
-      setFeedback(done ? { text: "Copied the manifest YAML.", error: false } : { text: "Couldn't copy the manifest.", error: true }),
+      setFeedback(
+        done
+          ? { text: gt("Copied the manifest YAML."), error: false }
+          : { text: gt("Couldn't copy the manifest."), error: true },
+      ),
     );
   };
   return (
     <View testID="slack-manifest-card" className="gap-3 rounded-2xl border border-border bg-grouped-card px-4 py-4">
-      <Text className="font-medium text-foreground">Create the Slack app</Text>
+      <Text className="font-medium text-foreground">{gt("Create the Slack app")}</Text>
       <View accessibilityRole="radiogroup" className="flex-row flex-wrap gap-2">
-        {PRESETS.map((option) => (
+        {presets.map((option) => (
           <Pressable
             key={option.id}
             accessibilityRole="radio"
@@ -103,21 +121,45 @@ export function MobileSlackManifestCard() {
           </Pressable>
         ))}
       </View>
-      <Text className="text-foreground-muted">{PRESETS.find((p) => p.id === preset)?.hint}</Text>
+      <Text className="text-foreground-muted">{presets.find((p) => p.id === preset)?.hint}</Text>
       <View className="flex-row flex-wrap gap-2">
-        <SlackButton primary label="Create Slack App ↗" accessibilityLabel="Create Slack App (opens Slack)" testID="slack-create-app" onPress={open} />
-        <SlackButton label="Copy Manifest YAML" testID="slack-copy-yaml" onPress={copy} />
+        <SlackButton
+          primary
+          label={gt("Create Slack App ↗")}
+          accessibilityLabel={gt("Create Slack App (opens Slack)")}
+          testID="slack-create-app"
+          onPress={open}
+        />
+        <SlackButton label={gt("Copy Manifest YAML")} testID="slack-copy-yaml" onPress={copy} />
       </View>
       <Feedback text={feedback?.text ?? null} error={feedback?.error === true} testID="slack-manifest-feedback" />
       <View testID="slack-setup-steps" className="gap-1">
-        <Text className="text-foreground-muted">1. Create Slack App opens Slack with this manifest. Pick a workspace and choose Create.</Text>
-        <Text className="text-foreground-muted">2. Choose Install to Workspace, then copy the Bot User OAuth Token (xoxb-) from OAuth & Permissions.</Text>
-        <Text className="text-foreground-muted">3. In Basic Information › App-Level Tokens, make a token with connections:write and copy it (xapp-).</Text>
-        <Text className="text-foreground-muted">4. Paste both tokens into the GOAT desktop app (Settings › Channels › Slack) and connect.</Text>
-        <Text className="text-foreground-muted">5. Make a link code and DM the bot "link CODE".</Text>
+        <Text className="text-foreground-muted">
+          {gt("1. Create Slack App opens Slack with this manifest. Pick a workspace and choose Create.")}
+        </Text>
+        <Text className="text-foreground-muted">
+          {gt(
+            "2. Choose Install to Workspace, then copy the Bot User OAuth Token (xoxb-) from OAuth & Permissions.",
+          )}
+        </Text>
+        <Text className="text-foreground-muted">
+          {gt(
+            "3. In Basic Information › App-Level Tokens, make a token with connections:write and copy it (xapp-).",
+          )}
+        </Text>
+        <Text className="text-foreground-muted">
+          {gt(
+            "4. Paste both tokens into the GOAT desktop app (Settings › Channels › Slack) and connect.",
+          )}
+        </Text>
+        <Text className="text-foreground-muted">
+          {gt("5. Make a link code and DM the bot \"link CODE\".")}
+        </Text>
       </View>
       {bundle.urlTooLong ? (
-        <Text className="text-foreground-muted">This link is long and may open without the manifest. Use Copy Manifest YAML instead.</Text>
+        <Text className="text-foreground-muted">
+          {gt("This link is long and may open without the manifest. Use Copy Manifest YAML instead.")}
+        </Text>
       ) : null}
     </View>
   );
@@ -130,6 +172,7 @@ export function MobileSlackConnectionPanel(props: {
   readonly linkedUsers: ReadonlyArray<SlackLinkedUserView>;
   readonly run: (op: MobileSlackPhoneOp) => Promise<Goat2SlackOpResult>;
 }) {
+  const gt = useSafeGT();
   const { config } = props;
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
@@ -148,19 +191,34 @@ export function MobileSlackConnectionPanel(props: {
   const ping = () =>
     act("ping", { op: "test_ping", connectionId: config.connectionId }, ({ result }) =>
       result.ping?.ok
-        ? ok(result.ping.latencyMs !== undefined ? "Slack answered in " + String(result.ping.latencyMs) + " ms." : "Slack answered.")
-        : { text: redactSlackSecrets(result.ping?.message?.trim() || "Slack did not answer the ping."), error: true },
+        ? ok(
+            result.ping.latencyMs !== undefined
+              ? gt("Slack answered in {ms} ms.", { ms: result.ping.latencyMs })
+              : gt("Slack answered."),
+          )
+        : {
+            text: redactSlackSecrets(
+              result.ping?.message?.trim() || gt("Slack did not answer the ping."),
+            ),
+            error: true,
+          },
     );
   const generate = () => {
     setCopied(null);
     act("code", { op: "issue_link_code", connectionId: config.connectionId }, ({ result }) => {
       if (result.linkCode) setCode({ code: result.linkCode.code, expiresAt: result.linkCode.expiresAt });
-      return result.linkCode ? ok("Send the command below to the bot in a Slack DM.") : { text: "The computer did not return a code.", error: true };
+      return result.linkCode
+        ? ok(gt("Send the command below to the bot in a Slack DM."))
+        : { text: gt("The computer did not return a code."), error: true };
     });
   };
   const copyCommand = (command: string) => {
     void tryCopyTextWithHaptic(command, { target: "Slack link command" }).then((done) =>
-      setCopied(done ? { text: "Copied. Paste it in a DM to the bot.", error: false } : { text: "Couldn't copy the command.", error: true }),
+      setCopied(
+        done
+          ? { text: gt("Copied. Paste it in a DM to the bot."), error: false }
+          : { text: gt("Couldn't copy the command."), error: true },
+      ),
     );
   };
   const error = mobileSlackErrorText(config.lastError);
@@ -168,57 +226,97 @@ export function MobileSlackConnectionPanel(props: {
   return (
     <View className="gap-4">
       <View testID="slack-status" className="gap-1 rounded-2xl border border-border bg-grouped-card px-4 py-4">
-        {config.teamId ? <Text className="text-foreground">Workspace {config.teamId}</Text> : null}
-        {config.botUserId ? <Text className="text-foreground">Bot {config.botUserId}</Text> : null}
+        {config.teamId ? (
+          <Text className="text-foreground">{gt("Workspace {id}", { id: config.teamId })}</Text>
+        ) : null}
+        {config.botUserId ? (
+          <Text className="text-foreground">{gt("Bot {id}", { id: config.botUserId })}</Text>
+        ) : null}
         <Text className="text-foreground-muted">
-          {props.linkedUsers.length === 1 ? "1 linked account" : String(props.linkedUsers.length) + " linked accounts"}
+          {props.linkedUsers.length === 1
+            ? gt("1 linked account")
+            : gt("{count} linked accounts", { count: props.linkedUsers.length })}
         </Text>
         {error ? <Text accessibilityRole="alert" className="text-danger-foreground">{error}</Text> : null}
         <View className="flex-row flex-wrap gap-2 pt-2">
-          <SlackButton label={busy === "ping" ? "Testing..." : "Test ping"} testID="slack-ping" disabled={working} onPress={ping} />
           <SlackButton
-            label={busy === "reconnect" ? "Reconnecting..." : "Reconnect"} testID="slack-reconnect" disabled={working}
-            onPress={() => act("reconnect", { op: "reconnect", connectionId: config.connectionId }, () => ok("Reconnect requested."))}
+            label={busy === "ping" ? gt("Testing...") : gt("Test ping")}
+            testID="slack-ping"
+            disabled={working}
+            onPress={ping}
+          />
+          <SlackButton
+            label={busy === "reconnect" ? gt("Reconnecting...") : gt("Reconnect")}
+            testID="slack-reconnect"
+            disabled={working}
+            onPress={() =>
+              act("reconnect", { op: "reconnect", connectionId: config.connectionId }, () =>
+                ok(gt("Reconnect requested.")),
+              )
+            }
           />
         </View>
         <Feedback text={feedback?.text ?? null} error={feedback?.error === true} testID="slack-action-feedback" />
         <Text testID="slack-desktop-hint" className="text-foreground-muted">
-          {"To change the tokens or disconnect Slack, use the GOAT desktop app on " + props.computer + ": Settings › Channels › Slack."}
+          {gt(
+            "To change the tokens or disconnect Slack, use the GOAT desktop app on {computer}: Settings › Channels › Slack.",
+            { computer: props.computer },
+          )}
         </Text>
       </View>
       <View testID="slack-link" className="gap-2 rounded-2xl border border-border bg-grouped-card px-4 py-4">
-        <Text className="font-medium text-foreground">Link your Slack account</Text>
-        <Text className="text-foreground-muted">Make a one-time code, then DM the bot "link CODE" from Slack.</Text>
+        <Text className="font-medium text-foreground">{gt("Link your Slack account")}</Text>
+        <Text className="text-foreground-muted">
+          {gt("Make a one-time code, then DM the bot \"link CODE\" from Slack.")}
+        </Text>
         <View className="flex-row flex-wrap gap-2">
-          <SlackButton primary={code === null} label={busy === "code" ? "Generating..." : "Generate link code"} testID="slack-generate" disabled={working} onPress={generate} />
+          <SlackButton
+            primary={code === null}
+            label={busy === "code" ? gt("Generating...") : gt("Generate link code")}
+            testID="slack-generate"
+            disabled={working}
+            onPress={generate}
+          />
           {code ? (
             <SlackButton
-              primary label={"Copy \"" + slackLinkCommand(code.code) + "\""} accessibilityLabel="Copy the link command"
-              testID="slack-copy-link" onPress={() => copyCommand(slackLinkCommand(code.code))}
+              primary
+              label={gt("Copy \"{command}\"", { command: slackLinkCommand(code.code) })}
+              accessibilityLabel={gt("Copy the link command")}
+              testID="slack-copy-link"
+              onPress={() => copyCommand(slackLinkCommand(code.code))}
             />
           ) : null}
         </View>
         {code ? (
           <Text testID="slack-link-code" selectable className="text-foreground">
-            {slackLinkCommand(code.code)} · expires {code.expiresAt}
+            {gt("{command} · expires {expiresAt}", {
+              command: slackLinkCommand(code.code),
+              expiresAt: code.expiresAt,
+            })}
           </Text>
         ) : null}
         <Feedback text={copied?.text ?? null} error={copied?.error === true} testID="slack-copy-feedback" />
       </View>
       {props.linkedUsers.length > 0 ? (
         <View testID="slack-linked-users" className="gap-2 rounded-2xl border border-border bg-grouped-card px-4 py-4">
-          <Text className="font-medium text-foreground">Linked accounts</Text>
+          <Text className="font-medium text-foreground">{gt("Linked accounts")}</Text>
           {props.linkedUsers.map((user) => (
             <View key={user.slackUserId} className="flex-row items-center justify-between gap-2">
               <View className="min-w-0 flex-1">
                 <Text className="text-foreground">{user.slackUserId}</Text>
-                <Text className="text-foreground-muted">GOAT account {user.goatAccountId}</Text>
+                <Text className="text-foreground-muted">
+                  {gt("GOAT account {account}", { account: user.goatAccountId })}
+                </Text>
               </View>
               <SlackButton
-                label="Unlink" accessibilityLabel={"Unlink Slack user " + user.slackUserId} testID={"slack-unlink-" + user.slackUserId}
+                label={gt("Unlink")}
+                accessibilityLabel={gt("Unlink Slack user {user}", { user: user.slackUserId })}
+                testID={"slack-unlink-" + user.slackUserId}
                 disabled={working}
                 onPress={() =>
-                  act("unlink", { op: "unlink_user", connectionId: config.connectionId, slackUserId: user.slackUserId }, () => ok("Unlinked " + user.slackUserId + "."))
+                  act("unlink", { op: "unlink_user", connectionId: config.connectionId, slackUserId: user.slackUserId }, () =>
+                    ok(gt("Unlinked {user}.", { user: user.slackUserId })),
+                  )
                 }
               />
             </View>

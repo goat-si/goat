@@ -8,7 +8,13 @@ import { Platform, TurboModuleRegistry, View, type TurboModule } from "react-nat
 
 import { mobilePreferencesAtom } from "../state/preferences";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
-import { SafeGTContext, useSafeGT, type SafeGTFn } from "./safeGT";
+import {
+  FormattingLocaleContext,
+  SafeGTContext,
+  useFormattingLocale,
+  useSafeGT,
+  type SafeGTFn,
+} from "./safeGT";
 import de from "./translations/de.json";
 import es from "./translations/es.json";
 import fr from "./translations/fr.json";
@@ -19,7 +25,7 @@ import ru from "./translations/ru.json";
 import zh from "./translations/zh.json";
 
 // Screens import GT from here so the polyfills above always load first.
-export { useGTBase as useGT, useSafeGT, type SafeGTFn };
+export { useGTBase as useGT, useFormattingLocale, useSafeGT, type SafeGTFn };
 
 function SafeGTBridge(props: { readonly children: ReactNode }) {
   const translate = useGTBase();
@@ -28,12 +34,6 @@ function SafeGTBridge(props: { readonly children: ReactNode }) {
       {props.children}
     </SafeGTContext>
   );
-}
-
-const FormattingLocaleContext = createContext(DEFAULT_LOCALE);
-
-export function useFormattingLocale(): string {
-  return use(FormattingLocaleContext);
 }
 
 // Committed catalogs, so forks and offline installs never reach GT's CDN. English is the source.

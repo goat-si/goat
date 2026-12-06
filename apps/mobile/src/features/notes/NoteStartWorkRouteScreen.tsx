@@ -18,12 +18,14 @@ import { beginNoteWorkAttempt, captureNoteWorkAttempt, type NoteWorkAttempt } fr
 import { notesCommandOptions, notesError, useNotesPermissions } from "./notes-state";
 import { notesRpc } from "./rpc/notes";
 import { notesQueries } from "./rpc/queries";
+import { useSafeGT } from "../../i18n/safeGT";
 
 const attempts = new Map<string, NoteWorkAttempt>();
 
 export function NoteStartWorkRouteScreen({
   route,
 }: StaticScreenProps<{ environmentId: string; path: string }>) {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   const environmentId = EnvironmentId.make(route.params.environmentId);
   const attemptKey = JSON.stringify([environmentId, route.params.path]);
@@ -133,20 +135,20 @@ export function NoteStartWorkRouteScreen({
   const frozen = pending || completed || attempt.input !== null;
   return (
     <View className="flex-1 bg-sheet">
-      <AppBar title="Start work" sidebar={false} onBack={() => navigation.goBack()} />
+      <AppBar title={gt("Start work")} sidebar={false} onBack={() => navigation.goBack()} />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         className="flex-1"
         contentContainerClassName="gap-4 p-4 pb-10"
       >
         <Text className="text-foreground-muted">{route.params.path}</Text>
-        <Text className="font-goat-bold text-lg text-foreground">Node</Text>
+        <Text className="font-goat-bold text-lg text-foreground">{gt("Node")}</Text>
         <Menu
-          accessibilityLabel="Node"
+          accessibilityLabel={gt("Node")}
           actions={[
             {
               id: "this-hub",
-              title: "This hub",
+              title: gt("This hub"),
               state: host === null ? "on" : "off",
               attributes: { disabled: frozen },
             },
@@ -175,17 +177,17 @@ export function NoteStartWorkRouteScreen({
             fullWidth
             label={
               host === null
-                ? "This hub"
+                ? gt("This hub")
                 : (hosts.find((entry) => entry.host === host)?.label ?? host)
             }
-            accessibilityLabel="Choose node"
+            accessibilityLabel={gt("Choose node")}
             tone="secondary"
             disabled={frozen}
             // The surrounding Menu opens on press; the button only draws the trigger.
             onPress={() => undefined}
           />
         </Menu>
-        <Text className="font-goat-bold text-lg text-foreground">Project</Text>
+        <Text className="font-goat-bold text-lg text-foreground">{gt("Project")}</Text>
         {host === null
           ? targets?.hub.projects.map((project) => {
               const selected = target?.type === "hub" && target.projectId === project.projectId;
@@ -193,7 +195,7 @@ export function NoteStartWorkRouteScreen({
                 <Button
                   fullWidth
                   key={project.projectId}
-                  label={selected ? `${project.title} · Selected` : project.title}
+                  label={selected ? gt("{title} · Selected", { title: project.title }) : project.title}
                   selected={selected}
                   tone={selected ? "primary" : "secondary"}
                   disabled={frozen}
@@ -210,7 +212,7 @@ export function NoteStartWorkRouteScreen({
                 <Button
                   fullWidth
                   key={project.path}
-                  label={selected ? `${project.title} · Selected` : project.title}
+                  label={selected ? gt("{title} · Selected", { title: project.title }) : project.title}
                   selected={selected}
                   tone={selected ? "primary" : "secondary"}
                   disabled={frozen}
@@ -218,21 +220,23 @@ export function NoteStartWorkRouteScreen({
                 />
               );
             })}
-        {loadingProjects ? <Text className="text-foreground-muted">Loading projects…</Text> : null}
+        {loadingProjects ? (
+          <Text className="text-foreground-muted">{gt("Loading projects…")}</Text>
+        ) : null}
         {!loadingProjects &&
         projectQuery.isSuccess &&
         (host === null
           ? targets?.hub.projects.length === 0
           : remoteProjects?.projects.length === 0) ? (
-          <Text className="text-foreground-muted">No projects available on this node.</Text>
+          <Text className="text-foreground-muted">{gt("No projects available on this node.")}</Text>
         ) : null}
-        <Text className="font-goat-bold text-lg text-foreground">Model</Text>
+        <Text className="font-goat-bold text-lg text-foreground">{gt("Model")}</Text>
         <Menu
-          accessibilityLabel="Model"
+          accessibilityLabel={gt("Model")}
           actions={[
             {
               id: "hub-default",
-              title: "Hub default",
+              title: gt("Hub default"),
               state: model === null ? "on" : "off",
               attributes: { disabled: frozen },
             },
@@ -262,9 +266,9 @@ export function NoteStartWorkRouteScreen({
             label={
               model
                 ? `${selectedModel?.providerLabel ?? model.instanceId} · ${selectedModel?.label ?? model.model}`
-                : "Hub default"
+                : gt("Hub default")
             }
-            accessibilityLabel="Choose model"
+            accessibilityLabel={gt("Choose model")}
             tone="secondary"
             disabled={frozen}
             // The surrounding Menu opens on press; the button only draws the trigger.
@@ -272,17 +276,18 @@ export function NoteStartWorkRouteScreen({
           />
         </Menu>
         <Text className="text-sm text-foreground-muted">
-          Work starts in the project folder with the hub's default runtime mode.
+          {gt("Work starts in the project folder with the hub's default runtime mode.")}
         </Text>
         {attempt.input ? (
           <Text className="text-sm text-foreground-muted">
-            This attempt keeps the selected node, project and model when retried.
+            {gt("This attempt keeps the selected node, project and model when retried.")}
           </Text>
         ) : null}
         {attempt.ambiguous ? (
           <Text accessibilityRole="alert" className="text-danger-foreground">
-            The launch outcome is unknown. Check the host's threads before choosing Start again. A
-            retry will not launch another thread automatically.
+            {gt(
+              "The launch outcome is unknown. Check the host's threads before choosing Start again. A retry will not launch another thread automatically.",
+            )}
           </Text>
         ) : null}
         {error || queryError ? (
@@ -293,7 +298,9 @@ export function NoteStartWorkRouteScreen({
         <Button
           fullWidth
           tone="primary"
-          label={pending ? "Starting…" : attempt.input ? "Retry this attempt" : "Start work"}
+          label={
+            pending ? gt("Starting…") : attempt.input ? gt("Retry this attempt") : gt("Start work")
+          }
           disabled={
             !allowed || !target || pending || completed || discoveryBlocked || attempt.ambiguous
           }
@@ -302,7 +309,7 @@ export function NoteStartWorkRouteScreen({
         {attempt.input ? (
           <Button
             fullWidth
-            label="Start again"
+            label={gt("Start again")}
             tone="secondary"
             disabled={pending || completed}
             onPress={() => {
@@ -313,7 +320,7 @@ export function NoteStartWorkRouteScreen({
         ) : null}
         <Button
           fullWidth
-          label="Reload targets"
+          label={gt("Reload targets")}
           tone="secondary"
           disabled={pending || completed}
           onPress={() => {

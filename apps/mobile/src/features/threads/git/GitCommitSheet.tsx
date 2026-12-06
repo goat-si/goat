@@ -22,6 +22,7 @@ import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-wo
 import { vcsEnvironment } from "../../../state/vcs";
 import { serverEnvironment } from "../../../state/server";
 import { GitActionFailure } from "./gitSheetComponents";
+import { useSafeGT } from "../../../i18n/safeGT";
 
 type GitCommitSheetProps = StaticScreenProps<{
   readonly environmentId: string;
@@ -29,6 +30,7 @@ type GitCommitSheetProps = StaticScreenProps<{
 }>;
 
 export function GitCommitSheet(_props: GitCommitSheetProps) {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const { selectedThread } = useThreadSelection();
@@ -83,10 +85,10 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
   const header = (
     <SheetHeader
       presentation={android ? "inline" : "native"}
-      title="Commit changes"
-      subtitle={gitStatus.data?.refName ?? "(detached HEAD)"}
+      title={gt("Commit changes")}
+      subtitle={gitStatus.data?.refName ?? gt("(detached HEAD)")}
       onCancel={() => navigation.goBack()}
-      accessibilityLabel="Cancel commit"
+      accessibilityLabel={gt("Cancel commit")}
     />
   );
 
@@ -112,36 +114,44 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
           <GitActionFailure />
           {isDefaultRef ? (
             <Text className="text-sm text-warning-foreground">
-              You’re on the default branch. You can create a new branch when committing.
+              {gt("You’re on the default branch. You can create a new branch when committing.")}
             </Text>
           ) : null}
           <View className="gap-2">
-            <Text className="text-sm font-goat-medium text-foreground">Commit message</Text>
+            <Text className="text-sm font-goat-medium text-foreground">{gt("Commit message")}</Text>
             <TextInput
               multiline
-              accessibilityLabel="Commit message"
+              accessibilityLabel={gt("Commit message")}
               value={dialogCommitMessage}
               onChangeText={setDialogCommitMessage}
-              placeholder="Describe your changes…"
+              placeholder={gt("Describe your changes…")}
               textAlignVertical="top"
               className="min-h-24 rounded-xl bg-subtle px-4 py-3 text-base"
             />
-            {gitTextGeneration ? <Text className="text-xs text-foreground-muted">
-              Leave empty to generate a message automatically.
-            </Text> : null}
+            {gitTextGeneration ? (
+              <Text className="text-xs text-foreground-muted">
+                {gt("Leave empty to generate a message automatically.")}
+              </Text>
+            ) : null}
           </View>
           <View>
             <View className="flex-row items-center justify-between gap-2 pb-2">
               <View className="flex-1 gap-1">
-                <Text className="text-base font-goat-bold text-foreground">Changed files</Text>
+                <Text className="text-base font-goat-bold text-foreground">
+                  {gt("Changed files")}
+                </Text>
                 <Text className="text-xs text-foreground-muted">
-                  {selectedFiles.length} of {allFiles.length} selected · +
-                  {formatDiffCount(selectedInsertions)} −{formatDiffCount(selectedDeletions)}
+                  {gt("{selected} of {total} selected · +{insertions} −{deletions}", {
+                    selected: selectedFiles.length,
+                    total: allFiles.length,
+                    insertions: formatDiffCount(selectedInsertions),
+                    deletions: formatDiffCount(selectedDeletions),
+                  })}
                 </Text>
               </View>
               {allFiles.length > 0 ? (
                 <Button
-                  label={allSelected ? "Deselect all" : "Select all"}
+                  label={allSelected ? gt("Deselect all") : gt("Select all")}
                   tone="text"
                   onPress={() =>
                     setExcludedFiles(
@@ -155,7 +165,7 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
             </View>
             {allFiles.length === 0 ? (
               <Text className="py-4 text-sm text-foreground-muted">
-                No changed files to commit.
+                {gt("No changed files to commit.")}
               </Text>
             ) : (
               allFiles.map((file) => {
@@ -226,7 +236,7 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
           </View>
           <View className="gap-2">
             <Button
-              label="Commit changes"
+              label={gt("Commit changes")}
               icon="checkmark"
               tone="primary"
               fullWidth
@@ -234,7 +244,7 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
               onPress={() => void runCommitAction(false)}
             />
             <Button
-              label="Commit on a new branch"
+              label={gt("Commit on a new branch")}
               icon="arrow.branch"
               tone="text"
               fullWidth

@@ -12,6 +12,7 @@ import { type MediaActionsSource } from "../lib/mediaActionsSource";
 import { useMediaVideoPlayback } from "../lib/useMediaVideoPlayback";
 import { MediaActionsMenu } from "./MediaActionsMenu";
 import { createAudioPlaybackSession } from "../lib/audioSession";
+import { useSafeGT } from "../i18n/safeGT";
 
 function LoadedMediaVideo(props: {
   readonly uri: string;
@@ -21,6 +22,7 @@ function LoadedMediaVideo(props: {
   readonly visible: boolean;
   readonly onPlaybackStart?: () => void;
 }) {
+  const gt = useSafeGT();
   const [attempt, setAttempt] = useState(0);
   // Expo's Android player also reports completed playback as idle.
   const [loadState, setLoadState] = useState<"pending" | "complete" | "error">("pending");
@@ -170,10 +172,10 @@ function LoadedMediaVideo(props: {
       />
       {loadState === "error" || (loadState === "complete" && status === "error") ? (
         <View className="absolute inset-0 items-center justify-center gap-2 bg-black px-4">
-          <AppText className="text-center text-sm text-white/80">Video unavailable</AppText>
+          <AppText className="text-center text-sm text-white/80">{gt("Video unavailable")}</AppText>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Retry video"
+            accessibilityLabel={gt("Retry video")}
             onPress={() => {
               rememberPlayback();
               setLoadState("pending");
@@ -181,12 +183,12 @@ function LoadedMediaVideo(props: {
             }}
             className="min-h-11 justify-center px-4"
           >
-            <AppText className="text-sm text-white">Retry</AppText>
+            <AppText className="text-sm text-white">{gt("Retry")}</AppText>
           </Pressable>
         </View>
       ) : loadState === "pending" || status === "loading" ? (
         <View pointerEvents="none" className="absolute inset-0 items-center justify-center">
-          <AppActivityIndicator color="#ffffff" accessibilityLabel="Loading video" />
+          <AppActivityIndicator color="#ffffff" accessibilityLabel={gt("Loading video")} />
         </View>
       ) : null}
     </View>
@@ -227,6 +229,7 @@ interface MediaVideoPlayerProps {
 }
 
 function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
+  const gt = useSafeGT();
   const mediaActions = useMediaActions(props.actionsSource);
   const [playbackUri, setPlaybackUri] = useState<string | null>(props.expanded ? props.uri : null);
   const [inlineAspectRatio, setInlineAspectRatio] = useState(DEFAULT_INLINE_VIDEO_ASPECT_RATIO);
@@ -261,9 +264,11 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
           <MediaActionsMenu media={mediaActions} inModal={props.expanded} style={{ flex: 1 }}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Play ${props.name}`}
+              accessibilityLabel={gt("Play {name}", { name: props.name })}
               accessibilityHint={
-                mediaActions.actions.length > 0 ? "Touch and hold for media actions" : undefined
+                mediaActions.actions.length > 0
+                  ? gt("Touch and hold for media actions")
+                  : undefined
               }
               accessibilityState={{ disabled: props.uri === null || props.unavailable === true }}
               // Stays pressable so the long-press menu still opens on a failed or unsigned tile.
@@ -288,9 +293,11 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
                 />
               ) : null}
               {props.unavailable ? (
-                <AppText className="text-center text-sm text-white/80">Video unavailable</AppText>
+                <AppText className="text-center text-sm text-white/80">
+                  {gt("Video unavailable")}
+                </AppText>
               ) : props.uri === null ? (
-                <AppActivityIndicator color="#ffffff" accessibilityLabel="Loading video" />
+                <AppActivityIndicator color="#ffffff" accessibilityLabel={gt("Loading video")} />
               ) : (
                 <View className="size-12 items-center justify-center rounded-full bg-black/60">
                   <SymbolView name="play" size={28} tintColor="#ffffff" type="monochrome" />
@@ -310,11 +317,11 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
             <View className="absolute inset-x-0 bottom-3 items-center">
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Retry video"
+                accessibilityLabel={gt("Retry video")}
                 onPress={() => props.onRetry?.()}
                 className="min-h-11 justify-center px-4"
               >
-                <AppText className="text-sm text-white">Retry</AppText>
+                <AppText className="text-sm text-white">{gt("Retry")}</AppText>
               </Pressable>
             </View>
           ) : null}

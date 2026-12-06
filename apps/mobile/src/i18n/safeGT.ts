@@ -1,11 +1,12 @@
 import { createContext, use } from "react";
+import { DEFAULT_LOCALE } from "./locales";
 
 export type SafeGTFn = (
   source: string,
   options?: Readonly<Record<string, unknown>>,
 ) => string;
 
-function fallbackTranslate(
+export function fallbackTranslate(
   source: string,
   options?: Readonly<Record<string, unknown>>,
 ): string {
@@ -17,6 +18,7 @@ function fallbackTranslate(
 }
 
 export const SafeGTContext = createContext<SafeGTFn>(fallbackTranslate);
+export const FormattingLocaleContext = createContext(DEFAULT_LOCALE);
 
 /**
  * Reads the live GT translator provided by I18nProvider when mounted, and falls
@@ -25,4 +27,12 @@ export const SafeGTContext = createContext<SafeGTFn>(fallbackTranslate);
  */
 export function useSafeGT(): SafeGTFn {
   return use(SafeGTContext);
+}
+
+/**
+ * Reads the active formatting locale provided by I18nProvider without pulling
+ * gt-react-native or preference storage into isolated tests.
+ */
+export function useFormattingLocale(): string {
+  return use(FormattingLocaleContext);
 }
