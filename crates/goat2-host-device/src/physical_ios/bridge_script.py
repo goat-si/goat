@@ -9,6 +9,12 @@ import re
 import struct
 
 DISPLAYSERVICE_NAL_TRAILER = bytes.fromhex("04f00ac0000003000004ec0ab003")
+DISPLAYSERVICE_RTP_CLOCK_HZ = 24_000
+MAX_RTP_REORDER_PACKETS = 128
+DEFAULT_RTP_REORDER_DELAY_SECS = 0.035
+KEYFRAME_CACHE_TTL_SECS = 5.0
+KEYFRAME_CACHE_MAX_ENTRIES = 8
+KEYFRAME_CACHE_MAX_BYTES = 16 * 1024 * 1024
 MAX_AU_BYTES = 8 * 1024 * 1024
 DEFAULT_BLOCKED_BUNDLE_PREFIXES = (
     "com.apple.passbook", "com.apple.wallet", "com.apple.passwords", "com.chase",
@@ -403,6 +409,131 @@ def _strip_trailer(nal):
     return nal[:-len(DISPLAYSERVICE_NAL_TRAILER)] if nal.endswith(DISPLAYSERVICE_NAL_TRAILER) else nal
 
 
+class RtpTimestampUnwrapper:
+    """Unwraps 32-bit RTP timestamps into monotonic 64-bit ticks (24,000 Hz displayservice clock)."""
+
+    def __init__(self, clock_hz=DISPLAYSERVICE_RTP_CLOCK_HZ):
+        self.clock_hz = clock_hz
+        self.last_raw = None
+        self.unwrapped = 0
+
+    def unwrap_ticks(self, raw_ts):
+        raw = int(raw_ts) & 0xFFFFFFFF
+        if self.last_raw is None:
+            self.last_raw = raw
+            self.unwrapped = raw
+            return self.unwrapped
+        delta = (raw - self.last_raw) & 0xFFFFFFFF
+        if delta < 0x80000000:
+            self.unwrapped += delta
+            self.last_raw = raw
+            return self.unwrapped
+        back = (self.last_raw - raw) & 0xFFFFFFFF
+        return max(0, self.unwrapped - back)
+
+    def unwrap_to_us(self, raw_ts):
+        ticks = self.unwrap_ticks(raw_ts)
+        return (ticks * 1_000_000) // self.clock_hz
+
+
+class RtpReorderBuffer:
+    """Bounded 128-packet, deadline-bounded RTP sequence reorder buffer for UDP jitter tolerance."""
+
+    def __init__(self, max_packets=MAX_RTP_REORDER_PACKETS, max_delay_secs=DEFAULT_RTP_REORDER_DELAY_SECS, clock=None):
+        self.max_packets = max(2, int(max_packets))
+        self.max_delay_secs = max(0.0, float(max_delay_secs))
+        self._clock = clock if clock is not None else (lambda: time.monotonic())
+        self.ssrc = None
+        self.expected_seq = None
+        self.buffered = {}
+
+    def reset(self):
+        self.ssrc = None
+        self.expected_seq = None
+        self.buffered.clear()
+
+    def push(self, packet):
+        if len(packet) < 12:
+            return [packet]
+        seq = struct.unpack_from("!H", packet, 2)[0]
+        ssrc = struct.unpack_from("!I", packet, 8)[0]
+        now = self._clock()
+        out = []
+        if self.ssrc is not None and ssrc != self.ssrc:
+            out.extend(self.flush_all())
+            self.expected_seq = None
+        self.ssrc = ssrc
+        if self.expected_seq is None:
+            self.expected_seq = seq + 1
+            out.append(packet)
+            return out
+        expected_u16 = self.expected_seq & 0xFFFF
+        forward = (seq - expected_u16) & 0xFFFF
+        if forward == 0:
+            out.append(packet)
+            nxt = self.expected_seq + 1
+            while nxt in self.buffered:
+                _, pkt = self.buffered.pop(nxt)
+                out.append(pkt)
+                nxt += 1
+            self.expected_seq = nxt
+            out.extend(self.flush_expired(now))
+            return out
+        if forward >= 0x8000:
+            out.extend(self.flush_expired(now))
+            return out
+        key = self.expected_seq + forward
+        if key not in self.buffered:
+            self.buffered[key] = (now, packet)
+        if len(self.buffered) > self.max_packets:
+            out.extend(self.flush_next())
+        out.extend(self.flush_expired(now))
+        return out
+
+    def time_until_deadline(self):
+        if not self.buffered:
+            return None
+        oldest_key = min(self.buffered)
+        inserted_at, _ = self.buffered[oldest_key]
+        remaining = self.max_delay_secs - (self._clock() - inserted_at)
+        return max(0.0, remaining)
+
+    def flush_expired(self, now=None):
+        if not self.buffered:
+            return []
+        if now is None:
+            now = self._clock()
+        out = []
+        while self.buffered:
+            oldest_key = min(self.buffered)
+            inserted_at, _ = self.buffered[oldest_key]
+            if (now - inserted_at) >= self.max_delay_secs:
+                out.extend(self.flush_next())
+            else:
+                break
+        return out
+
+    def flush_next(self):
+        if not self.buffered:
+            return []
+        nxt = min(self.buffered)
+        out = []
+        while nxt in self.buffered:
+            _, pkt = self.buffered.pop(nxt)
+            out.append(pkt)
+            nxt += 1
+        self.expected_seq = nxt
+        return out
+
+    def flush_all(self):
+        if not self.buffered:
+            return []
+        keys = sorted(self.buffered)
+        out = [self.buffered.pop(k)[1] for k in keys]
+        self.expected_seq = keys[-1] + 1
+        return out
+
+
 class HevcRtpDepacketizer:
     """RFC 7798 non-interleaved RTP, with DONL disabled by negotiation.
 
@@ -418,14 +549,22 @@ class HevcRtpDepacketizer:
         self.fu = None
         self.corrupt = False
         self.needs_pli = False
+        self.loss_event = False
         self.parameter_sets = {}
+        self.param_revision = 0
 
     def _lose(self):
         self.corrupt = True
         self.needs_pli = True
+        self.loss_event = True
         self.nals = []
         self.size = 0
         self.fu = None
+
+    def take_loss_event(self):
+        fired = self.loss_event
+        self.loss_event = False
+        return fired
 
     def _add(self, nal):
         kind = _nal_type(nal)
@@ -434,7 +573,9 @@ class HevcRtpDepacketizer:
             raise ValueError("access unit too large")
         self.nals.append(nal)
         if kind in (32, 33, 34):
-            self.parameter_sets[kind] = nal
+            if self.parameter_sets.get(kind) != nal:
+                self.parameter_sets[kind] = nal
+                self.param_revision += 1
 
     def feed(self, packet):
         try:
@@ -447,15 +588,31 @@ class HevcRtpDepacketizer:
             self.timestamp = None
             self.sequence = None
         self.ssrc = p["ssrc"]
-        if self.timestamp is not None and p["timestamp"] != self.timestamp:
+        prev_ts_open = self.timestamp is not None and p["timestamp"] != self.timestamp
+        if prev_ts_open:
             if self.nals or self.fu or self.corrupt:
                 self.needs_pli = True
+                self.loss_event = True
             self.nals, self.size, self.fu, self.corrupt = [], 0, None, False
         self.timestamp = p["timestamp"]
-        if self.sequence is not None and p["sequence"] != ((self.sequence + 1) & 0xffff):
-            self._lose()
-        self.sequence = p["sequence"]
         data = p["payload"]
+        seq_gap = self.sequence is not None and p["sequence"] != ((self.sequence + 1) & 0xffff)
+        self.sequence = p["sequence"]
+        if seq_gap:
+            # If the previous AU's marker was lost and this new timestamp begins cleanly
+            # with a parameter set or IRAP start, preserve the new AU while still signaling loss.
+            preserve_clean_irap = False
+            if prev_ts_open and len(data) >= 2:
+                pkt_kind = (data[0] >> 1) & 63
+                if pkt_kind in _IRAP_NAL_TYPES or pkt_kind in (32, 33, 34, 48):
+                    preserve_clean_irap = True
+                elif pkt_kind == 49 and len(data) >= 4 and (data[2] & 0x80) and ((data[2] & 63) in _IRAP_NAL_TYPES):
+                    preserve_clean_irap = True
+            if preserve_clean_irap:
+                self.needs_pli = True
+                self.loss_event = True
+            else:
+                self._lose()
         try:
             kind = _nal_type(data)
             if not self.corrupt:
@@ -475,7 +632,7 @@ class HevcRtpDepacketizer:
                         pos += 2
                         if length < 2 or pos + length > len(data):
                             raise ValueError("invalid AP length")
-                        member = data[pos:pos + length]
+                        member = _strip_trailer(data[pos:pos + length])
                         if _nal_type(member) >= 48:
                             raise ValueError("nested packetization unit")
                         self._add(member)
@@ -511,6 +668,9 @@ class HevcRtpDepacketizer:
                 if self.fu is not None:
                     raise ValueError("incomplete FU at marker")
                 result = None if self.corrupt or not self.nals else (self.timestamp, self.nals)
+                if result is not None and any(_nal_type(n) in _IRAP_NAL_TYPES for n in result[1]):
+                    # A clean IRAP satisfies any pending PLI request.
+                    self.needs_pli = False
                 self.nals, self.size, self.corrupt = [], 0, False
                 self.timestamp = None
                 return result
@@ -520,16 +680,80 @@ class HevcRtpDepacketizer:
             raise
 
 
+def _parse_sps_chroma_and_bit_depth(rbsp):
+    """Parse chroma_format_idc and luma/chroma bit_depth_minus8 from SPS RBSP; defaults to 4:2:0 8-bit."""
+    chroma_format_idc = 1
+    bit_depth_luma_minus8 = 0
+    bit_depth_chroma_minus8 = 0
+    pos = 0
+    total_bits = len(rbsp) * 8
+
+    def read_bits(count):
+        nonlocal pos
+        if pos + count > total_bits:
+            raise IndexError("truncated SPS")
+        val = 0
+        for _ in range(count):
+            val = (val << 1) | ((rbsp[pos >> 3] >> (7 - (pos & 7))) & 1)
+            pos += 1
+        return val
+
+    def read_ue():
+        zeros = 0
+        while read_bits(1) == 0:
+            zeros += 1
+            if zeros > 30:
+                raise ValueError("invalid exp-golomb")
+        return ((1 << zeros) - 1) + (read_bits(zeros) if zeros else 0)
+
+    try:
+        read_bits(4)  # sps_video_parameter_set_id
+        max_sub_layers_minus1 = read_bits(3)
+        read_bits(1)  # sps_temporal_id_nesting_flag
+        read_bits(96)  # profile_tier_level fixed 12 bytes
+        flags = [(read_bits(1), read_bits(1)) for _ in range(max_sub_layers_minus1)]
+        if max_sub_layers_minus1 > 0:
+            for _ in range(max_sub_layers_minus1, 8):
+                read_bits(2)
+        for prof, lvl in flags:
+            if prof:
+                read_bits(88)
+            if lvl:
+                read_bits(8)
+        read_ue()  # sps_seq_parameter_set_id
+        chroma = read_ue()
+        if chroma == 3:
+            read_bits(1)  # separate_colour_plane_flag
+        read_ue()  # pic_width_in_luma_samples
+        read_ue()  # pic_height_in_luma_samples
+        if read_bits(1):  # conformance_window_flag
+            read_ue()
+            read_ue()
+            read_ue()
+            read_ue()
+        luma = read_ue()
+        chroma_bd = read_ue()
+        chroma_format_idc = chroma & 3
+        bit_depth_luma_minus8 = luma & 7
+        bit_depth_chroma_minus8 = chroma_bd & 7
+    except (IndexError, ValueError):
+        pass
+    return chroma_format_idc, bit_depth_luma_minus8, bit_depth_chroma_minus8
+
+
 def build_hvcc_config(vps, sps, pps):
-    """Construct hvcC from SPS profile_tier_level (single-layer streams)."""
+    """Construct hvcC from SPS profile_tier_level and chroma/bit-depth fields."""
     for kind, nal in ((32, vps), (33, sps), (34, pps)):
         if _nal_type(nal) != kind or len(nal) > 65535:
             raise ValueError("invalid HEVC parameter set")
     # profile_tier_level follows the first SPS byte after the NAL header.
     rbsp = bytearray()
     zeros = 0
-    for byte in sps[2:]:
-        if zeros >= 2 and byte == 3:
+    body = sps[2:]
+    body_len = len(body)
+    for idx, byte in enumerate(body):
+        nxt = body[idx + 1] if idx + 1 < body_len else None
+        if zeros >= 2 and byte == 3 and nxt is not None and nxt <= 3:
             zeros = 0
             continue
         rbsp.append(byte)
@@ -538,9 +762,19 @@ def build_hvcc_config(vps, sps, pps):
         raise ValueError("truncated SPS profile_tier_level")
     max_sub_layers = (rbsp[0] >> 1) & 7
     temporal_nested = rbsp[0] & 1
+    chroma_fmt, luma_bd, chroma_bd = _parse_sps_chroma_and_bit_depth(rbsp)
     config = bytearray(b"\x01" + bytes(rbsp[1:13]))
-    config.extend(b"\xf0\x00\xfc\xfc\xf8\xf8\x00\x00")
-    config.append(((max_sub_layers + 1) << 3) | (temporal_nested << 2) | 3)
+    config.extend(bytes([
+        0xF0,
+        0x00,
+        0xFC,
+        0xFC | (chroma_fmt & 3),
+        0xF8 | (luma_bd & 7),
+        0xF8 | (chroma_bd & 7),
+        0x00,
+        0x00,
+    ]))
+    config.append((((max_sub_layers + 1) & 7) << 3) | ((temporal_nested & 1) << 2) | 3)
     config.append(3)
     for kind, nal in ((32, vps), (33, sps), (34, pps)):
         config.extend(bytes([kind]) + b"\x00\x01" + struct.pack("!H", len(nal)) + nal)
@@ -673,7 +907,7 @@ _WEBCODECS_FLAG_KEYFRAME = 0x01
 _WEBCODECS_FLAG_HAS_PARAM_SETS = 0x02
 _WEBCODECS_FLAG_DISCONTINUITY = 0x04
 _WEBCODECS_FLAG_HVCC_LENGTH_PREFIXED = 0x08
-_IRAP_NAL_TYPES = frozenset((16, 17, 18, 19, 20, 21))
+_IRAP_NAL_TYPES = frozenset(range(16, 24))
 _NAMED_BUTTONS = {
     "home": (0x0C, 0x40, 0.05),
     "lock": (0x0C, 0x30, 0.05),
@@ -813,14 +1047,16 @@ class BridgeError(Exception):
 
 
 def annexb_nals(nals, parameter_sets=None, emitted_irap_ts=None, timestamp=None):
-    """Format NALUs as Annex-B, prepending cached VPS/SPS/PPS at most once per IRAP picture."""
+    """Format NALUs as Annex-B, prepending missing cached VPS/SPS/PPS at most once per IRAP picture."""
     has_irap = any(_nal_type(n) in _IRAP_NAL_TYPES for n in nals)
+    present_ps = {_nal_type(n) for n in nals if _nal_type(n) in (32, 33, 34)}
     out = bytearray()
-    has_param_sets = False
+    has_param_sets = bool(present_ps)
     if has_irap and parameter_sets and (timestamp is None or emitted_irap_ts != timestamp):
         if all(k in parameter_sets for k in (32, 33, 34)):
             for k in (32, 33, 34):
-                out.extend(b"\x00\x00\x00\x01" + parameter_sets[k])
+                if k not in present_ps:
+                    out.extend(b"\x00\x00\x00\x01" + parameter_sets[k])
             has_param_sets = True
             emitted_irap_ts = timestamp
     for nal in nals:
@@ -966,21 +1202,34 @@ def match_ocr_and_ax_elements(ocr_items, ax_items):
     return merged
 
 
+class _MjpegHevcTranscoder:
+    """Persistent PyAV HEVC->JPEG decoder for `?format=mjpeg` streams."""
+
+    def __init__(self):
+        self._codec = None
+
+    def reset(self):
+        self._codec = None
+
+    def decode_to_jpeg(self, hevc_bytes):
+        try:
+            import av
+        except ImportError as exc:
+            raise BridgeError(501, "mjpeg_unavailable", "PyAV (av) is not installed for MJPEG fallback") from exc
+        if self._codec is None:
+            self._codec = av.CodecContext.create("hevc", "r")
+        for pkt in self._codec.parse(hevc_bytes):
+            for frame in self._codec.decode(pkt):
+                img = frame.to_image()
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=80)
+                return buf.getvalue()
+        return None
+
+
 def encode_mjpeg_frame_from_hevc(hevc_bytes):
     """Optional PyAV HEVC->JPEG transcode when client explicitly requests `?format=mjpeg`."""
-    try:
-        import av
-    except ImportError as exc:
-        raise BridgeError(501, "mjpeg_unavailable", "PyAV (av) is not installed for MJPEG fallback") from exc
-    codec = av.CodecContext.create("hevc", "r")
-    packets = codec.parse(hevc_bytes)
-    for pkt in packets:
-        for frame in codec.decode(pkt):
-            img = frame.to_image()
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=80)
-            return buf.getvalue()
-    return None
+    return _MjpegHevcTranscoder().decode_to_jpeg(hevc_bytes)
 
 
 _INCALL_MARKERS = (
@@ -1294,6 +1543,10 @@ class CoreDeviceTransportAdapter:
         self._display_locks = {}
         self._stream_owner_locks = {}
         self._active_streams = {}
+        self._cached_keyframes = {}
+        self._cached_keyframes_bytes = 0
+        self._device_locked = {}
+        self._clock = time.monotonic
         self._stream_gen = 0
         self._rtcp_rr_interval_secs = 1.0
         self._stream_recv_poll_secs = 0.5
@@ -1335,14 +1588,88 @@ class CoreDeviceTransportAdapter:
                 "pymobiledevice3 is not installed in this environment",
             )
 
+    _RE_9022_CODE = re.compile(r"(?<![\d.])9022(?!\d)")
+    _RE_9022_PORT = re.compile(
+        r"(?:\bport\s*[:=]?\s*|(?:localhost|\b\d{1,3}(?:\.\d{1,3}){3}|\])\s*:)9022\b",
+        re.IGNORECASE,
+    )
+    _RE_9022_DOMAIN = re.compile(
+        r"mediaStreamSensorInUse|mediaStreamInterruptedBySensorActivity|notSessionOwner",
+        re.IGNORECASE,
+    )
+
+    def _set_device_locked(self, udid, locked):
+        is_locked = bool(locked)
+        self._device_locked[udid] = is_locked
+        if is_locked:
+            self._evict_cached_keyframe(udid)
+
+    def _evict_cached_keyframe(self, udid):
+        old = self._cached_keyframes.pop(udid, None)
+        if old is not None:
+            self._cached_keyframes_bytes = max(
+                0, self._cached_keyframes_bytes - int(old.get("byte_size", 0))
+            )
+
+    def _store_cached_keyframe(self, udid, param_sets, nals, ts_us, param_revision):
+        if self._device_locked.get(udid):
+            self._evict_cached_keyframe(udid)
+            return
+        ps_copy = {k: param_sets[k] for k in (32, 33, 34)}
+        nals_copy = list(nals)
+        byte_size = sum(len(v) for v in ps_copy.values()) + sum(len(n) for n in nals_copy)
+        if byte_size > KEYFRAME_CACHE_MAX_BYTES:
+            self._evict_cached_keyframe(udid)
+            return
+        self._evict_cached_keyframe(udid)
+        self._cached_keyframes[udid] = {
+            "param_sets": ps_copy,
+            "nals": nals_copy,
+            "ts_us": ts_us,
+            "param_revision": param_revision,
+            "cached_at": self._clock(),
+            "byte_size": byte_size,
+        }
+        self._cached_keyframes_bytes += byte_size
+        while (
+            len(self._cached_keyframes) > KEYFRAME_CACHE_MAX_ENTRIES
+            or self._cached_keyframes_bytes > KEYFRAME_CACHE_MAX_BYTES
+        ):
+            oldest_udid = next(iter(self._cached_keyframes))
+            self._evict_cached_keyframe(oldest_udid)
+
+    def _get_cached_keyframe(self, udid):
+        if self._device_locked.get(udid):
+            self._evict_cached_keyframe(udid)
+            return None
+        entry = self._cached_keyframes.get(udid)
+        if entry is None:
+            return None
+        if (self._clock() - float(entry.get("cached_at", 0.0))) > KEYFRAME_CACHE_TTL_SECS:
+            self._evict_cached_keyframe(udid)
+            return None
+        return entry
+
     def _is_9022_error(self, exc):
-        try:
-            from pymobiledevice3.remote.core_device.display_service import is_media_in_use_error
-            if is_media_in_use_error(exc):
+        seen = set()
+        cur = exc
+        while cur is not None and id(cur) not in seen:
+            seen.add(id(cur))
+            msg = str(cur)
+            if self._RE_9022_DOMAIN.search(msg):
                 return True
-        except ImportError:
-            pass
-        return "9022" in str(exc)
+            if self._RE_9022_CODE.search(msg) and not self._RE_9022_PORT.search(msg):
+                return True
+            try:
+                from pymobiledevice3.remote.core_device.display_service import is_media_in_use_error
+                if is_media_in_use_error(cur) and not self._RE_9022_PORT.search(msg) and (
+                    self._RE_9022_CODE.search(msg) or self._RE_9022_DOMAIN.search(msg) or "9022" not in msg
+                ):
+                    return True
+            except ImportError:
+                pass
+            cur = cur.__cause__ or cur.__context__
+        return False
 
     async def _ensure_rsd(self, udid, wifi_host=None):
         """Cached RSD per UDID. A cached RSD is only trusted until a call over it fails with a
@@ -1551,7 +1878,10 @@ class CoreDeviceTransportAdapter:
                 async with _use_service(DeviceInfoService(rsd)) as info_svc:
                     return await _maybe_await(info_svc.get_lockstate())
 
-            return parse_lockstate_optional(await asyncio.wait_for(_query(), timeout=2.0))
+            locked = parse_lockstate_optional(await asyncio.wait_for(_query(), timeout=2.0))
+            if locked is not None:
+                self._set_device_locked(udid, locked)
+            return locked
         except Exception:
             return None
 
@@ -2456,6 +2786,12 @@ class CoreDeviceTransportAdapter:
         except BridgeError:
             raise
         except Exception as exc:
+            if self._is_9022_error(exc):
+                raise BridgeError(
+                    409,
+                    "sensor_conflict_9022",
+                    "Device camera/media sensor is busy (error 9022); call stop-all-streams",
+                ) from exc
             raise BridgeError(502, "upstream_error", "Failed to inject HID input") from exc
 
     async def launch_app(self, udid, bundle_id, revocation_check=None, block_sensitive_apps=None):
@@ -2513,14 +2849,24 @@ class CoreDeviceTransportAdapter:
     def _stream_owner_lock_for(self, udid):
         return self._stream_owner_locks.setdefault(udid, asyncio.Lock())
 
-    async def _close_display_service(self, svc, stop_all=True):
+    async def _close_display_service(self, svc, stop_all=True, identifiers=None, skip_stop=False):
         if svc is None:
             return
         first_err = None
-        try:
-            await _maybe_await(svc.stop_media_stream(stop_all=stop_all))
-        except Exception as exc:
-            first_err = exc
+        if not skip_stop:
+            try:
+                stop_fn = getattr(svc, "stop_media_stream", None)
+                if stop_fn is not None:
+                    kwargs = {"stop_all": stop_all}
+                    if not stop_all and identifiers:
+                        try:
+                            if "identifiers" in inspect.signature(stop_fn).parameters:
+                                kwargs["identifiers"] = list(identifiers)
+                        except (TypeError, ValueError):
+                            pass
+                    await _maybe_await(stop_fn(**kwargs))
+            except Exception as exc:
+                first_err = exc
         try:
             if hasattr(svc, "__aexit__"):
                 await svc.__aexit__(None, None, None)
@@ -2532,10 +2878,12 @@ class CoreDeviceTransportAdapter:
         if first_err is not None:
             raise first_err
 
-    async def _preempt_active_stream_locked(self, udid, timeout=5.0):
+    async def _preempt_active_stream_locked(self, udid, timeout=5.0, preserve_cache=True):
         prev = self._active_streams.get(udid)
         if prev is None:
             return None
+        if preserve_cache:
+            prev["preempted"] = True
         prev["stop_event"].set()
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(prev["done_event"].wait(), timeout=timeout)
@@ -2543,7 +2891,8 @@ class CoreDeviceTransportAdapter:
 
     async def stop_media_stream(self, udid, stop_all=True):
         async with self._stream_owner_lock_for(udid):
-            prev = await self._preempt_active_stream_locked(udid)
+            prev = await self._preempt_active_stream_locked(udid, preserve_cache=False)
+            self._evict_cached_keyframe(udid)
             async with self._display_lock_for(udid):
                 svc = self._display_svcs.pop(udid, None)
                 rsd = self._rsds.get(udid)
@@ -2558,7 +2907,7 @@ class CoreDeviceTransportAdapter:
                 except Exception as exc:
                     raise BridgeError(502, "upstream_error", "Failed to stop media stream") from exc
 
-    async def start_video_stream(self, udid, ios_version=None):
+    async def start_video_stream(self, udid, ios_version=None, register=True):
         if ios_version is not None:
             try:
                 ensure_live_video_ios_version(ios_version)
@@ -2570,7 +2919,7 @@ class CoreDeviceTransportAdapter:
             if old_svc is not None:
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(
-                        self._close_display_service(old_svc, stop_all=True),
+                        self._close_display_service(old_svc, stop_all=False),
                         timeout=5.0,
                     )
             try:
@@ -2585,7 +2934,8 @@ class CoreDeviceTransportAdapter:
                     await svc.__aenter__()
                 elif hasattr(svc, "connect"):
                     await _maybe_await(svc.connect())
-                self._display_svcs[udid] = svc
+                if register:
+                    self._display_svcs[udid] = svc
                 return svc
             except BridgeError:
                 raise
@@ -2604,27 +2954,46 @@ class CoreDeviceTransportAdapter:
         """
         stream_fmt = normalize_stream_format(stream_fmt)
         depacketizer = HevcRtpDepacketizer()
+        reorder = RtpReorderBuffer(clock=self._clock)
+        ts_unwrapper = RtpTimestampUnwrapper(DISPLAYSERVICE_RTP_CLOCK_HZ)
         rtcp_ctrl = RtcpFeedbackController(interval=1.0)
+        mjpeg_transcoder = _MjpegHevcTranscoder() if stream_fmt == "mjpeg" else None
         emitted_irap_ts = None
         hvcc_sent = False
+        last_hvcc_revision = -1
         discontinuity_pending = False
+        awaiting_live_irap = False
 
-        def _encode_au(ts, nals):
-            nonlocal emitted_irap_ts, hvcc_sent, discontinuity_pending
+        async def _encode_au(ts, nals, *, ts_us_override=None, param_sets_override=None, cache_udid=True):
+            nonlocal emitted_irap_ts, hvcc_sent, last_hvcc_revision, discontinuity_pending
+            ps = param_sets_override if param_sets_override is not None else depacketizer.parameter_sets
             is_key = any(_nal_type(n) in _IRAP_NAL_TYPES for n in nals)
-            ts_us = (int(ts) * 1_000_000) // 90_000
+            ts_us = ts_us_override if ts_us_override is not None else ts_unwrapper.unwrap_to_us(ts)
             disc_flag = _WEBCODECS_FLAG_DISCONTINUITY if discontinuity_pending else 0
+            if param_sets_override is None and cache_udid:
+                cached = self._cached_keyframes.get(udid)
+                if cached is not None and cached["param_revision"] != depacketizer.param_revision:
+                    self._evict_cached_keyframe(udid)
+                if is_key and all(k in ps for k in (32, 33, 34)):
+                    self._store_cached_keyframe(udid, ps, nals, ts_us, depacketizer.param_revision)
             if stream_fmt == "mjpeg":
+                if discontinuity_pending or depacketizer.param_revision != last_hvcc_revision:
+                    mjpeg_transcoder.reset()
+                    last_hvcc_revision = depacketizer.param_revision
                 discontinuity_pending = False
-                annexb, _, _, emitted_irap_ts = annexb_nals(
-                    nals, depacketizer.parameter_sets, emitted_irap_ts, ts
+                annexb, _, _, next_emitted = annexb_nals(
+                    nals, ps, emitted_irap_ts, ts
                 )
-                return encode_mjpeg_frame_from_hevc(annexb)
+                if ts is not None:
+                    emitted_irap_ts = next_emitted
+                return await asyncio.to_thread(mjpeg_transcoder.decode_to_jpeg, annexb)
             if stream_fmt == "annexb":
                 discontinuity_pending = False
-                payload, has_irap, has_ps, emitted_irap_ts = annexb_nals(
-                    nals, depacketizer.parameter_sets, emitted_irap_ts, ts
+                payload, has_irap, has_ps, next_emitted = annexb_nals(
+                    nals, ps, emitted_irap_ts, ts
                 )
+                if ts is not None:
+                    emitted_irap_ts = next_emitted
                 flags = (
                     (_WEBCODECS_FLAG_KEYFRAME if has_irap else 0)
                     | (_WEBCODECS_FLAG_HAS_PARAM_SETS if has_ps else 0)
@@ -2632,6 +3001,11 @@ class CoreDeviceTransportAdapter:
                 )
                 return ghev_envelope(payload, ts_us, flags=flags)
             # Preferred hvcC + 4-byte BE length-prefixed NALUs for Chromium VideoToolbox
+            need_hvcc = (
+                not hvcc_sent
+                or depacketizer.param_revision != last_hvcc_revision
+                or discontinuity_pending
+            )
             discontinuity_pending = False
             flags = (
                 _WEBCODECS_FLAG_HVCC_LENGTH_PREFIXED
@@ -2639,29 +3013,38 @@ class CoreDeviceTransportAdapter:
                 | disc_flag
             )
             out_prefix = b""
-            if not hvcc_sent and all(k in depacketizer.parameter_sets for k in (32, 33, 34)):
-                hvcc = build_hvcc_config(
-                    depacketizer.parameter_sets[32],
-                    depacketizer.parameter_sets[33],
-                    depacketizer.parameter_sets[34],
-                )
+            if need_hvcc and all(k in ps for k in (32, 33, 34)):
+                hvcc = build_hvcc_config(ps[32], ps[33], ps[34])
                 out_prefix = struct.pack("!I", len(hvcc)) + hvcc
                 flags |= _WEBCODECS_FLAG_HAS_PARAM_SETS
                 hvcc_sent = True
+                last_hvcc_revision = depacketizer.param_revision
             return ghev_envelope(out_prefix + length_prefixed_nals(nals), ts_us, flags=flags)
 
         if rtp_source is not None:
             async for pkt in rtp_source:
+                for ordered_pkt in reorder.push(pkt):
+                    try:
+                        au = depacketizer.feed(ordered_pkt)
+                    except ValueError:
+                        discontinuity_pending = True
+                        continue
+                    if depacketizer.take_loss_event():
+                        discontinuity_pending = True
+                    if au is not None:
+                        frame = await _encode_au(au[0], au[1], cache_udid=False)
+                        if frame is not None:
+                            yield frame
+            for ordered_pkt in reorder.flush_all():
                 try:
-                    au = depacketizer.feed(pkt)
+                    au = depacketizer.feed(ordered_pkt)
                 except ValueError:
                     discontinuity_pending = True
                     continue
-                if depacketizer.needs_pli:
+                if depacketizer.take_loss_event():
                     discontinuity_pending = True
-                    depacketizer.needs_pli = False
                 if au is not None:
-                    frame = _encode_au(au[0], au[1])
+                    frame = await _encode_au(au[0], au[1], cache_udid=False)
                     if frame is not None:
                         yield frame
             return
@@ -2669,6 +3052,7 @@ class CoreDeviceTransportAdapter:
         rsd = await self._ensure_rsd(udid)
         local_ssrc = uuid.uuid4().int & 0xFFFFFFFF
         remote_ssrc = None
+        stop_identifiers = None
         rtcp_dest = None
         tunnel_entry = self._tunnels.get(udid)
         rsd_service = getattr(rsd, "service", None)
@@ -2683,6 +3067,7 @@ class CoreDeviceTransportAdapter:
         recv_task = None
         stop_waiter = None
         svc = None
+        started_remote_stream = False
         stop_event = asyncio.Event()
         done_event = asyncio.Event()
         stream_entry = None
@@ -2690,7 +3075,7 @@ class CoreDeviceTransportAdapter:
             from pymobiledevice3.remote.core_device.screen_stream import open_media_receiver
             async with self._stream_owner_lock_for(udid):
                 await self._preempt_active_stream_locked(udid)
-                svc = await self.start_video_stream(udid)
+                svc = await self.start_video_stream(udid, register=False)
                 try:
                     transport, receiver_ip = open_media_receiver(
                         svc, (4 * 1024 * 1024, 1 * 1024 * 1024)
@@ -2714,26 +3099,49 @@ class CoreDeviceTransportAdapter:
                             "Device camera/media sensor is busy (error 9022); call stop-all-streams",
                         ) from exc
                     raise BridgeError(502, "upstream_error", "Failed to start video stream") from exc
+                started_remote_stream = True
+                if isinstance(answer, dict):
+                    conn = answer.get("connection")
+                    stream_cfg = conn.get("streamConfig", {}) if isinstance(conn, dict) else {}
+                    cfg_source_ip = stream_cfg.get("SourceIP") or sender_ip
+                    rtcp_port = int(stream_cfg.get("RTCPRemotePort") or stream_cfg.get("SourcePort") or 0)
+                    if rtcp_port:
+                        rtcp_dest = (cfg_source_ip, rtcp_port)
+                    if stream_cfg.get("RemoteSSRC"):
+                        local_ssrc = int(stream_cfg["RemoteSSRC"])
+                        stop_identifiers = [local_ssrc]
+                    if stream_cfg.get("LocalSSRC"):
+                        remote_ssrc = int(stream_cfg["LocalSSRC"])
                 self._stream_gen += 1
                 stream_entry = {
                     "gen": self._stream_gen,
                     "stop_event": stop_event,
                     "done_event": done_event,
                     "svc": svc,
+                    "stop_identifiers": stop_identifiers,
+                    "preempted": False,
                     "stopped_cleanly": False,
                 }
                 async with self._display_lock_for(udid):
+                    self._display_svcs[udid] = svc
                     self._active_streams[udid] = stream_entry
-            if isinstance(answer, dict):
-                conn = answer.get("connection")
-                stream_cfg = conn.get("streamConfig", {}) if isinstance(conn, dict) else {}
-                source_port = int(stream_cfg.get("SourcePort", 0) or 0)
-                if source_port:
-                    rtcp_dest = (sender_ip, source_port)
-                if stream_cfg.get("RemoteSSRC"):
-                    local_ssrc = int(stream_cfg["RemoteSSRC"])
-                if stream_cfg.get("LocalSSRC"):
-                    remote_ssrc = int(stream_cfg["LocalSSRC"])
+
+            # Instant replay of fresh cached (VPS/SPS/PPS + latest IDR) on viewer handoff only
+            # (TTL <= 5s, unlocked device). Marks discontinuity_pending + awaiting_live_irap so
+            # cross-session non-IRAP P-frames cannot decode against the cached IDR.
+            cached_kf = self._get_cached_keyframe(udid)
+            if cached_kf is not None:
+                replay_frame = await _encode_au(
+                    None,
+                    cached_kf["nals"],
+                    ts_us_override=cached_kf["ts_us"],
+                    param_sets_override=cached_kf["param_sets"],
+                    cache_udid=False,
+                )
+                if replay_frame is not None:
+                    yield replay_frame
+                    discontinuity_pending = True
+                    awaiting_live_irap = True
 
             async def _rtcp_rr_loop():
                 try:
@@ -2750,48 +3158,81 @@ class CoreDeviceTransportAdapter:
                 except Exception:
                     return
 
+            async def _process_ordered_packets(ordered_pkts):
+                nonlocal discontinuity_pending, awaiting_live_irap
+                emitted_frames = []
+                for ordered_pkt in ordered_pkts:
+                    try:
+                        au = depacketizer.feed(ordered_pkt)
+                    except ValueError:
+                        discontinuity_pending = True
+                        au = None
+                    if depacketizer.take_loss_event():
+                        discontinuity_pending = True
+                    target_ssrc = depacketizer.ssrc if depacketizer.ssrc is not None else remote_ssrc
+                    if depacketizer.needs_pli:
+                        if rtcp_dest is not None and target_ssrc is not None:
+                            pli = rtcp_ctrl.pli(local_ssrc, target_ssrc)
+                            if pli is not None:
+                                try:
+                                    await _maybe_await(transport.sendto(pli, rtcp_dest[0], rtcp_dest[1]))
+                                    depacketizer.needs_pli = False
+                                except Exception:
+                                    pass
+                        else:
+                            depacketizer.needs_pli = False
+                    if au is not None:
+                        if awaiting_live_irap:
+                            is_live_irap = any(_nal_type(n) in _IRAP_NAL_TYPES for n in au[1])
+                            if not is_live_irap:
+                                # Block non-IRAP P-frames until the new live session produces a fresh IRAP.
+                                if rtcp_dest is not None and target_ssrc is not None:
+                                    pli = rtcp_ctrl.pli(local_ssrc, target_ssrc)
+                                    if pli is not None:
+                                        with contextlib.suppress(Exception):
+                                            await _maybe_await(transport.sendto(pli, rtcp_dest[0], rtcp_dest[1]))
+                                continue
+                            awaiting_live_irap = False
+                        frame = await _encode_au(au[0], au[1])
+                        if frame is not None:
+                            emitted_frames.append(frame)
+                return emitted_frames
+
             rr_task = asyncio.create_task(_rtcp_rr_loop())
             stop_waiter = asyncio.create_task(stop_event.wait())
             while not stop_event.is_set():
                 if recv_task is None:
                     recv_task = asyncio.ensure_future(_maybe_await(transport.recv()))
+                wait_timeout = self._stream_recv_poll_secs
+                deadline_rem = reorder.time_until_deadline()
+                if deadline_rem is not None:
+                    wait_timeout = min(wait_timeout, deadline_rem)
                 done, _ = await asyncio.wait(
                     {recv_task, stop_waiter},
-                    timeout=self._stream_recv_poll_secs,
+                    timeout=wait_timeout,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if stop_waiter in done or stop_event.is_set():
                     break
                 if recv_task not in done:
+                    expired = reorder.flush_expired()
+                    if expired:
+                        for frame in await _process_ordered_packets(expired):
+                            yield frame
                     continue
                 pkt = recv_task.result()
                 recv_task = None
                 if not pkt:
-                    break
-                try:
-                    au = depacketizer.feed(pkt)
-                except ValueError:
-                    discontinuity_pending = True
-                    au = None
-                target_ssrc = depacketizer.ssrc if depacketizer.ssrc is not None else remote_ssrc
-                if depacketizer.needs_pli:
-                    discontinuity_pending = True
-                    if rtcp_dest is not None and target_ssrc is not None:
-                        pli = rtcp_ctrl.pli(local_ssrc, target_ssrc)
-                        if pli is not None:
-                            try:
-                                await _maybe_await(transport.sendto(pli, rtcp_dest[0], rtcp_dest[1]))
-                                depacketizer.needs_pli = False
-                            except Exception:
-                                pass
-                    else:
-                        depacketizer.needs_pli = False
-                if au is not None:
-                    frame = _encode_au(au[0], au[1])
-                    if frame is not None:
+                    for frame in await _process_ordered_packets(reorder.flush_all()):
                         yield frame
+                    break
+                for frame in await _process_ordered_packets(reorder.push(pkt)):
+                    yield frame
         finally:
             stop_event.set()
+            if stream_entry is None or not stream_entry.get("preempted"):
+                # Normal viewer disconnect (not a viewer handoff/preemption): discard cached keyframe immediately.
+                self._evict_cached_keyframe(udid)
             for task in (recv_task, stop_waiter, rr_task):
                 if task is not None and not task.done():
                     task.cancel()
@@ -2801,27 +3242,40 @@ class CoreDeviceTransportAdapter:
             await _close_if_present(transport)
             if svc is not None:
                 stopped_cleanly = False
-                try:
-                    async with self._display_lock_for(udid):
-                        if self._display_svcs.get(udid) is svc:
-                            self._display_svcs.pop(udid, None)
-                            await asyncio.wait_for(
-                                self._close_display_service(svc, stop_all=True),
-                                timeout=5.0,
-                            )
-                            stopped_cleanly = True
-                        if (
-                            stream_entry is not None
-                            and self._active_streams.get(udid) is stream_entry
-                        ):
-                            self._active_streams.pop(udid, None)
-                except Exception:
-                    async with self._display_lock_for(udid):
-                        if (
-                            stream_entry is not None
-                            and self._active_streams.get(udid) is stream_entry
-                        ):
-                            self._active_streams.pop(udid, None)
+                if not started_remote_stream:
+                    # Never invoke stop_media_stream when start_video_stream failed (e.g. 9022),
+                    # so we never kill another client's active stream.
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(
+                            self._close_display_service(svc, stop_all=False, skip_stop=True),
+                            timeout=5.0,
+                        )
+                else:
+                    try:
+                        async with self._display_lock_for(udid):
+                            if self._display_svcs.get(udid) is svc:
+                                self._display_svcs.pop(udid, None)
+                                await asyncio.wait_for(
+                                    self._close_display_service(
+                                        svc,
+                                        stop_all=False,
+                                        identifiers=stop_identifiers,
+                                    ),
+                                    timeout=5.0,
+                                )
+                                stopped_cleanly = True
+                            if (
+                                stream_entry is not None
+                                and self._active_streams.get(udid) is stream_entry
+                            ):
+                                self._active_streams.pop(udid, None)
+                    except Exception:
+                        async with self._display_lock_for(udid):
+                            if (
+                                stream_entry is not None
+                                and self._active_streams.get(udid) is stream_entry
+                            ):
+                                self._active_streams.pop(udid, None)
                 if stream_entry is not None:
                     stream_entry["stopped_cleanly"] = stopped_cleanly
             elif stream_entry is not None:
@@ -2832,8 +3286,11 @@ class CoreDeviceTransportAdapter:
 
     async def close_tunnel(self, udid):
         await self.stop_keep_awake(udid)
+        self._evict_cached_keyframe(udid)
+        self._device_locked.pop(udid, None)
         prev = self._active_streams.get(udid)
         if prev is not None:
+            prev["preempted"] = False
             prev["stop_event"].set()
             with contextlib.suppress(asyncio.TimeoutError, Exception):
                 await asyncio.wait_for(prev["done_event"].wait(), timeout=3.0)
@@ -2842,7 +3299,7 @@ class CoreDeviceTransportAdapter:
             if svc is not None:
                 with contextlib.suppress(asyncio.TimeoutError, Exception):
                     await asyncio.wait_for(
-                        self._close_display_service(svc, stop_all=True),
+                        self._close_display_service(svc, stop_all=False),
                         timeout=3.0,
                     )
         await self._close_screen_capture_service(udid)

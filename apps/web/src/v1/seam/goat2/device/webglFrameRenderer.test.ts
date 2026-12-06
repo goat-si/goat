@@ -326,4 +326,86 @@ describe("3D viewer GPU context & material disposal", () => {
       vi.resetModules();
     }
   });
+
+  it("preserves source aspect ratio on stale-orientation canvas resize and uses texSubImage2D for same-size frames", async () => {
+    const { computeCanvasOutputSize, createWebGLFrameRenderer } = await import("./webglFrameRenderer");
+    const stalePortraitCanvas = {
+      isConnected: true,
+      clientWidth: 300,
+      clientHeight: 650,
+    } as unknown as HTMLCanvasElement;
+    const out = computeCanvasOutputSize(stalePortraitCanvas, 2556, 1179);
+    expect(out.width).toBeGreaterThan(out.height);
+    expect(out.width / out.height).toBeCloseTo(2556 / 1179, 1);
+
+    const texImage2D = vi.fn();
+    const texSubImage2D = vi.fn();
+    const gl = {
+      VERTEX_SHADER: 1,
+      FRAGMENT_SHADER: 2,
+      COMPILE_STATUS: 3,
+      LINK_STATUS: 4,
+      TEXTURE_2D: 5,
+      TEXTURE0: 6,
+      TEXTURE_WRAP_S: 7,
+      TEXTURE_WRAP_T: 8,
+      TEXTURE_MIN_FILTER: 9,
+      TEXTURE_MAG_FILTER: 10,
+      CLAMP_TO_EDGE: 11,
+      LINEAR: 12,
+      UNPACK_FLIP_Y_WEBGL: 13,
+      RGBA: 14,
+      UNSIGNED_BYTE: 15,
+      TRIANGLES: 16,
+      createShader: vi.fn(() => ({})),
+      shaderSource: vi.fn(),
+      compileShader: vi.fn(),
+      getShaderParameter: vi.fn(() => true),
+      deleteShader: vi.fn(),
+      createProgram: vi.fn(() => ({})),
+      attachShader: vi.fn(),
+      linkProgram: vi.fn(),
+      getProgramParameter: vi.fn(() => true),
+      deleteProgram: vi.fn(),
+      getUniformLocation: vi.fn(() => ({})),
+      createVertexArray: vi.fn(() => ({})),
+      deleteVertexArray: vi.fn(),
+      createTexture: vi.fn(() => ({})),
+      deleteTexture: vi.fn(),
+      bindTexture: vi.fn(),
+      texParameteri: vi.fn(),
+      viewport: vi.fn(),
+      useProgram: vi.fn(),
+      bindVertexArray: vi.fn(),
+      activeTexture: vi.fn(),
+      pixelStorei: vi.fn(),
+      texImage2D,
+      texSubImage2D,
+      uniform1i: vi.fn(),
+      uniform2f: vi.fn(),
+      uniform1f: vi.fn(),
+      drawArrays: vi.fn(),
+      getExtension: vi.fn(() => null),
+    };
+    const canvas = {
+      isConnected: false,
+      clientWidth: 0,
+      clientHeight: 0,
+      width: 0,
+      height: 0,
+      getContext: vi.fn((type: string) => (type === "webgl2" ? gl : null)),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as HTMLCanvasElement;
+    const renderer = createWebGLFrameRenderer(canvas);
+    const frame = {} as CanvasImageSource;
+    expect(renderer.present(frame, 100, 200)).toBe(true);
+    expect(renderer.present(frame, 100, 200)).toBe(true);
+    expect(texImage2D).toHaveBeenCalledTimes(1);
+    expect(texSubImage2D).toHaveBeenCalledTimes(1);
+    // Size change reallocates with texImage2D
+    expect(renderer.present(frame, 200, 100)).toBe(true);
+    expect(texImage2D).toHaveBeenCalledTimes(2);
+    renderer.dispose();
+  });
 });

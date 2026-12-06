@@ -1,5 +1,9 @@
 //! Authenticated physical iOS control and viewer proxy.
-use std::{sync::Arc, time::Instant};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex as StdMutex},
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json, Router,
@@ -16,10 +20,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::any,
 };
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio_tungstenite::tungstenite::{Message as UpMessage, client::IntoClientRequest};
 
 use super::{
@@ -672,6 +676,133 @@ async fn media_revoked(rx: &mut Option<watch::Receiver<u64>>) {
         None => std::future::pending::<()>().await,
     }
 }
+const STREAM_WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const STREAM_WS_PING_INTERVAL: Duration = Duration::from_secs(30);
+const STREAM_WS_PONG_TIMEOUT: Duration = Duration::from_secs(10);
+const STREAM_WS_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+const STREAM_WS_MAX_QUEUED_FRAMES: usize = 8;
+const STREAM_WS_MAX_CONTROL_FRAMES: usize = 32;
+const STREAM_WS_MAX_TEXT_FRAMES: usize = 64;
+
+fn is_ghev_keyframe_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 16
+        && bytes[..4] == super::hevc::WEBCODECS_MAGIC
+        && bytes[4] == super::hevc::WEBCODECS_VERSION
+        && (bytes[5] & super::hevc::WEBCODECS_FLAG_KEYFRAME) != 0
+}
+
+fn is_ghev_param_sets_only_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 16
+        && bytes[..4] == super::hevc::WEBCODECS_MAGIC
+        && bytes[4] == super::hevc::WEBCODECS_VERSION
+        && (bytes[5] & super::hevc::WEBCODECS_FLAG_KEYFRAME) == 0
+        && (bytes[5] & super::hevc::WEBCODECS_FLAG_HAS_PARAM_SETS) != 0
+}
+
+fn is_ghev_frame_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 16
+        && bytes[..4] == super::hevc::WEBCODECS_MAGIC
+        && bytes[4] == super::hevc::WEBCODECS_VERSION
+}
+
+#[derive(Debug)]
+enum OutboundAction {
+    Send(Message),
+    Close,
+    Wait,
+    Abort,
+}
+
+#[derive(Default)]
+struct StreamOutboundQueue {
+    control: VecDeque<Message>,
+    text: VecDeque<Message>,
+    video: VecDeque<Message>,
+    awaiting_keyframe: bool,
+    close_after_drain: bool,
+    aborted: bool,
+}
+
+impl StreamOutboundQueue {
+    fn push_control(&mut self, msg: Message) {
+        if self.control.len() >= STREAM_WS_MAX_CONTROL_FRAMES {
+            self.control.pop_front();
+        }
+        self.control.push_back(msg);
+    }
+
+    fn push_text(&mut self, msg: Message) {
+        if self.text.len() >= STREAM_WS_MAX_TEXT_FRAMES {
+            self.text.pop_front();
+        }
+        self.text.push_back(msg);
+    }
+
+    fn push_video(&mut self, bytes: axum::body::Bytes) {
+        let is_ghev = is_ghev_frame_bytes(&bytes);
+        let is_key = is_ghev_keyframe_bytes(&bytes);
+        let is_param_only = is_ghev_param_sets_only_bytes(&bytes);
+        if self.awaiting_keyframe && is_ghev && !is_key && !is_param_only {
+            return;
+        }
+        if is_key {
+            self.awaiting_keyframe = false;
+            // Preserve HAS_PARAM_SETS-only frames (e.g. hvcC config) and drop stale deltas/older keyframes.
+            self.video.retain(|m| match m {
+                Message::Binary(prev) => is_ghev_param_sets_only_bytes(prev),
+                _ => true,
+            });
+            if self.video.len() >= STREAM_WS_MAX_QUEUED_FRAMES {
+                self.video.pop_front();
+            }
+            self.video.push_back(Message::Binary(bytes));
+            return;
+        }
+        if self.video.len() >= STREAM_WS_MAX_QUEUED_FRAMES {
+            if is_ghev && !is_param_only {
+                self.awaiting_keyframe = true;
+                self.video.retain(|m| match m {
+                    Message::Binary(prev) => {
+                        is_ghev_keyframe_bytes(prev) || is_ghev_param_sets_only_bytes(prev)
+                    }
+                    _ => true,
+                });
+                return;
+            }
+            // Non-GHEV binary (e.g. MJPEG) or param-only overflow: evict oldest entry to keep queue bounded.
+            self.video.pop_front();
+        }
+        self.video.push_back(Message::Binary(bytes));
+    }
+
+    fn request_close(&mut self) {
+        self.close_after_drain = true;
+    }
+
+    fn abort(&mut self) {
+        self.aborted = true;
+    }
+
+    fn pop_next(&mut self) -> OutboundAction {
+        if self.aborted {
+            return OutboundAction::Abort;
+        }
+        if let Some(msg) = self.control.pop_front() {
+            return OutboundAction::Send(msg);
+        }
+        if let Some(msg) = self.text.pop_front() {
+            return OutboundAction::Send(msg);
+        }
+        if let Some(msg) = self.video.pop_front() {
+            return OutboundAction::Send(msg);
+        }
+        if self.close_after_drain {
+            return OutboundAction::Close;
+        }
+        OutboundAction::Wait
+    }
+}
+
 async fn stream_socket(
     mut socket: WebSocket,
     endpoint: super::SidecarWsEndpoint,
@@ -695,27 +826,191 @@ async fn stream_socket(
         _ = revocations.changed() => return,
         _ = media_revoked(media_revocations) => return,
         _ = ticket_revoked(&mut ticket) => return,
-        result = tokio_tungstenite::connect_async_with_config(req, None, true) => match result { Ok((ws,_)) => ws, Err(_) => return },
+        result = tokio::time::timeout(
+            STREAM_WS_CONNECT_TIMEOUT,
+            tokio_tungstenite::connect_async_with_config(req, None, true),
+        ) => match result {
+            Ok(Ok((ws, _))) => ws,
+            _ => {
+                let err = json!({
+                    "ok": false,
+                    "code": "sidecar_unavailable",
+                    "message": "Failed to connect to physical iOS video stream"
+                });
+                let _ = socket.send(Message::Text(err.to_string().into())).await;
+                let _ = socket.send(Message::Close(None)).await;
+                return;
+            }
+        },
     };
     let (_tx, mut rx) = upstream.split();
+    let (mut client_tx, mut client_rx) = socket.split();
+
+    let queue = Arc::new(StdMutex::new(StreamOutboundQueue::default()));
+    let notify = Arc::new(Notify::new());
+    let (writer_abort_tx, mut writer_abort_rx) = watch::channel(false);
+
+    // Dedicated cancel-safe writer task: client_tx.send(msg) is never cancelled by incoming frames.
+    let writer_queue = queue.clone();
+    let writer_notify = notify.clone();
+    let mut writer_task = tokio::spawn(async move {
+        loop {
+            let notified = writer_notify.notified();
+            let action = writer_queue
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pop_next();
+            match action {
+                OutboundAction::Send(msg) => {
+                    tokio::select! {
+                        biased;
+                        _ = writer_abort_rx.changed() => break,
+                        res = client_tx.send(msg) => {
+                            if res.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                OutboundAction::Close => {
+                    tokio::select! {
+                        biased;
+                        _ = writer_abort_rx.changed() => {}
+                        _ = client_tx.send(Message::Close(None)) => {}
+                    }
+                    break;
+                }
+                OutboundAction::Abort => break,
+                OutboundAction::Wait => {
+                    tokio::select! {
+                        biased;
+                        _ = writer_abort_rx.changed() => break,
+                        () = notified => {}
+                    }
+                }
+            }
+        }
+    });
+
+    let mut ping_timer = tokio::time::interval(STREAM_WS_PING_INTERVAL);
+    ping_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping_timer.tick().await;
+    let mut pong_deadline: Option<tokio::time::Instant> = None;
+    let mut graceful_drain = false;
+
     loop {
         tokio::select! {
+            biased;
             _ = revocations.changed() => break,
             _ = media_revoked(media_revocations) => break,
             _ = ticket_revoked(&mut ticket) => break,
-            msg = socket.recv() => match msg { Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break, _ => {} },
+            _ = &mut writer_task => return,
+            _ = async {
+                if let Some(deadline) = pong_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => break,
+            _ = ping_timer.tick() => {
+                if pong_deadline.is_none() {
+                    pong_deadline = Some(tokio::time::Instant::now() + STREAM_WS_PONG_TIMEOUT);
+                    queue
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push_control(Message::Ping(b"goat2-hevc-keepalive".to_vec().into()));
+                    notify.notify_one();
+                }
+            }
+            msg = client_rx.next() => match msg {
+                Some(Ok(Message::Pong(_))) => { pong_deadline = None; }
+                Some(Ok(Message::Ping(p))) => {
+                    queue
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push_control(Message::Pong(p));
+                    notify.notify_one();
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                _ => {}
+            },
             msg = rx.next() => {
-                let outgoing = match msg {
-                    Some(Ok(UpMessage::Binary(b))) => Message::Binary(b),
-                    Some(Ok(UpMessage::Text(t))) => Message::Text(t.to_string().into()),
-                    Some(Ok(UpMessage::Ping(b))) => Message::Ping(b),
-                    Some(Ok(UpMessage::Pong(b))) => Message::Pong(b),
+                match msg {
+                    Some(Ok(UpMessage::Binary(b))) => {
+                        queue
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push_video(b);
+                        notify.notify_one();
+                    }
+                    Some(Ok(UpMessage::Text(t))) => {
+                        queue
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push_text(Message::Text(t.to_string().into()));
+                        notify.notify_one();
+                    }
+                    Some(Ok(UpMessage::Ping(b))) => {
+                        queue
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push_control(Message::Ping(b));
+                        notify.notify_one();
+                    }
+                    Some(Ok(UpMessage::Pong(b))) => {
+                        queue
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push_control(Message::Pong(b));
+                        notify.notify_one();
+                    }
+                    Some(Ok(UpMessage::Close(_))) | None => {
+                        graceful_drain = true;
+                        break;
+                    }
                     Some(Ok(UpMessage::Frame(_))) => continue,
-                    _ => break,
-                };
-                tokio::select! { _ = revocations.changed() => break, _ = media_revoked(media_revocations) => break, _ = ticket_revoked(&mut ticket) => break, result = socket.send(outgoing) => if result.is_err() { break; } }
+                    Some(Err(_)) => {
+                        graceful_drain = true;
+                        break;
+                    }
+                }
             }
         }
+    }
+
+    if graceful_drain {
+        queue
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .request_close();
+        notify.notify_one();
+        tokio::select! {
+            biased;
+            _ = revocations.changed() => {
+                queue.lock().unwrap_or_else(|p| p.into_inner()).abort();
+                let _ = writer_abort_tx.send(true);
+                notify.notify_one();
+                writer_task.abort();
+            }
+            _ = media_revoked(media_revocations) => {
+                queue.lock().unwrap_or_else(|p| p.into_inner()).abort();
+                let _ = writer_abort_tx.send(true);
+                notify.notify_one();
+                writer_task.abort();
+            }
+            _ = ticket_revoked(&mut ticket) => {
+                queue.lock().unwrap_or_else(|p| p.into_inner()).abort();
+                let _ = writer_abort_tx.send(true);
+                notify.notify_one();
+                writer_task.abort();
+            }
+            _ = tokio::time::timeout(STREAM_WS_DRAIN_TIMEOUT, &mut writer_task) => {}
+        }
+    } else {
+        queue.lock().unwrap_or_else(|p| p.into_inner()).abort();
+        let _ = writer_abort_tx.send(true);
+        notify.notify_one();
+        writer_task.abort();
     }
 }
 async fn input_socket(
@@ -741,5 +1036,129 @@ async fn input_socket(
                 tokio::select! { _ = revocations.changed() => break, _ = media_revoked(media_revocations) => break, result = socket.send(Message::Text(response.to_string().into())) => if result.is_err() { break; } }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod stream_proxy_p0_tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn stream_socket_flushes_9022_text_before_close_and_preserves_keyframes_under_backpressure()
+     {
+        // Upstream fake sidecar WS: sends burst of GHEV deltas, a keyframe, a 9022 JSON text error,
+        // and immediately closes. Under cancel-unsafe select!, 9022 or keyframes were dropped!
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let upstream_task = tokio::spawn(async move {
+            let (stream, _) = upstream_listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let key = super::super::hevc::encode_webcodecs_frame(
+                1000,
+                super::super::hevc::WEBCODECS_FLAG_KEYFRAME
+                    | super::super::hevc::WEBCODECS_FLAG_HAS_PARAM_SETS,
+                b"key-payload",
+            );
+            let delta = super::super::hevc::encode_webcodecs_frame(2000, 0, &[0xAB; 64 * 1024]);
+            ws.send(UpMessage::Binary(key.into())).await.unwrap();
+            for _ in 0..16 {
+                ws.send(UpMessage::Binary(delta.clone().into()))
+                    .await
+                    .unwrap();
+            }
+            let err_json = r#"{"ok":false,"code":"sensor_conflict_9022","message":"Device camera/media sensor is busy (error 9022); call stop-all-streams"}"#;
+            ws.send(UpMessage::Text(err_json.into())).await.unwrap();
+            ws.send(UpMessage::Close(None)).await.unwrap();
+        });
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/ws",
+            axum::routing::get(move |ws: WebSocketUpgrade| async move {
+                ws.on_upgrade(move |socket| async move {
+                    let (_tx, mut revocations) = watch::channel(0u64);
+                    let mut media_revocations = None;
+                    stream_socket(
+                        socket,
+                        super::super::SidecarWsEndpoint {
+                            url: format!("ws://{upstream_addr}/stream.hevc"),
+                            bearer_token: "tok".into(),
+                            wifi_host: None,
+                        },
+                        None,
+                        &mut revocations,
+                        &mut media_revocations,
+                    )
+                    .await;
+                })
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(proxy_listener, app).await.unwrap();
+        });
+
+        let (mut client_ws, _) = tokio_tungstenite::connect_async(format!("ws://{proxy_addr}/ws"))
+            .await
+            .unwrap();
+        // Pause briefly so upstream fills proxy queue + sends Text(9022) + Close before client reads.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        let mut saw_keyframe = false;
+        let mut saw_9022_text = false;
+        while let Ok(Some(Ok(msg))) =
+            tokio::time::timeout(Duration::from_secs(2), client_ws.next()).await
+        {
+            match msg {
+                UpMessage::Binary(b) if is_ghev_keyframe_bytes(&b) => saw_keyframe = true,
+                UpMessage::Text(t) if t.contains("sensor_conflict_9022") => saw_9022_text = true,
+                UpMessage::Close(_) => break,
+                _ => {}
+            }
+        }
+        server.abort();
+        let _ = upstream_task.await;
+        assert!(saw_keyframe, "keyframe must not be lost under backpressure");
+        assert!(
+            saw_9022_text,
+            "Text(sensor_conflict_9022) immediately followed by Close must be delivered intact"
+        );
+    }
+
+    #[test]
+    fn outbound_queue_preserves_hvcc_param_only_frames_and_bounds_non_ghev_binary() {
+        let mut q = StreamOutboundQueue::default();
+        let param_only = super::super::hevc::encode_webcodecs_frame(
+            100,
+            super::super::hevc::WEBCODECS_FLAG_HAS_PARAM_SETS
+                | super::super::hevc::WEBCODECS_FLAG_HVCC_LENGTH_PREFIXED,
+            b"hvcc-config",
+        );
+        let key = super::super::hevc::encode_webcodecs_frame(
+            200,
+            super::super::hevc::WEBCODECS_FLAG_KEYFRAME
+                | super::super::hevc::WEBCODECS_FLAG_HVCC_LENGTH_PREFIXED,
+            b"idr-slice",
+        );
+        let delta = super::super::hevc::encode_webcodecs_frame(300, 0, b"delta");
+
+        q.push_video(param_only.clone().into());
+        q.push_video(delta.into());
+        // Fresh keyframe must drop stale delta while preserving HAS_PARAM_SETS-only frame.
+        q.push_video(key.clone().into());
+        assert_eq!(q.video.len(), 2);
+        assert!(
+            matches!(q.pop_next(), OutboundAction::Send(Message::Binary(b)) if b.as_ref() == param_only.as_slice())
+        );
+        assert!(
+            matches!(q.pop_next(), OutboundAction::Send(Message::Binary(b)) if b.as_ref() == key.as_slice())
+        );
+
+        // Non-GHEV binary (e.g. MJPEG) must stay bounded at STREAM_WS_MAX_QUEUED_FRAMES.
+        for i in 0..(STREAM_WS_MAX_QUEUED_FRAMES + 10) {
+            q.push_video(axum::body::Bytes::from(vec![0xff, 0xd8, i as u8]));
+        }
+        assert_eq!(q.video.len(), STREAM_WS_MAX_QUEUED_FRAMES);
     }
 }

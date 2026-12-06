@@ -41,10 +41,10 @@ apps/web/src/components/device/useDeviceControls.ts
 
 # Client-runtime device adaptations (L1 SOTA stream/WebGL/model parity):
 adapted:packages/client-runtime/src/device/shapeProfile.ts 583a217a855a5a92c90f517f299865568159a11499ed72e20292d6a79bece57b  # recognize physical iOS product identifiers
-adapted:packages/client-runtime/src/device/stream.ts 0d2eb0ea1cdf2d6c9912bc6bcc686e1dd9e31cbaa667de71973a71668de85826  # prefer-hardware decode, 1-slot VideoFrame mailbox, bounded GOP replay on hardware reclaim, visibility pause & full timer/abort cleanup
+adapted:packages/client-runtime/src/device/stream.ts 2b29847e87682259eb8780ea45807fbaf6e8ace19442e894e3d7d5655216d239  # prefer-hardware decode, 1-slot VideoFrame mailbox, bounded GOP replay on hardware reclaim, backpressure GOP clear + immediate initial SPS+IDR decode, visibility pause & full timer/abort cleanup
 adapted:packages/client-runtime/src/device/frame.ts d65a1ab50164ef4b3f4cd32778e27eef3a5e80e0f8a04f301c6d2a073a365ae5  # zero-copy WebGL2 adaptive downscaling renderer + fallback chain + visibility/VRAM reclamation
 adapted:packages/client-runtime/src/device/model.ts 495f844ac433febb7740dc6cbd0c7cca7e33dbe8caf7b5bc5d2aa9780d27c680  # map GOAT Dev iPhone, iPhone Air, and modern iPhone 14+ simulators
-adapted:packages/client-runtime/src/device/phoneViewer.ts 55effdeaddb7434963ef325d418740138c6ee26dcddf88ba6189b0974097d3c6  # high-performance WebGL, direct texSubImage2D GPU upload, WebGL2/2D FBO flush, full material & WEBGL_lose_context reclamation
+adapted:packages/client-runtime/src/device/phoneViewer.ts ea063d6aa0ce9dbd583140bf7078708e14824df2a12d3bf4cd96b50b2559a345  # high-performance WebGL, direct texSubImage2D GPU upload (immutable CanvasTexture safe), WebGL2/2D FBO flush, full material & WEBGL_lose_context reclamation
 adapted:packages/client-runtime/src/device/modelScene.ts 1aab953a2bf6e90dc331fc2ba1a4b96f67e6f72f3dd7d4b835db333a0179fec4  # bounded 2-entry LRU + 60s idle TTL GLB cache + preloadDeviceModel
 adapted:packages/client-runtime/src/device/phoneScene.ts 10e8c6a7a51594eea7ca40415645c8613d2381564950736a8b80508f10778458  # O(1) zero-alloc display projection with shape-aware corner check
 
@@ -54,10 +54,10 @@ adapted:apps/web/src/components/device/DevicePhoneViewport.tsx d13c97de8842a92b1
 adapted:apps/web/src/components/device/DeviceWorkspace.tsx 210c3cf7be2dbc8c89080181926e9fe4b2c43d49ff955302042cbadd642fe55b  # onOpenSettings wiring, useDocumentVisible idle pause, physical iOS simulator-RPC guard, Android emergency-stop Resume
 adapted:apps/web/src/components/device/DeviceControlsRail.tsx bbcd3a5515f85fcc4a225db87b98c095f1ded7ee7cca23aaf570411003023031  # Device settings item in More device actions menu; physical devices: no Power off, Lock/Wake and volume buttons
 adapted:apps/web/src/components/device/deviceFrameLayout.ts d4c4a5e21b497d23124d2fc55b9d7d80c2743fe78252299992e5977c3420904b  # optional 5th padding parameter preserving 4-arg contract
-adapted:apps/web/src/components/device/deviceStreamSession.ts 5be26f645ef9c7cd2883b94e4cc67922fcc0b72dfcfffbce6844a262142c7128  # setDirectFrameSink GPU bypass + finalizer canvas reclamation
+adapted:apps/web/src/components/device/deviceStreamSession.ts fcf8620299f42f289f09be512d1175f0d1341e8cb35f3f9ee596ee3bc468d4be  # setDirectFrameSink GPU bypass, finalizer disposal guard, transient HEVC reconnect retaining frame & wsTicket refresh
 adapted:apps/web/src/components/device/mountDeviceViewer.ts f33ead54e4c385193fb2a419be98786ec563f31c132371aab54bf10d2a1f641b  # goat2Desktop.onTrackpadScrollEnd bridge + directFrameSink wiring
 adapted:apps/web/src/components/device/deviceModels.ts be5ea6743582286e74565da1db7de06f33ebea00e0673be0aa35f5e4f5b827d6  # W2-L2 iPhone, iPad, Duo and Magic Keyboard assets
-adapted:apps/web/src/components/device/DeviceStreamView.tsx 428ecf4faf79367638d1bd8f1214ae939b293a8d5e0fab943ce375086345be7e  # 3D default, framed flat bezel, viewer preload, cached pointer rect, useDocumentVisible reclamation
+adapted:apps/web/src/components/device/DeviceStreamView.tsx 0446f900436cc3b206ad70572f2dffa1e78372aebd9313017f4bd586f6641d65  # 3D default, framed flat bezel, viewer preload, cached pointer rect, zero-rect guard, 9022 unmount-safe reset, useDocumentVisible reclamation
 adapted:apps/web/src/components/device/DeviceSetup.tsx 758740019a363ea19a5ff58e67a8448df24f64b7c1840f4c7f50137a1158144d  # Stage 1 Local Mac iOS Simulator setup
 adapted:apps/web/src/components/device/DevicePanel.tsx f9eb89cb7cfc851ab0ad934ad987ef81d2287c45e8ac263c733b62faa2c75f90  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link, Android emergency-stop Resume
 

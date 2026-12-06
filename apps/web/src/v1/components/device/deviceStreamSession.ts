@@ -152,11 +152,23 @@ function createPhysicalIosStreamClient(
     sink: trackedSink,
     framing: "annexb",
     onStreamError(error) { if (!stopped) callbacks.onStreamError(error); },
+    onReconnecting(_attempt, detail) {
+      if (stopped) return;
+      streaming = false;
+      if (key.access.query.wsTicket && !refreshedTicket) {
+        refreshedTicket = true;
+        callbacks.onUnauthorized();
+      }
+      const message =
+        detail instanceof Error && detail.message
+          ? detail.message
+          : "Reconnecting physical iOS video stream…";
+      callbacks.onStatus("connecting", message);
+    },
     onFallback(reason, detail) {
       if (stopped) return;
-      const hadFrame = streaming;
       streaming = false;
-      if (reason === "decoder-error" && !hadFrame && key.access.query.wsTicket && !refreshedTicket) {
+      if (reason === "decoder-error" && key.access.query.wsTicket && !refreshedTicket) {
         refreshedTicket = true;
         callbacks.onUnauthorized();
       }
@@ -298,6 +310,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
     let frameListener: (() => void) | null = null;
     let directFrameSink: DeviceFrameSink | null = null;
     let controlRejectedListener: (() => void) | null = null;
+    let disposed = false;
     let state = IDLE_DEVICE_STREAM_STATE;
     let session: DeviceStreamSession;
     const canvasSink = createCanvasFrameSink(canvas, () => frameListener?.());
@@ -364,16 +377,22 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
       },
       markPhoneUnavailable: () => update({ phoneUnavailable: true }),
       reconnect: () => {
+        if (disposed) return;
         client.stop();
         update({ phoneUnavailable: false, streamError: null });
         if (key.physical && key.platform === "ios") {
           refreshDeviceHubAccess(key.environmentId);
+          if (key.access.query.wsTicket) {
+            update({ status: "connecting", detail: "Refreshing stream ticket…" });
+            return;
+          }
         }
         client.start();
       },
       state,
     };
     get.addFinalizer(() => {
+      disposed = true;
       client.stop();
       canvasSink.dispose?.();
       frameListener = null;

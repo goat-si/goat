@@ -472,7 +472,17 @@ async fn handle_webrtc_signal(
     let accepted = *method == Method::POST && response.status().is_success();
     let prune_key = match (accepted, key, peer_session_id) {
         (true, Some(k), Some(sid)) if is_offer => {
-            let close_url = upstream_url.replacen("/offer", "/close", 1);
+            let close_url = match upstream_url.split_once('?') {
+                Some((path_part, q)) => format!(
+                    "{}?{q}",
+                    path_part
+                        .strip_suffix("/offer")
+                        .map_or_else(|| path_part.to_owned(), |p| format!("{p}/close"))
+                ),
+                None => upstream_url
+                    .strip_suffix("/offer")
+                    .map_or_else(|| upstream_url.to_owned(), |p| format!("{p}/close")),
+            };
             state.peers.opened(
                 auth.owner,
                 k,
@@ -593,57 +603,63 @@ async fn proxy_http_request(
         HeaderValue::from_static("no-store, no-transform"),
     );
 
-    struct StreamState {
-        response: Option<reqwest::Response>,
-        stop: watch::Receiver<bool>,
-        tracker: MjpegPartTracker,
-        mjpeg: bool,
-        pending: std::vec::IntoIter<Bytes>,
-        deadline: tokio::time::Instant,
-        _hub_lease: Option<HubLeaseGuard>,
-    }
-    let stream_state = StreamState {
-        response: Some(upstream_resp),
-        stop: stop_rx,
-        tracker: MjpegPartTracker::new(),
-        mjpeg: is_mjpeg,
-        pending: Vec::new().into_iter(),
-        deadline: tokio::time::Instant::now() + STILL_FRAME_DELAY,
-        _hub_lease: hub_lease,
-    };
-    let body_stream = stream::unfold(stream_state, |mut state| async move {
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    tokio::spawn(async move {
+        let mut response = upstream_resp;
+        let mut stop = stop_rx;
+        let mut tracker = MjpegPartTracker::new();
+        let mut deadline = tokio::time::Instant::now() + STILL_FRAME_DELAY;
+        let _hub_lease = hub_lease;
         loop {
-            if *state.stop.borrow() {
-                return None;
+            if *stop.borrow() {
+                break;
             }
-            if let Some(piece) = state.pending.next() {
-                return Some((Ok::<_, std::io::Error>(piece), state));
-            }
-            let response = state.response.as_mut()?;
             tokio::select! {
                 biased;
-                changed = state.stop.changed() => {
-                    if changed.is_err() || *state.stop.borrow() { return None; }
+                () = tx.closed() => break,
+                changed = stop.changed() => {
+                    if changed.is_err() || *stop.borrow() { break; }
                 }
                 chunk = response.chunk() => match chunk {
                     Ok(Some(bytes)) => {
-                        if state.mjpeg {
-                            state.tracker.feed(bytes.clone());
-                            state.deadline = tokio::time::Instant::now() + STILL_FRAME_DELAY;
+                        if is_mjpeg {
+                            tracker.feed(bytes.clone());
+                            deadline = tokio::time::Instant::now() + STILL_FRAME_DELAY;
                         }
-                        return Some((Ok(bytes), state));
+                        tokio::select! {
+                            biased;
+                            changed = stop.changed() => {
+                                if changed.is_err() || *stop.borrow() { break; }
+                            }
+                            sent = tx.send(Ok(bytes)) => {
+                                if sent.is_err() { break; }
+                            }
+                        }
                     }
-                    Ok(None) => return None,
+                    Ok(None) => break,
                     Err(err) => {
-                        state.response = None;
-                        return Some((Err(std::io::Error::other(err)), state));
+                        let _ = tx.send(Err(std::io::Error::other(err))).await;
+                        break;
                     }
                 },
-                () = tokio::time::sleep_until(state.deadline), if state.mjpeg && state.tracker.has_still() => {
-                    state.pending = state.tracker.take_still().unwrap_or_default().into_iter();
+                () = tokio::time::sleep_until(deadline), if is_mjpeg && tracker.has_still() => {
+                    for piece in tracker.take_still().unwrap_or_default() {
+                        tokio::select! {
+                            biased;
+                            changed = stop.changed() => {
+                                if changed.is_err() || *stop.borrow() { return; }
+                            }
+                            sent = tx.send(Ok(piece)) => {
+                                if sent.is_err() { return; }
+                            }
+                        }
+                    }
                 }
             }
         }
+    });
+    let body_stream = stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
     });
     let mut response = Response::builder()
         .status(status)

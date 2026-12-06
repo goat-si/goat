@@ -105,6 +105,19 @@ export function DeviceStreamView(props: {
   const t = useWebT();
   const [resettingStream, setResettingStream] = useState(false);
   const [resetFailed, setResetFailed] = useState(false);
+  const mountedRef = useRef(true);
+  const activeDeviceKeyRef = useRef(`${props.hostId}:${props.deviceId}`);
+  activeDeviceKeyRef.current = `${props.hostId}:${props.deviceId}`;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    setResetFailed(false);
+    setResettingStream(false);
+  }, [props.hostId, props.deviceId]);
   const model = deviceModel(props.platform, props.deviceName ?? "");
   const isDuo = model?.id === "iphone-duo";
   const [presentation, setPresentation] = useState<"phone" | "flat">(() => props.allowPhoneView ? "phone" : "flat");
@@ -251,6 +264,7 @@ export function DeviceStreamView(props: {
   }, [client, inputState.connected]);
   const normalizedPoint = (event: React.PointerEvent<HTMLElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return { x: 0.5, y: 0.5 };
     const x = (event.clientX - rect.left) / rect.width;
     const y = (event.clientY - rect.top) / rect.height;
     return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
@@ -663,11 +677,25 @@ export function DeviceStreamView(props: {
                   disabled={resettingStream}
                   onClick={() => {
                     if (streamError?.code !== "sensor_conflict_9022") { session?.reconnect(); return; }
+                    const targetKey = `${props.hostId}:${props.deviceId}`;
+                    const targetSession = session;
                     setResettingStream(true); setResetFailed(false);
                     void devicePhysicalStopAllStreams({udid: props.deviceId}, props.environmentId)
-                      .then(() => session?.reconnect())
-                      .catch(() => setResetFailed(true))
-                      .finally(() => setResettingStream(false));
+                      .then(() => {
+                        if (mountedRef.current && activeDeviceKeyRef.current === targetKey) {
+                          targetSession?.reconnect();
+                        }
+                      })
+                      .catch(() => {
+                        if (mountedRef.current && activeDeviceKeyRef.current === targetKey) {
+                          setResetFailed(true);
+                        }
+                      })
+                      .finally(() => {
+                        if (mountedRef.current && activeDeviceKeyRef.current === targetKey) {
+                          setResettingStream(false);
+                        }
+                      });
                   }}
                 >
                   {streamError?.code === "sensor_conflict_9022" ? t("deviceUi.resetStream") : "Reconnect"}

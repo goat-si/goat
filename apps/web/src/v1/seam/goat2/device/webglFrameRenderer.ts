@@ -7,8 +7,21 @@ export function computeCanvasOutputSize(canvas: HTMLCanvasElement, sourceWidth: 
     return { width: sourceWidth, height: sourceHeight, zoom: 1 };
   }
   const dpr = Math.min(3, Math.max(1, globalThis.devicePixelRatio || 1));
-  const width = Math.min(sourceWidth, Math.max(1, Math.round(canvas.clientWidth * dpr)));
-  const height = Math.min(sourceHeight, Math.max(1, Math.round(canvas.clientHeight * dpr)));
+  const targetW = canvas.clientWidth * dpr;
+  const targetH = canvas.clientHeight * dpr;
+  // When a device rotates before React commits the new CSS frame layout, clientWidth/clientHeight
+  // temporarily carry the opposite orientation; preserve source aspect ratio instead of stretching.
+  const orientationMismatch =
+    (sourceWidth > sourceHeight && targetW < targetH) ||
+    (sourceHeight > sourceWidth && targetH < targetW);
+  if (orientationMismatch) {
+    const scale = Math.min(1, Math.max(targetW, targetH) / Math.max(sourceWidth, sourceHeight));
+    const width = Math.max(1, Math.round(sourceWidth * scale));
+    const height = Math.max(1, Math.round(sourceHeight * scale));
+    return { width, height, zoom: Math.min(width / sourceWidth, height / sourceHeight) };
+  }
+  const width = Math.min(sourceWidth, Math.max(1, Math.round(targetW)));
+  const height = Math.min(sourceHeight, Math.max(1, Math.round(targetH)));
   return { width, height, zoom: Math.min(width / sourceWidth, height / sourceHeight) };
 }
 
@@ -79,7 +92,9 @@ export function createWebGLFrameRenderer(
       filterMode: WebGLUniformLocation | null;
     } | null = null;
     let lost = false;
-    const onLost = (event: Event) => { event.preventDefault(); lost = true; program = null; uniforms = null; vao = null; texture = null; };
+    let allocatedWidth = 0;
+    let allocatedHeight = 0;
+    const onLost = (event: Event) => { event.preventDefault(); lost = true; program = null; uniforms = null; vao = null; texture = null; allocatedWidth = 0; allocatedHeight = 0; };
     const onRestored = () => { lost = false; };
     canvas.addEventListener("webglcontextlost", onLost);
     canvas.addEventListener("webglcontextrestored", onRestored);
@@ -131,8 +146,21 @@ export function createWebGLFrameRenderer(
         g.viewport(0, 0, out.width, out.height); g.useProgram(program); g.bindVertexArray(vao);
         g.activeTexture(g.TEXTURE0); g.bindTexture(g.TEXTURE_2D, texture);
         g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, flip ? 1 : 0);
-        if (source instanceof Uint8Array) g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, width, height, 0, g.RGBA, g.UNSIGNED_BYTE, source);
-        else g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, source as TexImageSource);
+        if (source instanceof Uint8Array) {
+          if (allocatedWidth === width && allocatedHeight === height && typeof g.texSubImage2D === "function") {
+            g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, width, height, g.RGBA, g.UNSIGNED_BYTE, source);
+          } else {
+            g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, width, height, 0, g.RGBA, g.UNSIGNED_BYTE, source);
+            allocatedWidth = width;
+            allocatedHeight = height;
+          }
+        } else if (allocatedWidth === width && allocatedHeight === height && typeof g.texSubImage2D === "function") {
+          g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, g.RGBA, g.UNSIGNED_BYTE, source as TexImageSource);
+        } else {
+          g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, source as TexImageSource);
+          allocatedWidth = width;
+          allocatedHeight = height;
+        }
         g.uniform1i(loc.tex, 0);
         g.uniform2f(loc.texSize, width, height);
         g.uniform1f(loc.zoom, out.zoom);
@@ -142,7 +170,7 @@ export function createWebGLFrameRenderer(
     };
     // Soft reclaim frees GPU texture VRAM without zeroing live canvas dimensions
     // (preserving 3D source canvas contracts and distinguishing live canvases from finalized ones).
-    const reclaim = () => { if (texture) g.deleteTexture(texture); texture = null; };
+    const reclaim = () => { if (texture) g.deleteTexture(texture); texture = null; allocatedWidth = 0; allocatedHeight = 0; };
     return { backend: "webgl2", present: (source, w, h) => draw(source, w, h, false), presentRgba: (pixels, w, h, flip = false) => draw(pixels, w, h, flip), reclaim,
       dispose() { if (disposed) return; reclaim(); disposed = true; if (vao) g.deleteVertexArray(vao); if (program) g.deleteProgram(program); vao = null; program = null; uniforms = null; canvas.removeEventListener("webglcontextlost", onLost); canvas.removeEventListener("webglcontextrestored", onRestored); g.getExtension("WEBGL_lose_context")?.loseContext(); canvas.width = canvas.height = 0; } };
   }

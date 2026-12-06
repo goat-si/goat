@@ -515,6 +515,7 @@ export function createDeviceStreamClient(
   let iosInputUnavailable = false;
   let timestamp = 0;
   let awaitingKeyframe = true;
+  let androidKeyframeRequested = false;
   let screen: DeviceScreenSize | null = null;
   let firstFrame = false;
   let configuring = false;
@@ -719,9 +720,12 @@ export function createDeviceStreamClient(
       }
     }
     else {
+      clearGopBuffer();
       closeDecoder();
       connecting("Video decoder restarted.");
-      requestKeyframe();
+      if (!androidKeyframeRequested && requestKeyframe()) {
+        androidKeyframeRequested = true;
+      }
     }
   };
 
@@ -867,10 +871,18 @@ export function createDeviceStreamClient(
     if (awaitingKeyframe) {
       if (!isKey) return;
       awaitingKeyframe = false;
+      androidKeyframeRequested = false;
     }
     if (videoDecoder.decodeQueueSize > SOFT_DECODE_QUEUE) {
       if (platform !== "ios") {
-        recoverDecoder();
+        // Drop stale GOP on backpressure instead of replaying up to 120 old deltas.
+        clearGopBuffer();
+        closeDecoder();
+        connecting("Video decoder fell behind. Requesting keyframe…");
+        if (!androidKeyframeRequested) {
+          androidKeyframeRequested = true;
+          requestKeyframe();
+        }
         return;
       }
       // Native IDRs are spaced by frame count, so an idle simulator may take
@@ -893,10 +905,16 @@ export function createDeviceStreamClient(
     }
   };
 
-  const requestKeyframe = () => {
+  const requestKeyframe = (): boolean => {
     if (platform === "android" && socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: "reset-video", ack: false }));
+      try {
+        socket.send(JSON.stringify({ type: "reset-video", ack: false }));
+        return true;
+      } catch {
+        return false;
+      }
     }
+    return false;
   };
 
   const scheduleRetry = (channel: "video" | "input", run: () => void, delay = RETRY_DELAY_MS) => {
@@ -1081,6 +1099,7 @@ export function createDeviceStreamClient(
     primeController = controller;
     const timeout = setTimeout(() => controller.abort(), 2_000);
     primeTimer = timeout;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     try {
       const response = await fetch(httpUrl(`/helper/${device}/stream.mjpeg`), {
         signal: controller.signal,
@@ -1088,9 +1107,11 @@ export function createDeviceStreamClient(
       });
       if (stopped || generation !== session) return;
       if (response.status === 401 || response.status === 403) return handleUnauthorized();
-      await response.body?.getReader().read();
+      reader = response.body?.getReader() ?? null;
+      await reader?.read();
     } catch {
     } finally {
+      if (reader) void reader.cancel().catch(() => {});
       clearTimeout(timeout);
       if (primeTimer === timeout) primeTimer = null;
       controller.abort();
@@ -1518,6 +1539,7 @@ export function createDeviceStreamClient(
     socket = ws;
     ws.onopen = () => {
       if (stopped || socket !== ws) return;
+      androidKeyframeRequested = false;
       if (!inputOnly) connecting();
       events.onInputConnected(true);
     };
@@ -1530,8 +1552,9 @@ export function createDeviceStreamClient(
           clearGopBuffer();
           closeDecoder();
           configuring = false;
+          androidKeyframeRequested = false;
           connecting();
-          requestKeyframe();
+          if (requestKeyframe()) androidKeyframeRequested = true;
         }
         return;
       }
@@ -1542,11 +1565,12 @@ export function createDeviceStreamClient(
         (packet.isKey && (!videoDecoder || videoDecoder.state !== "configured"));
       const scanned = needsScan ? scanAccessUnit(packet.data) : null;
       const isKey = packet.isKey ?? scanned?.isKey ?? false;
+      if (isKey) androidKeyframeRequested = false;
       if (replayingGop) { decode(isKey, packet.data, packet.timestamp); return; }
       if (scanned?.sps && (!videoDecoder || videoDecoder.state !== "configured")) {
-        if (gopConfig && gopChunks.length && !configuring) { decode(isKey, packet.data, packet.timestamp); return; }
         if (configuring) { recordGopChunk(isKey, packet.data, packet.timestamp ?? timestamp); timestamp += FRAME_DURATION_US; return; }
         configuring = true;
+        clearGopBuffer();
         gopConfig = { codec: avcCodecString(scanned.sps) };
         recordGopChunk(isKey, packet.data, packet.timestamp ?? timestamp);
         timestamp += FRAME_DURATION_US;
@@ -1556,8 +1580,31 @@ export function createDeviceStreamClient(
           (configured) => {
             if (!isCurrent() || epoch !== decoderEpoch) return;
             configuring = false;
+            if (!configured) return;
+            if (!gopOverflowed && gopChunks.length > 0 && gopChunks[0]?.isKey) {
+              awaitingKeyframe = false;
+              const buffered = gopChunks.slice();
+              try {
+                for (const chunk of buffered) {
+                  if (!videoDecoder || videoDecoder.state !== "configured") break;
+                  videoDecoder.decode(
+                    new EncodedVideoChunk({
+                      type: chunk.isKey ? "key" : "delta",
+                      timestamp: chunk.timestamp,
+                      data: chunk.data,
+                    }),
+                  );
+                }
+                return;
+              } catch {
+                clearGopBuffer();
+              }
+            }
             awaitingKeyframe = true;
-            if (configured) requestKeyframe();
+            if (!androidKeyframeRequested) {
+              androidKeyframeRequested = true;
+              requestKeyframe();
+            }
           },
         );
         return;
@@ -1569,7 +1616,9 @@ export function createDeviceStreamClient(
           return;
         }
         if (gopConfig && gopChunks.length) { decode(isKey, packet.data, packet.timestamp); return; }
-        if (!isKey) requestKeyframe();
+        if (!isKey && !androidKeyframeRequested && requestKeyframe()) {
+          androidKeyframeRequested = true;
+        }
         return;
       }
       decode(isKey, packet.data, packet.timestamp);
@@ -1577,6 +1626,7 @@ export function createDeviceStreamClient(
     ws.onclose = (event) => {
       if (socket !== ws) return;
       socket = null;
+      androidKeyframeRequested = false;
       if (!inputOnly) clearGopBuffer();
       closeDecoder();
       if (stopped) return;
@@ -1616,6 +1666,7 @@ export function createDeviceStreamClient(
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibilityChange);
     generation++;
     configuring = false;
+    androidKeyframeRequested = false;
     transientIosErrors = 0;
     fastIosRetry = false;
     iosInputAdmitted = false;
@@ -1635,6 +1686,7 @@ export function createDeviceStreamClient(
     stopped = true;
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityChange);
     clearGopBuffer();
+    androidKeyframeRequested = false;
     probeController?.abort(); probeController = null;
     if (probeTimer !== null) clearTimeout(probeTimer);
     probeTimer = null;

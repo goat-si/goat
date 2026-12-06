@@ -181,4 +181,58 @@ describe("DevicePhoneViewport 3D GLB rendering", () => {
     expect(touches.some((t) => t.type === "begin")).toBe(true);
     expect(touches.some((t) => t.type === "end")).toBe(true);
   });
+
+  it("rotates 3D phoneViewer without calling texImage2D on Three.js immutable CanvasTexture (zero WebGL2 errors)", async () => {
+    const { createPhoneViewer } = await import("@goat/client-runtime/device/phone-viewer");
+    const canvas = document.createElement("canvas");
+    canvas.style.cssText = "width:360px;height:640px";
+    document.body.append(canvas);
+    const source = makeTestSourceCanvas(); // 390x844 portrait
+    const onUnavailable = vi.fn();
+    const viewer = createPhoneViewer({
+      canvas,
+      source,
+      onUnavailable,
+      profile: resolveDeviceShape({
+        platform: "ios",
+        name: "iPhone 18 Pro",
+        portraitAspect: 390 / 844,
+      }),
+    });
+    cleanups.push(() => {
+      viewer.dispose();
+      canvas.remove();
+    });
+
+    viewer.resize(360, 640, 1);
+    viewer.setScreen({ width: 390, height: 844, orientation: "portrait" });
+    viewer.frameUpdated();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+    const gl = canvas.getContext("webgl2");
+    expect(gl).not.toBeNull();
+    // Drain any baseline error state before rotation test.
+    while (gl!.getError() !== gl!.NO_ERROR) {}
+
+    // Rotate to landscape 844x390: presentFrame must NOT invoke texImage2D on Three.js immutable storage.
+    const landscapeFrame = document.createElement("canvas");
+    landscapeFrame.width = 844;
+    landscapeFrame.height = 390;
+    const directOnMismatch = viewer.presentFrame(landscapeFrame, 844, 390);
+    expect(directOnMismatch).toBe(false);
+    expect(gl!.getError()).toBe(gl!.NO_ERROR);
+
+    // Fallback path resizes source canvas + triggers frameUpdated() -> updateLayout() allocates new CanvasTexture.
+    source.width = 844;
+    source.height = 390;
+    viewer.setScreen({ width: 844, height: 390, orientation: "landscape_left" });
+    viewer.frameUpdated();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(gl!.getError()).toBe(gl!.NO_ERROR);
+
+    // Subsequent matching-size frame takes the zero-copy texSubImage2D fast path with zero WebGL2 errors.
+    expect(viewer.presentFrame(landscapeFrame, 844, 390)).toBe(true);
+    expect(gl!.getError()).toBe(gl!.NO_ERROR);
+    expect(onUnavailable).not.toHaveBeenCalled();
+  });
 });

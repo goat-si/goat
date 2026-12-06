@@ -582,12 +582,12 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       await vi.advanceTimersByTimeAsync(10);
       expect(decoders).toHaveLength(1);
 
-      // Deliver keyframe + delta once configured
+      // Deliver keyframe + delta once configured (initial spsIdr was also decoded immediately on configure)
       const key = new Uint8Array([0, 0, 0, 1, 0x65, 0xbb]);
       const delta = new Uint8Array([0, 0, 0, 1, 0x41, 0xcc]);
       ws.onmessage?.({ data: key.buffer });
       ws.onmessage?.({ data: delta.buffer });
-      expect(decoders[0]!.chunks).toHaveLength(2);
+      expect(decoders[0]!.chunks).toHaveLength(3);
 
       // Reclaim hardware decoder
       decoders[0]!.errorCb(new DOMException("reclaimed", "QuotaExceededError"));
@@ -1095,6 +1095,123 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       client.stop();
       globalThis.WebSocket = origWebSocket;
       Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNavigator });
+    }
+  });
+
+  it("Android WebCodecs decodes initial SPS+IDR immediately and clears GOP buffer on backpressure without reset-video spam", async () => {
+    const origFetch = globalThis.fetch;
+    const origWebSocket = globalThis.WebSocket;
+    const origVideoDecoder = globalThis.VideoDecoder;
+    const origEncodedVideoChunk = globalThis.EncodedVideoChunk;
+
+    const sentMessages: string[] = [];
+    let activeWs: { onopen: (() => void) | null; onmessage: ((e: { data: unknown }) => void) | null } | null = null;
+    const decoders: Array<{
+      state: string;
+      decodeQueueSize: number;
+      configure: ReturnType<typeof vi.fn>;
+      decode: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    class FakeWs {
+      static OPEN = 1;
+      readyState = 1;
+      binaryType = "";
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      send = vi.fn((payload: string) => {
+        sentMessages.push(payload);
+      });
+      close = vi.fn();
+      constructor() {
+        activeWs = this;
+        queueMicrotask(() => this.onopen?.());
+      }
+    }
+
+    class FakeDecoder {
+      static isConfigSupported = vi.fn(async () => ({ supported: true }));
+      state = "unconfigured";
+      decodeQueueSize = 0;
+      configure = vi.fn(() => {
+        this.state = "configured";
+      });
+      decode = vi.fn();
+      close = vi.fn(() => {
+        this.state = "closed";
+      });
+      constructor() {
+        decoders.push(this);
+      }
+    }
+
+    class FakeChunk {
+      constructor(public init: EncodedVideoChunkInit) {}
+    }
+
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })) as unknown as typeof fetch;
+    globalThis.WebSocket = FakeWs as unknown as typeof WebSocket;
+    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
+    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
+
+    const client = createDeviceStreamClient(
+      {
+        platform: "android",
+        deviceId: "emu-5554",
+        access: {
+          httpBase: "http://127.0.0.1:49201/api/device-hub",
+          wsBase: "ws://127.0.0.1:49201/api/device-hub",
+          query: {},
+          credentials: false,
+        },
+      },
+      { present: () => true },
+      {
+        onStatus: () => {},
+        onScreen: () => {},
+        onUnauthorized: () => {},
+        onMjpegFallback: () => {},
+        onInputConnected: () => {},
+      },
+    );
+
+    const spsIdr = Uint8Array.of(0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1e, 0, 0, 0, 1, 0x65, 0x88, 0x84).buffer;
+    const deltaBuf = Uint8Array.of(0, 0, 0, 1, 0x41, 0x9a, 0x01).buffer;
+
+    try {
+      client.start();
+      await vi.waitFor(() => expect(activeWs).not.toBeNull());
+      // Send initial SPS+IDR -> must configure and immediately decode without requesting another keyframe!
+      activeWs!.onmessage?.({ data: spsIdr });
+      await vi.waitFor(() => expect(decoders.length).toBe(1));
+      await vi.waitFor(() => expect(decoders[0]!.decode).toHaveBeenCalledTimes(1));
+      expect(sentMessages.filter((m) => m.includes("reset-video"))).toHaveLength(0);
+
+      // Push 5 deltas, then simulate decodeQueueSize congestion (> 8) and 3 more deltas.
+      for (let i = 0; i < 5; i++) activeWs!.onmessage?.({ data: deltaBuf });
+      decoders[0]!.decodeQueueSize = 9;
+      activeWs!.onmessage?.({ data: deltaBuf });
+      activeWs!.onmessage?.({ data: deltaBuf });
+      activeWs!.onmessage?.({ data: deltaBuf });
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Backpressure must NOT spam reset-video per delta and must NOT replay stale GOP deltas into a new decoder!
+      expect(sentMessages.filter((m) => m.includes("reset-video"))).toHaveLength(1);
+      expect(decoders.length).toBe(1);
+
+      // P2: WS close/reopen resets androidKeyframeRequested so a delta on the new socket requests a keyframe.
+      (activeWs as unknown as { onopen: (() => void) | null }).onopen?.();
+      activeWs!.onmessage?.({ data: deltaBuf });
+      expect(sentMessages.filter((m) => m.includes("reset-video"))).toHaveLength(2);
+    } finally {
+      client.stop();
+      globalThis.fetch = origFetch;
+      globalThis.WebSocket = origWebSocket;
+      globalThis.VideoDecoder = origVideoDecoder;
+      globalThis.EncodedVideoChunk = origEncodedVideoChunk;
     }
   });
 });

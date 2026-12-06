@@ -410,6 +410,7 @@ pub(crate) fn build_hub_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
         .tcp_nodelay(true)
+        .connect_timeout(Duration::from_secs(5))
         .pool_max_idle_per_host(16)
         .build()
         .expect("build device hub HTTP client")
@@ -695,7 +696,14 @@ async fn sse_events(
                                 break;
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            let resync = state.service.state().await;
+                            if let Ok(data) = serde_json::to_string(&resync)
+                                && tx.send(Event::default().event("state").data(data)).await.is_err()
+                            {
+                                break;
+                            }
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }

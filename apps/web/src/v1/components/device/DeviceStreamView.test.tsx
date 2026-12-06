@@ -244,6 +244,21 @@ describe("DeviceStreamView & DevicePanel parity", () => {
     expect(mockState.session.reconnect).not.toHaveBeenCalled();
     await act(async()=>root.unmount());fetchSpy.mockRestore();
   });
+  it("does not reconnect a finalized session if unmounted while 9022 reset is in flight", async () => {
+    const sess = makeSession({status:"error",streamError:{code:"sensor_conflict_9022",message:"busy"}});
+    mockState.session = sess;
+    let resolveReset!: (r: Response) => void;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise<Response>((r) => { resolveReset = r; }));
+    const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+    await act(async () => root.render(createElement(AppAtomRegistryProvider, null, createElement(DeviceStreamView, { environmentId: ENV_ID, platform: "ios", deviceId: DEVICE_ID, physical: true, hostId: HOST_ID, visible: true }))));
+    const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Reset stream"))!;
+    await act(async () => { button.click(); });
+    await act(async () => root.unmount());
+    resolveReset(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    await Promise.resolve(); await Promise.resolve();
+    expect(sess.reconnect).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
   const originalFetch = globalThis.fetch;
   const originalEventSource = globalThis.EventSource;
   const originalResizeObserver = globalThis.ResizeObserver;

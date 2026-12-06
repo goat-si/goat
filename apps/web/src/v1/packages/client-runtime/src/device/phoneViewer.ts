@@ -441,6 +441,9 @@ export function createPhoneViewer(options: {
     },
     presentFrame(source, width, height) {
       if (disposed || width <= 0 || height <= 0) return false;
+      // Three.js WebGL2 allocates CanvasTexture with immutable storage (texStorage2D).
+      // Never call texImage2D on size mismatch; return false so canvasSink + updateLayout()
+      // disposes and allocates a properly sized CanvasTexture with zero WebGL errors.
       if (width !== textureWidth || height !== textureHeight) return false;
       const gl = renderer.getContext();
       if (gl.isContextLost()) return false;

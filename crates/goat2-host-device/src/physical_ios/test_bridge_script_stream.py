@@ -1424,6 +1424,304 @@ class BridgeScriptStreamHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(png, minimal_png)
         self.assertEqual(rec.screen_capture_inits, 2)
 
+    async def test_rea_rtp_24khz_clock_and_32bit_wraparound(self):
+        """CON-H2-01: Apple displayservice RTP clock is 24,000 Hz (not 90,000 Hz) with 32-bit wrap."""
+        adapter = self._make_adapter()
+        vps = bytes([32 << 1, 1, 0xAA, 0xBB])
+        sps = bytes([33 << 1, 1]) + bytes(range(1, 16))
+        pps = bytes([34 << 1, 1, 0xCC, 0xDD])
+        idr = bytes([19 << 1, 1, 0x11, 0x22, 0x33])
+        trail = bytes([1 << 1, 1, 0x44, 0x55])
+
+        async def wrapped_rtp():
+            # 400 ticks at 24 kHz = 16,666 us (60 fps). Wrap across u32::MAX!
+            yield make_rtp_packet(1, 0xFFFF_FF00, 77, vps, marker=False)
+            yield make_rtp_packet(2, 0xFFFF_FF00, 77, sps, marker=False)
+            yield make_rtp_packet(3, 0xFFFF_FF00, 77, pps, marker=False)
+            yield make_rtp_packet(4, 0xFFFF_FF00, 77, idr, marker=True)
+            yield make_rtp_packet(5, 0x0000_0090, 77, trail, marker=True)
+
+        frames = [f async for f in adapter.iter_stream_frames(UDID, stream_fmt="annexb", rtp_source=wrapped_rtp())]
+        self.assertEqual(len(frames), 2)
+        ts0 = struct.unpack("!Q", frames[0][8:16])[0]
+        ts1 = struct.unpack("!Q", frames[1][8:16])[0]
+        self.assertGreater(ts1, ts0, "wrapped 32-bit RTP timestamp must remain monotonic")
+        self.assertEqual(ts1 - ts0, 16_666)
+
+    async def test_rea_ap_trailer_strip_and_irap_22_23_and_hvcc_sps_fields(self):
+        """CON-H2-03/05/06: Strip 14B trailer on AP(48), treat NAL 22/23 as IRAP, parse SPS chroma/bit-depth."""
+        trailer = self.mod.DISPLAYSERVICE_NAL_TRAILER
+        vps = bytes([32 << 1, 1, 0xAA, 0xBB])
+        # Real-ish 4:2:0 10-bit HEVC SPS:
+        # rbsp[0] = 0b0000_0010 -> max_sub_layers_minus1 = 1, temporal_id_nested = 0
+        # ptl (12 bytes): profile_idc=2 (Main 10), compat, constraints, level=120
+        # sub_layer_flags (1 sublayer => 2 bits = 00) + reserved 12 bits = 0
+        # sps_seq_parameter_set_id = ue(0)='1', chroma_format_idc = ue(1)='010',
+        # pic_width_in_luma_samples = ue(0)='1', pic_height_in_luma_samples = ue(0)='1',
+        # conformance_window_flag = 0, bit_depth_luma_minus8 = ue(2)='011', bit_depth_chroma_minus8 = ue(2)='011'
+        # Bitstream after ptl (12B):
+        # 00 (2b sublayer) + 14b reserved (7*2b) = 0x00, 0x00
+        # + 1 (sps_id=0) + 010 (chroma=1) + 1 (w) + 1 (h) + 0 (conf=0) + 011 (luma=2) + 011 (chroma=2)
+        # = 10101100 11011000 -> 0xAC, 0xD8
+        sps = bytes([33 << 1, 1, 0x02, 0x02, 0x60, 0x00, 0x00, 0x00, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 120, 0x00, 0x00, 0xAC, 0xD8])
+        pps = bytes([34 << 1, 1, 0xCC, 0xDD])
+        irap22 = bytes([22 << 1, 1, 0x55, 0x66])
+
+        # Pack [vps+trailer, pps+trailer] into AP(48)
+        m1 = vps + trailer
+        m2 = pps + trailer
+        ap = bytes([48 << 1, 1]) + struct.pack("!H", len(m1)) + m1 + struct.pack("!H", len(m2)) + m2
+        dep = self.mod.HevcRtpDepacketizer()
+        au = dep.feed(make_rtp_packet(1, 24000, 7, ap, marker=True))
+        self.assertIsNotNone(au)
+        self.assertEqual(au[1], [vps, pps])
+
+        # NAL 22 must be recognized as keyframe in annexb & hvcc
+        out, is_key, _, _ = self.mod.annexb_nals([irap22])
+        self.assertTrue(is_key)
+        self.assertIn(irap22, out)
+
+        # annexb_nals must NOT duplicate param sets already in nals
+        dedup_out, is_key2, has_ps, _ = self.mod.annexb_nals(
+            [vps, sps, pps, irap22],
+            parameter_sets={32: vps, 33: sps, 34: pps},
+            emitted_irap_ts=None,
+            timestamp=24000,
+        )
+        self.assertTrue(is_key2)
+        self.assertTrue(has_ps)
+        self.assertEqual(dedup_out.count(b"\x00\x00\x00\x01"), 4)
+
+        # build_hvcc_config must encode 4:2:0 (0xfd), 10-bit (0xfa, 0xfa), byte 21 = 0x13
+        hvcc = self.mod.build_hvcc_config(vps, sps, pps)
+        self.assertEqual(hvcc[16], 0xFD)
+        self.assertEqual(hvcc[17], 0xFA)
+        self.assertEqual(hvcc[18], 0xFA)
+        self.assertEqual(hvcc[21], 0x13)
+
+    async def test_rea_9022_does_not_kill_foreign_stream_and_send_input_propagates_9022(self):
+        """P0-1/P1-2: 9022 on start_video_stream must NOT call stop_media_stream(stop_all=True); touch 9022 -> 409."""
+        adapter = self._make_adapter()
+
+        async def busy_start(self_svc, *args, **kwargs):
+            raise RuntimeError("CoreDevice error 9022: media sensor in use")
+
+        sys.modules["pymobiledevice3.remote.core_device.display_service"].DisplayService.start_video_stream = busy_start
+        with self.assertRaises(self.mod.BridgeError) as ctx:
+            async for _ in adapter.iter_stream_frames(UDID, stream_fmt="hvcc"):
+                pass
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "sensor_conflict_9022")
+        stop_calls = [e for e in self.harness.events if e[0] in ("display_stop", "display_stop_all")]
+        self.assertEqual(stop_calls, [], f"9022 start failure must NOT stop foreign streams: {stop_calls}")
+
+        # Port number 59022 must NOT false-positive as 9022
+        self.assertFalse(adapter._is_9022_error(OSError("Connection refused to 127.0.0.1:59022")))
+        # Nested __cause__ with mediaStreamSensorInUse MUST match
+        outer = RuntimeError("stream failed")
+        outer.__cause__ = RuntimeError("CoreDeviceError.mediaStreamSensorInUse")
+        self.assertTrue(adapter._is_9022_error(outer))
+
+    async def test_rea_hvcc_reemits_on_param_change_and_caches_idr_for_reconnect(self):
+        """P0-4: Param-set change re-emits hvcC + invalidates stale IDR; reconnect replays cached IDR immediately."""
+        adapter = self._make_adapter()
+        vps = bytes([32 << 1, 1, 0xAA, 0xBB])
+        sps1 = bytes([33 << 1, 1]) + bytes(range(1, 16))
+        sps2 = bytes([33 << 1, 1]) + bytes(range(2, 17))
+        pps = bytes([34 << 1, 1, 0xCC, 0xDD])
+        idr1 = bytes([19 << 1, 1, 0x11, 0x22])
+        idr2 = bytes([19 << 1, 1, 0x33, 0x44])
+
+        async def rotating_rtp():
+            yield make_rtp_packet(1, 24000, 77, vps, marker=False)
+            yield make_rtp_packet(2, 24000, 77, sps1, marker=False)
+            yield make_rtp_packet(3, 24000, 77, pps, marker=False)
+            yield make_rtp_packet(4, 24000, 77, idr1, marker=True)
+            yield make_rtp_packet(5, 48000, 77, sps2, marker=False)
+            yield make_rtp_packet(6, 48000, 77, idr2, marker=True)
+
+        frames = [f async for f in adapter.iter_stream_frames(UDID, stream_fmt="hvcc", rtp_source=rotating_rtp())]
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[0][5] & 0x0B, 0x0B)
+        # Second frame has updated SPS -> MUST set HAS_PARAM_SETS (0x02) and carry new hvcC!
+        self.assertEqual(frames[1][5] & 0x0B, 0x0B)
+        self.assertIn(sps2, frames[1][16:])
+
+    async def test_rea_reorder_and_pli_cooldown_no_false_discontinuity(self):
+        """P1-1: Out-of-order FU packets reassemble cleanly; PLI cooldown does not taint clean IDR/deltas."""
+        adapter = self._make_adapter()
+        vps = bytes([32 << 1, 1, 0xAA, 0xBB])
+        sps = bytes([33 << 1, 1]) + bytes(range(1, 16))
+        pps = bytes([34 << 1, 1, 0xCC, 0xDD])
+        # 3-part FU for IDR (type 19)
+        fu1 = bytes([49 << 1, 1, 0x80 | 19, 0xAA])
+        fu2 = bytes([49 << 1, 1, 19, 0xBB])
+        fu3 = bytes([49 << 1, 1, 0x40 | 19, 0xCC])
+
+        async def reordered_rtp():
+            yield make_rtp_packet(1, 24000, 77, vps, marker=False)
+            yield make_rtp_packet(2, 24000, 77, sps, marker=False)
+            yield make_rtp_packet(3, 24000, 77, pps, marker=False)
+            # Out-of-order FU: seq 4, 6, 5!
+            yield make_rtp_packet(4, 24000, 77, fu1, marker=False)
+            yield make_rtp_packet(6, 24000, 77, fu3, marker=True)
+            yield make_rtp_packet(5, 24000, 77, fu2, marker=False)
+
+        frames = [f async for f in adapter.iter_stream_frames(UDID, stream_fmt="annexb", rtp_source=reordered_rtp())]
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0][5] & 0x04, 0x00, "reordered packets within window must not trigger discontinuity")
+        self.assertIn(bytes([19 << 1, 1, 0xAA, 0xBB, 0xCC]), frames[0][16:])
+
+    async def test_rea_cached_idr_instant_reconnect_and_selective_stop(self):
+        """P0-1/P0-4: Viewer disconnect uses stop_all=False; reconnect gets instant cached IDR before new RTP."""
+        adapter = self._make_adapter()
+        vps = bytes([32 << 1, 1, 0xAA, 0xBB])
+        sps = bytes([33 << 1, 1]) + bytes(range(1, 16))
+        pps = bytes([34 << 1, 1, 0xCC, 0xDD])
+        idr = bytes([19 << 1, 1, 0x11, 0x22, 0x33])
+
+        gen1 = adapter.iter_stream_frames(UDID, stream_fmt="annexb")
+        # Drain initial non-key frame from FakeUdpTransport
+        f0 = await asyncio.wait_for(gen1.__anext__(), timeout=2.0)
+        self.assertTrue(f0.startswith(b"GHEV"))
+        # Feed full VPS+SPS+PPS+IDR on live transport
+        t1 = self.harness.created_transports[0]
+        t1.queue.put_nowait(make_rtp_packet(2, 24000, 111, vps, marker=False))
+        t1.queue.put_nowait(make_rtp_packet(3, 24000, 111, sps, marker=False))
+        t1.queue.put_nowait(make_rtp_packet(4, 24000, 111, pps, marker=False))
+        t1.queue.put_nowait(make_rtp_packet(5, 24000, 111, idr, marker=True))
+        f_idr = await asyncio.wait_for(gen1.__anext__(), timeout=2.0)
+        self.assertEqual(f_idr[5] & 0x03, 0x03)
+
+        # Viewer 2 preempts Viewer 1 (handoff within 5s TTL): drive gen1 concurrently (as BridgeServer does)
+        # so it observes stop_event, stops DisplayService with stop_all=False, and hands off cached IDR to gen2.
+        drain_gen1 = asyncio.create_task(gen1.__anext__())
+        gen2 = adapter.iter_stream_frames(UDID, stream_fmt="annexb")
+        f_instant = await asyncio.wait_for(gen2.__anext__(), timeout=2.0)
+        self.assertEqual(f_instant[5] & 0x03, 0x03, "handoff must immediately replay cached IDR with param sets")
+        self.assertIn(idr, f_instant[16:])
+        with contextlib.suppress(StopAsyncIteration):
+            await asyncio.wait_for(drain_gen1, timeout=1.5)
+        await asyncio.wait_for(gen1.aclose(), timeout=1.5)
+        await asyncio.wait_for(gen2.aclose(), timeout=1.5)
+
+        # Routine viewer disconnect must use stop_all=False (selective stop, not global stop_all=True).
+        stop_events = [e for e in self.harness.events if e[0] == "display_stop"]
+        self.assertTrue(stop_events)
+        self.assertEqual(stop_events[-1][2], False)
+
+        # send_input touch_session raising 9022 must map to HTTP 409 sensor_conflict_9022 (not 502).
+        hid_mod = types.ModuleType("pymobiledevice3.remote.core_device.hid_service")
+        hid_mod.__spec__ = importlib.util.spec_from_loader(hid_mod.__name__, loader=None)
+
+        @contextlib.asynccontextmanager
+        async def busy_touch_session(_rsd):
+            raise RuntimeError("CoreDevice error 9022: media sensor in use")
+            yield  # pragma: no cover
+
+        class _FakeUhid:
+            async def send_touchscreen(self, *args, **kwargs):
+                pass
+
+        hid_mod.UniversalHIDServiceService = _FakeUhid
+        hid_mod.touch_session = busy_touch_session
+        sys.modules["pymobiledevice3.remote.core_device.hid_service"] = hid_mod
+        with self.assertRaises(self.mod.BridgeError) as ctx:
+            await adapter.send_input(UDID, {"type": "tap", "x": 0.5, "y": 0.5})
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "sensor_conflict_9022")
+
+    async def test_p1_3_keyframe_cache_ttl_disconnect_locked_and_delta_block(self):
+        """P1-3: Normal disconnect, TTL expiry, and locked state evict cache; post-replay non-IRAP deltas are blocked."""
+        adapter = self._make_adapter()
+        now = [100.0]
+        adapter._clock = lambda: now[0]
+
+        vps = bytes([32 << 1, 1, 0xAA, 0xBB])
+        sps = bytes([33 << 1, 1]) + bytes(range(1, 16))
+        pps = bytes([34 << 1, 1, 0xCC, 0xDD])
+        idr = bytes([19 << 1, 1, 0x11, 0x22, 0x33])
+        delta = bytes([1 << 1, 1, 0x44, 0x55])
+
+        # 1. Normal viewer disconnect must evict _cached_keyframes (no stale frame leak to later viewer).
+        gen1 = adapter.iter_stream_frames(UDID, stream_fmt="annexb")
+        await asyncio.wait_for(gen1.__anext__(), timeout=2.0)
+        t1 = self.harness.created_transports[0]
+        t1.queue.put_nowait(make_rtp_packet(2, 24000, 111, vps, marker=False))
+        t1.queue.put_nowait(make_rtp_packet(3, 24000, 111, sps, marker=False))
+        t1.queue.put_nowait(make_rtp_packet(4, 24000, 111, pps, marker=False))
+        t1.queue.put_nowait(make_rtp_packet(5, 24000, 111, idr, marker=True))
+        await asyncio.wait_for(gen1.__anext__(), timeout=2.0)
+        self.assertIn(UDID, adapter._cached_keyframes)
+        await asyncio.wait_for(gen1.aclose(), timeout=1.5)
+        self.assertNotIn(UDID, adapter._cached_keyframes, "normal disconnect must discard cached keyframe")
+
+        # 2. Preemption within TTL replays cached IDR, blocks cross-session non-IRAP deltas,
+        #    and marks the first live IRAP with DISCONTINUITY without polluting emitted_irap_ts.
+        gen2 = adapter.iter_stream_frames(UDID, stream_fmt="annexb")
+        await asyncio.wait_for(gen2.__anext__(), timeout=2.0)
+        t2 = self.harness.created_transports[1]
+        t2.queue.put_nowait(make_rtp_packet(2, 24000, 111, vps, marker=False))
+        t2.queue.put_nowait(make_rtp_packet(3, 24000, 111, sps, marker=False))
+        t2.queue.put_nowait(make_rtp_packet(4, 24000, 111, pps, marker=False))
+        t2.queue.put_nowait(make_rtp_packet(5, 24000, 111, idr, marker=True))
+        await asyncio.wait_for(gen2.__anext__(), timeout=2.0)
+
+        # Viewer 3 preempts Viewer 2 while Viewer 2 is driven concurrently (as BridgeServer does):
+        drain_gen2 = asyncio.create_task(gen2.__anext__())
+        gen3 = adapter.iter_stream_frames(UDID, stream_fmt="annexb")
+        f_replayed = await asyncio.wait_for(gen3.__anext__(), timeout=2.0)
+        self.assertEqual(f_replayed[5] & 0x03, 0x03)
+        with contextlib.suppress(StopAsyncIteration):
+            await asyncio.wait_for(drain_gen2, timeout=1.5)
+        # Transport 3 already has default non-IRAP delta (seq=1) queued — must be BLOCKED until live IRAP!
+        t3 = self.harness.created_transports[2]
+        t3.queue.put_nowait(make_rtp_packet(2, 24400, 111, delta, marker=True))
+        idr_live = bytes([19 << 1, 1, 0x77, 0x88, 0x99])
+        t3.queue.put_nowait(make_rtp_packet(3, 24800, 111, idr_live, marker=True))
+        f_live = await asyncio.wait_for(gen3.__anext__(), timeout=2.0)
+        self.assertIn(idr_live, f_live[16:], "non-IRAP delta after cached IDR replay must be blocked")
+        self.assertEqual(f_live[5] & 0x04, 0x04, "first live frame after cached replay must carry DISCONTINUITY")
+        await asyncio.wait_for(gen3.aclose(), timeout=1.5)
+        await asyncio.wait_for(gen2.aclose(), timeout=1.5)
+
+        # 3. TTL expiry (> 5s) must NOT replay cached keyframe.
+        adapter._store_cached_keyframe(UDID, {32: vps, 33: sps, 34: pps}, [idr], 1000, 1)
+        now[0] += 6.0
+        self.assertIsNone(adapter._get_cached_keyframe(UDID))
+
+        # 4. Locked device must NOT replay cached keyframe and must evict it.
+        adapter._store_cached_keyframe(UDID, {32: vps, 33: sps, 34: pps}, [idr], 1000, 1)
+        adapter._set_device_locked(UDID, True)
+        self.assertIsNone(adapter._get_cached_keyframe(UDID))
+        self.assertNotIn(UDID, adapter._cached_keyframes)
+
+    async def test_p1_4_reorder_deadline_flush_ssrc_change_and_p2_9022_colon_code(self):
+        """P1-4 & P2: Reorder flushes single loss within 40ms, handles SSRC change >= 0x8000, matches code:9022."""
+        adapter = self._make_adapter()
+        # P2: ErrorCode:9022 / code:9022 must match 9022 (not be rejected as a port), while 127.0.0.1:9022 / :59022 must NOT.
+        self.assertTrue(adapter._is_9022_error(RuntimeError("XPC ErrorCode:9022")))
+        self.assertTrue(adapter._is_9022_error(RuntimeError("code:9022 sensor busy")))
+        self.assertFalse(adapter._is_9022_error(OSError("connect 127.0.0.1:9022 failed")))
+        self.assertFalse(adapter._is_9022_error(OSError("connect 127.0.0.1:59022 failed")))
+
+        now = [10.0]
+        rb = self.mod.RtpReorderBuffer(max_delay_secs=0.035, clock=lambda: now[0])
+        self.assertEqual(len(rb.push(make_rtp_packet(1, 24000, 111))), 1)
+        # Drop seq 2; push seq 3 at t=10.000
+        self.assertEqual(rb.push(make_rtp_packet(3, 24400, 111)), [])
+        # Advance 40ms and push seq 4 -> must flush [seq 3, seq 4] immediately without waiting 129 packets!
+        now[0] += 0.040
+        flushed = rb.push(make_rtp_packet(4, 24800, 111))
+        self.assertEqual([struct.unpack_from("!H", p, 2)[0] for p in flushed], [3, 4])
+
+        # SSRC change with seq >= 0x8000 jump -> 0 packets dropped!
+        out_ssrc = rb.push(make_rtp_packet(0x9000, 1000, 222))
+        self.assertEqual(len(out_ssrc), 1)
+        self.assertEqual(struct.unpack_from("!H", out_ssrc[0], 2)[0], 0x9000)
+        out_next = rb.push(make_rtp_packet(0x9001, 1400, 222))
+        self.assertEqual(len(out_next), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

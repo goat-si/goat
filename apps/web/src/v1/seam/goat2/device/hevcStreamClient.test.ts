@@ -433,4 +433,82 @@ describe('HEVC stream client', () => {
     expect(parseHevcLengthPrefixedNalus(decodedData).map((n) => ((n[0] ?? 0) >> 1) & 63)).toEqual([32, 33, 34, 19]);
     t.client.stop();
   });
+
+  it('configures optimizeForLatency: true, treats IRAP 22/23 as keyframes, and resets congested decoder on keyframe', async () => {
+    const t = setup();
+    const irap22 = Uint8Array.of(22 << 1, 1, 8);
+    t.socket.send(au(vps, sps, pps, irap22));
+    await tick();
+    expect(t.decoder.configure.mock.calls[0]?.[0]).toMatchObject({ optimizeForLatency: true });
+    expect(t.decoder.decode).toHaveBeenCalledTimes(1);
+
+    // Congested queue when a fresh keyframe arrives: decoder must reset+reconfigure before decoding keyframe.
+    const reset = vi.fn(() => {
+      t.decoder.decodeQueueSize = 0;
+      t.decoder.state = 'unconfigured';
+    });
+    (t.decoder as unknown as { reset: ReturnType<typeof vi.fn> }).reset = reset;
+    t.decoder.decodeQueueSize = 4;
+    t.socket.send(au(key));
+    await tick();
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(t.decoder.configure).toHaveBeenCalledTimes(2);
+    expect(t.decoder.decode).toHaveBeenCalledTimes(2);
+    t.client.stop();
+  });
+
+  it('handles sink.present returning false without leaking VideoFrame and closes socket even if decoder.close throws', async () => {
+    const t = setup();
+    t.socket.send(au(vps, sps, pps, key));
+    await tick();
+    const frame = { close: vi.fn(), displayWidth: 100, displayHeight: 200 } as unknown as VideoFrame;
+    t.present.mockReturnValue(false);
+    t.decoder.close.mockImplementation(() => {
+      throw new Error('decoder close failed');
+    });
+    const sock = t.socket;
+    t.decoder.init.output(frame);
+    t.runFrame();
+    expect(frame.close).toHaveBeenCalledOnce();
+    expect(t.fallback).toHaveBeenCalledWith('decoder-error', expect.any(Error));
+    expect(sock.close).toHaveBeenCalledOnce();
+  });
+
+  it('re-probes and decodes newer keyframe when SPS changes mid-probe instead of black-screening', async () => {
+    const resolvers: Array<(v: { supported: boolean; config: VideoDecoderConfig }) => void> = [];
+    let socket!: { onmessage: ((e: { data: unknown }) => void) | null; close: ReturnType<typeof vi.fn> };
+    let decoder!: { decode: ReturnType<typeof vi.fn>; configure: ReturnType<typeof vi.fn>; decodeQueueSize: number; state: string; close: ReturnType<typeof vi.fn> };
+    class FakeSocket {
+      binaryType = ''; onmessage: ((e: { data: unknown }) => void) | null = null; onerror = null; onclose = null; onopen = null; close = vi.fn();
+      constructor() { socket = this; }
+    }
+    class FakeDecoder {
+      static isConfigSupported = vi.fn((config: VideoDecoderConfig) => new Promise<{ supported: boolean; config: VideoDecoderConfig }>((r) => { resolvers.push(r); void config; }));
+      state = 'unconfigured'; decodeQueueSize = 0;
+      configure = vi.fn(() => { this.state = 'configured'; });
+      decode = vi.fn(() => { this.decodeQueueSize++; });
+      close = vi.fn(() => { this.state = 'closed'; });
+      constructor() { decoder = this; }
+    }
+    class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+    const client = createHevcStreamClient({
+      url: 'ws://test', sink: { present: () => true }, onFallback: vi.fn(), maxDecodeQueueSize: 2,
+      WebSocket: FakeSocket as unknown as typeof WebSocket, VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
+      EncodedVideoChunk: FakeChunk as unknown as typeof EncodedVideoChunk,
+      requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    });
+    client.start();
+    const sps2 = Uint8Array.of(66, 1, 2, 3);
+    socket.onmessage?.({ data: au(vps, sps, pps, key) });
+    // Before probe 1 finishes, rotated SPS2 + fresh keyframe arrive!
+    socket.onmessage?.({ data: au(vps, sps2, pps, key) });
+    while (resolvers.length > 0) {
+      const r = resolvers.shift()!;
+      r({ supported: true, config: { codec: 'hev1.1.6.L120.90', optimizeForLatency: true } });
+      await tick();
+    }
+    expect(decoder).toBeDefined();
+    expect(decoder.decode).toHaveBeenCalledTimes(1);
+    client.stop();
+  });
 });

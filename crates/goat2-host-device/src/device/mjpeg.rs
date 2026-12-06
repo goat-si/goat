@@ -148,10 +148,11 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn parse_part_length(headers: &str) -> Option<usize> {
-    if !headers.starts_with("--") {
+    let trimmed = headers.trim_start_matches(['\r', '\n']);
+    if !trimmed.starts_with("--") {
         return None;
     }
-    for line in headers.split("\r\n") {
+    for line in trimmed.split("\r\n") {
         if let Some((name, value)) = line.split_once(':')
             && name.trim().eq_ignore_ascii_case("content-length")
         {
@@ -353,6 +354,18 @@ impl WebRtcPeerRegistry {
                 }
             } => {},
             }
+            // Release hub lease, emulator viewer guard, and owner slot immediately upon
+            // revocation/expiry instead of holding them across up to ~56s of HTTP close retries.
+            {
+                let mut guard = inner.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(watcher) = guard.watchers.remove(&key_for_task) {
+                    adjust_slot(&mut guard.slots, &owner_for_task, -1);
+                    drop(guard);
+                    drop(watcher);
+                } else {
+                    drop(guard);
+                }
+            }
             for attempt in 0..5u32 {
                 let res = tokio::time::timeout(
                     Duration::from_secs(5),
@@ -361,16 +374,24 @@ impl WebRtcPeerRegistry {
                         .send(),
                 )
                 .await;
-                if matches!(res, Ok(Ok(resp)) if resp.status().is_success()) {
-                    break;
+                match res {
+                    Ok(Ok(resp))
+                        if resp.status().is_success()
+                            || resp.status() == reqwest::StatusCode::NOT_FOUND
+                            || resp.status() == reqwest::StatusCode::GONE =>
+                    {
+                        break;
+                    }
+                    Ok(Err(err)) if err.is_connect() => {
+                        // Hub already exited or refused connection; no reason to stall retries.
+                        break;
+                    }
+                    _ => {}
                 }
                 let backoff = Duration::from_secs((1u64 << attempt.min(5)).min(60));
                 tokio::time::sleep(backoff).await;
             }
             let mut guard = inner.lock().unwrap_or_else(|p| p.into_inner());
-            if guard.watchers.remove(&key_for_task).is_some() {
-                adjust_slot(&mut guard.slots, &owner_for_task, -1);
-            }
             if guard
                 .locks
                 .get(&key_for_task)
@@ -453,5 +474,23 @@ fn adjust_slot(slots: &mut HashMap<String, usize>, owner: &str, delta: isize) {
         slots.insert(owner.to_owned(), next as usize);
     } else {
         slots.remove(owner);
+    }
+}
+
+#[cfg(test)]
+mod rea_tests {
+    use super::*;
+
+    #[test]
+    fn mjpeg_part_tracker_accepts_rfc2046_leading_crlf_before_boundary() {
+        let mut tracker = MjpegPartTracker::new();
+        let part = Bytes::from_static(
+            b"\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\n\r\n\xff\xd8\xff\xd9\r\n",
+        );
+        tracker.feed(part);
+        assert!(
+            tracker.has_still(),
+            "leading CRLF before --boundary must retain still frame"
+        );
     }
 }

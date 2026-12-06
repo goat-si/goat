@@ -313,7 +313,15 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
       detail: "Device is paused",
     });
 
+    // Transient HEVC reconnect keeps status "connecting" (retaining frame) and refreshes wsTicket even after hadFrame=true.
+    streamMock.refreshDeviceHubAccess.mockClear();
+    streamMock.hevcOptions?.onReconnecting?.(1, new Event("close"));
+    expect(registry.get(atom).state.status).toBe("connecting");
+    expect(registry.get(atom).state.hasFrame).toBe(true);
+    expect(streamMock.refreshDeviceHubAccess).toHaveBeenCalledWith(envId);
+
     // Reconnecting physical iOS refreshes device hub access so an expired wsTicket is replaced.
+    streamMock.refreshDeviceHubAccess.mockClear();
     session.reconnect();
     expect(streamMock.refreshDeviceHubAccess).toHaveBeenCalledWith(envId);
 
@@ -321,6 +329,10 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
     await vi.waitFor(() => {
       expect(streamMock.hevcStop).toHaveBeenCalled();
     });
+    // Calling reconnect() on a finalized session must NOT restart a zombie HEVC stream.
+    const startsBeforeLateReconnect = streamMock.hevcStart.mock.calls.length;
+    session.reconnect();
+    expect(streamMock.hevcStart.mock.calls.length).toBe(startsBeforeLateReconnect);
     getContextSpy.mockRestore();
   });
 });
