@@ -177,21 +177,23 @@ func runRelayLs(stdout, stderr io.Writer) int {
 
 // serveConfig is goat2-pen relay serve's validated flags.
 type serveConfig struct {
-	listen            string
-	autocertHost      string
-	cacheDir          string
-	certFile          string
-	keyFile           string
-	plain             bool
-	publicOrigin      string
-	maxSockets        int
-	maxPerIP          int
-	maxUnauth         int
-	maxActivePerNode  int
-	maxPendingPerNode int
-	enableV2Tunnel    bool
-	maxQueuedMiB      int
-	maxShareMiB       int
+	listen                       string
+	autocertHost                 string
+	cacheDir                     string
+	certFile                     string
+	keyFile                      string
+	plain                        bool
+	publicOrigin                 string
+	maxSockets                   int
+	maxPerIP                     int
+	maxUnauth                    int
+	maxActivePerNode             int
+	maxPendingPerNode            int
+	enableV2Tunnel               bool
+	requireBrowserWorkspaceClaim bool
+	wsTicketAllowedOrigins       []string
+	maxQueuedMiB                 int
+	maxShareMiB                  int
 	// readTimeout and limits override the defaults in tests.
 	readTimeout time.Duration
 	limits      *relayserver.Limits
@@ -239,6 +241,7 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	var entitlementKeysFile string
 	var quotaRateMiB, quotaFPS, quotaSessionsPerSec float64
 	var trustProxyCIDRs string
+	var wsTicketAllowedOrigins string
 	fs := flag.NewFlagSet("goat2-pen relay serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.listen, "listen", ":443", "address to listen on")
@@ -254,6 +257,8 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	fs.IntVar(&c.maxActivePerNode, "max-active-per-node", relayserver.ActiveMax, "most active client sessions per node")
 	fs.IntVar(&c.maxPendingPerNode, "max-pending-per-node", relayserver.PendingMax, "most pending client sessions per node (past it the oldest from the busiest source ends 4429)")
 	fs.BoolVar(&c.enableV2Tunnel, "enable-v2-tunnel", false, "enable multiplexed /v2/tunnel/<nodeId> client WebSockets")
+	fs.BoolVar(&c.requireBrowserWorkspaceClaim, "require-browser-workspace-claim", true, "require browserWorkspace:true entitlement claim on POST /v2/ws-ticket (fail-closed default)")
+	fs.StringVar(&wsTicketAllowedOrigins, "ws-ticket-allowed-origins", "", "comma-separated CORS origins allowed for POST /v2/ws-ticket (empty uses relayserver defaults)")
 	fs.IntVar(&c.maxQueuedMiB, "max-queued-mib", relayserver.DefaultMaxQueued>>20, "most MiB all sockets' queued and partly read messages hold together; data past it ends its session 4408")
 	fs.IntVar(&c.maxShareMiB, "max-queued-per-source-mib", relayserver.DefaultMaxQueuedPerSource>>20, "most of --max-queued-mib one IPv4 address's or IPv6 /64's sockets hold; data past it ends the session that holds it 4408")
 	fs.StringVar(&trafficNodes, "traffic-nodes", "", "comma-separated node ids that get byte totals and session lines on stderr (relay-wide totals need none)")
@@ -302,6 +307,11 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	if c.entitlementRoom != "" {
 		c.requireEntitlement = true
 	}
+	origins, err := parseWSTicketAllowedOrigins(wsTicketAllowedOrigins)
+	if err != nil {
+		return c, err
+	}
+	c.wsTicketAllowedOrigins = origins
 	if c.requireEntitlement && len(c.entitlementKeys) == 0 {
 		return c, errors.New("--require-entitlement needs at least one --entitlement-key or --entitlement-keys-file")
 	}
@@ -432,6 +442,8 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	rs.MaxSockets, rs.MaxPerIP, rs.MaxUnauthPerNode = c.maxSockets, c.maxPerIP, c.maxUnauth
 	rs.MaxActivePerNode, rs.MaxPendingPerNode = c.maxActivePerNode, c.maxPendingPerNode
 	rs.EnableV2Tunnel = c.enableV2Tunnel
+	rs.RequireBrowserWorkspaceClaim = c.requireBrowserWorkspaceClaim
+	rs.WSTicketAllowedOrigins = c.wsTicketAllowedOrigins
 	rs.MaxQueued = c.maxQueuedMiB << 20
 	rs.MaxQueuedPerSource = c.maxShareMiB << 20
 	rs.TrafficLog = c.trafficLog

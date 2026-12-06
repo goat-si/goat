@@ -18,8 +18,11 @@ import (
 const (
 	// DefaultWSTicketTTL is the single-use lifetime of a browser /v2/ws-ticket.
 	DefaultWSTicketTTL = 30 * time.Second
-	// DefaultMaxWSTickets caps unexpired in-memory WS tickets to bound memory under floods.
+	// DefaultMaxWSTickets caps unexpired in-memory WS tickets globally to bound memory under floods.
 	DefaultMaxWSTickets = 16384
+	// DefaultMaxWSTicketsPerAccount caps unexpired in-memory WS tickets per account so one account
+	// cannot exhaust the global table and DoS other accounts.
+	DefaultMaxWSTicketsPerAccount = 64
 	// WSTunnelSubprotocol is the sole WebSocket subprotocol echoed on browser /v2/tunnel upgrades.
 	WSTunnelSubprotocol = "pen-v2"
 	// WSTicketSubprotocolPrefix prefixes the single-use opaque ticket in Sec-WebSocket-Protocol.
@@ -68,6 +71,10 @@ func (s *Server) wsTicketTTL() time.Duration {
 
 func (s *Server) maxWSTickets() int {
 	return orDefault(s.MaxWSTickets, DefaultMaxWSTickets)
+}
+
+func (s *Server) maxWSTicketsPerAccount() int {
+	return orDefault(s.MaxWSTicketsPerAccount, DefaultMaxWSTicketsPerAccount)
 }
 
 func (s *Server) wsTicketAllowedOrigins() []string {
@@ -187,10 +194,18 @@ func (s *Server) mintWSTicket(ent *Entitlement, nodeID, origin string, now time.
 	if s.wsTickets == nil {
 		s.wsTickets = make(map[[32]byte]*wsTicketEntry)
 	}
+	accountCount := 0
 	for k, v := range s.wsTickets {
 		if !now.UTC().Before(v.expiresAt) {
 			delete(s.wsTickets, k)
+			continue
 		}
+		if v.accountID == ent.AccountID {
+			accountCount++
+		}
+	}
+	if accountCount >= s.maxWSTicketsPerAccount() {
+		return "", time.Time{}, http.StatusTooManyRequests, "too many pending ws tickets for account"
 	}
 	if len(s.wsTickets) >= s.maxWSTickets() {
 		return "", time.Time{}, http.StatusTooManyRequests, "too many pending ws tickets"

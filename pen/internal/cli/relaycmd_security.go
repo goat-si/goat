@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -195,6 +196,35 @@ func parseTrustProxyCIDRs(raw string) ([]netip.Prefix, error) {
 			return nil, fmt.Errorf("--trust-proxy-cidrs: invalid CIDR %q (want e.g. 127.0.0.1/32 or 173.245.48.0/20)", part)
 		}
 		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
+func parseWSTicketAllowedOrigins(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return nil, errors.New("--ws-ticket-allowed-origins: empty origin entry")
+		}
+		u, err := url.Parse(part)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
+			u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return nil, fmt.Errorf("--ws-ticket-allowed-origins: invalid origin %q (want https://host[:port])", part)
+		}
+		if u.Scheme == "http" && !loopbackHost(u.Hostname()) {
+			return nil, fmt.Errorf("--ws-ticket-allowed-origins: insecure non-loopback origin %q (want https://)", part)
+		}
+		canonical := u.Scheme + "://" + strings.ToLower(u.Host)
+		if _, dup := seen[canonical]; dup {
+			continue
+		}
+		seen[canonical] = struct{}{}
+		out = append(out, canonical)
 	}
 	return out, nil
 }

@@ -123,8 +123,10 @@ type Server struct {
 	RequireBrowserWorkspaceClaim bool
 	// WSTicketTTL overrides DefaultWSTicketTTL (30s) for single-use /v2/ws-ticket tokens.
 	WSTicketTTL time.Duration
-	// MaxWSTickets bounds unexpired in-memory WS tickets (0 defaults to DefaultMaxWSTickets).
+	// MaxWSTickets bounds unexpired in-memory WS tickets globally (0 defaults to DefaultMaxWSTickets).
 	MaxWSTickets int
+	// MaxWSTicketsPerAccount bounds unexpired in-memory WS tickets per account (0 defaults to DefaultMaxWSTicketsPerAccount).
+	MaxWSTicketsPerAccount int
 	// MaxTunnelStreams caps concurrent logical streams per /v2/tunnel/<nodeId> socket (0 defaults
 	// to max(DefaultMaxTunnelStreams, MaxActivePerNode)).
 	MaxTunnelStreams int

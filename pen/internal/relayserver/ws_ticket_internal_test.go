@@ -606,3 +606,68 @@ func TestWSTicketSecurityNegativeGates(t *testing.T) {
 		}
 	}
 }
+
+func TestWSTicketPerAccountCapIsolatesAccounts(t *testing.T) {
+	pub, priv := genEd25519(t)
+	lv, clk := meterLive(t, 1<<20)
+	lv.s.Entitlements = &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.trygoat.ai",
+		Now:    clk.Now,
+	}
+	lv.s.RequireEntitlement = true
+	lv.s.EnableV2Tunnel = true
+	lv.s.RequireBrowserWorkspaceClaim = true
+
+	target := newID(t)
+	sign := func(acct string) string {
+		tok, err := SignEntitlement(priv, "k1", Entitlement{
+			AccountID:        acct,
+			Tier:             "ultra",
+			RelayAllowed:     true,
+			BrowserWorkspace: true,
+			Scopes:           []string{"client", "tunnel"},
+			ExpiresAt:        clk.Now().Add(time.Hour).Unix(),
+			Issuer:           "https://auth.trygoat.ai",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+
+	tokA := sign("acct_flooder")
+	tokB := sign("acct_innocent")
+	origin := "https://nightly.app.trygoat.ai"
+
+	// Account A fills its full per-account quota (DefaultMaxWSTicketsPerAccount = 64).
+	for i := range DefaultMaxWSTicketsPerAccount {
+		resp := postWSTicket(t, lv.url, origin, tokA, map[string]any{"nodeId": target.NodeID()})
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("account A mint #%d status = %d, want 200", i+1, resp.StatusCode)
+		}
+	}
+
+	// Account A's 65th concurrent pending ticket MUST be rejected with 429.
+	respOver := postWSTicket(t, lv.url, origin, tokA, map[string]any{"nodeId": target.NodeID()})
+	respOver.Body.Close()
+	if respOver.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("account A over-cap mint status = %d, want 429", respOver.StatusCode)
+	}
+
+	// Account B MUST remain completely unaffected and mint cleanly with 200!
+	respB := postWSTicket(t, lv.url, origin, tokB, map[string]any{"nodeId": target.NodeID()})
+	respB.Body.Close()
+	if respB.StatusCode != http.StatusOK {
+		t.Fatalf("account B mint while A is capped status = %d, want 200", respB.StatusCode)
+	}
+
+	// Advancing past TTL prunes A's expired tickets so A can mint again cleanly.
+	clk.Add(DefaultWSTicketTTL + time.Second)
+	respAfter := postWSTicket(t, lv.url, origin, tokA, map[string]any{"nodeId": target.NodeID()})
+	respAfter.Body.Close()
+	if respAfter.StatusCode != http.StatusOK {
+		t.Fatalf("account A mint after TTL prune status = %d, want 200", respAfter.StatusCode)
+	}
+}

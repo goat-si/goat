@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -310,5 +311,115 @@ func TestRelayServeMultiTenantHardeningFlagsHotReloadAndIsolatedAdmin(t *testing
 			}
 			break
 		}
+	}
+}
+
+func TestRelayServeWSTicketFlagDefaultsAndOverrides(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFlag := "k1=" + ident.B64.EncodeToString(pub)
+
+	// 1. Fail-closed Stage 1 default: --require-browser-workspace-claim defaults to true!
+	cfgDefault, err := parseServe([]string{
+		"--plain", "--listen", "127.0.0.1:0",
+		"--enable-v2-tunnel",
+		"--require-entitlement",
+		"--entitlement-key", keyFlag,
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("parseServe default: %v", err)
+	}
+	if !cfgDefault.requireBrowserWorkspaceClaim {
+		t.Fatal("expected --require-browser-workspace-claim default to be true (fail-closed)")
+	}
+	if len(cfgDefault.wsTicketAllowedOrigins) != 0 {
+		t.Fatalf("expected empty wsTicketAllowedOrigins override by default, got %v", cfgDefault.wsTicketAllowedOrigins)
+	}
+
+	// 2. Explicit overrides & invalid origin rejection.
+	cfgOverride, err := parseServe([]string{
+		"--plain", "--listen", "127.0.0.1:0",
+		"--enable-v2-tunnel",
+		"--require-browser-workspace-claim=false",
+		"--ws-ticket-allowed-origins", "https://nightly.app.trygoat.ai, https://custom.trygoat.ai",
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("parseServe override: %v", err)
+	}
+	if cfgOverride.requireBrowserWorkspaceClaim {
+		t.Fatal("expected --require-browser-workspace-claim=false to set false")
+	}
+	if len(cfgOverride.wsTicketAllowedOrigins) != 2 ||
+		cfgOverride.wsTicketAllowedOrigins[0] != "https://nightly.app.trygoat.ai" ||
+		cfgOverride.wsTicketAllowedOrigins[1] != "https://custom.trygoat.ai" {
+		t.Fatalf("wsTicketAllowedOrigins = %v", cfgOverride.wsTicketAllowedOrigins)
+	}
+
+	for _, bad := range []string{"*", "https://a.example/path", "http://evil.example", "https://a.example,"} {
+		if _, err := parseServe([]string{"--plain", "--listen", "127.0.0.1:0", "--ws-ticket-allowed-origins", bad}, io.Discard); err == nil {
+			t.Fatalf("parseServe accepted invalid --ws-ticket-allowed-origins=%q", bad)
+		}
+	}
+
+	// 3. Live serveOn with default CLI flags enforces browserWorkspace:true fail-closed on POST /v2/ws-ticket.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	readyCh := make(chan string, 1)
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- serveOn(ctx, cfgDefault, ln, func(addr string) { readyCh <- addr }, relayserver.Hooks{})
+	}()
+	addr := <-readyCh
+	defer func() {
+		cancel()
+		<-doneCh
+	}()
+
+	targetID, err := ident.Generate(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign := func(browserWorkspace bool) string {
+		tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+			AccountID:        "acct_stage1",
+			Tier:             "ultra",
+			RelayAllowed:     true,
+			BrowserWorkspace: browserWorkspace,
+			Scopes:           []string{"client", "tunnel"},
+			ExpiresAt:        time.Now().Add(time.Hour).Unix(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+
+	postTicket := func(tok string) int {
+		req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/v2/ws-ticket", bytes.NewReader([]byte(`{"nodeId":"`+targetID.NodeID()+`"}`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", "https://nightly.app.trygoat.ai")
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if status := postTicket(sign(false)); status != http.StatusForbidden {
+		t.Fatalf("default serveOn with browserWorkspace=false status = %d, want 403 (fail-closed)", status)
+	}
+	if status := postTicket(sign(true)); status != http.StatusOK {
+		t.Fatalf("default serveOn with browserWorkspace=true status = %d, want 200", status)
 	}
 }
