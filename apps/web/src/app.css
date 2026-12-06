@@ -514,3 +514,4 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-timeline-scrolling="true"] [data-live-visual] iframe {
   pointer-events: none;
 }
+/* probe: PR Evidence gate check, never merged */
