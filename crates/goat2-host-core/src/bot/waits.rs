@@ -56,6 +56,28 @@ mod tests {
         assert!(process_is_gone(Some(123), None));
         assert!(!process_is_gone(Some(123), Some(123)));
     }
+
+    #[test]
+    fn validates_ttl_and_text() {
+        assert!(validate_ttl(Some(59)).is_err());
+        assert!(validate_ttl(Some(168 * 3600 + 1)).is_err());
+        assert_eq!(validate_ttl(None).unwrap(), 24 * 3600);
+        assert!(validate_text("").is_err());
+        assert!(validate_text(&"x".repeat(1025)).is_err());
+        assert!(validate_text("ok").is_ok());
+    }
+
+    #[test]
+    fn file_validation_denies_secrets_and_relative_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("secrets")).unwrap();
+        assert!(validate_file_path(Path::new("relative"), dir.path()).is_err());
+        assert!(validate_file_path(&dir.path().join("secrets/key"), dir.path()).is_err());
+        assert!(validate_file_path(&dir.path().join("normal"), dir.path()).is_ok());
+        if let Some(home) = std::env::var_os("HOME") {
+            assert!(validate_file_path(&Path::new(&home).join(".ssh/id_rsa"), dir.path()).is_err());
+        }
+    }
 }
 use std::{fs, io::Write, path::Path};
 
@@ -214,4 +236,81 @@ fn parse_proc_start_id(stat: &str) -> Option<u64> {
 #[allow(dead_code)]
 fn process_is_gone(recorded: Option<u64>, current: Option<u64>) -> bool {
     recorded != current || current.is_none()
+}
+
+#[allow(dead_code)] // Used when wait registration is wired.
+fn validate_ttl(ttl: Option<u64>) -> Result<u64, &'static str> {
+    let ttl = ttl.unwrap_or(24 * 3600);
+    if (60..=168 * 3600).contains(&ttl) {
+        Ok(ttl)
+    } else {
+        Err("ttlSeconds must be between 60 and 604800")
+    }
+}
+
+#[allow(dead_code)] // Used when wait registration is wired.
+fn validate_text(text: &str) -> Result<(), &'static str> {
+    if text.is_empty() || text.len() > 1024 {
+        Err("text must contain 1 to 1024 bytes")
+    } else {
+        Ok(())
+    }
+}
+
+// Resolve symlinks in the nearest existing ancestor and normalize the remaining path.
+#[allow(dead_code)] // Used when wait registration is wired.
+fn resolve_path(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    use std::path::Component;
+    let mut ancestor = path;
+    let mut tail = Vec::new();
+    let mut resolved = loop {
+        match fs::canonicalize(ancestor) {
+            Ok(path) => break path,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let name = ancestor.file_name().ok_or(err)?;
+                tail.push(name.to_os_string());
+                ancestor = ancestor
+                    .parent()
+                    .ok_or_else(|| std::io::Error::other("no existing ancestor"))?;
+            }
+            Err(err) => return Err(err),
+        }
+    };
+    for part in tail.iter().rev() {
+        for component in Path::new(part).components() {
+            match component {
+                Component::Normal(name) => resolved.push(name),
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::CurDir => {}
+                _ => return Err(std::io::Error::other("invalid path component")),
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+#[allow(dead_code)] // Used when wait registration is wired.
+fn validate_file_path(path: &Path, data_dir: &Path) -> Result<(), &'static str> {
+    if !path.is_absolute() {
+        return Err("path must be absolute");
+    }
+    let resolved = resolve_path(path).map_err(|_| "path cannot be resolved")?;
+    let mut denied = vec![data_dir.join("secrets")];
+    let home = std::env::var_os("HOME").ok_or("home directory unavailable")?;
+    let home = Path::new(&home);
+    denied.extend([
+        home.join(".ssh"),
+        home.join(".aws"),
+        home.join(".gnupg"),
+        home.join("Library/Keychains"),
+    ]);
+    for root in denied {
+        let root = resolve_path(&root).map_err(|_| "protected path cannot be resolved")?;
+        if resolved.starts_with(root) {
+            return Err("protected path");
+        }
+    }
+    Ok(())
 }
