@@ -844,6 +844,25 @@ async fn code_run_taints_outer_response_after_untrusted_read() {
     server.abort();
 }
 
+#[tokio::test]
+async fn tainted_code_cell_handoff_remains_unframed() {
+    let host = CodeModeMockHost::new();
+    host.require_approval_for_terminal_list
+        .store(true, Ordering::SeqCst);
+    let app = router_with_challenge_store(
+        host,
+        Arc::new(crate::http_guard::McpChallengeStore::new()),
+        false,
+    );
+    let (url, server) = spawn_mcp_server(app).await;
+    let result = rpc(&url, "claude", "tools/call", json!({"name":"goat_run", "arguments":{"code":"await goat.call('workspace.read', {path:'a'}); return await goat.call('terminal.list', {});"}})).await;
+    let text = result["result"]["content"][0]["text"].as_str().unwrap();
+    let value: Value = serde_json::from_str(text).expect("handoff must be unframed JSON");
+    assert_eq!(value["status"], "needs_human", "{value}");
+    assert!(value["handoff"].is_object(), "{value}");
+    server.abort();
+}
+
 async fn post_mcp(client: &reqwest::Client, url: &str, token: &str, body: Value) -> Value {
     let resp = client
         .post(url)

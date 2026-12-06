@@ -147,7 +147,9 @@ async fn mcp_tool_call_with_raw(
     let text = result["content"][0]["text"]
         .as_str()
         .expect("MCP content[0].text");
-    let envelope: Value = serde_json::from_str(text).expect("valid surface envelope JSON");
+    let envelope: Value =
+        serde_json::from_str(goat2_contracts::untrusted::untrusted_tool_json_text(text))
+            .expect("valid surface envelope JSON");
     assert_eq!(
         result["isError"],
         envelope["status"] == "error",

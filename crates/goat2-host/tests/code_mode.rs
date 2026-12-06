@@ -234,7 +234,7 @@ return {{ providers: p.providers.length, updated: u }};"
     let first_text = first_resp["result"]["content"][0]["text"]
         .as_str()
         .expect("MCP content text");
-    let first_body: Value = serde_json::from_str(first_text).expect("parse surface envelope");
+    let first_body: Value = parse_mcp_json(first_text).expect("parse surface envelope");
     assert_eq!(first_body["status"], "needs_human", "{first_body}");
     let request_id = first_body["handoff"]["handoffId"]
         .as_str()
@@ -391,7 +391,7 @@ return {{ providers: p.providers.length, updated: u }};"
     let resume_text = resume_resp["result"]["content"][0]["text"]
         .as_str()
         .expect("resume content text");
-    let resume_body: Value = serde_json::from_str(resume_text).expect("parse resume body");
+    let resume_body: Value = parse_mcp_json(resume_text).expect("parse resume body");
     assert_eq!(resume_body["status"], "ok", "{resume_body}");
     assert_eq!(resume_body["value"]["status"], "completed", "{resume_body}");
     assert_eq!(
@@ -566,7 +566,7 @@ return { a, b };
     )
     .await;
     let body1: Value =
-        serde_json::from_str(call1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        parse_mcp_json(call1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(body1["status"], "needs_human", "{body1}");
     let req_step0 = body1["handoff"]["handoffId"].as_str().unwrap().to_owned();
     let lineage_id = body1["cellAbort"]["lineageId"].as_str().unwrap().to_owned();
@@ -609,7 +609,7 @@ return { a, b };
     )
     .await;
     let body2: Value =
-        serde_json::from_str(call2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        parse_mcp_json(call2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(
         body2["status"], "needs_human",
         "step 1 in the SAME run must NOT bypass approval after step 0 was approved: {body2}"
@@ -645,7 +645,7 @@ return { a, b };
         }),
     )
     .await;
-    let diff_body: Value = serde_json::from_str(
+    let diff_body: Value = parse_mcp_json(
         diff_args_call["result"]["content"][0]["text"]
             .as_str()
             .unwrap(),
@@ -699,7 +699,7 @@ return { p, t };
     )
     .await;
     let cell_body: Value =
-        serde_json::from_str(cell_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        parse_mcp_json(cell_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(cell_body["status"], "needs_human", "{cell_body}");
     let term_req_id = cell_body["handoff"]["handoffId"]
         .as_str()
@@ -812,7 +812,7 @@ return { p, t };
         }),
     );
     let (outer_resp, concurrent_cell_resp) = tokio::join!(outer_future, cell_concurrent);
-    let concurrent_body: Value = serde_json::from_str(
+    let concurrent_body: Value = parse_mcp_json(
         concurrent_cell_resp["result"]["content"][0]["text"]
             .as_str()
             .unwrap(),
@@ -821,7 +821,7 @@ return { p, t };
     assert_eq!(concurrent_body["status"], "ok", "{concurrent_body}");
 
     let outer_body: Value =
-        serde_json::from_str(outer_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        parse_mcp_json(outer_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(outer_body["status"], "needs_human", "{outer_body}");
     let outer_req_id = outer_body["handoff"]["handoffId"]
         .as_str()
@@ -888,7 +888,7 @@ return { p, t };
         }),
     )
     .await;
-    let second_term_body: Value = serde_json::from_str(
+    let second_term_body: Value = parse_mcp_json(
         second_term_cell["result"]["content"][0]["text"]
             .as_str()
             .unwrap(),
@@ -1069,7 +1069,7 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
     )
     .await;
     let call_body: Value =
-        serde_json::from_str(call_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        parse_mcp_json(call_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(call_body["status"], "error", "{call_body}");
     assert_eq!(
         call_body["error"]["reason"], "code_mode_unavailable",
@@ -1133,7 +1133,11 @@ async fn mcp_tool_call_envelope(
     let text = resp["result"]["content"][0]["text"]
         .as_str()
         .expect("MCP content text");
-    serde_json::from_str(text).expect("parse surface envelope")
+    parse_mcp_json(text).expect("parse surface envelope")
+}
+
+fn parse_mcp_json(text: &str) -> serde_json::Result<Value> {
+    serde_json::from_str(goat2_contracts::untrusted::untrusted_tool_json_text(text))
 }
 
 fn assert_code_cell_request_single_call_only(

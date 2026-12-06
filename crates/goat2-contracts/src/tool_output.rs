@@ -184,7 +184,7 @@ fn read_result(value: Option<&Value>, budget: &mut Budget, depth: usize) -> Enve
                 return NOTHING;
             }
             budget.remaining_bytes -= text.len();
-            match serde_json::from_str::<Value>(text) {
+            match serde_json::from_str::<Value>(crate::untrusted::untrusted_tool_json_text(text)) {
                 Ok(parsed) => read_result(Some(&parsed), budget, depth + 1),
                 Err(_) => NOTHING,
             }
@@ -654,6 +654,7 @@ pub fn tool_output_settle(value: Option<&Value>) -> Option<Value> {
                 return Some(json!({ "outcome": &summary[1], "reason": reason }));
             }
         }
+        let text = crate::untrusted::untrusted_tool_json_text(text);
         if utf16_len(text) > MAX_PARSED_BYTES
             || !text
                 .trim_start_matches(is_ecmascript_whitespace)

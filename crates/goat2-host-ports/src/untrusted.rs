@@ -2,7 +2,7 @@ use sha2::{Digest, Sha256};
 use std::net::IpAddr;
 
 pub const UNTRUSTED_NONCE_DOMAIN: &[u8] = b"goat2-untrusted-tool-output-v1\0";
-pub const UNTRUSTED_NONCE_HEX_LEN: usize = 12;
+pub use goat2_contracts::untrusted::{UNTRUSTED_NONCE_HEX_LEN, unframe_untrusted_tool_output};
 pub const CHANNEL_ATTACHMENT_MAX_BYTES: u64 = 20 * 1024 * 1024;
 pub const CHANNEL_ATTACHMENT_FOLLOW_REDIRECTS: bool = false;
 
@@ -154,30 +154,6 @@ pub fn frame_untrusted_tool_output(
         "<untrusted_tool_output_{nonce} tool=\"{}\">\n{body}\n</untrusted_tool_output_{nonce}>",
         sanitize_tool_name(name)
     )
-}
-
-/// Return the body only if both tags and the lowercase 12-digit nonce match.
-/// Frontier bodies are verbatim; lower-capability bodies contain a notice and
-/// neutralized text, so the returned body may not be valid JSON.
-pub fn unframe_untrusted_tool_output(text: &str) -> Option<&str> {
-    let (open, rest) = text.split_once('\n')?;
-    let (nonce, name) = open
-        .strip_prefix("<untrusted_tool_output_")?
-        .split_once(" tool=\"")?;
-    let name = name.strip_suffix("\">")?;
-    if nonce.len() != UNTRUSTED_NONCE_HEX_LEN
-        || !nonce
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        || name.is_empty()
-        || name.len() > 96
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
-    {
-        return None;
-    }
-    rest.strip_suffix(&format!("\n</untrusted_tool_output_{nonce}>"))
 }
 
 pub fn neutralize_role_control_syntax(text: &str) -> String {

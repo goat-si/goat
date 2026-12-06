@@ -3966,10 +3966,11 @@ impl ServerHandler for CircuitGuardedService {
         if is_host_status {
             outbound::compact_host_status(&mut result, max_bytes);
         }
-        let frame = framing_target.as_ref().is_some_and(|(p, _)| {
-            (result.is_ok() && is_untrusted_output_path(p))
-                || (p == "code.run" && cell_taint.load(std::sync::atomic::Ordering::Acquire))
-        });
+        let frame = result.is_ok()
+            && framing_target.as_ref().is_some_and(|(p, _)| {
+                is_untrusted_output_path(p)
+                    || (p == "code.run" && cell_taint.load(std::sync::atomic::Ordering::Acquire))
+            });
         let mut output = tool_result_with_policy(result, max_bytes, is_write)?;
         if frame {
             output.structured_content = None;

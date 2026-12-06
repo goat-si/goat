@@ -476,7 +476,8 @@ async fn goat_call(mcp_url: &str, token: &str, path: &str, args: Value) -> Value
     let text = body["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or_else(|| panic!("unexpected MCP response: {body}"));
-    serde_json::from_str(text).unwrap_or_else(|e| panic!("bad JSON ({e}): {text}"))
+    serde_json::from_str(goat2_contracts::untrusted::untrusted_tool_json_text(text))
+        .unwrap_or_else(|e| panic!("bad JSON ({e}): {text}"))
 }
 
 #[tokio::test]

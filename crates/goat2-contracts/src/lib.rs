@@ -87,6 +87,7 @@ pub mod thread_search;
 pub mod tool_output;
 pub mod tool_output_meta;
 pub mod turn_item;
+pub mod untrusted;
 pub mod usage;
 pub mod vcs;
 pub use pr_checkout::*;

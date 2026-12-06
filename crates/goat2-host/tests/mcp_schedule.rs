@@ -170,7 +170,8 @@ async fn mcp_tool(url: &str, token: &str, name: &str, arguments: Value) -> Value
     let text = result["content"][0]["text"]
         .as_str()
         .expect("MCP tool text response");
-    serde_json::from_str(text).expect("JSON surface envelope")
+    serde_json::from_str(goat2_contracts::untrusted::untrusted_tool_json_text(text))
+        .expect("JSON surface envelope")
 }
 
 async fn goat_call(url: &str, token: &str, path: &str, args: Value) -> Value {
