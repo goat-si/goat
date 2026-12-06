@@ -2,9 +2,9 @@
 
 ## S2b: run-fenced stall Stop
 
-The client half belongs to `goat2_p7_bot_screens`. `GOAT2_BOT_WATCHDOG` defaults off and stays
-off until that half lands; while off the host advertises no `botStallStop` and refuses the command
-with `not_available`. A Stop already in flight is acknowledged without a second engine interrupt.
+The client half belongs to `goat2_p7_bot_screens`. `GOAT2_BOT_WATCHDOG` is on by default since
+Wave 6 (`HostOptions::bot_watchdog`); with the kill switch (`0`, `false`, `off`, `no`) the host
+advertises no `botStallStop` and refuses the command with `not_available`. A Stop already in flight is acknowledged without a second engine interrupt.
 
 R1 red-first on merged base `d4ae95782`: `cargo test -p goat2-host-core --lib work_stall_stop`
 reported 4 passed and 2 failed: the held fake recorded **2** interrupts instead of 1, and the off

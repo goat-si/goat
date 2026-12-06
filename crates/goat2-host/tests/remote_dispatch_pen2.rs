@@ -9,6 +9,8 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
+#[path = "remote_dispatch_pen2/bot_remote_lanes.rs"]
+mod bot_remote_lanes;
 #[path = "remote_dispatch_pen2/delegation_delivery.rs"]
 mod delegation_delivery;
 #[path = "remote_dispatch_pen2/preparation_retry.rs"]
@@ -131,6 +133,15 @@ impl PeerDialer for LoopbackMeshDialer {
 }
 
 async fn make_peer(node_id: &str, members: &[&str], script: FakeScript) -> PeerNodeHarness {
+    make_peer_with(node_id, members, script, |_| {}).await
+}
+
+async fn make_peer_with(
+    node_id: &str,
+    members: &[&str],
+    script: FakeScript,
+    tune: impl FnOnce(&mut HostOptions),
+) -> PeerNodeHarness {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
@@ -139,6 +150,7 @@ async fn make_peer(node_id: &str, members: &[&str], script: FakeScript) -> PeerN
     opts.memory_sample = Duration::from_secs(3600);
     opts.child_coalesce = Duration::from_millis(10);
     opts.collect_window = Duration::from_millis(10);
+    tune(&mut opts);
     let (store, _) = LaneAStore::open(&path).unwrap();
     let stall = StallRecorder::open(&path).unwrap();
     let fake = FakeEngine::new(script);

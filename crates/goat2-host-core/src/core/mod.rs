@@ -258,7 +258,8 @@ fn platform_sandbox_probe() -> Option<SandboxProbeRunner> {
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
 #[derive(Clone)]
 pub struct HostOptions {
-    /// Enable bot proposal review while the corresponding UI is available.
+    /// Bot proposal review (`GOAT2_BOT_PROPOSALS`, read once by [HostOptions::new]): on unless the
+    /// variable is 0, false, off or no ([crate::bot::proposals::switch_on]).
     pub bot_proposals_enabled: bool,
     /// Clock used for proposal expiry, injectable by tests.
     pub proposal_clock: Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
@@ -267,6 +268,10 @@ pub struct HostOptions {
     /// commands, MCP thread.start/thread.launch/task.create, remote launch/task), `default`/`inherit` are accepted,
     /// a thread saved in Plan is served and run as default, and providers report Plan unsupported. Tests turn it on.
     pub plan_mode_enabled: bool,
+    /// The bot watchdog and work ledger switch (`GOAT2_BOT_WATCHDOG`, read once by [HostOptions::new]): on unless
+    /// the variable is 0, false, off or no. On, a bot's `task.create` / `thread.start` (here or on another machine)
+    /// goes through its work ledger and the supervisor watches the work ([crate::bot::watchdog]).
+    pub bot_watchdog: bool,
     /// The host switch for bot tool limits (`GOAT2_BOT_TOOLS=1`; lane goat2_p7_host_events,
     /// coordinator 2026-12-05): off by default. S1b cancels a narrowed bot's remote work, but two
     /// races around a launch in flight are still open (S1b review R2), so it stays off until they
@@ -517,7 +522,7 @@ impl HostOptions {
         rollout: bool,
     ) -> Self {
         Self {
-            bot_proposals_enabled: std::env::var("GOAT2_BOT_PROPOSALS").as_deref() == Ok("1"),
+            bot_proposals_enabled: crate::bot::proposals::enabled(),
             data_dir,
             clone_allowed_roots: None,
             clone_git_bin: None,
@@ -541,6 +546,7 @@ impl HostOptions {
             stop_agents_wait: Duration::from_secs(10),
             provider_handoff: true,
             plan_mode_enabled: false,
+            bot_watchdog: crate::bot::watchdog::enabled(),
             bot_tools_enabled: std::env::var(crate::bot::tools::SWITCH_ENV).as_deref() == Ok("1"),
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS

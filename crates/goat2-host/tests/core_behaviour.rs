@@ -1309,7 +1309,11 @@ async fn interrupt_goes_first_and_collect_merges() {
 
 #[tokio::test]
 async fn child_cap_depth_and_child_wake_order() {
-    let t = setup(manual()).await;
+    // The host's per-parent child budget under a bot parent: with the bot work ledger on (the
+    // default) the bot's own maxLanes queues its 5th piece first
+    // (parallel_bot_starts_queue_in_the_work_ledger_before_the_cap), so this checks the budget
+    // with the ledger off.
+    let t = setup_with(manual(), |o| o.bot_watchdog = false).await;
     let bot = main_bot(&t);
     send(&t, &bot, "bot-1", "do things", InputMode::Followup).await;
     eventually("bot running", || running(&t, &bot)).await;
@@ -2035,7 +2039,8 @@ async fn stop_cancels_a_wait_child_that_has_not_started_yet() {
 
 #[tokio::test]
 async fn parallel_child_starts_cannot_pass_the_cap() {
-    let t = setup(manual()).await;
+    // The child budget itself (the work ledger, on by default, would queue before it).
+    let t = setup_with(manual(), |o| o.bot_watchdog = false).await;
     let bot = main_bot(&t);
     send(&t, &bot, "par-1", "work", InputMode::Followup).await;
     eventually("bot running", || running(&t, &bot)).await;
@@ -2066,6 +2071,52 @@ async fn parallel_child_starts_cannot_pass_the_cap() {
         }
     }
     assert_eq!((ok, budget), (4, 4));
+}
+
+/// GOAT2_BOT_WATCHDOG on (the default): the same parallel starts of a bot go through its work
+/// ledger first. Exactly its 4 lanes start and the rest wait in its queue: none is refused and
+/// none passes the cap.
+#[tokio::test]
+async fn parallel_bot_starts_queue_in_the_work_ledger_before_the_cap() {
+    let t = setup(manual()).await;
+    assert!(t.host.options().bot_watchdog, "on by default");
+    let bot = main_bot(&t);
+    send(&t, &bot, "par-ledger-1", "work", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let calls: Vec<_> = (0..8)
+        .map(|i| {
+            let (host, me) = (t.host.clone(), me.clone());
+            tokio::spawn(async move {
+                host.thread_start(
+                    &me,
+                    ThreadStartMcpInput {
+                        interaction_mode: None,
+                        task: format!("t{i}"),
+                        ..thread_start_input("")
+                    },
+                )
+                .await
+            })
+        })
+        .collect();
+    let (mut started, mut queued) = (0, 0);
+    for call in calls {
+        match call.await.unwrap() {
+            SurfaceResult::Ok { value, .. } if value["admission"] == "QUEUED" => queued += 1,
+            SurfaceResult::Ok { .. } => started += 1,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!((started, queued), (4, 4));
+    let workers = t
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .filter(|c| c.kind == ThreadKind::Worker)
+        .count();
+    assert_eq!(workers, 4, "a queued piece makes no thread");
 }
 
 #[tokio::test]

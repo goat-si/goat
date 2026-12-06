@@ -10776,10 +10776,10 @@ impl WsHost for Host {
         true
     }
     fn serves_bot_stall_alerts(&self) -> bool {
-        crate::bot::watchdog::enabled()
+        self.options().bot_watchdog
     }
     fn serves_bot_stall_stop(&self) -> bool {
-        crate::bot::watchdog::enabled()
+        self.options().bot_watchdog
     }
     fn serves_bot_work_ledger(&self) -> bool {
         crate::bot::watchdog::serves_rows(self)

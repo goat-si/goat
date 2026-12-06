@@ -10,17 +10,22 @@
 //!   `silent_grace_ms` (default 2 min; the report is written right after the run ends).
 //! - **OrphanedAsk**: a worker's question or approval open for `ask_orphan_ms` (default 30 min).
 //! - **RunawayFanout**: the bot's fan-out pause tripped ([super::work_ledger]).
+//! - **RemoteSilent**: work a bot sent to another machine whose peer sent no report for
+//!   `remote_silence_ms` (default 4 h): its lane is freed and the bot is told.
 //!
 //! Each alert sets a flag stored with the ledger, so neither a later scan nor a restart repeats
-//! it. On the host ([start], switched on with `GOAT2_BOT_WATCHDOG=1`, the same switch that sends
-//! a bot's local `task.create` / `thread.start` through [super::work_ledger::admit_child_start])
-//! a supervisor follows the cards stream: a
+//! it. On the host ([start], on by default: [crate::core::HostOptions::bot_watchdog], turned off
+//! with `GOAT2_BOT_WATCHDOG=0` (or false, off, no), the same switch that sends a bot's
+//! `task.create` / `thread.start` through [super::work_ledger::admit_child_start] and, on
+//! another machine, [super::work_ledger::admit_remote_start]) a supervisor follows the cards
+//! stream: a
 //! worker a bot started (direct child or `thread.launch` lineage) is tracked from its first run,
 //! every card change of a running worker is progress, its open asks come from its fold, the end
 //! of its run frees its lane, and a run the person stopped blocks the work for 24 hours. Alerts
 //! and promotions go through a persisted outbox: Stalled, SilentDeath, RunawayFanout and promoted
 //! work wake the bot's own thread with a system message; an OrphanedAsk the bot was asked first
-//! is escalated to the person (inbox, [super::routing::escalate]).
+//! is escalated to the person (inbox, [super::routing::escalate]). Remote work has no card here:
+//! the peer's reports settle it ([super::work_ledger::remote_reported]).
 //!
 //! GOAT 1 has no such watchdog for channel work; the nearest is its provider stall watch
 //! (`ProviderRetryStallWatch.ts` @ 916b5ccc1b2, GOAT 2 `ThreadCard::provider_wait`), which
@@ -38,7 +43,7 @@ use super::work_ledger::{self, Observed, Promotion, WorkLedger, WorkState};
 use crate::core::Host;
 use crate::core::actor::{Msg, NewInput};
 
-/// The switch: the supervisor runs only when this is "1".
+/// The switch: on unless set to "0", "false", "off" or "no" (any case) ([switch_on]).
 pub const SWITCH_ENV: &str = "GOAT2_BOT_WATCHDOG";
 /// How often the supervisor scans.
 pub const TICK: Duration = Duration::from_secs(30);
@@ -84,6 +89,23 @@ pub enum WatchdogAlert {
         window_ms: i64,
         paused_until_ms: i64,
     },
+    /// Remote work whose peer sent nothing for `remote_silence_ms`: its lane was freed.
+    RemoteSilent {
+        bot_id: BotId,
+        work_key: String,
+        seq: u64,
+        /// The machine it was sent to.
+        host: String,
+        /// Its worker there, when the peer named it.
+        thread_id: Option<ThreadId>,
+        /// Whether a launch frame ever left for it (false: a lane granted, never used).
+        sent: bool,
+        last_heard_at_ms: i64,
+        /// Its peer had reported it waiting on a person: freed after `remote_wait_ms`, and it may
+        /// well still be waiting there.
+        #[serde(default)]
+        waiting_on_person: bool,
+    },
 }
 
 impl WatchdogAlert {
@@ -92,7 +114,8 @@ impl WatchdogAlert {
             Self::Stalled { bot_id, .. }
             | Self::SilentDeath { bot_id, .. }
             | Self::OrphanedAsk { bot_id, .. }
-            | Self::RunawayFanout { bot_id, .. } => bot_id,
+            | Self::RunawayFanout { bot_id, .. }
+            | Self::RemoteSilent { bot_id, .. } => bot_id,
         }
     }
 
@@ -126,16 +149,51 @@ impl WatchdogAlert {
                 paused_until_ms,
                 ..
             } => format!("bot-watchdog:fanout:{bot_id}:{paused_until_ms}"),
+            Self::RemoteSilent { seq, .. } => format!("bot-watchdog:remote-silent:{seq}"),
         }
     }
 }
 
-/// Report what is due at `now_ms`, each once. Silent deaths leave the ledger once reported.
+/// Report what is due at `now_ms`, each once. Silent deaths leave the ledger once reported;
+/// remote work silent for `remote_silence_ms` leaves it at once and its lane goes to the next
+/// queued piece (that promotion is queued for delivery here).
 pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
     let cfg = l.config;
     let mut out = Vec::new();
+    let mut silent_remote: Vec<u64> = Vec::new();
     for e in &mut l.entries {
         match e.state {
+            // No card here to show progress, asks or a run end: only the peer's reports do.
+            WorkState::Running if e.remote.is_some() => {
+                // A worker waiting on a person is not silent: the longer waiting bound applies.
+                let waiting = e.remote.as_ref().is_some_and(|r| r.waiting_on_person);
+                let bound = if waiting {
+                    cfg.remote_wait_ms
+                } else {
+                    cfg.remote_silence_ms
+                };
+                if now_ms - e.last_progress_at_ms >= bound {
+                    silent_remote.push(e.seq);
+                    out.push(WatchdogAlert::RemoteSilent {
+                        bot_id: e.bot_id.clone(),
+                        work_key: e.work_key.clone(),
+                        seq: e.seq,
+                        host: e
+                            .remote
+                            .as_ref()
+                            .map(|r| r.host.clone())
+                            .unwrap_or_default(),
+                        thread_id: e.thread_id.clone(),
+                        sent: e
+                            .remote
+                            .as_ref()
+                            .is_some_and(|r| !r.correlations.is_empty())
+                            || e.thread_id.is_some(),
+                        last_heard_at_ms: e.last_progress_at_ms,
+                        waiting_on_person: waiting,
+                    });
+                }
+            }
             WorkState::Running => {
                 for (item_id, ask) in &mut e.asks {
                     if !ask.alerted && now_ms - ask.opened_at_ms >= cfg.ask_orphan_ms {
@@ -152,6 +210,7 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
                     }
                 }
                 if e.asks.is_empty()
+                    && !e.asks_unread
                     && !e.stall_alerted
                     && now_ms - e.last_progress_at_ms >= cfg.stall_ms
                 {
@@ -187,6 +246,15 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
     }
     l.entries
         .retain(|e| !(e.state == WorkState::Ended && e.silent_alerted));
+    for seq in silent_remote {
+        let Some(i) = l.entries.iter().position(|e| e.seq == seq) else {
+            continue;
+        };
+        let bot = l.entries.remove(i).bot_id;
+        if let Some(p) = l.promote(&bot, now_ms) {
+            enqueue_promotion(l, p, now_ms);
+        }
+    }
     for (bot_id, f) in &mut l.fanout {
         match f.paused_until_ms {
             Some(until) if until <= now_ms => *f = Default::default(),
@@ -348,10 +416,61 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 clock_text(*paused_until_ms)
             ),
             WatchdogAlert::OrphanedAsk { .. } => return None,
+            WatchdogAlert::RemoteSilent {
+                work_key,
+                host,
+                thread_id,
+                sent: true,
+                last_heard_at_ms,
+                waiting_on_person: true,
+                ..
+            } => format!(
+                "[GOAT watchdog: REMOTE_SILENT] Your work {} on {} ({}) reported it was waiting on a person and sent nothing more since {}, so its lane was freed. It may still be waiting there: check it with thread.status (host {}) before starting the same work again, then stop it or tell the person.",
+                json(work_key),
+                json(host),
+                thread_id
+                    .as_ref()
+                    .map_or("start unconfirmed", |t| t.as_str()),
+                clock_text(*last_heard_at_ms),
+                json(host)
+            ),
+            WatchdogAlert::RemoteSilent {
+                work_key,
+                host,
+                thread_id,
+                sent: true,
+                last_heard_at_ms,
+                ..
+            } => format!(
+                "[GOAT watchdog: REMOTE_SILENT] Your work {} on {} ({}) sent no report since {}, so its lane was freed. It may still run there: check it with thread.status (host {}), then retry it, stop it or tell the person.",
+                json(work_key),
+                json(host),
+                thread_id
+                    .as_ref()
+                    .map_or("start unconfirmed", |t| t.as_str()),
+                clock_text(*last_heard_at_ms),
+                json(host)
+            ),
+            WatchdogAlert::RemoteSilent {
+                work_key,
+                host,
+                last_heard_at_ms,
+                ..
+            } => format!(
+                "[GOAT watchdog: REMOTE_SILENT] The work {} for {} got a lane at {} but was never started, so its lane was freed. Call task.create again if it is still needed.",
+                json(work_key),
+                json(host),
+                clock_text(*last_heard_at_ms)
+            ),
         },
         Notice::Promoted { promotion } => {
+            let on = promotion
+                .target_machine
+                .as_deref()
+                .map(|m| format!(", host {}", json(m)))
+                .unwrap_or_default();
             let mut text = format!(
-                "[GOAT work queue] A lane is free: start the queued work {} now with task.create, title {}.\nTask: {}",
+                "[GOAT work queue] A lane is free: start the queued work {} now with task.create, title {}{on}.\nTask: {}",
                 json(&promotion.work_key),
                 json(&promotion.work_key),
                 promotion.task
@@ -395,9 +514,20 @@ fn notice_bot(notice: &Notice) -> &BotId {
 
 // --- On the host -----------------------------------------------------------------------------
 
-/// Whether `GOAT2_BOT_WATCHDOG=1`.
+/// Whether the switch is on in this process's environment ([switch_on]).
 pub fn enabled() -> bool {
-    std::env::var(SWITCH_ENV).ok().as_deref() == Some("1")
+    switch_on(std::env::var(SWITCH_ENV).ok().as_deref())
+}
+
+/// The switch's value read: on when unset (default on since Wave 6), off only for an explicit
+/// "0", "false", "off" or "no" (any case, surrounding spaces ignored), the kill switch.
+pub fn switch_on(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        )
+    })
 }
 
 /// Whether this host serves bot work rows (`host_status.botWorkLedger`, `list_bot_work`, rows on
@@ -560,19 +690,22 @@ fn report_seen(
 }
 
 /// Open asks of the worker, as inbox item ids.
-fn open_asks(host: &Host, card: &ThreadCard) -> Vec<String> {
+/// The worker's open asks, or None when its fold could not be read: the asks the ledger holds
+/// then stay as they are (a read failure is never taken as the person's answer).
+fn open_asks(host: &Host, card: &ThreadCard) -> Option<Vec<String>> {
     if card.open_asks == 0 {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    host.store()
-        .fold(&card.id)
-        .map(|f| {
-            f.open_requests
-                .iter()
-                .map(|r| super::decisions::item_id(&card.id, r))
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(f) = host.store().fold(&card.id) else {
+        tracing::warn!(thread = %card.id, "bot watchdog: worker's asks not read");
+        return None;
+    };
+    Some(
+        f.open_requests
+            .iter()
+            .map(|r| super::decisions::item_id(&card.id, r))
+            .collect(),
+    )
 }
 
 /// Apply one card of a bot's worker to the ledger. Returns whether a notice was queued.
@@ -595,6 +728,10 @@ pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
 /// this card was decided; the retry does it).
 fn observe_checked(host: &Host, card: &ThreadCard, now_ms: i64) -> (bool, bool) {
     if worker_bot(host, card).is_none() {
+        return (false, true);
+    }
+    // Work on another machine is settled by its peer's reports, never by a card seen here.
+    if work_ledger::with(host, |l| l.remote_host_of(&card.id).is_some()) {
         return (false, true);
     }
     let (entry, cursor_at) = work_ledger::with(host, |l| {
@@ -689,7 +826,10 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
                     queued |= enqueue(l, format!("bot-work:stopped-again:{thread}"), notice);
                 }
             }
-            structural |= l.sync_asks(thread, &asks, now_ms);
+            structural |= match &asks {
+                Some(asks) => l.sync_asks(thread, asks, now_ms),
+                None => l.asks_unread(thread),
+            };
         });
         if let Some(run) = run_of(card) {
             // The run a launched worker's report must belong to (from the card, so a report
@@ -1006,7 +1146,8 @@ pub fn reconcile(host: &Host, now_ms: i64) {
     let tracked: Vec<ThreadId> = work_ledger::with(host, |l| {
         l.entries
             .iter()
-            .filter(|e| e.state == WorkState::Running)
+            // A remote worker has no card here; its absence is not a deletion.
+            .filter(|e| e.state == WorkState::Running && e.remote.is_none())
             .filter_map(|e| e.thread_id.clone())
             .collect()
     });
@@ -1103,6 +1244,7 @@ fn release_unstarted(host: &Host, now_ms: i64) {
             .iter()
             .filter(|e| {
                 e.state == WorkState::Running
+                    && e.remote.is_none()
                     && e.run.is_none()
                     && e.request_id.is_some()
                     && now_ms - e.started_at_ms.unwrap_or(e.requested_at_ms) >= stall_ms
@@ -1366,9 +1508,10 @@ pub(crate) fn stall_can_stop(
     })
 }
 
-/// Hook (host start): the supervisor, when the switch is on.
+/// Hook (host start): the supervisor, when the switch is on
+/// ([crate::core::HostOptions::bot_watchdog]).
 pub(crate) fn start(host: &Host) {
-    if enabled() {
+    if host.options().bot_watchdog {
         start_supervisor(host);
     }
 }

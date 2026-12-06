@@ -10,6 +10,17 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::sync::Arc;
 
+/// Proposals are enabled unless the environment contains a kill switch value.
+pub const SWITCH_ENV: &str = "GOAT2_BOT_PROPOSALS";
+
+pub fn enabled() -> bool {
+    switch_on(std::env::var(SWITCH_ENV).ok().as_deref())
+}
+
+pub fn switch_on(value: Option<&str>) -> bool {
+    super::watchdog::switch_on(value)
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -195,6 +206,27 @@ pub(crate) async fn reconcile_accepted(host: &Host) -> Result<usize, String> {
     reconcile_accepted_entries(host, &mut entries)
 }
 
+/// Clear a pending creation before deleting its bot, including after a failed clearing write.
+pub(crate) async fn forget_creation(host: &Host, bot_id: &BotId) -> Result<(), String> {
+    if !bot_id.as_str().starts_with("bot_proposal_") {
+        return Ok(());
+    }
+    let _guard = host.inner.bot.proposals_lock.lock().await;
+    let mut entries = read(host)?;
+    let mut changed = false;
+    for entry in entries
+        .iter_mut()
+        .filter(|e| e.bot_creation_pending && e.proposal.bot_id.as_ref() == Some(bot_id))
+    {
+        entry.bot_creation_pending = false;
+        changed = true;
+    }
+    if changed {
+        save(host, &entries)?;
+    }
+    Ok(())
+}
+
 /// Lightweight startup hook: if a durable proposals store exists, reconcile any orphaned
 /// `Accepted` proposals whose bot creation was interrupted prior to restart.
 pub(crate) fn start(host: &Host) {
@@ -277,8 +309,10 @@ pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) 
                 .map_err(|e| internal(e.to_string()))?;
         }
         entries.retain(|e| {
-            chrono::DateTime::parse_from_rfc3339(&e.proposal.expires_at).expect("validated expiry")
-                > now
+            e.bot_creation_pending
+                || chrono::DateTime::parse_from_rfc3339(&e.proposal.expires_at)
+                    .expect("validated expiry")
+                    > now
         });
         if entries.len() != previous_len {
             save(host, &entries).map_err(internal)?;
@@ -331,6 +365,20 @@ pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) 
     match result {
         Ok(id) => SurfaceResult::ok(serde_json::json!({"proposalId": id})),
         Err(e) => SurfaceResult::err(e.code, e.reason, e.message, e.retryable),
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    #[test]
+    fn bot_proposals_are_on_by_default_and_off_only_by_the_kill_switch() {
+        assert!(super::switch_on(None), "unset: on");
+        for on in ["1", "true", "yes", "", "anything"] {
+            assert!(super::switch_on(Some(on)), "{on:?}");
+        }
+        for off in ["0", "false", "OFF", " no "] {
+            assert!(!super::switch_on(Some(off)), "{off:?}");
+        }
     }
 }
 

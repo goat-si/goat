@@ -2624,6 +2624,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             report_delivery,
             args.client_request_id,
             bot_work_kind,
+            None,
         )
         .await;
     }
@@ -3131,6 +3132,20 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         } else {
             args.runtime_mode
         };
+        // A bot's own delegation to another machine: its work ledger decides first (maxLanes
+        // FIFO, STOPPED_AGAIN, JOINED_NOTE, fan-out pause), and the lane it holds is settled by
+        // the launch's answer and then by the peer's reports (bot::work_ledger::RemoteLaneHold).
+        let lane = match crate::bot::work_ledger::admit_remote_start(
+            host,
+            &caller.thread_id,
+            &title,
+            &args.task,
+            args.client_request_id.as_deref(),
+            &peer_host,
+        ) {
+            Ok(lane) => lane,
+            Err(answer) => return *answer,
+        };
         return launch_on_remote_peer(
             host,
             caller,
@@ -3151,6 +3166,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             ReportDeliveryMode::Wake,
             args.client_request_id,
             bot_work_kind,
+            lane,
         )
         .await;
     }
@@ -3367,6 +3383,7 @@ async fn launch_on_remote_peer(
     report_delivery: ReportDeliveryMode,
     client_request_id: Option<String>,
     bot_work_kind: Option<goat2_contracts::BotWorkKind>,
+    mut lane: Option<crate::bot::work_ledger::RemoteLaneHold>,
 ) -> SurfaceResult {
     // Check caller run liveness and IMMEDIATELY drop fence_lock before any network I/O (P0-1).
     if let Err(e) = verify_caller_active(host, caller).await {
@@ -3501,6 +3518,20 @@ async fn launch_on_remote_peer(
     }
     // Pre-register provisional dispatched entry pinned to exact `peer_node_id` before sending the
     // RPC frame so fast completion wakes cannot race ahead of the RPC reply.
+    // A bot's lane records this frame first (bot::work_ledger::RemoteLaneHold): from here the
+    // work may start on the peer, so only its report, a refusal or the silence bound settles the
+    // lane. A frame the ledger could not record does not leave.
+    if let Some(lane) = lane.as_mut()
+        && let Err(err) = lane.sending(&correlation_id)
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "work_ledger_unavailable",
+            format!("the bot work ledger could not be written; nothing was sent: {err}"),
+            true,
+        );
+    }
     {
         let mut guard = host
             .inner
@@ -3614,6 +3645,9 @@ async fn launch_on_remote_peer(
     };
 
     if !resp.ok {
+        if let Some(lane) = lane.take() {
+            lane.failed();
+        }
         // Explicit refusal from Peer B: nothing started, clean up provisional entry.
         let mut guard = host
             .inner
@@ -3647,6 +3681,9 @@ async fn launch_on_remote_peer(
         .and_then(Value::as_str)
         .map(str::to_owned)
         .unwrap_or_else(|| correlation_id.clone());
+    if let Some(lane) = lane.take() {
+        lane.started(&final_correlation_id, remote_thread_id.as_ref());
+    }
 
     {
         let mut guard = host
@@ -10124,6 +10161,10 @@ async fn handle_deliver_origin_report(
         }
         cloned
     };
+    // The report is this correlation's, from the peer that holds it: a bot's work it names is
+    // settled whether or not the wake below reaches the origin thread (a result frees the lane,
+    // anything else restarts its silence clock).
+    crate::bot::work_ledger::remote_reported(host, &correlation_id, &remote_thread_id, status);
 
     if host
         .inner

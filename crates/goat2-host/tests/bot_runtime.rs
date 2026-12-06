@@ -656,7 +656,7 @@ async fn bot_proposal_retry_accept_and_dismiss() {
 }
 
 #[tokio::test]
-async fn bot_proposals_are_disabled_by_default() {
+async fn bot_proposals_are_refused_with_the_kill_switch() {
     let t = setup_opts(|opts| {
         quiet(opts);
         opts.bot_proposals_enabled = false;
@@ -735,6 +735,156 @@ async fn corrupt_proposal_store_does_not_prevent_host_start() {
         .await;
     assert!(matches!(result, SurfaceResult::Error { .. }));
     assert!(command(&on, serde_json::json!({"type":"list_bot_proposals", "reqId":"corrupt-list", "clientRequestId":"corrupt-list"})).await.is_err());
+}
+
+/// A stranded accept: saved as accepted, then the bot's profile write fails (the disk state a crash
+/// between the two writes leaves). The blocker is a non-empty folder at the profile's path.
+async fn strand_accepted_proposal(t: &T, key: &str) -> (String, goat2_contracts::BotId, ThreadId) {
+    let (_, thread) = bot(t);
+    say(t, &thread, &format!("{key}-start"), "propose").await;
+    let me = caller(t, &thread).await;
+    let args = goat2_host::api::BotProposeArgs {
+        name: "Stranded".into(),
+        face: None,
+        purpose: "Help".into(),
+        instructions: None,
+        reason: "Useful".into(),
+        client_request_id: key.into(),
+    };
+    let SurfaceResult::Ok { value, .. } = t.host.bot_propose(&me, args).await else {
+        panic!("proposal refused")
+    };
+    let id = value["proposalId"].as_str().unwrap().to_owned();
+    let bot_id = goat2_contracts::BotId::new(format!("bot_proposal_{id}"));
+    let blocker = t.dir.path().join("bots").join(format!("{bot_id}.json"));
+    std::fs::create_dir_all(blocker.join("block")).unwrap();
+    let frame = serde_json::json!({"type":"resolve_bot_proposal", "reqId":format!("{key}-accept"), "clientRequestId":format!("{key}-accept"), "proposalId":id, "accept":true});
+    assert!(command(t, frame).await.is_err(), "the bot write must fail");
+    assert!(!t.host.bots().iter().any(|b| b.bot_id == bot_id));
+    std::fs::remove_dir_all(&blocker).unwrap();
+    let cards: Vec<_> = t
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .filter(|c| c.bot_id.as_ref() == Some(&bot_id))
+        .collect();
+    assert_eq!(cards.len(), 1, "the failed accept made the bot's thread");
+    (id, bot_id, cards[0].id.clone())
+}
+
+/// GOAT2_BOT_PROPOSALS default on (Wave 6): an accept whose bot was not made (a crash or a failed
+/// write after the accepted proposal was saved) is finished by the next accept, never stranded
+/// behind "accepted bot not found", and never makes a second bot or thread.
+#[tokio::test]
+async fn stranded_accepted_proposal_is_finished_by_a_fresh_accept() {
+    let t = setup_quiet().await;
+    let (id, bot_id, card) = strand_accepted_proposal(&t, "stranded").await;
+    let retry = serde_json::json!({"type":"resolve_bot_proposal", "reqId":"stranded-retry", "clientRequestId":"stranded-retry", "proposalId":id, "accept":true});
+    let accepted = command(&t, retry).await.unwrap();
+    assert_eq!(accepted.bot_id.as_ref(), Some(&bot_id));
+    assert_eq!(
+        accepted.thread_id.as_ref(),
+        Some(&card),
+        "the failed accept's thread is reused"
+    );
+    let again = serde_json::json!({"type":"resolve_bot_proposal", "reqId":"stranded-again", "clientRequestId":"stranded-again", "proposalId":id, "accept":true});
+    assert_eq!(command(&t, again).await.unwrap().bot_id, accepted.bot_id);
+    assert_eq!(
+        t.host.bots().iter().filter(|b| b.bot_id == bot_id).count(),
+        1
+    );
+    assert_eq!(
+        t.host
+            .store()
+            .cards()
+            .iter()
+            .filter(|c| c.bot_id.as_ref() == Some(&bot_id))
+            .count(),
+        1
+    );
+}
+
+/// The same stranded accept is finished after a restart with nobody retrying (the expiry tick's
+/// sweep), on the thread the failed accept made.
+#[tokio::test]
+async fn stranded_accepted_proposal_is_finished_after_restart_without_a_retry() {
+    let t = setup_quiet().await;
+    let (_, bot_id, card) = strand_accepted_proposal(&t, "restart-stranded").await;
+    let t = reopen(t).await;
+    eventually("the accepted proposal's bot", || {
+        t.host.bots().iter().any(|b| b.bot_id == bot_id)
+    })
+    .await;
+    let made: Vec<_> = t
+        .host
+        .bots()
+        .into_iter()
+        .filter(|b| b.bot_id == bot_id)
+        .collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].session_thread_id, card);
+    assert_eq!(
+        t.host
+            .store()
+            .cards()
+            .iter()
+            .filter(|c| c.bot_id.as_ref() == Some(&bot_id))
+            .count(),
+        1
+    );
+}
+
+/// Review R1 P2 (Wave 6): a pending creation mark left set after a finished accept (its clearing write
+/// failed) never brings the bot back once the person deleted it. The expiry tick is slowed so
+/// only the commands below sweep.
+#[tokio::test]
+async fn a_deleted_proposal_bot_is_not_recreated_from_a_mark_left_set() {
+    let t = setup_opts(|opts| {
+        quiet(opts);
+        opts.bot_guards.expiry_tick = Duration::from_secs(3600);
+    })
+    .await;
+    let (_, thread) = bot(&t);
+    say(&t, &thread, "mark-start", "propose").await;
+    let me = caller(&t, &thread).await;
+    let args = goat2_host::api::BotProposeArgs {
+        name: "Marked".into(),
+        face: None,
+        purpose: "Help".into(),
+        instructions: None,
+        reason: "Useful".into(),
+        client_request_id: "marked".into(),
+    };
+    let SurfaceResult::Ok { value, .. } = t.host.bot_propose(&me, args).await else {
+        panic!("proposal refused")
+    };
+    let id = value["proposalId"].as_str().unwrap().to_owned();
+    let accept = serde_json::json!({"type":"resolve_bot_proposal", "reqId":"mark-accept", "clientRequestId":"mark-accept", "proposalId":id, "accept":true});
+    let bot_id = command(&t, accept).await.unwrap().bot_id.unwrap();
+    let store = t.dir.path().join("bots/proposals/store.json");
+    let mut entries: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+    let mut marked = 0;
+    for entry in entries.as_array_mut().unwrap() {
+        if entry["proposal"]["botId"] == bot_id.as_str() {
+            entry["botCreationPending"] = true.into();
+            marked += 1;
+        }
+    }
+    assert_eq!(marked, 1, "{entries}");
+    std::fs::write(&store, serde_json::to_vec(&entries).unwrap()).unwrap();
+
+    command(&t, serde_json::json!({"type":"archive_bot", "reqId":"mark-archive", "clientRequestId":"mark-archive", "botId":bot_id})).await.unwrap();
+    command(&t, serde_json::json!({"type":"delete_bot", "reqId":"mark-delete", "clientRequestId":"mark-delete", "botId":bot_id})).await.unwrap();
+    command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"mark-list", "clientRequestId":"mark-list"})).await.unwrap();
+    assert!(
+        !t.host.bots().iter().any(|b| b.bot_id == bot_id),
+        "a sweep after the delete made the bot again"
+    );
+    let t = reopen(t).await;
+    command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"mark-relist", "clientRequestId":"mark-relist"})).await.unwrap();
+    assert!(!t.host.bots().iter().any(|b| b.bot_id == bot_id));
 }
 
 #[tokio::test]

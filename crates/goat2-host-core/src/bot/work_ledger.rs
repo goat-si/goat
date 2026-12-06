@@ -43,6 +43,18 @@ pub const DEFAULT_SILENT_GRACE_MS: i64 = 2 * MINUTE_MS;
 pub const DEFAULT_FANOUT_WINDOW_MS: i64 = 10 * MINUTE_MS;
 pub const DEFAULT_FANOUT_LIMIT: u32 = 12;
 pub const DEFAULT_FANOUT_PAUSE_MS: i64 = 30 * MINUTE_MS;
+/// A bot's work on another machine whose peer sent no report (progress, question or result) for
+/// this long gives its lane back ([super::watchdog::scan], REMOTE_SILENT). The bot's host cannot
+/// see a remote worker's card, so a report is its only sign of life; a peer that never comes
+/// back must not hold a lane forever.
+pub const DEFAULT_REMOTE_SILENCE_MS: i64 = 4 * 60 * MINUTE_MS;
+/// How long remote work whose peer said it waits on a person (`needs_input`) keeps its lane
+/// with no further report: the person may answer days later (a weekend), so the 4-hour silence
+/// bound does not apply; a peer that never comes back still frees the lane after this.
+pub const DEFAULT_REMOTE_WAIT_MS: i64 = 72 * 60 * MINUTE_MS;
+/// Launch frames with no answer allowed per piece of remote work ([RemoteWatch::correlations]):
+/// a further frame is not sent until a report settles the work.
+pub const REMOTE_CORRELATIONS_MAX: usize = 8;
 pub const WORK_KEY_MAX_CHARS: usize = 200;
 pub const TASK_MAX_CHARS: usize = 8_000;
 pub const NOTE_MAX_CHARS: usize = 2_000;
@@ -61,6 +73,8 @@ pub struct WorkConfig {
     pub fanout_window_ms: i64,
     pub fanout_limit: u32,
     pub fanout_pause_ms: i64,
+    pub remote_silence_ms: i64,
+    pub remote_wait_ms: i64,
 }
 
 impl Default for WorkConfig {
@@ -74,6 +88,8 @@ impl Default for WorkConfig {
             fanout_window_ms: DEFAULT_FANOUT_WINDOW_MS,
             fanout_limit: DEFAULT_FANOUT_LIMIT,
             fanout_pause_ms: DEFAULT_FANOUT_PAUSE_MS,
+            remote_silence_ms: DEFAULT_REMOTE_SILENCE_MS,
+            remote_wait_ms: DEFAULT_REMOTE_WAIT_MS,
         }
     }
 }
@@ -143,6 +159,10 @@ pub struct WorkEntry {
     pub silent_alerted: bool,
     #[serde(default)]
     pub asks: BTreeMap<String, AskWatch>,
+    /// The worker's card showed open asks but its fold could not be read: it may be waiting on a
+    /// person, so no stall is reported until a read settles its asks ([WorkLedger::sync_asks]).
+    #[serde(default)]
+    pub asks_unread: bool,
     /// The worker's current run, as its card showed it: a launched worker's report must belong
     /// to it ([super::watchdog]).
     #[serde(default)]
@@ -158,6 +178,49 @@ pub struct WorkEntry {
     /// ledger only observed. A retry of the same call finds its entry ([WorkLedger::request]).
     #[serde(default)]
     pub request_id: Option<String>,
+    /// Work sent to another machine (`task.create` with `host`): its worker has no card here, so
+    /// only the peer's reports settle it ([WorkLedger::remote_report]) and a silence of
+    /// `remote_silence_ms` frees its lane. None for work on this machine.
+    #[serde(default)]
+    pub remote: Option<RemoteWatch>,
+}
+
+/// What the bot's host knows of a piece of work on another machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteWatch {
+    /// The machine it was sent to (the `host` of its `task.create`).
+    pub host: String,
+    /// Correlation ids of the launch frames sent for it (at most [REMOTE_CORRELATIONS_MAX]):
+    /// a report naming one of them is this work's. Empty: no frame left yet.
+    #[serde(default)]
+    pub correlations: Vec<String>,
+    /// The peer reported that the worker waits on a person (`needs_input`): the lane is held for
+    /// `remote_wait_ms` instead of `remote_silence_ms` until the work's result. Progress does not
+    /// clear it (the peer sends no "answered" report; progress may come with the question open).
+    #[serde(default)]
+    pub waiting_on_person: bool,
+}
+
+impl RemoteWatch {
+    /// Remember a frame's correlation. None is ever dropped: any of them may be the one that
+    /// started the work ([WorkLedger::remote_sending] refuses a frame past the bound instead).
+    fn push_correlation(&mut self, correlation_id: &str) {
+        if !self.correlations.iter().any(|c| c == correlation_id) {
+            self.correlations.push(correlation_id.to_owned());
+        }
+    }
+}
+
+/// What a peer's report about remote work said ([WorkLedger::remote_report_as]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteReport {
+    /// `progress`: alive and working.
+    Progress,
+    /// `needs_input`: the worker waits on a person.
+    NeedsInput,
+    /// `completed` or `failed`: the work's result.
+    Result,
 }
 
 /// The run a worker's report must belong to.
@@ -221,6 +284,8 @@ pub struct WorkRequest {
     /// The request's durable key (the MCP call's `clientRequestId`, scoped to the caller): a
     /// retry of the same request gets the same decision and reserves nothing new.
     pub request_id: Option<String>,
+    /// Sent to another machine (`target_machine` names it): tracked by the peer's reports.
+    pub remote: bool,
 }
 
 /// What the ledger decided for a [WorkRequest].
@@ -274,6 +339,15 @@ pub enum Observed {
     StoppedAgain { until_ms: i64 },
 }
 
+/// What a remote report did to its work ([WorkLedger::remote_report]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteSettled {
+    /// Not a result: the work runs on and its silence clock restarts.
+    Alive,
+    /// The result: the work left the ledger and its lane went to this queued piece, if any.
+    Done(Option<Promotion>),
+}
+
 /// The ledger. Pure state: no clock, no disk, no host.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -312,6 +386,10 @@ pub struct WorkLedger {
     /// tick reconciles again.
     #[serde(default)]
     pub catch_up_retry: bool,
+    /// Requests whose remote work reported its result here (at most [RUN_ENDS_MAX]): a keyed
+    /// retry of one is answered by the peer from its record and takes no lane.
+    #[serde(default)]
+    pub remote_settled: Vec<String>,
 }
 
 /// Run ends remembered ([WorkLedger::ended_runs]).
@@ -481,6 +559,17 @@ impl WorkLedger {
 
     /// Decide a delegation request at `now_ms`.
     pub fn request(&mut self, req: WorkRequest, now_ms: i64) -> Admission {
+        self.request_with(req, now_ms, |_| false)
+    }
+
+    /// [Self::request], where `in_flight(request_id)` says that a call of this process still
+    /// holds that request's remote start ([RemoteLaneHold]): such a start is never presumed lost.
+    pub fn request_with(
+        &mut self,
+        req: WorkRequest,
+        now_ms: i64,
+        in_flight: impl Fn(&str) -> bool,
+    ) -> Admission {
         let key = normalize_work_key(&req.work_key);
         let bot = req.bot_id.clone();
         if let Some(again) = self.retried(&req) {
@@ -490,6 +579,11 @@ impl WorkLedger {
             .request_id
             .clone()
             .unwrap_or_else(|| crate::util::new_id("req"));
+        let remote = req.remote.then(|| RemoteWatch {
+            host: req.target_machine.clone().unwrap_or_default(),
+            correlations: Vec::new(),
+            waiting_on_person: false,
+        });
         if req.resume && req.origin == WorkOrigin::Person {
             self.stops
                 .retain(|s| !(s.bot_id == bot && s.work_key == key));
@@ -503,13 +597,24 @@ impl WorkLedger {
             // claimed yet, or a start that has not produced its worker within the stall window
             // (its outcome unknown so far, presumed lost). This request starts it.
             let unstarted = e.state == WorkState::Running && e.thread_id.is_none();
-            let lost = e.started_at_ms.is_some_and(|at| now_ms - at >= stall_ms);
+            // A remote start whose frame may have left (its outcome unknown), or that a call
+            // here still holds, is not lost: its peer's report or the silence bound settles it.
+            let remote_pending = e.remote.as_ref().is_some_and(|r| {
+                !r.correlations.is_empty() || e.request_id.as_deref().is_some_and(&in_flight)
+            });
+            let lost = !remote_pending && e.started_at_ms.is_some_and(|at| now_ms - at >= stall_ms);
             if unstarted && (e.request_id.is_none() || lost) {
                 e.request_id = Some(claim);
                 e.started_at_ms = Some(now_ms);
                 e.last_progress_at_ms = now_ms;
                 e.stall_alerted = false;
                 e.stall_waited = false;
+                // This call starts it, here or on the machine it names: a frame an earlier
+                // (lost) start sent is not this one's.
+                if req.remote {
+                    e.target_machine = req.target_machine.clone();
+                }
+                e.remote = remote;
                 return Admission::Start { work_key: key };
             }
             let existing_thread_id = e.thread_id.clone();
@@ -562,10 +667,12 @@ impl WorkLedger {
             stall_waited: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
+            asks_unread: false,
             run: None,
             last_card_seq: 0,
             report_checked_seq: 0,
             request_id: Some(claim),
+            remote,
         });
         if start {
             Admission::Start { work_key: key }
@@ -610,6 +717,7 @@ impl WorkLedger {
                 && e.work_key == key
                 && e.state == WorkState::Running
                 && e.thread_id.is_none()
+                && e.remote.is_none()
         }) else {
             return false;
         };
@@ -701,6 +809,179 @@ impl WorkLedger {
         })
     }
 
+    /// The running remote piece that request `request_id` of the bot holds.
+    fn remote_index(&self, bot: &BotId, request_id: &str) -> Option<usize> {
+        self.entries.iter().position(|e| {
+            &e.bot_id == bot
+                && e.state == WorkState::Running
+                && e.remote.is_some()
+                && e.request_id.as_deref() == Some(request_id)
+        })
+    }
+
+    /// Whether request `request_id` already holds remote work whose worker is known: a retry of
+    /// it goes to the peer again (the peer answers it from its own record) and reserves nothing.
+    pub fn remote_request_bound(&self, bot: &BotId, request_id: &str) -> bool {
+        self.remote_index(bot, request_id)
+            .is_some_and(|i| self.entries[i].thread_id.is_some())
+    }
+
+    /// Whether request `request_id`'s remote work already reported its result here.
+    pub fn remote_request_settled(&self, request_id: &str) -> bool {
+        self.remote_settled.iter().any(|r| r == request_id)
+    }
+
+    /// The launch frame `correlation_id` for request `request_id` is about to leave: from here
+    /// a report naming it is this work's, and the work may run on the peer whatever the call
+    /// returns. Returns whether the entry changed; Err when [REMOTE_CORRELATIONS_MAX] frames of
+    /// it are still unanswered (the frame must not leave).
+    pub fn remote_sending(
+        &mut self,
+        bot: &BotId,
+        request_id: &str,
+        correlation_id: &str,
+    ) -> Result<bool, String> {
+        let Some(i) = self.remote_index(bot, request_id) else {
+            return Ok(false);
+        };
+        let Some(r) = self.entries[i].remote.as_mut() else {
+            return Ok(false);
+        };
+        if r.correlations.iter().any(|c| c == correlation_id) {
+            return Ok(false);
+        }
+        if r.correlations.len() >= REMOTE_CORRELATIONS_MAX {
+            return Err(format!(
+                "{} launches of this work got no answer; nothing more is sent until its machine reports",
+                r.correlations.len()
+            ));
+        }
+        r.push_correlation(correlation_id);
+        Ok(true)
+    }
+
+    /// The peer started request `request_id`'s work: its worker is `thread` there and its
+    /// reports name `correlation_id` (on a replay the peer answers with the first frame's id).
+    pub fn remote_started(
+        &mut self,
+        bot: &BotId,
+        request_id: &str,
+        correlation_id: &str,
+        thread: Option<&ThreadId>,
+        now_ms: i64,
+    ) -> bool {
+        let Some(i) = self.remote_index(bot, request_id) else {
+            return false;
+        };
+        let e = &mut self.entries[i];
+        if let Some(r) = e.remote.as_mut()
+            && !r.correlations.iter().any(|c| c == correlation_id)
+        {
+            r.push_correlation(correlation_id);
+        }
+        if e.thread_id.is_none() {
+            e.thread_id = thread.cloned();
+        }
+        e.last_progress_at_ms = e.last_progress_at_ms.max(now_ms);
+        e.notes.clear();
+        true
+    }
+
+    /// Request `request_id`'s remote start did not happen: its frame `sent` never left or the
+    /// peer refused it. The piece leaves the ledger and its lane goes to the next queued one,
+    /// unless an earlier frame of it may still have started it on the peer (outcome unknown:
+    /// it waits for that frame's report or the silence bound) or, without `alone`, another call
+    /// of the same request still holds it ([RemoteLaneHold]: that call settles it).
+    pub fn abandon_remote(
+        &mut self,
+        bot: &BotId,
+        request_id: &str,
+        sent: Option<&str>,
+        alone: bool,
+        now_ms: i64,
+    ) -> Option<Promotion> {
+        let i = self.remote_index(bot, request_id)?;
+        if self.entries[i].thread_id.is_some() {
+            return None;
+        }
+        let r = self.entries[i].remote.as_mut()?;
+        if let Some(sent) = sent {
+            r.correlations.retain(|c| c != sent);
+        }
+        if !alone || !r.correlations.is_empty() {
+            return None;
+        }
+        self.entries.remove(i);
+        self.promote(bot, now_ms)
+    }
+
+    /// A report of remote work arrived from its peer (already checked against the correlation
+    /// and the peer that holds it): a result (`terminal`) ends the work and frees its lane; any
+    /// other report is a sign of life that restarts its silence clock. None: no live remote
+    /// work names `correlation_id` (unknown, or settled already).
+    pub fn remote_report(
+        &mut self,
+        correlation_id: &str,
+        thread: &ThreadId,
+        terminal: bool,
+        now_ms: i64,
+    ) -> Option<RemoteSettled> {
+        let kind = if terminal {
+            RemoteReport::Result
+        } else {
+            RemoteReport::Progress
+        };
+        self.remote_report_as(correlation_id, thread, kind, now_ms)
+    }
+
+    /// [Self::remote_report] with what the report said: a result settles the work, a question
+    /// (`needs_input`) holds its lane on the waiting bound, progress on the silence bound.
+    pub fn remote_report_as(
+        &mut self,
+        correlation_id: &str,
+        thread: &ThreadId,
+        kind: RemoteReport,
+        now_ms: i64,
+    ) -> Option<RemoteSettled> {
+        let terminal = kind == RemoteReport::Result;
+        let i = self.entries.iter().position(|e| {
+            e.state == WorkState::Running
+                && e.remote
+                    .as_ref()
+                    .is_some_and(|r| r.correlations.iter().any(|c| c == correlation_id))
+        })?;
+        if terminal {
+            let e = self.entries.remove(i);
+            if let Some(id) = e.request_id {
+                self.remote_settled.push(id);
+                let over = self.remote_settled.len().saturating_sub(RUN_ENDS_MAX);
+                self.remote_settled.drain(..over);
+            }
+            return Some(RemoteSettled::Done(self.promote(&e.bot_id, now_ms)));
+        }
+        let e = &mut self.entries[i];
+        if e.thread_id.is_none() {
+            e.thread_id = Some(thread.clone());
+        }
+        e.last_progress_at_ms = e.last_progress_at_ms.max(now_ms);
+        e.stall_alerted = false;
+        // Only a result ends the wait: the peer sends no "answered" report, and progress may
+        // come while the question is still open (review R2).
+        if kind == RemoteReport::NeedsInput
+            && let Some(r) = e.remote.as_mut()
+        {
+            r.waiting_on_person = true;
+        }
+        Some(RemoteSettled::Alive)
+    }
+
+    /// The machine a live piece of work on `thread` was sent to (None: this machine's).
+    pub fn remote_host_of(&self, thread: &ThreadId) -> Option<String> {
+        self.entry_for_thread(thread)
+            .and_then(|e| e.remote.as_ref())
+            .map(|r| r.host.clone())
+    }
+
     /// A bot's worker the host saw running. Work the ledger reserved for this key takes it;
     /// otherwise it is tracked as new work (it still counts toward the fan-out window).
     pub fn observe_worker(
@@ -731,6 +1012,7 @@ impl WorkLedger {
                 stall_waited: false,
                 silent_alerted: false,
                 asks: BTreeMap::new(),
+                asks_unread: false,
                 run: None,
                 last_card_seq: 0,
                 report_checked_seq: 0,
@@ -741,10 +1023,13 @@ impl WorkLedger {
             return Observed::Known;
         }
         let key = normalize_work_key(work_key);
+        // Work held for another machine is not taken by a worker seen here: its lane waits for
+        // the peer's report.
         if let Some(e) = self.entries.iter_mut().find(|e| {
             &e.bot_id == bot
                 && e.work_key == key
                 && e.thread_id.is_none()
+                && e.remote.is_none()
                 && matches!(e.state, WorkState::Queued | WorkState::Running)
         }) {
             e.state = WorkState::Running;
@@ -778,10 +1063,12 @@ impl WorkLedger {
             stall_waited: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
+            asks_unread: false,
             run: None,
             last_card_seq: 0,
             report_checked_seq: 0,
             request_id: None,
+            remote: None,
         });
         match stopped {
             Some(until_ms) => Observed::StoppedAgain { until_ms },
@@ -887,10 +1174,12 @@ impl WorkLedger {
             stall_waited: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
+            asks_unread: false,
             run: Some(run),
             last_card_seq: 0,
             report_checked_seq: checked,
             request_id: None,
+            remote: None,
         });
     }
 
@@ -945,14 +1234,27 @@ impl WorkLedger {
 
     /// Set the worker's open asks to `open`: new ones start their clock at `now_ms`, closed
     /// ones are dropped. Returns whether anything changed.
+    ///
+    /// The stall clock stands still while any ask is open ([super::watchdog::scan]): the worker
+    /// waits on a person, however long they take (Akeru's SilenceWatchdog). A closed ask is the
+    /// person's answer, so it restarts the clock at `now_ms`: a worker answered after 20
+    /// minutes is not reported stalled the moment it resumes.
     pub fn sync_asks(&mut self, thread: &ThreadId, open: &[String], now_ms: i64) -> bool {
         let Some(i) = self.live_index(thread) else {
             return false;
         };
         let e = &mut self.entries[i];
+        let was_unread = std::mem::take(&mut e.asks_unread);
         let before = e.asks.len();
         e.asks.retain(|id, _| open.contains(id));
-        let mut changed = e.asks.len() != before;
+        // Asks that could not be read and are now gone were answered while unread.
+        let answered = e.asks.len() != before || (was_unread && open.is_empty());
+        if answered {
+            e.last_progress_at_ms = e.last_progress_at_ms.max(now_ms);
+            e.stall_alerted = false;
+            e.stall_waited = false;
+        }
+        let mut changed = answered || was_unread;
         for id in open {
             if !e.asks.contains_key(id) {
                 e.asks.insert(
@@ -966,6 +1268,15 @@ impl WorkLedger {
             }
         }
         changed
+    }
+
+    /// The worker's card shows open asks its fold could not give: hold its stall clock until a
+    /// read settles them ([Self::sync_asks]). Returns whether anything changed.
+    pub fn asks_unread(&mut self, thread: &ThreadId) -> bool {
+        let Some(i) = self.live_index(thread) else {
+            return false;
+        };
+        !std::mem::replace(&mut self.entries[i].asks_unread, true)
     }
 
     /// The worker's run ended. `reported` = its result reached the bot: the work is done and
@@ -982,6 +1293,7 @@ impl WorkLedger {
             e.state = WorkState::Ended;
             e.ended_at_ms.get_or_insert(now_ms);
             e.asks.clear();
+            e.asks_unread = false;
         }
         if held_lane {
             self.promote(&bot, now_ms)
@@ -1095,6 +1407,8 @@ pub struct Book {
     pub(crate) ledger: WorkLedger,
     /// Workers whose start is under way in this process ([LaneHold]); not stored.
     pub(crate) starting: BTreeMap<ThreadId, u32>,
+    /// Remote starts under way in this process, by request ([RemoteLaneHold]); not stored.
+    pub(crate) remote_starting: BTreeMap<String, u32>,
 }
 
 pub fn path(host: &Host) -> PathBuf {
@@ -1211,9 +1525,10 @@ pub(crate) static ADMISSION_ON: std::sync::LazyLock<
 > = std::sync::LazyLock::new(Default::default);
 
 /// Whether a bot's local child starts go through the ledger: only with the watchdog's switch
-/// (`GOAT2_BOT_WATCHDOG=1`), whose supervisor frees the lanes they hold.
+/// ([crate::core::HostOptions::bot_watchdog], `GOAT2_BOT_WATCHDOG`, on unless set to 0, false,
+/// off or no), whose supervisor frees the lanes they hold.
 pub(crate) fn admission_on(host: &Host) -> bool {
-    super::watchdog::enabled() || admission_on_in_test(host)
+    host.options().bot_watchdog || admission_on_in_test(host)
 }
 
 #[cfg(test)]
@@ -1396,83 +1711,138 @@ impl Drop for LaneHold {
     }
 }
 
-/// The ledger's decision for a local child start (`task.create` / `thread.start`) from a bot's
-/// own thread, keyed by the child's title (the key the supervisor tracks its worker under):
-/// `Ok(Some(hold))` starts it with a lane held, `Ok(None)` leaves the ledger out (switch off,
-/// not a bot's thread), `Err(answer)` starts nothing: queued (maxLanes FIFO), joined to the same
-/// work (JOINED_NOTE), stopped by the person within a day (STOPPED_AGAIN), runaway fan-out
-/// paused, or the ledger file could not be written (no decision kept). The request's durable
-/// key is its `clientRequestId`, so a retry, also after a restart, gets the same decision.
-pub(crate) fn admit_child_start(
+/// The bot whose thread `caller_thread` is and the durable key of its request, when its
+/// delegation goes through the ledger (switch on, a live bot's thread).
+fn ledger_caller(
     host: &Host,
     caller_thread: &ThreadId,
-    title: &str,
-    task: &str,
     client_request_id: Option<&str>,
-) -> Result<Option<LaneHold>, Box<crate::api::SurfaceResult>> {
-    use crate::api::{ErrorCode, SurfaceResult};
+) -> Option<(BotId, String)> {
     if !admission_on(host) {
-        return Ok(None);
+        return None;
     }
-    let Some(bot) =
-        super::registry::bot_of_thread(host, caller_thread).filter(|b| b.archived_at.is_none())
-    else {
-        return Ok(None);
-    };
+    let bot =
+        super::registry::bot_of_thread(host, caller_thread).filter(|b| b.archived_at.is_none())?;
     let request_id = client_request_id.map_or_else(
         || crate::util::new_id("req"),
         |key| format!("key:{caller_thread}:{key}"),
     );
+    Some((bot.bot_id, request_id))
+}
+
+/// The ledger's decision for one delegation of `bot` (request `request_id`), on this machine
+/// or on `remote_host`: `Ok(true)` holds a lane for it, `Ok(false)` (remote only) passes it
+/// through without one (a keyed retry of work whose worker is known or whose result already
+/// came: the peer answers it from its own record), `Err(answer)` starts nothing.
+///
+/// For remote work everything happens under one lock of the ledger: this call is counted as
+/// under way ([Book::remote_starting]) before the decision reads which starts are under way, so
+/// no other call can take over a start this one is about to use, and a call that ends without a
+/// lane gives its count back in the same lock ([Book::give_up_remote]).
+fn decide(
+    host: &Host,
+    bot: &BotId,
+    request_id: &str,
+    title: &str,
+    task: &str,
+    remote_host: Option<&str>,
+) -> Result<bool, Box<crate::api::SurfaceResult>> {
+    use crate::api::{ErrorCode, SurfaceResult};
     let req = WorkRequest {
-        bot_id: bot.bot_id.clone(),
+        bot_id: bot.clone(),
         work_key: title.to_owned(),
-        target_machine: None,
+        target_machine: remote_host.map(str::to_owned),
         task: task.to_owned(),
         origin: WorkOrigin::Bot,
         resume: false,
-        request_id: Some(request_id.clone()),
+        request_id: Some(request_id.to_owned()),
+        remote: remote_host.is_some(),
     };
     let now = super::watchdog::now_ms();
-    let admission = admit(host, req, now).map_err(|err| {
-        Box::new(SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "work_ledger_unavailable",
-            format!("the bot work ledger could not be written; nothing started: {err}"),
-            true,
-        ))
-    })?;
+    let remote = remote_host.is_some();
+    let (admission, existing_host) = {
+        let mut book = book(host);
+        if remote
+            && (book.ledger.remote_request_bound(bot, request_id)
+                || book.ledger.remote_request_settled(request_id))
+        {
+            return Ok(false);
+        }
+        if remote {
+            book.mark_remote(request_id);
+        }
+        // Remote starts a call here still holds are never presumed lost
+        // ([WorkLedger::request_with]).
+        let flying: std::collections::BTreeSet<String> =
+            book.remote_starting.keys().cloned().collect();
+        let mut next = book.ledger.clone();
+        let admission = next.request_with(req, now, |id| flying.contains(id));
+        if let Err(err) = next.save(&path(host)) {
+            if remote {
+                book.give_up_remote(host, bot, request_id, now);
+            }
+            return Err(Box::new(SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "work_ledger_unavailable",
+                format!("the bot work ledger could not be written; nothing started: {err}"),
+                true,
+            )));
+        }
+        book.ledger = next;
+        book.dirty = false;
+        if remote && !matches!(admission, Admission::Start { .. }) {
+            book.give_up_remote(host, bot, request_id, now);
+        }
+        let existing_host = match &admission {
+            Admission::JoinedNote {
+                existing_thread_id: Some(t),
+            } => book.ledger.remote_host_of(t),
+            _ => None,
+        };
+        (admission, existing_host)
+    };
     let key = normalize_work_key(title);
     let quoted = serde_json::to_string(&key).unwrap_or_default();
+    let again = match remote_host {
+        Some(machine) => format!(
+            "call task.create again with title {quoted} and host {}",
+            serde_json::to_string(machine).unwrap_or_default()
+        ),
+        None => format!("call task.create again with title {quoted}"),
+    };
     let answer = match admission {
-        Admission::Start { .. } => {
-            return Ok(Some(LaneHold {
-                host: host.clone(),
-                bot: bot.bot_id,
-                request_id,
-                child: None,
-                admitted: true,
-                sending: false,
-                settled: false,
-            }));
-        }
+        Admission::Start { .. } => return Ok(true),
         Admission::Queued { position } => SurfaceResult::ok(serde_json::json!({
             "admission": "QUEUED",
             "workKey": key,
             "position": position,
             "next": format!(
-                "Every lane of this bot is busy: nothing started and this work waits in its queue (position {position}). GOAT wakes this thread when a lane is free; then call task.create again with title {quoted}."
+                "Every lane of this bot is busy: nothing started and this work waits in its queue (position {position}). GOAT wakes this thread when a lane is free; then {again}."
             ),
         })),
         Admission::JoinedNote {
             existing_thread_id: Some(existing),
-        } => SurfaceResult::ok(serde_json::json!({
-            "admission": "JOINED_NOTE",
-            "workKey": key,
-            "existingThreadId": existing,
-            "next": format!(
-                "Thread {existing} already runs this work: nothing new started. Send what this request adds to {existing} with thread.send."
-            ),
-        })),
+        } => match existing_host {
+            Some(machine) => SurfaceResult::ok(serde_json::json!({
+                "admission": "JOINED_NOTE",
+                "workKey": key,
+                "existingThreadId": existing,
+                "host": machine,
+                "next": format!(
+                    "Thread {existing} on {} already runs this work: nothing new started. Send what this request adds to {existing} with thread.send (host {}).",
+                    serde_json::to_string(&machine).unwrap_or_default(),
+                    serde_json::to_string(&machine).unwrap_or_default()
+                ),
+            })),
+            None => SurfaceResult::ok(serde_json::json!({
+                "admission": "JOINED_NOTE",
+                "workKey": key,
+                "existingThreadId": existing,
+                "next": format!(
+                    "Thread {existing} already runs this work: nothing new started. Send what this request adds to {existing} with thread.send."
+                ),
+            })),
+        },
         Admission::JoinedNote {
             existing_thread_id: None,
         } => SurfaceResult::ok(serde_json::json!({
@@ -1500,6 +1870,236 @@ pub(crate) fn admit_child_start(
         ),
     };
     Err(Box::new(answer))
+}
+
+/// The ledger's decision for a local child start (`task.create` / `thread.start`) from a bot's
+/// own thread, keyed by the child's title (the key the supervisor tracks its worker under):
+/// `Ok(Some(hold))` starts it with a lane held, `Ok(None)` leaves the ledger out (switch off,
+/// not a bot's thread), `Err(answer)` starts nothing: queued (maxLanes FIFO), joined to the same
+/// work (JOINED_NOTE), stopped by the person within a day (STOPPED_AGAIN), runaway fan-out
+/// paused, or the ledger file could not be written (no decision kept). The request's durable
+/// key is its `clientRequestId`, so a retry, also after a restart, gets the same decision.
+pub(crate) fn admit_child_start(
+    host: &Host,
+    caller_thread: &ThreadId,
+    title: &str,
+    task: &str,
+    client_request_id: Option<&str>,
+) -> Result<Option<LaneHold>, Box<crate::api::SurfaceResult>> {
+    let Some((bot, request_id)) = ledger_caller(host, caller_thread, client_request_id) else {
+        return Ok(None);
+    };
+    decide(host, &bot, &request_id, title, task, None)?;
+    Ok(Some(LaneHold {
+        host: host.clone(),
+        bot,
+        request_id,
+        child: None,
+        admitted: true,
+        sending: false,
+        settled: false,
+    }))
+}
+
+/// A lane of the bot's ledger held by one `task.create` on another machine
+/// ([admit_remote_start]). Its worker never has a card here, so the lane is settled by the call
+/// and then by the peer's reports:
+/// - dropped or [RemoteLaneHold::failed] before [RemoteLaneHold::sending] (refused, unreachable,
+///   cancelled before the launch frame left), or [RemoteLaneHold::failed] after it (the peer
+///   refused: nothing started there): the lane is freed at once, unless an earlier frame of the
+///   same request may have started the work, or another call of the same request still holds it
+///   (calls of one request are counted while under way, [Book::remote_starting], and only the
+///   last one frees the lane);
+/// - [RemoteLaneHold::started]: the peer runs it; its result report frees the lane
+///   ([remote_reported]);
+/// - dropped after [RemoteLaneHold::sending] (the reply was lost, the outcome is unknown, as
+///   GOAT 1 `ChannelChildWork.ts` markUnknown): the lane stays held; a report naming the frame
+///   settles it, and a silence of `remote_silence_ms` frees it ([super::watchdog::scan]).
+///
+/// A keyed retry of a request whose remote worker is known, or whose result already came here
+/// ([WorkLedger::remote_settled]), gets a hold that is not `admitted`: it changes nothing (the
+/// peer answers the retry from its own record).
+pub(crate) struct RemoteLaneHold {
+    host: Host,
+    bot: BotId,
+    request_id: String,
+    /// The correlation id of the frame this call sent (None: none left yet).
+    sent: Option<String>,
+    /// Holds (and counts in [Book::remote_starting]) a lane of the ledger.
+    admitted: bool,
+    settled: bool,
+}
+
+impl Book {
+    fn mark_remote(&mut self, request_id: &str) {
+        *self
+            .remote_starting
+            .entry(request_id.to_owned())
+            .or_default() += 1;
+    }
+
+    /// Unmark one call of the request; returns whether it was the only one under way.
+    fn unmark_remote(&mut self, request_id: &str) -> bool {
+        let Some(n) = self.remote_starting.get_mut(request_id) else {
+            return true;
+        };
+        let alone = *n <= 1;
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            self.remote_starting.remove(request_id);
+        }
+        alone
+    }
+
+    /// A call of remote request `request_id` ends without using its lane (refused, no frame
+    /// sent): its count goes, and when it was the last call under way a lane its request holds
+    /// with nothing sent is freed ([WorkLedger::abandon_remote]).
+    fn give_up_remote(&mut self, host: &Host, bot: &BotId, request_id: &str, now_ms: i64) {
+        let alone = self.unmark_remote(request_id);
+        let before = self.ledger.entries.len();
+        if let Some(p) = self
+            .ledger
+            .abandon_remote(bot, request_id, None, alone, now_ms)
+        {
+            super::watchdog::enqueue_promotion(&mut self.ledger, p, now_ms);
+        }
+        if self.ledger.entries.len() != before {
+            self.write(host);
+        }
+    }
+}
+
+impl RemoteLaneHold {
+    /// The launch frame `correlation_id` is about to leave. It is written first, so a
+    /// report that arrives before the reply, or after a restart, finds its work. When it cannot
+    /// be written the frame must not leave (Err): nothing could settle what it starts.
+    pub(crate) fn sending(&mut self, correlation_id: &str) -> Result<(), String> {
+        if self.admitted {
+            let (bot, request_id) = (&self.bot, self.request_id.as_str());
+            change(&self.host, |l| {
+                l.remote_sending(bot, request_id, correlation_id)
+            })
+            .map_err(|err| err.to_string())??;
+        }
+        self.sent = Some(correlation_id.to_owned());
+        Ok(())
+    }
+
+    /// The peer started the work: worker `thread`, reports under `correlation_id` (on a replay
+    /// of the request, the first frame's). The lane stays held until a report of it settles it
+    /// or the silence bound frees it: an answer alone never proves the work ended.
+    pub(crate) fn started(mut self, correlation_id: &str, thread: Option<&ThreadId>) {
+        self.settled = true;
+        if !self.admitted {
+            return;
+        }
+        let now = super::watchdog::now_ms();
+        let mut book = book(&self.host);
+        book.unmark_remote(&self.request_id);
+        let (bot, request_id) = (&self.bot, self.request_id.as_str());
+        book.ledger
+            .remote_started(bot, request_id, correlation_id, thread, now);
+        book.write(&self.host);
+    }
+
+    /// Nothing started on the peer for this call (it refused the frame, or none left).
+    pub(crate) fn failed(mut self) {
+        self.settled = true;
+        self.release();
+    }
+
+    fn release(&self) {
+        if !self.admitted {
+            return;
+        }
+        let now = super::watchdog::now_ms();
+        let mut book = book(&self.host);
+        let alone = book.unmark_remote(&self.request_id);
+        let (bot, request_id) = (&self.bot, self.request_id.as_str());
+        if let Some(p) =
+            book.ledger
+                .abandon_remote(bot, request_id, self.sent.as_deref(), alone, now)
+        {
+            super::watchdog::enqueue_promotion(&mut book.ledger, p, now);
+        }
+        book.write(&self.host);
+    }
+}
+
+impl Drop for RemoteLaneHold {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        if self.sent.is_some() {
+            if self.admitted {
+                book(&self.host).unmark_remote(&self.request_id);
+                tracing::debug!(bot = %self.bot, "remote bot work launched with no answer; its lane waits for the peer's report or the silence bound");
+            }
+            return;
+        }
+        self.release();
+    }
+}
+
+/// The ledger's decision for a bot's `task.create` on another machine (`remote_host`), with
+/// the answers of [admit_child_start]: `Ok(Some(hold))` sends it with a lane held
+/// ([RemoteLaneHold]), `Ok(None)` leaves the ledger out, `Err(answer)` sends nothing.
+pub(crate) fn admit_remote_start(
+    host: &Host,
+    caller_thread: &ThreadId,
+    title: &str,
+    task: &str,
+    client_request_id: Option<&str>,
+    remote_host: &str,
+) -> Result<Option<RemoteLaneHold>, Box<crate::api::SurfaceResult>> {
+    let Some((bot, request_id)) = ledger_caller(host, caller_thread, client_request_id) else {
+        return Ok(None);
+    };
+    // Counted as under way and decided under one lock of the ledger ([decide]).
+    let admitted = decide(host, &bot, &request_id, title, task, Some(remote_host))?;
+    Ok(Some(RemoteLaneHold {
+        host: host.clone(),
+        bot,
+        request_id,
+        sent: None,
+        admitted,
+        settled: false,
+    }))
+}
+
+/// Hook (a peer's report reached this host, its correlation and peer checked,
+/// [crate::mcp::remote_dispatch]): settle the bot's remote work it names. A result
+/// (`completed` / `failed`, the worker's own `origin.report` or the run-end report the peer
+/// sends for it) frees the work's lane; progress and questions restart its silence clock.
+pub(crate) fn remote_reported(
+    host: &Host,
+    correlation_id: &str,
+    remote_thread: &ThreadId,
+    status: crate::api::OriginReportStatus,
+) {
+    use crate::api::OriginReportStatus;
+    let kind = match status {
+        OriginReportStatus::Completed | OriginReportStatus::Failed => RemoteReport::Result,
+        OriginReportStatus::NeedsInput => RemoteReport::NeedsInput,
+        OriginReportStatus::Progress => RemoteReport::Progress,
+    };
+    let now = super::watchdog::now_ms();
+    let mut book = book(host);
+    match book
+        .ledger
+        .remote_report_as(correlation_id, remote_thread, kind, now)
+    {
+        None => {}
+        // A sign of life: written with the next tick, as a card's progress is.
+        Some(RemoteSettled::Alive) => book.dirty = true,
+        Some(RemoteSettled::Done(promotion)) => {
+            if let Some(p) = promotion {
+                super::watchdog::enqueue_promotion(&mut book.ledger, p, now);
+            }
+            book.write(host);
+        }
+    }
 }
 
 /// A keyed retry that finds its child made but never sent its task (a crash or a cancelled call

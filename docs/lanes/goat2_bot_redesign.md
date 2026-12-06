@@ -91,16 +91,25 @@ first, never which model answers.
 
 All blockers below must be resolved before enabling the corresponding switch by default.
 
-### `GOAT2_BOT_WATCHDOG=1` (default off)
+### `GOAT2_BOT_WATCHDOG` (default on since Wave 6)
 
-The gate runs from `crates/goat2-host-core/src/bot/mod.rs:90` to
-`watchdog.rs:1057-1061`, with related checks at `watchdog.rs:37` and
-`watchdog.rs:355-357`. The line references below describe the S3b slice as it
-was queued (landed as `357d3c2ee71`).
+W6-Watchdog-Default-On (`goat2_w6_watchdog_default_on`) turns the switch on by
+default. `HostOptions::bot_watchdog` (`crates/goat2-host-core/src/core/mod.rs`)
+reads `GOAT2_BOT_WATCHDOG` once when the host starts. The watchdog is on when the
+variable is unset or has any other value; only `0`, `false`, `off` or `no` (any
+case) turns it off. That is the kill switch: with it off, a bot's delegation skips
+the work ledger and no supervisor runs (`watchdog::switch_on`, `watchdog::start`).
 
-All three blockers below are resolved by W3b-Watchdog-Blockers (`81c7169a358`).
-What remains is the post-merge run on macOS and Linux; the switch stays off until
-both confirm them.
+The line references in blockers 1-3 describe the S3b slice as it was queued
+(landed as `357d3c2ee71`). W3b-Watchdog-Blockers (`81c7169a358`) resolved all
+three for local children, and Wave 6 closes the remote gap (item 4). Post-merge
+watch: one macOS and one Linux run of `goat2-host-core` and `goat2-host` with the
+variable unset.
+
+Default on also turns on the P7 stall notice to the person (`64f9025ecf`,
+`host_status.botStallAlerts`, now read from `HostOptions::bot_watchdog`). Its
+open P2s from that lane (Slack-origin stalls, a stale-notice race) are live
+from now on.
 
 1. Resolved. In `crates/goat2-host-core/src/bot/watchdog.rs:438-443`, `report_seen`
    checks only `!f.running_child_ids.contains(&card.id)` for registered
@@ -122,6 +131,110 @@ both confirm them.
    `task.create` on another machine is not admitted, because its worker has no
    local card for the supervisor to free its lane. Admitting remote work needs
    end tracking from the remote report first.
+4. Resolved (Wave 6). A bot's `task.create` on another machine goes through
+   `work_ledger::admit_remote_start`, with the same answers as local work
+   (maxLanes FIFO, JOINED_NOTE, STOPPED_AGAIN, fan-out pause). Queued and joined
+   answers name the host. The entry is marked remote (`WorkEntry.remote`) and
+   records the correlation id of each launch frame before the frame leaves. If
+   that write fails, the frame does not leave. No recorded correlation is ever
+   dropped: once 8 frames of one piece of work are unanswered, further frames
+   are refused until a report settles it. Admission, the count of calls under
+   way and the write all happen under one lock of the ledger. Its lane is
+   settled this way:
+   - Nothing sent (refused before dialing, handshake failed, call cancelled): the
+     lane is freed at once. Calls of one request that run at the same time are
+     counted, and only the last one frees the lane.
+   - The peer refused the frame: the lane is freed at once, unless an earlier frame
+     of the same request may still have started the work.
+   - The frame was sent and the answer was lost: the lane stays held (outcome
+     unknown). A later call for the same work joins it. It never takes the lane
+     over, so the 15-minute "lost start" reclaim applies only when nothing was
+     sent and no call still holds the start.
+   - A keyed retry of a request whose result already reached this host (a
+     durable receipt, `WorkLedger::remote_settled`) takes no lane: the peer
+     answers it from its record. Any other replay holds its lane until a report
+     or the silence bound, because an answer alone never proves the work ended.
+   - A report from the peer, checked against the correlation and the peer
+     (`remote_dispatch::handle_deliver_origin_report` →
+     `work_ledger::remote_reported`): `completed` or `failed` frees the lane
+     and promotes the queue. This covers the worker's own `origin.report` and the
+     report the peer sends at each run end. `progress` and `needs_input` restart
+     the silence clock.
+   - No report for `remote_silence_ms` (default 4 h, `DEFAULT_REMOTE_SILENCE_MS`,
+     kept in the stored `WorkConfig`): `watchdog::scan` frees the lane, wakes
+     the bot once with `REMOTE_SILENT` and promotes the queue. The alert tells the
+     bot to check the worker with `thread.status` and the host. A promoted remote
+     piece the bot never started is freed after the same bound.
+
+   A remote worker has no card on this machine. So it never gets a STALLED alert,
+   reconcile never treats it as a deleted thread, and a local worker with the same
+   title never takes its lane. Known limits:
+   - A run the bot starts later on the same remote worker (`thread.send` with
+     `host`) is not admitted.
+   - A peer that stays offline holds one lane for at most the silence bound. A
+     worker whose peer reported `needs_input` waits on a person: its lane is held
+     for `remote_wait_ms` (default 72 h, `DEFAULT_REMOTE_WAIT_MS`) instead, until
+     the work's result (`RemoteWatch.waiting_on_person`, Wave 6 review R1 P1). A
+     later progress report does not end the wait, because the peer sends no
+     "answered" report and progress may come while the question is still open
+     (review R2). After the waiting bound the lane is freed as the dead-peer
+     valve, and the REMOTE_SILENT notice says the worker may still be waiting
+     and to check it before starting the same work again. Follow-up: a peer
+     "request resolved" report would let the host end the wait exactly.
+   - `thread.launch` on another machine is not admitted (the same as local
+     `thread.launch`).
+
+   Tests: `work_ledger_tests.rs` (remote_work_holds_its_lane_until_its_peers_result,
+   a_remote_launch_that_never_started_frees_its_lane_at_once,
+   silent_remote_work_gives_its_lane_back_after_the_silence_bound,
+   the_watchdog_is_on_unless_explicitly_turned_off,
+   a_remote_lane_is_settled_by_the_launch_and_then_by_the_peers_reports) and the
+   two-host loopback `crates/goat2-host/tests/remote_dispatch_pen2/bot_remote_lanes.rs`.
+5. Resolved (Wave 6). A worker waiting on a person is never reported stalled
+   (Akeru's `SilenceWatchdog` pattern). While the worker has an open approval,
+   question, decision, secret, sign-in or handoff request, `watchdog::scan`
+   holds its 20-minute stall clock. The answer restarts the clock at the moment
+   it is given (`WorkLedger::sync_asks`). Before this, an answer that came after
+   more than 20 minutes raised a false `no_progress` stall on the next tick,
+   unless a new card version happened to arrive first. An ask still unanswered
+   after 30 minutes is escalated as before (`OrphanedAsk`). Test:
+   `a_worker_waiting_on_a_person_past_20_minutes_is_not_stalled_but_a_silent_one_is`.
+   A worker whose card shows open asks but whose fold cannot be read is marked
+   `asks_unread` and is not reported stalled until a read settles its asks; a read
+   failure is never taken as the answer. Remote workers: see item 4 (`needs_input`
+   holds the lane on the waiting bound).
+
+### `GOAT2_BOT_PROPOSALS` (default on since Wave 6)
+
+`HostOptions::bot_proposals_enabled` reads `GOAT2_BOT_PROPOSALS` once when the
+host starts (`bot::proposals::switch_on`). Unset or any other value means on;
+`0`, `false`, `off` or `no` is the kill switch, the same reading as
+`GOAT2_BOT_WATCHDOG`.
+
+Before default on, the accept could strand a proposal. `resolve` saves the
+proposal as accepted before it creates the bot, so a crash or a failed write
+between the two left the proposal accepted with no bot. A retry then answered
+"accepted bot not found", dismiss was refused and the list hid the proposal.
+Now the accepting write also sets a durable `creating` mark on the entry, and
+the mark is cleared once the bot is saved. Either of two paths finishes a
+marked entry: the next accept, or any sweep (the expiry tick, list or
+propose). Both create the bot under its fixed id, which reuses an existing bot
+or thread card, so a retry never makes a duplicate. A bot deleted after a
+finished accept stays deleted. Tests (`crates/goat2-host/tests/bot_runtime.rs`):
+`stranded_accepted_proposal_is_finished_by_a_fresh_accept`,
+`stranded_accepted_proposal_is_finished_after_restart_without_a_retry`,
+`deleted_accepted_proposal_bot_is_not_recreated`.
+
+If the write that clears the mark fails after the bot was made, the mark stays
+set. Deleting the bot first clears the mark under the proposals lock
+(`proposals::forget_creation`, called by `delete_bot`), and the delete is
+refused if that write fails, so a later sweep never makes a deleted bot again
+(`a_deleted_proposal_bot_is_not_recreated_from_a_mark_left_set`).
+
+Known limit: a store written before the mark existed can hold an accept stranded
+by an earlier crash. On disk it looks the same as an accepted proposal whose bot
+the person deleted (deletion keeps the thread card), so it is left as it is.
+Only hosts that ran with `GOAT2_BOT_PROPOSALS=1` before Wave 6 can have one.
 
 ### `GOAT2_POOL=1` (default off)
 

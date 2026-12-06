@@ -724,6 +724,11 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
         ));
     }
 
+    // An accepted proposal still marked as making this bot would make it again after the delete.
+    super::proposals::forget_creation(host, bot_id)
+        .await
+        .map_err(|e| command_error(Reason::Internal, e))?;
+
     let thread_id = bot.session_thread_id.clone();
 
     // Defensive check: never delete while a run is still active on the bot's session thread.
