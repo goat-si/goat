@@ -19521,7 +19521,7 @@ select.select([sys.stdin], [], [], 60)
         };
         let desk = Arc::new(Desk::default());
         *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
-        let engine = CuaAppEngine::new(Some(launch.clone()), Some(launch), desk.clone())
+        let engine = CuaAppEngine::new(Some(launch.clone()), Some(launch.clone()), desk.clone())
             .with_transport_override(DriverTransport::EmbeddedDaemon);
 
         // Cross-OS readiness must NOT return "macOS for now" when a direct transport is configured.
