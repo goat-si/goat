@@ -319,50 +319,83 @@ pub async fn acp_initialize_only(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), false);
     let mut child = crate::process::spawn_retrying_text_busy(&mut command)
         .map_err(|e| format!("spawn: {e}"))?;
-    let mut stdin = child.stdin.take().ok_or("no stdin")?;
-    let stdout = child.stdout.take().ok_or("no stdout")?;
-    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params});
-    stdin
-        .write_all(format!("{request}\n").as_bytes())
-        .await
-        .map_err(|e| format!("write: {e}"))?;
-    stdin.flush().await.map_err(|e| format!("write: {e}"))?;
-    let mut reader = tokio::io::BufReader::new(stdout);
-    while let Some(line) = crate::engine::read_frame(&mut reader)
-        .await
-        .map_err(|e| format!("read: {e}"))?
-    {
-        let Ok(message) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        if message.get("id") != Some(&json!(1)) || message.get("method").is_some() {
-            continue;
+    let mut group = crate::probe::support::GroupGuard::new(child.id());
+    let init_result = async {
+        let mut stdin = child.stdin.take().ok_or_else(|| "no stdin".to_owned())?;
+        let stdout = child.stdout.take().ok_or_else(|| "no stdout".to_owned())?;
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params});
+        stdin
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .map_err(|e| format!("write: {e}"))?;
+        stdin.flush().await.map_err(|e| format!("write: {e}"))?;
+        let mut reader = tokio::io::BufReader::new(stdout);
+        while let Some(line) = crate::engine::read_frame(&mut reader)
+            .await
+            .map_err(|e| format!("read: {e}"))?
+        {
+            let Ok(message) = serde_json::from_str::<Value>(line.trim()) else {
+                continue;
+            };
+            if message.get("id") != Some(&json!(1)) || message.get("method").is_some() {
+                continue;
+            }
+            if let Some(error) = message.get("error") {
+                return Err(format!("initialize: {error}"));
+            }
+            let result = message.get("result").cloned().unwrap_or(Value::Null);
+            let init = crate::wire::InitializeInfo::from_value(&result);
+            if let Some(message) = crate::engine::unsupported_protocol_version(&init) {
+                return Err(message);
+            }
+            return Ok(Some(result));
         }
-        if let Some(error) = message.get("error") {
-            return Err(format!("initialize: {error}"));
-        }
-        let result = message.get("result").cloned().unwrap_or(Value::Null);
-        let init = crate::wire::InitializeInfo::from_value(&result);
-        if let Some(message) = crate::engine::unsupported_protocol_version(&init) {
-            return Err(message);
-        }
-        return Ok(result);
+        Ok(None)
     }
-    let exit_detail = match tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
-        Ok(Ok(status)) => Some(status.to_string()),
-        _ => None,
-    };
-    match exit_detail {
-        Some(status) => Err(format!(
-            "the agent exited before answering initialize ({status})"
-        )),
-        None => Err("the agent closed stdout before answering initialize".into()),
+    .await;
+    match init_result {
+        Ok(Some(result)) => {
+            group.kill_now();
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+            Ok(result)
+        }
+        Err(error) => {
+            group.kill_now();
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+            Err(error)
+        }
+        Ok(None) => {
+            let exit_detail = match tokio::time::timeout(Duration::from_millis(500), child.wait())
+                .await
+            {
+                Ok(Ok(status)) => {
+                    group.disarm();
+                    Some(status.to_string())
+                }
+                _ => {
+                    group.kill_now();
+                    let _ = child.start_kill();
+                    let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+                    None
+                }
+            };
+            match exit_detail {
+                Some(status) => Err(format!(
+                    "the agent exited before answering initialize ({status})"
+                )),
+                None => Err("the agent closed stdout before answering initialize".into()),
+            }
+        }
     }
 }
 
@@ -917,5 +950,83 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":3}}'"#;
             error.contains("exited before answering initialize") && error.contains("42"),
             "{error}"
         );
+    }
+
+    /// Wave 10 P2-2: timing out / cancelling `acp_initialize_only` kills grandchildren in the
+    /// child's process group instead of orphaning them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn initialize_probe_timeout_kills_grandchild_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let held = dir.path().join("held");
+        for p in [&ready, &held] {
+            let cpath = std::ffi::CString::new(p.display().to_string()).unwrap();
+            // SAFETY: valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        }
+        let reader_task = {
+            let held = held.clone();
+            tokio::task::spawn_blocking(move || std::fs::File::open(held).unwrap())
+        };
+        let pid_task = {
+            let ready = ready.clone();
+            tokio::task::spawn_blocking(move || std::fs::read_to_string(ready).unwrap())
+        };
+        let script = format!(
+            "sh -c 'exec 3>\"$1\"; echo $$ > \"$2\"; exec sleep 1000' sh '{}' '{}' &\nexec sleep 1000\n",
+            held.display(),
+            ready.display(),
+        );
+        let env: BTreeMap<String, String> =
+            [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
+        // Wait until the grandchild is definitely spawned and holding `held`, then drop the probe
+        // future (simulating timeout / cancellation).
+        let (pid, mut reader) = {
+            let args = ["-c".to_owned(), script];
+            let probe = acp_initialize_only(
+                Path::new("/bin/sh"),
+                &args,
+                &env,
+                None,
+                grok_initialize_params(),
+            );
+            tokio::pin!(probe);
+            let mut pid: Option<i32> = None;
+            let mut reader: Option<std::fs::File> = None;
+            let result = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::select! {
+                    res = &mut probe => Some(res),
+                    (p, r) = async {
+                        let p = pid_task.await.unwrap();
+                        let r = reader_task.await.unwrap();
+                        (p, r)
+                    } => {
+                        pid = Some(p.trim().parse().unwrap());
+                        reader = Some(r);
+                        None
+                    }
+                }
+            })
+            .await
+            .expect("grandchild should spawn promptly");
+            assert!(result.is_none(), "probe unexpectedly returned early");
+            (
+                pid.expect("grandchild pid"),
+                reader.expect("held fifo reader"),
+            )
+        };
+        let gone = tokio::task::spawn_blocking(move || {
+            let mut rest = Vec::new();
+            std::io::Read::read_to_end(&mut reader, &mut rest).unwrap();
+        });
+        if tokio::time::timeout(Duration::from_secs(2), gone)
+            .await
+            .is_err()
+        {
+            // SAFETY: clean up leaked grandchild so the blocked reader returns.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("acp_initialize_only grandchild {pid} survived probe cancellation");
+        }
     }
 }

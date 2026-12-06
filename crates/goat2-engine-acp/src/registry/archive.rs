@@ -19,6 +19,8 @@ pub const MAX_ARCHIVE_LISTING_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_EXTRACTED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// GOAT 2: the most entries an archive may hold (final review 6 finding C1).
 pub const MAX_ARCHIVE_ENTRIES: usize = 200_000;
+/// Maximum byte length of a ZIP symlink target path.
+const MAX_SYMLINK_TARGET_BYTES: u64 = 64 * 1024;
 
 /// How far listing and extraction go before the archive is refused with
 /// [io::ErrorKind::FileTooLarge].
@@ -338,10 +340,24 @@ fn extract_into(
                 let mode = entry.unix_mode();
                 let is_link = mode.is_some_and(|m| m & 0o170000 == 0o120000);
                 if is_link {
-                    let mut link = String::new();
-                    (&mut entry)
-                        .take(size.min(64 * 1024))
-                        .read_to_string(&mut link)?;
+                    if size > MAX_SYMLINK_TARGET_BYTES {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "archive symlink target is too large",
+                        ));
+                    }
+                    let mut link_bytes = Vec::new();
+                    (&mut entry).take(size + 1).read_to_end(&mut link_bytes)?;
+                    if link_bytes.len() as u64 > size {
+                        return Err(too_large());
+                    }
+                    let link = String::from_utf8(link_bytes).map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "archive symlink target is not valid UTF-8",
+                        )
+                    })?;
+                    validate_zip_symlink_target(destination, &target, &link)?;
                     let _ = fs::remove_file(&target);
                     #[cfg(unix)]
                     std::os::unix::fs::symlink(&link, &target)?;
@@ -369,6 +385,54 @@ fn extract_into(
             Ok(())
         }
     }
+}
+
+/// Reject a ZIP symlink whose target is empty, contains NUL bytes, is absolute or drive-qualified,
+/// or lexically climbs out of `destination` at any point. Valid in-tree relative symlinks (such as
+/// `bin/tool -> ../lib/tool`) are allowed.
+fn validate_zip_symlink_target(destination: &Path, target: &Path, link: &str) -> io::Result<()> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "archive symlink target escapes the destination",
+        )
+    };
+    if link.is_empty() || link.contains('\0') {
+        return Err(invalid());
+    }
+    let bytes = link.as_bytes();
+    if Path::new(link).is_absolute()
+        || link.starts_with('/')
+        || link.starts_with('\\')
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+    {
+        return Err(invalid());
+    }
+    let relative_target = target.strip_prefix(destination).map_err(|_| invalid())?;
+    let mut resolved: Vec<&std::ffi::OsStr> = Vec::new();
+    if let Some(parent) = relative_target.parent() {
+        for component in parent.components() {
+            match component {
+                std::path::Component::Normal(part) => resolved.push(part),
+                _ => return Err(invalid()),
+            }
+        }
+    }
+    for component in Path::new(link).components() {
+        match component {
+            std::path::Component::Prefix(_) | std::path::Component::RootDir => {
+                return Err(invalid());
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if resolved.pop().is_none() {
+                    return Err(invalid());
+                }
+            }
+            std::path::Component::Normal(part) => resolved.push(part),
+        }
+    }
+    Ok(())
 }
 
 /// Create `target` and its missing parents under `destination`, refusing to pass through any
@@ -751,5 +815,60 @@ pub(crate) mod tests {
         assert_eq!(names, [" bin ", "dir\\name"]);
         assert_eq!(fs::read(out.join(" bin ").join("agent ")).unwrap(), b"a");
         assert_eq!(fs::read(out.join("dir\\name")).unwrap(), b"b");
+    }
+
+    /// Wave 10 P2-3: ZIP symlink targets must stay lexically contained inside `destination`:
+    /// absolute targets, relative escapes, Windows drive-letter prefixes, and NUL bytes are
+    /// rejected with `InvalidData`, while valid in-tree relative symlinks succeed.
+    #[test]
+    fn zip_symlink_rejects_absolute_and_relative_escapes_and_allows_in_tree_relative() {
+        let dir = tempfile::tempdir().unwrap();
+        for (label, entry_name, link_target) in [
+            ("absolute", "evil_abs", &b"/etc/passwd"[..]),
+            ("relative-escape", "sub/evil_rel", &b"../../outside"[..]),
+            ("root-parent-escape", "evil_parent", &b"../outside"[..]),
+            ("nul-byte", "evil_nul", &b"lib/tool\0extra"[..]),
+            ("windows-drive", "evil_drive", &b"C:\\Windows\\System32"[..]),
+            ("empty-link", "evil_empty", &b""[..]),
+        ] {
+            let zip = dir.path().join(format!("{label}.zip"));
+            fs::write(&zip, zip_bytes(&[(entry_name, link_target, 0o120777)])).unwrap();
+            let out = tempfile::tempdir_in(dir.path()).unwrap();
+            let err = extract(ArchiveKind::Zip, &zip, out.path())
+                .expect_err(&format!("{label} symlink must be rejected"));
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::InvalidData,
+                "{label}: expected InvalidData, got {err:?}"
+            );
+            assert!(
+                is_empty_dir(out.path()),
+                "{label}: destination must be emptied on failure"
+            );
+        }
+
+        // Valid in-tree relative symlink (`bin/tool -> ../lib/tool`) must still extract cleanly.
+        let ok_zip = dir.path().join("valid-rel.zip");
+        fs::write(
+            &ok_zip,
+            zip_bytes(&[
+                ("lib/tool", b"#!/bin/sh\necho ok\n", 0o755),
+                ("bin/tool", b"../lib/tool", 0o120777),
+            ]),
+        )
+        .unwrap();
+        let out = tempfile::tempdir_in(dir.path()).unwrap();
+        extract(ArchiveKind::Zip, &ok_zip, out.path()).unwrap();
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                fs::read_link(out.path().join("bin/tool")).unwrap(),
+                Path::new("../lib/tool")
+            );
+            assert_eq!(
+                fs::read(out.path().join("bin/tool")).unwrap(),
+                b"#!/bin/sh\necho ok\n"
+            );
+        }
     }
 }

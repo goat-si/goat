@@ -15,13 +15,14 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use goat2_contracts::{
     CredentialOwner, ProviderAuthMethod, ProviderAuthMethodType, ProviderAuthPhase,
     ProviderAuthResponse, ProviderAuthState, ProviderSetup,
 };
 use goat2_engine_api::{EngineError, ProviderTarget};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use super::antigravity::AntigravityInstallation;
@@ -55,6 +56,69 @@ const LOGOUT_FAILED: &str = "Antigravity sign-out failed. Try again.";
 const SIGNED_OUT: &str = "Signed out of Google.";
 /// The longest stdout line read while waiting for the link (v1 16384 per line).
 const MAX_LINE: usize = 16_384;
+/// Maximum wait for `agy acp --login` to emit the Google sign-in URL on stdout.
+const CODE_LOGIN_URL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum wait for `agy acp --login` to finish exchanging the code and exit after stdin closes.
+const CODE_LOGIN_EXIT_TIMEOUT: Duration = Duration::from_secs(60);
+const CODE_LOGIN_TIMED_OUT: &str = "Antigravity sign-in timed out. Start sign-in again.";
+
+#[derive(Debug, PartialEq, Eq)]
+enum CappedLine {
+    Line(String),
+    TooLong,
+    Eof,
+}
+
+/// Read one `\n`-terminated line up to `max_bytes` without allocating past `max_bytes`.
+/// Returns `CappedLine::TooLong` as soon as more than `max_bytes` arrive before a newline (even
+/// when no newline is ever sent), keeping memory strictly bounded.
+async fn read_capped_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<CappedLine> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(CappedLine::Eof);
+            }
+            if buf.len() > max_bytes {
+                return Ok(CappedLine::TooLong);
+            }
+            return Ok(CappedLine::Line(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        if let Some(nl) = available.iter().position(|&b| b == b'\n') {
+            let mut content = &available[..nl];
+            if content.last() == Some(&b'\r') {
+                content = &content[..content.len() - 1];
+            } else if nl == 0 && buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            if buf.len() + content.len() > max_bytes {
+                reader.consume(nl + 1);
+                return Ok(CappedLine::TooLong);
+            }
+            buf.extend_from_slice(content);
+            reader.consume(nl + 1);
+            return Ok(CappedLine::Line(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        // Allow one extra trailing `\r` in case the next chunk begins with `\n` (`\r\n` split).
+        let limit = if available.last() == Some(&b'\r') {
+            max_bytes + 1
+        } else {
+            max_bytes
+        };
+        if buf.len() + available.len() > limit {
+            let n = available.len();
+            reader.consume(n);
+            return Ok(CappedLine::TooLong);
+        }
+        buf.extend_from_slice(available);
+        let n = available.len();
+        reader.consume(n);
+    }
+}
 
 /// v1 setup for the Antigravity driver (`canAuthenticate: true`; GOAT 2 installs no runtime).
 pub fn setup() -> ProviderSetup {
@@ -313,6 +377,25 @@ async fn code_login(
     command: &crate::flavor::LaunchCommand,
     profile: &std::path::Path,
 ) -> Result<(), String> {
+    code_login_with_timeouts(
+        flow,
+        runtime,
+        command,
+        profile,
+        CODE_LOGIN_URL_TIMEOUT,
+        CODE_LOGIN_EXIT_TIMEOUT,
+    )
+    .await
+}
+
+async fn code_login_with_timeouts(
+    flow: &crate::sign_in::FlowHandle,
+    runtime: &std::path::Path,
+    command: &crate::flavor::LaunchCommand,
+    profile: &std::path::Path,
+    url_timeout: Duration,
+    exit_timeout: Duration,
+) -> Result<(), String> {
     let mut launch = crate::process::Launch::new(runtime).without_host_identity();
     launch.args = command
         .args
@@ -335,23 +418,43 @@ async fn code_login(
         crate::process::ChildProcess::spawn(&launch).map_err(|_| START_FAILED.to_owned())?;
     let mut stdin = child.take_stdin().ok_or(START_FAILED)?;
     let stdout = child.take_stdout().ok_or(START_FAILED)?;
-    let mut lines = tokio::io::BufReader::new(stdout).lines();
-    let pending = loop {
-        match lines.next_line().await {
-            Ok(Some(line)) if line.len() > MAX_LINE => {
-                return Err("Antigravity sign-in output is too large.".to_owned());
+    let mut reader = tokio::io::BufReader::new(stdout);
+    let pending = match tokio::time::timeout(url_timeout, async {
+        loop {
+            match read_capped_line(&mut reader, MAX_LINE).await {
+                Ok(CappedLine::TooLong) => {
+                    return Err("Antigravity sign-in output is too large.".to_owned());
+                }
+                Ok(CappedLine::Line(line))
+                    if line.trim().starts_with("https://accounts.google.com/") =>
+                {
+                    return parse_authorization_url(line.trim(), AuthorizationUrlKind::Code)
+                        .map_err(str::to_owned);
+                }
+                Ok(CappedLine::Line(_)) => {}
+                Ok(CappedLine::Eof) | Err(_) => return Err(NOT_FINISHED.to_owned()),
             }
-            Ok(Some(line)) if line.trim().starts_with("https://accounts.google.com/") => {
-                break parse_authorization_url(line.trim(), AuthorizationUrlKind::Code)
-                    .map_err(str::to_owned)?;
-            }
-            Ok(Some(_)) => {}
-            Ok(None) | Err(_) => return Err(NOT_FINISHED.to_owned()),
+        }
+    })
+    .await
+    {
+        Ok(Ok(pending)) => pending,
+        Ok(Err(error)) => {
+            child.shutdown().await;
+            return Err(error);
+        }
+        Err(_) => {
+            child.shutdown().await;
+            return Err(CODE_LOGIN_TIMED_OUT.to_owned());
         }
     };
-    // The rest of stdout is drained so the runtime never blocks on a full pipe; the drain ends
-    // when the group is gone.
-    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+    // The rest of stdout is drained with a fixed 4 KiB buffer so the runtime never blocks on a
+    // full pipe and unbounded no-newline output cannot grow memory; the drain ends when the group
+    // is gone.
+    tokio::spawn(async move {
+        let mut discard = [0u8; 4096];
+        while matches!(reader.read(&mut discard).await, Ok(n) if n > 0) {}
+    });
     let mut message = CODE_MESSAGE;
     let response = loop {
         let code = flow
@@ -368,16 +471,22 @@ async fn code_login(
         }
     };
     flow.verifying_with(WAITING_FOR_GOOGLE);
-    stdin
+    if stdin
         .write_all(format!("{response}\n").as_bytes())
         .await
-        .map_err(|_| "Could not deliver the sign-in code.".to_owned())?;
+        .is_err()
+    {
+        drop(stdin);
+        child.shutdown().await;
+        return Err("Could not deliver the sign-in code.".to_owned());
+    }
     drop(stdin);
-    let exited = child.wait().await;
+    let exited = tokio::time::timeout(exit_timeout, child.wait()).await;
     // Whatever the login left running in its group ends with it.
     child.shutdown().await;
     match exited {
-        Ok(status) if status.success() => Ok(()),
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Err(_) => Err(CODE_LOGIN_TIMED_OUT.to_owned()),
         _ => Err(NOT_FINISHED.to_owned()),
     }
 }
@@ -458,5 +567,286 @@ mod tests {
             unsafe { libc::kill(pid, libc::SIGKILL) };
             panic!("the login's child {pid} kept running after the sign-in was cancelled");
         }
+    }
+
+    /// Wave 10 P2-2: a huge no-newline stdout flood fails immediately at `MAX_LINE` without
+    /// waiting for `\n` or allocating unboundedly, and kills the child process group.
+    #[tokio::test]
+    async fn code_login_rejects_huge_no_newline_stdout_boundedly() {
+        let dir = tempfile::tempdir().unwrap();
+        let agy = dir.path().join("agy-flood");
+        crate::test_script::write_script(
+            &agy,
+            "#!/bin/sh\nhead -c 65536 /dev/zero | tr '\\0' x\nsleep 30\n",
+        );
+        let command = crate::flavor::LaunchCommand {
+            program: agy.clone(),
+            args: vec!["acp".into()],
+            env: Vec::new(),
+            env_remove: Vec::new(),
+        };
+        let profile = dir.path().join("profile");
+        let flows = Arc::new(crate::sign_in::SignInFlows::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let instance = goat2_contracts::ProviderInstanceId::new("antigravity");
+        let _ = flows.start(&instance, methods(), tx, move |flow| async move {
+            code_login(&flow, &agy, &command, &profile).await
+        });
+        let final_state = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while let Some(state) = rx.recv().await {
+                if matches!(
+                    state.phase,
+                    ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
+                ) {
+                    return Some(state);
+                }
+            }
+            None
+        })
+        .await
+        .expect("huge no-newline stdout must fail promptly instead of waiting for newline")
+        .expect("flow must finish");
+        assert_eq!(final_state.phase, ProviderAuthPhase::Failed);
+        assert!(
+            final_state
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("too large"),
+            "unexpected message: {:?}",
+            final_state.message
+        );
+    }
+
+    /// Wave 10 P2-2: waiting for the Google sign-in URL times out cleanly and kills the runtime
+    /// process group (including grandchildren).
+    #[tokio::test]
+    async fn code_login_url_timeout_kills_grandchild_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ready, held) = (dir.path().join("ready"), dir.path().join("held"));
+        mkfifo(&ready);
+        mkfifo(&held);
+        let agy = dir.path().join("agy-hang-url");
+        crate::test_script::write_script(
+            &agy,
+            &format!(
+                "#!/bin/sh\nsh -c 'exec 3>\"$1\"; echo $$ > \"$2\"; exec sleep 1000' sh '{}' '{}' &\nexec sleep 1000\n",
+                held.display(),
+                ready.display(),
+            ),
+        );
+        let command = crate::flavor::LaunchCommand {
+            program: agy.clone(),
+            args: vec!["acp".into()],
+            env: Vec::new(),
+            env_remove: Vec::new(),
+        };
+        let profile = dir.path().join("profile");
+        let reader_task = {
+            let held = held.clone();
+            tokio::task::spawn_blocking(move || std::fs::File::open(held).unwrap())
+        };
+        let pid_task = {
+            let ready = ready.clone();
+            tokio::task::spawn_blocking(move || std::fs::read_to_string(ready).unwrap())
+        };
+        let flows = Arc::new(crate::sign_in::SignInFlows::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let instance = goat2_contracts::ProviderInstanceId::new("antigravity");
+        let _ = flows.start(&instance, methods(), tx, move |flow| async move {
+            code_login_with_timeouts(
+                &flow,
+                &agy,
+                &command,
+                &profile,
+                Duration::from_millis(400),
+                Duration::from_secs(5),
+            )
+            .await
+        });
+        let pid: i32 = tokio::time::timeout(Duration::from_secs(5), pid_task)
+            .await
+            .expect("grandchild should report pid")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut reader = tokio::time::timeout(Duration::from_secs(5), reader_task)
+            .await
+            .expect("grandchild should open held fifo")
+            .unwrap();
+        let mut final_state = None;
+        while let Some(state) = rx.recv().await {
+            if matches!(
+                state.phase,
+                ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
+            ) {
+                final_state = Some(state);
+                break;
+            }
+        }
+        let state = final_state.expect("timeout must fail sign-in flow");
+        assert_eq!(state.phase, ProviderAuthPhase::Failed);
+        assert!(
+            state
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("timed out"),
+            "unexpected message: {:?}",
+            state.message
+        );
+        let gone = tokio::task::spawn_blocking(move || {
+            let mut rest = Vec::new();
+            std::io::Read::read_to_end(&mut reader, &mut rest).unwrap();
+        });
+        if tokio::time::timeout(Duration::from_secs(5), gone)
+            .await
+            .is_err()
+        {
+            // SAFETY: clean up leaked grandchild so the blocked reader returns.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("antigravity login grandchild {pid} survived URL wait timeout");
+        }
+    }
+
+    /// Wave 10 P2-2: waiting for `agy acp --login` to exit after code submission times out cleanly
+    /// and kills its grandchild process group.
+    #[tokio::test]
+    async fn code_login_exit_timeout_kills_grandchild_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ready, held) = (dir.path().join("ready"), dir.path().join("held"));
+        mkfifo(&ready);
+        mkfifo(&held);
+        let agy = dir.path().join("agy-hang-exit");
+        crate::test_script::write_script(
+            &agy,
+            &format!(
+                "#!/bin/sh\necho '{}'\nread code\nsh -c 'exec 3>\"$1\"; echo $$ > \"$2\"; exec sleep 1000' sh '{}' '{}' &\nexec sleep 1000\n",
+                "https://accounts.google.com/o/oauth2/auth?client_id=mock&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=mock-state",
+                held.display(),
+                ready.display(),
+            ),
+        );
+        let command = crate::flavor::LaunchCommand {
+            program: agy.clone(),
+            args: vec!["acp".into()],
+            env: Vec::new(),
+            env_remove: Vec::new(),
+        };
+        let profile = dir.path().join("profile");
+        let reader_task = {
+            let held = held.clone();
+            tokio::task::spawn_blocking(move || std::fs::File::open(held).unwrap())
+        };
+        let pid_task = {
+            let ready = ready.clone();
+            tokio::task::spawn_blocking(move || std::fs::read_to_string(ready).unwrap())
+        };
+        let flows = Arc::new(crate::sign_in::SignInFlows::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let instance = goat2_contracts::ProviderInstanceId::new("antigravity");
+        let started = flows.start(&instance, methods(), tx, move |flow| async move {
+            code_login_with_timeouts(
+                &flow,
+                &agy,
+                &command,
+                &profile,
+                Duration::from_secs(5),
+                Duration::from_millis(400),
+            )
+            .await
+        });
+        let interaction_id = loop {
+            let state = rx.recv().await.expect("flow is open");
+            if state.phase == ProviderAuthPhase::Waiting
+                && let Some(Some(goat2_contracts::ProviderAuthInteraction::Credentials {
+                    id, ..
+                })) = state.interaction
+            {
+                break id;
+            }
+        };
+        flows
+            .respond(
+                "antigravity",
+                started.flow_id.as_deref().unwrap(),
+                &interaction_id,
+                ProviderAuthResponse::Credentials {
+                    values: BTreeMap::from([(
+                        LOGIN_CODE_FIELD.to_owned(),
+                        "mock-auth-code".to_owned(),
+                    )]),
+                },
+            )
+            .unwrap();
+        let pid: i32 = tokio::time::timeout(Duration::from_secs(5), pid_task)
+            .await
+            .expect("grandchild should report pid")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut reader = tokio::time::timeout(Duration::from_secs(5), reader_task)
+            .await
+            .expect("grandchild should open held fifo")
+            .unwrap();
+        let mut final_state = None;
+        while let Some(state) = rx.recv().await {
+            if matches!(
+                state.phase,
+                ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
+            ) {
+                final_state = Some(state);
+                break;
+            }
+        }
+        let state = final_state.expect("exit timeout must fail sign-in flow");
+        assert_eq!(state.phase, ProviderAuthPhase::Failed);
+        assert!(
+            state
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("timed out"),
+            "unexpected message: {:?}",
+            state.message
+        );
+        let gone = tokio::task::spawn_blocking(move || {
+            let mut rest = Vec::new();
+            std::io::Read::read_to_end(&mut reader, &mut rest).unwrap();
+        });
+        if tokio::time::timeout(Duration::from_secs(5), gone)
+            .await
+            .is_err()
+        {
+            // SAFETY: clean up leaked grandchild so the blocked reader returns.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("antigravity login grandchild {pid} survived exit wait timeout");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_capped_line_bounds_size_and_handles_crlf_splits() {
+        let mut reader = tokio::io::BufReader::with_capacity(4, &b"1234567890\r\nok\n"[..]);
+        assert_eq!(
+            read_capped_line(&mut reader, 10).await.unwrap(),
+            CappedLine::Line("1234567890".to_owned())
+        );
+        assert_eq!(
+            read_capped_line(&mut reader, 10).await.unwrap(),
+            CappedLine::Line("ok".to_owned())
+        );
+        assert_eq!(
+            read_capped_line(&mut reader, 10).await.unwrap(),
+            CappedLine::Eof
+        );
+
+        let huge = vec![b'a'; 128 * 1024];
+        let mut reader = tokio::io::BufReader::with_capacity(1024, huge.as_slice());
+        assert_eq!(
+            read_capped_line(&mut reader, MAX_LINE).await.unwrap(),
+            CappedLine::TooLong
+        );
     }
 }
