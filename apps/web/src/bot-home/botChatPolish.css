@@ -410,17 +410,6 @@
   line-height: 18px;
   padding: 4px 2px;
 }
-.bot-live-status-button {
-  cursor: pointer;
-  transition: color 120ms ease;
-}
-.bot-live-status-button:hover {
-  color: var(--goat2-ink, #0D0D0D);
-}
-.bot-live-status-button:focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, #0169CC);
-  outline-offset: 2px;
-}
 .bot-live-status-text {
   font-variant-numeric: tabular-nums;
 }
@@ -461,15 +450,128 @@
   opacity: 0.6;
 }
 
+/* Active Work live pill: beside the live status, a quiet pill naming the workers the bot left running. */
+.bot-live-status-row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.bot-active-work {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  position: relative;
+}
+.bot-active-work-pill {
+  align-items: center;
+  appearance: none;
+  background: var(--goat2-surface);
+  border: 1px solid var(--goat2-border);
+  border-radius: 9999px;
+  box-sizing: border-box;
+  color: var(--goat2-muted);
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 12px;
+  gap: 7px;
+  line-height: 16px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 10px 3px 9px;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.bot-active-work-pill:hover,
+.bot-active-work-pill[aria-expanded="true"] {
+  background: var(--goat2-surface-subtle);
+  color: var(--goat2-ink);
+}
+.bot-active-work-pill:focus-visible,
+.bot-active-work-item:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
+}
+.bot-active-work-text {
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-active-work-dot {
+  animation: bot-active-work-pulse 2s ease-in-out infinite;
+  background: var(--goat2-status-live);
+  border-radius: 9999px;
+  display: inline-block;
+  flex-shrink: 0;
+  height: 6px;
+  width: 6px;
+}
+@keyframes bot-active-work-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.bot-active-work-pill[data-reduced-motion="true"] .bot-active-work-dot {
+  animation: none;
+}
+.bot-active-work-picker {
+  background: var(--goat2-popover);
+  border: 1px solid var(--goat2-card-border);
+  border-radius: 10px;
+  bottom: calc(100% + 6px);
+  box-shadow: var(--goat2-shadow-popover);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  left: 0;
+  max-width: min(320px, 80vw);
+  min-width: 200px;
+  padding: 4px;
+  position: absolute;
+  z-index: 5;
+}
+.bot-active-work-item {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: var(--goat2-ink);
+  cursor: pointer;
+  font: inherit;
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 18px;
+  overflow: hidden;
+  padding: 6px 8px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-active-work-item:hover {
+  background: var(--goat2-popover-selected);
+}
+.bot-active-work-all {
+  color: var(--goat2-muted);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bot-polish-button,
   .bot-starter-chip,
-  .bot-live-status-button,
+  .bot-active-work-pill,
   [data-bot-polish] [data-bot-slot="actions"] {
     transition: none;
   }
   .bot-typing-dot {
     animation: none;
     opacity: 0.6;
+  }
+  .bot-active-work-dot {
+    animation: none;
   }
 }

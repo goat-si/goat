@@ -101,6 +101,7 @@ import { SetupRefusalContext } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
+import { LiveVisualFollowUpContext, type LiveVisualFollowUp } from "../../components/chat/liveVisualFollowUp.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionProps {
   readonly onOpenThread: (threadId: string) => void;
@@ -120,6 +121,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   readonly pending?: ReadonlyArray<PendingTimelineMessage>;
   /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them; keep it a stable reference. */
   readonly rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
+  /** A live-html visual's follow-up (goat-viz `followUp`): sent as the next message (liveVisualFollowUp.ts). */ readonly onVisualFollowUp?: ((request: LiveVisualFollowUp) => void) | undefined;
   /** The host admitted an input to start the next run that no run carries yet: working, as v1's connecting phase
    * (ChatView.tsx isWorking counts phase "connecting"). */
   readonly starting?: boolean;
@@ -181,7 +183,7 @@ export { renderComputerUseHistoryEntry };
 /** Part 3 #4: the body is memoized on stable callbacks; subagents reach rows through the link context (stableTimelineProps.ts). */
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const { body, conversationLinkContext } = useStableTimelineProps(props);
-  return <TimelineConversationLinkContext.Provider value={conversationLinkContext}><V1ThreadTimelineMemo {...body} /></TimelineConversationLinkContext.Provider>;
+  return <TimelineConversationLinkContext.Provider value={conversationLinkContext}><LiveVisualFollowUpContext value={body.onVisualFollowUp}><V1ThreadTimelineMemo {...body} /></LiveVisualFollowUpContext></TimelineConversationLinkContext.Provider>;
 }
 
 const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadTimelineBodyProps) {

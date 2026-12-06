@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 
-import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
+import { useSafeGT } from "../../i18n/safeGT";
 import { GoatBotShimmerText } from "./GoatBotShimmerText";
 import { MobileBotSvgIcon, type MobileBotSvgIconName } from "./MobileBotSvgChips";
 
@@ -11,60 +11,6 @@ interface StarterPrompt {
   readonly icon: MobileBotSvgIconName;
   readonly draft: string;
 }
-
-const MAIN_BOT_STARTERS: ReadonlyArray<StarterPrompt> = [
-  {
-    id: "research",
-    label: "Research & summarize",
-    icon: "sparkles",
-    draft: "Research and summarize ",
-  },
-  {
-    id: "plan",
-    label: "Plan & draft",
-    icon: "pencil",
-    draft: "Help me plan and draft ",
-  },
-  {
-    id: "routine",
-    label: "Set up a routine",
-    icon: "repeat",
-    draft: GOAT_BOT_NEW_ROUTINE_DRAFT,
-  },
-  {
-    id: "coding",
-    label: "Start a coding task",
-    icon: "code",
-    draft: "Start a coding task: ",
-  },
-];
-
-const MEMBER_BOT_STARTERS: ReadonlyArray<StarterPrompt> = [
-  {
-    id: "status",
-    label: "Check status",
-    icon: "briefcase",
-    draft: "Give me a quick status update on ",
-  },
-  {
-    id: "plan-next",
-    label: "Plan next steps",
-    icon: "pencil",
-    draft: "Help me plan the next steps for ",
-  },
-  {
-    id: "routine",
-    label: "Set up a routine",
-    icon: "repeat",
-    draft: GOAT_BOT_NEW_ROUTINE_DRAFT,
-  },
-  {
-    id: "coding",
-    label: "Run a coding task",
-    icon: "code",
-    draft: "Start a coding task: ",
-  },
-];
 
 /**
  * What an empty chat says, by why it is empty: still loading, its computer offline, a failure, or
@@ -88,31 +34,45 @@ export function GoatBotEmptyChat(props: {
   /** Populates the composer without overwriting existing user text; absent when chat cannot send. */
   readonly onSelectStarter?: ((draft: string) => boolean) | undefined;
 }) {
+  const gt = useSafeGT();
+  const mainStarters: ReadonlyArray<StarterPrompt> = [
+    { id: "research", icon: "sparkles", label: gt("Research & summarize", { $context: "botStarter.researchLabel" }), draft: gt("Research and summarize ", { $context: "botStarter.researchDraft" }) },
+    { id: "plan", icon: "pencil", label: gt("Plan & draft", { $context: "botStarter.planLabel" }), draft: gt("Help me plan and draft ", { $context: "botStarter.planDraft" }) },
+    { id: "routine", icon: "repeat", label: gt("Set up a routine", { $context: "botStarter.routineLabel" }), draft: gt("Set up a routine: ", { $context: "botStarter.routineDraft" }) },
+    { id: "coding", icon: "code", label: gt("Start a coding task", { $context: "botStarter.codingLabel" }), draft: gt("Start a coding task: ", { $context: "botStarter.codingDraft" }) },
+  ];
+  const memberStarters: ReadonlyArray<StarterPrompt> = [
+    { id: "status", icon: "briefcase", label: gt("Check status", { $context: "botStarter.statusLabel" }), draft: gt("Give me a quick status update on ", { $context: "botStarter.statusDraft" }) },
+    { id: "plan-next", icon: "pencil", label: gt("Plan next steps", { $context: "botStarter.nextLabel" }), draft: gt("Help me plan the next steps for ", { $context: "botStarter.nextDraft" }) },
+    mainStarters[2]!,
+    { id: "coding", icon: "code", label: gt("Run a coding task", { $context: "botStarter.memberCodingLabel" }), draft: mainStarters[3]!.draft },
+  ];
   if (props.refusedBy !== null)
     return <Line>{`Pair this device with ${props.refusedBy} again to send messages.`}</Line>;
-  if (props.historyLoading || props.availability === "connecting")
+  if (props.availability === "connecting") return <Line>{gt("Connecting to machine…")}</Line>;
+  if (props.availability === "offline" || props.availability === "home_offline")
+    return <Line>{`Messages show here once ${props.title}'s computer is back online.`}</Line>;
+  if (props.historyLoading)
     return (
       // The progress line's stepped highlight, which rests under Reduce Motion and off screen.
       <View
         accessible
         accessibilityRole="progressbar"
         accessibilityLabel="Loading messages"
-        className="flex-row py-6"
+        className="min-h-[400px] flex-row items-center justify-center py-6"
       >
         <GoatBotShimmerText label="Loading messages…" animate style={{ textAlign: "center" }} />
       </View>
     );
-  if (props.availability === "offline" || props.availability === "home_offline")
-    return <Line>{`Messages show here once ${props.title}'s computer is back online.`}</Line>;
   if (props.availability === "error")
     return <Line>{`Couldn't load messages from ${props.title}.`}</Line>;
   if (props.taskView) return <Line>Messages for this task will appear here.</Line>;
   if (props.availability !== "ready") return <Line>No messages yet.</Line>;
 
-  const starters = props.isMember ? MEMBER_BOT_STARTERS : MAIN_BOT_STARTERS;
+  const starters = props.isMember ? memberStarters : mainStarters;
   const onSelectStarter = props.onSelectStarter;
   return (
-    <View className="items-center gap-4 px-4 py-8">
+    <View className="min-h-[400px] items-center justify-center gap-4 px-4 py-8">
       {props.face ? <View className="items-center">{props.face}</View> : null}
       <Text className="max-w-[300px] text-center text-sm leading-5 text-foreground-muted">
         {`Ask ${props.title} for anything. It answers here and starts work in its own threads.`}
@@ -142,5 +102,5 @@ export function GoatBotEmptyChat(props: {
 }
 
 function Line(props: { readonly children: string }) {
-  return <Text className="py-6 text-center text-foreground-muted">{props.children}</Text>;
+  return <View className="min-h-[400px] justify-center"><Text className="py-6 text-center text-foreground-muted">{props.children}</Text></View>;
 }

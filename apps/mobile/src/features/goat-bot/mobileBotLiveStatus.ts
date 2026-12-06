@@ -1,9 +1,12 @@
 import { isGoatBotTurn, type GoatBotActivity, type GoatBotWaitKind } from "@goat/client-runtime/goatBot";
 import type {
   ChannelTaskChip,
+  ChannelTaskId,
+  EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
+  ThreadId,
 } from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
 
@@ -20,11 +23,25 @@ export type MobileBotLiveStatus =
   | {
       readonly kind: "background";
       readonly count: number;
-      readonly label: string;
     };
 
+/** A task GOAT Bot left running, as the Active Work pill lists it. */
+export interface MobileBotActiveWork {
+  readonly taskId: ChannelTaskId;
+  readonly title: string;
+  /** The task's worker thread on a computer this phone reads directly; null for remote or not-yet-started work. */
+  readonly worker: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null;
+}
+
+/** Where one tap on an active task goes: its worker thread, else the task's own screen, else Home. */
+export type MobileActiveWorkTarget =
+  | { readonly kind: "thread"; readonly environmentId: EnvironmentId; readonly threadId: ThreadId }
+  | { readonly kind: "task"; readonly taskId: ChannelTaskId; readonly title: string }
+  | { readonly kind: "home" };
+
 const ACTIVE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running"]);
-const ACTIVE_TASK_STATUSES = new Set(["received", "dispatching", "running"]);
+// Only work that runs: received or still dispatching is not "running" yet (the web counts running workers only).
+const ACTIVE_TASK_STATUSES = new Set(["running"]);
 const NON_TOOL_ITEM_TYPES = new Set([
   "user_message",
   "assistant_message",
@@ -157,34 +174,56 @@ export function deriveMobileBotLiveStatus(input: {
 
   // 5. Idle with active background work.
   if (input.activeBackgroundCount > 0) {
-    return {
-      kind: "background",
-      count: input.activeBackgroundCount,
-      label: `Working · ${input.activeBackgroundCount}`,
-    };
+    return { kind: "background", count: input.activeBackgroundCount };
   }
 
   return null;
 }
 
-function countActiveBackgroundWork(
+/**
+ * The tasks GOAT Bot left running (received, dispatching or running), each once: Home's current list first, in its
+ * order, then the conversation's newest chips. The worker thread is kept only on this phone's reach (a list row's
+ * worker, or a chip's worker without a host).
+ */
+export function mobileBotActiveWork(
   keptWork: GoatBotKeptWork | null,
   taskChips: ReadonlyMap<string, ChannelTaskChip>,
-): number {
-  const activeIds = new Set<string>();
+): ReadonlyArray<MobileBotActiveWork> {
+  const work = new Map<string, MobileBotActiveWork>();
   if (keptWork !== null) {
     for (const row of keptWork.list.rows) {
       if (row.kind === "task" && ACTIVE_TASK_STATUSES.has(row.task.status)) {
-        activeIds.add(row.task.taskId);
+        work.set(row.task.taskId, {
+          taskId: row.task.taskId,
+          title: row.task.title,
+          worker: row.worker ? { environmentId: row.worker.environmentId, threadId: row.worker.threadId } : null,
+        });
       }
     }
   }
   for (const chip of taskChips.values()) {
-    if (!isGoatBotTurn(chip) && ACTIVE_TASK_STATUSES.has(chip.status)) {
-      activeIds.add(chip.taskId);
+    if (isGoatBotTurn(chip) || !ACTIVE_TASK_STATUSES.has(chip.status)) continue;
+    const chipWorker =
+      chip.worker && chip.worker.host === undefined
+        ? { environmentId: chip.worker.environmentId, threadId: chip.worker.threadId }
+        : null;
+    const listed = work.get(chip.taskId);
+    if (listed) {
+      if (listed.worker === null && chipWorker !== null) work.set(chip.taskId, { ...listed, worker: chipWorker });
+      continue;
     }
+    work.set(chip.taskId, { taskId: chip.taskId, title: chip.title, worker: chipWorker });
   }
-  return activeIds.size;
+  return [...work.values()];
+}
+
+export function mobileActiveWorkTarget(
+  item: MobileBotActiveWork,
+  supportsTaskThreads: boolean,
+): MobileActiveWorkTarget {
+  if (item.worker !== null) return { kind: "thread", ...item.worker };
+  if (supportsTaskThreads) return { kind: "task", taskId: item.taskId, title: item.title };
+  return { kind: "home" };
 }
 
 export function deriveSessionLiveStatus(input: {
@@ -195,11 +234,12 @@ export function deriveSessionLiveStatus(input: {
   readonly streamingReplyCount: number;
   readonly reading: boolean;
   readonly turnsWaitingCount: number;
-  readonly keptWork: GoatBotKeptWork | null;
-  readonly taskChips: ReadonlyMap<string, ChannelTaskChip>;
+  readonly activeWork: ReadonlyArray<MobileBotActiveWork>;
   readonly activity: GoatBotActivity | null;
+  /** The bot's computer is reachable. Offline the work list and cached items are kept, never live: no busy status. */
+  readonly connected: boolean;
 }): MobileBotLiveStatus | null {
-  if (!input.visible) return null;
+  if (!input.visible || !input.connected) return null;
   const projectionRun = input.historyProjection?.runs.findLast((run) =>
     ACTIVE_RUN_STATUSES.has(run.status),
   );
@@ -219,7 +259,7 @@ export function deriveSessionLiveStatus(input: {
     reading: input.reading,
     streamingReplyCount: input.streamingReplyCount,
     visibleTurnItems: input.visibleTurnItems,
-    activeBackgroundCount: countActiveBackgroundWork(input.keptWork, input.taskChips),
+    activeBackgroundCount: input.activeWork.length,
     activityWait: input.activity?.wait ?? null,
     resultDeliveredAt: mobileBotDeliveredResultAt(input.visibleTurnItems, projectionRun?.id ?? null),
   });

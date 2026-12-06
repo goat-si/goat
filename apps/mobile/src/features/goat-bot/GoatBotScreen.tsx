@@ -113,6 +113,7 @@ import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { GoatBotReplyCards } from "./GoatBotReplyCards";
 import { GoatBotHtmlRenderRow } from "./GoatBotHtmlRender";
 import { MobileBotLiveStatusFooter } from "./MobileBotLiveStatusFooter";
+import { mobileActiveWorkTarget, type MobileBotActiveWork } from "./mobileBotLiveStatus";
 import { useMobileBotEditing } from "./MobileNewBotNameRow";
 import { chatFilesScope, GoatBotFilesProvider, GoatBotReplyFiles } from "./GoatBotReplyFiles";
 import { useBotFileOpener } from "./MobileBotFileViewer";
@@ -775,6 +776,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   );
   const ApprovalCards = props.visible && session.homeConnected ? props.approvalCards : undefined;
   const renderApprovals = botApprovalRenderer(ApprovalCards, session, taskId, onSelectThread);
+  // Active Work pill: a running task opens its worker thread, else its own screen, else Home.
+  const openActiveWork = (item: MobileBotActiveWork) => {
+    const target = mobileActiveWorkTarget(item, session.supportsTaskThreads);
+    if (target.kind === "thread") onSelectThread({ environmentId: target.environmentId, id: target.threadId });
+    else if (target.kind === "task") onSelectTask(target.taskId, target.title);
+    else openHome();
+  };
   // The message box is a native editor, which the list's keyboardShouldPersistTaps never blurs: a
   // tap anywhere on the chat puts the keyboard away, as in a coding thread, while a scroll (a move
   // past GOAT_BOT_TAP_SLOP) leaves it up. A row whose press put the caret in the box during the
@@ -1030,7 +1038,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               />
             }
             ListFooterComponent={
-              placement.trailing || (!taskId && session.activity && !session.liveStatus) ? (
+              placement.trailing || (!taskId && session.homeConnected && session.activity && !session.liveStatus) ? (
                 <View>
                   {placement.trailing ? (
                     <GoatBotStepsMark
@@ -1039,7 +1047,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                       onToggle={toggleSteps}
                     />
                   ) : null}
-                  {!taskId && session.activity && !session.liveStatus ? (
+                  {!taskId && session.homeConnected && session.activity && !session.liveStatus ? (
                     // Only the progress line is measured: its motion runs while it shows.
                     <View
                       testID="goat-bot-progress-line"
@@ -1136,6 +1144,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               status={session.liveStatus}
               botName={title}
               inView={props.visible && props.foreground !== false && !opener.covered}
+              activeWork={session.activeWork}
+              onOpenActiveWork={openActiveWork}
               onOpenWork={openHome}
             />
           ) : null}

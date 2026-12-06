@@ -67,6 +67,13 @@ export interface Goat2ResultWatermarkSeed {
     readonly answered: ReadonlyArray<string>;
     /** The run's session results, each by its time and text, so a replayed result is never counted twice. */
     readonly results: ReadonlyArray<string>;
+    /**
+     * Log seq intervals [start, end) during which the run was answered in full (end null: still is), started by the
+     * seq of the result that answered it and ended by a message steered in after it. A replay that repeats the seed's
+     * own lines asks them before the seed joins, so a closing line met after a result stays hidden without counting
+     * the replayed result or steers twice. Spans that ended before the latest checkpoint seen are dropped.
+     */
+    readonly hiddenRanges?: ReadonlyArray<readonly [number, number | null]> | undefined;
   }>;
   readonly notPerson: ReadonlyArray<string>;
   /** The last log seq the seed covers; lines up to it may come again in a replay. */
@@ -76,12 +83,34 @@ export interface Goat2ResultWatermarkSeed {
 /** A seed keeps the newest runs and non-person inputs only: older runs get no more messages. */
 const SEED_RUNS_KEPT = 32;
 const SEED_NOT_PERSON_KEPT = 256;
+/**
+ * A replay starts at a checkpoint no older than the latest one the seed saw, so a span that ended before it can never
+ * matter and is dropped; this cap only bounds a run that steers again and again with no checkpoint between (same in
+ * web botNotifyDedup.ts).
+ */
+export const SEED_RANGES_KEPT = 64;
 
 interface RunAnswers {
   /** The person's messages the run carries, in the order they joined it. */
   readonly inputs: Array<string>;
   readonly answered: Set<string>;
   readonly results: Set<string>;
+  readonly hiddenRanges: Array<[number, number | null]>;
+}
+
+type SeqRange = readonly [number, number | null];
+
+function mergeRanges(a: ReadonlyArray<SeqRange>, b: ReadonlyArray<SeqRange>): Array<[number, number | null]> {
+  const out: Array<[number, number | null]> = [];
+  for (const [start, end] of [...a, ...b].sort((x, y) => x[0] - y[0])) {
+    const prev = out.at(-1);
+    if (prev !== undefined && (prev[1] === null || start <= prev[1])) {
+      prev[1] = prev[1] === null || end === null ? null : Math.max(prev[1], end);
+    } else {
+      out.push([start, end]);
+    }
+  }
+  return out;
 }
 
 export function createGoat2ResultWatermarks(): Goat2ResultWatermarks {
@@ -93,15 +122,29 @@ export function createGoat2ResultWatermarks(): Goat2ResultWatermarks {
   const run = (runId: string): RunAnswers => {
     let entry = runs.get(runId);
     if (entry === undefined) {
-      entry = { inputs: [], answered: new Set(), results: new Set() };
+      entry = { inputs: [], answered: new Set(), results: new Set(), hiddenRanges: [] };
       runs.set(runId, entry);
     }
     return entry;
   };
-  const bind = (runId: string, inputId: string) => {
+  const isAnswered = (runId: string, entry: RunAnswers): boolean =>
+    known.has(runId) && entry.results.size > 0 && entry.inputs.every((id) => entry.answered.has(id));
+  // Opens a range at the seq that answers the run in full and closes it at the seq that owes it a message again.
+  const syncRange = (runId: string, seq: number) => {
+    const entry = runs.get(runId);
+    if (entry === undefined) return;
+    const last = entry.hiddenRanges.at(-1);
+    if (isAnswered(runId, entry)) {
+      if (last === undefined || last[1] !== null) entry.hiddenRanges.push([seq, null]);
+    } else if (last !== undefined && last[1] === null) {
+      last[1] = seq;
+    }
+  };
+  const bind = (runId: string, inputId: string, seq: number | null) => {
     if (notPerson.has(inputId)) return;
     const entry = run(runId);
     if (!entry.inputs.includes(inputId)) entry.inputs.push(inputId);
+    if (seq !== null) syncRange(runId, seq);
   };
   const learn = (inputId: string, person: boolean) => {
     if (person) notPerson.delete(inputId);
@@ -110,10 +153,12 @@ export function createGoat2ResultWatermarks(): Goat2ResultWatermarks {
   const answered = (runId: string | null): boolean => {
     if (runId === null || !known.has(runId)) return false;
     const entry = runs.get(runId);
-    return entry !== undefined && entry.results.size > 0 && entry.inputs.every((id) => entry.answered.has(id));
+    return entry !== undefined && isAnswered(runId, entry);
   };
   let pending: Goat2ResultWatermarkSeed | null = null;
   let throughSeq = 0;
+  let lastObservedSeq: number | null = null;
+  let lastCheckpointSeq = 0;
   // Union: what both the seed and the replayed lines saw counts once.
   const settle = () => {
     const seed = pending;
@@ -126,8 +171,20 @@ export function createGoat2ResultWatermarks(): Goat2ResultWatermarks {
       for (const id of saved.inputs) if (!entry.inputs.includes(id)) entry.inputs.push(id);
       for (const id of saved.answered) entry.answered.add(id);
       for (const key of saved.results) entry.results.add(key);
+      if (saved.hiddenRanges !== undefined) {
+        entry.hiddenRanges.splice(0, entry.hiddenRanges.length, ...mergeRanges(saved.hiddenRanges, entry.hiddenRanges));
+      }
       if (saved.known) known.add(saved.runId);
     }
+  };
+  // Before the seed joins: the run was answered in full at this seq of the log the seed saw, and the replayed lines
+  // have not bound a message the seed never knew that is still owed its answer.
+  const hiddenByPending = (runId: string, seq: number): boolean => {
+    const saved = pending?.runs.find((candidate) => candidate.runId === runId);
+    if (saved === undefined || saved.hiddenRanges === undefined) return false;
+    if (!saved.hiddenRanges.some(([start, end]) => seq >= start && (end === null || seq < end))) return false;
+    const live = runs.get(runId);
+    return live === undefined || !live.inputs.some((id) => !saved.inputs.includes(id) && !live.answered.has(id));
   };
   const seedFold = (fold: Fold) => {
     for (const q of [...fold.queuedInputs, ...(fold.steeredInputs ?? [])]) {
@@ -135,8 +192,8 @@ export function createGoat2ResultWatermarks(): Goat2ResultWatermarks {
     }
     if (fold.activeRunId === null) return;
     known.add(fold.activeRunId);
-    for (const id of fold.activeRunInputIds) bind(fold.activeRunId, id);
-    for (const q of fold.steeredInputs ?? []) bind(fold.activeRunId, q.inputId);
+    for (const id of fold.activeRunInputIds) bind(fold.activeRunId, id, lastObservedSeq);
+    for (const q of fold.steeredInputs ?? []) bind(fold.activeRunId, q.inputId, lastObservedSeq);
   };
   return {
     restore: (seed) => {
@@ -156,6 +213,12 @@ export function createGoat2ResultWatermarks(): Goat2ResultWatermarks {
             inputs: [...entry.inputs],
             answered: [...entry.answered],
             results: [...entry.results],
+            ...((ranges) => (ranges.length > 0 ? { hiddenRanges: ranges } : {}))(
+              entry.hiddenRanges
+                .filter(([, end]) => end === null || end > lastCheckpointSeq)
+                .slice(-SEED_RANGES_KEPT)
+                .map(([start, end]): readonly [number, number | null] => [start, end]),
+            ),
           })),
         notPerson: [...notPerson].slice(-SEED_NOT_PERSON_KEPT),
         throughSeq,
@@ -164,21 +227,23 @@ export function createGoat2ResultWatermarks(): Goat2ResultWatermarks {
     seedFold,
     observe: (line) => {
       if (pending !== null && line.seq > pending.throughSeq) settle();
+      lastObservedSeq = line.seq;
       throughSeq = Math.max(throughSeq, line.seq);
       switch (line.type) {
         case "input.accepted":
           learn(line.inputId, line.from.kind === "user" && line.createdBy !== "agent");
           return;
         case "checkpoint":
+          lastCheckpointSeq = Math.max(lastCheckpointSeq, line.seq);
           seedFold(line.fold);
           return;
         case "run.started":
           known.add(line.runId);
-          for (const id of line.inputIds) bind(line.runId, id);
+          for (const id of line.inputIds) bind(line.runId, id, line.seq);
           return;
         case "input.delivered": {
           if (line.outcome === "accepted") {
-            bind(line.runId, line.inputId);
+            bind(line.runId, line.inputId, line.seq);
             return;
           }
           const entry = runs.get(line.runId);
@@ -186,6 +251,7 @@ export function createGoat2ResultWatermarks(): Goat2ResultWatermarks {
           const index = entry.inputs.indexOf(line.inputId);
           if (index >= 0) entry.inputs.splice(index, 1);
           entry.answered.delete(line.inputId);
+          syncRange(line.runId, line.seq);
           return;
         }
         case "user.notified": {
@@ -196,13 +262,17 @@ export function createGoat2ResultWatermarks(): Goat2ResultWatermarks {
           entry.results.add(key);
           const owed = entry.inputs.find((id) => !entry.answered.has(id));
           if (owed !== undefined) entry.answered.add(owed);
+          syncRange(line.runId, line.seq);
           return;
         }
         default:
           return;
       }
     },
-    hides: answered,
+    hides: (runId) => {
+      if (answered(runId)) return true;
+      return runId !== null && pending !== null && lastObservedSeq !== null && hiddenByPending(runId, lastObservedSeq);
+    },
     hiddenRunIds: () => {
       settle();
       return new Set([...runs.keys()].filter(answered));

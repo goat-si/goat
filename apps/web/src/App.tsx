@@ -34,6 +34,7 @@ import { botChatRows } from "./bot-home/botChatRows.ts";
 import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "./bot-home/BotChatPolish.tsx";
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "./bot-home/BotEmptyState.tsx";
 import { BotLiveStatusFooter, botDeliveredResultAt, hasActiveBotTool, hasStreamedBotAssistantText } from "./bot-home/BotLiveStatusFooter.tsx";
+import { useBotActiveWork } from "./bot-home/botActiveWork.ts";
 import { hasVisibleBotChatActivity } from "./bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
@@ -57,7 +58,7 @@ import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "./bot-home/SplitThreadLayout.tsx";
 import { restoreSplitFocus } from "./bot-home/splitFocus.ts";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { cardActiveRun, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, hasActiveComputerUseStrip, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, ThreadComputerUseStrip, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, hasActiveComputerUseStrip, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, ThreadComputerUseStrip, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { useAgents } from "./agents/useAgents.ts";
 import { composerStopButtonProps, usePersistentComposerStop } from "./threads/usePersistentComposerStop.ts";
 import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts";
@@ -1074,6 +1075,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   }));
   const botAgentThreadKey = bot.card ? threadKey(bot.card.id, bot.card.machine) : bot.threadId;
   const agents = useAgents(client, botAgentThreadKey);
+  const activeWork = useBotActiveWork(botAgentThreadKey);
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const thread = useThread(bot.threadId);
   const view = useThreadView(bot.threadId);
@@ -1378,6 +1380,27 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     composer.clearAfterSend(snapshot.text, snapshot.largePastes);
     if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
   };
+  // A live-html visual's follow-up button (goat-viz followUp) sends its prompt to the bot, as the mobile bot chat does
+  // (GoatBotScreen.tsx onVisualFollowUp). While the bot cannot take a plain message (no model chosen, a model change
+  // pending, the dock holding drafts, a question or approval open in the dock, a queued message being edited) the
+  // prompt joins the composer after any text already there, so neither it nor the person's draft is lost.
+  const sendVisualFollowUp = ({ prompt }: { readonly prompt: string }) => {
+    const text = prompt.trim();
+    if (!text || fenced) return;
+    if (welcome.isBlocked() || modelDock.holdsDraft || dock.active !== null || editing !== null || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) {
+      const draft = (inputRef.current?.getValue() ?? "").trimEnd();
+      if (editing !== null) setEditingDraft(draft ? `${draft}\n${text}` : text);
+      else dock.onInput(draft ? `${draft}\n${text}` : text);
+      requestAnimationFrame(() => inputRef.current?.focusAtEnd());
+      return;
+    }
+    setError(null);
+    client.sendMessage(
+      bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId },
+      text,
+      followUpModeOf(bot.card, { followUpBehavior, running }),
+    );
+  };
 
   // Fallback Paper transcript only when the bot has no thread/view yet (e.g. cold offline before first bot thread).
   const fallbackTranscript = () => {
@@ -1419,6 +1442,13 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   // Worker threads are listed in the right panel (Tasks), not in the chat (owner 2026-11-30).
   const botThreadId = bot.threadId;
   const startingTurn = !fenced && (thread.starting.length > 0 || hasActiveOutbox);
+  // Active Work pill: the bot's running workers, unless the composer's background-work banner (same inputs as
+  // V1ThreadComposerBannerStack below) already lists them while the bot is idle: a running worker is a subagent task
+  // there, and subagents hold the idle turn, so "holds" is exactly "the banner shows that work".
+  const composerShowsBackgroundWork =
+    activeWork.length > 0 && bot.card && botAgentThreadKey && view
+      ? pendingBackgroundWorkHoldsTurn({ parentThreadId: botAgentThreadKey, cards: effectiveBotCards, parentCard: bot.card, agents: agents.entries, runningItems: fenced ? BOT_NO_RUNNING : view.running, isParentRunning: running, fenced })
+      : false;
   const showEmptyState = isBotChatEmpty({
     hasThread: botThreadId !== null,
     caughtUp: view?.caughtUp === true,
@@ -1484,6 +1514,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
           starting={startingTurn}
           locale={locale}
           rowsFilter={botChatRows}
+          onVisualFollowUp={fenced ? undefined : sendVisualFollowUp}
           footer={
             <BotLiveStatusFooter
               fenced={fenced}
@@ -1492,7 +1523,9 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
               hasActiveTool={hasActiveBotTool(fenced ? BOT_NO_RUNNING : view.running, startingTurn ? null : deliveredResultAt)}
               hasStreamedAssistantText={hasStreamedBotAssistantText(fenced ? BOT_NO_STREAMING : view.streaming, view.streamKinds)}
               resultDelivered={!startingTurn && deliveredResultAt !== null}
-              backgroundActiveCount={agents.counts.running}
+              activeWork={activeWork}
+              composerShowsBackgroundWork={composerShowsBackgroundWork}
+              onOpenTask={onOpenTask}
               onOpenWork={onOpenWork}
             />
           }

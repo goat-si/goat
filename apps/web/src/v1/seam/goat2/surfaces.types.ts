@@ -772,6 +772,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
   /** Bot threads: what the lines a thread_reset dropped showed about delivered results (host/botNotifyDedup.ts). */
   botResultSeed?: import("../../../host/botNotifyDedup.ts").BotResultWatermarkSeed | undefined;
+  /** A live-html visual's follow-up button (goat-viz `followUp`): the surface sends its prompt as the next message. */
+  onVisualFollowUp?: ((request: { readonly prompt: string; readonly title?: string | undefined }) => void) | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;

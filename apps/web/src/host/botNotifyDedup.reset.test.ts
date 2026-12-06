@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Fold } from "@goat2/contracts-rs";
 import { botAnswers } from "../bot-home/botChatText.ts";
 import { botDeliveredResultAt } from "../bot-home/BotLiveStatusFooter.tsx";
-import { createBotResultWatermarks } from "./botNotifyDedup.ts";
+import { BOT_RESULT_SEED_RANGES_KEPT, botResultWatermarkSeed, createBotResultWatermarks } from "./botNotifyDedup.ts";
 import { blankCard, item, line } from "./fakeHost.ts";
 import { MAX_LIVE_THREAD_LINES } from "./liveLineWindow.ts";
 import { apply, emptyState, emptyThread, type HostState } from "./store.ts";
@@ -106,5 +106,69 @@ describe("bot result watermark across a thread_reset", () => {
     expect(texts).toContain("확인하고 있어요.");
     expect(texts).toContain("안녕하세요! GOAT입니다.");
     expect(texts).not.toContain("전송했습니다.");
+  });
+});
+
+describe("bot result watermark: per-result seq ranges in the carried seed", () => {
+  const say = (seq: number, id: string, text: string) =>
+    line(seq, AT, { type: "item.completed", runId: "r-1", engineLocator: null, item: item("t", "r-1", id, AT, { type: "assistant_message", messageId: "m-" + id, text, streaming: false }) });
+  const notified = (seq: number, text: string) =>
+    line(seq, RESULT_AT, { type: "user.notified", runId: "r-1", kind: "result", source: "session", text } as never);
+
+  it("hides closing words a mid-turn replay repeats after a result, before the seed joins, and still shows a steer's answer", () => {
+    const replayed: LogLine[] = [
+      line(4, AT, { type: "checkpoint", card, fold }),
+      say(5, "a-5", "전송했습니다."),
+      line(6, AT, { type: "input.accepted", inputId: "i-2", from: { kind: "user" }, mode: "followup", text: "하나 더", clientRequestId: "k-2" } as never),
+      line(7, AT, { type: "input.delivered", runId: "r-1", inputId: "i-2", as: "steer", outcome: "accepted" } as never),
+      say(8, "a-8", "두 번째 답이에요."),
+      notified(9, "두 번째 결과예요."),
+      say(10, "a-10", "Sent."),
+    ];
+    let s = run(withSub(), ...[...head, ...replayed].map(ev));
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "too_far_behind", epoch: "e" }, ...replayed.map(ev));
+    const view = s.threads.t!;
+    expect(view.botResultSeed?.throughSeq).toBe(10);
+    const texts = botAnswers(view.lines, view.botResultSeed).map((a) => a.text);
+    expect(texts).not.toContain("전송했습니다.");
+    expect(texts).toContain("두 번째 답이에요.");
+    expect(texts).toContain("두 번째 결과예요.");
+    expect(texts).not.toContain("Sent.");
+  });
+
+  const steers = (from: number, count: number, withCheckpoints = false) => {
+    const out: LogLine[] = [];
+    let seq = from;
+    for (let i = 0; i < count; i++) {
+      out.push(line(seq++, AT, { type: "input.accepted", inputId: "s-" + i, from: { kind: "user" }, mode: "followup", text: "more " + i, clientRequestId: "ks-" + i } as never));
+      out.push(line(seq++, AT, { type: "input.delivered", runId: "r-1", inputId: "s-" + i, as: "steer", outcome: "accepted" } as never));
+      out.push(notified(seq++, "result " + i));
+      if (withCheckpoints) out.push(line(seq++, AT, { type: "checkpoint", card, fold }));
+    }
+    return out;
+  };
+
+  it("keeps every span a replay from the latest checkpoint can reach, however many steers the run took since", () => {
+    // A checkpoint right after the first result, then nine more steer/result rounds in the same run.
+    const replayed: LogLine[] = [line(4, AT, { type: "checkpoint", card, fold }), say(5, "a-5", "전송했습니다."), ...steers(6, 9)];
+    let s = run(withSub(), ...[...head, ...replayed].map(ev));
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "too_far_behind", epoch: "e" }, ...replayed.map(ev));
+    const view = s.threads.t!;
+    expect(botAnswers(view.lines, view.botResultSeed).map((a) => a.text)).not.toContain("전송했습니다.");
+  });
+
+  it("drops spans that ended before the latest checkpoint, so a long steered run carries a bounded seed", () => {
+    const lines: LogLine[] = [...head, ...steers(4, 20, true)];
+    const seed = botResultWatermarkSeed(undefined, lines)!;
+    const ranges = seed.runs.find((r) => r.runId === "r-1")?.hiddenRanges ?? [];
+    const lastCheckpoint = lines.filter((l) => l.type === "checkpoint").at(-1)!.seq;
+    expect(ranges.every(([, end]) => end === null || end > lastCheckpoint)).toBe(true);
+    expect(ranges.length).toBeLessThanOrEqual(2);
+    expect(ranges.at(-1)?.[1]).toBeNull();
+  });
+
+  it("caps the spans a run without checkpoints carries", () => {
+    const seed = botResultWatermarkSeed(undefined, [...head, ...steers(4, BOT_RESULT_SEED_RANGES_KEPT + 10)])!;
+    expect(seed.runs.find((r) => r.runId === "r-1")?.hiddenRanges?.length).toBe(BOT_RESULT_SEED_RANGES_KEPT);
   });
 });

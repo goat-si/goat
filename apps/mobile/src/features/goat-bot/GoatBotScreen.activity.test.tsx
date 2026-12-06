@@ -238,6 +238,20 @@ it("keeps the main chat free of steps lines and reads no session, for the main b
   }
 });
 
+it("shows no live progress line while the bot's computer is offline (kept activity is never live)", async () => {
+  setup();
+  conversation(answered);
+  screenSession.activity = { state: "working", text: "Working" };
+  screenSession.homeConnected = false;
+  const view = await mount(<GoatBotScreen visible />);
+  try {
+    expect(view.container.querySelector('[data-testid="goat-bot-progress-line"]')).toBeNull();
+  } finally {
+    screenSession.homeConnected = true;
+    await view.unmount();
+  }
+});
+
 it("in a task's view, shows a counted line directly above the reply its work led to, which opens to the steps", async () => {
   setup();
   taskView();

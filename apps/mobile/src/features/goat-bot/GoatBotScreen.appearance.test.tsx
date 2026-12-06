@@ -750,6 +750,24 @@ it("redraws messages already shown when the member's color changes", async () =>
   }
 });
 
+it("removes starter chips as soon as the first user message appears", async () => {
+  Object.assign(screenSession, { rows: [], availability: "ready", historyLoading: false, homeConnected: true, canSend: true });
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    expect(view.container.querySelector('[aria-label="Research & summarize"]')).not.toBeNull();
+    screenSession.rows = [{
+      kind: "user", id: "first", text: "Hello", attachments: [], createdAt: "2026-11-11T10:00:00Z",
+      firstInGroup: true, groupPosition: "single", sendKey: null, requestKey: null,
+      delivery: { state: "sent" }, showReceipt: false,
+    } as unknown as GoatBotRow];
+    await view.rerender(<GoatBotScreen visible />);
+    expect(view.container.querySelector('[aria-label="Research & summarize"]')).toBeNull();
+  } finally {
+    screenSession.rows = [];
+    await view.unmount();
+  }
+});
+
 it("tells loading, offline, a failure and an empty chat apart, inviting a message only when one can be read and sent (UX-STATE-01)", async () => {
   const emptyChat = async (state: Partial<typeof screenSession>) => {
     Object.assign(screenSession, { rows: [], ...state });
@@ -763,8 +781,11 @@ it("tells loading, offline, a failure and an empty chat apart, inviting a messag
   };
   const invite = "Ask GOAT Bot for anything";
   try {
+    const connecting = await emptyChat({ availability: "connecting", historyLoading: true });
+    expect(connecting.loading).toBe(false);
+    expect(connecting.text).toContain("Connecting to machine…");
+    expect(connecting.text).not.toContain(invite);
     for (const state of [
-      { availability: "connecting" },
       { availability: "ready", historyLoading: true },
     ]) {
       const shown = await emptyChat(state);

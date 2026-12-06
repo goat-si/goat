@@ -12,7 +12,7 @@ import type { V1ThreadTimelineProps } from "./V1ThreadTimeline.tsx";
 /** Event callbacks the timeline only calls (never during render). Render-time functions (rowsFilter) stay as they are. */
 const TIMELINE_CALLBACK_PROPS = [
   "onOpenThread", "onUnsnooze", "onUnsettle", "onRetryWorkspacePreparation", "onSkipSetup", "onCancelSetup", "onRunShellCommand",
-  "onOpenTurnDiff", "onShowTurnDiff", "onForkFromRun", "onSetComposerDraft", "onResumeComputerUse",
+  "onOpenTurnDiff", "onShowTurnDiff", "onForkFromRun", "onSetComposerDraft", "onResumeComputerUse", "onVisualFollowUp",
 ] as const satisfies ReadonlyArray<keyof V1ThreadTimelineProps>;
 /** Small object props a caller builds inline on each render: equal when every field is. */
 const FIELD_COMPARED_PROPS: ReadonlySet<string> = new Set(["history", "parentThreadLink", "forkedFromLink", "setupWorkspace"]);
