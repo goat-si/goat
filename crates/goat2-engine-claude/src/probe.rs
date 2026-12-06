@@ -18,7 +18,7 @@ use goat2_contracts::{
 };
 use goat2_engine_api::ProbeUsageUpdate;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use crate::launch::LaunchOptions;
@@ -41,6 +41,8 @@ const MAX_CONTROL_BUDGET: Duration = Duration::from_secs(15);
 /// Maximum single stdout line length and total stdout bytes read during `get_usage` probe.
 const MAX_PROBE_LINE_BYTES: usize = 1024 * 1024;
 const MAX_PROBE_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum stdout/stderr bytes retained by short-lived CLI probes (`--version`, `auth status`).
+const MAX_PROBE_OUTPUT_BYTES: usize = 64 * 1024;
 
 /// Isolated argv for the short-lived control probe (v1 `ClaudeProvider.ts:293-296`): disables
 /// hooks, session persistence, tools, and user/project MCP servers. Omits `--strict-mcp-config`
@@ -93,39 +95,91 @@ pub(crate) fn cli_env(options: &LaunchOptions) -> (Vec<std::ffi::OsString>, Vec<
     (removed, options.env.clone())
 }
 
+/// Read a probe child's stdout keeping at most `max_bytes` in memory while draining any excess
+/// bytes until EOF so finite noisy wrappers do not fail spuriously with `SIGPIPE`.
+async fn read_bounded_stdout(
+    stdout: Option<tokio::process::ChildStdout>,
+    max_bytes: usize,
+) -> String {
+    let Some(mut stdout) = stdout else {
+        return String::new();
+    };
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match stdout.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(kept.len());
+                if remaining > 0 {
+                    kept.extend_from_slice(&buf[..n.min(remaining)]);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&kept).into_owned()
+}
+
 /// Runs `claude <args>` with the instance's environment; (success, stdout, stderr).
 pub(crate) async fn run_output(
     options: &LaunchOptions,
     args: &[&str],
 ) -> Result<(bool, String, String), String> {
-    let mut command = Command::new(&options.binary);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
+    run_output_with_timeout(options, args, PROBE_TIMEOUT).await
+}
+
+async fn run_output_with_timeout(
+    options: &LaunchOptions,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(bool, String, String), String> {
+    let mut launch = crate::process::Launch::new(&options.binary);
+    launch.args = args.iter().map(std::ffi::OsString::from).collect();
+    launch.nice = options.nice;
+    launch.kill_grace = Duration::from_secs(1);
     let (removed, set) = cli_env(options);
-    for name in removed {
-        command.env_remove(name);
+    launch.env_remove = removed;
+    launch.env_remove_prefixes = crate::launch::REMOVED_ENV_PREFIXES
+        .map(String::from)
+        .to_vec();
+    launch.env_set = set
+        .into_iter()
+        .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)))
+        .collect();
+
+    let mut child =
+        crate::process::ChildProcess::spawn(&launch).map_err(|error| error.to_string())?;
+    // Close stdin immediately so a child reading stdin sees EOF (matching Stdio::null).
+    drop(child.take_stdin());
+    let stdout_pipe = child.take_stdout();
+    let mut stderr_closed = child.stderr_closed();
+
+    let read_and_wait = async {
+        let stdout = read_bounded_stdout(stdout_pipe, MAX_PROBE_OUTPUT_BYTES).await;
+        let status = child.wait().await;
+        (stdout, status)
+    };
+
+    match tokio::time::timeout(timeout, read_and_wait).await {
+        Ok((stdout, status)) => {
+            child.terminate_group().await;
+            let _ = tokio::time::timeout(
+                Duration::from_millis(250),
+                stderr_closed.wait_for(|closed| *closed),
+            )
+            .await;
+            let stderr = child.stderr_tail();
+            Ok((status.is_some_and(|s| s.success()), stdout, stderr))
+        }
+        Err(_) => {
+            child.terminate_group().await;
+            Err(format!(
+                "{} {} timed out",
+                options.binary.display(),
+                args.join(" ")
+            ))
+        }
     }
-    for (key, value) in set {
-        command.env(key, value);
-    }
-    goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
-    let output = tokio::time::timeout(
-        PROBE_TIMEOUT,
-        goat2_engine_api::spawn_guard::tokio_output(&mut command),
-    )
-    .await
-    .map_err(|_| format!("{} {} timed out", options.binary.display(), args.join(" ")))?
-    .map_err(|error| error.to_string())?;
-    Ok((
-        output.status.success(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    ))
 }
 
 /// Runs `claude <args>` with the instance's environment; (success, stdout).
@@ -2045,5 +2099,189 @@ for line in sys.stdin:
         assert_eq!(fallback.model_routes, None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_output_caps_stdout_and_stderr_to_64kib() {
+        let dir = std::env::temp_dir().join(format!("goat2-claude-probe-cap-{}", util::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_cli = dir.join("fake-claude");
+        let script = r#"#!/usr/bin/env python3
+import signal, sys
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+sys.stdout.write("2.1.332 (Claude Code)\n" + ("a" * (128 * 1024)))
+sys.stdout.flush()
+sys.stderr.write(("e" * (128 * 1024)) + "\n")
+sys.stderr.flush()
+"#;
+        install_fake_cli(&fake_cli, script);
+        let opts = LaunchOptions {
+            binary: fake_cli,
+            ..LaunchOptions::default()
+        };
+        let (ok, stdout, stderr) = run_output(&opts, &["--version"]).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(ok);
+        assert!(
+            stdout.len() <= 64 * 1024,
+            "stdout must be capped at 64 KiB, got {} bytes",
+            stdout.len()
+        );
+        assert!(
+            stderr.len() <= 64 * 1024,
+            "stderr must be capped at 64 KiB, got {} bytes",
+            stderr.len()
+        );
+        assert_eq!(parse_version(&stdout).as_deref(), Some("2.1.332"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_output_reaps_grandchild_on_timeout() {
+        struct PidCleanup(Option<i32>);
+        impl Drop for PidCleanup {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0 {
+                    // SAFETY: best-effort test cleanup of a child we spawned.
+                    unsafe {
+                        libc::kill(pid, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("goat2-claude-probe-reap-{}", util::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("grandchild.pid");
+        let ready_file = dir.join("grandchild.ready");
+        let fake_cli = dir.join("fake-claude");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then exit 0; fi\n\
+             sleep 60 </dev/null >/dev/null 2>&1 &\n\
+             echo $! > {pid:?}\n\
+             echo ready > {ready:?}\n\
+             sleep 60\n",
+            pid = pid_file.to_string_lossy(),
+            ready = ready_file.to_string_lossy(),
+        );
+        install_fake_cli(&fake_cli, &script);
+        let opts = LaunchOptions {
+            binary: fake_cli,
+            ..LaunchOptions::default()
+        };
+
+        let mut fut = Box::pin(run_output(&opts, &["hang"]));
+        // Poll until the grandchild signals ready, then cancel/time out the probe future.
+        let mut ready = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            tokio::select! {
+                _ = &mut fut => panic!("hanging fake CLI exited unexpectedly"),
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {
+                    if ready_file.exists() {
+                        ready = true;
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(ready, "grandchild did not signal ready");
+        let grandchild_pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut guard = PidCleanup(Some(grandchild_pid));
+
+        // Drop the in-flight run_output future (simulating caller timeout/cancellation).
+        drop(fut);
+
+        let gone_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut alive = true;
+        while tokio::time::Instant::now() < gone_deadline {
+            // SAFETY: signal 0 probes existence.
+            if unsafe { libc::kill(grandchild_pid, 0) } != 0 {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if !alive {
+            guard.0 = None;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !alive,
+            "grandchild pid {grandchild_pid} must be reaped when run_output times out/drops"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_output_with_timeout_reaps_grandchild_on_expiry() {
+        struct PidCleanup(Option<i32>);
+        impl Drop for PidCleanup {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0 {
+                    // SAFETY: best-effort test cleanup of a child we spawned.
+                    unsafe {
+                        libc::kill(pid, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("goat2-claude-probe-timeout-reap-{}", util::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("grandchild.pid");
+        let fake_cli = dir.join("fake-claude");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then exit 0; fi\n\
+             sleep 60 </dev/null >/dev/null 2>&1 &\n\
+             echo $! > {pid:?}\n\
+             sleep 60\n",
+            pid = pid_file.to_string_lossy(),
+        );
+        install_fake_cli(&fake_cli, &script);
+        let opts = LaunchOptions {
+            binary: fake_cli,
+            ..LaunchOptions::default()
+        };
+
+        let result = run_output_with_timeout(&opts, &["hang"], Duration::from_secs(1)).await;
+        assert!(
+            result.as_ref().is_err_and(|err| err.contains("timed out")),
+            "expected timeout error, got {result:?}"
+        );
+
+        let grandchild_pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut guard = PidCleanup(Some(grandchild_pid));
+
+        let gone_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut alive = true;
+        while tokio::time::Instant::now() < gone_deadline {
+            // SAFETY: signal 0 probes existence.
+            if unsafe { libc::kill(grandchild_pid, 0) } != 0 {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if !alive {
+            guard.0 = None;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !alive,
+            "grandchild pid {grandchild_pid} must be reaped when run_output_with_timeout expires"
+        );
     }
 }

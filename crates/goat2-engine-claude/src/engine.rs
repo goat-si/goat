@@ -75,6 +75,82 @@ use crate::util;
 /// v1 `ClaudeBackgroundWorkBlocksQueryReplacementError` message (ClaudeQueryRunnerErrors.ts:66).
 const BACKGROUND_WORK_BLOCKS_REOPEN: &str = "Claude is still running background agents or commands, and this model or setting change would end them. Wait for them to finish, or press Stop, then send the message again.";
 
+/// Maximum single stdout JSONL line accepted from the Claude CLI (matching `goat2-engine-sdk`'s
+/// `MAX_RECORD_BYTES`: tool output read bound plus 16 MiB envelope). Oversized lines are discarded
+/// without OOM so the live session stays up.
+pub(crate) const MAX_RECORD_BYTES: usize =
+    goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES + 16 * 1024 * 1024;
+const READER_BUF_CAPACITY: usize = 64 * 1024;
+
+/// LF-delimited bounded stdout reader using `fill_buf()` + lossy UTF-8 decoding.
+/// Oversized lines are discarded without buffering past `max_line_bytes`, and invalid UTF-8 bytes
+/// are replaced with U+FFFD so a single bad byte never tears down the live session.
+async fn read_bounded_lines<R, F, D>(
+    stdout: R,
+    max_line_bytes: usize,
+    mut on_line: F,
+    mut on_oversized: D,
+) -> std::io::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    F: FnMut(&str),
+    D: FnMut(usize),
+{
+    let mut reader = BufReader::with_capacity(READER_BUF_CAPACITY, stdout);
+    let mut line: Vec<u8> = Vec::new();
+    let mut dropping = false;
+    let mut dropped_bytes: usize = 0;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if dropping {
+                on_oversized(dropped_bytes);
+            } else if !line.is_empty() {
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                let text = String::from_utf8_lossy(&line);
+                on_line(&text);
+            }
+            return Ok(());
+        }
+        let (chunk, newline) = match available.iter().position(|byte| *byte == b'\n') {
+            Some(at) => (&available[..at], true),
+            None => (available, false),
+        };
+        if dropping {
+            dropped_bytes = dropped_bytes.saturating_add(chunk.len());
+        } else if line.len().saturating_add(chunk.len()) > max_line_bytes {
+            dropped_bytes = line.len().saturating_add(chunk.len());
+            line.clear();
+            line.shrink_to(0);
+            dropping = true;
+        } else {
+            line.extend_from_slice(chunk);
+        }
+        let consumed = chunk.len() + usize::from(newline);
+        reader.consume(consumed);
+        if !newline {
+            continue;
+        }
+        if dropping {
+            on_oversized(dropped_bytes);
+            dropping = false;
+            dropped_bytes = 0;
+        } else {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            let text = String::from_utf8_lossy(&line);
+            on_line(&text);
+            line.clear();
+            if line.capacity() > READER_BUF_CAPACITY {
+                line.shrink_to(READER_BUF_CAPACITY);
+            }
+        }
+    }
+}
+
 /// v1 `ProviderDriverKind` slug for Claude.
 pub const DRIVER: &str = "claudeAgent";
 
@@ -1673,12 +1749,32 @@ impl Inner {
         }
         let reader = Arc::clone(self);
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                reader.on_line(generation, &line);
+            let result = read_bounded_lines(
+                stdout,
+                MAX_RECORD_BYTES,
+                |line| {
+                    if !line.trim().is_empty() {
+                        reader.on_line(generation, line);
+                    }
+                },
+                |dropped_bytes| {
+                    tracing::warn!(
+                        thread_id = ?reader.thread_id,
+                        generation,
+                        dropped_bytes,
+                        max_bytes = MAX_RECORD_BYTES,
+                        "discarded oversized Claude stdout line"
+                    );
+                },
+            )
+            .await;
+            if let Err(error) = result {
+                tracing::warn!(
+                    thread_id = ?reader.thread_id,
+                    generation,
+                    error = %error,
+                    "reading Claude stdout failed"
+                );
             }
             reader.on_eof(generation).await;
         });
@@ -7448,6 +7544,122 @@ for line in sys.stdin:
         );
         drop(session);
         let _ = drain_task.await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_session_survives_non_utf8_stdout_line() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "goat2-claude-nonutf8-{}-{}",
+            std::process::id(),
+            util::uuid()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_cli = dir.join("fake-claude");
+        let script = r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    frame = json.loads(line)
+    if frame.get("type") == "control_request":
+        rid = frame["request_id"]
+        sub = frame["request"].get("subtype")
+        if sub == "initialize":
+            # Emit a raw non-UTF-8 byte line before the valid initialize control_response.
+            sys.stdout.buffer.write(b"noise \xff\xfe bytes\n")
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
+        else:
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
+        sys.stdout.buffer.write((json.dumps(resp) + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
+"#;
+        std::fs::write(&fake_cli, script).unwrap();
+        std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut opts = ClaudeEngineOptions::default();
+        opts.launch.binary = fake_cli;
+        opts.boot_timeout = Duration::from_secs(5);
+        opts.mcp_registration_timeout = Duration::from_secs(5);
+        let factory = ClaudeEngineFactory::new(opts);
+        let spec = SessionSpec {
+            provider_catalog_epoch: 0,
+            thread_id: ThreadId::from("thread-nonutf8"),
+            engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: ProviderInstanceId::from("claudeAgent"),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: ProviderInstanceId::from("claudeAgent"),
+                    model: "claude-sonnet-5-5".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                cwd: dir.display().to_string(),
+            },
+            resume: None,
+            mcp: goat2_engine_api::McpEndpoint {
+                url: "http://127.0.0.1:4555/mcp".into(),
+                bearer_token: "test-token".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
+            skills: Default::default(),
+        };
+        let started = factory.start(spec).await;
+        let err = match started {
+            Ok(handle) => {
+                handle.session.shutdown().await;
+                None
+            }
+            Err(err) => Some(err),
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            err.is_none(),
+            "Claude session must survive a non-UTF-8 byte line on stdout: {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn bounded_stdout_reader_drops_oversized_lines_and_handles_invalid_utf8() {
+        let mut payload = Vec::new();
+        // 1. Oversized line (> 64 bytes) spanning multiple chunks, terminated by \n.
+        payload.extend_from_slice(&[b'x'; 200]);
+        payload.push(b'\n');
+        // 2. Valid JSON line after oversized line (with CRLF).
+        payload.extend_from_slice(b"{\"type\":\"system\",\"ok\":1}\r\n");
+        // 3. Valid-length line containing invalid UTF-8 bytes.
+        payload.extend_from_slice(b"{\"raw\":\"hi\xff\xfethere\"}\n");
+        // 4. Trailing valid line without final newline.
+        payload.extend_from_slice(b"{\"type\":\"result\",\"ok\":2}");
+
+        let mut lines = Vec::new();
+        let mut oversized = Vec::new();
+        read_bounded_lines(
+            std::io::Cursor::new(payload),
+            64,
+            |line| lines.push(line.to_owned()),
+            |dropped| oversized.push(dropped),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(oversized, vec![200]);
+        assert_eq!(
+            lines,
+            vec![
+                "{\"type\":\"system\",\"ok\":1}",
+                "{\"raw\":\"hi\u{FFFD}\u{FFFD}there\"}",
+                "{\"type\":\"result\",\"ok\":2}",
+            ]
+        );
     }
 }
 

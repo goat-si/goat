@@ -400,10 +400,18 @@ impl ChildProcess {
     /// Wait for the direct child to exit and record its status.
     pub async fn wait(&mut self) -> Option<ExitStatus> {
         if let Some(status) = self.reaped {
+            if !self.group_alive() {
+                self.group_gone = true;
+            }
             return Some(status);
         }
         let status = self.child.wait().await.ok()?;
         self.reaped = Some(status);
+        // With the leader reaped, an empty group stays empty and its pgid is free for reuse:
+        // never signal this pgid again (including in terminate_group/shutdown/Drop).
+        if !self.group_alive() {
+            self.group_gone = true;
+        }
         Some(status)
     }
 
@@ -439,13 +447,7 @@ impl ChildProcess {
         let _ = self.child.start_kill();
         #[cfg(unix)]
         if let Some(marker) = self.detached_marker.clone() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn_blocking(move || unix::kill_detached_marked_now(&marker));
-            } else {
-                let _ = std::thread::Builder::new()
-                    .name("claude-detached-sweep".into())
-                    .spawn(move || unix::kill_detached_marked_now(&marker));
-            }
+            spawn_detached_kill(marker);
         }
     }
 
@@ -513,13 +515,20 @@ impl ChildProcess {
         while signalled && self.group_alive() && tokio::time::Instant::now() < gone_by {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        // With the leader reaped, an empty group stays empty and its pgid is free for the system
+        // to hand to a new group (another session's agent): never signal it again, Drop included.
+        // While the leader is unreaped (a zombie) its pid cannot be reused, so no mark is needed.
+        if self.reaped.is_some() && !self.group_alive() {
+            self.group_gone = true;
+        }
         // `#49350` parity: sweep any detached background jobs (`nohup`/`setsid`) that escaped the
         // CLI's process group while still carrying this launch's unique marker.
         #[cfg(unix)]
-        if let Some(marker) = self.detached_marker.as_deref()
-            && unix::sweep_detached_marked(marker).await
-        {
-            signalled = true;
+        if let Some(marker) = self.detached_marker.as_deref() {
+            if unix::sweep_detached_marked(marker).await {
+                signalled = true;
+            }
+            self.detached_marker = None;
         }
         ExitSummary {
             status: self.reaped,
@@ -546,9 +555,25 @@ impl ChildProcess {
     }
 }
 
+#[cfg(unix)]
+fn spawn_detached_kill(marker: String) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(move || unix::kill_detached_marked_now(&marker));
+    } else {
+        let _ = std::thread::Builder::new()
+            .name("claude-detached-sweep".into())
+            .spawn(move || unix::kill_detached_marked_now(&marker));
+    }
+}
+
 impl Drop for ChildProcess {
     fn drop(&mut self) {
         self.signal_group(Signal::Kill);
+        self.group_gone = true;
+        #[cfg(unix)]
+        if let Some(marker) = self.detached_marker.take() {
+            spawn_detached_kill(marker);
+        }
     }
 }
 
@@ -1167,5 +1192,103 @@ mod spawn_safety_tests {
         let matched = unix::parse_marked_ps_output(&sample, marker, 501, 100, 200);
         let pids: Vec<u32> = matched.into_iter().map(|p| p.pid).collect();
         assert_eq!(pids, vec![400]);
+    }
+
+    #[tokio::test]
+    async fn wait_and_shutdown_mark_group_gone_after_reap() {
+        let launch = Launch::new("/bin/sh").arg("-c").arg("exit 0");
+        let mut child_wait = ChildProcess::spawn(&launch).unwrap();
+        let status = child_wait.wait().await;
+        assert!(status.is_some_and(|s| s.success()));
+        assert!(
+            child_wait.group_gone,
+            "wait() must mark group_gone once leader is reaped and group is empty"
+        );
+
+        let mut child_shutdown = ChildProcess::spawn(&launch).unwrap();
+        let summary = child_shutdown.shutdown().await;
+        assert!(summary.status.is_some_and(|s| s.success()));
+        assert!(
+            child_shutdown.group_gone,
+            "shutdown() must mark group_gone once leader is reaped and group is empty"
+        );
+    }
+
+    #[tokio::test]
+    async fn drop_without_shutdown_sweeps_detached_background_jobs_carrying_cli_marker() {
+        struct PidCleanup(Option<i32>);
+        impl Drop for PidCleanup {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0 {
+                    // SAFETY: best-effort test cleanup of a child we spawned.
+                    unsafe {
+                        libc::kill(pid, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "goat2-claude-drop-detached-{}-{}",
+            std::process::id(),
+            crate::util::uuid()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("detached.pid");
+        let ready_file = dir.join("detached.ready");
+        let child_code = format!(
+            "import os, time\n\
+             open({pid:?}, 'w').write(str(os.getpid()))\n\
+             open({ready:?}, 'w').write('ready')\n\
+             time.sleep(60)\n",
+            pid = pid_file.to_string_lossy(),
+            ready = ready_file.to_string_lossy(),
+        );
+        let script = format!(
+            "import subprocess, sys\n\
+             subprocess.Popen([sys.executable, '-c', {child_code:?}], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n\
+             sys.exit(0)\n",
+        );
+        let marker = format!("drop-detached-test-{}", crate::util::uuid());
+        let launch = Launch::new("/usr/bin/env")
+            .arg("python3")
+            .arg("-c")
+            .arg(script)
+            .with_detached_marker(marker);
+        let child = ChildProcess::spawn(&launch).unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !ready_file.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ready_file.exists(), "detached helper did not signal ready");
+        let detached_pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut guard = PidCleanup(Some(detached_pid));
+
+        // Drop ChildProcess directly without calling shutdown() or terminate_group().
+        drop(child);
+
+        let gone_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut alive = true;
+        while tokio::time::Instant::now() < gone_deadline {
+            // SAFETY: signal 0 checks liveness.
+            if unsafe { libc::kill(detached_pid, 0) } != 0 {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if !alive {
+            guard.0 = None;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !alive,
+            "detached job pid {detached_pid} must be terminated when ChildProcess is dropped"
+        );
     }
 }

@@ -45,6 +45,7 @@ const CONFIG_TIMEOUT: Duration = Duration::from_secs(3);
 const CATALOG_REFRESH_TIMEOUT: Duration = Duration::from_secs(3);
 const CATALOG_REFRESH_POLL: Duration = Duration::from_millis(100);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_VERSION_STDOUT_BYTES: u64 = 64 * 1024;
 
 /// v1 `PREFERRED_DEFAULT_CODEX_MODELS`: the first present in model/list is the default.
 const PREFERRED_DEFAULT_MODELS: [&str; 3] = ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"];
@@ -2034,8 +2035,14 @@ async fn cli_version(
     let stdout = child.take_stdout();
     let read = async move {
         let mut out = Vec::new();
-        if let Some(mut stdout) = stdout {
-            let _ = stdout.read_to_end(&mut out).await;
+        if let Some(stdout) = stdout {
+            let mut limited = stdout.take(MAX_VERSION_STDOUT_BYTES);
+            let _ = limited.read_to_end(&mut out).await;
+            // Drain any remaining bytes into a fixed scratch buffer (within VERSION_TIMEOUT) so a
+            // finite noisy CLI does not exit non-zero on SIGPIPE after the 64 KiB cap.
+            let mut rest = limited.into_inner();
+            let mut discard = [0u8; 4096];
+            while matches!(rest.read(&mut discard).await, Ok(n) if n > 0) {}
         }
         out
     };
@@ -2684,5 +2691,59 @@ mod tests {
         assert_eq!(format_model_name("éé-x"), "éé-X");
         assert_eq!(format_model_name("Gé"), "Gé");
         assert_eq!(format_model_name("GPT"), "GPT");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cli_version_caps_stdout_at_64kib() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("goat2-codex-ver-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let late_script = dir.join("late-version");
+        std::fs::write(
+            &late_script,
+            r#"#!/usr/bin/env python3
+import signal, sys
+signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+try:
+    sys.stdout.write(("x" * (96 * 1024)) + "\ncodex-cli 0.167.0\n")
+    sys.stdout.flush()
+except BrokenPipeError:
+    pass
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&late_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let early_script = dir.join("early-version");
+        std::fs::write(
+            &early_script,
+            r#"#!/usr/bin/env python3
+import signal, sys
+signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+try:
+    sys.stdout.write("codex-cli 0.167.0\n" + ("x" * (96 * 1024)))
+    sys.stdout.flush()
+except BrokenPipeError:
+    pass
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&early_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let opts = CodexEngineOptions::default();
+        let late = cli_version(&opts, &late_script, &dir, None).await;
+        let early = cli_version(&opts, &early_script, &dir, None).await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            late,
+            Ok(None),
+            "version past 64 KiB cap must not be read into memory"
+        );
+        assert_eq!(early, Ok(Some("0.167.0".to_string())));
     }
 }

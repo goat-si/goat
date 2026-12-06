@@ -115,6 +115,82 @@ pub fn deadline_for(method: &str) -> Option<Duration> {
     }
 }
 
+/// Maximum single stdout JSON-RPC line accepted from Codex (matching `goat2-engine-sdk`'s
+/// `MAX_RECORD_BYTES`: tool output read bound plus 16 MiB envelope). Oversized lines are discarded
+/// without OOM so the live connection stays up.
+pub const MAX_RECORD_BYTES: usize =
+    goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES + 16 * 1024 * 1024;
+const READER_BUF_CAPACITY: usize = 64 * 1024;
+
+/// LF-delimited bounded stdout reader using `fill_buf()` + lossy UTF-8 decoding.
+/// Oversized lines are discarded without buffering past `max_line_bytes`, and invalid UTF-8 bytes
+/// are replaced with U+FFFD so a single bad byte never closes the live connection.
+async fn read_bounded_lines<R, F, D>(
+    stdout: R,
+    max_line_bytes: usize,
+    mut on_line: F,
+    mut on_oversized: D,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    F: FnMut(&str),
+    D: FnMut(usize),
+{
+    let mut reader = BufReader::with_capacity(READER_BUF_CAPACITY, stdout);
+    let mut line: Vec<u8> = Vec::new();
+    let mut dropping = false;
+    let mut dropped_bytes: usize = 0;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if dropping {
+                on_oversized(dropped_bytes);
+            } else if !line.is_empty() {
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                let text = String::from_utf8_lossy(&line);
+                on_line(&text);
+            }
+            return Ok(());
+        }
+        let (chunk, newline) = match available.iter().position(|byte| *byte == b'\n') {
+            Some(at) => (&available[..at], true),
+            None => (available, false),
+        };
+        if dropping {
+            dropped_bytes = dropped_bytes.saturating_add(chunk.len());
+        } else if line.len().saturating_add(chunk.len()) > max_line_bytes {
+            dropped_bytes = line.len().saturating_add(chunk.len());
+            line.clear();
+            line.shrink_to(0);
+            dropping = true;
+        } else {
+            line.extend_from_slice(chunk);
+        }
+        let consumed = chunk.len() + usize::from(newline);
+        reader.consume(consumed);
+        if !newline {
+            continue;
+        }
+        if dropping {
+            on_oversized(dropped_bytes);
+            dropping = false;
+            dropped_bytes = 0;
+        } else {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            let text = String::from_utf8_lossy(&line);
+            on_line(&text);
+            line.clear();
+            if line.capacity() > READER_BUF_CAPACITY {
+                line.shrink_to(READER_BUF_CAPACITY);
+            }
+        }
+    }
+}
+
 /// v1 `finiteProviderRequest.ts`: at most 1024 abandoned calls keep waiting for a late answer.
 pub const MAX_LATE_SLOTS: usize = 1024;
 /// v1 `CodexRequestDeadline.ts:16`.
@@ -224,6 +300,20 @@ impl Connection {
         W: AsyncWrite + Unpin + Send + 'static,
         R: AsyncRead + Unpin + Send + 'static,
     {
+        Self::start_with_max_line_bytes(stdin, stdout, tap, config, MAX_RECORD_BYTES)
+    }
+
+    fn start_with_max_line_bytes<W, R>(
+        stdin: W,
+        stdout: R,
+        tap: Option<Tap>,
+        config: TransportConfig,
+        max_line_bytes: usize,
+    ) -> (Self, mpsc::UnboundedReceiver<Inbound>)
+    where
+        W: AsyncWrite + Unpin + Send + 'static,
+        R: AsyncRead + Unpin + Send + 'static,
+    {
         let (writer, outbox) = mpsc::unbounded_channel::<Out>();
         let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
@@ -245,78 +335,84 @@ impl Connection {
         let reader_tap = tap.clone();
         tokio::spawn(async move {
             let shared = reader_shared;
-            let mut lines = BufReader::new(stdout).lines();
-            loop {
-                let line = match lines.next_line().await {
-                    Ok(Some(line)) => line,
-                    Ok(None) => break,
-                    Err(error) => {
-                        let _ = shared
-                            .inbound
-                            .send(Inbound::Diagnostic(format!("stdout read failed: {error}")));
-                        break;
+            let result = read_bounded_lines(
+                stdout,
+                max_line_bytes,
+                |line| {
+                    if line.trim().is_empty() {
+                        return;
                     }
-                };
-                if line.trim().is_empty() {
-                    continue;
-                }
-                if shared.retired.load(Ordering::SeqCst) {
-                    continue;
-                }
-                shared.heard.send_modify(|n| *n += 1);
-                if let Some(tap) = &reader_tap
-                    && let Ok(value) = serde_json::from_str::<Value>(&line)
-                {
-                    tap(Direction::Inbound, &value);
-                }
-                match parse_incoming(&line) {
-                    Ok(Incoming::Response { id, result }) => resolve(&shared, id, Ok(result)),
-                    Ok(Incoming::Error { id, error }) => resolve(&shared, id, Err(error)),
-                    Ok(Incoming::Notification { method, params }) => {
-                        let _ = shared
-                            .inbound
-                            .send(Inbound::Notification(parse_notification(&method, params)));
+                    if shared.retired.load(Ordering::SeqCst) {
+                        return;
                     }
-                    Ok(Incoming::Request { id, method, params }) => {
-                        match parse_server_request(&method, params) {
-                            ParsedRequest::Known(request) => {
-                                let request = *request;
-                                let _ = shared.inbound.send(Inbound::Request { id, request });
-                            }
-                            ParsedRequest::Unknown => {
-                                let error = RpcError::method_not_found(&method);
-                                send_frame(
-                                    &reader_writer,
-                                    reader_tap.as_ref(),
-                                    error_frame(&id, &error),
-                                );
-                                let _ = shared.inbound.send(Inbound::Diagnostic(format!(
-                                    "answered unknown server request {method} with -32601"
-                                )));
-                            }
-                            ParsedRequest::Malformed(reason) => {
-                                let error = RpcError {
-                                    code: INTERNAL_ERROR,
-                                    message: format!("GOAT could not read {method}: {reason}"),
-                                    data: None,
-                                };
-                                send_frame(
-                                    &reader_writer,
-                                    reader_tap.as_ref(),
-                                    error_frame(&id, &error),
-                                );
-                                let _ = shared.inbound.send(Inbound::Diagnostic(format!(
-                                    "malformed server request {method}: {reason}"
-                                )));
+                    shared.heard.send_modify(|n| *n += 1);
+                    if let Some(tap) = &reader_tap
+                        && let Ok(value) = serde_json::from_str::<Value>(line)
+                    {
+                        tap(Direction::Inbound, &value);
+                    }
+                    match parse_incoming(line) {
+                        Ok(Incoming::Response { id, result }) => resolve(&shared, id, Ok(result)),
+                        Ok(Incoming::Error { id, error }) => resolve(&shared, id, Err(error)),
+                        Ok(Incoming::Notification { method, params }) => {
+                            let _ = shared
+                                .inbound
+                                .send(Inbound::Notification(parse_notification(&method, params)));
+                        }
+                        Ok(Incoming::Request { id, method, params }) => {
+                            match parse_server_request(&method, params) {
+                                ParsedRequest::Known(request) => {
+                                    let request = *request;
+                                    let _ = shared.inbound.send(Inbound::Request { id, request });
+                                }
+                                ParsedRequest::Unknown => {
+                                    let error = RpcError::method_not_found(&method);
+                                    send_frame(
+                                        &reader_writer,
+                                        reader_tap.as_ref(),
+                                        error_frame(&id, &error),
+                                    );
+                                    let _ = shared.inbound.send(Inbound::Diagnostic(format!(
+                                        "answered unknown server request {method} with -32601"
+                                    )));
+                                }
+                                ParsedRequest::Malformed(reason) => {
+                                    let error = RpcError {
+                                        code: INTERNAL_ERROR,
+                                        message: format!("GOAT could not read {method}: {reason}"),
+                                        data: None,
+                                    };
+                                    send_frame(
+                                        &reader_writer,
+                                        reader_tap.as_ref(),
+                                        error_frame(&id, &error),
+                                    );
+                                    let _ = shared.inbound.send(Inbound::Diagnostic(format!(
+                                        "malformed server request {method}: {reason}"
+                                    )));
+                                }
                             }
                         }
+                        Err(error) => {
+                            let _ = shared
+                                .inbound
+                                .send(Inbound::Diagnostic(format!("skipped a line: {error}")));
+                        }
                     }
-                    Err(error) => {
-                        let _ = shared
-                            .inbound
-                            .send(Inbound::Diagnostic(format!("skipped a line: {error}")));
+                },
+                |dropped_bytes| {
+                    if !shared.retired.load(Ordering::SeqCst) {
+                        let _ = shared.inbound.send(Inbound::Diagnostic(format!(
+                            "discarded oversized stdout line ({dropped_bytes} bytes > {max_line_bytes} byte limit)"
+                        )));
                     }
-                }
+                },
+            )
+            .await;
+            if let Err(error) = result {
+                let _ = shared
+                    .inbound
+                    .send(Inbound::Diagnostic(format!("stdout read failed: {error}")));
             }
             shared.close();
             let _ = shared.inbound.send(Inbound::Closed);
@@ -823,5 +919,104 @@ mod optional_read_tests {
             .unwrap();
         assert_eq!(later.await.unwrap().unwrap(), json!({"ok":true}));
         connection.close_input();
+    }
+
+    #[tokio::test]
+    async fn non_utf8_byte_in_stdout_does_not_close_connection() {
+        let (client_write, server_read) = tokio::io::duplex(4096);
+        let (mut server_write, client_read) = tokio::io::duplex(4096);
+        let (connection, mut inbound) = Connection::start(client_write, client_read, None);
+        let mut server_read = BufReader::new(server_read);
+
+        let call = {
+            let connection = connection.clone();
+            tokio::spawn(async move { connection.request_value("test/ping", &json!({})).await })
+        };
+        let mut req_line = String::new();
+        server_read.read_line(&mut req_line).await.unwrap();
+        let req: Value = serde_json::from_str(&req_line).unwrap();
+
+        // Send a line with an invalid UTF-8 byte before the valid JSON-RPC response.
+        server_write
+            .write_all(b"{\"method\":\"noisy\",\"params\":{\"raw\":\"\xff\xfe\"}}\n")
+            .await
+            .unwrap();
+        server_write
+            .write_all(format!("{}\n", json!({"id": req["id"], "result": {"ok": true}})).as_bytes())
+            .await
+            .unwrap();
+        server_write.flush().await.unwrap();
+
+        let answer = call.await.unwrap();
+        assert_eq!(
+            answer,
+            Ok(json!({"ok": true})),
+            "invalid UTF-8 byte must not terminate the live Codex connection"
+        );
+        assert!(!connection.is_closed());
+        connection.close_input();
+        drop(server_write);
+        while let Some(msg) = inbound.recv().await {
+            if matches!(msg, Inbound::Closed) {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_stdout_line_is_discarded_and_subsequent_frame_is_processed() {
+        let (client_write, server_read) = tokio::io::duplex(4096);
+        let (mut server_write, client_read) = tokio::io::duplex(4096);
+        let (connection, mut inbound) = Connection::start_with_max_line_bytes(
+            client_write,
+            client_read,
+            None,
+            TransportConfig::default(),
+            128,
+        );
+        let mut server_read = BufReader::new(server_read);
+
+        let call = {
+            let connection = connection.clone();
+            tokio::spawn(
+                async move { connection.request_value("test/after-big", &json!({})).await },
+            )
+        };
+        let mut req_line = String::new();
+        server_read.read_line(&mut req_line).await.unwrap();
+        let req: Value = serde_json::from_str(&req_line).unwrap();
+
+        // Send a 512-byte oversized line (> 128-byte cap), followed by a valid response frame.
+        let mut oversized = vec![b'a'; 512];
+        oversized.push(b'\n');
+        server_write.write_all(&oversized).await.unwrap();
+        server_write
+            .write_all(
+                format!("{}\n", json!({"id": req["id"], "result": {"after": true}})).as_bytes(),
+            )
+            .await
+            .unwrap();
+        server_write.flush().await.unwrap();
+
+        let answer = call.await.unwrap();
+        assert_eq!(answer, Ok(json!({"after": true})));
+        assert!(!connection.is_closed());
+
+        let mut saw_oversized_diag = false;
+        connection.close_input();
+        drop(server_write);
+        while let Some(msg) = inbound.recv().await {
+            match msg {
+                Inbound::Diagnostic(text) if text.contains("discarded oversized stdout line") => {
+                    saw_oversized_diag = true;
+                }
+                Inbound::Closed => break,
+                _ => {}
+            }
+        }
+        assert!(
+            saw_oversized_diag,
+            "oversized line drop must emit an Inbound::Diagnostic warning"
+        );
     }
 }
