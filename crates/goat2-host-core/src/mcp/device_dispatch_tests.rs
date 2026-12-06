@@ -33,6 +33,11 @@ fn sample_device(id: &str, host_id: &str, platform: DevicePlatform, booted: bool
         version: "18.0".to_owned(),
         booted,
         physical: false,
+        transport: None,
+        paused: None,
+        allow_control: None,
+        locked: None,
+        wait_auth: None,
     }
 }
 

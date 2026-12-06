@@ -164,6 +164,11 @@ fn with_boot_records_tracks_and_prunes_stopped_devices() {
         version: "iOS 26.0".to_owned(),
         booted: false,
         physical: false,
+        transport: None,
+        paused: None,
+        allow_control: None,
+        locked: None,
+        wait_auth: None,
     };
     let mut with_booting = base.clone();
     with_booting.booting_devices = Some(vec![BootingDevice {
@@ -417,6 +422,11 @@ async fn physical_android_shutdown_is_rejected_before_hub_access() {
         version: String::new(),
         booted: true,
         physical: true,
+        transport: Some("usb".into()),
+        paused: Some(false),
+        allow_control: Some(true),
+        locked: Some(false),
+        wait_auth: None,
     });
     let a = svc
         .shutdown_device(None, "physical-serial")
@@ -428,4 +438,42 @@ async fn physical_android_shutdown_is_rejected_before_hub_access() {
         .unwrap_err();
     assert_eq!(a.code, b.code);
     assert_ne!(a.code, "invalid_input");
+}
+
+#[tokio::test]
+async fn emergency_stop_physical_sessions_revokes_tokens_pauses_and_returns_threads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
+    {
+        let mut guard = svc.inner.lock().unwrap();
+        guard
+            .physical_ios_agent_tokens
+            .insert("agent-tok-1".into(), Some("proj-1".into()));
+        guard.state.devices.push(DeviceSummary {
+            host_id: LOCAL_DEVICE_HOST_ID.into(),
+            id: "iphone-phys-1".into(),
+            platform: DevicePlatform::Ios,
+            name: "Jun's iPhone".into(),
+            version: "27.0".into(),
+            booted: true,
+            physical: true,
+            transport: Some("usb".into()),
+            paused: Some(false),
+            allow_control: Some(true),
+            locked: Some(false),
+            wait_auth: None,
+        });
+        guard.state.sessions.push(DeviceSession {
+            thread_id: "thread-phone-1".into(),
+            host_id: LOCAL_DEVICE_HOST_ID.into(),
+            device_id: "iphone-phys-1".into(),
+            platform: DevicePlatform::Ios,
+            opened_at: "2026-12-06T00:00:00Z".into(),
+        });
+    }
+    let halted = svc.emergency_stop_physical_sessions().await;
+    assert_eq!(halted, vec!["thread-phone-1".to_owned()]);
+    let guard = svc.inner.lock().unwrap();
+    assert!(guard.physical_ios_agent_tokens.is_empty());
+    assert_eq!(guard.state.devices[0].paused, Some(true));
 }

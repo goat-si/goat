@@ -535,7 +535,14 @@ async fn an_approval_card_is_answered_once_by_an_allowed_person_in_its_own_threa
         .iter()
         .map(|b| b["action_id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["goat_request_approve", "goat_request_deny"]);
+    assert_eq!(
+        ids,
+        [
+            "goat_request_approve",
+            "goat_request_approve_session",
+            "goat_request_deny"
+        ]
+    );
     let value = buttons[0]["value"].as_str().unwrap().to_owned();
     let request_id = serde_json::from_str::<Value>(&value).unwrap()["r"]
         .as_str()
@@ -628,6 +635,182 @@ async fn an_approval_card_is_answered_once_by_an_allowed_person_in_its_own_threa
     ));
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(h.calls("slack/update_message").len(), 1);
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approval_cards_omit_and_refuse_session_grant_when_disallowed() {
+    let (h, rt, lease_seq) = connected(held()).await;
+
+    // 1. Engine approval whose ApprovalRequest.options explicitly excludes AcceptForSession.
+    let root_opts = "1700000801.000100";
+    let thread_opts = ask_bot(&h, &rt, lease_seq, "EvCardNoSess1", root_opts).await;
+    let turn_id = turn_of(&h, &thread_opts).await;
+    let item_id = ItemId::new("item-approval-no-session");
+    let mut item = assistant_item(&thread_opts, &item_id, &turn_id, "");
+    item.body = TurnItemBody::ApprovalRequest {
+        request_id: RequestId::new("rq-no-session"),
+        request_kind: goat2_contracts::ProviderRequestKind::McpElicitation,
+        prompt: Some("Approve single MCP action".into()),
+        reason: None,
+        options: Some(vec![
+            goat2_contracts::ApprovalOption {
+                decision: goat2_contracts::ApprovalDecision::Accept,
+                label: "Approve".into(),
+                warning: None,
+            },
+            goat2_contracts::ApprovalOption {
+                decision: goat2_contracts::ApprovalDecision::Decline,
+                label: "Decline".into(),
+                warning: None,
+            },
+        ]),
+    };
+    assert!(h.engine.emit(
+        &thread_opts,
+        EngineEvent::RequestOpened {
+            turn_id,
+            key: "k-no-session".into(),
+            item_id: Some(item_id),
+            kind: RequestKind::Approval,
+            summary: "Approve single MCP action".into(),
+            item: Some(Box::new(item)),
+        },
+    ));
+    let card_opts = wait_for(|| {
+        h.calls("slack/post")
+            .into_iter()
+            .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root_opts)
+    })
+    .await;
+    let buttons = card_opts["blocks"][1]["elements"].as_array().unwrap();
+    let ids: Vec<&str> = buttons
+        .iter()
+        .map(|b| b["action_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["goat_request_approve", "goat_request_deny"]);
+    let value_opts = buttons[0]["value"].as_str().unwrap().to_owned();
+    let req_opts = serde_json::from_str::<Value>(&value_opts).unwrap()["r"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for(|| rt.agent.card(&req_opts)).await;
+
+    // A forged AcceptForSession click is refused without marking the open request stale.
+    let card_ts = "1700000500.000100";
+    h.emit(click(
+        lease_seq,
+        "U0ALICE",
+        "goat_request_approve_session",
+        &value_opts,
+        root_opts,
+        card_ts,
+    ));
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        h.calls("slack/update_message").is_empty(),
+        "disallowed session click must not mark card stale or resolve it"
+    );
+    assert_eq!(
+        open_requests(&h, &thread_opts),
+        std::slice::from_ref(&req_opts)
+    );
+
+    // Standard single-call Approve still resolves cleanly.
+    h.emit(click(
+        lease_seq,
+        "U0ALICE",
+        "goat_request_approve",
+        &value_opts,
+        root_opts,
+        card_ts,
+    ));
+    wait_for(|| open_requests(&h, &thread_opts).is_empty().then_some(())).await;
+    let resolved_opts = lines(&h, &thread_opts)
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::RequestResolved(r) if r.request_id.as_str() == req_opts => Some(r),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(resolved_opts.outcome, RequestOutcome::Accept);
+
+    // 2. Code-cell approval (`code_cell_approval: Some(...)`) also omits & refuses session grant.
+    let root_cell = "1700000802.000100";
+    let thread_cell = ask_bot(&h, &rt, lease_seq, "EvCardNoSess2", root_cell).await;
+    let req_cell_id = RequestId::new("req-code-cell-1");
+    let opened_cell: goat2_contracts::RequestOpened = serde_json::from_value(json!({
+        "requestId": req_cell_id.as_str(),
+        "kind": "approval",
+        "summary": "Run single code cell action",
+        "codeCellApproval": {
+            "cellId": "cell-1",
+            "lineageId": "lin-1",
+            "blockedStep": 1,
+            "blockedPath": "goat_run"
+        }
+    }))
+    .unwrap();
+    h.host
+        .inner
+        .store
+        .append(&thread_cell, vec![LogEvent::RequestOpened(opened_cell)])
+        .unwrap();
+    super::super::flow::scan_thread(&h.host, &rt, thread_cell.as_str()).await;
+
+    let card_cell = wait_for(|| {
+        h.calls("slack/post")
+            .into_iter()
+            .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root_cell)
+    })
+    .await;
+    let cell_buttons = card_cell["blocks"][1]["elements"].as_array().unwrap();
+    let cell_ids: Vec<&str> = cell_buttons
+        .iter()
+        .map(|b| b["action_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(cell_ids, ["goat_request_approve", "goat_request_deny"]);
+    let value_cell = cell_buttons[0]["value"].as_str().unwrap().to_owned();
+    wait_for(|| rt.agent.card(req_cell_id.as_str())).await;
+
+    let updates_before = h.calls("slack/update_message").len();
+    h.emit(click(
+        lease_seq,
+        "U0ALICE",
+        "goat_request_approve_session",
+        &value_cell,
+        root_cell,
+        card_ts,
+    ));
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(
+        h.calls("slack/update_message").len(),
+        updates_before,
+        "code_cell_approval session click must be refused rather than overwriting card as stale"
+    );
+    assert_eq!(
+        open_requests(&h, &thread_cell),
+        vec![req_cell_id.as_str().to_owned()]
+    );
+
+    h.emit(click(
+        lease_seq,
+        "U0ALICE",
+        "goat_request_approve",
+        &value_cell,
+        root_cell,
+        card_ts,
+    ));
+    wait_for(|| open_requests(&h, &thread_cell).is_empty().then_some(())).await;
+    let resolved_cell = lines(&h, &thread_cell)
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::RequestResolved(r) if r.request_id == req_cell_id => Some(r),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(resolved_cell.outcome, RequestOutcome::Accept);
+
     h.host.shutdown().await;
 }
 

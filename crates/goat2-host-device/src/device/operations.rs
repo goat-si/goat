@@ -315,6 +315,11 @@ pub async fn list_devices_with_avds(
             version: d.version.clone(),
             booted: d.booted,
             physical: d.physical,
+            transport: None,
+            paused: None,
+            allow_control: None,
+            locked: None,
+            wait_auth: None,
         })
         .collect();
 
@@ -381,6 +386,11 @@ pub async fn list_devices_with_avds(
                             version: "Android".into(),
                             booted: false,
                             physical: false,
+                            transport: None,
+                            paused: None,
+                            allow_control: None,
+                            locked: None,
+                            wait_auth: None,
                         });
                     }
                 }

@@ -43,6 +43,7 @@ pub(crate) const GOAT_ICON: &str = "https://raw.githubusercontent.com/goat-si/go
 /// ...) because Slack wants the action ids of one block to be unique.
 pub(crate) const ACTION_OPTION: &str = "goat_request_option";
 pub(crate) const ACTION_APPROVE: &str = "goat_request_approve";
+pub(crate) const ACTION_APPROVE_SESSION: &str = "goat_request_approve_session";
 pub(crate) const ACTION_DENY: &str = "goat_request_deny";
 /// v1 slackMessageFormatting.ts:115-118.
 const BUTTON_TEXT_LIMIT: usize = 75;
@@ -1269,8 +1270,36 @@ fn stored_item(
 /// How far back a click looks for its question's item (pages of 200 lines).
 const ITEM_SEARCH_PAGES: usize = 50;
 
+/// Whether a request kind is posted to Slack as a safe button-less "Needs you in GOAT" notice
+/// rather than interactive Slack buttons (secrets/credentials/handoffs/sign-ins must stay in GOAT).
+fn is_goat_only_fallback_kind(kind: &RequestKind) -> bool {
+    matches!(
+        kind,
+        RequestKind::Secret | RequestKind::Handoff | RequestKind::Signin | RequestKind::Resend
+    )
+}
+
+/// Whether the approval request allows a session-scoped grant (`AcceptForSession`). Code-cell
+/// approvals (`goat_call`/`goat_run`) and items whose options explicitly omit `AcceptForSession`
+/// keep per-call approval boundaries by omitting and refusing the session button in Slack.
+fn approval_allows_session(request: &RequestOpened, filed: Option<&TurnItem>) -> bool {
+    if request.code_cell_approval.is_some() {
+        return false;
+    }
+    let item = request.item.as_deref().or(filed);
+    match item.map(|item| &item.body) {
+        Some(TurnItemBody::ApprovalRequest {
+            options: Some(options),
+            ..
+        }) => options
+            .iter()
+            .any(|opt| opt.decision == goat2_contracts::ApprovalDecision::AcceptForSession),
+        _ => true,
+    }
+}
+
 /// The card for an open request: its text, buttons and (a question card) question. None = Slack
-/// buttons cannot answer it.
+/// cannot post a card for it.
 pub(crate) fn card_of(
     host: &Host,
     thread_id: &ThreadId,
@@ -1287,18 +1316,29 @@ pub(crate) fn card_of(
     let summary = escape(request.summary.trim());
     let mut asked = None;
     let (text, buttons): (String, Vec<Option<Value>>) = match &request.kind {
-        RequestKind::Approval => (
-            format!("*Approval needed*\n{summary}{context}"),
-            vec![
-                button(
-                    ACTION_APPROVE,
-                    "Approve",
+        RequestKind::Approval => {
+            let mut btns = vec![button(
+                ACTION_APPROVE,
+                "Approve",
+                &json!({ "r": id }),
+                Some("primary"),
+            )];
+            if approval_allows_session(request, filed) {
+                btns.push(button(
+                    ACTION_APPROVE_SESSION,
+                    "Allow for session",
                     &json!({ "r": id }),
-                    Some("primary"),
-                ),
-                button(ACTION_DENY, "Deny", &json!({ "r": id }), Some("danger")),
-            ],
-        ),
+                    None,
+                ));
+            }
+            btns.push(button(
+                ACTION_DENY,
+                "Deny",
+                &json!({ "r": id }),
+                Some("danger"),
+            ));
+            (format!("*Approval needed*\n{summary}{context}"), btns)
+        }
         RequestKind::Decision => (
             format!("*{summary}*{context}"),
             request
@@ -1342,10 +1382,28 @@ pub(crate) fn card_of(
             asked = Some(question);
             card
         }
+        // Safe fallback notices for requests that must be answered directly in GOAT (never solicit
+        // passwords, 2FA codes, or credentials in Slack).
+        RequestKind::Secret => (
+            "*Needs you in GOAT*\nA secret or credential is needed to continue. Open GOAT to enter it securely — never share passwords, 2FA codes, or secrets in Slack.".to_owned(),
+            Vec::new(),
+        ),
+        RequestKind::Handoff => (
+            format!("*Needs you in GOAT*\n{summary}{context}\nOpen GOAT to take over and continue."),
+            Vec::new(),
+        ),
+        RequestKind::Signin => (
+            format!("*Needs you in GOAT*\nSign-in is required to continue: {summary}\nOpen GOAT to complete sign-in."),
+            Vec::new(),
+        ),
+        RequestKind::Resend => (
+            format!("*Needs you in GOAT*\n{summary}{context}\nOpen GOAT to review and confirm."),
+            Vec::new(),
+        ),
         _ => return None,
     };
     let buttons: Vec<Value> = buttons.into_iter().flatten().take(MAX_BUTTONS).collect();
-    if buttons.is_empty() {
+    if buttons.is_empty() && !is_goat_only_fallback_kind(&request.kind) {
         return None;
     }
     Some((text, buttons, asked))
@@ -1376,7 +1434,13 @@ pub(crate) fn reconcile_cards(
     for request in open {
         if matches!(
             request.kind,
-            RequestKind::Approval | RequestKind::Question | RequestKind::Decision
+            RequestKind::Approval
+                | RequestKind::Question
+                | RequestKind::Decision
+                | RequestKind::Secret
+                | RequestKind::Handoff
+                | RequestKind::Signin
+                | RequestKind::Resend
         ) {
             let item = request
                 .item_id
@@ -1533,6 +1597,20 @@ pub(crate) async fn post_card(
     address: &goat2_contracts::ReplyAddress,
     bot_name: Option<String>,
 ) -> CardPost {
+    let mut filed = filed;
+    if filed.is_none()
+        && request.kind == RequestKind::Approval
+        && request.code_cell_approval.is_none()
+        && request.item.is_none()
+        && let Some(item_id) = request.item_id.clone()
+    {
+        let reading = rt.reading_store(host.inner.store.clone());
+        let tid = thread_id.clone();
+        filed = tokio::task::spawn_blocking(move || stored_item(reading.store(), &tid, &item_id))
+            .await
+            .ok()
+            .flatten();
+    }
     let mut card = card_of(host, thread_id, request, filed.as_ref());
     if card.is_none()
         && request.kind == RequestKind::Question
@@ -1550,19 +1628,32 @@ pub(crate) async fn post_card(
     let Some((text, buttons, question)) = card else {
         return CardPost::Settled;
     };
-    let blocks = json!([
-        section(&text),
-        { "type": "actions", "block_id": "goat_request", "elements": buttons },
-    ]);
+    let blocks = if buttons.is_empty() {
+        json!([section(&text)])
+    } else {
+        json!([
+            section(&text),
+            { "type": "actions", "block_id": "goat_request", "elements": buttons },
+        ])
+    };
     let lead = if request.kind == RequestKind::Approval {
         "Approval needed:"
+    } else if is_goat_only_fallback_kind(&request.kind) {
+        "Needs you in GOAT:"
     } else {
         "Question:"
     };
-    let fallback = clamp(
-        &format!("{lead} {}", request.summary.trim()),
-        SECTION_TEXT_LIMIT,
-    );
+    let fallback = if request.kind == RequestKind::Secret {
+        clamp(
+            "Needs you in GOAT: Open GOAT to enter the requested secret securely.",
+            SECTION_TEXT_LIMIT,
+        )
+    } else {
+        clamp(
+            &format!("{lead} {}", request.summary.trim()),
+            SECTION_TEXT_LIMIT,
+        )
+    };
     let params = |text: String, username: Option<&str>| {
         let mut params = json!({
             "connectionId": connection_id,
@@ -1734,6 +1825,10 @@ fn resolution_of(
             resolution(request, RequestOutcome::Accept, user),
             format!("✅ Approved by <@{user}>."),
         )),
+        RequestKind::Approval if action_id == ACTION_APPROVE_SESSION => Some((
+            resolution(request, RequestOutcome::AcceptForSession, user),
+            format!("✅ Approved for this session by <@{user}>."),
+        )),
         RequestKind::Approval if action_id == ACTION_DENY => Some((
             resolution(request, RequestOutcome::Decline, user),
             format!("❌ Denied by <@{user}>."),
@@ -1792,7 +1887,11 @@ pub(crate) async fn interaction(
     ) else {
         return;
     };
-    if action_id != ACTION_APPROVE && action_id != ACTION_DENY && !is_option_action(action_id) {
+    if action_id != ACTION_APPROVE
+        && action_id != ACTION_APPROVE_SESSION
+        && action_id != ACTION_DENY
+        && !is_option_action(action_id)
+    {
         return;
     }
     let Ok(value) = serde_json::from_str::<Value>(raw) else {
@@ -1901,9 +2000,39 @@ async fn resolve_click(
     else {
         return Clicked::Stale;
     };
-    if click.action_id == ACTION_APPROVE && !actor.linked {
+    if matches!(click.action_id, ACTION_APPROVE | ACTION_APPROVE_SESSION) && !actor.linked {
         tracing::debug!(thread = %thread_id, "Slack approve refused: only a linked account approves");
         return Clicked::Refused;
+    }
+    if click.action_id == ACTION_APPROVE_SESSION {
+        if request.kind != RequestKind::Approval || request.code_cell_approval.is_some() {
+            tracing::debug!(
+                thread = %thread_id,
+                "Slack session approve refused: request does not allow AcceptForSession"
+            );
+            return Clicked::Refused;
+        }
+        let filed = if request.item.is_none() {
+            if let Some(item_id) = request.item_id.clone() {
+                let reading = rt.reading_store(host.inner.store.clone());
+                let tid = thread_id.clone();
+                tokio::task::spawn_blocking(move || stored_item(reading.store(), &tid, &item_id))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if !approval_allows_session(request, filed.as_ref()) {
+            tracing::debug!(
+                thread = %thread_id,
+                "Slack session approve refused: request options omit AcceptForSession"
+            );
+            return Clicked::Refused;
+        }
     }
     let question = if request.kind == RequestKind::Question {
         question_for_click(host, rt, &thread_id, request, click.request_id).await
@@ -2076,5 +2205,94 @@ mod unit {
             Some("T1:C1:1.2")
         );
         assert_eq!(event_conversation_key("T1", "C1", None), None);
+    }
+
+    #[test]
+    fn slack_fallback_cards_and_accept_for_session_resolution() {
+        let make_req = |kind: &str, summary: &str| -> RequestOpened {
+            serde_json::from_value(json!({
+                "requestId": "req-1",
+                "runId": "run-1",
+                "itemId": null,
+                "kind": kind,
+                "summary": summary,
+                "context": "ctx details",
+            }))
+            .unwrap()
+        };
+        let approval = make_req("approval", "Run cargo test");
+        let (res, msg) =
+            resolution_of(&approval, None, ACTION_APPROVE_SESSION, &json!({}), "U1").unwrap();
+        assert_eq!(res.outcome, RequestOutcome::AcceptForSession);
+        assert!(msg.contains("session"), "{msg}");
+
+        for (kind_str, kind) in [
+            ("secret", RequestKind::Secret),
+            ("handoff", RequestKind::Handoff),
+            ("signin", RequestKind::Signin),
+            ("resend", RequestKind::Resend),
+        ] {
+            assert!(is_goat_only_fallback_kind(&kind));
+            assert!(
+                resolution_of(
+                    &make_req(kind_str, "Sensitive"),
+                    None,
+                    ACTION_APPROVE,
+                    &json!({}),
+                    "U1"
+                )
+                .is_none(),
+                "fallback kinds must never accept Slack approve clicks"
+            );
+        }
+
+        let suppressed_item = TurnItem {
+            id: goat2_contracts::ItemId::new("it-1"),
+            thread_id: ThreadId::new("t-1"),
+            run_id: None,
+            provider_thread_id: None,
+            provider_turn_id: None,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 0,
+            status: goat2_contracts::TurnItemStatus::Waiting,
+            title: None,
+            started_at: None,
+            completed_at: None,
+            updated_at: "2026-12-06T00:00:00Z".into(),
+            body: TurnItemBody::ApprovalRequest {
+                request_id: goat2_contracts::RequestId::new("req-1"),
+                request_kind: goat2_contracts::ProviderRequestKind::Command,
+                prompt: Some("goat_call".into()),
+                reason: None,
+                options: Some(vec![
+                    goat2_contracts::ApprovalOption {
+                        decision: goat2_contracts::ApprovalDecision::Accept,
+                        label: "Approve".into(),
+                        warning: None,
+                    },
+                    goat2_contracts::ApprovalOption {
+                        decision: goat2_contracts::ApprovalDecision::Decline,
+                        label: "Decline".into(),
+                        warning: None,
+                    },
+                ]),
+            },
+        };
+        assert!(!approval_allows_session(&approval, Some(&suppressed_item)));
+        assert!(approval_allows_session(&approval, None));
+
+        let mut code_cell_req = approval.clone();
+        code_cell_req.code_cell_approval = Some(Box::new(goat2_contracts::CodeCellApprovalMeta {
+            cell_id: "cell-1".into(),
+            lineage_id: "lin-1".into(),
+            blocked_step: 1,
+            blocked_path: "goat_run".into(),
+            blocked_line: None,
+            blocked_args_summary: None,
+            completed_steps: Vec::new(),
+            script_blob_id: None,
+        }));
+        assert!(!approval_allows_session(&code_cell_req, None));
     }
 }

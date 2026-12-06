@@ -529,7 +529,7 @@ pub(crate) async fn scan_thread(host: &Host, rt: &Arc<SlackRuntime>, thread_id: 
     let mut replies: Vec<(u64, super::agent::ReplyLine)> = Vec::new();
     let mut run_started: Option<bool> = None;
     let mut resolved = Vec::new();
-    // Waiting question items, filed just before their request (actor RequestOpened).
+    // Waiting question/approval items, filed just before their request (actor RequestOpened).
     let mut filed: HashMap<goat2_contracts::ItemId, goat2_contracts::TurnItem> = HashMap::new();
     for line in &lines {
         match &line.event {
@@ -548,6 +548,7 @@ pub(crate) async fn scan_thread(host: &Host, rt: &Arc<SlackRuntime>, thread_id: 
                 if matches!(
                     done.item.body,
                     goat2_contracts::TurnItemBody::UserInputRequest { .. }
+                        | goat2_contracts::TurnItemBody::ApprovalRequest { .. }
                 ) =>
             {
                 filed.insert(done.item.id.clone(), done.item.clone());

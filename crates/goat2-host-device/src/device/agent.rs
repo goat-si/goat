@@ -524,7 +524,11 @@ pub fn agent_device_quick_start(
         format!("  {executable} open <bundle-or-package-id> {target}     # or: open <app> <deep-link-url>"),
         format!("  {executable} snapshot -i {target}                     # accessibility tree with @eN refs"),
         format!("  {executable} click @e3 {target}"),
-        format!("  {executable} fill @e5 \"text\" {target}"),
+        if device.platform == DevicePlatform::Android && device.physical {
+            format!("  {executable} fill @e5 \"text\" --test-ime {target}  # --test-ime for Korean/CJK/Unicode on physical Android")
+        } else {
+            format!("  {executable} fill @e5 \"text\" {target}")
+        },
         format!("  {executable} screenshot /tmp/shot.png {target}        # or call goat_device_screenshot"),
         format!("  {executable} install <app> <path-to-.app-or-.apk> {target}"),
         format!(
@@ -540,8 +544,14 @@ pub fn agent_device_quick_start(
         "Tier 2 (Approval-Gated Actions): For payments, external sends/posts, or irreversible deletes, ask only for a lightweight Yes/No approval using decision.request; once approved, execute every tap and step yourself.".to_owned(),
         "Tier 3 (Hard OS/Platform Human Boundaries ONLY): Pause with a minimal one-step prompt only for Face ID, Touch ID, device passcode, or CAPTCHA; never bypass these boundaries, and resume automatically once cleared.".to_owned(),
         if device.platform == DevicePlatform::Android {
-            "Use agent-device snapshot -i for the UIAutomator accessibility tree; if needed, use adb -s <serial> shell uiautomator dump /dev/tty as a structured fallback. Inspect device detail and foreground app with dumpsys window. For Korean, CJK, Unicode, or emoji, adb shell input text is ASCII-only and breaks text: prefer agent-device fill @eN or agent-device type; for ADB fallback use clipboard paste, ADBKeyBoard broadcast, or a base64 IME. Pairing uses a separate ephemeral port: connect using the IP:CONNECT_PORT on the main Wireless debugging screen, never the pairing port. Never run adb kill-server or adb reboot; never shut down physical devices or user-launched emulators. Keep --config and --session consistent per thread/device and let GOAT idle lease and session cleanup release resources.".to_owned()
-        } else { String::new() },
+            if device.physical {
+                "Use agent-device snapshot -i for the UIAutomator accessibility tree; if needed, use adb -s <serial> shell uiautomator dump /dev/tty as a structured fallback. Inspect device detail and foreground app with dumpsys window. For Korean, CJK, Unicode, or emoji on physical Android, adb shell input text is ASCII-only and breaks text: pass --test-ime with agent-device fill @eN \"...\" --test-ime or agent-device type \"...\" --test-ime and verify the committed text via snapshot -i or screenshot readback; for ADB fallback use clipboard paste, ADBKeyBoard broadcast, or a base64 IME. Pairing uses a separate ephemeral port: connect using the IP:CONNECT_PORT on the main Wireless debugging screen, never the pairing port. Never run adb kill-server or adb reboot; never shut down physical devices or user-launched emulators. Keep --config and --session consistent per thread/device and let GOAT idle lease and session cleanup release resources.".to_owned()
+            } else {
+                "Use agent-device snapshot -i for the UIAutomator accessibility tree; if needed, use adb -s <serial> shell uiautomator dump /dev/tty as a structured fallback. Inspect device detail and foreground app with dumpsys window. For Korean, CJK, Unicode, or emoji, adb shell input text is ASCII-only and breaks text: prefer agent-device fill @eN or agent-device type (and verify committed text via snapshot -i or screenshot readback); for ADB fallback use clipboard paste, ADBKeyBoard broadcast, or a base64 IME. Pairing uses a separate ephemeral port: connect using the IP:CONNECT_PORT on the main Wireless debugging screen, never the pairing port. Never run adb kill-server or adb reboot; never shut down physical devices or user-launched emulators. Keep --config and --session consistent per thread/device and let GOAT idle lease and session cleanup release resources.".to_owned()
+            }
+        } else {
+            "For Korean, CJK, Unicode, or emoji on iOS, use agent-device fill @eN or agent-device type and verify the committed text via snapshot -i or screenshot readback before continuing; if an IME composition candidate bar is active, confirm/commit before tapping Submit.".to_owned()
+        },
         platform_notes.to_owned(),
     ]
     .into_iter()

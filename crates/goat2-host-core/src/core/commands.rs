@@ -11451,7 +11451,7 @@ impl Host {
         } else {
             reason.trim().to_owned()
         };
-        let (halted, state) = match self.inner.opts.app_engine.as_ref() {
+        let (mut halted, state) = match self.inner.opts.app_engine.as_ref() {
             Some(engine) => {
                 let halted = engine.emergency_stop_all(&normalized).await;
                 (halted, engine.control_state())
@@ -11470,6 +11470,13 @@ impl Host {
                 )
             }
         };
+        let halted_phone_threads = self.inner.devices.emergency_stop_physical_sessions().await;
+        for tid in halted_phone_threads {
+            let tid = ThreadId::new(tid);
+            if !halted.contains(&tid) {
+                halted.push(tid);
+            }
+        }
         let _ = self.inner.computer_use_state.send_replace(state);
         halted
     }

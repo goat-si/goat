@@ -547,6 +547,146 @@ pub mod elicitation {
         out.push(make(ApprovalDecision::Accept, "Approve"));
         (app, out)
     }
+
+    pub fn url_response(o: RequestOutcome) -> Value {
+        match o {
+            RequestOutcome::Accept
+            | RequestOutcome::AcceptForSession
+            | RequestOutcome::AcceptAlways => json!({"action": "accept"}),
+            _ => json!({"action": "cancel"}),
+        }
+    }
+
+    pub fn form_questions(raw: &Value, fallback_message: &str) -> Vec<ProjectedQuestion> {
+        let Some(f) = form(raw) else {
+            return Vec::new();
+        };
+        let Some(props) = f.get("properties").and_then(Value::as_object) else {
+            return Vec::new();
+        };
+        if props.is_empty() {
+            return Vec::new();
+        }
+        let required: std::collections::HashSet<&str> = f
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        props
+            .iter()
+            .map(|(key, field)| {
+                let header = field
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(key.as_str())
+                    .to_owned();
+                let question = field
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        if props.len() == 1 && !fallback_message.trim().is_empty() {
+                            fallback_message.to_owned()
+                        } else {
+                            header.clone()
+                        }
+                    });
+                let mut opts: Vec<ProjectedOption> = options(field)
+                    .into_iter()
+                    .map(|(val, label)| {
+                        let shown = if label.trim().is_empty() {
+                            val.clone()
+                        } else {
+                            label
+                        };
+                        ProjectedOption {
+                            label: shown.clone(),
+                            description: shown,
+                            value: Some(val),
+                            preview: None,
+                        }
+                    })
+                    .collect();
+                if opts.is_empty() && field.get("type").and_then(Value::as_str) == Some("boolean") {
+                    for (val, label) in [("true", "Yes"), ("false", "No")] {
+                        opts.push(ProjectedOption {
+                            label: label.to_owned(),
+                            description: label.to_owned(),
+                            value: Some(val.to_owned()),
+                            preview: None,
+                        });
+                    }
+                }
+                let allow_custom_answer = opts.is_empty();
+                let initial_answer = field.get("default").and_then(|v| match v {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Bool(b) => Some(b.to_string()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                });
+                ProjectedQuestion {
+                    id: key.clone(),
+                    header,
+                    question,
+                    options: opts,
+                    multi_select: Some(false),
+                    allow_custom_answer: Some(allow_custom_answer),
+                    initial_answer,
+                    required: Some(required.contains(key.as_str())),
+                }
+            })
+            .collect()
+    }
+
+    pub fn form_response(
+        raw: &Value,
+        o: RequestOutcome,
+        answers: Option<&Map<String, Value>>,
+    ) -> Value {
+        let (RequestOutcome::Answered, Some(answers)) = (o, answers) else {
+            return json!({"action": "cancel"});
+        };
+        let props = form(raw).and_then(|v| v.get("properties").and_then(Value::as_object));
+        let mut content = Map::new();
+        if let Some(props) = props {
+            for (k, field) in props {
+                if let Some(def) = field.get("default").filter(|v| !v.is_null()) {
+                    content.insert(k.clone(), def.clone());
+                }
+            }
+        }
+        for (k, val) in answers {
+            let field_type = props
+                .and_then(|p| p.get(k))
+                .and_then(|f| f.get("type"))
+                .and_then(Value::as_str);
+            let coerced = match (field_type, val) {
+                (Some("boolean"), Value::String(s)) => match s.trim().to_ascii_lowercase().as_str()
+                {
+                    "true" | "yes" | "1" => Value::Bool(true),
+                    "false" | "no" | "0" => Value::Bool(false),
+                    _ => val.clone(),
+                },
+                (Some("integer"), Value::String(s)) => s
+                    .trim()
+                    .parse::<i64>()
+                    .map(Value::from)
+                    .unwrap_or_else(|_| val.clone()),
+                (Some("number"), Value::String(s)) => s
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(serde_json::Number::from_f64)
+                    .map(Value::Number)
+                    .unwrap_or_else(|| val.clone()),
+                _ => val.clone(),
+            };
+            content.insert(k.clone(), coerced);
+        }
+        json!({"action": "accept", "content": Value::Object(content)})
+    }
 }
 
 pub struct WaitingCtx<'a> {
@@ -626,6 +766,18 @@ pub fn approval_item(
     )
 }
 // GOAT v1 apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:3676-3777
+pub fn elicitation_form_item(ctx: &WaitingCtx<'_>, questions: Vec<ProjectedQuestion>) -> TurnItem {
+    waiting(
+        ctx,
+        ItemId::new(format!("user-input:{}", ctx.request_id)),
+        TurnItemBody::UserInputRequest {
+            request_id: ctx.request_id.clone(),
+            questions,
+            restart_message_eligible: Some(false),
+        },
+    )
+}
+
 pub fn user_input_item(
     ctx: &WaitingCtx<'_>,
     questions: &[UserInputQuestion],

@@ -819,6 +819,17 @@ impl DeviceService {
                 version: d.ios_version.clone(),
                 booted: true,
                 physical: true,
+                transport: Some(
+                    match d.transport {
+                        crate::physical_ios::TransportKind::Usb => "usb",
+                        crate::physical_ios::TransportKind::Wifi => "wifi",
+                    }
+                    .to_owned(),
+                ),
+                paused: Some(d.paused),
+                allow_control: Some(d.allow_control),
+                locked: Some(d.locked),
+                wait_auth: None,
             })
             .collect();
         let prev = guard.state.clone();
@@ -1696,6 +1707,11 @@ impl DeviceService {
                 version: String::new(),
                 booted: true,
                 physical: false,
+                transport: None,
+                paused: None,
+                allow_control: None,
+                locked: None,
+                wait_auth: None,
             });
         let quick_start = agent_device_quick_start(&device, &target_args, &command);
         Ok(AgentDeviceTargetInfo {
@@ -1707,6 +1723,64 @@ impl DeviceService {
 
     pub async fn release_thread(&self, thread_id: &str) {
         self.release_thread_if(thread_id, || true).await;
+    }
+
+    /// Immediately pauses and revokes all active physical phone automation sessions (iOS & Android)
+    /// when a host-wide Computer Use Emergency Stop fires.
+    pub async fn emergency_stop_physical_sessions(&self) -> Vec<String> {
+        let (phys, ios_udids, halted_threads) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let had_tokens = !guard.physical_ios_agent_tokens.is_empty();
+            guard.physical_ios_agent_tokens.clear();
+            let physical_ids: std::collections::HashSet<(String, String)> = guard
+                .state
+                .devices
+                .iter()
+                .filter(|d| d.physical)
+                .map(|d| (d.host_id.clone(), d.id.clone()))
+                .collect();
+            let mut threads: Vec<String> = guard
+                .state
+                .sessions
+                .iter()
+                .filter(|s| physical_ids.contains(&(s.host_id.clone(), s.device_id.clone())))
+                .map(|s| s.thread_id.clone())
+                .collect();
+            threads.sort();
+            threads.dedup();
+            let udids: Vec<String> = guard
+                .physical_ios_devices
+                .iter()
+                .map(|d| d.id.clone())
+                .collect();
+            for d in &mut guard.physical_ios_devices {
+                d.paused = Some(true);
+            }
+            for d in &mut guard.state.devices {
+                if d.physical {
+                    d.paused = Some(true);
+                }
+            }
+            let phys = if had_tokens || !udids.is_empty() || guard.physical_ios.is_some() {
+                guard.physical_ios.clone()
+            } else {
+                None
+            };
+            if !udids.is_empty() || !threads.is_empty() {
+                guard.state.revision += 1;
+                let _ = self.events_tx.send(guard.state.clone());
+            }
+            (phys, udids, threads)
+        };
+        if let Some(phys) = phys {
+            phys.revoke_agent_sessions_and_fence().await;
+            for udid in &ios_udids {
+                let _ = phys.pause(udid).await;
+            }
+        }
+        self.agent_proxy.clear_all();
+        self.host.stop_agent().await;
+        halted_threads
     }
 
     /// Release all device sessions owned by `thread_id`, re-checking `still_applies` under
