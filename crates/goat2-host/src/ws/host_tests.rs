@@ -2094,10 +2094,23 @@ mod phone {
 
         let phones = Arc::new(Phones::load(&data_dir));
         let gate = PhoneGate::new();
+        let push_data = data_dir.clone();
+        let services = PhoneServices {
+            push_target: Some(Arc::new(move || {
+                crate::pen_service::push_target(&push_data)
+            })),
+            ..PhoneServices::default()
+        };
         let (stream_tx, stream_rx) = mpsc::channel(8);
         let server = tokio::spawn(serve_phones(
             stream_rx,
-            phone_router(host.clone(), phones, gate.clone(), WsOptions::default()),
+            phone_router_with_services(
+                host.clone(),
+                phones,
+                gate.clone(),
+                WsOptions::default(),
+                services,
+            ),
         ));
 
         // 1. Untrusted Origin header on /ws upgrade is rejected with HTTP 403.
@@ -2130,6 +2143,26 @@ mod phone {
             other => panic!("expected HTTP 403 rejection, got {other:?}"),
         }
 
+        // Credentials are created after the router so the connection reads their latest state.
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use goat2_host_core::push::sign::{PushSigner, SeedSigner, node_id};
+        assert!(crate::pen_service::push_target(&data_dir).is_none());
+        std::fs::write(
+            data_dir.join("push-relay.json"),
+            r#"{"baseUrl":"https://push.example"}"#,
+        )
+        .unwrap();
+        let pen = crate::pen_service::pen_node(&data_dir).dir;
+        std::fs::create_dir_all(&pen).unwrap();
+        std::fs::write(
+            pen.join("identity.json"),
+            json!({"signSeed": URL_SAFE_NO_PAD.encode([7; 32])}).to_string(),
+        )
+        .unwrap();
+        let node = node_id(&SeedSigner::new(&[7; 32]).public_key());
+        let claims =
+            URL_SAFE_NO_PAD.encode(json!({"nodeId": node, "accountId": "account"}).to_string());
+        std::fs::write(pen.join("entitlement.token"), format!("e.{claims}.x")).unwrap();
         // 2. Native mobile client (no Origin) upgrades, gets PhoneHello first, then ComputerUseState.
         let (client_io, server_io) = tokio::io::duplex(1 << 16);
         stream_tx
@@ -2163,6 +2196,10 @@ mod phone {
         }
 
         let first = read_json(&mut ws).await;
+        assert_eq!(
+            first["push"],
+            json!({"baseUrl": "https://push.example", "accountId": "account"})
+        );
         assert_eq!(
             first["type"], "phone_hello",
             "first frame must be phone_hello"
