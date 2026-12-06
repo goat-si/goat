@@ -390,6 +390,7 @@ export async function deviceList(
     body: {
       ...(input.inspectOnly !== undefined ? { inspectOnly: input.inspectOnly } : {}),
       ...(input.retryHostId !== undefined ? { retryHostId: input.retryHostId } : {}),
+      ...(input.updateTool !== undefined ? { updateTool: input.updateTool } : {}),
     },
   });
   if (environmentId !== undefined) storeForEnvironment(environmentId).applyState(state);

@@ -11,7 +11,7 @@ apps/web/src/components/usePanelTabLayout.ts
 apps/web/src/components/RightPanelSheet.tsx
 apps/web/src/components/rightPanelSurfaceAvailability.ts
 apps/web/src/components/RightPanelSurfaceMenuItem.tsx
-adapted:apps/web/src/components/useRightPanelNewShortcut.ts 217b82957f973e54224ce5e01fa5ff999e454c1fa0d5519ac6d563598d34b5ab
+adapted:apps/web/src/components/useRightPanelNewShortcut.ts 6228b4e160cd66b62f5455f8247da71d546632b79c96c9efc47b52c9f91d986e
 apps/web/src/components/pullRequestTabReference.ts
 apps/web/src/components/chat/PanelLayoutControls.tsx
 apps/web/src/components/preview/PreviewPanelShell.tsx
