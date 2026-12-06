@@ -144,19 +144,30 @@ export function lookupMobileTurnThread(
           ambiguous: false,
           unknownHost: null,
         };
-  if (place.nodeId !== null) return on(byNode(place.nodeId));
+  const wanted = place.host?.trim().toLowerCase() ?? null;
+  const named =
+    wanted === null ? [] : known.machines.filter((machine) => machine.name.trim().toLowerCase() === wanted);
+  const ambiguous: MobileTurnThreadLookup = {
+    threadId: place.threadId,
+    machine: null,
+    ambiguous: true,
+    unknownHost: null,
+  };
+  if (place.nodeId !== null) {
+    const exactNode = known.machines.find((machine) => machine.nodeId === place.nodeId);
+    if (exactNode !== undefined || place.nodeId === known.localNodeId) return on(byNode(place.nodeId));
+    // The launch names its peer by Pen 2 node id, the fleet by the id the host relays it under (often a device id):
+    // the host label then names the machine, if exactly one has that name (field P0, 2026-12-06).
+    if (named.length === 1) return on(named[0] ?? null);
+    if (named.length > 1) return ambiguous;
+    return on(byNode(place.nodeId));
+  }
   if (place.host === null) return on(contextNodeId === null ? null : byNode(contextNodeId));
   const exact = known.machines.find((machine) => machine.nodeId === place.host);
   if (exact !== undefined) return on(exact);
-  const wanted = place.host.trim().toLowerCase();
-  const named = known.machines.filter((machine) => machine.name.trim().toLowerCase() === wanted);
   if (named.length === 1) return on(named[0] ?? null);
-  return {
-    threadId: place.threadId,
-    machine: null,
-    ambiguous: named.length > 1,
-    unknownHost: named.length > 1 ? null : place.host,
-  };
+  if (named.length > 1) return ambiguous;
+  return { threadId: place.threadId, machine: null, ambiguous: false, unknownHost: place.host };
 }
 
 /**

@@ -1,6 +1,7 @@
 import type { MachineRef, RequestOpened, ThreadCard } from "@goat2/contracts-rs";
 import type * as Effect from "effect/Effect";
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
+import { launcherChange, makeLauncherOwnerIndex, type LauncherOwnerIndex } from "./launcherOwner.ts";
 import type { makeGoat2Wire } from "./wire.ts";
 
 export type Goat2Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
@@ -36,6 +37,8 @@ interface WireRegistry {
   readonly cards: Map<string, ThreadCard>;
   readonly childCardListeners: Map<string, Set<() => void>>;
   readonly ownCardListeners: Map<string, Set<() => void>>;
+  /** Where launchers live, over the cards held (launcherOwner.ts); kept current as cards arrive and leave. */
+  launchers: LauncherOwnerIndex | null;
 }
 
 const wireRegistries = new WeakMap<Goat2Wire, WireRegistry>();
@@ -50,6 +53,7 @@ function registryFor(wire: Goat2Wire): WireRegistry {
       cards: new Map(),
       childCardListeners: new Map(),
       ownCardListeners: new Map(),
+      launchers: null,
     };
     wireRegistries.set(wire, reg);
   }
@@ -90,27 +94,31 @@ function isRemoteDelegatedChild(card: ThreadCard): boolean {
 /** Cards keyed like the registry (`cardRegistryKey`); a one-off read builds its own. */
 export type Goat2CardMap = ReadonlyMap<string, ThreadCard>;
 
-function isKnownRemoteNode(cards: Goat2CardMap, nodeId: string): boolean {
-  for (const existing of cards.values()) {
-    if (existing.machine?.nodeId === nodeId) return true;
-  }
-  return false;
+/**
+ * The machine holding a delegated card's launcher (launcherOwner.ts; null: this host). A card without a launcher
+ * machine is this host's, as older hosts leave it out for their own launches.
+ */
+function delegatedLauncherOwner(card: ThreadCard, owners: LauncherOwnerIndex): string | null | undefined {
+  return card.launchedBy?.environmentId?.trim() ? owners.ownerOf(card.launchedBy, { machine: null }) : null;
 }
 
-function matchesDelegatedLocalParent(
-  hostNodeId: string | undefined,
-  cards: Goat2CardMap,
-  card: ThreadCard,
-  rawParentId: string,
-): boolean {
-  const envId = card.launchedBy?.environmentId;
-  if (!envId) return !(!card.machine && card.id === rawParentId);
-  if (hostNodeId !== undefined) {
-    return envId === hostNodeId && !(!card.machine && card.id === rawParentId);
+function launcherOwnersOf(wire: Goat2Wire, reg: WireRegistry): LauncherOwnerIndex {
+  return (reg.launchers ??= makeLauncherOwnerIndex(reg.cards.values(), { hostNodeId: wire.hostNodeId }));
+}
+
+/**
+ * A card that arrives or leaves can move remote cards to another launcher (their launcher's machine may come from
+ * where its thread is held): readers of every child list they were or are now in read again (launcherOwner.ts
+ * launcherChange). Only lists someone reads, so with none open a card arriving costs nothing.
+ */
+function launcherChangeKeys(reg: WireRegistry, card: ThreadCard): ReadonlyArray<string> {
+  if (reg.childCardListeners.size === 0) return [];
+  const keys = new Set<string>();
+  for (const parent of launcherChange(reg.cards.values(), [card]).parents) {
+    const key = parent.nodeId === null ? parent.threadId : encodeRemoteMachineThreadId(parent.nodeId, parent.threadId);
+    if ((reg.childCardListeners.get(key)?.size ?? 0) > 0) keys.add(key);
   }
-  // When hostNodeId is unavailable, reject environmentIds known to belong to another remote peer.
-  if (isKnownRemoteNode(cards, envId)) return false;
-  return !(!card.machine && card.id === rawParentId);
+  return [...keys];
 }
 
 function parentKeysForCard(
@@ -126,14 +134,11 @@ function parentKeysForCard(
     ];
   }
   if (isRemoteDelegatedChild(card) && card.launchedBy?.threadId) {
-    const keys: Array<string> = [];
-    if (matchesDelegatedLocalParent(wire.hostNodeId, reg.cards, card, card.launchedBy.threadId)) {
-      keys.push(card.launchedBy.threadId);
-    }
-    if (card.launchedBy.environmentId) {
-      keys.push(encodeRemoteMachineThreadId(card.launchedBy.environmentId, card.launchedBy.threadId));
-    }
-    return keys;
+    const launcherId = card.launchedBy.threadId;
+    const owner = delegatedLauncherOwner(card, launcherOwnersOf(wire, reg));
+    if (owner === undefined) return [];
+    if (owner === null) return !card.machine && card.id === launcherId ? [] : [launcherId];
+    return card.machine?.nodeId === owner && card.id === launcherId ? [] : [encodeRemoteMachineThreadId(owner, launcherId)];
   }
   return [];
 }
@@ -231,8 +236,16 @@ export function recordGoat2ThreadCard(wire: Goat2Wire, card: ThreadCard): void {
   if (!ownCardViewEqual(previous, card)) {
     notifyListenersForKeys(reg.ownCardListeners, [cardOwnKey(card)]);
   }
-  if (childCardViewEqual(previous, card)) return;
-  const parents = new Set<string>(parentKeysForCard(wire, reg, card));
+  const parents = new Set<string>();
+  if (previous === undefined) {
+    reg.launchers?.add(card);
+    for (const childKey of launcherChangeKeys(reg, card)) parents.add(childKey);
+  }
+  if (childCardViewEqual(previous, card)) {
+    if (parents.size > 0) notifyListenersForKeys(reg.childCardListeners, parents);
+    return;
+  }
+  for (const parentKey of parentKeysForCard(wire, reg, card)) parents.add(parentKey);
   if (previous) {
     for (const parentKey of parentKeysForCard(wire, reg, previous)) parents.add(parentKey);
   }
@@ -250,9 +263,10 @@ export function removeGoat2ThreadCard(
   const previous = reg.cards.get(key);
   if (!previous) return;
   reg.cards.delete(key);
+  reg.launchers?.remove(previous);
   notifyListenersForKeys(reg.ownCardListeners, [cardOwnKey(previous)]);
-  const parents = parentKeysForCard(wire, reg, previous);
-  if (parents.length > 0) notifyListenersForKeys(reg.childCardListeners, parents);
+  const parents = new Set<string>([...parentKeysForCard(wire, reg, previous), ...launcherChangeKeys(reg, previous)]);
+  if (parents.size > 0) notifyListenersForKeys(reg.childCardListeners, parents);
 }
 
 export function clearGoat2ThreadCards(wire: Goat2Wire): void {
@@ -265,6 +279,7 @@ export function clearGoat2ThreadCards(wire: Goat2Wire): void {
     for (const parentKey of parentKeysForCard(wire, reg, card)) parents.add(parentKey);
   }
   reg.cards.clear();
+  reg.launchers = null;
   if (ownKeys.size > 0) notifyListenersForKeys(reg.ownCardListeners, ownKeys);
   if (parents.size > 0) notifyListenersForKeys(reg.childCardListeners, parents);
 }
@@ -315,6 +330,7 @@ export function selectGoat2ChildCards(
   const remote = decodeRemoteMachineThreadId(parentThreadId);
   const rawParentId = remote ? remote.threadId : parentThreadId;
   const parentNodeId = remote ? remote.nodeId : null;
+  const owners = makeLauncherOwnerIndex(cards.values(), { hostNodeId });
   const result: Array<ThreadCard> = [];
   for (const card of cards.values()) {
     if (card.parent?.threadId === rawParentId && (card.machine?.nodeId ?? null) === parentNodeId) {
@@ -324,10 +340,8 @@ export function selectGoat2ChildCards(
     if (
       isRemoteDelegatedChild(card) &&
       card.launchedBy?.threadId === rawParentId &&
-      (remote
-        ? card.launchedBy.environmentId === remote.nodeId &&
-          !(card.machine?.nodeId === remote.nodeId && card.id === rawParentId)
-        : matchesDelegatedLocalParent(hostNodeId, cards, card, rawParentId))
+      delegatedLauncherOwner(card, owners) === parentNodeId &&
+      !((card.machine?.nodeId ?? null) === parentNodeId && card.id === rawParentId)
     ) {
       result.push(card);
     }

@@ -49,6 +49,7 @@ import {
   valuesEqual,
   type RemoteMachineScope,
 } from "./shellLive.ts";
+import { launcherChange, makeLauncherOwnerIndex, type LauncherOwnerIndex } from "./launcherOwner.ts";
 import {
   folderProjectIdOf,
   folderProjectShell,
@@ -195,26 +196,20 @@ const mapRemoteLaunchedBy = (
   launchedBy: OrchestrationV2ThreadShell["launchedBy"],
   machine: MachineRef,
   envId: string,
-  hostNodeId: string | undefined,
+  launchers: RemoteMachineScope["launchers"],
 ): OrchestrationV2ThreadShell["launchedBy"] => {
   if (launchedBy === undefined) return undefined;
-  const launcherNode = launchedBy.environmentId?.trim() || null;
-  const environmentId = EnvironmentId.make(envId);
-  if (launcherNode === null) {
-    return {
-      ...launchedBy,
-      environmentId,
-      threadId: ThreadId.make(encodeRemoteMachineThreadId(machine.nodeId, launchedBy.threadId)),
-    };
-  }
-  const isLocalHost =
-    launcherNode === envId || (hostNodeId !== undefined && launcherNode === hostNodeId);
+  // The launcher's machine as this phone keys it: a host names this one by its Pen 2 id, which need not be the id
+  // the phone holds it by (field P0, 2026-12-06), so an unknown id falls back to where the launcher thread is. A
+  // launcher id held on more than one machine keeps the id the host sent, which names no row here (fails closed).
+  const owner = launchers.ownerOf(launchedBy, { machine });
+  const ownerNode = owner === undefined ? launchedBy.environmentId?.trim() || machine.nodeId : owner;
   return {
     ...launchedBy,
-    environmentId,
-    threadId: isLocalHost
+    environmentId: EnvironmentId.make(envId),
+    threadId: ownerNode === null
       ? launchedBy.threadId
-      : ThreadId.make(encodeRemoteMachineThreadId(launcherNode, launchedBy.threadId)),
+      : ThreadId.make(encodeRemoteMachineThreadId(ownerNode, launchedBy.threadId)),
   };
 };
 
@@ -225,11 +220,11 @@ const projectCard = (
   envId: string,
   hostNodeId: string | undefined,
   localActiveChildren?: ReturnType<typeof indexActiveBackgroundChildren>,
-  machineScope: RemoteMachineScope = makeRemoteMachineScope(byKey, inbox),
+  machineScope: RemoteMachineScope = makeRemoteMachineScope(byKey, inbox, { hostNodeId, environmentId: envId }),
   realProjects: Iterable<PlaceableProject> = [],
 ): OrchestrationV2ThreadShell | null => {
   const activeChildren =
-    localActiveChildren ?? indexActiveBackgroundChildren(byKey.values(), hostNodeId);
+    localActiveChildren ?? indexActiveBackgroundChildren(byKey.values(), hostNodeId, machineScope.launchers);
   if (!card.machine) return projectThreadShell(card, byKey, inbox, activeChildren, hostNodeId, realProjects);
   const { machine, ...localView } = card;
   const scopedById = machineScope.cards(machine.nodeId);
@@ -249,7 +244,7 @@ const projectCard = (
   const scopedProjectId = ProjectId.make(
     remoteFolderId ?? `${REMOTE_MACHINE_ID_PREFIX}${encodeURIComponent(machine.nodeId)}:${projected.projectId}`,
   );
-  const launchedBy = mapRemoteLaunchedBy(projected.launchedBy, machine, envId, hostNodeId);
+  const launchedBy = mapRemoteLaunchedBy(projected.launchedBy, machine, envId, machineScope.launchers);
   const hasCounts = card.openAsks !== undefined || card.openResends !== undefined;
   const count = (card.openAsks ?? 0) + (card.openResends ?? 0);
   const legacyKind = card.needsYou?.kind;
@@ -276,10 +271,7 @@ const projectCard = (
   };
 };
 
-const parentStoreKeysFor = (
-  card: ThreadCard,
-  hostNodeId: string | undefined,
-): Array<string> => {
+const parentStoreKeysFor = (card: ThreadCard, launchers: LauncherOwnerIndex): Array<string> => {
   if (card.parent?.threadId) return [cardStoreKey(card.parent.threadId, card.machine)];
   if (
     card.launchedBy?.via === "delegate_task" &&
@@ -288,11 +280,13 @@ const parentStoreKeysFor = (
       card.launchedBy.kind === null ||
       card.launchedBy.kind === "launch")
   ) {
-    const envId = card.launchedBy.environmentId;
-    if (!envId || (hostNodeId !== undefined && envId === hostNodeId)) {
-      return [card.launchedBy.threadId];
-    }
-    return [cardStoreKey(card.launchedBy.threadId, { nodeId: envId, name: envId }), card.launchedBy.threadId];
+    if (!card.launchedBy.environmentId?.trim()) return [card.launchedBy.threadId];
+    // The launcher's row as the shell keys it (launcherOwner.ts); the raw id too, for a launcher still to arrive here.
+    const owner = launchers.ownerOf(card.launchedBy, { machine: null });
+    const node = owner === undefined ? (card.launchedBy.environmentId ?? "").trim() : owner;
+    return node === null
+      ? [card.launchedBy.threadId]
+      : [cardStoreKey(card.launchedBy.threadId, { nodeId: node, name: node }), card.launchedBy.threadId];
   }
   return [];
 };
@@ -456,6 +450,21 @@ export function subscribeGoat2Shell(
         let sequence = exactResume && saved !== undefined ? saved.lastSequence : 0;
         const catchupDirtyCards = new Set<string>();
         const dirtyCardIds = new Set<string>();
+        // Where a launcher lives depends only on which cards are held (launcherOwner.ts): one index, kept current as cards
+        // arrive and leave, so a burst of card changes does not index every card again for each one.
+        let launcherIndex: LauncherOwnerIndex | null = null;
+        const launcherOwners = () =>
+          (launcherIndex ??= makeLauncherOwnerIndex(cards.values(), { hostNodeId: wire.hostNodeId, environmentId: envId }));
+        // Cards that arrive or leave can move remote cards to another launcher row (their launcher's machine may come
+        // from where its thread is held: a host names it by its Pen 2 id; a machine back after a reset): those cards
+        // and every row they were or are now under project again (launcherOwner.ts launcherChange).
+        const dirtyLauncherChange = (changed: ReadonlyArray<ThreadCard>, dirty: Set<string>) => {
+          const moved = launcherChange(cards.values(), changed);
+          for (const child of moved.children) dirty.add(cardStoreKey(child.id, child.machine));
+          for (const parent of moved.parents) {
+            dirty.add(parent.nodeId === null ? parent.threadId : cardStoreKey(parent.threadId, { nodeId: parent.nodeId, name: parent.nodeId }));
+          }
+        };
         let cardFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
         const next = () => ++sequence;
@@ -613,8 +622,8 @@ export function subscribeGoat2Shell(
           folders.clear();
           cardFolder.clear();
           folderShells.clear();
-          const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId);
-          const machineScope = makeRemoteMachineScope(cards, inbox);
+          const machineScope = makeRemoteMachineScope(cards, inbox, { hostNodeId: wire.hostNodeId, environmentId: envId });
+          const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId, machineScope.launchers);
           for (const [key, card] of cards) {
             const shell = projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope, realProjects.values());
             if (shell) {
@@ -632,8 +641,8 @@ export function subscribeGoat2Shell(
           shouldEmit: boolean,
         ) => {
           if (ids.size === 0) return;
-          const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId);
-          const machineScope = makeRemoteMachineScope(cards, inbox);
+          const machineScope = makeRemoteMachineScope(cards, inbox, { hostNodeId: wire.hostNodeId, environmentId: envId });
+          const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId, machineScope.launchers);
           const touchedFolders = new Set<string>();
           const computedShells = new Map<string, OrchestrationV2ThreadShell | null>();
           for (const key of ids) {
@@ -757,10 +766,12 @@ export function subscribeGoat2Shell(
             });
             if (card.botId !== null) notifyGoat2BotTaskChange(wire);
           }
-          const parentKeys = parentStoreKeysFor(card, wire.hostNodeId);
+          if (previous === undefined) launcherIndex?.add(card);
           const dirty = live ? dirtyCardIds : exactResume && !wasReset ? catchupDirtyCards : null;
-          dirty?.add(key);
-          for (const pk of parentKeys) dirty?.add(pk);
+          if (dirty === null) return;
+          dirty.add(key);
+          for (const pk of parentStoreKeysFor(card, launcherOwners())) dirty.add(pk);
+          if (previous === undefined) dirtyLauncherChange([card], dirty);
         };
 
         const handleSignal = (signal: Signal) =>
@@ -822,8 +833,8 @@ export function subscribeGoat2Shell(
               for (const key of docks.keys()) if (!nextDocks.has(key)) touched.add(key);
               docks = nextDocks;
               if (live) {
-                const localActiveChildren = indexActiveBackgroundChildren(cards.values());
-                const machineScope = makeRemoteMachineScope(cards, inbox);
+                const machineScope = makeRemoteMachineScope(cards, inbox, { hostNodeId: wire.hostNodeId, environmentId: envId });
+                const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId, machineScope.launchers);
                 for (const key of touched) {
                   if (cards.has(key)) reproject(key, out, true, undefined, localActiveChildren, machineScope);
                 }
@@ -841,11 +852,14 @@ export function subscribeGoat2Shell(
                   if (!includeRemote) return;
                   const resetNodeId = f.machine.nodeId;
                   const removedKeys = new Set<string>();
+                  const removedCards: Array<ThreadCard> = [];
                   for (const [key, existing] of cards) {
                     if (existing.machine?.nodeId === resetNodeId) {
                       cards.delete(key);
                       removeGoat2ThreadCard(wire, existing.id, existing.machine);
                       removedKeys.add(key);
+                      removedCards.push(existing);
+                      launcherIndex?.remove(existing);
                     }
                   }
                   if (lastCursor?.remotes?.some((remote) => remote.nodeId === resetNodeId)) {
@@ -855,9 +869,11 @@ export function subscribeGoat2Shell(
                   if (removedKeys.size > 0) {
                     if (live) {
                       for (const key of removedKeys) dirtyCardIds.add(key);
+                      dirtyLauncherChange(removedCards, dirtyCardIds);
                       flushPendingCards();
                     } else if (exactResume && !wasReset) {
                       for (const key of removedKeys) catchupDirtyCards.add(key);
+                      dirtyLauncherChange(removedCards, catchupDirtyCards);
                     }
                   }
                   saveCursorStore();
@@ -866,6 +882,7 @@ export function subscribeGoat2Shell(
                 cancelCardFlush();
                 catchupDirtyCards.clear();
                 cards.clear();
+                launcherIndex = null;
                 shells.clear();
                 folders.clear();
                 cardFolder.clear();
@@ -917,18 +934,18 @@ export function subscribeGoat2Shell(
                 const previous = cards.get(key);
                 if (!previous) return;
                 cards.delete(key);
+                launcherIndex?.remove(previous);
                 removeGoat2ThreadCard(wire, f.threadId, f.machine);
                 if (!f.machine) removeGoat2ThreadMeta(wire, f.threadId);
-                const parentKeys = parentStoreKeysFor(previous, wire.hostNodeId);
+                const dirty = live ? dirtyCardIds : exactResume && !wasReset ? catchupDirtyCards : null;
+                if (dirty !== null) {
+                  dirty.add(key);
+                  for (const pk of parentStoreKeysFor(previous, launcherOwners())) dirty.add(pk);
+                  dirtyLauncherChange([previous], dirty);
+                }
                 if (live) {
-                  dirtyCardIds.add(key);
-                  for (const pk of parentKeys) dirtyCardIds.add(pk);
                   scheduleCardFlush();
                   return;
-                }
-                if (exactResume && !wasReset) {
-                  catchupDirtyCards.add(key);
-                  for (const pk of parentKeys) catchupDirtyCards.add(pk);
                 }
               } else {
                 return;

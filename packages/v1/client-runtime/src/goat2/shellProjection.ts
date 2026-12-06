@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
+import { makeLauncherOwnerIndex, type LauncherOwnerIndex } from "./launcherOwner.ts";
 import { GOAT2_PLAN_MODE_ENABLED } from "./planModeSwitch.ts";
 import {
   GOAT2_NO_PROJECT_ROOT,
@@ -162,14 +163,6 @@ function isRemoteDelegatedChildCard(card: ThreadCard): boolean {
   return launcher.kind === undefined || launcher.kind === null || launcher.kind === "launch";
 }
 
-function collectKnownRemoteNodes(cards: Iterable<ThreadCard>): Set<string> {
-  const known = new Set<string>();
-  for (const candidate of cards) {
-    if (candidate.machine?.nodeId) known.add(candidate.machine.nodeId);
-  }
-  return known;
-}
-
 function backgroundTaskForCard(candidate: ThreadCard): PendingBackgroundSubagentTask {
   const childId = candidate.machine
     ? encodeRemoteMachineThreadId(candidate.machine.nodeId, candidate.id)
@@ -199,9 +192,10 @@ function appendBackgroundTask(
 export function indexActiveBackgroundChildren(
   cards: Iterable<ThreadCard>,
   localNodeId?: string,
+  launchers?: LauncherOwnerIndex,
 ): Map<string, Array<PendingBackgroundSubagentTask>> {
   const allCards = Array.isArray(cards) ? cards : [...cards];
-  const knownRemoteNodes = collectKnownRemoteNodes(allCards);
+  const owners = launchers ?? makeLauncherOwnerIndex(allCards, { hostNodeId: localNodeId });
   const byParent = new Map<string, Array<PendingBackgroundSubagentTask>>();
   for (const candidate of allCards) {
     if (!isActiveChildBackgroundCard(candidate)) continue;
@@ -213,23 +207,19 @@ export function indexActiveBackgroundChildren(
       continue;
     }
     if (isRemoteDelegatedChildCard(candidate) && candidate.launchedBy?.threadId) {
-      const launcherEnv = candidate.launchedBy.environmentId;
-      const belongsToLocal =
-        !launcherEnv ||
-        (localNodeId !== undefined ? launcherEnv === localNodeId : !knownRemoteNodes.has(launcherEnv));
-      if (belongsToLocal && !(!candidate.machine && candidate.id === candidate.launchedBy.threadId)) {
-        appendBackgroundTask(byParent, candidate.launchedBy.threadId, backgroundTaskForCard(candidate));
-      }
-      if (
-        launcherEnv &&
-        launcherEnv !== localNodeId &&
-        !(candidate.machine?.nodeId === launcherEnv && candidate.id === candidate.launchedBy.threadId)
-      ) {
-        appendBackgroundTask(
-          byParent,
-          encodeRemoteMachineThreadId(launcherEnv, candidate.launchedBy.threadId),
-          backgroundTaskForCard(candidate),
-        );
+      const launcherId = candidate.launchedBy.threadId;
+      // No launcher machine: older hosts leave it out for this host's own launches, so the raw id stays.
+      const owner = candidate.launchedBy.environmentId?.trim()
+        ? owners.ownerOf(candidate.launchedBy, { machine: null })
+        : null;
+      // undefined: the launcher id is held on more than one machine and none is named; it folds under none.
+      if (owner === undefined) continue;
+      if (owner === null) {
+        if (!(!candidate.machine && candidate.id === launcherId)) {
+          appendBackgroundTask(byParent, launcherId, backgroundTaskForCard(candidate));
+        }
+      } else if (!(candidate.machine?.nodeId === owner && candidate.id === launcherId)) {
+        appendBackgroundTask(byParent, encodeRemoteMachineThreadId(owner, launcherId), backgroundTaskForCard(candidate));
       }
     }
   }
@@ -276,7 +266,7 @@ function childTasksFor(
     return activeChildrenByParent.get(parentLookupKey) ?? [];
   }
   const parentNodeId = card.machine?.nodeId ?? null;
-  const knownRemoteNodes = collectKnownRemoteNodes(byId.values());
+  const owners = makeLauncherOwnerIndex(byId.values(), { hostNodeId: localNodeId });
   const tasks: Array<PendingBackgroundSubagentTask> = [];
   for (const candidate of byId.values()) {
     if (!isActiveChildBackgroundCard(candidate)) continue;
@@ -288,14 +278,12 @@ function childTasksFor(
       continue;
     }
     if (isRemoteDelegatedChildCard(candidate) && candidate.launchedBy?.threadId === card.id) {
-      const launcherEnv = candidate.launchedBy.environmentId;
+      const owner = candidate.launchedBy.environmentId?.trim()
+        ? owners.ownerOf(candidate.launchedBy, { machine: null })
+        : null;
       const matchesParent =
-        parentNodeId !== null
-          ? launcherEnv === parentNodeId &&
-            !(candidate.machine?.nodeId === parentNodeId && candidate.id === card.id)
-          : (!launcherEnv ||
-              (localNodeId !== undefined ? launcherEnv === localNodeId : !knownRemoteNodes.has(launcherEnv))) &&
-            !(!candidate.machine && candidate.id === card.id);
+        owner === parentNodeId &&
+        !((candidate.machine?.nodeId ?? null) === parentNodeId && candidate.id === card.id);
       if (matchesParent) tasks.push(backgroundTaskForCard(candidate));
     }
   }
