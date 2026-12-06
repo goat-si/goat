@@ -382,8 +382,8 @@ async fn run(
     };
     let (_, stdout) = tokio::join!(write, read_all(stdout_pipe));
     let status = child.wait().await;
-    let stderr = child.stderr_tail();
     child.terminate_group().await;
+    let stderr = child.stderr_tail();
     let status = status
         .ok_or_else(|| EngineError::Transport("Failed to read Codex CLI exit code".into()))?;
     if !status.success() {

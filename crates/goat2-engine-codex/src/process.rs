@@ -424,6 +424,11 @@ impl ChildProcess {
         if self.reaped.is_none() {
             self.reaped = self.child.wait().await.ok();
         }
+        // With the leader reaped, an empty group stays empty and its pgid is free for reuse:
+        // never signal this pgid again (including in terminate_group/shutdown/Drop).
+        if self.reaped.is_some() && !self.group_alive() {
+            self.group_gone = true;
+        }
         if let Some(reader) = self.stderr_reader.take() {
             let _ = tokio::time::timeout(Duration::from_secs(1), reader).await;
         }
@@ -525,6 +530,12 @@ impl ChildProcess {
         while signalled && self.group_alive() && tokio::time::Instant::now() < gone_by {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        // With the leader reaped, an empty group stays empty and its pgid is free for the system
+        // to hand to a new group (another session's agent): never signal it again, Drop included.
+        // While the leader is unreaped (a zombie) its pid cannot be reused, so no mark is needed.
+        if self.reaped.is_some() && !self.group_alive() {
+            self.group_gone = true;
+        }
         // With the group gone its stderr pipe closes; let the reader take the last bytes so the
         // exit reason carries them (bounded: a stray holder of the pipe must not stall a stop).
         if let Some(reader) = self.stderr_reader.take() {
@@ -558,6 +569,7 @@ impl ChildProcess {
 impl Drop for ChildProcess {
     fn drop(&mut self) {
         self.signal_group(Signal::Kill);
+        self.group_gone = true;
     }
 }
 
@@ -920,6 +932,26 @@ mod spawn_safety_tests {
         let got = unsafe { libc::getpriority(libc::PRIO_PROCESS, child.pid() as libc::id_t) };
         child.terminate_group().await;
         assert_eq!(got, expected);
+    }
+
+    #[tokio::test]
+    async fn wait_and_shutdown_mark_group_gone_after_reap() {
+        let launch = Launch::new("/bin/sh").arg("-c").arg("exit 0");
+        let mut child_wait = ChildProcess::spawn(&launch).unwrap();
+        let status = child_wait.wait().await;
+        assert!(status.is_some_and(|s| s.success()));
+        assert!(
+            child_wait.group_gone,
+            "wait() must mark group_gone once leader is reaped and group is empty"
+        );
+
+        let mut child_shutdown = ChildProcess::spawn(&launch).unwrap();
+        let summary = child_shutdown.shutdown().await;
+        assert!(summary.status.is_some_and(|s| s.success()));
+        assert!(
+            child_shutdown.group_gone,
+            "shutdown() must mark group_gone once leader is reaped and group is empty"
+        );
     }
 }
 

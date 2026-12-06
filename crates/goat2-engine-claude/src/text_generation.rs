@@ -360,6 +360,7 @@ async fn run_attempt(
     };
     let (_, stdout) = tokio::join!(write, read_all(stdout_pipe));
     let status = child.wait().await;
+    child.terminate_group().await;
     // Wait briefly for the stderr reader task to drain after exit so retry detection sees it.
     let _ = tokio::time::timeout(
         Duration::from_millis(250),
@@ -367,7 +368,6 @@ async fn run_attempt(
     )
     .await;
     let stderr = child.stderr_tail();
-    child.terminate_group().await;
 
     let status = status
         .ok_or_else(|| EngineError::Transport("Failed to read Claude CLI exit code.".into()))?;
