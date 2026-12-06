@@ -627,13 +627,15 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn auth_failure(&self, _code: i32, _message: &str) -> AuthFailure {
         AuthFailure::Default
     }
-    /// v1 `clientFileSystem.readTextFile` (adapter.ts:5081-5087): serve `fs/read_text_file`. None
-    /// answers "method not found". `cwd` is the thread's folder, `attachments` the saved files of
-    /// the session's attachments (each readable on its own; not their folder).
+    /// v1 `clientFileSystem.readTextFile` (adapter.ts:5081-5087, #48738): serve
+    /// `fs/read_text_file`. None answers "method not found". `cwd` is the thread's folder,
+    /// `extra_roots` are additional workspace folders granted by the active policy, and
+    /// `attachments` holds the session's saved attachment files plus read-only skill roots.
     fn read_text_file(
         &self,
         _request: &Value,
         _cwd: Option<&str>,
+        _extra_roots: &[std::path::PathBuf],
         _attachments: &[std::path::PathBuf],
     ) -> Option<ClientRead> {
         None

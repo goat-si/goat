@@ -112,6 +112,23 @@ fn appends_system_prompt(init: &InitializeInfo) -> bool {
             == Some(true)
 }
 
+/// v1 `antigravityClientFileRoots` (AntigravityAdapterV2.ts:164-168, #48738):
+/// the thread's folder, added workspace folders (`extra_roots`), optional attachments directory,
+/// and per-session readable attachment files / read-only skill roots.
+pub fn client_file_roots(
+    cwd: Option<&str>,
+    extra_roots: &[PathBuf],
+    attachments_dir: Option<&std::path::Path>,
+    attachments: &[PathBuf],
+) -> Vec<PathBuf> {
+    cwd.map(PathBuf::from)
+        .into_iter()
+        .chain(extra_roots.iter().cloned())
+        .chain(attachments_dir.map(PathBuf::from))
+        .chain(attachments.iter().cloned())
+        .collect()
+}
+
 /// v1 `antigravityPermissionMode` (:189-200).
 pub fn permission_mode(mode: RuntimeMode) -> &'static str {
     match mode {
@@ -884,21 +901,23 @@ impl AcpFlavor for Antigravity {
     fn supports_image_prompts(&self, _init: &InitializeInfo) -> bool {
         true
     }
-    /// v1 `clientFileSystem.readTextFile` (AntigravityAdapterV2.ts:154-155, 176-196, 294-302): the
-    /// thread's folder and the attachments (each attached file, not its folder: GOAT 2's `blobs/`
-    /// also holds message bodies and tool output); a served read completes its tool call.
+    /// v1 `clientFileSystem.readTextFile` (AntigravityAdapterV2.ts:154-155, 176-196, 294-302,
+    /// #48738): the thread's folder, added workspace folders (`extra_roots`), and the attachments
+    /// (each attached file, not its folder: GOAT 2's `blobs/` also holds message bodies and tool
+    /// output); a served read completes its tool call.
     fn read_text_file(
         &self,
         request: &Value,
         cwd: Option<&str>,
+        extra_roots: &[PathBuf],
         attachments: &[PathBuf],
     ) -> Option<ClientRead> {
-        let roots: Vec<PathBuf> = cwd
-            .map(PathBuf::from)
-            .into_iter()
-            .chain(self.attachments_dir.clone())
-            .chain(attachments.iter().cloned())
-            .collect();
+        let roots = client_file_roots(
+            cwd,
+            extra_roots,
+            self.attachments_dir.as_deref(),
+            attachments,
+        );
         let response = antigravity_files::read_client_text_file(&roots, request);
         let session = request
             .get("sessionId")
