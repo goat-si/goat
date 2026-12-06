@@ -148,7 +148,7 @@ import {
   LOCAL_PREVIEW_CUSTOM_SCHEME,
 } from "./preview/LocalPreviewProtocol.ts";
 import { createPreviewManager } from "./preview/Manager.ts";
-import { connectRelayWebSocket, createScreenRelay, type RelaySocket, type ScreenRelayTarget } from "./screen/ScreenRelay.ts";
+import { connectRelayWebSocket, createScreenRelay, type ScreenRelayTarget } from "./screen/ScreenRelay.ts";
 import { installGuestContextMenu } from "./window/guestContextMenu.ts";
 import {
   inspectorAllowed,
@@ -348,7 +348,7 @@ const screenRelay = createScreenRelay({
   log,
 });
 const cuaHostFeed = new ComputerUseHostFeed({
-  connect: (url) => new WebSocket(url) as unknown as RelaySocket,
+  connect: connectRelayWebSocket,
   onState: () => {},
   focusTargetApp: (appName) =>
     activateDesktopApp(appName, { platform: process.platform, env: process.env, log }),
