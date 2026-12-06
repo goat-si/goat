@@ -883,9 +883,10 @@ async fn start_inner(
                 }
             }),
         )
-        .merge(crate::auth::ws_ticket::router(
+        .merge(crate::auth::ws_ticket::router_with_guard(
             ui_token.clone(),
             ws_tickets.clone(),
+            http_guard.clone(),
         ))
         .merge(crate::ws::router_with_tickets(
             Arc::new(host.clone()),
