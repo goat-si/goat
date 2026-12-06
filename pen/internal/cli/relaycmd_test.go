@@ -833,54 +833,44 @@ func TestRelayServeWiresV2TunnelAndPerNodeCapFlags(t *testing.T) {
 		t.Fatalf("got frame %+v (err=%v), want CLOSE sid=1 code=4429 from --max-pending-per-node=2", f, err)
 	}
 
-	// --max-active-per-node 1: answering stream 2 succeeds; answering stream 3 closes 4429.
-	c1, err := up.Accept(ctx)
+	// --max-active-per-node 1: up.Accept preserves OPEN order (sid 1 evicted, sid 2 & 3 pending).
+	// Activate sid 2 and wait for tun to receive its DATA frame (proving activeCount == 1 on the
+	// relay), then answering sid 3 must fail promotion with CLOSE 4429 on both tun and uplink.
+	if _, err := up.Accept(ctx); err != nil { // sid 1 (evicted above)
+		t.Fatal(err)
+	}
+	c2, err := up.Accept(ctx) // sid 2
 	if err != nil {
 		t.Fatal(err)
 	}
-	c2, err := up.Accept(ctx)
+	c3, err := up.Accept(ctx) // sid 3
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Drain evicted c1 if it arrived before eviction, accept c3.
-	var live []relay.Conn
-	for _, c := range []relay.Conn{c1, c2} {
-		if err := c.Send([]byte("hi")); err == nil {
-			live = append(live, c)
-		}
+	if err := c2.Send([]byte("hi")); err != nil {
+		t.Fatalf("activate sid 2: %v", err)
 	}
-	if len(live) == 0 {
-		c3, err := up.Accept(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := c3.Send([]byte("hi")); err != nil {
-			t.Fatalf("expected one live stream to activate: %v", err)
-		}
-		live = append(live, c3)
-	}
-	// Now 1 stream is active; dial another client and answer it -> must close 4429.
-	extra, err := relay.Dial(ctx, "http://"+ln.Addr().String(), id.NodeID())
+	readCtx, readCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer readCancel()
+	_, raw, err = tun.Read(readCtx)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read sid 2 activation data: %v", err)
 	}
-	defer extra.Close(wire.CodeNormal)
-	// Accept until we get the extra session (skipping any pending stream from earlier).
-	deadline := time.After(5 * time.Second)
-	got4429 := false
-	for !got4429 {
-		select {
-		case <-deadline:
-			t.Fatal("timed out waiting for --max-active-per-node=1 CLOSE 4429")
-		default:
-			ac, err := up.Accept(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = ac.Send([]byte("answer"))
-			if _, err := ac.Recv(ctx); relay.CodeOf(err) == wire.CodeCaps {
-				got4429 = true
-			}
-		}
+	if f, err := wire.DecodeFrame(raw); err != nil || f.Type != wire.FrameData || f.SID != 2 || string(f.Payload) != "hi" {
+		t.Fatalf("got frame %+v (err=%v), want DATA sid=2 payload=hi", f, err)
+	}
+	// sid 2 is now confirmed active (activeCount == 1); answering sid 3 must close 4429.
+	if err := c3.Send([]byte("overflow")); err != nil {
+		t.Fatalf("send sid 3 answer: %v", err)
+	}
+	_, raw, err = tun.Read(readCtx)
+	if err != nil {
+		t.Fatalf("read sid 3 promotion rejection: %v", err)
+	}
+	if f, err := wire.DecodeFrame(raw); err != nil || f.Type != wire.FrameClose || f.SID != 3 || f.CloseCode() != wire.CodeCaps {
+		t.Fatalf("got frame %+v (err=%v), want CLOSE sid=3 code=4429 from --max-active-per-node=1", f, err)
+	}
+	if _, err := c3.Recv(readCtx); relay.CodeOf(err) != wire.CodeCaps {
+		t.Fatalf("uplink sid 3 recv err=%v (code=%d), want 4429", err, relay.CodeOf(err))
 	}
 }
