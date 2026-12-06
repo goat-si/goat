@@ -662,6 +662,25 @@ fn is_mcp_path(path: &str) -> bool {
     path == "/mcp" || path.starts_with("/mcp/")
 }
 
+/// Parse `/api/device/physical-ios/{udid}/{action}` with a single safe ASCII UDID segment
+/// (`1..=64` bytes of `[A-Za-z0-9-]`, containing at least one ASCII alphanumeric char) and no
+/// extra path segments. Rejects `..`, `.`, `%2f`/`%2e`/`%5c`, empty segments, and extra slashes.
+fn physical_ios_device_action(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/api/device/physical-ios/")?;
+    let (udid, action) = rest.split_once('/')?;
+    if udid.is_empty()
+        || udid.len() > 64
+        || !udid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !udid.bytes().any(|b| b.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    if action.contains('/') {
+        return None;
+    }
+    Some(action)
+}
+
 fn is_ws_path(path: &str) -> bool {
     path == "/ws"
         || path == "/ws/remote-update"
@@ -670,6 +689,10 @@ fn is_ws_path(path: &str) -> bool {
         || path == "/api/device-hub/vendor/serve-sim/helper/ws"
         || path == "/api/device-hub/vendor/serve-emu/ws"
         || path == "/api/device-hub/api/devices/ws"
+        || matches!(
+            physical_ios_device_action(path),
+            Some("stream.hevc" | "input")
+        )
 }
 
 fn is_ws_request(path: &str, headers: &HeaderMap) -> bool {
@@ -691,10 +714,15 @@ fn is_mutating_method(method: &Method) -> bool {
 }
 
 fn is_asset_read_request(method: &Method, path: &str) -> bool {
-    if !matches!(*method, Method::GET | Method::HEAD)
-        || !(path.starts_with("/api/assets/")
-            || path.starts_with("/api/device-hub/vendor/serve-sim/")
-            || path.starts_with("/api/device-hub/vendor/serve-emu/"))
+    if !matches!(*method, Method::GET | Method::HEAD) {
+        return false;
+    }
+    if physical_ios_device_action(path) == Some("screenshot") {
+        return true;
+    }
+    if !(path.starts_with("/api/assets/")
+        || path.starts_with("/api/device-hub/vendor/serve-sim/")
+        || path.starts_with("/api/device-hub/vendor/serve-emu/"))
     {
         return false;
     }
@@ -2001,5 +2029,151 @@ mod tests {
             guard.check_request(&Method::GET, &uri, &good_origin),
             Ok(())
         );
+    }
+
+    #[test]
+    fn physical_ios_guard_allowlists_ws_and_screenshot_and_rejects_traversal() {
+        let guard = HttpGuard::new(HttpGuardConfig::base(Some(4242), true));
+        let udid = "00008130-001A2B3C4D5E6F7A";
+        let stream_uri: Uri = format!("/api/device/physical-ios/{udid}/stream.hevc")
+            .parse()
+            .unwrap();
+        let input_uri: Uri = format!("/api/device/physical-ios/{udid}/input")
+            .parse()
+            .unwrap();
+        let screenshot_uri: Uri = format!("/api/device/physical-ios/{udid}/screenshot")
+            .parse()
+            .unwrap();
+
+        assert_eq!(log_route_label(stream_uri.path()), "/api/device/<redacted>");
+        assert_eq!(log_route_label(input_uri.path()), "/api/device/<redacted>");
+        assert_eq!(
+            log_route_label(screenshot_uri.path()),
+            "/api/device/<redacted>"
+        );
+
+        let sfs_none = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "none")]);
+        let sfs_cross =
+            req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "cross-site")]);
+        let sfs_same = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "same-site")]);
+        let ws_bad_origin = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("origin", "https://evil.example"),
+            ("sec-fetch-site", "cross-site"),
+            ("upgrade", "websocket"),
+        ]);
+        let ws_good_origin = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("origin", "goat2://app"),
+            ("sec-fetch-site", "cross-site"),
+            ("upgrade", "websocket"),
+        ]);
+
+        // Physical iOS WebSocket routes (`stream.hevc`, `input`) are recognized as WS paths even
+        // without an Upgrade header: require allowlisted Origin on cross-site/same-site and reject
+        // Sec-Fetch-Site: none without Origin.
+        for ws_uri in [&stream_uri, &input_uri] {
+            assert!(is_ws_path(ws_uri.path()), "expected WS path for {ws_uri}");
+            assert_eq!(
+                guard.check_request(&Method::GET, ws_uri, &sfs_none),
+                Err(GuardRejection::FetchMetadataRejected)
+            );
+            assert_eq!(
+                guard.check_request(&Method::GET, ws_uri, &sfs_cross),
+                Err(GuardRejection::CrossSiteRejected)
+            );
+            assert_eq!(
+                guard.check_request(&Method::GET, ws_uri, &sfs_same),
+                Err(GuardRejection::SameSiteRejected)
+            );
+            assert_eq!(
+                guard.check_request(&Method::GET, ws_uri, &ws_bad_origin),
+                Err(GuardRejection::OriginNotAllowed)
+            );
+            assert_eq!(
+                guard.check_request(&Method::GET, ws_uri, &ws_good_origin),
+                Ok(())
+            );
+        }
+
+        // Physical iOS screenshot allows read-only GET/HEAD cross-site/same-site embeds without
+        // Origin (<img> with wsTicket), while rejecting mutating methods and WS upgrades.
+        assert!(!is_ws_path(screenshot_uri.path()));
+        for (sfs, expected_err) in [
+            ("cross-site", GuardRejection::CrossSiteRejected),
+            ("same-site", GuardRejection::SameSiteRejected),
+        ] {
+            let h = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", sfs)]);
+            assert_eq!(
+                guard.check_request(&Method::GET, &screenshot_uri, &h),
+                Ok(())
+            );
+            assert_eq!(
+                guard.check_request(&Method::HEAD, &screenshot_uri, &h),
+                Ok(())
+            );
+            assert_eq!(
+                guard.check_request(&Method::POST, &screenshot_uri, &h),
+                Err(expected_err)
+            );
+            let ws_upgrade = req_headers(&[
+                ("host", "127.0.0.1:4242"),
+                ("sec-fetch-site", sfs),
+                ("upgrade", "websocket"),
+            ]);
+            assert_eq!(
+                guard.check_request(&Method::GET, &screenshot_uri, &ws_upgrade),
+                Err(expected_err)
+            );
+        }
+
+        // Non-screenshot physical iOS routes must NOT receive the asset-read exemption.
+        for other in [
+            "/api/device/physical-ios/devices",
+            &format!("/api/device/physical-ios/{udid}/pause"),
+            &format!("/api/device/physical-ios/{udid}/resume"),
+            &format!("/api/device/physical-ios/{udid}/apps"),
+            &format!("/api/device/physical-ios/{udid}/control-mode"),
+        ] {
+            let uri: Uri = other.parse().unwrap();
+            assert!(!is_ws_path(uri.path()), "unexpected WS path: {other}");
+            assert_eq!(
+                guard.check_request(&Method::GET, &uri, &sfs_cross),
+                Err(GuardRejection::CrossSiteRejected),
+                "unexpected asset-read allowlist for {other}"
+            );
+        }
+
+        // Strict single-segment safe UDID validation: reject traversal, percent-encoding,
+        // empty/oversized/non-alphanumeric UDIDs, and extra path segments.
+        let oversized = format!("/api/device/physical-ios/{}/screenshot", "A".repeat(65));
+        for bad in [
+            "/api/device/physical-ios/../screenshot",
+            "/api/device/physical-ios/./screenshot",
+            "/api/device/physical-ios/%2e%2e/screenshot",
+            "/api/device/physical-ios/00008130%2fABCD/screenshot",
+            "/api/device/physical-ios/00008130%5cABCD/screenshot",
+            "/api/device/physical-ios/00008130-ABCD/screenshot/extra",
+            "/api/device/physical-ios/a/b/screenshot",
+            "/api/device/physical-ios//screenshot",
+            "/api/device/physical-ios/---/screenshot",
+            oversized.as_str(),
+            "/api/device/physical-ios/../stream.hevc",
+            "/api/device/physical-ios/00008130%2fABCD/stream.hevc",
+            "/api/device/physical-ios/00008130-ABCD/stream.hevc/extra",
+            "/api/device/physical-ios/%2e%2e/input",
+            "/api/device/physical-ios/00008130-ABCD/input/extra",
+        ] {
+            let uri: Uri = bad.parse().unwrap();
+            assert!(
+                !is_ws_path(uri.path()),
+                "bad physical-ios path must not match is_ws_path: {bad}"
+            );
+            assert_eq!(
+                guard.check_request(&Method::GET, &uri, &sfs_cross),
+                Err(GuardRejection::CrossSiteRejected),
+                "bad physical-ios path must be rejected cross-site: {bad}"
+            );
+        }
     }
 }

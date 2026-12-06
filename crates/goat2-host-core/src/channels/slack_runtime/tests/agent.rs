@@ -535,14 +535,7 @@ async fn an_approval_card_is_answered_once_by_an_allowed_person_in_its_own_threa
         .iter()
         .map(|b| b["action_id"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        ids,
-        [
-            "goat_request_approve",
-            "goat_request_approve_session",
-            "goat_request_deny"
-        ]
-    );
+    assert_eq!(ids, ["goat_request_approve", "goat_request_deny"]);
     let value = buttons[0]["value"].as_str().unwrap().to_owned();
     let request_id = serde_json::from_str::<Value>(&value).unwrap()["r"]
         .as_str()
@@ -891,6 +884,329 @@ async fn a_question_card_answers_with_the_chosen_option() {
     .await;
     assert_eq!(resolved.outcome, RequestOutcome::Answered);
     assert_eq!(resolved.answers.unwrap()["release"], "Hold");
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approval_cards_fail_closed_without_explicit_session_option_and_allow_when_offered() {
+    let (h, rt, lease_seq) = connected(held()).await;
+    let card_ts = "1700000500.000100";
+
+    // 1. Item-less approval (e.g., CUA sensitive action / human-pause resume / TCC ask):
+    //    omits `goat_request_approve_session` and refuses forged session-grant click.
+    let root_none = "1700000811.000100";
+    let thread_none = ask_bot(&h, &rt, lease_seq, "EvSessNone", root_none).await;
+    let turn_none = turn_of(&h, &thread_none).await;
+    assert!(h.engine.emit(
+        &thread_none,
+        EngineEvent::RequestOpened {
+            turn_id: turn_none,
+            key: "k-cua-sensitive".into(),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Confirm sensitive desktop action".into(),
+            item: None,
+        },
+    ));
+    let card_none = wait_for(|| {
+        h.calls("slack/post")
+            .into_iter()
+            .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root_none)
+    })
+    .await;
+    let none_buttons = card_none["blocks"][1]["elements"].as_array().unwrap();
+    let none_ids: Vec<&str> = none_buttons
+        .iter()
+        .map(|b| b["action_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(none_ids, ["goat_request_approve", "goat_request_deny"]);
+    let none_value = none_buttons[0]["value"].as_str().unwrap().to_owned();
+    let none_req = serde_json::from_str::<Value>(&none_value).unwrap()["r"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for(|| rt.agent.card(&none_req)).await;
+    h.emit(click(
+        lease_seq,
+        "U0ALICE",
+        "goat_request_approve_session",
+        &none_value,
+        root_none,
+        card_ts,
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        open_requests(&h, &thread_none),
+        std::slice::from_ref(&none_req),
+        "forged session grant must be refused when item is None"
+    );
+
+    // 2. Approval with `options: None` also fails closed.
+    let root_no_opts = "1700000812.000100";
+    let thread_no_opts = ask_bot(&h, &rt, lease_seq, "EvSessNoOpts", root_no_opts).await;
+    let turn_no_opts = turn_of(&h, &thread_no_opts).await;
+    let no_opts_item_id = ItemId::new("item-approval-options-none");
+    let mut no_opts_item = assistant_item(&thread_no_opts, &no_opts_item_id, &turn_no_opts, "");
+    no_opts_item.body = TurnItemBody::ApprovalRequest {
+        request_id: RequestId::new("rq-options-none"),
+        request_kind: goat2_contracts::ProviderRequestKind::Permission,
+        prompt: Some("Grant Accessibility permission".into()),
+        reason: None,
+        options: None,
+    };
+    assert!(h.engine.emit(
+        &thread_no_opts,
+        EngineEvent::RequestOpened {
+            turn_id: turn_no_opts,
+            key: "k-tcc".into(),
+            item_id: Some(no_opts_item_id),
+            kind: RequestKind::Approval,
+            summary: "Grant Accessibility permission".into(),
+            item: Some(Box::new(no_opts_item)),
+        },
+    ));
+    let card_no_opts = wait_for(|| {
+        h.calls("slack/post")
+            .into_iter()
+            .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root_no_opts)
+    })
+    .await;
+    let no_opts_ids: Vec<&str> = card_no_opts["blocks"][1]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["action_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(no_opts_ids, ["goat_request_approve", "goat_request_deny"]);
+
+    // 3. Approval whose options explicitly include `AcceptForSession` exposes and resolves it.
+    let root_allow = "1700000813.000100";
+    let thread_allow = ask_bot(&h, &rt, lease_seq, "EvSessAllow", root_allow).await;
+    let turn_allow = turn_of(&h, &thread_allow).await;
+    let allow_item_id = ItemId::new("item-approval-allow-session");
+    let mut allow_item = assistant_item(&thread_allow, &allow_item_id, &turn_allow, "");
+    allow_item.body = TurnItemBody::ApprovalRequest {
+        request_id: RequestId::new("rq-allow-session"),
+        request_kind: goat2_contracts::ProviderRequestKind::Command,
+        prompt: Some("Run cargo test".into()),
+        reason: None,
+        options: Some(vec![
+            goat2_contracts::ApprovalOption {
+                decision: goat2_contracts::ApprovalDecision::Accept,
+                label: "Approve".into(),
+                warning: None,
+            },
+            goat2_contracts::ApprovalOption {
+                decision: goat2_contracts::ApprovalDecision::AcceptForSession,
+                label: "Allow for session".into(),
+                warning: None,
+            },
+            goat2_contracts::ApprovalOption {
+                decision: goat2_contracts::ApprovalDecision::Decline,
+                label: "Decline".into(),
+                warning: None,
+            },
+        ]),
+    };
+    assert!(h.engine.emit(
+        &thread_allow,
+        EngineEvent::RequestOpened {
+            turn_id: turn_allow,
+            key: "k-allow-session".into(),
+            item_id: Some(allow_item_id),
+            kind: RequestKind::Approval,
+            summary: "Run cargo test".into(),
+            item: Some(Box::new(allow_item)),
+        },
+    ));
+    let card_allow = wait_for(|| {
+        h.calls("slack/post")
+            .into_iter()
+            .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root_allow)
+    })
+    .await;
+    let allow_buttons = card_allow["blocks"][1]["elements"].as_array().unwrap();
+    let allow_ids: Vec<&str> = allow_buttons
+        .iter()
+        .map(|b| b["action_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        allow_ids,
+        [
+            "goat_request_approve",
+            "goat_request_approve_session",
+            "goat_request_deny"
+        ]
+    );
+    let allow_value = allow_buttons[1]["value"].as_str().unwrap().to_owned();
+    let allow_req = serde_json::from_str::<Value>(&allow_value).unwrap()["r"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for(|| rt.agent.card(&allow_req)).await;
+    h.emit(click(
+        lease_seq,
+        "U0ALICE",
+        "goat_request_approve_session",
+        &allow_value,
+        root_allow,
+        card_ts,
+    ));
+    wait_for(|| open_requests(&h, &thread_allow).is_empty().then_some(())).await;
+    let resolved_allow = lines(&h, &thread_allow)
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::RequestResolved(r) if r.request_id.as_str() == allow_req => Some(r),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(resolved_allow.outcome, RequestOutcome::AcceptForSession);
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_single_choice_questions_post_needs_you_in_goat_fallback_cards() {
+    let (h, rt, lease_seq) = connected(held()).await;
+
+    let opt = |label: &str| UserInputOption {
+        label: label.into(),
+        description: String::new(),
+        value: None,
+        preview: None,
+    };
+
+    let cases: Vec<(&str, &str, &str, &str, Vec<UserInputQuestion>)> = vec![
+        (
+            "EvQMulti",
+            "1700000821.000100",
+            "req-q-multi",
+            "Release checklist",
+            vec![
+                UserInputQuestion {
+                    id: "q1".into(),
+                    header: "Target".into(),
+                    question: "Which environment?".into(),
+                    options: vec![opt("Staging"), opt("Prod")],
+                    multi_select: None,
+                    allow_custom_answer: None,
+                    initial_answer: None,
+                    required: None,
+                },
+                UserInputQuestion {
+                    id: "q2".into(),
+                    header: "Notify".into(),
+                    question: "Notify team?".into(),
+                    options: vec![opt("Yes"), opt("No")],
+                    multi_select: None,
+                    allow_custom_answer: None,
+                    initial_answer: None,
+                    required: None,
+                },
+            ],
+        ),
+        (
+            "EvQMultiSel",
+            "1700000822.000100",
+            "req-q-multiselect",
+            "Pick deployment regions",
+            vec![UserInputQuestion {
+                id: "regions".into(),
+                header: "Regions".into(),
+                question: "Pick deployment regions".into(),
+                options: vec![opt("us-east"), opt("eu-west")],
+                multi_select: Some(true),
+                allow_custom_answer: None,
+                initial_answer: None,
+                required: None,
+            }],
+        ),
+        (
+            "EvQFreeText",
+            "1700000823.000100",
+            "req-q-freetext",
+            "Provide staging URL",
+            vec![UserInputQuestion {
+                id: "url".into(),
+                header: "URL".into(),
+                question: "Enter the custom staging base URL".into(),
+                options: Vec::new(),
+                multi_select: None,
+                allow_custom_answer: Some(true),
+                initial_answer: None,
+                required: None,
+            }],
+        ),
+    ];
+
+    for (ev_id, root, req_id, summary, questions) in cases {
+        let thread = ask_bot(&h, &rt, lease_seq, ev_id, root).await;
+        let turn_id = turn_of(&h, &thread).await;
+        let item_id = ItemId::new(format!("item-{req_id}"));
+        let mut item = assistant_item(&thread, &item_id, &turn_id, "");
+        item.body = TurnItemBody::UserInputRequest {
+            request_id: RequestId::new(req_id),
+            questions,
+            restart_message_eligible: None,
+        };
+        let opened: goat2_contracts::RequestOpened = serde_json::from_value(json!({
+            "requestId": req_id,
+            "itemId": item_id.as_str(),
+            "kind": "question",
+            "summary": summary,
+            "context": "Thread context for GOAT",
+            "item": item,
+        }))
+        .unwrap();
+        h.host
+            .inner
+            .store
+            .append(&thread, vec![LogEvent::RequestOpened(opened)])
+            .unwrap();
+        super::super::flow::scan_thread(&h.host, &rt, thread.as_str()).await;
+
+        let card = wait_for(|| {
+            h.calls("slack/post")
+                .into_iter()
+                .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root)
+        })
+        .await;
+        assert!(
+            card["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Needs you in GOAT:"),
+            "fallback text must indicate GOAT handoff: {card}"
+        );
+        let blocks = card["blocks"].as_array().unwrap();
+        assert_eq!(
+            blocks.len(),
+            1,
+            "fallback question card must have no action buttons: {card}"
+        );
+        let body = blocks[0]["text"]["text"].as_str().unwrap();
+        assert!(body.contains("*Needs you in GOAT*"), "{body}");
+        assert!(body.contains(summary), "{body}");
+        assert!(body.contains("Thread context for GOAT"), "{body}");
+        wait_for(|| rt.agent.card(req_id)).await;
+
+        // Forged Slack option click on a non-single-choice question must be refused.
+        let forged = json!({ "r": req_id, "q": "q1", "c": 0 }).to_string();
+        h.emit(click(
+            lease_seq,
+            "U0ALICE",
+            "goat_request_option_1",
+            &forged,
+            root,
+            "1700000500.000100",
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            open_requests(&h, &thread),
+            vec![req_id.to_owned()],
+            "forged click must not resolve non-single-choice question"
+        );
+    }
+
     h.host.shutdown().await;
 }
 

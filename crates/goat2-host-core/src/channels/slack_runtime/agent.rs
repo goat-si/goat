@@ -1279,15 +1279,15 @@ fn questions_in(item: &TurnItem) -> Option<Vec<UserInputQuestion>> {
     }
 }
 
-/// The question a request asks, from the request itself, the waiting item filed just before it
+/// All questions a request asks, from the request itself, the waiting item filed just before it
 /// (`filed`, an `item.completed` line the scan read), a running item, or its restart copy.
-fn question_of(
+fn questions_of(
     host: &Host,
     thread_id: &ThreadId,
     request: &RequestOpened,
     filed: Option<&TurnItem>,
-) -> Option<UserInputQuestion> {
-    let questions = request
+) -> Option<Vec<UserInputQuestion>> {
+    request
         .item
         .as_deref()
         .and_then(questions_in)
@@ -1299,8 +1299,19 @@ fn question_of(
                 .and_then(|id| host.running_item(thread_id, id))
                 .and_then(|item| questions_in(&item))
         })
-        .or_else(|| request.restart_questions.clone())?;
-    single_choice(questions)
+        .or_else(|| request.restart_questions.clone())
+}
+
+/// The single-choice question a request asks, when it can be answered with one row of Slack
+/// buttons; multi-question, multi-select, and free-text questions return `None` here and post a
+/// safe `"Needs you in GOAT"` fallback card instead.
+fn question_of(
+    host: &Host,
+    thread_id: &ThreadId,
+    request: &RequestOpened,
+    filed: Option<&TurnItem>,
+) -> Option<UserInputQuestion> {
+    single_choice(questions_of(host, thread_id, request, filed)?)
 }
 
 fn single_choice(questions: Vec<UserInputQuestion>) -> Option<UserInputQuestion> {
@@ -1309,6 +1320,56 @@ fn single_choice(questions: Vec<UserInputQuestion>) -> Option<UserInputQuestion>
         [only] if !only.options.is_empty() && only.multi_select != Some(true) => Some(only.clone()),
         _ => None,
     }
+}
+
+/// Safe button-less `"Needs you in GOAT"` fallback copy for `RequestKind::Question` requests that
+/// cannot be rendered as one row of Slack buttons (multi-question, multi-select, or free-text).
+fn question_fallback_text(
+    summary: &str,
+    context: &str,
+    questions: Option<&[UserInputQuestion]>,
+) -> String {
+    let detail = match questions {
+        Some([only]) => {
+            let prompt = escape(only.question.trim());
+            if !prompt.is_empty() && prompt != summary {
+                if summary.is_empty() {
+                    prompt
+                } else {
+                    format!("{summary}\n{prompt}")
+                }
+            } else {
+                summary.to_owned()
+            }
+        }
+        Some(many) if many.len() > 1 => {
+            let count = many.len();
+            let first = many
+                .first()
+                .map(|q| escape(q.question.trim()))
+                .unwrap_or_default();
+            if summary.is_empty() {
+                if first.is_empty() {
+                    format!("{count} questions need your input.")
+                } else {
+                    format!("{first} (+{} more)", count - 1)
+                }
+            } else {
+                format!("{summary} ({count} questions)")
+            }
+        }
+        _ => summary.to_owned(),
+    };
+    let body = if detail.is_empty() {
+        if context.is_empty() {
+            "A question needs your input.".to_owned()
+        } else {
+            context.trim_start_matches('\n').to_owned()
+        }
+    } else {
+        format!("{detail}{context}")
+    };
+    format!("*Needs you in GOAT*\n{body}\nOpen GOAT to answer and continue.")
 }
 
 /// A request's waiting item in the thread's log (a click on a card posted before a restart),
@@ -1349,9 +1410,10 @@ fn is_goat_only_fallback_kind(kind: &RequestKind) -> bool {
     )
 }
 
-/// Whether the approval request allows a session-scoped grant (`AcceptForSession`). Code-cell
-/// approvals (`goat_call`/`goat_run`) and items whose options explicitly omit `AcceptForSession`
-/// keep per-call approval boundaries by omitting and refusing the session button in Slack.
+/// Whether the approval request allows a session-scoped grant (`AcceptForSession`). Fails closed
+/// (`false`) for code-cell approvals (`goat_call`/`goat_run`) and whenever `item` or `options` is
+/// absent (e.g., CUA sensitive actions, human-pause resumes, or TCC permission asks) — only
+/// exposing `AcceptForSession` when explicitly offered in the request's options.
 fn approval_allows_session(request: &RequestOpened, filed: Option<&TurnItem>) -> bool {
     if request.code_cell_approval.is_some() {
         return false;
@@ -1364,7 +1426,7 @@ fn approval_allows_session(request: &RequestOpened, filed: Option<&TurnItem>) ->
         }) => options
             .iter()
             .any(|opt| opt.decision == goat2_contracts::ApprovalDecision::AcceptForSession),
-        _ => true,
+        _ => false,
     }
 }
 
@@ -1427,30 +1489,47 @@ pub(crate) fn card_of(
                 .collect(),
         ),
         RequestKind::Question => {
-            let question = question_of(host, thread_id, request, filed)?;
-            let heading = if question.header.trim().is_empty() {
-                summary.clone()
-            } else {
-                escape(question.header.trim())
-            };
-            let card = (
-                format!("*{heading}*\n{}", escape(question.question.trim())),
-                question
-                    .options
-                    .iter()
-                    .enumerate()
-                    .map(|(n, option)| {
-                        button(
-                            &format!("{ACTION_OPTION}_{}", n + 1),
-                            &option.label,
-                            &json!({ "r": id, "q": question.id, "c": n }),
-                            None,
-                        )
-                    })
-                    .collect(),
-            );
-            asked = Some(question);
-            card
+            let questions = questions_of(host, thread_id, request, filed);
+            let interactive = questions
+                .as_deref()
+                .and_then(|qs| single_choice(qs.to_vec()))
+                .and_then(|question| {
+                    let btns: Vec<Value> = question
+                        .options
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(n, option)| {
+                            button(
+                                &format!("{ACTION_OPTION}_{}", n + 1),
+                                &option.label,
+                                &json!({ "r": id, "q": question.id, "c": n }),
+                                None,
+                            )
+                        })
+                        .take(MAX_BUTTONS)
+                        .collect();
+                    if btns.is_empty() {
+                        None
+                    } else {
+                        let heading = if question.header.trim().is_empty() {
+                            summary.clone()
+                        } else {
+                            escape(question.header.trim())
+                        };
+                        let text = format!("*{heading}*\n{}", escape(question.question.trim()));
+                        Some((text, btns, question))
+                    }
+                });
+            match interactive {
+                Some((text, btns, question)) => {
+                    asked = Some(question);
+                    (text, btns.into_iter().map(Some).collect())
+                }
+                None => (
+                    question_fallback_text(&summary, &context, questions.as_deref()),
+                    Vec::new(),
+                ),
+            }
         }
         // Safe fallback notices for requests that must be answered directly in GOAT (never solicit
         // passwords, 2FA codes, or credentials in Slack).
@@ -1473,7 +1552,10 @@ pub(crate) fn card_of(
         _ => return None,
     };
     let buttons: Vec<Value> = buttons.into_iter().flatten().take(MAX_BUTTONS).collect();
-    if buttons.is_empty() && !is_goat_only_fallback_kind(&request.kind) {
+    if buttons.is_empty()
+        && !is_goat_only_fallback_kind(&request.kind)
+        && request.kind != RequestKind::Question
+    {
         return None;
     }
     Some((text, buttons, asked))
@@ -1669,33 +1751,24 @@ pub(crate) async fn post_card(
 ) -> CardPost {
     let mut filed = filed;
     if filed.is_none()
-        && request.kind == RequestKind::Approval
-        && request.code_cell_approval.is_none()
         && request.item.is_none()
+        && (request.kind == RequestKind::Question
+            || (request.kind == RequestKind::Approval && request.code_cell_approval.is_none()))
         && let Some(item_id) = request.item_id.clone()
     {
         let reading = rt.reading_store(host.inner.store.clone());
         let tid = thread_id.clone();
-        filed = tokio::task::spawn_blocking(move || stored_item(reading.store(), &tid, &item_id))
+        let lookup_id = item_id.clone();
+        filed = tokio::task::spawn_blocking(move || stored_item(reading.store(), &tid, &lookup_id))
             .await
             .ok()
-            .flatten();
+            .flatten()
+            .or_else(|| {
+                host.running_item(thread_id, &item_id)
+                    .map(|item| (*item).clone())
+            });
     }
-    let mut card = card_of(host, thread_id, request, filed.as_ref());
-    if card.is_none()
-        && request.kind == RequestKind::Question
-        && let Some(item_id) = request.item_id.clone()
-    {
-        let reading = rt.reading_store(host.inner.store.clone());
-        let tid = thread_id.clone();
-        let item =
-            tokio::task::spawn_blocking(move || stored_item(reading.store(), &tid, &item_id))
-                .await
-                .ok()
-                .flatten();
-        card = card_of(host, thread_id, request, item.as_ref());
-    }
-    let Some((text, buttons, question)) = card else {
+    let Some((text, buttons, question)) = card_of(host, thread_id, request, filed.as_ref()) else {
         return CardPost::Settled;
     };
     let blocks = if buttons.is_empty() {
@@ -1708,7 +1781,9 @@ pub(crate) async fn post_card(
     };
     let lead = if request.kind == RequestKind::Approval {
         "Approval needed:"
-    } else if is_goat_only_fallback_kind(&request.kind) {
+    } else if is_goat_only_fallback_kind(&request.kind)
+        || (request.kind == RequestKind::Question && buttons.is_empty())
+    {
         "Needs you in GOAT:"
     } else {
         "Question:"
@@ -2086,10 +2161,15 @@ async fn resolve_click(
             if let Some(item_id) = request.item_id.clone() {
                 let reading = rt.reading_store(host.inner.store.clone());
                 let tid = thread_id.clone();
-                tokio::task::spawn_blocking(move || stored_item(reading.store(), &tid, &item_id))
+                let lookup_id = item_id.clone();
+                tokio::task::spawn_blocking(move || stored_item(reading.store(), &tid, &lookup_id))
                     .await
                     .ok()
                     .flatten()
+                    .or_else(|| {
+                        host.running_item(&thread_id, &item_id)
+                            .map(|item| (*item).clone())
+                    })
             } else {
                 None
             }
@@ -2350,7 +2430,48 @@ mod unit {
             },
         };
         assert!(!approval_allows_session(&approval, Some(&suppressed_item)));
-        assert!(approval_allows_session(&approval, None));
+        // Fail closed when item or options is None (CUA sensitive actions, human-pause resumes,
+        // TCC permission asks, or item-less approvals).
+        assert!(!approval_allows_session(&approval, None));
+
+        let mut no_options_item = suppressed_item.clone();
+        no_options_item.body = TurnItemBody::ApprovalRequest {
+            request_id: goat2_contracts::RequestId::new("req-1"),
+            request_kind: goat2_contracts::ProviderRequestKind::Command,
+            prompt: Some("cua_action".into()),
+            reason: None,
+            options: None,
+        };
+        assert!(!approval_allows_session(&approval, Some(&no_options_item)));
+
+        let mut session_allowed_item = suppressed_item.clone();
+        session_allowed_item.body = TurnItemBody::ApprovalRequest {
+            request_id: goat2_contracts::RequestId::new("req-1"),
+            request_kind: goat2_contracts::ProviderRequestKind::Command,
+            prompt: Some("Run cargo test".into()),
+            reason: None,
+            options: Some(vec![
+                goat2_contracts::ApprovalOption {
+                    decision: goat2_contracts::ApprovalDecision::Accept,
+                    label: "Approve".into(),
+                    warning: None,
+                },
+                goat2_contracts::ApprovalOption {
+                    decision: goat2_contracts::ApprovalDecision::AcceptForSession,
+                    label: "Allow for session".into(),
+                    warning: None,
+                },
+                goat2_contracts::ApprovalOption {
+                    decision: goat2_contracts::ApprovalDecision::Decline,
+                    label: "Decline".into(),
+                    warning: None,
+                },
+            ]),
+        };
+        assert!(approval_allows_session(
+            &approval,
+            Some(&session_allowed_item)
+        ));
 
         let mut code_cell_req = approval.clone();
         code_cell_req.code_cell_approval = Some(Box::new(goat2_contracts::CodeCellApprovalMeta {
@@ -2364,5 +2485,9 @@ mod unit {
             script_blob_id: None,
         }));
         assert!(!approval_allows_session(&code_cell_req, None));
+        assert!(!approval_allows_session(
+            &code_cell_req,
+            Some(&session_allowed_item)
+        ));
     }
 }
