@@ -269,23 +269,26 @@ final class AgentOverlay {
   ///    showNameLabel?, cursorLabel?, needsYou?, pid?, escEnabled?, statusText?, overlayOnly?}
   /// - {op:"status", message}
   /// - {op:"hide", identity?, phase?, reason?, overlayOnly?}
-  /// Returns true when the command hid the overlay (requiring window-server sync before ack).
+  /// Returns `.hidden` when the command hid the overlay (requiring window-server sync before ack),
+  /// `.shown` when it transitioned to showing a plan (running `beforeShow` before ordering on
+  /// screen), or `.unchanged` on ignored/status commands.
   @discardableResult
-  func apply(_ command: [String: Any]) -> Bool {
+  func apply(_ command: [String: Any], beforeShow: () -> Void = {}) -> OverlayApplyOutcome {
     switch reducer.apply(command) {
     case .ignore:
-      return false
+      return .unchanged
     case let .status(message):
       if panel.isVisible && (currentPlan?.showBorder ?? false) {
         view.statusText = message
       }
-      return false
+      return .unchanged
     case .hide:
       hideVisuals()
-      return true
+      return .hidden
     case let .show(plan):
+      beforeShow()
       applyShow(plan)
-      return false
+      return .shown
     }
   }
 
@@ -643,25 +646,26 @@ final class OverlayChannel: SessionOverlay {
   private let channel: Int32
   private let closesChannel: Bool
   private let writes = DispatchQueue(label: "si.goat.goat2.computer-use.overlay-writes")
+  private let hideConfirm = DispatchQueue(label: "si.goat.goat2.computer-use.overlay-hide-confirm")
   private var closed = false
-  /// Guards closed, ended and showGeneration across the reader, the writer queue, main and end().
+  /// Guards closed, ended and showGeneration across the reader, the writer queue, hideConfirm, main and end().
   private let state = NSLock()
   private var ended = false
-  private var showGeneration: UInt64 = 0
+  private var showGeneration = OverlayShowGeneration()
   private let overlay: AgentOverlay
   private var input: InputActivity?
 
   private var isEnded: Bool { state.lock(); defer { state.unlock() }; return ended }
+  private var isClosedOrEnded: Bool { state.lock(); defer { state.unlock() }; return closed || ended }
   private var currentShowGeneration: UInt64 {
     state.lock()
     defer { state.unlock() }
-    return showGeneration
+    return showGeneration.value
   }
-  private func nextShowGeneration() -> UInt64 {
+  private func recordShowTransition() -> UInt64 {
     state.lock()
     defer { state.unlock() }
-    showGeneration &+= 1
-    return showGeneration
+    return showGeneration.record(.shown)
   }
 
   /// Call on the main thread. native names the session whose work a pausing hide interrupts.
@@ -703,26 +707,20 @@ final class OverlayChannel: SessionOverlay {
           if isEnded { continue }
           DispatchQueue.main.async {
             guard !self.isEnded else { return }
-            let op = command["op"] as? String
-            if op == "show" {
-              _ = self.nextShowGeneration()
-            }
             let gen = self.currentShowGeneration
-            let didHide = overlay.apply(command)
-            if !didHide {
-              _ = self.nextShowGeneration()
-            }
-            if didHide {
+            let outcome = overlay.apply(command, beforeShow: {
+              _ = self.recordShowTransition()
+            })
+            switch outcome {
+            case .hidden:
               overlay.confirmHidden(
-                on: self.writes,
+                on: self.hideConfirm,
                 isCancelled: { self.isEnded },
                 isSuperseded: { self.currentShowGeneration != gen },
                 completion: { confirmed in
-                  guard !self.closed, !self.isEnded else { return }
-                  let line = OverlayHideSync.ackLine(seq: seq, hiddenConfirmed: confirmed)
-                  _ = writeAllToFileDescriptor(self.channel, data: Data(line.utf8))
+                  self.write { OverlayHideSync.ackLine(seq: seq, hiddenConfirmed: confirmed) }
                 })
-            } else {
+            case .shown, .unchanged:
               CATransaction.flush()
               self.write { OverlayHideSync.ackLine(seq: seq, hiddenConfirmed: true) }
             }
@@ -742,7 +740,7 @@ final class OverlayChannel: SessionOverlay {
 
   private func write(_ line: @escaping () -> String) {
     writes.async { [self] in
-      guard !closed, !isEnded else { return }
+      guard !isClosedOrEnded else { return }
       _ = writeAllToFileDescriptor(channel, data: Data(line().utf8))
     }
   }

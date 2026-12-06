@@ -1,3 +1,4 @@
+import CoreGraphics
 import Darwin
 import Foundation
 
@@ -69,7 +70,8 @@ func runMcp() -> Never {
     bundleId: service.bundleId,
     frameCaptureAvailable: frameCaptureAvailable,
     version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-      ?? "")
+      ?? "",
+    inputMonitoring: CGPreflightListenEventAccess())
   let launched: SessionDriver
   do {
     // Only the knobs a host may set come from this process's environment; the rest is fixed.
@@ -77,7 +79,7 @@ func runMcp() -> Never {
       service, manifestPath: arguments[flag + 1],
       settable: ProcessInfo.processInfo.environment.map { ["name": $0.key, "value": $0.value] },
       beforeSpawn: {
-        if let data = try? JSONSerialization.data(withJSONObject: greeting) {
+        if let data = try? JSONSerialization.data(withJSONObject: greeting, options: [.sortedKeys]) {
           try? FileHandle.standardError.write(contentsOf: data + Data([0x0A]))
         }
       })

@@ -15,15 +15,17 @@ struct HelperSafetyTests {
     }
 
     check(
-      "private mode is disabled by default (opt-in via env or watch override)",
-      !HelperSafety.isPrivateModeEnabled(environment: [:]) && HelperSafety.privateModeDisabled)
+      "private mode is enabled by default matching Rust private_mode.rs (disabled only on 0/false/off/no)",
+      HelperSafety.isPrivateModeEnabled(environment: [:])
+        && !HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: "0"]))
 
     check("a focus read refused for a missing or stale grant is unknown", HelperSafety.focusReadIsUnknown(.apiDisabled))
     check("a focus read the app could not complete is unknown", HelperSafety.focusReadIsUnknown(.cannotComplete))
     check("nothing focused is a readable answer", !HelperSafety.focusReadIsUnknown(.noValue))
     check("a successful focus read is a readable answer", !HelperSafety.focusReadIsUnknown(.success))
 
-    check("an unknown focus keeps every window private", HelperSafety.isPrivate(.unknown, targetPid: 7))
+    check("an unknown/unreadable focus does not falsely block frames", !HelperSafety.isPrivate(.unknown, targetPid: 7))
+    check("a confirmed secure field with unreadable owner pid still fails closed", HelperSafety.isPrivate(.secure(pid: 0, windowId: 0), targetPid: 7))
     check("a secure field in the target app is private", HelperSafety.isPrivate(.secure(pid: 7, windowId: 3), targetPid: 7))
     check("a secure field in another app leaves the target capturable", !HelperSafety.isPrivate(.secure(pid: 8, windowId: 3), targetPid: 7))
     check("no secure field leaves the target capturable", !HelperSafety.isPrivate(.none, targetPid: 7))
@@ -40,6 +42,53 @@ struct HelperSafetyTests {
     check(
       "a focused secure field pauses agents for its own window when private mode is enabled",
       HelperSafety.pausingWindow(.secure(pid: 7, windowId: 3), disabled: false).map { $0.pid == 7 && $0.windowId == 3 } == true)
+    check(
+      "a secure field with unreadable owner pid (0) does not emit a bogus pid-0 pause target",
+      HelperSafety.pausingWindow(.secure(pid: 0, windowId: 0), disabled: false) == nil)
+
+    // PrivateModeWatch pure decision checks (DF-703).
+    let sampleRect = RedactRect(x: 10, y: 20, width: 100, height: 30)
+    let winRect = RedactRect(x: 0, y: 0, width: 800, height: 600)
+    check(
+      "PrivateModeWatch ignores .unknown focus on normal app so live sessions never false-pause",
+      HelperSafety.evaluatePrivateWatch(
+        privateModeEnabled: true, focus: .unknown,
+        frontmostPid: 50, frontmostBundleId: "com.apple.Notes",
+        frontmostWindowId: 11, frontmostWindowTitle: "Notes", frontmostWindowRect: winRect) == nil)
+    check(
+      "PrivateModeWatch pauses on confirmed secure field with field redact rect",
+      HelperSafety.evaluatePrivateWatch(
+        privateModeEnabled: true, focus: .secure(pid: 50, windowId: 11), secureRect: sampleRect,
+        frontmostPid: 50, frontmostBundleId: "com.apple.Notes",
+        frontmostWindowId: 11, frontmostWindowTitle: "Notes", frontmostWindowRect: winRect)
+        == PrivateWatchDecision(pid: 50, windowId: 11, redactRects: [sampleRect]))
+    check(
+      "PrivateModeWatch pauses on private browsing window even when AX focus is .unknown",
+      HelperSafety.evaluatePrivateWatch(
+        privateModeEnabled: true, focus: .unknown,
+        frontmostPid: 60, frontmostBundleId: "com.apple.Safari",
+        frontmostWindowId: 22, frontmostWindowTitle: "Bank — Private Browsing", frontmostWindowRect: winRect)
+        == PrivateWatchDecision(pid: 60, windowId: 22, redactRects: [winRect]))
+    check(
+      "PrivateModeWatch pauses on blocked app or unallowed pid with window redact rect",
+      HelperSafety.evaluatePrivateWatch(
+        privateModeEnabled: true, focus: .none,
+        frontmostPid: 70, frontmostBundleId: "com.apple.SecurityAgent",
+        frontmostWindowId: 33, frontmostWindowTitle: "Auth", frontmostWindowRect: winRect)
+        == PrivateWatchDecision(pid: 70, windowId: 33, redactRects: [winRect])
+        && HelperSafety.evaluatePrivateWatch(
+          privateModeEnabled: true, focus: .none,
+          frontmostPid: 71, frontmostBundleId: "com.apple.Safari",
+          frontmostWindowId: 34, frontmostWindowTitle: "Docs", frontmostWindowRect: winRect,
+          allowedPids: [50])
+          == PrivateWatchDecision(pid: 71, windowId: 34, redactRects: [winRect]))
+    check(
+      "PrivateModeWatch stays inactive when explicitly disabled (privateMode: false)",
+      HelperSafety.evaluatePrivateWatch(
+        privateModeEnabled: false, focus: .secure(pid: 50, windowId: 11), secureRect: sampleRect,
+        frontmostPid: 60, frontmostBundleId: "com.apple.Safari",
+        frontmostWindowId: 22, frontmostWindowTitle: "Bank — Private Browsing", frontmostWindowRect: winRect)
+        == nil)
 
     check("a listed window set is not refused", HelperSafety.shareableContentRefusal(contentPresent: true, errorCode: nil) == nil)
     check("a Screen Recording refusal says so, not that the window closed",
@@ -62,7 +111,10 @@ struct HelperSafetyTests {
     check("overlayPanelVisible fails closed on null windowId", HelperSafety.overlayPanelVisible(windowId: kCGNullWindowID, including: [], onScreen: []) == nil)
     check("overlayPanelVisible fails closed when including query fails", HelperSafety.overlayPanelVisible(windowId: 7, including: nil, onScreen: []) == nil)
     check("overlayPanelVisible fails closed when onScreen query fails", HelperSafety.overlayPanelVisible(windowId: 7, including: [], onScreen: nil) == nil)
-    check("overlayPanelVisible fails closed when record omits kCGWindowIsOnscreen", HelperSafety.overlayPanelVisible(windowId: 7, including: [[kCGWindowNumber as String: 7]], onScreen: []) == nil)
+    check("overlayPanelVisible confirms hidden when offscreen record omits kCGWindowIsOnscreen and window is absent from onScreen", HelperSafety.overlayPanelVisible(windowId: 7, including: [[kCGWindowNumber as String: 7]], onScreen: []) == false)
+    check("overlayPanelVisible reports visible when record omits kCGWindowIsOnscreen but window is still in onScreen list", HelperSafety.overlayPanelVisible(windowId: 7, including: [[kCGWindowNumber as String: 7]], onScreen: [[kCGWindowNumber as String: 7]]) == true)
+    check("overlayPanelVisible fails closed when kCGWindowIsOnscreen value is malformed", HelperSafety.overlayPanelVisible(windowId: 7, including: [[kCGWindowNumber as String: 7, kCGWindowIsOnscreen as String: "false"]], onScreen: []) == nil)
+    check("overlayPanelVisible fails closed when kCGWindowIsOnscreen value is numeric non-bool", HelperSafety.overlayPanelVisible(windowId: 7, including: [[kCGWindowNumber as String: 7, kCGWindowIsOnscreen as String: 0]], onScreen: []) == nil)
     check("overlayPanelVisible reports visible when record says true", HelperSafety.overlayPanelVisible(windowId: 7, including: [[kCGWindowIsOnscreen as String: true]], onScreen: []) == true)
     check("overlayPanelVisible reports visible when present in onScreen list", HelperSafety.overlayPanelVisible(windowId: 7, including: [], onScreen: [[kCGWindowNumber as String: 7]]) == true)
     check("overlayPanelVisible confirms hidden when ordered out and absent from onScreen", HelperSafety.overlayPanelVisible(windowId: 7, including: [], onScreen: [[kCGWindowNumber as String: 9]]) == false)
@@ -166,14 +218,14 @@ struct HelperSafetyTests {
       "nil role and subrole are not secure",
       !HelperSafety.isSecureTextField(role: nil, subrole: nil))
 
-    check("private mode defaults off when unset", !HelperSafety.isPrivateModeEnabled(environment: [:]))
-    for value in ["0", "FALSE", " off ", "No", "", "other"] {
-      check("private mode stays off for: \(value)", !HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: value]))
+    check("private mode defaults on when unset (Rust/Swift parity)", HelperSafety.isPrivateModeEnabled(environment: [:]))
+    for value in ["0", "FALSE", " off ", "No"] {
+      check("private mode disabled for: \(value)", !HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: value]))
     }
-    for value in ["1", "TRUE", " on ", "yes"] {
-      check("private mode opt-in enabled: \(value)", HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: value]))
+    for value in ["", "other", "1", "TRUE", " on ", "yes"] {
+      check("private mode enabled for: \(value)", HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: value]))
     }
-    check("override wins", !HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: "1"], override: false) && HelperSafety.isPrivateModeEnabled(environment: [:], override: true))
+    check("override wins", !HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: "1"], override: false) && HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: "0"], override: true))
     for title in ["Site — Private Browsing", "Site - Private Browsing", "Site (Incognito)", "Site - Incognito", "Site - InPrivate", "Site [InPrivate]", "Site — Private", "[Private Browsing]"] {
       check("private title \(title)", HelperSafety.isPrivateBrowsingTitle(title))
     }
@@ -190,6 +242,54 @@ struct HelperSafetyTests {
     let entries = policy.driverEnvironmentEntries()
     check("driver policy sorted unique", entries.contains(["name": "CUA_DRIVER_ALLOWED_PIDS", "value": "1,3"]) && entries.contains(["name": "CUA_DRIVER_EXCLUDED_BUNDLES", "value": "com.example.vault"]))
     check("default exclusions include passwords and GOAT", DisplayMaskPolicy.defaultExcludedBundleIds.contains("com.apple.passwords") && DisplayMaskPolicy.defaultExcludedBundleIds.contains("si.goat.goat2"))
+    let expectedSyncedExcluded: [String] = [
+      "com.1password.1password",
+      "com.1password.safari",
+      "com.agilebits.onepassword7",
+      "com.apple.authkitui",
+      "com.apple.authorizationhost",
+      "com.apple.coreauthd",
+      "com.apple.coreauthentication",
+      "com.apple.ctkahp",
+      "com.apple.keychainaccess",
+      "com.apple.localauthentication.uiagent",
+      "com.apple.loginwindow",
+      "com.apple.passwords",
+      "com.apple.screensaver.engine",
+      "com.apple.screentimeagent",
+      "com.apple.screentimesettingsagent",
+      "com.apple.screentimeviewservice",
+      "com.apple.screentimewidgetapplication",
+      "com.apple.security.authorizationhost",
+      "com.apple.securityagent",
+      "com.apple.systempreferences",
+      "com.apple.tccd",
+      "com.apple.usernotificationcenter",
+      "com.bitwarden.desktop",
+      "com.dashlane.dashlanephonefinal",
+      "com.lastpass.lastpass",
+      "com.nordsec.nordpass",
+      "com.trycua.driver",
+      "me.proton.pass.catalyst",
+      "me.proton.pass.electron",
+      "microsoft.sechealthui",
+      "org.keepassxc.keepassxc",
+      "si.goat.desktop",
+      "si.goat.desktop.computer-use",
+      "si.goat.desktop.dev",
+      "si.goat.desktop.dev.computer-use",
+      "si.goat.desktop.nightly",
+      "si.goat.desktop.nightly.computer-use",
+      "si.goat.goat2",
+      "si.goat.goat2.computer-use",
+      "si.goat.goat2.dev",
+      "si.goat.goat2.dev.computer-use",
+      "si.goat.goat2.nightly",
+      "si.goat.goat2.nightly.computer-use",
+    ]
+    check(
+      "defaultExcludedBundleIds matches 3-way manifest/private_mode/helper SSOT (43 entries)",
+      DisplayMaskPolicy.defaultExcludedBundleIds == expectedSyncedExcluded)
     let privateSignal = HelperSafety.safetySignal(type: "privateMode", active: true, redactRects: [clipped])
     check("redact rectangles included only when present", (privateSignal["redactRects"] as? [[String: Int]]) == [clipped.toDictionary()] && signal["redactRects"] == nil)
 
@@ -220,6 +320,16 @@ struct HelperSafetyTests {
         ],
         expectedPid: 42, expectedWindowId: 9, ownerBundleId: "com.apple.Safari", privateMode: true,
         isOwnedByHost: { _ in false }) == nil)
+    check(
+      "post-capture check allows private browsing title when privateMode is explicitly disabled",
+      HelperSafety.postCaptureWindowRefusal(
+        windowInfo: [
+          kCGWindowNumber as String: 9,
+          kCGWindowOwnerPID as String: 42,
+          kCGWindowName as String: "Bank — Private Browsing",
+        ],
+        expectedPid: 42, expectedWindowId: 9, ownerBundleId: "com.apple.Safari", privateMode: false,
+        isOwnedByHost: { _ in false }) == nil)
 
     // Shared hello greeting features (service mode + --mcp mode must both satisfy GOAT 2's host check).
     let withFrames = HelperSafety.helloGreeting(
@@ -247,7 +357,24 @@ struct HelperSafetyTests {
         && withoutFramesFeatures.contains("sessions")
         && withoutFramesFeatures.contains("overlayAck")
         && !withoutFramesFeatures.contains("frames")
-        && withoutFrames["version"] == nil)
+        && withoutFrames["version"] == nil
+        && withoutFrames["inputMonitoring"] == nil)
+    let withInputMonitoringTrue = HelperSafety.helloGreeting(
+      protocolVersion: 1, pid: 789, bundleId: "si.goat.goat2.nightly.computer-use",
+      frameCaptureAvailable: true, version: "0.73.1-goat.2", inputMonitoring: true)
+    let withInputMonitoringFalse = HelperSafety.helloGreeting(
+      protocolVersion: 1, pid: 789, bundleId: "si.goat.goat2.nightly.computer-use",
+      frameCaptureAvailable: true, version: "0.73.1-goat.2", inputMonitoring: false)
+    let imFeatures = withInputMonitoringTrue["features"] as? [String] ?? []
+    check(
+      "hello greeting carries optional inputMonitoring alongside required GOAT 2 features",
+      (withInputMonitoringTrue["inputMonitoring"] as? Bool) == true
+        && (withInputMonitoringFalse["inputMonitoring"] as? Bool) == false
+        && imFeatures.contains("sessions")
+        && imFeatures.contains("overlayAck")
+        && imFeatures.contains("framesPrivacy")
+        && JSONSerialization.isValidJSONObject(withInputMonitoringTrue)
+        && JSONSerialization.isValidJSONObject(withInputMonitoringFalse))
 
     exit(failures == 0 ? 0 : 1)
   }

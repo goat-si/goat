@@ -154,6 +154,9 @@ final class FrameCapture {
           return self.unavailable(target, "windowGone", framesId: framesId)
         }
         if self.goatOwns(pid: target.pid, bundleId: owner.bundleIdentifier)
+          || HelperSafety.isBlockedApp(
+            bundleId: owner.bundleIdentifier,
+            extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
           || !HelperSafety.isApprovedApp(bundleId: owner.bundleIdentifier, approvedApps: target.apps)
         {
           self.busy.remove(target.key)
@@ -173,10 +176,12 @@ final class FrameCapture {
     HelperSafety.isPrivateModeEnabled(override: privateModeOverride)
   }
 
-  /// A secure text field has focus in the window's app or the window has a private browsing title.
+  /// A confirmed secure text field focused in the target app always refuses capture (matching
+  /// Rust `evaluate_capture_privacy`). When private mode is enabled, private browsing titles also
+  /// refuse capture. Unreadable AX focus (`.unknown`) never falsely blocks live frames.
   private func isPrivate(_ target: FrameTarget, title: String? = nil, bundleId: String? = nil) -> Bool {
-    guard privateModeEnabled else { return false }
     if HelperSafety.isPrivate(focusedSecureField(), targetPid: target.pid) { return true }
+    guard privateModeEnabled else { return false }
     if HelperSafety.isPrivateBrowsingTitle(title, bundleId: bundleId) { return true }
     return false
   }

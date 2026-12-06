@@ -9,24 +9,9 @@ pub const PRIVATE_MODE_ENV: &str = "GOAT2_CUA_PRIVATE_MODE";
 /// binary reads these env vars.
 pub const DRIVER_ALLOWED_PIDS_ENV: &str = "CUA_DRIVER_ALLOWED_PIDS";
 pub const DRIVER_EXCLUDED_BUNDLES_ENV: &str = "CUA_DRIVER_EXCLUDED_BUNDLES";
-pub const DEFAULT_EXCLUDED_MASK_BUNDLES: &[&str] = &[
-    "com.apple.securityagent",
-    "com.apple.localauthentication.uiagent",
-    "com.apple.coreauthentication",
-    "com.apple.authorizationhost",
-    "com.apple.authkitui",
-    "com.apple.keychainaccess",
-    "com.apple.loginwindow",
-    "com.apple.screensaver.engine",
-    "com.apple.passwords",
-    "com.1password.1password",
-    "com.agilebits.onepassword7",
-    "com.bitwarden.desktop",
-    "org.keepassxc.keepassxc",
-    "si.goat.goat2",
-    "si.goat.goat2.dev",
-    "si.goat.goat2.nightly",
-];
+/// Re-exported from `manifest::EXCLUDED_BUNDLE_IDS` (SSOT across manifest, display mask policy,
+/// and the macOS Swift helper).
+pub const DEFAULT_EXCLUDED_MASK_BUNDLES: &[&str] = super::manifest::EXCLUDED_BUNDLE_IDS;
 
 pub fn parse_private_mode_flag(raw: Option<&str>) -> bool {
     !matches!(
@@ -112,7 +97,7 @@ impl DisplayMaskPolicy {
     pub fn default_security(private_mode_enabled: bool) -> Self {
         Self {
             allowed_pids: vec![],
-            excluded_bundle_ids: DEFAULT_EXCLUDED_MASK_BUNDLES
+            excluded_bundle_ids: super::manifest::excluded_bundle_ids()
                 .iter()
                 .map(|s| (*s).into())
                 .collect(),
@@ -133,16 +118,19 @@ impl DisplayMaskPolicy {
         self
     }
     pub fn should_mask_window(&self, pid: u64, bundle_id: Option<&str>) -> bool {
+        let excluded_by_manifest = bundle_id.is_some_and(super::manifest::is_excluded_application);
         let bundle = bundle_id.and_then(normalize_bundle);
-        bundle.as_ref().is_some_and(|b| {
-            DEFAULT_EXCLUDED_MASK_BUNDLES.contains(&b.as_str())
-                || self
-                    .excluded_bundle_ids
-                    .iter()
-                    .filter_map(|v| normalize_bundle(v))
-                    .any(|v| v == *b)
-        }) || (!self.allowed_pids.is_empty()
-            && !self.allowed_pids.iter().any(|p| u64::from(*p) == pid))
+        excluded_by_manifest
+            || bundle.as_ref().is_some_and(|b| {
+                super::manifest::excluded_bundle_ids().contains(&b.as_str())
+                    || self
+                        .excluded_bundle_ids
+                        .iter()
+                        .filter_map(|v| normalize_bundle(v))
+                        .any(|v| v == *b)
+            })
+            || (!self.allowed_pids.is_empty()
+                && !self.allowed_pids.iter().any(|p| u64::from(*p) == pid))
     }
     pub fn to_driver_env(&self) -> Vec<(String, String)> {
         let pids = self
@@ -294,11 +282,22 @@ mod tests {
     use super::*;
     #[test]
     fn flags_and_titles() {
-        for s in [None, Some(""), Some("other"), Some("yes")] {
-            assert!(parse_private_mode_flag(s));
+        for s in [
+            None,
+            Some(""),
+            Some("1"),
+            Some("TRUE"),
+            Some(" on "),
+            Some("yes"),
+            Some("other"),
+        ] {
+            assert!(parse_private_mode_flag(s), "expected true for {s:?}");
         }
-        for s in ["0", " FALSE ", "off", "No"] {
-            assert!(!parse_private_mode_flag(Some(s)));
+        for s in ["0", " FALSE ", "off", "No", "  no  "] {
+            assert!(
+                !parse_private_mode_flag(Some(s)),
+                "expected false for {s:?}"
+            );
         }
         for t in [
             "Site — Private Browsing",
@@ -362,5 +361,39 @@ mod tests {
         assert_eq!(scrub_secure_elements_in_tree(&mut state), 1);
         assert_eq!(state["elements"][0]["value"], "[redacted]");
         assert_eq!(state["elements"][1]["value"], "visible");
+    }
+
+    #[test]
+    fn excluded_bundles_synced_with_manifest_and_cross_platform_sensitive_apps() {
+        assert_eq!(
+            DEFAULT_EXCLUDED_MASK_BUNDLES,
+            super::super::manifest::excluded_bundle_ids()
+        );
+        let policy = DisplayMaskPolicy::default_security(false).with_allowed_pids([42]);
+        for id in super::super::manifest::excluded_bundle_ids() {
+            assert!(
+                policy.should_mask_window(42, Some(id)),
+                "DisplayMaskPolicy must mask manifest excluded bundle {id}"
+            );
+        }
+        for sensitive in [
+            "com.apple.tccd",
+            "com.apple.coreauthd",
+            "com.apple.systempreferences",
+            "com.lastpass.lastpass",
+            "si.goat.desktop.computer-use",
+            r"C:\Windows\regedit.exe",
+            r"C:\Windows\SystemApps\SecHealthUI.exe",
+            "Windows Security",
+            "/usr/libexec/gcr-prompter",
+            "/usr/bin/gnome-keyring-daemon",
+            "polkit",
+        ] {
+            assert!(
+                policy.should_mask_window(42, Some(sensitive)),
+                "DisplayMaskPolicy must mask sensitive app {sensitive}"
+            );
+        }
+        assert!(!policy.should_mask_window(42, Some("com.apple.Notes")));
     }
 }

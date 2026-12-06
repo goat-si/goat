@@ -8,25 +8,36 @@ import Foundation
 
 /// What the helper can say about the focused element when deciding private mode.
 enum FocusedSecureField: Equatable {
-  /// A secure text field has focus, in this window.
+  /// A confirmed secure text field has focus, in this window (`pid == 0` when confirmed secure
+  /// but the owning pid could not be read).
   case secure(pid: Int, windowId: Int)
   /// Focus is readable and is not a secure field (or nothing has focus).
   case none
-  /// Focus could not be read (Accessibility not effective, or the app did not answer), so a
-  /// secure field may have focus unseen. Private mode treats this as private for frame captures.
+  /// Focus could not be read (Accessibility not effective, or the app did not answer). Does not
+  /// falsely block live preview frames or stall non-private apps while secure event input is off.
   case unknown
+}
+
+/// Pure result of `HelperSafety.evaluatePrivateWatch(...)` for `PrivateModeWatch`.
+struct PrivateWatchDecision: Equatable {
+  let pid: Int
+  let windowId: Int
+  let redactRects: [RedactRect]
 }
 
 enum HelperSafety {
   static let privateModeEnvVar = "GOAT2_CUA_PRIVATE_MODE"
-  /// Opt-in at the helper layer (default off, matching GOAT 1 #1695) so unreadable AX focus
-  /// (`.unknown`) never falsely blanks live preview frames or stalls non-private apps unless
-  /// explicitly enabled via `GOAT2_CUA_PRIVATE_MODE=1` or per-watch `privateMode: true`.
-  static func isPrivateModeEnabled(environment: [String: String] = ProcessInfo.processInfo.environment, override: Bool? = nil) -> Bool {
+  /// Enabled by default (matching Rust `private_mode::parse_private_mode_flag`); disabled only
+  /// when `GOAT2_CUA_PRIVATE_MODE` is explicitly `"0"`, `"false"`, `"off"`, or `"no"` (or via a
+  /// per-request `override: false`).
+  static func isPrivateModeEnabled(
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    override: Bool? = nil
+  ) -> Bool {
     if let override { return override }
     switch environment[privateModeEnvVar]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-    case "1", "true", "on", "yes": return true
-    default: return false
+    case "0", "false", "off", "no": return false
+    default: return true
     }
   }
   static var privateModeDisabled: Bool { !isPrivateModeEnabled() }
@@ -41,34 +52,71 @@ enum HelperSafety {
 
   /// Reading the system-wide focused element: kAXErrorNoValue means nothing has focus, which is
   /// a readable answer. Any other error (APIDisabled when the grant is missing or stale,
-  /// CannotComplete when the focused app does not answer) leaves the question open, and private
-  /// mode must fail closed on it: a missed password field would stream its window.
+  /// CannotComplete when the focused app does not answer) yields `.unknown` so callers can
+  /// distinguish unreadable AX focus from `.none` without falsely blocking live frames while
+  /// OS secure event input (`kCGSSessionSecureInputPID`) is inactive.
   static func focusReadIsUnknown(_ error: AXError) -> Bool {
     error != .success && error != .noValue
   }
 
-  /// Whether a capture of the target window must be refused as private.
+  /// Whether a capture of the target window must be refused due to a focused secure field.
+  ///
+  /// Only a confirmed secure field in `targetPid` (or a confirmed secure field whose owning pid
+  /// could not be read, `pid <= 0`) refuses capture. An unreadable/unconfirmed AX focus
+  /// (`.unknown`, while `kCGSSessionSecureInputPID` is inactive) never falsely blanks frames.
   static func isPrivate(_ focus: FocusedSecureField, targetPid: Int) -> Bool {
     switch focus {
-    case .secure(let pid, _): return pid == targetPid
-    case .none: return false
-    case .unknown: return true
+    case .secure(let pid, _): return pid <= 0 || pid == targetPid
+    case .none, .unknown: return false
     }
   }
 
   /// The window a focus answer pauses agents for. Returns nil while private mode is disabled
-  /// (`privateModeDisabled == true`). When enabled, only a secure field known to have focus
-  /// pauses: an unreadable focus only keeps windows out of frames (`isPrivate`) so it never
-  /// falsely stalls every agent on the machine.
+  /// (`disabled == true`). When enabled, only a secure field with a known positive pid pauses:
+  /// an unreadable focus (`.unknown`) never falsely stalls agents on the machine.
   static func pausingWindow(
     _ focus: FocusedSecureField,
     disabled: Bool = privateModeDisabled
   ) -> (pid: Int, windowId: Int)? {
     if disabled { return nil }
     switch focus {
-    case .secure(let pid, let windowId): return (pid: pid, windowId: windowId)
-    case .none, .unknown: return nil
+    case .secure(let pid, let windowId) where pid > 0: return (pid: pid, windowId: windowId)
+    case .secure, .none, .unknown: return nil
     }
+  }
+
+  /// Pure decision for `PrivateModeWatch`: returns the active private target and redaction rects,
+  /// or `nil` when private mode is disabled or no private/blocked target is active.
+  static func evaluatePrivateWatch(
+    privateModeEnabled: Bool,
+    focus: FocusedSecureField,
+    secureRect: RedactRect? = nil,
+    frontmostPid: Int? = nil,
+    frontmostBundleId: String? = nil,
+    frontmostWindowId: Int? = nil,
+    frontmostWindowTitle: String? = nil,
+    frontmostWindowRect: RedactRect? = nil,
+    allowedPids: Set<Int> = [],
+    excludedBundleIds: Set<String> = []
+  ) -> PrivateWatchDecision? {
+    guard privateModeEnabled else { return nil }
+    if let pid = frontmostPid, pid > 0, let windowId = frontmostWindowId {
+      let blocked = isBlockedApp(bundleId: frontmostBundleId, extraBlocked: excludedBundleIds)
+        || (!allowedPids.isEmpty && !allowedPids.contains(pid))
+      if blocked || isPrivateBrowsingTitle(frontmostWindowTitle, bundleId: frontmostBundleId) {
+        return PrivateWatchDecision(
+          pid: pid,
+          windowId: windowId,
+          redactRects: frontmostWindowRect.map { [$0] } ?? [])
+      }
+    }
+    if let secureTarget = pausingWindow(focus, disabled: false) {
+      return PrivateWatchDecision(
+        pid: secureTarget.pid,
+        windowId: secureTarget.windowId,
+        redactRects: secureRect.map { [$0] } ?? [])
+    }
+    return nil
   }
 
   /// The frame refusal for a shareable-content lookup. A nil list is never "the window closed":
@@ -101,16 +149,18 @@ enum HelperSafety {
   /// `.optionOnScreenOnly` WindowServer snapshots.
   ///
   /// Returns `nil` (unknown -> caller treats as visible) when either snapshot query failed or a
-  /// matching window record has a missing/malformed `kCGWindowIsOnscreen` value. Returns `false`
-  /// only when both queries succeeded, any matching record explicitly reports `false`, and the
-  /// window is absent from the on-screen window list.
+  /// matching window record has a present-but-malformed `kCGWindowIsOnscreen` value. On macOS,
+  /// `CGWindowListCopyWindowInfo([.optionIncludingWindow], id)` omits `kCGWindowIsOnscreen` for
+  /// ordered-out/offscreen windows, so an omitted key is treated as offscreen here and still
+  /// cross-checked against `onScreen`. Returns `false` only when both queries succeeded, any
+  /// present `kCGWindowIsOnscreen` value is `false`, and the window is absent from `onScreen`.
   static func overlayPanelVisible(
     windowId: CGWindowID,
     including: [[String: Any]]?,
     onScreen: [[String: Any]]?
   ) -> Bool? {
     guard windowId != kCGNullWindowID, let including, let onScreen else { return nil }
-    if let record = including.first {
+    if let record = including.first, record[kCGWindowIsOnscreen as String] != nil {
       guard let visible = windowVisibility(record) else { return nil }
       if visible { return true }
     }
@@ -147,17 +197,30 @@ enum HelperSafety {
     role == "AXSecureTextField" || subrole == (kAXSecureTextFieldSubrole as String)
   }
 
-  /// OS security/authentication prompts and credential vaults that are always denied to computer
-  /// use regardless of user allowlists.
+  /// OS security/authentication prompts, TCC/Screen Time surfaces, and credential vaults that
+  /// are always denied to computer use regardless of user allowlists. Combined with password
+  /// managers and GOAT/driver bundles in `DisplayMaskPolicy.defaultExcludedBundleIds`, this forms
+  /// the exact 43-entry 3-way SSOT with Rust `manifest::EXCLUDED_BUNDLE_IDS` and `private_mode.rs`.
   static let alwaysBlockedBundleIds: Set<String> = [
-    "com.apple.securityagent",
-    "com.apple.localauthentication.uiagent",
-    "com.apple.coreauthentication",
-    "com.apple.authorizationhost",
     "com.apple.authkitui",
+    "com.apple.authorizationhost",
+    "com.apple.coreauthd",
+    "com.apple.coreauthentication",
+    "com.apple.ctkahp",
     "com.apple.keychainaccess",
+    "com.apple.localauthentication.uiagent",
     "com.apple.loginwindow",
     "com.apple.screensaver.engine",
+    "com.apple.screentimeagent",
+    "com.apple.screentimesettingsagent",
+    "com.apple.screentimeviewservice",
+    "com.apple.screentimewidgetapplication",
+    "com.apple.security.authorizationhost",
+    "com.apple.securityagent",
+    "com.apple.systempreferences",
+    "com.apple.tccd",
+    "com.apple.usernotificationcenter",
+    "microsoft.sechealthui",
   ]
 
   static func isBlockedApp(bundleId: String?, extraBlocked: Set<String> = []) -> Bool {
@@ -246,7 +309,8 @@ enum HelperSafety {
     pid: Int,
     bundleId: String,
     frameCaptureAvailable: Bool,
-    version: String? = nil
+    version: String? = nil,
+    inputMonitoring: Bool? = nil
   ) -> [String: Any] {
     var payload: [String: Any] = [
       "type": "hello",
@@ -257,6 +321,9 @@ enum HelperSafety {
     ]
     if let version {
       payload["version"] = version
+    }
+    if let inputMonitoring {
+      payload["inputMonitoring"] = inputMonitoring
     }
     return payload
   }
@@ -286,10 +353,33 @@ struct DisplayMaskPolicy: Equatable {
   var excludedBundleIds: [String]
   var redactRects: [RedactRect]
   var privateModeEnabled: Bool
+  /// Kept in exact 3-way sync with Rust `manifest::EXCLUDED_BUNDLE_IDS` and
+  /// `private_mode::DEFAULT_EXCLUDED_MASK_BUNDLES`.
   static let defaultExcludedBundleIds = Array(HelperSafety.alwaysBlockedBundleIds.union([
-    "com.apple.passwords", "com.1password.1password", "com.agilebits.onepassword7",
-    "com.bitwarden.desktop", "org.keepassxc.keepassxc", "si.goat.goat2",
-    "si.goat.goat2.dev", "si.goat.goat2.nightly",
+    "com.1password.1password",
+    "com.1password.safari",
+    "com.agilebits.onepassword7",
+    "com.apple.passwords",
+    "com.bitwarden.desktop",
+    "com.dashlane.dashlanephonefinal",
+    "com.lastpass.lastpass",
+    "com.nordsec.nordpass",
+    "com.trycua.driver",
+    "me.proton.pass.catalyst",
+    "me.proton.pass.electron",
+    "org.keepassxc.keepassxc",
+    "si.goat.desktop",
+    "si.goat.desktop.computer-use",
+    "si.goat.desktop.dev",
+    "si.goat.desktop.dev.computer-use",
+    "si.goat.desktop.nightly",
+    "si.goat.desktop.nightly.computer-use",
+    "si.goat.goat2",
+    "si.goat.goat2.computer-use",
+    "si.goat.goat2.dev",
+    "si.goat.goat2.dev.computer-use",
+    "si.goat.goat2.nightly",
+    "si.goat.goat2.nightly.computer-use",
   ])).sorted()
   func shouldMask(pid: Int, bundleId: String?) -> Bool {
     HelperSafety.isBlockedApp(bundleId: bundleId, extraBlocked: Set(excludedBundleIds))

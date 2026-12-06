@@ -1081,6 +1081,72 @@ struct OverlayOrderTests {
       }
     }
 
+    // DF-104: showGeneration increments ONLY when transitioning to .shown (never on hide, status,
+    // ignored show, or hide-via-show).
+    do {
+      var reducer = OverlayCommandReducer()
+      var showGen = OverlayShowGeneration()
+      let owner1: [String: Any] = [
+        "environmentId": "local", "runId": "run-g", "turnId": "turn-g", "targetId": "win:9",
+        "generation": 1, "sequence": 2,
+      ]
+      let firstShow = reducer.apply([
+        "op": "show", "windowId": 9, "phase": "acting", "identity": owner1,
+        "point": ["fx": 0.5, "fy": 0.5],
+      ])
+      showGen.record(firstShow.outcome)
+      let afterFirstShow = showGen.value
+
+      let hidePlan = reducer.apply(["op": "hide", "reason": "capture"])
+      showGen.record(hidePlan.outcome)
+      let afterHide = showGen.value
+
+      // Stale show (ignored) and status message arriving while confirmHidden is in-flight
+      // must NOT bump showGeneration.
+      let staleShow = reducer.apply([
+        "op": "show", "windowId": 9, "phase": "moving",
+        "identity": [
+          "environmentId": "local", "runId": "run-g", "turnId": "turn-g", "targetId": "win:9",
+          "generation": 1, "sequence": 1,
+        ],
+      ])
+      showGen.record(staleShow.outcome)
+      let statusPlan = reducer.apply(["op": "status", "message": "Working"])
+      showGen.record(statusPlan.outcome)
+      let hideViaShow = reducer.apply([
+        "op": "show", "windowId": 9, "phase": "hidden",
+        "identity": [
+          "environmentId": "local", "runId": "run-g", "turnId": "turn-g", "targetId": "win:9",
+          "generation": 1, "sequence": 3,
+        ],
+      ])
+      showGen.record(hideViaShow.outcome)
+      let afterNoOpsAndHides = showGen.value
+
+      let nextShow = reducer.apply([
+        "op": "show", "windowId": 9, "phase": "acting",
+        "identity": [
+          "environmentId": "local", "runId": "run-g", "turnId": "turn-g", "targetId": "win:9",
+          "generation": 2, "sequence": 1,
+        ],
+        "point": ["fx": 0.6, "fy": 0.4],
+      ])
+      showGen.record(nextShow.outcome)
+      let afterNextShow = showGen.value
+
+      check(
+        "showGeneration increments only on .shown and stays unchanged across hide, status, ignored show, and hide-via-show",
+        firstShow.outcome == .shown
+          && afterFirstShow == 1
+          && hidePlan.outcome == .hidden
+          && afterHide == 1
+          && staleShow.outcome == .unchanged
+          && statusPlan.outcome == .unchanged
+          && hideViaShow.outcome == .hidden
+          && afterNoOpsAndHides == 1
+          && nextShow.outcome == .shown
+          && afterNextShow == 2)
+    }
 
     exit(failures == 0 ? 0 : 1)
   }

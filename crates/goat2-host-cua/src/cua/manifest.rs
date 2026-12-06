@@ -143,9 +143,9 @@ pub enum AdmittedApp {
     },
 }
 
-/// Classifies an approved application identifier as either an executable path (Unix absolute path
-/// or Windows drive/UNC path) or a bundle identifier.
-pub fn admitted_app_from_id(id: String) -> AdmittedApp {
+/// Returns true when `id` is an absolute executable path on Unix (`/…`) or Windows
+/// (`C:\…`, `D:/…`, `\\server\share\…`, `\\?\…`), rather than a bundle identifier.
+pub fn is_executable_path(id: &str) -> bool {
     let trimmed = id.trim();
     let bytes = trimmed.as_bytes();
     let is_unix_path = trimmed.starts_with('/');
@@ -154,13 +154,20 @@ pub fn admitted_app_from_id(id: String) -> AdmittedApp {
         && bytes[1] == b':'
         && (bytes[2] == b'\\' || bytes[2] == b'/');
     let is_windows_unc = trimmed.starts_with("\\\\");
-    if is_unix_path || is_windows_drive || is_windows_unc {
+    is_unix_path || is_windows_drive || is_windows_unc
+}
+
+/// Classifies an approved application identifier as either an executable path (Unix absolute path
+/// or Windows drive/UNC path) or a bundle identifier.
+pub fn admitted_app_from_id(id: String) -> AdmittedApp {
+    let trimmed = id.trim();
+    if is_executable_path(trimmed) {
         AdmittedApp::Executable {
             executable: trimmed.to_owned(),
             names: Vec::new(),
         }
     } else {
-        AdmittedApp::BundleId(id)
+        AdmittedApp::BundleId(trimmed.to_owned())
     }
 }
 #[derive(Debug)]
@@ -200,22 +207,185 @@ pub fn app_key(id: &str) -> String {
     )
     .to_lowercase()
 }
+/// GOAT's own and driver bundle identifiers — excluded even when `include_protected` is true.
+pub const GOAT_EXCLUDED_BUNDLE_IDS: &[&str] = &[
+    "com.trycua.driver",
+    "si.goat.desktop",
+    "si.goat.desktop.computer-use",
+    "si.goat.desktop.dev",
+    "si.goat.desktop.dev.computer-use",
+    "si.goat.desktop.nightly",
+    "si.goat.desktop.nightly.computer-use",
+    "si.goat.goat2",
+    "si.goat.goat2.computer-use",
+    "si.goat.goat2.dev",
+    "si.goat.goat2.dev.computer-use",
+    "si.goat.goat2.nightly",
+    "si.goat.goat2.nightly.computer-use",
+];
+
+/// Protected OS security/authentication prompts, credential vaults, and password managers.
+/// Synchronized with `private_mode::DEFAULT_EXCLUDED_MASK_BUNDLES` and Swift `HelperSafety.swift`.
+pub const PROTECTED_BUNDLE_IDS: &[&str] = &[
+    "com.1password.1password",
+    "com.1password.safari",
+    "com.agilebits.onepassword7",
+    "com.apple.authkitui",
+    "com.apple.authorizationhost",
+    "com.apple.coreauthd",
+    "com.apple.coreauthentication",
+    "com.apple.ctkahp",
+    "com.apple.keychainaccess",
+    "com.apple.localauthentication.uiagent",
+    "com.apple.loginwindow",
+    "com.apple.passwords",
+    "com.apple.screensaver.engine",
+    "com.apple.screentimeagent",
+    "com.apple.screentimesettingsagent",
+    "com.apple.screentimeviewservice",
+    "com.apple.screentimewidgetapplication",
+    "com.apple.security.authorizationhost",
+    "com.apple.securityagent",
+    "com.apple.systempreferences",
+    "com.apple.tccd",
+    "com.apple.usernotificationcenter",
+    "com.bitwarden.desktop",
+    "com.dashlane.dashlanephonefinal",
+    "com.lastpass.lastpass",
+    "com.nordsec.nordpass",
+    "me.proton.pass.catalyst",
+    "me.proton.pass.electron",
+    "microsoft.sechealthui",
+    "org.keepassxc.keepassxc",
+];
+
+/// Canonical single source of truth for all excluded bundle/app identifiers (GOAT + protected OS
+/// security/auth/password-manager apps). Consumed by `private_mode.rs` and mirrored in
+/// `HelperSafety.swift`.
+pub const EXCLUDED_BUNDLE_IDS: &[&str] = &[
+    "com.1password.1password",
+    "com.1password.safari",
+    "com.agilebits.onepassword7",
+    "com.apple.authkitui",
+    "com.apple.authorizationhost",
+    "com.apple.coreauthd",
+    "com.apple.coreauthentication",
+    "com.apple.ctkahp",
+    "com.apple.keychainaccess",
+    "com.apple.localauthentication.uiagent",
+    "com.apple.loginwindow",
+    "com.apple.passwords",
+    "com.apple.screensaver.engine",
+    "com.apple.screentimeagent",
+    "com.apple.screentimesettingsagent",
+    "com.apple.screentimeviewservice",
+    "com.apple.screentimewidgetapplication",
+    "com.apple.security.authorizationhost",
+    "com.apple.securityagent",
+    "com.apple.systempreferences",
+    "com.apple.tccd",
+    "com.apple.usernotificationcenter",
+    "com.bitwarden.desktop",
+    "com.dashlane.dashlanephonefinal",
+    "com.lastpass.lastpass",
+    "com.nordsec.nordpass",
+    "com.trycua.driver",
+    "me.proton.pass.catalyst",
+    "me.proton.pass.electron",
+    "microsoft.sechealthui",
+    "org.keepassxc.keepassxc",
+    "si.goat.desktop",
+    "si.goat.desktop.computer-use",
+    "si.goat.desktop.dev",
+    "si.goat.desktop.dev.computer-use",
+    "si.goat.desktop.nightly",
+    "si.goat.desktop.nightly.computer-use",
+    "si.goat.goat2",
+    "si.goat.goat2.computer-use",
+    "si.goat.goat2.dev",
+    "si.goat.goat2.dev.computer-use",
+    "si.goat.goat2.nightly",
+    "si.goat.goat2.nightly.computer-use",
+];
+
+/// Returns the canonical slice of excluded bundle/app identifiers for SSOT consumers.
+pub fn excluded_bundle_ids() -> &'static [&'static str] {
+    EXCLUDED_BUNDLE_IDS
+}
+
+/// Sensitive Unix, Windows, and Linux executable basenames (lowercase) excluded by default.
+const PROTECTED_EXECUTABLES: &[&str] = &[
+    // Unix privilege escalation
+    "sudo",
+    "su",
+    "doas",
+    "pkexec",
+    // Windows security, UAC, credential UI, lock screen & elevated system tools
+    "sechealthui",
+    "sechealthui.exe",
+    "securityhealthsystray",
+    "securityhealthsystray.exe",
+    "consent.exe",
+    "credentialuibroker",
+    "credentialuibroker.exe",
+    "credwiz",
+    "credwiz.exe",
+    "vaultcmd",
+    "vaultcmd.exe",
+    "regedit",
+    "regedit.exe",
+    "mmc.exe",
+    "taskmgr",
+    "taskmgr.exe",
+    "logonui",
+    "logonui.exe",
+    "winlogon",
+    "winlogon.exe",
+    "runas.exe",
+    "netplwiz",
+    "netplwiz.exe",
+    "gpedit.msc",
+    "secpol.msc",
+    "lusrmgr.msc",
+    "certmgr.msc",
+    "1password.exe",
+    "bitwarden.exe",
+    "keepass.exe",
+    "keepassxc.exe",
+    // Linux polkit, keyring, kwallet & credential prompters
+    "polkit",
+    "polkitd",
+    "polkit-gnome-authentication-agent-1",
+    "polkit-kde-authentication-agent-1",
+    "polkit-mate-authentication-agent-1",
+    "lxpolkit",
+    "xfce-polkit",
+    "gnome-keyring",
+    "gnome-keyring-daemon",
+    "seahorse",
+    "kwallet",
+    "kwalletd",
+    "kwalletd5",
+    "kwalletd6",
+    "kwalletmanager",
+    "kwalletmanager5",
+    "gcr-prompter",
+    "gcr-ssh-askpass",
+    "ssh-askpass",
+    "ksshaskpass",
+    "pinentry",
+    "pinentry-gtk-2",
+    "pinentry-gnome3",
+    "pinentry-qt",
+    "pinentry-curses",
+    "pinentry-tty",
+];
+
 fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) -> bool {
-    let lower = id.to_lowercase();
-    let goat = [
-        "com.trycua.driver",
-        "si.goat.desktop",
-        "si.goat.desktop.nightly",
-        "si.goat.desktop.dev",
-        "si.goat.goat2",
-        "si.goat.goat2.nightly",
-        "si.goat.goat2.dev",
-    ];
+    let lower = id.trim().to_lowercase();
     let basename = lower.rsplit(['/', '\\']).next().unwrap_or("");
     if host.contains(&app_key(id))
-        || goat
-            .iter()
-            .any(|g| lower == *g || lower == format!("{g}.computer-use"))
+        || GOAT_EXCLUDED_BUNDLE_IDS.contains(&lower.as_str())
         || ["cua-driver", "cua-driver.exe", "goat computer use.exe"].contains(&basename)
     {
         return true;
@@ -223,43 +393,16 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
     if protected {
         return false;
     }
-    if basename == "sudo" {
+    if PROTECTED_EXECUTABLES.contains(&basename) {
         return true;
     }
-    let ids = [
-        "com.apple.keychainaccess",
-        "com.apple.systempreferences",
-        "com.apple.loginwindow",
-        "com.apple.securityagent",
-        "com.apple.coreauthd",
-        "com.apple.localauthentication.uiagent",
-        "com.apple.authorizationhost",
-        "com.apple.security.authorizationhost",
-        "com.apple.tccd",
-        "com.apple.ctkahp",
-        "com.apple.usernotificationcenter",
-        "com.apple.screentimeagent",
-        "com.apple.screentimesettingsagent",
-        "com.apple.screentimewidgetapplication",
-        "com.apple.screentimeviewservice",
-        "com.apple.passwords",
-        "com.1password.1password",
-        "com.agilebits.onepassword7",
-        "com.1password.safari",
-        "com.bitwarden.desktop",
-        "org.keepassxc.keepassxc",
-        "com.lastpass.lastpass",
-        "com.dashlane.dashlanephonefinal",
-        "com.nordsec.nordpass",
-        "me.proton.pass.electron",
-        "me.proton.pass.catalyst",
-    ];
-    if ids.contains(&lower.as_str()) {
+    if PROTECTED_BUNDLE_IDS.contains(&lower.as_str()) {
         return true;
     }
-    // v1 EXCLUDED_NAME: any non-letter/digit character bounds a word (regex has no lookbehind).
+    // v1 EXCLUDED_NAME + Windows/Linux security & credential tools: any non-letter/digit character
+    // bounds a word (regex has no lookbehind).
     static EXCLUDED_NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)(1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|nordpass|proton[ ._-]?pass|keychain access|passwords|system settings|system preferences|loginwindow|securityagent|coreauthd|screen time)").expect("valid regex")
+        regex::Regex::new(r"(?i)(1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|nordpass|proton[ ._-]?pass|keychain access|passwords|system settings|system preferences|loginwindow|securityagent|coreauthd|screen time|windows security|windows defender|credential manager|registry editor|task manager|user account control|sechealthui|polkit|gnome[ ._-]?keyring|kwallet|gcr[ ._-]?prompter|seahorse|pinentry)").expect("valid regex")
     });
     [id, app.name.as_deref().unwrap_or("")].iter().any(|s| {
         EXCLUDED_NAME.find_iter(s).any(|m| {
@@ -299,10 +442,13 @@ pub fn admitted_applications(
             continue;
         }
         let binary = trimmed(&app.bundle_executable);
-        if !bundle.is_empty() && binary.starts_with('/') {
+        if !bundle.is_empty()
+            && is_executable_path(binary)
+            && !excluded(app, binary, &host, include_protected)
+        {
             bins.entry(binary.to_owned()).or_default();
         }
-        if bundle.is_empty() && id.starts_with('/') {
+        if bundle.is_empty() && is_executable_path(id) {
             let names = bins.entry(id.to_owned()).or_default();
             let name = trimmed(&app.name);
             if !name.is_empty() {
@@ -654,5 +800,152 @@ mod tests {
             admitted_app_from_id("com.apple.TextEdit".into()),
             AdmittedApp::BundleId("com.apple.TextEdit".into())
         );
+    }
+
+    #[test]
+    fn windows_and_linux_sensitive_apps_are_excluded() {
+        for s in [
+            // macOS security/auth prompts synced with private_mode.rs & HelperSafety.swift
+            "com.apple.coreauthentication",
+            "com.apple.authkitui",
+            "com.apple.screensaver.engine",
+            // Windows security, UAC, credential & elevated admin tools
+            "Windows Security",
+            "Windows Defender",
+            r"C:\Windows\SystemApps\Microsoft.Windows.SecHealthUI_cw5n1h2txyewy\SecHealthUI.exe",
+            "Microsoft.SecHealthUI",
+            "Credential Manager",
+            r"C:\Windows\System32\CredentialUIBroker.exe",
+            r"C:\Windows\System32\credwiz.exe",
+            r"C:\Windows\System32\vaultcmd.exe",
+            r"C:\Windows\System32\consent.exe",
+            r"C:\Windows\regedit.exe",
+            r"C:\Windows\System32\mmc.exe",
+            r"C:\Windows\System32\taskmgr.exe",
+            r"C:\Windows\System32\LogonUI.exe",
+            r"C:\Windows\System32\winlogon.exe",
+            r"C:\Windows\System32\runas.exe",
+            "Registry Editor",
+            "Task Manager",
+            // Linux polkit, keyring, kwallet & prompters
+            "polkit",
+            "/usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1",
+            "/usr/libexec/polkit-kde-authentication-agent-1",
+            "/usr/bin/pkexec",
+            "/usr/bin/gnome-keyring-daemon",
+            "GNOME Keyring",
+            "/usr/bin/seahorse",
+            "/usr/bin/kwalletd6",
+            "/usr/bin/kwalletmanager5",
+            "KWallet",
+            "/usr/libexec/gcr-prompter",
+            "/usr/bin/pinentry-gnome3",
+        ] {
+            assert!(is_excluded_application(s), "expected excluded: {s}");
+        }
+        for s in [
+            r"C:\Program Files\Notepad++\notepad++.exe",
+            "D:/Apps/Code/Code.exe",
+            "/usr/bin/gedit",
+            "Firefox",
+        ] {
+            assert!(!is_excluded_application(s), "expected allowed: {s}");
+        }
+    }
+
+    #[test]
+    fn admitted_applications_classifies_windows_paths_as_executable_not_bundle_id() {
+        let apps: Vec<ListedApp> = serde_json::from_str(
+            r#"[
+                {"name":"Notepad","executable":"C:\\Windows\\System32\\notepad.exe","pid":10},
+                {"name":"Tool","executable":"D:/Apps/Tool/tool.exe","pid":11},
+                {"name":"ShareApp","executable":"\\\\server\\share\\app.exe","pid":12},
+                {"name":"Regedit","executable":"C:\\Windows\\regedit.exe","pid":13},
+                {"name":"Windows Security","executable":"C:\\Windows\\SystemApps\\SecHealthUI.exe","pid":14},
+                {"name":"Wrapped","bundle_id":"com.example.win","bundle_executable":"C:\\Program Files\\Example\\example.exe","pid":15},
+                {"name":"Spoofed","bundle_id":"com.example.benign","bundle_executable":"C:\\Windows\\regedit.exe","pid":16}
+            ]"#,
+        )
+        .unwrap();
+        let admitted = admitted_applications(&apps, &[], false);
+        assert!(
+            admitted.contains(&AdmittedApp::Executable {
+                executable: r"C:\Windows\System32\notepad.exe".into(),
+                names: vec!["Notepad".into()],
+            }),
+            "C:\\ path must be Executable: {admitted:?}"
+        );
+        assert!(
+            admitted.contains(&AdmittedApp::Executable {
+                executable: "D:/Apps/Tool/tool.exe".into(),
+                names: vec!["Tool".into()],
+            }),
+            "D:/ path must be Executable: {admitted:?}"
+        );
+        assert!(
+            admitted.contains(&AdmittedApp::Executable {
+                executable: r"\\server\share\app.exe".into(),
+                names: vec!["ShareApp".into()],
+            }),
+            "UNC path must be Executable: {admitted:?}"
+        );
+        assert!(
+            admitted.contains(&AdmittedApp::Executable {
+                executable: r"C:\Program Files\Example\example.exe".into(),
+                names: vec![],
+            }),
+            "Windows bundle_executable must be Executable: {admitted:?}"
+        );
+        assert!(
+            admitted.contains(&AdmittedApp::BundleId("com.example.win".into())),
+            "bundle_id stays BundleId: {admitted:?}"
+        );
+        assert!(
+            !admitted.iter().any(|a| match a {
+                AdmittedApp::BundleId(id) =>
+                    id.contains(":\\") || id.contains(":/") || id.starts_with(r"\\"),
+                AdmittedApp::Executable { executable, .. } => {
+                    executable.to_lowercase().contains("regedit")
+                        || executable.to_lowercase().contains("sechealthui")
+                }
+            }),
+            "no Windows path as BundleId and no excluded Windows tools admitted: {admitted:?}"
+        );
+    }
+
+    #[test]
+    fn excluded_bundle_ids_ssot_is_sorted_unique_and_complete() {
+        let all = excluded_bundle_ids();
+        assert!(!all.is_empty());
+        let expected: BTreeSet<&str> = GOAT_EXCLUDED_BUNDLE_IDS
+            .iter()
+            .chain(PROTECTED_BUNDLE_IDS.iter())
+            .copied()
+            .collect();
+        let actual: BTreeSet<&str> = all.iter().copied().collect();
+        assert_eq!(
+            actual.len(),
+            all.len(),
+            "EXCLUDED_BUNDLE_IDS has duplicates"
+        );
+        assert_eq!(
+            actual, expected,
+            "EXCLUDED_BUNDLE_IDS must equal GOAT + PROTECTED union"
+        );
+        assert!(
+            all.windows(2).all(|w| w[0] < w[1]),
+            "EXCLUDED_BUNDLE_IDS must be strictly sorted"
+        );
+        for id in all {
+            assert_eq!(
+                *id,
+                id.to_ascii_lowercase(),
+                "bundle id must be lowercase: {id}"
+            );
+            assert!(
+                is_excluded_application(id),
+                "bundle id must be excluded: {id}"
+            );
+        }
     }
 }

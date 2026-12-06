@@ -754,31 +754,56 @@ final class PrivateModeWatch {
   var excludedBundleIds: Set<String> = []
   var lastRedactRects: [RedactRect] = []
 
-  /// The window a focus answer holds private, or nil when nothing does.
-  private func privateTarget(_ focus: FocusedSecureField) -> (pid: Int, windowId: Int)? {
-    if !HelperSafety.isPrivateModeEnabled(override: privateModeOverride) { return nil }
-    return HelperSafety.pausingWindow(focus, disabled: false)
-  }
-
   private func currentPrivateTarget() -> ((pid: Int, windowId: Int)?, [RedactRect]) {
-    guard HelperSafety.isPrivateModeEnabled(override: privateModeOverride) else { return (nil, []) }
-    let secureTarget = privateTarget(focusedSecureField())
-    let secureRects = secureTarget.flatMap { focusedSecureRect(pid: $0.pid) }.map { [$0] } ?? []
-    guard let app = NSWorkspace.shared.frontmostApplication,
-      let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
-      let window = windows.first(where: { ($0[kCGWindowOwnerPID as String] as? Int) == Int(app.processIdentifier) && ($0[kCGWindowLayer as String] as? Int) == 0 }),
-      let windowId = window[kCGWindowNumber as String] as? Int
-    else { return (secureTarget, secureRects) }
-    let pid = Int(app.processIdentifier)
-    let blocked = HelperSafety.isBlockedApp(bundleId: app.bundleIdentifier, extraBlocked: excludedBundleIds)
-      || (!allowedPids.isEmpty && !allowedPids.contains(pid))
-    guard blocked || HelperSafety.isPrivateBrowsingTitle(window[kCGWindowName as String] as? String, bundleId: app.bundleIdentifier) else { return (secureTarget, secureRects) }
-    var rects: [RedactRect] = []
-    if let bounds = window[kCGWindowBounds as String] as? NSDictionary,
-      let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary), rect.width > 0, rect.height > 0 {
-      rects = [RedactRect(x: Int(rect.minX.rounded(.down)), y: Int(rect.minY.rounded(.down)), width: Int(rect.maxX.rounded(.up) - rect.minX.rounded(.down)), height: Int(rect.maxY.rounded(.up) - rect.minY.rounded(.down)))]
+    let enabled = HelperSafety.isPrivateModeEnabled(override: privateModeOverride)
+    guard enabled else { return (nil, []) }
+    let focus = focusedSecureField()
+    let secureRect = HelperSafety.pausingWindow(focus, disabled: false).flatMap {
+      focusedSecureRect(pid: $0.pid)
     }
-    return ((pid, windowId), rects)
+    var frontmostPid: Int?
+    var frontmostBundleId: String?
+    var frontmostWindowId: Int?
+    var frontmostWindowTitle: String?
+    var frontmostWindowRect: RedactRect?
+    if let app = NSWorkspace.shared.frontmostApplication,
+      let windows = CGWindowListCopyWindowInfo(
+        [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+      let window = windows.first(where: {
+        ($0[kCGWindowOwnerPID as String] as? Int) == Int(app.processIdentifier)
+          && ($0[kCGWindowLayer as String] as? Int) == 0
+      }),
+      let windowId = window[kCGWindowNumber as String] as? Int
+    {
+      frontmostPid = Int(app.processIdentifier)
+      frontmostBundleId = app.bundleIdentifier
+      frontmostWindowId = windowId
+      frontmostWindowTitle = window[kCGWindowName as String] as? String
+      if let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+        let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+        rect.width > 0, rect.height > 0
+      {
+        frontmostWindowRect = RedactRect(
+          x: Int(rect.minX.rounded(.down)),
+          y: Int(rect.minY.rounded(.down)),
+          width: Int(rect.maxX.rounded(.up) - rect.minX.rounded(.down)),
+          height: Int(rect.maxY.rounded(.up) - rect.minY.rounded(.down)))
+      }
+    }
+    guard
+      let decision = HelperSafety.evaluatePrivateWatch(
+        privateModeEnabled: enabled,
+        focus: focus,
+        secureRect: secureRect,
+        frontmostPid: frontmostPid,
+        frontmostBundleId: frontmostBundleId,
+        frontmostWindowId: frontmostWindowId,
+        frontmostWindowTitle: frontmostWindowTitle,
+        frontmostWindowRect: frontmostWindowRect,
+        allowedPids: allowedPids,
+        excludedBundleIds: excludedBundleIds)
+    else { return (nil, []) }
+    return ((decision.pid, decision.windowId), decision.redactRects)
   }
 
   private func currentScreenLocked() -> Bool {
@@ -794,8 +819,9 @@ final class PrivateModeWatch {
       clear()
       clearScreenLocked()
       self.privateModeOverride = params["privateMode"] as? Bool
-      self.allowedPids = Set(params["allowedPids"] as? [Int] ?? [])
-      self.excludedBundleIds = Set(params["excludedBundleIds"] as? [String] ?? [])
+      self.allowedPids = Set((params["allowedPids"] as? [Int] ?? []).filter { $0 > 0 })
+      self.excludedBundleIds = Set(
+        params["excludedBundleIds"] as? [String] ?? DisplayMaskPolicy.defaultExcludedBundleIds)
       self.watchId = watchId
       if timer == nil {
         let source = DispatchSource.makeTimerSource(queue: queue)
@@ -853,6 +879,9 @@ final class PrivateModeWatch {
     timer?.cancel()
     timer = nil
     watchId = nil
+    privateModeOverride = nil
+    allowedPids = []
+    excludedBundleIds = []
   }
 
   private func tick() {
@@ -894,9 +923,10 @@ final class PrivateModeWatch {
   }
 }
 
-/// Whether a secure text field has focus, and in which window. A focus that cannot be read
-/// (a missing or stale Accessibility grant, an app that does not answer) is `.unknown`, which
-/// keeps windows out of frames (HelperSafety.isPrivate) but pauses no agent.
+/// Whether a secure text field has focus, and in which window. OS secure event input
+/// (`kCGSSessionSecureInputPID`) is checked first without requiring Accessibility. An unreadable
+/// AX focus read returns `.unknown`, which neither falsely blanks live frames nor pauses agents;
+/// a confirmed `AXSecureTextField` whose owner pid cannot be read fails closed as `.secure(pid: 0)`.
 func focusedSecureField() -> FocusedSecureField {
   if let session = CGSessionCopyCurrentDictionary() as? [String: Any],
     let securePid = HelperSafety.sessionSecureInputPid(session)
@@ -923,7 +953,9 @@ func focusedSecureField() -> FocusedSecureField {
     return .none
   }
   var pid: pid_t = 0
-  guard AXUIElementGetPid(element, &pid) == .success else { return .unknown }
+  guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else {
+    return .secure(pid: 0, windowId: 0)
+  }
   return .secure(pid: Int(pid), windowId: frontWindow(of: pid) ?? 0)
 }
 
@@ -991,7 +1023,8 @@ func runService() -> Never {
       bundleId: service.bundleId,
       frameCaptureAvailable: frameCaptureAvailable,
       version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        ?? ""))
+        ?? "",
+      inputMonitoring: CGPreflightListenEventAccess()))
   // The host owns this process through stdin: EOF means the host is gone.
   Thread.detachNewThread {
     var buffer = Data()
