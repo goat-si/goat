@@ -4,11 +4,19 @@ import { test } from "node:test";
 import { redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import {
   buildObservationMasking,
+  collectSafeOopifObservations,
   DEFAULT_OBSERVATION_LIMITS,
+  diffObservations,
   finalizeLogs,
   finalizeObservation,
+  formatStitchedRef,
+  isSensitiveOopifOrigin,
   MASK_LOOKAHEAD,
   OBSERVATION_VERSION,
+  OOPIF_MAX_DEPTH,
+  OOPIF_MAX_IFRAMES,
+  OOPIF_MIN_EDGE,
+  scopeObservation,
   scrubLogUrl,
   scrubUrlsInText,
   TRUNCATION_MARKER,
@@ -96,7 +104,7 @@ test("a sensitive contenteditable drops its text; a plain one keeps it", () => {
   assert.equal(out.elements[1]?.omitted, "sensitive");
 });
 
-test("a cross-origin iframe is marked omitted and none of its elements pass; unknown frames are unresolved", () => {
+test("a cross-origin iframe exposes safe metadata (origin, name/id, bounds) when omitted while withholding path and all elements; unknown frames are unresolved", () => {
   const out = finalizeObservation(
     draft(
       [
@@ -104,13 +112,34 @@ test("a cross-origin iframe is marked omitted and none of its elements pass; unk
         el({ frameId: "F1", role: "text", text: "pay.provider secret page" }),
         el({ frameId: "F9", role: "text", text: "orphan" }),
       ],
-      { frames: [main, { frameId: "F1", parentFrameId: "F0", url: "https://pay.provider/x", omitted: "cross_origin" }] },
+      {
+        frames: [
+          main,
+          {
+            frameId: "F1",
+            parentFrameId: "F0",
+            url: "https://pay.provider/secret-card-step?token=hunter2",
+            name: "paymentFrame",
+            id: "pay-iframe",
+            bounds: { x: 10, y: 20, width: 300, height: 200 },
+            omitted: "cross_origin",
+          },
+        ],
+      },
     ),
     masking,
   );
-  assert.deepEqual(out.frames[1], { frameId: "F1", parentFrameId: "F0", omitted: "cross_origin" });
+  assert.deepEqual(out.frames[1], {
+    frameId: "F1",
+    parentFrameId: "F0",
+    origin: "https://pay.provider",
+    name: "paymentFrame",
+    id: "pay-iframe",
+    bounds: { x: 10, y: 20, width: 300, height: 200 },
+    omitted: "cross_origin",
+  });
   assert.deepEqual(out.elements.map((each) => each.text), ["outer"]);
-  assert.deepEqual(leaks(out, "pay.provider", "orphan"), []);
+  assert.deepEqual(leaks(out, "pay.provider secret page", "/secret-card-step", "hunter2", "orphan"), []);
   assert.deepEqual(out.omitted.byReason, { cross_origin: 2, unresolved: 1 });
 });
 
@@ -302,4 +331,230 @@ test("URLs inside log text are scrubbed like network URLs, :line:col kept (revie
   const logs = finalizeLogs({ ref, entries: [{ seq: 1, timestamp: 1, kind: "exception", text }], dropped: 0, since: 0 }, masking);
   assert.ok(!JSON.stringify(logs).includes("Zk3pQ9vLmN2xR7tY"));
   assert.ok(scrubUrlsInText("see https://a.example/" + "x".repeat(10_000)).includes("[url]"));
+});
+
+test("BD-201: isSensitiveOopifOrigin strictly excludes auth/payment/password-manager/fenced/invalid origins and allows safe embeds like Naver Map", () => {
+  assert.equal(OOPIF_MIN_EDGE, 10);
+  assert.equal(OOPIF_MAX_IFRAMES, 100);
+  assert.equal(OOPIF_MAX_DEPTH, 5);
+
+  // Safe non-sensitive cross-origin embeds
+  assert.equal(isSensitiveOopifOrigin("https://pcmap.place.naver.com/restaurant/list?query=coffee"), false);
+  assert.equal(isSensitiveOopifOrigin("https://postcode.map.daum.net/search"), false);
+  assert.equal(isSensitiveOopifOrigin("https://docs.example.com/embed"), false);
+
+  // Strictly excluded auth, payment, password manager, captcha, and malformed/non-http origins (fail-closed)
+  for (const blocked of [
+    "https://accounts.google.com/o/oauth2/v2/auth",
+    "https://nid.naver.com/nidlogin.login",
+    "https://kauth.kakao.com/oauth/authorize",
+    "https://js.stripe.com/v3/elements-inner-card.html",
+    "https://pay.tosspayments.com/v1/checkout",
+    "https://stdpay.inicis.com/stdpay",
+    "https://1password.com/vault",
+    "https://vault.bitwarden.com/lock",
+    "https://challenges.cloudflare.com/turnstile",
+    "chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/popup.html",
+    "javascript:alert(1)",
+    "about:blank",
+    "not-a-url",
+  ]) {
+    assert.equal(isSensitiveOopifOrigin(blocked), true, `expected ${blocked} to be excluded`);
+  }
+
+  // SecretFence origin exclusion + fail-closed when predicate throws
+  assert.equal(
+    isSensitiveOopifOrigin("https://pcmap.place.naver.com/list", {
+      fencedOrigins: new Set(["https://pcmap.place.naver.com"]),
+    }),
+    true,
+  );
+  assert.equal(
+    isSensitiveOopifOrigin("https://pcmap.place.naver.com/list", {
+      isFencedOrigin: () => {
+        throw new Error("fence unavailable");
+      },
+    }),
+    true,
+  );
+});
+
+test("BD-201: collectSafeOopifObservations attaches via Target.setAutoAttach(flatten:true), stitches Naver Map searchIframe f<n>e<m>, and excludes sensitive/tiny/deep frames", async () => {
+  const cdpCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const baseDraft = draft([el({ role: "heading", text: "Naver Map" })], {
+    url: "https://map.naver.com/p/search/coffee",
+    frames: [
+      { frameId: "F0", parentFrameId: null, url: "https://map.naver.com/p/search/coffee" },
+      {
+        frameId: "F_MAP",
+        parentFrameId: "F0",
+        origin: "https://pcmap.place.naver.com",
+        name: "searchIframe",
+        id: "searchIframe",
+        bounds: { x: 60, y: 80, width: 400, height: 700 },
+        omitted: "cross_origin",
+      },
+      {
+        frameId: "F_PAY",
+        parentFrameId: "F0",
+        origin: "https://js.stripe.com",
+        name: "stripeCard",
+        bounds: { x: 0, y: 0, width: 320, height: 80 },
+        omitted: "cross_origin",
+      },
+      {
+        frameId: "F_PIXEL",
+        parentFrameId: "F0",
+        origin: "https://tracker.example.com",
+        name: "beacon",
+        bounds: { x: 0, y: 0, width: 1, height: 1 },
+        omitted: "cross_origin",
+      },
+    ],
+  });
+
+  const stitched = await collectSafeOopifObservations({
+    baseDraft,
+    send: async (method, params = {}) => {
+      cdpCalls.push({ method, params });
+      return {};
+    },
+    attachedTargets: [
+      {
+        sessionId: "sess-map",
+        targetId: "F_MAP",
+        frameId: "F_MAP",
+        parentFrameId: "F0",
+        type: "iframe",
+        url: "https://pcmap.place.naver.com/restaurant/list",
+        depth: 1,
+        name: "searchIframe",
+        id: "searchIframe",
+        bounds: { x: 60, y: 80, width: 400, height: 700 },
+      },
+      {
+        sessionId: "sess-pay",
+        targetId: "F_PAY",
+        frameId: "F_PAY",
+        parentFrameId: "F0",
+        type: "iframe",
+        url: "https://js.stripe.com/v3/card",
+        depth: 1,
+        name: "stripeCard",
+        bounds: { x: 0, y: 0, width: 320, height: 80 },
+      },
+      {
+        sessionId: "sess-pixel",
+        targetId: "F_PIXEL",
+        frameId: "F_PIXEL",
+        parentFrameId: "F0",
+        type: "iframe",
+        url: "https://tracker.example.com/pixel",
+        depth: 1,
+        name: "beacon",
+        bounds: { x: 0, y: 0, width: 1, height: 1 },
+      },
+      {
+        sessionId: "sess-deep",
+        targetId: "F_DEEP",
+        frameId: "F_DEEP",
+        parentFrameId: "F_MAP",
+        type: "iframe",
+        url: "https://pcmap.place.naver.com/nested",
+        depth: OOPIF_MAX_DEPTH + 1,
+        bounds: { x: 0, y: 0, width: 200, height: 200 },
+      },
+    ],
+    readFrame: async (target) => {
+      assert.equal(target.frameId, "F_MAP", "must NEVER read sensitive, tiny, or over-depth OOPIFs");
+      return [
+        {
+          frameId: target.frameId,
+          backendNodeId: 42,
+          parentBackendNodeId: null,
+          role: "link",
+          name: "Blue Bottle Samcheong",
+          bounds: { x: 10, y: 15, width: 180, height: 24 },
+        },
+      ];
+    },
+  });
+
+  // Verified Target.setAutoAttach(flatten:true) enabled and disabled cleanly
+  assert.deepEqual(cdpCalls[0], {
+    method: "Target.setAutoAttach",
+    params: { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+  });
+  assert.deepEqual(cdpCalls.at(-1), {
+    method: "Target.setAutoAttach",
+    params: { autoAttach: false, waitForDebuggerOnStart: false, flatten: true },
+  });
+
+  const out = finalizeObservation(stitched, masking);
+  const mapFrame = out.frames.find((f) => f.frameId === "F_MAP");
+  assert.equal(mapFrame?.omitted, undefined);
+  assert.equal(mapFrame?.frameAlias, "f1");
+  assert.equal(mapFrame?.origin, "https://pcmap.place.naver.com");
+
+  const payFrame = out.frames.find((f) => f.frameId === "F_PAY");
+  assert.equal(payFrame?.omitted, "cross_origin");
+  assert.equal(payFrame?.origin, "https://js.stripe.com");
+
+  const pixelFrame = out.frames.find((f) => f.frameId === "F_PIXEL");
+  assert.equal(pixelFrame?.omitted, "cross_origin");
+
+  const mapItem = out.elements.find((e) => e.frameId === "F_MAP");
+  assert.equal(mapItem?.name, "Blue Bottle Samcheong");
+  assert.equal(mapItem?.stitchedRef, formatStitchedRef(1, 42));
+  assert.deepEqual(mapItem?.bounds, { x: 70, y: 95, width: 180, height: 24 });
+});
+
+test("scoped + diff snapshots (scopeObservation & diffObservations) reduce payload to subtree or changed lines", () => {
+  const obs1 = finalizeObservation(
+    draft([
+      el({ backendNodeId: 100, parentBackendNodeId: null, role: "region", name: "Header" }),
+      el({ backendNodeId: 101, parentBackendNodeId: 100, role: "button", name: "Sort A" }),
+      el({ backendNodeId: 200, parentBackendNodeId: null, role: "region", name: "Grid" }),
+      el({ backendNodeId: 201, parentBackendNodeId: 200, role: "cell", text: "Row 1" }),
+    ]),
+    masking,
+  );
+  const scoped = scopeObservation(obs1, { rootBackendNodeId: 100 });
+  assert.deepEqual(
+    scoped.elements.map((e) => e.backendNodeId),
+    [100, 101],
+  );
+
+  const obs2 = finalizeObservation(
+    draft(
+      [
+        el({ backendNodeId: 100, parentBackendNodeId: null, role: "region", name: "Header" }),
+        el({ backendNodeId: 101, parentBackendNodeId: 100, role: "button", name: "Sort A", states: ["pressed"] }),
+        el({ backendNodeId: 200, parentBackendNodeId: null, role: "region", name: "Grid" }),
+        el({ backendNodeId: 202, parentBackendNodeId: 200, role: "cell", text: "Row 2" }),
+      ],
+      { surfaceGeneration: 3 },
+    ),
+    masking,
+  );
+
+  const initialDiff = diffObservations(null, obs1);
+  assert.equal(initialDiff.full, true);
+  assert.equal(initialDiff.addedElements.length, 4);
+
+  const delta = diffObservations(obs1, obs2);
+  assert.equal(delta.full, false);
+  assert.equal(delta.baseSurfaceGeneration, 2);
+  assert.equal(delta.unchangedCount, 2);
+  assert.deepEqual(
+    delta.addedElements.map((e) => e.backendNodeId),
+    [202],
+  );
+  assert.deepEqual(
+    delta.changedElements.map((e) => e.backendNodeId),
+    [101],
+  );
+  assert.deepEqual(delta.removedBackendNodeIds, [201]);
+  assert.ok(delta.lines.some((line) => line.startsWith("+ ") && line.includes("Row 2")));
+  assert.ok(delta.lines.some((line) => line.startsWith("- ") && line.includes("Row 1")));
 });

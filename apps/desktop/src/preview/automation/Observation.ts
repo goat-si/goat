@@ -39,6 +39,12 @@ export interface ObservedFrame {
   readonly frameId: string;
   readonly parentFrameId: string | null;
   readonly url?: string;
+  readonly origin?: string;
+  readonly name?: string;
+  readonly id?: string;
+  readonly bounds?: Rect;
+  /** Aside-style stitched frame alias (e.g. "f1") for observed safe cross-origin OOPIFs. */
+  readonly frameAlias?: string;
   readonly omitted?: Extract<OmitReason, "cross_origin" | "unresolved">;
 }
 
@@ -74,6 +80,8 @@ export interface ObservedElement {
   readonly level?: number;
   readonly bounds?: Rect;
   readonly clip?: Rect;
+  /** Aside-style stitched OOPIF element ref (e.g. "f1e42"). */
+  readonly stitchedRef?: string;
   readonly omitted?: OmitReason;
 }
 
@@ -188,7 +196,28 @@ const KINDS: ReadonlySet<string> = new Set(FIELD_KINDS);
 const DIALOG_TYPES: ReadonlySet<string> = new Set(["alert", "confirm", "prompt", "beforeunload"]);
 // Every string outside the masked slots is a closed-set member or a protocol id (review P1-1 on 428fdaf).
 const FRAME_ID = /^[0-9A-Za-z._-]{1,64}$/;
+const FRAME_ALIAS = /^f[1-9]\d{0,4}$/;
+export const STITCHED_REF_PATTERN = /^f[1-9]\d{0,4}e[1-9]\d{0,9}$/;
 const kindOf = (kind: string): FieldState["kind"] => (KINDS.has(kind) ? (kind as FieldState["kind"]) : "other");
+
+function safeFrameOrigin(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin === "null") return undefined;
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function validRect(rect: Rect | undefined): Rect | undefined {
+  if (!rect) return undefined;
+  const { x, y, width, height } = rect;
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(width) && Number.isFinite(height)
+    ? { x, y, width, height }
+    : undefined;
+}
 
 /**
  * Roles the agent may see (review P1-1 on 428fdaf: a page-chosen role string was neither masked nor counted): WAI-ARIA
@@ -236,11 +265,30 @@ export function finalizeObservation(
     if (!valid) count("unresolved");
     return valid;
   }).map((frame): { -readonly [K in keyof ObservedFrame]: ObservedFrame[K] } => {
+    const safeBounds = validRect(frame.bounds);
+    const origin = safeFrameOrigin(frame.origin) ?? safeFrameOrigin(frame.url);
     if (frame.omitted !== undefined) {
       count(frame.omitted);
-      return { frameId: frame.frameId, parentFrameId: frame.parentFrameId, omitted: frame.omitted };
+      return {
+        frameId: frame.frameId,
+        parentFrameId: frame.parentFrameId,
+        ...(origin !== undefined ? { origin } : {}),
+        ...(frame.name !== undefined && frame.name.length > 0 ? { name: frame.name } : {}),
+        ...(frame.id !== undefined && frame.id.length > 0 ? { id: frame.id } : {}),
+        ...(safeBounds ? { bounds: safeBounds } : {}),
+        omitted: frame.omitted,
+      };
     }
-    return { ...frame };
+    return {
+      frameId: frame.frameId,
+      parentFrameId: frame.parentFrameId,
+      ...(frame.url !== undefined ? { url: frame.url } : {}),
+      ...(origin !== undefined && frame.origin !== undefined ? { origin } : {}),
+      ...(frame.name !== undefined && frame.name.length > 0 ? { name: frame.name } : {}),
+      ...(frame.id !== undefined && frame.id.length > 0 ? { id: frame.id } : {}),
+      ...(safeBounds ? { bounds: safeBounds } : {}),
+      ...(frame.frameAlias && FRAME_ALIAS.test(frame.frameAlias) ? { frameAlias: frame.frameAlias } : {}),
+    };
   });
   const omittedFrames = new Set(frames.filter((frame) => frame.omitted !== undefined).map((frame) => frame.frameId));
   const knownFrames = new Set(frames.map((frame) => frame.frameId));
@@ -271,6 +319,7 @@ export function finalizeObservation(
     if (typeof element.level === "number" && Number.isInteger(element.level) && element.level >= 1 && element.level <= 6) base.level = element.level;
     if (element.bounds) base.bounds = element.bounds;
     if (element.clip) base.clip = element.clip;
+    if (element.stitchedRef && STITCHED_REF_PATTERN.test(element.stitchedRef)) base.stitchedRef = element.stitchedRef;
     if (element.sensitive || element.omitted === "sensitive") {
       count("sensitive");
       base.omitted = "sensitive";
@@ -314,8 +363,12 @@ export function finalizeObservation(
   ];
   const dialog = out.dialog;
   if (dialog) slots.push({ get: () => dialog.message, set: (value) => (dialog.message = value), max: limits.maxRunChars });
-  for (const frame of frames)
+  for (const frame of frames) {
     if (frame.url !== undefined) slots.push({ get: () => frame.url as string, set: (value) => (frame.url = value), max: limits.maxUrlChars });
+    if (frame.origin !== undefined) slots.push({ get: () => frame.origin as string, set: (value) => (frame.origin = value), max: limits.maxUrlChars });
+    if (frame.name !== undefined) slots.push({ get: () => frame.name as string, set: (value) => (frame.name = value), max: limits.maxNameChars });
+    if (frame.id !== undefined) slots.push({ get: () => frame.id as string, set: (value) => (frame.id = value), max: limits.maxNameChars });
+  }
   const maxFor = { name: limits.maxNameChars, text: limits.maxRunChars, href: limits.maxUrlChars } as const;
   for (const element of kept) {
     for (const key of ["name", "text", "href"] as const)
@@ -607,7 +660,12 @@ export function observationSlots(observation: Observation): Slot[] {
   const root = observation as unknown as Writable;
   const slots: Slot[] = [slotOf(root, "title", Infinity), slotOf(root, "url", Infinity)];
   if (observation.dialog) slots.push(slotOf(observation.dialog as unknown as Writable, "message", Infinity));
-  for (const frame of observation.frames) if (frame.url !== undefined) slots.push(slotOf(frame as unknown as Writable, "url", Infinity));
+  for (const frame of observation.frames) {
+    if (frame.url !== undefined) slots.push(slotOf(frame as unknown as Writable, "url", Infinity));
+    if (frame.origin !== undefined) slots.push(slotOf(frame as unknown as Writable, "origin", Infinity));
+    if (frame.name !== undefined) slots.push(slotOf(frame as unknown as Writable, "name", Infinity));
+    if (frame.id !== undefined) slots.push(slotOf(frame as unknown as Writable, "id", Infinity));
+  }
   for (const element of observation.elements) {
     for (const key of ["name", "text", "href"] as const)
       if (element[key] !== undefined) slots.push(slotOf(element as unknown as Writable, key, Infinity));
@@ -625,4 +683,311 @@ export function logsSlots(logs: Logs): Slot[] {
     if (entry.network) slots.push(slotOf(entry.network as unknown as Writable, "url", Infinity));
   }
   return slots;
+}
+
+// BD-201: Safe non-sensitive cross-origin OOPIF observation (GOAT 1 BrowserFrameSessionRegistry caps +
+// Aside f<n>e<m> stitching) with strict fail-closed exclusion of auth/payment/password-manager/fenced origins.
+export const OOPIF_MIN_EDGE = 10;
+export const OOPIF_MAX_IFRAMES = 100;
+export const OOPIF_MAX_DEPTH = 5;
+
+const SENSITIVE_OOPIF_HOST_SUFFIXES: ReadonlyArray<string> = [
+  "accounts.google.com", "login.microsoftonline.com", "login.live.com", "appleid.apple.com", "idmsa.apple.com",
+  "auth0.com", "okta.com", "oktapreview.com", "onelogin.com", "duo.com", "duosecurity.com",
+  "nid.naver.com", "accounts.kakao.com", "kauth.kakao.com",
+  "stripe.com", "paypal.com", "braintreegateway.com", "adyen.com", "square.com", "squareup.com",
+  "tosspayments.com", "inicis.com", "kginicis.com", "nicepay.co.kr", "kcp.co.kr", "danal.co.kr",
+  "kakaopay.com", "pay.naver.com", "payco.com", "iamport.kr", "portone.io",
+  "1password.com", "bitwarden.com", "lastpass.com", "dashlane.com", "keepersecurity.com",
+  "nordpass.com", "roboform.com", "enpass.io",
+  "recaptcha.net", "hcaptcha.com", "challenges.cloudflare.com", "arkoselabs.com", "funcaptcha.com",
+  "niceid.co.kr", "kmcert.com", "sci.co.kr", "passauth.co.kr",
+];
+
+const SENSITIVE_OOPIF_HOST_LABEL_RE =
+  /^(?:auth|oauth|login|signin|sso|idp|identity|passkey|pay|payment|payments|checkout|billing|pg|card|vault|cert)\./i;
+
+/** Fail-closed origin check: excludes auth, payment, password-manager, CAPTCHA, fenced, and non-HTTP(S) origins. */
+export function isSensitiveOopifOrigin(
+  urlOrOrigin: string,
+  options?: {
+    readonly fencedOrigins?: ReadonlySet<string>;
+    readonly isFencedOrigin?: (origin: string) => boolean;
+  },
+): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(urlOrOrigin);
+  } catch {
+    return true;
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin === "null") return true;
+  if (parsed.username !== "" || parsed.password !== "") return true;
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return true;
+  if (SENSITIVE_OOPIF_HOST_LABEL_RE.test(host)) return true;
+  for (const suffix of SENSITIVE_OOPIF_HOST_SUFFIXES) {
+    if (host === suffix || host.endsWith(`.${suffix}`)) return true;
+  }
+  if (options?.fencedOrigins?.has(parsed.origin)) return true;
+  if (options?.isFencedOrigin) {
+    try {
+      if (options.isFencedOrigin(parsed.origin)) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function formatStitchedRef(frameIndex: number, backendNodeId: number): string {
+  return `f${frameIndex}e${backendNodeId}`;
+}
+
+export interface OopifTargetDescriptor {
+  readonly sessionId: string;
+  readonly targetId: string;
+  readonly frameId: string;
+  readonly parentFrameId: string | null;
+  readonly type: string;
+  readonly url: string;
+  readonly depth: number;
+  readonly name?: string;
+  readonly id?: string;
+  readonly bounds?: Rect;
+}
+
+export async function collectSafeOopifObservations(input: {
+  readonly baseDraft: ObservationDraft;
+  readonly send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  readonly attachedTargets: ReadonlyArray<OopifTargetDescriptor>;
+  readonly readFrame: (
+    target: OopifTargetDescriptor & { readonly origin: string; readonly frameAlias: string },
+  ) => Promise<ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>>;
+  readonly fencedOrigins?: ReadonlySet<string>;
+  readonly isFencedOrigin?: (origin: string) => boolean;
+}): Promise<ObservationDraft> {
+  await input.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+  try {
+    const framesById = new Map<string, ObservedFrame>();
+    const frameOrder: string[] = [];
+    for (const frame of input.baseDraft.frames) {
+      framesById.set(frame.frameId, frame);
+      frameOrder.push(frame.frameId);
+    }
+    const elements: Array<ObservedElement & { readonly sensitive?: boolean }> = [...input.baseDraft.elements];
+    let observedCount = 0;
+
+    for (const target of input.attachedTargets) {
+      if (target.type !== "iframe") continue;
+      if (!FRAME_ID.test(target.frameId)) continue;
+      const origin = safeFrameOrigin(target.url);
+      const bounds = validRect(target.bounds);
+      const tooSmall = bounds !== undefined && (bounds.width < OOPIF_MIN_EDGE || bounds.height < OOPIF_MIN_EDGE);
+      const overCap = target.depth > OOPIF_MAX_DEPTH || observedCount >= OOPIF_MAX_IFRAMES;
+      const excluded =
+        !origin ||
+        tooSmall ||
+        overCap ||
+        isSensitiveOopifOrigin(target.url, {
+          ...(input.fencedOrigins ? { fencedOrigins: input.fencedOrigins } : {}),
+          ...(input.isFencedOrigin ? { isFencedOrigin: input.isFencedOrigin } : {}),
+        });
+
+      const ensureOmittedFrame = () => {
+        if (!framesById.has(target.frameId)) frameOrder.push(target.frameId);
+        framesById.set(target.frameId, {
+          frameId: target.frameId,
+          parentFrameId: target.parentFrameId,
+          ...(origin ? { origin } : {}),
+          ...(target.name ? { name: target.name } : {}),
+          ...(target.id ? { id: target.id } : {}),
+          ...(bounds ? { bounds } : {}),
+          omitted: "cross_origin",
+        });
+      };
+
+      if (excluded) {
+        ensureOmittedFrame();
+        continue;
+      }
+
+      const frameIndex = observedCount + 1;
+      const frameAlias = `f${frameIndex}`;
+      try {
+        const childElements = await input.readFrame({ ...target, origin, frameAlias });
+        observedCount += 1;
+        if (!framesById.has(target.frameId)) frameOrder.push(target.frameId);
+        framesById.set(target.frameId, {
+          frameId: target.frameId,
+          parentFrameId: target.parentFrameId,
+          url: target.url,
+          origin,
+          ...(target.name ? { name: target.name } : {}),
+          ...(target.id ? { id: target.id } : {}),
+          ...(bounds ? { bounds } : {}),
+          frameAlias,
+        });
+        const offsetX = bounds?.x ?? 0;
+        const offsetY = bounds?.y ?? 0;
+        for (const child of childElements) {
+          const translatedBounds = child.bounds
+            ? {
+                x: child.bounds.x + offsetX,
+                y: child.bounds.y + offsetY,
+                width: child.bounds.width,
+                height: child.bounds.height,
+              }
+            : undefined;
+          elements.push({
+            ...child,
+            frameId: target.frameId,
+            ...(translatedBounds ? { bounds: translatedBounds } : {}),
+            ...(child.backendNodeId > 0 ? { stitchedRef: formatStitchedRef(frameIndex, child.backendNodeId) } : {}),
+          });
+        }
+      } catch {
+        ensureOmittedFrame();
+      }
+    }
+
+    const frames = frameOrder
+      .map((id) => framesById.get(id))
+      .filter((frame): frame is ObservedFrame => frame !== undefined);
+    return { ...input.baseDraft, frames, elements };
+  } finally {
+    await input
+      .send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true })
+      .catch(() => undefined);
+  }
+}
+
+/** Extracts a subtree-scoped observation by root backendNodeId and/or frameId. */
+export function scopeObservation(
+  observation: Observation,
+  options: { readonly rootBackendNodeId?: number; readonly frameId?: string },
+): Observation {
+  let kept = observation.elements;
+  if (options.frameId !== undefined) {
+    kept = kept.filter((el) => el.frameId === options.frameId);
+  }
+  if (options.rootBackendNodeId !== undefined) {
+    const childrenByParent = new Map<number, number[]>();
+    for (const el of kept) {
+      if (el.parentBackendNodeId !== null) {
+        const list = childrenByParent.get(el.parentBackendNodeId);
+        if (list) list.push(el.backendNodeId);
+        else childrenByParent.set(el.parentBackendNodeId, [el.backendNodeId]);
+      }
+    }
+    const allowed = new Set<number>([options.rootBackendNodeId]);
+    const stack = [options.rootBackendNodeId];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (current === undefined) continue;
+      for (const child of childrenByParent.get(current) ?? []) {
+        if (!allowed.has(child)) {
+          allowed.add(child);
+          stack.push(child);
+        }
+      }
+    }
+    kept = kept.filter((el) => allowed.has(el.backendNodeId));
+  }
+  const usedFrames = new Set(kept.map((el) => el.frameId));
+  const frames = observation.frames.filter((frame) => frame.parentFrameId === null || usedFrames.has(frame.frameId));
+  return { ...observation, frames, elements: kept };
+}
+
+function formatElementLine(el: ObservedElement): string {
+  const ref = el.stitchedRef ?? `#${el.backendNodeId}`;
+  const parts: string[] = [`[${ref}]`, el.role];
+  if (el.name) parts.push(JSON.stringify(el.name));
+  if (el.text) parts.push(JSON.stringify(el.text));
+  if (el.href) parts.push(`href=${JSON.stringify(el.href)}`);
+  if (el.field) parts.push(`field(${el.field.kind}${el.field.filled ? ",filled" : ""}${el.field.checked ? ",checked" : ""})`);
+  if (el.states && el.states.length > 0) parts.push(`states(${el.states.join(",")})`);
+  if (el.omitted) parts.push(`omitted(${el.omitted})`);
+  return parts.join(" ");
+}
+
+export function renderObservationLines(observation: Observation): string[] {
+  return observation.elements.map(formatElementLine);
+}
+
+export interface ObservationDiff {
+  readonly full: boolean;
+  readonly baseSurfaceGeneration: number | null;
+  readonly surfaceGeneration: number;
+  readonly urlChanged: boolean;
+  readonly titleChanged: boolean;
+  readonly addedElements: ReadonlyArray<ObservedElement>;
+  readonly changedElements: ReadonlyArray<ObservedElement>;
+  readonly removedBackendNodeIds: ReadonlyArray<number>;
+  readonly unchangedCount: number;
+  readonly lines: ReadonlyArray<string>;
+}
+
+/** Computes a compact element + line-level diff against the tab's previous observation snapshot. */
+export function diffObservations(previous: Observation | null, current: Observation): ObservationDiff {
+  if (previous === null) {
+    return {
+      full: true,
+      baseSurfaceGeneration: null,
+      surfaceGeneration: current.surfaceGeneration,
+      urlChanged: true,
+      titleChanged: true,
+      addedElements: current.elements,
+      changedElements: [],
+      removedBackendNodeIds: [],
+      unchangedCount: 0,
+      lines: current.elements.map((el) => `+ ${formatElementLine(el)}`),
+    };
+  }
+  const prevByKey = new Map<string, { readonly el: ObservedElement; readonly line: string }>();
+  const keyOf = (el: ObservedElement) => `${el.frameId}:${el.backendNodeId}`;
+  for (const el of previous.elements) {
+    prevByKey.set(keyOf(el), { el, line: formatElementLine(el) });
+  }
+  const seenKeys = new Set<string>();
+  const addedElements: ObservedElement[] = [];
+  const changedElements: ObservedElement[] = [];
+  const lines: string[] = [];
+  let unchangedCount = 0;
+
+  for (const el of current.elements) {
+    const key = keyOf(el);
+    seenKeys.add(key);
+    const line = formatElementLine(el);
+    const prev = prevByKey.get(key);
+    if (!prev) {
+      addedElements.push(el);
+      lines.push(`+ ${line}`);
+    } else if (prev.line !== line) {
+      changedElements.push(el);
+      lines.push(`- ${prev.line}`);
+      lines.push(`+ ${line}`);
+    } else {
+      unchangedCount += 1;
+    }
+  }
+  const removedBackendNodeIds: number[] = [];
+  for (const [key, prev] of prevByKey) {
+    if (!seenKeys.has(key)) {
+      removedBackendNodeIds.push(prev.el.backendNodeId);
+      lines.push(`- ${prev.line}`);
+    }
+  }
+  return {
+    full: false,
+    baseSurfaceGeneration: previous.surfaceGeneration,
+    surfaceGeneration: current.surfaceGeneration,
+    urlChanged: previous.url !== current.url,
+    titleChanged: previous.title !== current.title,
+    addedElements,
+    changedElements,
+    removedBackendNodeIds,
+    unchangedCount,
+    lines,
+  };
 }

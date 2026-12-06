@@ -1,6 +1,7 @@
 // Verification, condition checking (S2-05), target resolution, and fail-closed post-action verification (S2-19)
 // for ScreenRelay / ScreenTabOps.
 import type {
+  ActionProbeResult,
   AgentTabRef,
   AutomationPort,
   AutomationReceipt,
@@ -53,6 +54,17 @@ export interface BrowserActionTargetSnapshot {
   readonly name?: string;
 }
 
+export interface BrowserActionActiveElementSnapshot {
+  readonly tagName?: string;
+  readonly backendNodeId?: number;
+  readonly filled?: boolean;
+  readonly valueHash?: string;
+  readonly textHash?: string;
+  readonly selectionStart?: number;
+  readonly selectionEnd?: number;
+  readonly checked?: boolean;
+}
+
 export interface BrowserActionSnapshot {
   readonly url?: string;
   readonly urlHash?: string;
@@ -62,6 +74,146 @@ export interface BrowserActionSnapshot {
   readonly scrollY?: number;
   readonly dialogOpen?: boolean;
   readonly target?: BrowserActionTargetSnapshot | null;
+  readonly activeElement?: BrowserActionActiveElementSnapshot | null;
+}
+
+/** Bounded post-action settle grace (ms) per Orca runWithActionEffects / GOAT 1 clickEffect. */
+export const POST_ACTION_SETTLE_MS = 50;
+const POST_ACTION_DEADLINE_HEADROOM_MS = 5;
+
+/** Self-contained expression returning only non-reversible hashes & booleans for document.activeElement, omitting hashes/offsets on sensitive fields. */
+export const ACTIVE_ELEMENT_PROBE_EXPRESSION = `(function() {
+  var el = document.activeElement;
+  if (!el || el === document.body || el === document.documentElement) return null;
+  function hashText(str) {
+    var h1 = 0x811c9dc5;
+    var h2 = 0x811c9dc5;
+    for (var i = 0; i < str.length; i += 1) {
+      var c = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+    }
+    return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+  }
+  function getAttr(name) {
+    return typeof el.getAttribute === "function" ? (el.getAttribute(name) || "") : "";
+  }
+  var tag = (el.tagName || "").toUpperCase();
+  var type = tag === "INPUT" ? String(el.type || getAttr("type") || "text").toLowerCase() : "";
+  var nonSensitiveTypes = { checkbox: true, radio: true, button: true, submit: true, reset: true, image: true, range: true, color: true, file: true };
+  var ac = getAttr("autocomplete").toLowerCase();
+  var style = typeof window !== "undefined" && typeof window.getComputedStyle === "function" ? window.getComputedStyle(el) : null;
+  var rawSec = style ? ((typeof style.getPropertyValue === "function" ? style.getPropertyValue("-webkit-text-security") : "") || style.webkitTextSecurity || "") : "";
+  var maskedByCss = String(rawSec).trim().toLowerCase() !== "" && String(rawSec).trim().toLowerCase() !== "none";
+  var hints = [el.name || "", el.id || "", getAttr("name"), getAttr("id"), getAttr("aria-label"), getAttr("placeholder"), getAttr("title")];
+  var labelledBy = getAttr("aria-labelledby").trim();
+  if (labelledBy && typeof document.getElementById === "function") {
+    var ids = labelledBy.split(/\\s+/);
+    for (var li = 0; li < ids.length; li += 1) {
+      var ref = document.getElementById(ids[li]);
+      if (ref && ref.textContent) hints.push(ref.textContent);
+    }
+  }
+  if (el.labels && el.labels.length > 0) {
+    for (var lj = 0; lj < el.labels.length; lj += 1) {
+      if (el.labels[lj] && el.labels[lj].textContent) hints.push(el.labels[lj].textContent);
+    }
+  }
+  var elId = getAttr("id") || el.id || "";
+  if (elId && typeof document.querySelector === "function") {
+    try {
+      var esc = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(elId) : elId.replace(/["\\\\]/g, "\\\\$&");
+      var fl = document.querySelector('label[for="' + esc + '"]');
+      if (fl && fl.textContent) hints.push(fl.textContent);
+    } catch (e) {}
+  }
+  if (typeof el.closest === "function") {
+    var pl = el.closest("label");
+    if (pl && pl.textContent) hints.push(pl.textContent);
+  }
+  var sensitiveHintRe = /(?:passw(?:or)?d|passwd|secret|token|otp|totp|2fa|mfa|verification[-_ ]?code|pin[-_ ]?code|cvv|cvc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|private[-_ ]?key|비밀\\s*번호|패스워드|암호|인증\\s*번호|보안\\s*문자|보안\\s*코드|주민\\s*(?:등록\\s*)?번호|카드\\s*번호|유효\\s*기간|간편\\s*비밀\\s*번호|결제\\s*비밀\\s*번호|계좌\\s*번호|생년\\s*월일)/i;
+  var sensitive = false;
+  if (!(tag === "INPUT" && nonSensitiveTypes[type])) {
+    sensitive =
+      type === "password" ||
+      maskedByCss ||
+      ac.indexOf("password") !== -1 ||
+      ac.indexOf("cc-") !== -1 ||
+      ac === "one-time-code" ||
+      sensitiveHintRe.test(hints.join(" "));
+  }
+  var out = { tagName: tag };
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    var val = typeof el.value === "string" ? el.value : "";
+    out.filled = val.length > 0;
+    if (typeof el.checked === "boolean" && (type === "checkbox" || type === "radio")) out.checked = el.checked;
+    if (!sensitive) {
+      out.valueHash = hashText(val);
+      if (typeof el.selectionStart === "number") out.selectionStart = el.selectionStart;
+      if (typeof el.selectionEnd === "number") out.selectionEnd = el.selectionEnd;
+    }
+  } else if (el.isContentEditable) {
+    var txt = el.textContent || "";
+    out.filled = txt.length > 0;
+    if (!sensitive) {
+      out.valueHash = hashText(txt);
+      out.textHash = hashText(txt);
+    }
+  } else if (!sensitive) {
+    var text = (el.textContent || "").trim();
+    out.textHash = hashText(text);
+  }
+  return out;
+})()`;
+
+export function parseActiveElementProbe(raw: unknown): BrowserActionActiveElementSnapshot | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const out: {
+    tagName?: string;
+    backendNodeId?: number;
+    filled?: boolean;
+    valueHash?: string;
+    textHash?: string;
+    selectionStart?: number;
+    selectionEnd?: number;
+    checked?: boolean;
+  } = {};
+  if (typeof obj["tagName"] === "string" && obj["tagName"].length > 0 && obj["tagName"].length <= 64) out.tagName = obj["tagName"];
+  if (typeof obj["backendNodeId"] === "number" && Number.isSafeInteger(obj["backendNodeId"]) && obj["backendNodeId"] > 0) {
+    out.backendNodeId = obj["backendNodeId"];
+  }
+  if (typeof obj["filled"] === "boolean") out.filled = obj["filled"];
+  if (typeof obj["valueHash"] === "string" && obj["valueHash"].length <= 64) out.valueHash = obj["valueHash"];
+  if (typeof obj["textHash"] === "string" && obj["textHash"].length <= 64) out.textHash = obj["textHash"];
+  if (typeof obj["selectionStart"] === "number" && Number.isSafeInteger(obj["selectionStart"]) && obj["selectionStart"] >= 0) {
+    out.selectionStart = obj["selectionStart"];
+  }
+  if (typeof obj["selectionEnd"] === "number" && Number.isSafeInteger(obj["selectionEnd"]) && obj["selectionEnd"] >= 0) {
+    out.selectionEnd = obj["selectionEnd"];
+  }
+  if (typeof obj["checked"] === "boolean") out.checked = obj["checked"];
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/** Bounded post-action settle wait; never sleeps past POST_ACTION_SETTLE_MS or the cell deadline. */
+export async function waitForPostActionSettle(options?: {
+  readonly settleMs?: number;
+  readonly deadline?: number;
+  readonly now?: () => number;
+  readonly sleep?: (ms: number) => Promise<void>;
+}): Promise<number> {
+  let ms = Math.min(POST_ACTION_SETTLE_MS, Math.max(0, options?.settleMs ?? POST_ACTION_SETTLE_MS));
+  if (options?.deadline !== undefined && options.now) {
+    const remaining = options.deadline - options.now();
+    if (remaining <= POST_ACTION_DEADLINE_HEADROOM_MS) return 0;
+    ms = Math.min(ms, Math.floor(remaining - POST_ACTION_DEADLINE_HEADROOM_MS));
+  }
+  if (ms <= 0) return 0;
+  const sleep = options?.sleep ?? ((delay: number) => new Promise<void>((resolve) => setTimeout(resolve, delay)));
+  await sleep(ms);
+  return ms;
 }
 
 export interface BrowserActionVerification {
@@ -416,18 +568,21 @@ export function classifyBrowserActionOutcome(
 ): BrowserActionVerification {
   if (!before || !after) return { verdict: "unverifiable", evidence: [] };
   const evidence: string[] = [];
+  const pushEvidence = (item: string) => {
+    if (!evidence.includes(item)) evidence.push(item);
+  };
   if (
     (before.url !== undefined && after.url !== undefined && before.url !== after.url) ||
     (before.urlHash !== undefined && after.urlHash !== undefined && before.urlHash !== after.urlHash)
   ) {
-    evidence.push("observed:url_changed");
+    pushEvidence("observed:url_changed");
   }
   if (
     before.surfaceGeneration !== undefined &&
     after.surfaceGeneration !== undefined &&
     before.surfaceGeneration !== after.surfaceGeneration
   ) {
-    evidence.push("observed:navigation");
+    pushEvidence("observed:navigation");
   }
   if (
     op === "scroll" &&
@@ -437,20 +592,24 @@ export function classifyBrowserActionOutcome(
     after.scrollY !== undefined &&
     (before.scrollX !== after.scrollX || before.scrollY !== after.scrollY)
   ) {
-    evidence.push("observed:scroll_changed");
+    pushEvidence("observed:scroll_changed");
   }
   if (before.dialogOpen !== undefined && after.dialogOpen !== undefined && before.dialogOpen !== after.dialogOpen) {
-    evidence.push("observed:state_changed");
+    pushEvidence("observed:state_changed");
   }
   if (before.target !== undefined && after.target !== undefined) {
     if ((before.target === null) !== (after.target === null)) {
-      evidence.push("observed:dom_changed");
+      pushEvidence("observed:dom_changed");
     } else if (before.target !== null && after.target !== null) {
-      // Exclude "focused" alone so a click that merely moves focus does not count as a confirmed state change (R2-P3-2).
+      const beforeFocused = (before.target.states ?? []).includes("focused");
+      const afterFocused = (after.target.states ?? []).includes("focused");
+      if (op === "click" && !beforeFocused && afterFocused) {
+        pushEvidence("observed:focus_changed");
+      }
       const beforeStates = (before.target.states ?? []).filter((s) => s !== "focused");
       const afterStates = (after.target.states ?? []).filter((s) => s !== "focused");
       if (before.target.checked !== after.target.checked || !sameStringList(beforeStates, afterStates)) {
-        evidence.push("observed:state_changed");
+        pushEvidence("observed:state_changed");
       }
       if (
         before.target.filled !== after.target.filled ||
@@ -462,7 +621,7 @@ export function classifyBrowserActionOutcome(
           after.target.valueHash !== undefined &&
           before.target.valueHash !== after.target.valueHash)
       ) {
-        evidence.push("observed:value_changed");
+        pushEvidence("observed:value_changed");
       }
       if (
         before.target.text !== after.target.text ||
@@ -471,33 +630,101 @@ export function classifyBrowserActionOutcome(
           after.target.textHash !== undefined &&
           before.target.textHash !== after.target.textHash)
       ) {
-        evidence.push("observed:dom_changed");
+        pushEvidence("observed:dom_changed");
+      }
+    }
+  }
+  if (before.activeElement !== undefined && after.activeElement !== undefined) {
+    if ((before.activeElement === null) !== (after.activeElement === null)) {
+      // click only confirms gaining focus onto a non-null element (never blur-to-null); type_text never confirms on focus change alone.
+      const clickGainedFocus = op === "click" && before.activeElement === null && after.activeElement !== null;
+      if (clickGainedFocus || op === "press_key" || op === "evaluate") {
+        pushEvidence("observed:focus_changed");
+      }
+    } else if (before.activeElement !== null && after.activeElement !== null) {
+      const focusTargetChanged =
+        (before.activeElement.backendNodeId !== undefined &&
+          after.activeElement.backendNodeId !== undefined &&
+          before.activeElement.backendNodeId !== after.activeElement.backendNodeId) ||
+        (before.activeElement.tagName !== undefined &&
+          after.activeElement.tagName !== undefined &&
+          before.activeElement.tagName !== after.activeElement.tagName);
+      if (focusTargetChanged && (op === "click" || op === "press_key" || op === "evaluate")) {
+        pushEvidence("observed:focus_changed");
+      }
+      if (before.activeElement.checked !== after.activeElement.checked) {
+        pushEvidence("observed:state_changed");
+      }
+      const selectionMoved =
+        (op === "type_text" || op === "press_key") &&
+        ((before.activeElement.selectionStart !== undefined &&
+          after.activeElement.selectionStart !== undefined &&
+          before.activeElement.selectionStart !== after.activeElement.selectionStart) ||
+          (before.activeElement.selectionEnd !== undefined &&
+            after.activeElement.selectionEnd !== undefined &&
+            before.activeElement.selectionEnd !== after.activeElement.selectionEnd));
+      if (
+        before.activeElement.filled !== after.activeElement.filled ||
+        (before.activeElement.valueHash !== undefined &&
+          after.activeElement.valueHash !== undefined &&
+          before.activeElement.valueHash !== after.activeElement.valueHash) ||
+        selectionMoved
+      ) {
+        pushEvidence("observed:value_changed");
+      }
+      if (
+        before.activeElement.textHash !== undefined &&
+        after.activeElement.textHash !== undefined &&
+        before.activeElement.textHash !== after.activeElement.textHash
+      ) {
+        pushEvidence("observed:dom_changed");
       }
     }
   }
   return evidence.length > 0 ? { verdict: "confirmed", evidence } : { verdict: "unverifiable", evidence: [] };
 }
 
+export interface CaptureActionSnapshotOptions {
+  readonly lease?: CdpLease;
+  readonly readScroll?: boolean;
+  readonly targetBackendNodeId?: number;
+  readonly readDialog?: boolean;
+  readonly readActiveElement?: boolean;
+  readonly probeActiveElement?: () => Promise<BrowserActionActiveElementSnapshot | null | undefined>;
+  readonly phase?: "before" | "after";
+  readonly settleMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly deadline?: number;
+  readonly now?: () => number;
+}
+
+type ExtendedActionProbe = (
+  ref: AgentTabRef,
+  options?: { readonly backendNodeId?: number; readonly readDialog?: boolean; readonly readActiveElement?: boolean },
+) => Promise<(ActionProbeResult & { readonly activeElement?: unknown }) | AutomationRefusal>;
+
 /**
- * Best-effort lightweight snapshot for S2-19 verification; never throws, never fails a dispatched action,
+ * Best-effort lightweight snapshot for S2-19 / BD-213 verification; never throws, never fails a dispatched action,
  * and NEVER calls port.observe() (avoids admitting page text into DeliverySession on every action).
  */
 export async function captureActionSnapshot(
   port: AutomationPort,
   tabRef: AgentTabRef,
-  options?: {
-    readonly lease?: CdpLease;
-    readonly readScroll?: boolean;
-    readonly targetBackendNodeId?: number;
-    readonly readDialog?: boolean;
-    readonly deadline?: number;
-    readonly now?: () => number;
-  },
+  options?: CaptureActionSnapshotOptions,
 ): Promise<BrowserActionSnapshot | null> {
   const hasProbe = typeof port.actionProbe === "function";
   const hasStatus = typeof port.tabStatus === "function";
-  if (!hasProbe && !hasStatus) return null;
+  if (!hasProbe && !hasStatus && !options?.probeActiveElement) return null;
   if (options?.deadline !== undefined && options.now && options.now() >= options.deadline) return null;
+  if (options?.phase === "after" || (options?.settleMs !== undefined && options.settleMs > 0)) {
+    await waitForPostActionSettle({
+      ...(options.settleMs !== undefined ? { settleMs: options.settleMs } : {}),
+      ...(options.deadline !== undefined ? { deadline: options.deadline } : {}),
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.sleep ? { sleep: options.sleep } : {}),
+    });
+    if (options?.deadline !== undefined && options.now && options.now() >= options.deadline) return null;
+  }
   try {
     let url: string | undefined;
     let urlHash: string | undefined;
@@ -505,10 +732,14 @@ export async function captureActionSnapshot(
     let navPhase: string | undefined;
     let dialogOpen: boolean | undefined;
     let target: BrowserActionTargetSnapshot | null | undefined;
+    let activeElement: BrowserActionActiveElementSnapshot | null | undefined;
+    const shouldReadActive = options?.targetBackendNodeId === undefined && options?.readActiveElement !== false;
     if (hasProbe && port.actionProbe) {
-      const probed = await port.actionProbe(tabRef, {
+      const probeFn = port.actionProbe as ExtendedActionProbe;
+      const probed = await probeFn(tabRef, {
         ...(options?.targetBackendNodeId !== undefined ? { backendNodeId: options.targetBackendNodeId } : {}),
         ...(options?.readDialog ? { readDialog: true } : {}),
+        ...(shouldReadActive ? { readActiveElement: true } : {}),
       });
       if (isRefusal(probed)) return null;
       urlHash = probed.urlHash;
@@ -528,12 +759,19 @@ export async function captureActionSnapshot(
             }
           : null;
       }
+      if (shouldReadActive && probed.activeElement !== undefined) {
+        activeElement = parseActiveElementProbe(probed.activeElement);
+      }
     } else if (hasStatus) {
       const status = await port.tabStatus(tabRef);
       if (isRefusal(status)) return null;
       url = status.url;
       surfaceGeneration = status.surfaceGeneration;
       navPhase = status.navPhase;
+    }
+    if (shouldReadActive && activeElement === undefined && options?.probeActiveElement) {
+      const probedActive = await options.probeActiveElement();
+      if (probedActive !== undefined) activeElement = probedActive;
     }
     let scrollX: number | undefined;
     let scrollY: number | undefined;
@@ -554,10 +792,24 @@ export async function captureActionSnapshot(
       ...(scrollY !== undefined ? { scrollY } : {}),
       ...(dialogOpen !== undefined ? { dialogOpen } : {}),
       ...(target !== undefined ? { target } : {}),
+      ...(activeElement !== undefined ? { activeElement } : {}),
     };
   } catch {
     return null;
   }
+}
+
+/** Captures a post-action verification snapshot after the bounded 50ms settle grace window. */
+export function capturePostActionSnapshot(
+  port: AutomationPort,
+  tabRef: AgentTabRef,
+  options?: Omit<CaptureActionSnapshotOptions, "phase">,
+): Promise<BrowserActionSnapshot | null> {
+  return captureActionSnapshot(port, tabRef, {
+    settleMs: POST_ACTION_SETTLE_MS,
+    ...options,
+    phase: "after",
+  });
 }
 
 export function attachVerification(outcome: ScreenTabOutcome, verification: BrowserActionVerification): ScreenTabOutcome {

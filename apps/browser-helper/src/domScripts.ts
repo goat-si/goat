@@ -44,7 +44,36 @@ export const DOM_OBSERVE_SCRIPT = `(function(opts) {
 ${REGISTRY_PRELUDE}
 
   var SENSITIVE_AUTOCOMPLETE = /\\b(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name)\\b/i;
-  var SENSITIVE_HINT = /(?:passw(?:or)?d|passwd|secret|otp|totp|2fa|mfa|verification[-_ ]?code|pin[-_ ]?code|cvv|cvc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|access[-_ ]?token|private[-_ ]?key)/i;
+  var SENSITIVE_HINT = /(?:passw(?:or)?d|passwd|secret|otp|totp|2fa|mfa|verification[-_ ]?code|pin[-_ ]?code|cvv|cvc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|access[-_ ]?token|private[-_ ]?key|비밀\\s*번호|패스워드|암호|인증\\s*번호|보안\\s*문자|보안\\s*코드|주민\\s*(?:등록\\s*)?번호|카드\\s*번호|유효\\s*기간|간편\\s*비밀\\s*번호|결제\\s*비밀\\s*번호|계좌\\s*번호|생년\\s*월일)/i;
+  var NON_SENSITIVE_INPUT_TYPES = { checkbox: true, radio: true, button: true, submit: true, reset: true, image: true, range: true, color: true, file: true };
+  var CARD_CANDIDATE_RE = /(?:^|[^0-9-])([0-9]{4}(?:[ -][0-9]{4}){3}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}|[0-9]{13,19})(?![0-9]|-[0-9])/g;
+  var CARD_ISSUER_RE = /^(?:4|5[1-5]|2[2-7]|3[47]|3[0689]|6[0-9]|9)/;
+
+  function passesLuhn(digits) {
+    if (digits.length < 13 || digits.length > 19) return false;
+    var sum = 0;
+    for (var i = 0; i < digits.length; i += 1) {
+      var d = digits.charCodeAt(digits.length - 1 - i) - 48;
+      if (d < 0 || d > 9) return false;
+      if (i % 2 === 1) {
+        d *= 2;
+        if (d > 9) d -= 9;
+      }
+      sum += d;
+    }
+    return sum % 10 === 0;
+  }
+
+  function containsLuhnCardNumber(raw) {
+    if (!raw || typeof raw !== "string" || raw.length < 13) return false;
+    CARD_CANDIDATE_RE.lastIndex = 0;
+    var match;
+    while ((match = CARD_CANDIDATE_RE.exec(raw)) !== null) {
+      var digits = (match[1] || "").replace(/[^0-9]/g, "");
+      if (CARD_ISSUER_RE.test(digits) && passesLuhn(digits)) return true;
+    }
+    return false;
+  }
 
   function isVisible(el, style) {
     if (!style) return false;
@@ -66,9 +95,10 @@ ${REGISTRY_PRELUDE}
     return parts.join(" ").trim();
   }
 
-  function labelForInput(el) {
+  function allLabelTextsForInput(el) {
+    var collected = [];
     var aria = el.getAttribute("aria-label");
-    if (aria && aria.trim()) return aria.trim();
+    if (aria && aria.trim()) collected.push(aria.trim());
     var labelledBy = el.getAttribute("aria-labelledby");
     if (labelledBy) {
       var ids = labelledBy.trim().split(/\\s+/);
@@ -80,7 +110,7 @@ ${REGISTRY_PRELUDE}
           if (t) texts.push(t);
         }
       }
-      if (texts.length > 0) return texts.join(" ");
+      if (texts.length > 0) collected.push(texts.join(" "));
     }
     if (el.labels && el.labels.length > 0) {
       var labelTexts = [];
@@ -88,13 +118,36 @@ ${REGISTRY_PRELUDE}
         var lt = (el.labels[j].textContent || "").replace(/\\s+/g, " ").trim();
         if (lt) labelTexts.push(lt);
       }
-      if (labelTexts.length > 0) return labelTexts.join(" ");
+      if (labelTexts.length > 0) collected.push(labelTexts.join(" "));
+    }
+    var elId = el.getAttribute("id");
+    if (elId && typeof document.querySelector === "function") {
+      try {
+        var escapedId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(elId) : elId.replace(/["\\\\]/g, "\\\\$&");
+        var forLabel = document.querySelector('label[for="' + escapedId + '"]');
+        if (forLabel && forLabel.textContent) {
+          var flt = forLabel.textContent.replace(/\\s+/g, " ").trim();
+          if (flt) collected.push(flt);
+        }
+      } catch (e) {}
+    }
+    if (typeof el.closest === "function") {
+      var parentLabel = el.closest("label");
+      if (parentLabel && parentLabel.textContent) {
+        var plt = parentLabel.textContent.replace(/\\s+/g, " ").trim();
+        if (plt) collected.push(plt);
+      }
     }
     var placeholder = el.getAttribute("placeholder");
-    if (placeholder && placeholder.trim()) return placeholder.trim();
+    if (placeholder && placeholder.trim()) collected.push(placeholder.trim());
     var title = el.getAttribute("title");
-    if (title && title.trim()) return title.trim();
-    return "";
+    if (title && title.trim()) collected.push(title.trim());
+    return collected;
+  }
+
+  function labelForInput(el) {
+    var all = allLabelTextsForInput(el);
+    return all.length > 0 ? all[0] : "";
   }
 
   function computeRole(el) {
@@ -177,21 +230,36 @@ ${REGISTRY_PRELUDE}
       filled = ((el.textContent || "").trim().length > 0);
     }
 
-    var textSecurity = style ? (style.getPropertyValue("-webkit-text-security") || "") : "";
+    var rawTextSecurity = style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "";
+    var textSecurity = String(rawTextSecurity).trim().toLowerCase();
     var maskedByCss = textSecurity !== "" && textSecurity !== "none";
     var autocomplete = el.getAttribute("autocomplete") || "";
+    var associatedLabels = allLabelTextsForInput(el);
     var hints = [
       el.getAttribute("name") || "",
       el.getAttribute("id") || "",
       el.getAttribute("aria-label") || "",
-      el.getAttribute("placeholder") || ""
-    ];
-    var sensitive = type === "password" || maskedByCss || SENSITIVE_AUTOCOMPLETE.test(autocomplete);
-    if (!sensitive) {
-      for (var i = 0; i < hints.length; i += 1) {
-        if (hints[i] && SENSITIVE_HINT.test(hints[i])) {
+      el.getAttribute("placeholder") || "",
+      el.getAttribute("title") || ""
+    ].concat(associatedLabels);
+    var excludedControl = tag === "INPUT" && Boolean(NON_SENSITIVE_INPUT_TYPES[type]);
+    var sensitive = false;
+    if (!excludedControl) {
+      sensitive = type === "password" || maskedByCss || SENSITIVE_AUTOCOMPLETE.test(autocomplete);
+      if (!sensitive) {
+        for (var i = 0; i < hints.length; i += 1) {
+          if (hints[i] && SENSITIVE_HINT.test(hints[i])) {
+            sensitive = true;
+            break;
+          }
+        }
+      }
+      if (!sensitive) {
+        var rawFieldValue = (tag === "INPUT" || tag === "TEXTAREA")
+          ? (typeof el.value === "string" ? el.value : "")
+          : (isEditable ? (el.textContent || "") : "");
+        if (containsLuhnCardNumber(rawFieldValue)) {
           sensitive = true;
-          break;
         }
       }
     }

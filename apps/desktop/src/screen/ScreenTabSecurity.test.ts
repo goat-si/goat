@@ -479,10 +479,18 @@ test("R1-P2-3: S2-19 verification uses non-admitting actionProbe and NEVER calls
     { verdict: "unverifiable", evidence: [] },
   );
 
-  // R2-P3-2: Moving focus alone ("focused" state) MUST NOT count as observed:state_changed!
+  // BD-213: Moving focus onto target on click confirms observed:focus_changed; hover or already-focused stays unverifiable!
   assert.deepEqual(
     classifyBrowserActionOutcome(
       "click",
+      { urlHash: "abc", surfaceGeneration: 1, target: { backendNodeId: 7, states: [] } },
+      { urlHash: "abc", surfaceGeneration: 1, target: { backendNodeId: 7, states: ["focused"] } },
+    ),
+    { verdict: "confirmed", evidence: ["observed:focus_changed"] },
+  );
+  assert.deepEqual(
+    classifyBrowserActionOutcome(
+      "hover",
       { urlHash: "abc", surfaceGeneration: 1, target: { backendNodeId: 7, states: [] } },
       { urlHash: "abc", surfaceGeneration: 1, target: { backendNodeId: 7, states: ["focused"] } },
     ),

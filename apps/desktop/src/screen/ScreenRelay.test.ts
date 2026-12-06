@@ -208,7 +208,16 @@ test("each op reaches the port with the host's request id, and replies map its a
   request({ op: "teleport" }, `${EPOCH}.host0123456789abcdef-1:8`);
   await settle();
   const replies = Object.fromEntries(socket.sent.filter((f) => f["type"] === "screen_tab_reply").map((f) => [f["id"], f["outcome"]]));
-  assert.deepEqual(replies[ID], { kind: "ok", tabRef: REF });
+  assert.deepEqual(replies[ID], {
+    kind: "ok",
+    tabRef: REF,
+    value: { _verification: { verdict: "confirmed", evidence: ["observed:tab_opened"] } },
+  });
+  assert.deepEqual(replies[`${EPOCH}.host0123456789abcdef-1:6`], {
+    kind: "ok",
+    receipt: { kind: "dispatched", requestId: `${EPOCH}.host0123456789abcdef-1:6` },
+    value: { _verification: { verdict: "confirmed", evidence: ["observed:tab_closed"] } },
+  });
   assert.deepEqual(replies[`${EPOCH}.host0123456789abcdef-1:2`], { kind: "ok", receipt: { kind: "dispatched", requestId: `${EPOCH}.host0123456789abcdef-1:2` } });
   assert.deepEqual((replies[`${EPOCH}.host0123456789abcdef-1:4`] as { value: Record<string, unknown> }).value["delivery"], undefined, "delivery stays on the desktop");
   assert.equal((replies[`${EPOCH}.host0123456789abcdef-1:5`] as { value: { next: number } }).value.next, 3);
@@ -437,7 +446,11 @@ test("expired ids stay expired after the remembered set is trimmed (a floor per 
   assert.equal(h.port.calls.length, 0);
   replay(idOf(5_000));
   await settle();
-  assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "ok", tabRef: REF }, "a new id above the floor is served");
+  assert.deepEqual(
+    socket.sent.at(-1)!["outcome"],
+    { kind: "ok", tabRef: REF, value: { _verification: { verdict: "confirmed", evidence: ["observed:tab_opened"] } } },
+    "a new id above the floor is served",
+  );
   replay("not-an-id");
   await settle();
   assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "refused", reason: "expired" }, "an unreadable id fails closed");
@@ -575,4 +588,121 @@ test("S2-02 & S2-04: serveRequest forwards observe filters and parses logs since
   ]) {
     assert.deepEqual(await serveRequest(throwing.port, ID, op, 10_000, () => 0), { kind: "unknown", reason: "lost_channel" }, op.op);
   }
+});
+
+test("BD-213 & diff observe: open/close/evaluate verification and observe({ selector, diff: true })", async () => {
+  let probeUrl = "u1";
+  let probeGen = 1;
+  let observeCall = 0;
+  const port = fakePort({
+    async actionProbe() {
+      return { urlHash: probeUrl, surfaceGeneration: probeGen, navPhase: "loaded" };
+    },
+    async evaluate(requestId: string, _ref: AgentTabRef, expr: string) {
+      if (expr.includes("submit")) {
+        probeUrl = "u2";
+        probeGen = 2;
+      }
+      return { receipt: { kind: "dispatched", requestId, ref: REF, at: 1 }, result: "ok" };
+    },
+    async observe(ref: AgentTabRef, options?: unknown) {
+      port.calls.push(["observe", [ref, options]]);
+      observeCall += 1;
+      return {
+        version: 1,
+        ref,
+        surfaceGeneration: observeCall,
+        url: "https://grid.example/",
+        title: "Grid",
+        frames: [{ frameId: "F0", parentFrameId: null, url: "https://grid.example/" }],
+        elements:
+          observeCall === 1
+            ? [
+                { frameId: "F0", backendNodeId: 10, parentBackendNodeId: null, role: "region", name: "Header" },
+                { frameId: "F0", backendNodeId: 11, parentBackendNodeId: 10, role: "button", name: "Sort" },
+              ]
+            : [
+                { frameId: "F0", backendNodeId: 10, parentBackendNodeId: null, role: "region", name: "Header" },
+                { frameId: "F0", backendNodeId: 11, parentBackendNodeId: 10, role: "button", name: "Sort", states: ["pressed"] },
+                { frameId: "F0", backendNodeId: 12, parentBackendNodeId: 10, role: "text", text: "Sorted ASC" },
+              ],
+        truncated: false,
+        omitted: { total: 0, byReason: {} },
+        limits: { maxElements: 4096, maxFrames: 256, maxSelected: 64, maxTextChars: 100000, maxNameChars: 1024, maxRunChars: 4096, maxUrlChars: 8192 },
+        delivery: { private: true },
+      };
+    },
+  } as unknown as Partial<AutomationPort>);
+
+  // open & close carry honest confirmed verification
+  const opened = await serveRequest(port.port, ID, { op: "open", url: "https://grid.example/" }, 10_000, () => 0);
+  assert.deepEqual(opened, {
+    kind: "ok",
+    tabRef: REF,
+    value: { _verification: { verdict: "confirmed", evidence: ["observed:tab_opened"] } },
+  });
+
+  // evaluate that causes no change stays unverifiable (never fabricates confirmation)
+  const readOnlyEval = await serveRequest(
+    port.port,
+    `${EPOCH}.host0123456789abcdef-1:2`,
+    { op: "evaluate", tabRef: REF, expression: "document.title" },
+    10_000,
+    () => 0,
+  );
+  assert.equal(readOnlyEval.kind, "ok");
+  assert.equal((readOnlyEval.value as Record<string, unknown>)["_verification"], undefined);
+
+  // evaluate that causes navigation attaches honest confirmed verification
+  const mutatingEval = await serveRequest(
+    port.port,
+    `${EPOCH}.host0123456789abcdef-1:3`,
+    { op: "evaluate", tabRef: REF, expression: "form.submit()" },
+    10_000,
+    () => 0,
+  );
+  assert.equal(mutatingEval.kind, "ok");
+  assert.deepEqual((mutatingEval.value as Record<string, unknown>)["_verification"], {
+    verdict: "confirmed",
+    evidence: ["observed:url_changed", "observed:navigation"],
+  });
+
+  // observe({ selector }) forwards selector as scope
+  const obs1 = await serveRequest(
+    port.port,
+    `${EPOCH}.host0123456789abcdef-1:4`,
+    { op: "observe", tabRef: REF, selector: ".ag-header" },
+    10_000,
+    () => 0,
+  );
+  assert.equal(obs1.kind, "ok");
+  assert.deepEqual(port.calls.find(([n]) => n === "observe")?.[1][1], { scope: ".ag-header" });
+
+  // observe({ diff: true }) returns compact delta against previous snapshot
+  const obs2 = await serveRequest(
+    port.port,
+    `${EPOCH}.host0123456789abcdef-1:5`,
+    { op: "observe", tabRef: REF, diff: true },
+    10_000,
+    () => 0,
+  );
+  assert.equal(obs2.kind, "ok");
+  const diffVal = obs2.value as { elements: Array<{ backendNodeId: number }>; diff: { full: boolean; unchangedCount: number; lines: string[] } };
+  assert.equal(diffVal.diff.full, false);
+  assert.equal(diffVal.diff.unchangedCount, 1);
+  assert.deepEqual(diffVal.elements.map((e) => e.backendNodeId), [12, 11]);
+
+  // close confirms observed:tab_closed
+  const closed = await serveRequest(
+    port.port,
+    `${EPOCH}.host0123456789abcdef-1:6`,
+    { op: "close", tabRef: REF },
+    10_000,
+    () => 0,
+  );
+  assert.deepEqual(closed, {
+    kind: "ok",
+    receipt: { kind: "dispatched", requestId: `${EPOCH}.host0123456789abcdef-1:6` },
+    value: { _verification: { verdict: "confirmed", evidence: ["observed:tab_closed"] } },
+  });
 });
