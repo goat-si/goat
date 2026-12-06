@@ -5815,6 +5815,9 @@ impl McpHost for Host {
                 );
             }
         }
+        #[cfg(test)]
+        super::commands::pause_test_memory(&format!("send-capability-pause:{}", caller.thread_id))
+            .await;
         // Any thread on this host takes a message from a thread whose runtime mode covers its own
         // (GOAT 1 OrchestratorMcpService.ts:3428-3433, docs/lanes/MCP-T3.md section 1); the parent
         // path (child budget, child round, scheduled mark) stays for the caller's own children.
@@ -14347,6 +14350,105 @@ mod mcp3b_contract_tests {
             admitted.unwrap_err().code,
             crate::api::Reason::CrossContextCapabilityDenied
         );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn thread_send_refuses_capability_change_before_admission() {
+        use crate::api::WsHost;
+        use goat2_contracts::bot::BotSessionCapabilities as Caps;
+        use std::time::Duration;
+        let (_dir, host, _, _) = make_host();
+        let face = goat2_contracts::BotFace {
+            shape: "circle".into(),
+            color: "blue".into(),
+            goat: false,
+        };
+        let model = ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-5".into(),
+            options: None,
+        };
+        let sender = crate::bot::registry::create_bot(
+            &host,
+            "sender".into(),
+            "test".into(),
+            face.clone(),
+            model.clone(),
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        let recipient = crate::bot::registry::create_bot(
+            &host,
+            "recipient".into(),
+            "test".into(),
+            face,
+            model,
+            goat2_contracts::BotRole::Main,
+        )
+        .unwrap();
+        let run_id = RunId::new("real-send-race");
+        host.runtime_update(&sender.session_thread_id, |rt| {
+            rt.kind = Some(ThreadKind::Bot);
+            rt.active_run = Some(run_id.clone());
+            rt.process_generation = 1;
+            rt.session_alive = true;
+        });
+        let caller = Caller {
+            thread_id: sender.session_thread_id.clone(),
+            run_id,
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        super::super::commands::MEMORY_TEST_PAUSE
+            .lock()
+            .unwrap()
+            .insert(
+                format!("send-capability-pause:{}", caller.thread_id),
+                super::super::commands::MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+        let sending_host = host.clone();
+        let target = recipient.session_thread_id.clone();
+        let send = tokio::spawn(async move {
+            let args: ThreadSendArgs =
+                serde_json::from_value(json!({"threadId": target, "text":"race message"})).unwrap();
+            sending_host.thread_send(&caller, args).await
+        });
+        tokio::time::timeout(Duration::from_secs(10), entered_rx)
+            .await
+            .expect("send reached precheck")
+            .unwrap();
+        host.command(goat2_contracts::ClientFrame::UpdateBot {
+            capabilities: Some(Caps::NO_PERSONAL_CAPABILITIES),
+            req_id: "race-update".into(),
+            client_request_id: "race-update".into(),
+            bot_id: sender.bot_id,
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: None,
+            instructions: None,
+            exclude_shared_memory: None,
+            tools: None,
+            approved_fallbacks: None,
+        })
+        .await
+        .unwrap();
+        release_tx.send(()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(10), send)
+            .await
+            .expect("send finished")
+            .unwrap();
+        assert_eq!(
+            result.error().map(|e| e.reason.as_str()),
+            Some("cross_context_capability_denied")
+        );
+        assert!(host.inner.store.read_after(&recipient.session_thread_id, 0).unwrap().iter().all(|line| !matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "race message")));
         host.shutdown().await;
     }
 
