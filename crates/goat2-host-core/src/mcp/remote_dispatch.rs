@@ -917,6 +917,40 @@ impl RemoteDispatchService {
             .is_some_and(|b| &b.launcher_thread_id == caller_thread_id)
     }
 
+    pub(crate) fn completion_wake_covered(
+        &self,
+        caller: &ThreadId,
+        target: &ThreadId,
+        peer: Option<&str>,
+    ) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(peer) = peer {
+            guard.persisted.dispatched.values().any(|d| {
+                &d.origin_thread_id == caller
+                    && d.remote_thread_id.as_ref() == Some(target)
+                    && (d.remote_peer_node_id == peer
+                        || d.remote_peer_name == peer
+                        || d.remote_device_id.as_deref() == Some(peer))
+                    && d.notify_on_completion
+                    && d.report_delivery == ReportDeliveryMode::Wake
+            })
+        } else {
+            guard
+                .persisted
+                .local_launches
+                .get(target.as_str())
+                .is_some_and(|b| {
+                    &b.launcher_thread_id == caller
+                        && b.notify_on_completion
+                        && b.report_delivery == ReportDeliveryMode::Wake
+                        && guard
+                            .watchers
+                            .get(target)
+                            .is_some_and(|watcher| !watcher.is_finished())
+                })
+        }
+    }
+
     /// Threads on other machines that `origins` (threads of this host) started there, a launch
     /// still in flight (no remote thread id yet) included.
     #[cfg(test)]

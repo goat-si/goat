@@ -107,6 +107,157 @@ struct WaitingPeer {
     answer: Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>,
 }
 
+#[tokio::test]
+async fn promoted_local_launch_reply_uses_existing_watcher_once() {
+    use crate::core::commands::{NewThread, create_thread};
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path(), SENDER).await;
+    let parent = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap()
+        .session_thread_id;
+    let caller = active(&host, &parent, ThreadKind::Bot);
+    let engine = host.inner.store.card(&parent).unwrap().engine;
+    let target = create_thread(
+        &host,
+        None,
+        NewThread {
+            project_id: None,
+            kind: ThreadKind::User,
+            side_chat_of: None,
+            title: "local launch".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            engine,
+            bot_work_kind: None,
+        },
+    )
+    .unwrap()
+    .id;
+    let run = RunId::new("local-launch-run");
+    host.append(
+        &target,
+        vec![goat2_contracts::LogEvent::RunStarted(
+            goat2_contracts::RunStarted {
+                run_id: run.clone(),
+                input_ids: Vec::new(),
+                generation: 1,
+                engine_ref: None,
+            },
+        )],
+    )
+    .unwrap();
+    host.runtime_update(&target, |rt| rt.busy = true);
+    {
+        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        state.persisted.local_launches.insert(
+            target.to_string(),
+            LocalLaunchBinding {
+                thread_id: target.clone(),
+                launcher_thread_id: parent.clone(),
+                correlation_id: "test-correlation".into(),
+                notify_on_completion: true,
+                report_delivery: ReportDeliveryMode::Wake,
+                next_report_seq: 0,
+                report_receipts: Default::default(),
+                created_at: crate::util::now_rfc3339(),
+                completion_seq: None,
+            },
+        );
+    }
+    spawn_local_completion_watcher(
+        host.clone(),
+        target.clone(),
+        parent.clone(),
+        "test-correlation".into(),
+        None,
+    );
+    let (mut live, _) = host.watch(&parent);
+    let args = ThreadWaitArgs {
+        thread_id: target.clone(),
+        timeout_ms: Some(10_000),
+        host: None,
+        run_id: None,
+        until_delegated_work_settled: None,
+        after_seq: Some(0),
+        input_id: None,
+        return_reply: Some(true),
+    };
+    let mut wait = Box::pin(host.thread_wait(&caller, args));
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    let args = ThreadWaitArgs {
+        thread_id: target.clone(),
+        timeout_ms: Some(10_000),
+        host: None,
+        run_id: None,
+        until_delegated_work_settled: None,
+        after_seq: None,
+        input_id: None,
+        return_reply: None,
+    };
+    let mut outcome_wait = Box::pin(host.thread_wait(&caller, args));
+    assert!(futures_util::poll!(&mut outcome_wait).is_pending());
+    assert_eq!(
+        host.promote_inflight_waits(
+            &parent,
+            &caller.run_id,
+            goat2_contracts::InputId::new("followup")
+        ),
+        2
+    );
+    let SurfaceResult::Ok { value, .. } = wait.await else {
+        panic!("wait failed")
+    };
+    assert_eq!(value["wakesOnCompletion"], true);
+    host.append(
+        &target,
+        vec![goat2_contracts::LogEvent::RunFinished(
+            goat2_contracts::RunFinished {
+                run_id: run,
+                outcome: goat2_contracts::RunOutcome::Completed,
+                reason: None,
+                stopped_by: None,
+                token_usage: None,
+                model_unavailable: None,
+            },
+        )],
+    )
+    .unwrap();
+    let next = async {
+        loop {
+            if let Ok(crate::api::ThreadLive::Line(line)) = live.recv().await
+                && let goat2_contracts::LogEvent::InputAccepted(input) = &line.event
+                && input.text.contains(target.as_str())
+            {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), next)
+        .await
+        .expect("completion wake");
+    let SurfaceResult::Ok { value, .. } = outcome_wait.await else {
+        panic!("outcome wait failed")
+    };
+    assert_eq!(value["wakesOnCompletion"], true);
+    let duplicate = tokio::time::timeout(Duration::from_millis(400), async {
+        loop {
+            if let Ok(crate::api::ThreadLive::Line(line)) = live.recv().await
+                && let goat2_contracts::LogEvent::InputAccepted(input) = &line.event
+                && input.text.contains(target.as_str())
+            {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(duplicate.is_err(), "local launch woke the caller twice");
+    host.shutdown().await;
+}
+
 #[async_trait]
 impl PeerDialer for WaitingPeer {
     async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {

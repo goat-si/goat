@@ -751,6 +751,7 @@ pub struct Waiter {
     pub parent_run: RunId,
     pub tx: oneshot::Sender<ChildOutcome>,
     detached: Arc<std::sync::atomic::AtomicBool>,
+    deliver_if_detached: bool,
 }
 
 /// A running engine process: (process generation, session).
@@ -4669,7 +4670,26 @@ impl Host {
             .lock()
             .expect("waiters")
             .get(child)
-            .is_some_and(|ws| ws.iter().any(|w| !w.tx.is_closed()))
+            .is_some_and(|ws| {
+                ws.iter().any(|w| {
+                    !w.tx.is_closed()
+                        && (!w.detached.load(std::sync::atomic::Ordering::Acquire)
+                            || w.deliver_if_detached)
+                })
+            })
+    }
+
+    pub(crate) fn has_live_child_waiter(&self, child: &ThreadId) -> bool {
+        self.inner
+            .waiters
+            .lock()
+            .expect("waiters")
+            .get(child)
+            .is_some_and(|ws| {
+                ws.iter().any(|w| {
+                    !w.tx.is_closed() && !w.detached.load(std::sync::atomic::Ordering::Acquire)
+                })
+            })
     }
 
     /// Drop waiters whose call already returned (timeout).
@@ -4725,6 +4745,7 @@ impl Host {
         child: &ThreadId,
         parent_run: RunId,
         detached: Arc<std::sync::atomic::AtomicBool>,
+        deliver_if_detached: bool,
     ) -> oneshot::Receiver<ChildOutcome> {
         let (tx, rx) = oneshot::channel();
         self.inner
@@ -4737,6 +4758,7 @@ impl Host {
                 parent_run,
                 tx,
                 detached,
+                deliver_if_detached,
             });
         rx
     }
@@ -4752,7 +4774,9 @@ impl Host {
             .unwrap_or_default();
         let mut delivered = false;
         for w in waiters {
-            delivered |= w.tx.send(outcome.clone()).is_ok();
+            if !w.detached.load(std::sync::atomic::Ordering::Acquire) || w.deliver_if_detached {
+                delivered |= w.tx.send(outcome.clone()).is_ok();
+            }
         }
         delivered
     }

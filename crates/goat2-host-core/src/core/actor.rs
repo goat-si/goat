@@ -10253,7 +10253,7 @@ impl Actor {
         };
         // A wait still blocked on this child gets the result in its tool call, so no extra wake
         // input (owner 2026-11-28). Record first, then release the waiter.
-        if self.host.has_live_waiter(&outcome.child_thread_id) {
+        if self.host.has_live_child_waiter(&outcome.child_thread_id) {
             if self
                 .append(vec![LogEvent::ChildReported(reported.clone())])
                 .is_some()

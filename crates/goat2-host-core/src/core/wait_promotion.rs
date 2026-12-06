@@ -77,6 +77,25 @@ impl Drop for InflightWaitGuard {
 }
 
 impl Host {
+    pub(crate) fn completion_wake_covered(
+        &self,
+        caller: &ThreadId,
+        target: &ThreadId,
+        peer: Option<&str>,
+    ) -> bool {
+        (peer.is_none()
+            && self
+                .inner
+                .store
+                .card(target)
+                .and_then(|card| card.parent)
+                .is_some_and(|parent| &parent.thread_id == caller))
+            || self
+                .inner
+                .remote_dispatch
+                .completion_wake_covered(caller, target, peer)
+    }
+
     pub(crate) async fn wake_wait_completion(
         &self,
         caller: &ThreadId,
@@ -160,6 +179,7 @@ impl Host {
             // Move the sender out without sending to waits belonging to another run.
             let (placeholder, _) = oneshot::channel();
             let sender = std::mem::replace(&mut wait.tx, placeholder);
+            wait.detached.store(true, Ordering::Release);
             if sender
                 .send(PromotionSignal {
                     reason: PromotionReason::QueuedFollowUp,
@@ -168,10 +188,11 @@ impl Host {
                 .is_ok()
             {
                 promoted += 1;
-                wait.detached.store(true, Ordering::Release);
                 if let Some(child) = &wait.child {
                     children.push(child.clone());
                 }
+            } else {
+                wait.detached.store(false, Ordering::Release);
             }
             false
         });

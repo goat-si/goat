@@ -906,6 +906,7 @@ impl Host {
             super::wait_promotion::InflightWaitKind::RunEnd,
             None,
         );
+        let covered = self.completion_wake_covered(&caller.thread_id, target, None);
         // Give up the run slot before any wait: the watched thread may need it to start.
         let parked = self.park_caller(caller);
         let deadline = tokio::time::Instant::now() + timeout;
@@ -949,7 +950,7 @@ impl Host {
                 Err(_) => Some((&mut wait).await),
             },
         };
-        if promoted.is_some() {
+        if promoted.is_some() && !covered {
             let host = self.clone();
             let caller_id = caller.thread_id.clone();
             let target_id = target.clone();
@@ -972,7 +973,7 @@ impl Host {
             parked.resume().await;
         }
         if let Some(signal) = promoted {
-            return SurfaceResult::ok(json!({
+            let mut value = json!({
                 "released": "promoted_to_background",
                 "backgroundReason": "queued_follow_up",
                 "triggerInputId": signal.trigger_input_id,
@@ -981,7 +982,17 @@ impl Host {
                 "wakesOnCompletion": true,
                 "backgroundDeadlineMs": deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis() as u64,
                 "next": "Answer the person's new message now; this thread will be woken with the result if it arrives within the original wait window.",
-            }));
+            });
+            if covered {
+                value
+                    .as_object_mut()
+                    .expect("promotion object")
+                    .remove("backgroundDeadlineMs");
+                value["next"] = json!(
+                    "Answer the person's new message now; its result will wake this thread when it finishes."
+                );
+            }
+            return SurfaceResult::ok(value);
         }
         let card = (self.inner.store.card(target)).map(|c| card_json(&self.with_fence(c)));
         SurfaceResult::ok(crate::api::run_watch_reply(
@@ -1224,6 +1235,7 @@ impl Host {
             .parent
             .as_ref()
             .is_some_and(|parent| parent.thread_id == caller.thread_id);
+        let covered = self.completion_wake_covered(&caller.thread_id, &card.id, None);
         let wait_mode_child =
             is_child || self.wait_mode_children(&caller.run_id).contains(&card.id);
         // Give up the run slot before the wait: the watched thread may need it to start.
@@ -1252,7 +1264,7 @@ impl Host {
                 Err(_) => Some((&mut wait).await),
             },
         };
-        if promoted.is_some() && !is_child {
+        if promoted.is_some() && !covered {
             let host = self.clone();
             let caller_id = caller.thread_id.clone();
             let target_id = card.id.clone();
@@ -1281,7 +1293,8 @@ impl Host {
                 "childStillRunning": self.runtime_of(&card.id).is_some_and(|rt| rt.busy),
                 "next": "A new message from the person arrived, so this wait moved to the background while the child keeps running. Answer the person's new message now; the child's result will wake this thread when it finishes.",
             });
-            if !is_child {
+            value["wakesOnCompletion"] = json!(true);
+            if !covered {
                 value["wakesOnCompletion"] = json!(true);
                 value["backgroundDeadlineMs"] = json!(
                     deadline
@@ -1290,6 +1303,10 @@ impl Host {
                 );
                 value["next"] = json!(
                     "Answer the person's new message now; this thread will be woken with the result if it arrives within the original wait window."
+                );
+            } else {
+                value["next"] = json!(
+                    "Answer the person's new message now; its result will wake this thread when it finishes."
                 );
             }
             return SurfaceResult::ok(value);
@@ -2199,6 +2216,7 @@ impl Host {
             .card(child)
             .and_then(|card| card.parent)
             .is_some_and(|parent| parent.thread_id == caller.thread_id);
+        let covered = self.completion_wake_covered(&caller.thread_id, child, None);
         // Register first, then check: a child finishing in between cannot be missed.
         let (_guard, promotion) = self.register_inflight_wait(
             &caller.thread_id,
@@ -2206,8 +2224,12 @@ impl Host {
             super::wait_promotion::InflightWaitKind::Child,
             Some(child),
         );
-        let mut rx =
-            self.add_waiter_with_detached(child, caller.run_id.clone(), _guard.detached_flag());
+        let mut rx = self.add_waiter_with_detached(
+            child,
+            caller.run_id.clone(),
+            _guard.detached_flag(),
+            !covered,
+        );
         if !self.runtime_of(child).is_some_and(|rt| rt.busy) {
             drop(rx);
             self.prune_waiters(child);
@@ -2228,7 +2250,7 @@ impl Host {
             signal = promotion => {
                 match signal {
                     Ok(signal) => {
-                        if is_child {
+                        if covered {
                             // Reject a sender already removed from the waiter map before checking
                             // for a result it may have sent. A failed send preserves the wake.
                             rx.close();
@@ -2283,13 +2305,15 @@ impl Host {
                 "childStillRunning": self.runtime_of(child).is_some_and(|rt| rt.busy),
                 "next": "A new message from the person arrived, so this wait moved to the background while the child keeps running. Answer the person's new message now; the child's result will wake this thread when it finishes.",
             });
+            value["wakesOnCompletion"] = json!(true);
             if !is_child {
                 value
                     .as_object_mut()
                     .expect("promotion object")
                     .remove("childThreadId");
                 value["threadId"] = json!(child);
-                value["wakesOnCompletion"] = json!(true);
+            }
+            if !covered {
                 value["backgroundDeadlineMs"] = json!(
                     deadline
                         .saturating_duration_since(tokio::time::Instant::now())
@@ -2297,6 +2321,10 @@ impl Host {
                 );
                 value["next"] = json!(
                     "Answer the person's new message now; this thread will be woken with the result if it arrives within the original wait window."
+                );
+            } else {
+                value["next"] = json!(
+                    "Answer the person's new message now; its result will wake this thread when it finishes."
                 );
             }
             return SurfaceResult::ok(value);
@@ -2365,7 +2393,8 @@ impl Host {
                 "released": "promoted_to_background", "backgroundReason": "queued_follow_up",
                 "triggerInputId": signal.trigger_input_id, "childThreadId": child,
                 "childStillRunning": self.runtime_of(child).is_some_and(|rt| rt.busy),
-                "next": "A new message from the person arrived, so this wait moved to the background while the child keeps running. Answer the person's new message now; the child's result will wake this thread when it finishes.",
+                "wakesOnCompletion": true,
+                "next": "Answer the person's new message now; its result will wake this thread when it finishes.",
             }));
         }
         match waited.expect("promotion returned above") {
@@ -2653,6 +2682,7 @@ impl Host {
                     &child.id,
                     caller.run_id.clone(),
                     guard.detached_flag(),
+                    false,
                 ),
                 guard,
                 promotion,
@@ -5826,6 +5856,7 @@ impl McpHost for Host {
                     &child.id,
                     caller.run_id.clone(),
                     guard.detached_flag(),
+                    false,
                 ),
                 guard,
                 promotion,
@@ -13657,6 +13688,58 @@ mod mcp3b_contract_tests {
         make_host_with_faults(goat2_thread_store::Faults::default())
     }
 
+    #[tokio::test]
+    async fn promoted_child_result_wakes_once_before_wait_is_polled() {
+        let (dir, host, parent, caller) = make_host();
+        let child = make_child(&host, &dir, &parent, "early-result", None);
+        host.runtime_update(&child, |rt| rt.busy = true);
+        let (mut live, _) = host.watch(&parent);
+        let mut wait = Box::pin(host.wait_child(&caller, &child, Some(10_000)));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let outcome = super::super::ChildOutcome {
+            child_thread_id: child.clone(),
+            child_run_id: Some(RunId::new("child-run")),
+            status: goat2_contracts::ChildResultStatus::Completed,
+            summary: "done".into(),
+            cursor: goat2_contracts::ThreadCursor {
+                epoch: goat2_contracts::Epoch::new("e"),
+                seq: 1,
+            },
+        };
+        assert!(host.send(
+            &parent,
+            crate::core::actor::Msg::ChildResult {
+                outcome,
+                delivered_in_wait: false
+            }
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let Ok(crate::api::ThreadLive::Line(line)) = live.recv().await
+                    && let LogEvent::InputAccepted(input) = &line.event
+                    && matches!(&input.from, goat2_contracts::InputSource::Child { thread_id } if thread_id == &child) { break; }
+            }
+        }).await.expect("child result woke caller");
+        crate::core::commands::ask(&host, &parent, |tx| {
+            crate::core::actor::Msg::CancelWatchWakes(Vec::new(), tx)
+        })
+        .await
+        .unwrap();
+        let lines = host.inner.store.read_after(&parent, 0).unwrap();
+        assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildReported(report) if report.child_thread_id == child)).count(), 1);
+        assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(&input.from, goat2_contracts::InputSource::Child { thread_id } if thread_id == &child))).count(), 1);
+        drop(wait);
+        host.shutdown().await;
+    }
+
     async fn promoted_foreign_wait_wakes(reply: bool, completes: bool) {
         use std::time::Duration;
         let (dir, host, parent, caller) = make_host();
@@ -13878,8 +13961,12 @@ mod mcp3b_contract_tests {
             super::super::wait_promotion::InflightWaitKind::StartWait,
             Some(&child),
         );
-        let rx =
-            host.add_waiter_with_detached(&child, caller.run_id.clone(), guard.detached_flag());
+        let rx = host.add_waiter_with_detached(
+            &child,
+            caller.run_id.clone(),
+            guard.detached_flag(),
+            false,
+        );
         let mut wait = Box::pin(host.wait_started_child(
             &caller,
             &child,
