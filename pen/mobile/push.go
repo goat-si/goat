@@ -155,6 +155,13 @@ type pushRegisterResponse struct {
 // RegisterPushDevice registers or refreshes deviceID at PUT /v1/push/devices/{deviceId},
 // signed with id's Ed25519 key over the canonical request payload and millisecond timestamp.
 func RegisterPushDevice(id *Identity, baseURL, accountID, deviceID, platform, pushToken, environment string, timeoutMs int) (*PushRegistrationResult, error) {
+	return RegisterPushDeviceWithEntitlement(id, baseURL, accountID, deviceID, platform, pushToken, environment, "", timeoutMs)
+}
+
+// RegisterPushDeviceWithEntitlement is RegisterPushDevice with a relay entitlement JWT sent as
+// Authorization: Bearer. A Pen relay serves push only to requests whose entitlement names
+// accountID; an empty entitlement sends none.
+func RegisterPushDeviceWithEntitlement(id *Identity, baseURL, accountID, deviceID, platform, pushToken, environment, entitlement string, timeoutMs int) (*PushRegistrationResult, error) {
 	if id == nil || id.id == nil {
 		return nil, errors.New("mobile: identity is required")
 	}
@@ -216,6 +223,9 @@ func RegisterPushDevice(id *Identity, baseURL, accountID, deviceID, platform, pu
 	req.Header.Set("X-Pen-Timestamp", strconv.FormatInt(tsMs, 10))
 	req.Header.Set("X-Pen-Signature", sigB64)
 	req.Header.Set("X-Pen-Sign-Pub", signPubB64)
+	if ent := strings.TrimSpace(entitlement); ent != "" {
+		req.Header.Set("Authorization", "Bearer "+ent)
+	}
 
 	hc := newPushHTTPClient(timeoutMs)
 	resp, err := hc.Do(req)
@@ -255,6 +265,12 @@ func RegisterPushDevice(id *Identity, baseURL, accountID, deviceID, platform, pu
 // UnregisterPushDevice removes deviceID at DELETE /v1/push/devices/{deviceId}, signed with id's
 // Ed25519 key. HTTP 200, 204, and 404 (already removed) succeed idempotently.
 func UnregisterPushDevice(id *Identity, baseURL, accountID, deviceID string, timeoutMs int) error {
+	return UnregisterPushDeviceWithEntitlement(id, baseURL, accountID, deviceID, "", timeoutMs)
+}
+
+// UnregisterPushDeviceWithEntitlement is UnregisterPushDevice with a relay entitlement JWT sent
+// as Authorization: Bearer (empty sends none).
+func UnregisterPushDeviceWithEntitlement(id *Identity, baseURL, accountID, deviceID, entitlement string, timeoutMs int) error {
 	if id == nil || id.id == nil {
 		return errors.New("mobile: identity is required")
 	}
@@ -288,6 +304,9 @@ func UnregisterPushDevice(id *Identity, baseURL, accountID, deviceID string, tim
 	req.Header.Set("X-Pen-Timestamp", strconv.FormatInt(tsMs, 10))
 	req.Header.Set("X-Pen-Signature", sigB64)
 	req.Header.Set("X-Pen-Sign-Pub", signPubB64)
+	if ent := strings.TrimSpace(entitlement); ent != "" {
+		req.Header.Set("Authorization", "Bearer "+ent)
+	}
 
 	hc := newPushHTTPClient(timeoutMs)
 	resp, err := hc.Do(req)

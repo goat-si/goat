@@ -226,6 +226,9 @@ type serveConfig struct {
 	// trustCFConnectingIP is set) headers are trusted.
 	trustProxyCIDRs     []netip.Prefix
 	trustCFConnectingIP bool
+	// getenv reads the PEN_APNS_*, PEN_FCM_* and PEN_PUSH_STORE_PATH push settings (os.Getenv
+	// when nil; tests inject).
+	getenv func(string) string
 }
 
 func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
@@ -457,6 +460,22 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	}
 	rs.RequireEntitlement = c.requireEntitlement
 	rs.Hooks = hooks
+	getenv := c.getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	push, err := pushFromEnv(getenv, c.trafficLog)
+	if err != nil {
+		ln.Close()
+		return fmt.Errorf("push: %w", err)
+	}
+	if push != nil {
+		if rs.Entitlements == nil && c.trafficLog != nil {
+			fmt.Fprintln(c.trafficLog, "goat2-pen relay: push needs entitlement keys; without them every /v1/push request is refused")
+		}
+		rs.Push = push
+		defer push.Close()
+	}
 	saveMeter, err := meterKeeper(c, rs)
 	if err != nil {
 		ln.Close()

@@ -196,6 +196,9 @@ type Server struct {
 	// DisablePublicAdmin disables /revocations/* and /owner-slot* on ServeHTTP when admin endpoints
 	// are served on a dedicated listener via AdminHandler().
 	DisablePublicAdmin bool
+	// Push, when set, serves /v1/push/* (push.go, push_http.go); nil answers 404 there. The
+	// caller owns it and closes it after the relay.
+	Push *PushService
 
 	queued, reading atomic.Int64
 	traffic         traffic
@@ -503,6 +506,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if am := accountRoomRoute.FindStringSubmatch(r.URL.Path); am != nil {
 		s.serveAccountRoom(w, r, am[1])
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/v1/push/") {
+		s.servePush(w, r)
 		return
 	}
 	role, nodeID, ok := parseRoute(r.URL.Path)
