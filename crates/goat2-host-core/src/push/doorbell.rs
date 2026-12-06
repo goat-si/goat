@@ -174,7 +174,17 @@ async fn worker(
     timeouts: Timeouts,
 ) {
     while let Some(s) = shared.upgrade() {
-        let ev = s.state.lock().unwrap().queue.pop_front();
+        let ev = {
+            let mut state = s.state.lock().unwrap();
+            match state
+                .queue
+                .iter()
+                .position(|e| e.kind == PushKind::NeedsYou)
+            {
+                Some(i) => state.queue.remove(i),
+                None => state.queue.pop_front(),
+            }
+        };
         let Some(ev) = ev else {
             drop(s);
             notify.notified().await;
@@ -188,13 +198,14 @@ async fn worker(
             s.state.lock().unwrap().stats.skipped_presence += 1;
             continue;
         }
-        let credentials = match creds.load() {
-            Ok(c) => c,
-            Err(e) => {
+        let source = creds.clone();
+        let credentials = match tokio::task::spawn_blocking(move || source.load()).await {
+            Ok(Ok(c)) => c,
+            result => {
                 let mut state = s.state.lock().unwrap();
                 state.stats.skipped_creds += 1;
                 if state.stats.skipped_creds.is_power_of_two() {
-                    tracing::warn!(kind = ?e, count = state.stats.skipped_creds, "push credentials unavailable");
+                    tracing::warn!(kind = ?result.err().map(|_| "loader task failed").unwrap_or("credentials invalid"), count = state.stats.skipped_creds, "push credentials unavailable");
                 }
                 continue;
             }
@@ -234,7 +245,7 @@ async fn worker(
                         .and_then(|v| v.to_str().ok())
                         .and_then(|v| v.parse::<u64>().ok())
                         .unwrap_or(1)
-                        .min(30),
+                        .min(5),
                 )),
                 Ok(response) if response.status().is_server_error() => {
                     Some(timeouts.backoff_base * (1 << (attempt - 1)))
@@ -555,6 +566,18 @@ mod tests {
             }
         }
         assert_eq!(needs, 3);
+        task.abort();
+    }
+    #[tokio::test]
+    async fn needs_you_precedes_queued_bot_replies() {
+        let (url, mut rx, task) = relay(vec![response("202 Accepted", "")]).await;
+        let d = setup(url, Arc::new(Gate(true)), None);
+        for _ in 0..5 {
+            d.ring(event(PushKind::BotReply));
+        }
+        d.ring(event(PushKind::NeedsYou));
+        let (_, body) = receive(&mut rx).await;
+        assert_eq!(body["kind"], "needs_you");
         task.abort();
     }
     #[tokio::test]
