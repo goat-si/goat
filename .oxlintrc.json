@@ -1,0 +1,11 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": { "correctness": "warn" },
+  "jsPlugins": [{ "name": "goat2", "specifier": "./tools/oxlint-plugin-goat2/index.js" }],
+  "rules": {
+    "goat2/no-real-time-wait": "warn",
+    "goat2/no-wall-clock": "warn",
+    "goat2/no-frame-wait": "warn",
+    "goat2/reasoned-skip": "warn"
+  }
+}

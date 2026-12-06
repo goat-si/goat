@@ -763,6 +763,9 @@ jobs:
       - name: Typecheck every package
         run: pnpm -r --workspace-concurrency 4 typecheck
 
+      - name: Lint TypeScript and JavaScript
+        run: pnpm lint
+
       - name: Check static quality ratchets
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm check:ratchets

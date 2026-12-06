@@ -80,3 +80,7 @@ UI changes under `apps/web/`, `apps/desktop/`, `apps/mobile/`, `packages/bot-fac
 Do not disclose undisclosed vulnerabilities, secrets, or exploit steps in a public issue, PR, or tracked file. Follow [`MAINTAINERS.md#security-reports`](./MAINTAINERS.md#security-reports) for private reporting and pre-disclosure handling.
 
 Workflow changes run actionlint on pull requests and pushes to goat2. CODEOWNERS requests review; approval enforcement is decided through repository rulesets.
+
+### JavaScript and TypeScript lint
+
+Run `pnpm lint` before submitting changes. Existing oxlint findings are recorded per file and rule in `scripts/oxlint-baseline.json`; new findings fail the check. When you fix existing findings, run `pnpm lint:lower` and commit the reduced baseline. For a necessary real-time test deadline or readiness wait, add `// goat2-lint-reason: <why>` above the statement.
