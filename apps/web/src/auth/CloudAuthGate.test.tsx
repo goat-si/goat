@@ -809,4 +809,4 @@ describe("CloudAuthGate component", () => {
   });
 });
 
-it.skip("probe discipline", () => {});
+it.skip("probe discipline", () => {}); // discipline-allow: test-unreasoned-skip probe of the allow comment, never merged
