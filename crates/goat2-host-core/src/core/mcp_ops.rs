@@ -1172,12 +1172,35 @@ impl Host {
             Err(e) => return *e,
         };
         // Give up the run slot before the wait: the watched thread may need it to start.
+        let (_guard, promotion) = self.register_inflight_wait(
+            &caller.thread_id,
+            &caller.run_id,
+            super::wait_promotion::InflightWaitKind::Reply,
+        );
         let parked = self.park_caller(caller);
-        let result = self.reply_wait_on(&card, &args).await;
+        let mut promoted = None;
+        let result = tokio::select! {
+            biased;
+            result = self.reply_wait_on(&card, &args) => Some(result),
+            signal = promotion => match signal {
+                Ok(signal) => { promoted = Some(signal); None },
+                Err(_) => Some(self.reply_wait_on(&card, &args).await),
+            },
+        };
         if let Some(parked) = parked {
             parked.resume().await;
         }
-        result
+        if let Some(signal) = promoted {
+            return SurfaceResult::ok(json!({
+                "released": "promoted_to_background",
+                "backgroundReason": "queued_follow_up",
+                "triggerInputId": signal.trigger_input_id,
+                "threadId": card.id,
+                "childStillRunning": self.runtime_of(&card.id).is_some_and(|rt| rt.busy),
+                "next": "A new message from the person arrived, so this wait moved to the background while the child keeps running. Answer the person's new message now; the child's result will wake this thread when it finishes.",
+            }));
+        }
+        result.expect("promotion returned above")
     }
 
     /// The reply inbox's clock: milliseconds since this host started.
@@ -13431,6 +13454,149 @@ mod mcp3b_contract_tests {
 
     fn make_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
         make_host_with_faults(goat2_thread_store::Faults::default())
+    }
+
+    #[tokio::test]
+    async fn wait_run_end_and_reply_wait_promote_on_human_message_but_ignore_system_or_child_input()
+    {
+        use crate::core::actor::{Msg, NewInput};
+        use crate::core::commands::ask;
+        use goat2_contracts::{InputMode, InputSource};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let host = Host::open(
+            HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "test".into(),
+                dir.path().display().to_string(),
+            ),
+            store,
+            fake,
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let bot = host.bots_snapshot()[0].session_thread_id.clone();
+        let input = |key: &str, from, mode| NewInput {
+            caller_run: None,
+            from,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            text: key.into(),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            mode: Some(mode),
+            client_request_id: key.into(),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        ask(&host, &bot, |tx| {
+            Msg::Input(input("start", InputSource::User, InputMode::Followup), tx)
+        })
+        .await
+        .unwrap();
+        let caller = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(rt) = host.runtime_of(&bot)
+                    && let Some(run_id) = rt.active_run
+                {
+                    break Caller {
+                        thread_id: bot.clone(),
+                        run_id,
+                        process_generation: rt.process_generation,
+                        kind: ThreadKind::Bot,
+                    };
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("bot started");
+        let target = make_top_level(&host, &dir, "watched", None);
+        host.runtime_update(&target, |rt| rt.busy = true);
+        let args = ThreadWaitArgs {
+            thread_id: target.clone(),
+            timeout_ms: Some(10_000),
+            host: None,
+            run_id: None,
+            until_delegated_work_settled: None,
+            after_seq: Some(0),
+            input_id: None,
+            return_reply: Some(true),
+        };
+        let mut reply = Box::pin(host.thread_wait_reply(&caller, args));
+        let mut run = Box::pin(host.wait_run_end(&caller, &target, None, Some(10_000)));
+        assert!(futures_util::poll!(&mut reply).is_pending());
+        assert!(futures_util::poll!(&mut run).is_pending());
+        ask(&host, &bot, |tx| {
+            Msg::Input(
+                input("system", InputSource::System, InputMode::Followup),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        assert!(futures_util::poll!(&mut reply).is_pending());
+        assert!(futures_util::poll!(&mut run).is_pending());
+        ask(&host, &bot, |tx| {
+            Msg::Input(
+                input(
+                    "child",
+                    InputSource::Child {
+                        thread_id: target.clone(),
+                    },
+                    InputMode::Followup,
+                ),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        assert!(futures_util::poll!(&mut reply).is_pending());
+        assert!(futures_util::poll!(&mut run).is_pending());
+        let mut agent = input("agent", InputSource::User, InputMode::Followup);
+        agent.created_by = Some(goat2_contracts::Actor::Agent);
+        ask(&host, &bot, |tx| Msg::Input(agent, tx)).await.unwrap();
+        assert!(futures_util::poll!(&mut reply).is_pending());
+        assert!(futures_util::poll!(&mut run).is_pending());
+        let ack = ask(&host, &bot, |tx| {
+            Msg::Input(
+                input("followup", InputSource::User, InputMode::Followup),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value, .. } =
+            tokio::time::timeout(Duration::from_secs(1), &mut run)
+                .await
+                .unwrap()
+        else {
+            panic!("run wait failed")
+        };
+        assert_eq!(value["triggerInputId"], ack.input_id.as_str());
+        let SurfaceResult::Ok { value, .. } =
+            tokio::time::timeout(Duration::from_secs(1), &mut reply)
+                .await
+                .expect("reply promoted")
+        else {
+            panic!("reply wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert_eq!(value["triggerInputId"], ack.input_id.as_str());
+        host.shutdown().await;
     }
 
     #[tokio::test]
