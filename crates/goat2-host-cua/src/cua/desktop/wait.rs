@@ -513,18 +513,20 @@ mod tests {
             .await
             .expect("wait ok");
         assert_eq!(out.value["met"], true);
-        let calls = cap.seen.lock().unwrap();
-        assert_eq!(calls[0].0, "verify_state");
-        let raw_timeout = &calls[0].1["timeout_ms"];
-        assert!(
-            raw_timeout.is_u64(),
-            "timeout_ms must serialize as integer u64, got: {raw_timeout:?}"
-        );
-        let parsed: cua_driver_contract::VerifyStateInput =
-            serde_json::from_value(calls[0].1.clone())
-                .expect("payload must deserialize into cua_driver_contract::VerifyStateInput");
-        assert_eq!(parsed.timeout_ms, Some(5000));
-        assert_eq!(parsed.stable_samples, None);
+        {
+            let calls = cap.seen.lock().unwrap();
+            assert_eq!(calls[0].0, "verify_state");
+            let raw_timeout = &calls[0].1["timeout_ms"];
+            assert!(
+                raw_timeout.is_u64(),
+                "timeout_ms must serialize as integer u64, got: {raw_timeout:?}"
+            );
+            let parsed: cua_driver_contract::VerifyStateInput =
+                serde_json::from_value(calls[0].1.clone())
+                    .expect("payload must deserialize into cua_driver_contract::VerifyStateInput");
+            assert_eq!(parsed.timeout_ms, Some(5000));
+            assert_eq!(parsed.stable_samples, None);
+        }
 
         // timeout_ms == 0 must also include stable_samples: 1 and deserialize cleanly
         let cap_zero = Capture {

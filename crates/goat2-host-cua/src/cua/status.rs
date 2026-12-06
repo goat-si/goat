@@ -45,6 +45,7 @@ pub fn serves_for_os(os: &str) -> bool {
 }
 
 /// What asking the driver gave.
+#[allow(clippy::large_enum_variant)] // Answered carries PermissionStatus; keep flat Probe API.
 #[derive(Debug, Clone)]
 pub enum Probe {
     /// No driver is configured on this host ([super::driver::DRIVER_ENV] unset).

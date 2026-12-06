@@ -4669,6 +4669,7 @@ impl CuaAppEngine {
     }
 
     /// The bound window for this call, created from bind_app's answer on its first use.
+    #[allow(clippy::result_large_err)] // AppError is the crate-wide CUA error type.
     fn bound_window<'a>(
         inner: &'a mut Inner,
         ctx: &AppCallCtx,
