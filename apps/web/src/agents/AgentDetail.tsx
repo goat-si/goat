@@ -591,6 +591,10 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   const hydratedModel = (state.kind === 'available' ? state.model : null) ?? agent.model
   const hydratedDurationMs = state.kind === 'available' ? (state.durationMs ?? null) : null
   const modelMeta = [hydratedModel, agent.effort].filter(Boolean).join(' · ')
+  const task = taskTitle(agent.task)
+  const role = agent.origin === 'provider_native' ? (agent.driver === 'codex' ? tr('agents.detail.codexSubagent') : tr('agents.detail.providerSubagent')) : tr('agents.detail.goatThread')
+  const providerName = provider?.displayName?.trim() || null
+  const meta = [role, providerName && !role.toLowerCase().includes(providerName.toLowerCase()) ? providerName : null, hydratedModel, agent.effort, agent.remotePeerLabel ?? null].filter(Boolean).join(' · ')
   const nativeStartedMs =
     agent.createdAt ??
     (agent.updatedAt !== null && hydratedDurationMs !== null && hydratedDurationMs > 0
@@ -646,10 +650,14 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
       </button>
     ) : undefined
   return <section aria-label={tr('agents.detail.sectionAria')} style={{ containerType: 'inline-size' }} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-    {!nativeMain && <header className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-3 text-sm">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <h2 className="min-w-0 truncate text-sm font-medium leading-5 text-foreground">{name}</h2>
-        <span data-agent-detail-status="" className="shrink-0"><AgentRowStatus agent={agent} /></span>
+    {!nativeMain && <header className="flex min-h-10 shrink-0 items-start justify-between gap-2 border-b border-border px-3 py-2 text-sm">
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="min-w-0 truncate text-sm font-medium leading-5 text-foreground">{name}</h2>
+          <span data-agent-detail-status="" className="shrink-0"><AgentRowStatus agent={agent} /></span>
+        </div>
+        {task && task !== name && <p data-agent-detail-task="" className="truncate text-xs leading-4 text-foreground/80">{task}</p>}
+        <p data-agent-detail-meta="" className="truncate text-xs leading-4 text-muted-foreground">{meta}</p>
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {showStepper && (

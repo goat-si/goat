@@ -37,13 +37,20 @@ function setDocumentTheme(theme: "light" | "dark") {
 }
 
 /** Returns whichever composer container currently paints the visible card border (Host when standalone, Main when attached banners sit above). */
-function resolveVisibleComposerCard(container: HTMLElement): HTMLElement {
+// Tailwind spells "no shadow" as a list of transparent zero-size layers.
+function paintsNoShadow(boxShadow: string): boolean {
+  return boxShadow === "none" || boxShadow.split(/,(?![^(]*\))/).every((layer) => layer.trim().startsWith("rgba(0, 0, 0, 0)"));
+}
+
+// The single-layer composer card (DESIGN.md) is painted by Host, or by Main while a banner is attached above it.
+// Main draws its 1px rim as a ring outside its box, so its visible rect is one pixel larger on each side.
+function resolveVisibleComposerCard(container: HTMLElement): { element: HTMLElement; rect: DOMRect } {
   const main = container.querySelector<HTMLElement>('[data-chat-composer-main-surface="true"]');
   const host = container.querySelector<HTMLElement>('[data-slot="composer-host"]');
-  if (main && getComputedStyle(main, "::after").display !== "none") return main;
-  if (host && getComputedStyle(host, "::after").display !== "none") return host;
-  if (!main) throw new Error("Missing [data-chat-composer-main-surface='true']");
-  return main;
+  if (!main || !host) throw new Error("Missing composer host or main surface");
+  if (getComputedStyle(host).backgroundColor !== "rgba(0, 0, 0, 0)") return { element: host, rect: host.getBoundingClientRect() };
+  const r = main.getBoundingClientRect();
+  return { element: main, rect: new DOMRect(r.x - 1, r.y - 1, r.width + 2, r.height + 2) };
 }
 
 async function mountThreadColumn(opts: MountOptions = {}) {
@@ -222,7 +229,7 @@ it.each(["light", "dark"] as const)(
       await vi.waitFor(() => {
         expect(emptyCtx.host.querySelector('[data-chat-composer-main-surface="true"]')).not.toBeNull();
       });
-      baselineHeight = resolveVisibleComposerCard(emptyCtx.host).getBoundingClientRect().height;
+      baselineHeight = resolveVisibleComposerCard(emptyCtx.host).rect.height;
       expect(baselineHeight).toBeGreaterThan(60);
     } finally {
       emptyCtx.cleanup();
@@ -244,14 +251,19 @@ it.each(["light", "dark"] as const)(
       const hostEl = ctx.host.querySelector<HTMLElement>('[data-slot="composer-host"]')!;
       const mainSurface = ctx.host.querySelector<HTMLElement>('[data-chat-composer-main-surface="true"]')!;
       const visibleCard = resolveVisibleComposerCard(ctx.host);
-      const cardRect = visibleCard.getBoundingClientRect();
+      const cardRect = visibleCard.rect;
       expect(Math.abs(cardRect.height - baselineHeight)).toBeLessThanOrEqual(1.5);
-      expect(visibleCard).toBe(mainSurface);
+      expect(visibleCard.element).toBe(mainSurface);
 
-      // 2. Shell::before and Host::after must yield to Main so the composer card itself owns the border and keeps its height.
-      expect(getComputedStyle(shell, "::before").display).toBe("none");
-      expect(getComputedStyle(hostEl, "::after").display).toBe("none");
-      expect(getComputedStyle(mainSurface, "::after").display).not.toBe("none");
+      // 2. Host yields the card to Main while the queue is attached (no rim, fill or float of its own), so the composer
+      //    card itself owns the rim and keeps its height; no pseudo-element outline layers paint a second frame.
+      expect(getComputedStyle(shell, "::before").content).toBe("none");
+      expect(getComputedStyle(hostEl, "::after").content).toBe("none");
+      expect(getComputedStyle(mainSurface, "::after").content).toBe("none");
+      expect(getComputedStyle(hostEl).borderTopColor).toBe("rgba(0, 0, 0, 0)");
+      expect(paintsNoShadow(getComputedStyle(hostEl).boxShadow)).toBe(true);
+      expect(getComputedStyle(mainSurface).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(mainSurface).boxShadow).toMatch(/0px 0px 0px 1px/);
 
       // 3. Queue must render as a GOAT 1 attached ComposerBanner surface (also read by resolveScrollToEndClearance).
       const queueSurface = ctx.host.querySelector<HTMLElement>(

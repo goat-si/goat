@@ -12,6 +12,9 @@ import { DEFAULT_UI, type UiState } from '../../../../ui-state/uiState'
 import type { Transport } from '../../../../host/transport'
 import { useRightPanelStore } from '../../../rightPanelStore'
 import { rightPanelThreadRef } from './V1ThreadRightPanel'
+import '../../../../app.css'
+import '../../../index.css'
+import '../../v1-entry.css'
 
 it('shows only the right panel toggle when the panel is closed', async () => {
   await page.viewport(1440, 900)
@@ -219,6 +222,12 @@ it('opens native detail without a child and reads progress and result separately
       return button!
     })
     nativeRow.click()
+    const work = await vi.waitFor(() => {
+      const button = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Agent detail"] button')].find(node => node.textContent?.includes('Worked for'))
+      expect(button).toBeTruthy()
+      return button!
+    })
+    work.click()
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Reading files'))
     expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Review complete')
     // GOAT 1 shows a provider-native subagent's ProviderSubagentBar where the composer goes ("Runs on its own" and its

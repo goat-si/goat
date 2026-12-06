@@ -23,6 +23,8 @@ it("renders an unclipped right tooltip and rail feedback on hover and focus", as
   await expect.poll(() => popup()?.textContent).toContain("Threads");
   const button = document.querySelector<HTMLElement>('[data-rail-hover-target]')!;
   expect(document.activeElement).toBe(button);
+  // Read the resting fill before hovering: the hover fill applies with a 0ms transition (DESIGN.md pure CSS :hover).
+  const beforeHover = getComputedStyle(button).backgroundColor;
   await trigger.hover();
   await expect.poll(() => popup()?.textContent).toContain("Threads");
   expect(popup()?.closest("[data-v1][data-v1-portal]")).not.toBeNull();
@@ -30,7 +32,6 @@ it("renders an unclipped right tooltip and rail feedback on hover and focus", as
   expect(popup()!.getBoundingClientRect().left).toBeGreaterThan(button.getBoundingClientRect().right);
   expect(getComputedStyle(button).transitionProperty).toContain("background-color");
   expect(getComputedStyle(button).getPropertyValue("-webkit-app-region")).toBe("no-drag");
-  const beforeHover = getComputedStyle(button).backgroundColor;
   await expect.poll(() => getComputedStyle(button).backgroundColor).not.toBe(beforeHover);
   expect(button.hasAttribute("title")).toBe(false);
   await page.screenshot({ path: "../../../../../../.vitest/rail-hover.png" });

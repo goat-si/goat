@@ -7,6 +7,9 @@ import type { AgentEntry } from '../../../../agents/model'
 import { line, item } from '../../../../host/fakeHost'
 import { HostProvider, createHostFromLocation } from '../../../../host/HostProvider'
 import { V1Boundary } from '../../V1Boundary'
+import '../../../../app.css'
+import '../../../index.css'
+import '../../v1-entry.css'
 
 const agent: AgentEntry = { key: 'child', origin: 'app_owned', parentThreadId: 'parent', childThreadId: 'child', itemId: null, runId: 'run', driver: 'codex', subagentId: null, title: 'Reviewer', task: 'Review the change', providerInstanceId: null, model: 'GPT', effort: null, lifecycle: 'done', needsYou: false, createdAt: Date.now(), updatedAt: Date.now(), summary: null, canOpen: true, canStop: false, canOpenDetail: true }
 const at = '2026-11-30T00:00:00.000Z'

@@ -10,6 +10,7 @@ import { demoWorld, withMinimapTurns } from '../../../../host/demoWorld'
 import { FakeHost } from '../../../../host/fakeHost'
 import { ThreadMode } from '../../../../threads/ThreadMode'
 import { DEFAULT_UI } from '../../../../ui-state/uiState'
+import '../../../../app.css'
 
 it('keeps the wide-gutter minimap invisible until its rail is hovered', async () => {
   await page.viewport(1440, 900)
