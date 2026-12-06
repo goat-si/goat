@@ -233,6 +233,50 @@ describe("hub failover", () => {
     fleet.failover.setCandidates(null, [], 13_000);
     expect(fleet.failover.state().activeHubId).toBeNull();
   });
+
+  it("preserves healthySince when preferredHubId changes to an already-healthy hub (no 10s false failover)", () => {
+    const fleet = connectedFleet();
+    fleet.report(PRO, "down", 0);
+    fleet.at(HUB_FAILOVER_GRACE_MS);
+    expect(fleet.failover.state().activeHubId).toBe(STUDIO);
+    fleet.report(STUDIO, "healthy", 11_000);
+
+    // Promoting an already-connected standby to preferred must not mark it down or fail over 10s later.
+    fleet.failover.setCandidates(STUDIO, FLEET, 12_000);
+    expect(fleet.failover.state()).toMatchObject({
+      preferredHubId: STUDIO,
+      activeHubId: STUDIO,
+      failedOver: false,
+    });
+    expect(fleet.failover.nextDeadlineMs(12_000)).toBeNull();
+    expect(fleet.at(12_000 + HUB_FAILOVER_GRACE_MS + 1_000)).toMatchObject({
+      preferredHubId: STUDIO,
+      activeHubId: STUDIO,
+      failedOver: false,
+    });
+  });
+
+  it("prunes stale backoff and health history for removed candidates so re-pairing starts fresh", () => {
+    const fleet = connectedFleet();
+    fleet.report(PRO, "down", 0);
+    // Walk through enough failures so PRO accumulates a long retry backoff (> 60s).
+    for (let ms = HUB_FAILOVER_GRACE_MS; ms <= 180_000; ms += HUB_FAILOVER_GRACE_MS) {
+      fleet.at(ms);
+    }
+    fleet.report(STUDIO, "healthy", 180_000);
+    fleet.report(MINI, "healthy", 181_000);
+    // Unpair PRO and MINI, then re-pair them shortly after.
+    fleet.failover.setCandidates(STUDIO, [desktop(STUDIO)], 182_000);
+    fleet.failover.setCandidates(STUDIO, [desktop(STUDIO), desktop(PRO), desktop(MINI)], 183_000);
+    // MINI lost its stale lastHealthyAt on removal, so catalog order puts PRO before MINI.
+    expect(fleet.failover.state().standbyCandidates).toEqual([PRO, MINI]);
+    // If STUDIO now goes down, re-paired PRO must not inherit stale failedUntil backoff.
+    fleet.report(STUDIO, "down", 184_000);
+    expect(fleet.at(184_000 + HUB_FAILOVER_GRACE_MS)).toMatchObject({
+      activeHubId: PRO,
+      failedOver: true,
+    });
+  });
 });
 
 describe("hub candidate order", () => {

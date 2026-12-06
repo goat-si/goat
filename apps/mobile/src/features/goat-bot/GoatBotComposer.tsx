@@ -105,6 +105,13 @@ export function GoatBotComposer(props: {
   } | null>(null);
   // The text this box last emitted, for a selection event that arrives before it has rendered.
   const latestText = useRef<string | null>(null);
+  const renderedText = useRef(props.text);
+  if (props.text !== renderedText.current) {
+    if (props.text !== latestText.current) {
+      latestText.current = null;
+    }
+    renderedText.current = props.text;
+  }
   const [focused, setFocused] = useState(false);
   const selection =
     caret !== null && caret.text === props.text
@@ -136,7 +143,7 @@ export function GoatBotComposer(props: {
     // Measured in the text just emitted while it has not rendered yet; otherwise in the box's text,
     // which may have been replaced from outside since this box last emitted.
     const emitted = latestText.current;
-    const basis = emitted !== null && caret?.text !== emitted ? emitted : props.text;
+    const basis = emitted !== null && emitted !== props.text ? emitted : props.text;
     setCaret({ text: basis, start: next.start, end: next.end });
     dictation.onSelectionChange(next);
   };

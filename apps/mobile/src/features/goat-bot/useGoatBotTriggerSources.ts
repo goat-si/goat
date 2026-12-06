@@ -5,10 +5,11 @@ import {
   withBuiltInProviderSkills,
 } from "@goat/client-runtime/providerSkills";
 import type { EnvironmentId } from "@goat/contracts";
+import { useMemo } from "react";
 
 import { useEnvironmentServerConfig, useQuietThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
-import type { GoatBotTriggerSources } from "./goatBotComposerTriggers";
+import type { GoatBotTriggerSources, GoatBotTriggerThread } from "./goatBotComposerTriggers";
 
 /**
  * What the bot chat's box suggests: the skills and commands of the bot's model on its machine
@@ -22,51 +23,88 @@ export function useGoatBotTriggerSources(input: {
   readonly providerInstanceId: string | null;
   readonly text: string;
 }): GoatBotTriggerSources | null {
-  const config = useEnvironmentServerConfig(input.environmentId);
-  const shells = useQuietThreadShells(input.environmentId !== null && input.text.includes("@"));
+  const { environmentId, chatThreadId, providerInstanceId } = input;
+  const config = useEnvironmentServerConfig(environmentId);
+  const shells = useQuietThreadShells(environmentId !== null && input.text.includes("@"));
   const { environments } = useEnvironments();
-  if (input.environmentId === null) return null;
-  const providers = config?.providers ?? [];
-  const provider =
-    providers.find((entry) => entry.instanceId === input.providerInstanceId) ?? null;
-  const capabilities = config?.environment.capabilities;
-  const skills = provider
-    ? withBuiltInProviderSkills(
-        resolveProviderSkillsForCwd(provider, null),
-        provider,
-        config?.settings,
-        {
-          builtInSkills: capabilities?.builtInSkills,
-          devDisciplineSkill: capabilities?.devDisciplineSkill,
-        },
-      )
-    : dedupeProviderSkillsByName(providers.flatMap((entry) => entry.skills));
-  const labels = new Map(environments.map((entry) => [entry.environmentId, entry.label]));
-  return {
-    skills,
-    providerCommands: provider ? resolveProviderSlashCommandsForCwd(provider, null) : [],
-    machines: environments.map((entry) => ({
-      environmentId: entry.environmentId,
-      label: entry.label,
-    })),
-    threads: shells.flatMap((shell) => {
-      if (shell.archivedAt !== null) return [];
-      if (shell.lineage.relationshipToParent === "subagent") return [];
-      if (shell.environmentId === input.environmentId && String(shell.id) === input.chatThreadId) {
-        return [];
+
+  const provider = useMemo(() => {
+    if (environmentId === null) return null;
+    const providers = config?.providers ?? [];
+    return providers.find((entry) => entry.instanceId === providerInstanceId) ?? null;
+  }, [config?.providers, environmentId, providerInstanceId]);
+
+  const skills = useMemo(() => {
+    if (environmentId === null) return [];
+    const providers = config?.providers ?? [];
+    const capabilities = config?.environment.capabilities;
+    return provider
+      ? withBuiltInProviderSkills(
+          resolveProviderSkillsForCwd(provider, null),
+          provider,
+          config?.settings,
+          {
+            builtInSkills: capabilities?.builtInSkills,
+            devDisciplineSkill: capabilities?.devDisciplineSkill,
+          },
+        )
+      : dedupeProviderSkillsByName(providers.flatMap((entry) => entry.skills));
+  }, [config?.environment.capabilities, config?.providers, config?.settings, environmentId, provider]);
+
+  const providerCommands = useMemo(
+    () => (environmentId !== null && provider ? resolveProviderSlashCommandsForCwd(provider, null) : []),
+    [environmentId, provider],
+  );
+
+  const machines = useMemo(
+    () =>
+      environmentId === null
+        ? []
+        : environments.map((entry) => ({
+            environmentId: entry.environmentId,
+            label: entry.label,
+          })),
+    [environmentId, environments],
+  );
+
+  const threads = useMemo((): ReadonlyArray<GoatBotTriggerThread> => {
+    if (environmentId === null || shells.length === 0) return [];
+    const labels = new Map(environments.map((entry) => [entry.environmentId, entry.label]));
+    const items: Array<GoatBotTriggerThread & { readonly updatedAtMs: number }> = [];
+    for (const shell of shells) {
+      if (shell.archivedAt !== null) continue;
+      if (shell.deletedAt !== null && shell.deletedAt !== undefined) continue;
+      if (shell.lineage.relationshipToParent === "subagent") continue;
+      if (shell.environmentId === environmentId && String(shell.id) === chatThreadId) {
+        continue;
       }
-      return [
-        {
-          environmentId: shell.environmentId,
-          threadId: shell.id,
-          title: shell.title,
-          updatedAt: shell.updatedAt,
-          machine:
-            shell.environmentId === input.environmentId
+      const remoteMachineName = shell.source?.remoteMachine?.name?.trim() || null;
+      items.push({
+        environmentId: shell.environmentId,
+        threadId: shell.id,
+        title: shell.title,
+        updatedAt: shell.updatedAt,
+        updatedAtMs: Date.parse(shell.updatedAt) || 0,
+        machine:
+          remoteMachineName !== null
+            ? remoteMachineName
+            : shell.environmentId === environmentId
               ? null
               : (labels.get(shell.environmentId) ?? String(shell.environmentId)),
-        },
-      ];
-    }),
-  };
+      });
+    }
+    items.sort((left, right) => right.updatedAtMs - left.updatedAtMs);
+    return items;
+  }, [chatThreadId, environmentId, environments, shells]);
+
+  return useMemo(() => {
+    if (environmentId === null) return null;
+    return {
+      skills,
+      providerCommands,
+      machines,
+      threads,
+      threadsSortedByRecency: true,
+    };
+  }, [environmentId, machines, providerCommands, skills, threads]);
 }

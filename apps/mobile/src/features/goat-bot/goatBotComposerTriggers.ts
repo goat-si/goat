@@ -35,6 +35,8 @@ export interface GoatBotTriggerThread {
   readonly threadId: ThreadId;
   readonly title: string;
   readonly updatedAt: string;
+  /** Pre-parsed epoch ms for updatedAt, when available, to avoid re-parsing ISO dates on every keystroke. */
+  readonly updatedAtMs?: number;
   /** The machine holding it when it is not the bot's own; null on the bot's machine. */
   readonly machine: string | null;
 }
@@ -47,6 +49,8 @@ export interface GoatBotTriggerMachine {
 export interface GoatBotTriggerSources {
   readonly skills: ReadonlyArray<ServerProviderSkill>;
   readonly threads: ReadonlyArray<GoatBotTriggerThread>;
+  /** True when `threads` is already sorted newest-first, avoiding an O(N log N) re-sort on every keystroke. */
+  readonly threadsSortedByRecency?: boolean;
   readonly machines: ReadonlyArray<GoatBotTriggerMachine>;
   /** The bot model's own slash commands, offered only at the start of a message. */
   readonly providerCommands: ReadonlyArray<ServerProviderSlashCommand>;
@@ -138,11 +142,18 @@ function machineSuggestion(machine: GoatBotTriggerMachine): GoatBotSuggestion {
   };
 }
 
+function threadUpdatedAtMs(thread: GoatBotTriggerThread): number {
+  return thread.updatedAtMs ?? (Date.parse(thread.updatedAt) || 0);
+}
+
 function mentionSuggestions(sources: GoatBotTriggerSources, rawQuery: string) {
   const query = rawQuery.trim();
-  const byRecency = [...sources.threads].sort(
-    (left, right) => (Date.parse(right.updatedAt) || 0) - (Date.parse(left.updatedAt) || 0),
-  );
+  const byRecency = sources.threadsSortedByRecency
+    ? sources.threads
+    : sources.threads
+        .map((thread, index) => ({ thread, updatedAtMs: threadUpdatedAtMs(thread), index }))
+        .sort((left, right) => right.updatedAtMs - left.updatedAtMs || left.index - right.index)
+        .map(({ thread }) => thread);
   if (query.length === 0) {
     // A bare `@`: a couple of machines, then the most recent threads.
     return [...sources.machines.slice(0, 2).map(machineSuggestion), ...byRecency.map(threadSuggestion)];

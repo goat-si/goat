@@ -145,6 +145,75 @@ describe("MobileSocketGovernor", () => {
     gov.dispose();
   });
 
+  it("clears matching focusedMachine on idle and background eviction so a later direct probe is not killed by switch-grace", () => {
+    const closed: Array<string> = [];
+    const evicted: Array<{ socketId: string; nodeId: string; reason: string }> = [];
+    const gov = createMobileSocketGovernor({
+      onSocketEvicted: (info) =>
+        evicted.push({ socketId: info.socketId, nodeId: info.nodeId, reason: info.reason }),
+    });
+    gov.setHomeMachine("standby-hub");
+    gov.acquireSocket({
+      socketId: "home-sock",
+      nodeId: "standby-hub",
+      role: "home",
+      routeKind: "relay",
+      close: () => closed.push("home-sock"),
+    });
+
+    // Idle eviction clears matching focusedMachine.
+    gov.focusMachine({ nodeId: "peer-1", name: "Peer 1" });
+    gov.acquireSocket({
+      socketId: "direct-peer-1",
+      nodeId: "peer-1",
+      role: "direct",
+      routeKind: "relay",
+      close: () => closed.push("direct-peer-1"),
+    });
+    vi.advanceTimersByTime(DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS);
+    expect(closed).toEqual(["direct-peer-1"]);
+    expect(gov.getSnapshot().focusedNodeId).toBeNull();
+
+    // A failback probe dialing preferred-hub on directSlot must NOT be hit by 15s switch-grace.
+    gov.acquireSocket({
+      socketId: "probe-1",
+      nodeId: "preferred-hub",
+      role: "direct",
+      routeKind: "relay",
+      close: () => closed.push("probe-1"),
+    });
+    vi.advanceTimersByTime(DIRECT_SOCKET_SWITCH_GRACE_MS + 5_000);
+    expect(closed).toEqual(["direct-peer-1"]);
+    expect(evicted.filter((e) => e.reason === "switch-grace")).toEqual([]);
+
+    // Background eviction also clears matching focusedMachine.
+    gov.focusMachine({ nodeId: "peer-2", name: "Peer 2" });
+    gov.acquireSocket({
+      socketId: "direct-peer-2",
+      nodeId: "peer-2",
+      role: "direct",
+      routeKind: "lan",
+      close: () => closed.push("direct-peer-2"),
+    });
+    gov.onAppStateChange("background");
+    vi.advanceTimersByTime(DIRECT_SOCKET_BACKGROUND_CLOSE_MS);
+    expect(closed).toContain("direct-peer-2");
+    expect(gov.getSnapshot().focusedNodeId).toBeNull();
+
+    gov.onAppStateChange("active");
+    gov.acquireSocket({
+      socketId: "probe-2",
+      nodeId: "preferred-hub",
+      role: "direct",
+      routeKind: "relay",
+      close: () => closed.push("probe-2"),
+    });
+    vi.advanceTimersByTime(DIRECT_SOCKET_SWITCH_GRACE_MS + 5_000);
+    expect(closed).not.toContain("probe-2");
+    expect(evicted.filter((e) => e.reason === "switch-grace")).toEqual([]);
+    gov.dispose();
+  });
+
   it("coordinates set_machine_interest (visible / focus / summary) and open_machine without ever emitting none", () => {
     const interests: Array<{ nodeId: string; level: string }> = [];
     const opened: Array<string> = [];

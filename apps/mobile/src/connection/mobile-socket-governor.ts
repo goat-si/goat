@@ -199,6 +199,18 @@ export function createMobileSocketGovernor(
     } else {
       clearDirectTimer();
       directSlot = null;
+      if (
+        (reason === "idle" || reason === "background") &&
+        focusedMachine !== null &&
+        focusedMachine.nodeId === entry.nodeId
+      ) {
+        const previous = focusedMachine;
+        focusedMachine = null;
+        const demotedLevel: MobileMachineInterestLevel = visibleMachines.has(previous.nodeId)
+          ? "visible"
+          : "summary";
+        emitInterest(previous, demotedLevel);
+      }
     }
     hooks.onSocketEvicted?.({
       slot: entry.slot,
