@@ -224,6 +224,155 @@ const SUMMARY_LINE_MAX_CHARS: usize = 160;
 /// Tries a reply inbox watch makes to read a thread log that fails (backing off 2, 4, 8 and 16 s)
 /// before it files a `failed` delivery saying the reply could not be followed.
 const INBOX_WATCH_ATTEMPTS: u32 = 5;
+/// Initial and capped exponential backoff between remote Pen 2 `thread.wait` retries while a
+/// remote thread is waiting in `needs_human`, preventing zero-backoff WS handshake hot-loops.
+const REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_INITIAL: Duration = Duration::from_secs(2);
+const REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_MAX: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug)]
+struct RemoteMailboxWatchConfig {
+    max_total: Duration,
+    needs_human_initial_backoff: Duration,
+    needs_human_max_backoff: Duration,
+}
+
+struct RemoteMailboxWatchTarget<'a> {
+    peer_host: &'a str,
+    peer_id: &'a str,
+    remote_thread: &'a ThreadId,
+    remote_input: &'a goat2_contracts::InputId,
+    after_seq: u64,
+    cfg: RemoteMailboxWatchConfig,
+}
+
+async fn run_remote_external_mailbox_watch_loop<F, Fut>(
+    host: &Host,
+    target: RemoteMailboxWatchTarget<'_>,
+    mut poll_once: F,
+) where
+    F: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = SurfaceResult>,
+{
+    let started = tokio::time::Instant::now();
+    let mut cursor_seq = target.after_seq;
+    let initial_backoff = target
+        .cfg
+        .needs_human_initial_backoff
+        .min(target.cfg.needs_human_max_backoff);
+    let max_backoff = target.cfg.needs_human_max_backoff.max(initial_backoff);
+    let mut needs_human_backoff = initial_backoff;
+
+    while started.elapsed() < target.cfg.max_total {
+        if host.is_shutting_down() {
+            break;
+        }
+        if !host
+            .inner
+            .external_mailboxes
+            .has_live_peer_async(
+                target.peer_id.to_owned(),
+                crate::core::external_mailbox::now_unix_ms(),
+            )
+            .await
+            .unwrap_or(false)
+        {
+            break;
+        }
+        let result = poll_once(cursor_seq).await;
+        match result {
+            SurfaceResult::Ok { value, .. } => {
+                let outcome = value["outcome"].as_str().unwrap_or("");
+                if let Some(next) = value["nextAfterSeq"].as_u64() {
+                    cursor_seq = cursor_seq.max(next);
+                }
+                match outcome {
+                    "replied" | "failed" => {
+                        let kind = if outcome == "failed" {
+                            crate::api::MailboxMessageKind::Error
+                        } else {
+                            crate::api::MailboxMessageKind::Reply
+                        };
+                        let raw_text = value["replyText"]
+                            .as_str()
+                            .or_else(|| value["reason"].as_str())
+                            .unwrap_or("");
+                        let text = crate::core::external_mailbox::truncate_utf8(
+                            if raw_text.is_empty() {
+                                "(empty reply)"
+                            } else {
+                                raw_text
+                            },
+                            crate::core::external_mailbox::MAILBOX_MAX_MESSAGE_BYTES,
+                        );
+                        let dedup_key = crate::core::external_mailbox::auto_reply_dedup_key(
+                            target.peer_host,
+                            target.remote_thread.as_str(),
+                            target.remote_input.as_str(),
+                        );
+                        match host
+                            .inner
+                            .external_mailboxes
+                            .send_async(
+                                target.peer_id.to_owned(),
+                                target.remote_thread.as_str().to_owned(),
+                                target.peer_host.to_owned(),
+                                kind,
+                                text,
+                                Some(target.remote_input.as_str().to_owned()),
+                                Some(dedup_key),
+                                None,
+                                crate::core::external_mailbox::now_unix_ms(),
+                            )
+                            .await
+                        {
+                            Ok(_)
+                            | Err(crate::core::external_mailbox::MailboxError::NotFound(_)) => {}
+                            Err(err) => {
+                                tracing::warn!(
+                                    peer_id = %target.peer_id,
+                                    peer_host = %target.peer_host,
+                                    thread_id = target.remote_thread.as_str(),
+                                    input_id = target.remote_input.as_str(),
+                                    error = ?err,
+                                    "failed to auto-mirror remote reply into external mailbox"
+                                );
+                            }
+                        }
+                        break;
+                    }
+                    "still_running" => {
+                        needs_human_backoff = initial_backoff;
+                    }
+                    "needs_human" => {
+                        let remaining = target.cfg.max_total.saturating_sub(started.elapsed());
+                        if remaining.is_zero() || host.is_shutting_down() {
+                            break;
+                        }
+                        let sleep_for = needs_human_backoff.min(remaining);
+                        if !sleep_for.is_zero() {
+                            tokio::time::sleep(sleep_for).await;
+                        }
+                        needs_human_backoff =
+                            needs_human_backoff.saturating_mul(2).min(max_backoff);
+                    }
+                    _ => break,
+                }
+            }
+            SurfaceResult::NeedsHuman { .. } => {
+                let remaining = target.cfg.max_total.saturating_sub(started.elapsed());
+                if remaining.is_zero() || host.is_shutting_down() {
+                    break;
+                }
+                let sleep_for = needs_human_backoff.min(remaining);
+                if !sleep_for.is_zero() {
+                    tokio::time::sleep(sleep_for).await;
+                }
+                needs_human_backoff = needs_human_backoff.saturating_mul(2).min(max_backoff);
+            }
+            SurfaceResult::Error { .. } => break,
+        }
+    }
+}
 const SUMMARY_MODEL_MAX_CHARS: usize = 80;
 const SUMMARY_BRANCH_MAX_CHARS: usize = 120;
 /// Room a `child.started` or `input.accepted` line needs besides its task text (ids, keys,
@@ -1312,8 +1461,8 @@ impl Host {
     }
 
     /// Mirrors the final `RunFinished` answer for a local `thread.send { replyTo }` into the
-    /// durable SQLite `external_mailboxes` store using a deterministic `clientRequestId` so
-    /// retries never duplicate deliveries.
+    /// durable SQLite `external_mailboxes` store using a fixed-length deterministic SHA-256
+    /// `clientRequestId` so retries never duplicate deliveries.
     pub(crate) fn watch_for_external_mailbox(
         &self,
         peer_id: String,
@@ -1325,13 +1474,45 @@ impl Host {
         if self.is_shutting_down() {
             return;
         }
+        let watcher_guard = match self.inner.external_mailboxes.acquire_watcher(
+            peer_id.clone(),
+            "local",
+            thread.as_str(),
+            input.as_str(),
+        ) {
+            Ok(guard) => guard,
+            Err(crate::core::external_mailbox::WatcherAcquireRejection::Duplicate) => return,
+            Err(crate::core::external_mailbox::WatcherAcquireRejection::CapacityReached) => {
+                tracing::warn!(
+                    peer_id = %peer_id,
+                    thread_id = thread.as_str(),
+                    input_id = input.as_str(),
+                    max = crate::core::external_mailbox::MAX_ACTIVE_MAILBOX_WATCHERS,
+                    "external mailbox watcher cap reached; skipping local auto-mirror watch"
+                );
+                return;
+            }
+        };
         let host = self.clone();
         let task = tokio::spawn(async move {
+            let _watcher_guard = watcher_guard;
             let ttl = Duration::from_millis(crate::api::REPLY_INBOX_TTL_MS);
             let started = tokio::time::Instant::now();
             let mut failures = 0u32;
             let filed = loop {
                 if host.is_shutting_down() {
+                    break None;
+                }
+                if !host
+                    .inner
+                    .external_mailboxes
+                    .has_live_peer_async(
+                        peer_id.clone(),
+                        crate::core::external_mailbox::now_unix_ms(),
+                    )
+                    .await
+                    .unwrap_or(false)
+                {
                     break None;
                 }
                 let left = ttl.saturating_sub(started.elapsed());
@@ -1394,18 +1575,38 @@ impl Host {
                     },
                     crate::core::external_mailbox::MAILBOX_MAX_MESSAGE_BYTES,
                 );
-                let dedup_key = format!("auto_reply:{thread}:{input}");
-                let _ = host.inner.external_mailboxes.send(
-                    &peer_id,
-                    thread.as_str(),
+                let dedup_key = crate::core::external_mailbox::auto_reply_dedup_key(
                     "local",
-                    kind,
-                    &text,
-                    Some(input.as_str()),
-                    Some(&dedup_key),
-                    None,
-                    crate::core::external_mailbox::now_unix_ms(),
+                    thread.as_str(),
+                    input.as_str(),
                 );
+                match host
+                    .inner
+                    .external_mailboxes
+                    .send_async(
+                        peer_id.clone(),
+                        thread.as_str().to_owned(),
+                        "local".to_owned(),
+                        kind,
+                        text,
+                        Some(input.as_str().to_owned()),
+                        Some(dedup_key),
+                        None,
+                        crate::core::external_mailbox::now_unix_ms(),
+                    )
+                    .await
+                {
+                    Ok(_) | Err(crate::core::external_mailbox::MailboxError::NotFound(_)) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            peer_id = %peer_id,
+                            thread_id = thread.as_str(),
+                            input_id = input.as_str(),
+                            error = ?err,
+                            "failed to auto-mirror local reply into external mailbox"
+                        );
+                    }
+                }
             }
         });
         self.track(&task);
@@ -1428,77 +1629,72 @@ impl Host {
         if self.is_shutting_down() {
             return;
         }
+        let watcher_guard = match self.inner.external_mailboxes.acquire_watcher(
+            peer_id.clone(),
+            peer_host.clone(),
+            remote_thread.as_str(),
+            remote_input.as_str(),
+        ) {
+            Ok(guard) => guard,
+            Err(crate::core::external_mailbox::WatcherAcquireRejection::Duplicate) => return,
+            Err(crate::core::external_mailbox::WatcherAcquireRejection::CapacityReached) => {
+                tracing::warn!(
+                    peer_id = %peer_id,
+                    peer_host = %peer_host,
+                    thread_id = remote_thread.as_str(),
+                    input_id = remote_input.as_str(),
+                    max = crate::core::external_mailbox::MAX_ACTIVE_MAILBOX_WATCHERS,
+                    "external mailbox watcher cap reached; skipping remote auto-mirror watch"
+                );
+                return;
+            }
+        };
         let host = self.clone();
         let outside_grant = crate::auth::active_outside_client();
         let task = tokio::spawn(crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(
             outside_grant,
             async move {
-                let max_total = Duration::from_secs(30 * 60);
-                let started = tokio::time::Instant::now();
-                let mut cursor_seq = after_seq;
-                while started.elapsed() < max_total {
-                    if host.is_shutting_down() {
-                        break;
-                    }
-                    let args = crate::api::ThreadWaitArgs {
-                        thread_id: remote_thread.clone(),
-                        host: Some(peer_host.clone()),
-                        run_id: None,
-                        timeout_ms: Some(25_000),
-                        after_seq: Some(cursor_seq),
-                        input_id: Some(remote_input.clone()),
-                        return_reply: Some(true),
-                        until_delegated_work_settled: None,
-                    };
-                    match crate::mcp::remote_dispatch::thread_wait_remote(
-                        &host, &caller, &peer_host, args,
-                    )
-                    .await
-                    {
-                        SurfaceResult::Ok { value, .. } => {
-                            let outcome = value["outcome"].as_str().unwrap_or("");
-                            if let Some(next) = value["nextAfterSeq"].as_u64() {
-                                cursor_seq = cursor_seq.max(next);
-                            }
-                            match outcome {
-                                "replied" | "failed" => {
-                                    let kind = if outcome == "failed" {
-                                        crate::api::MailboxMessageKind::Error
-                                    } else {
-                                        crate::api::MailboxMessageKind::Reply
-                                    };
-                                    let raw_text = value["replyText"]
-                                        .as_str()
-                                        .or_else(|| value["reason"].as_str())
-                                        .unwrap_or("(empty reply)");
-                                    let text = crate::core::external_mailbox::truncate_utf8(
-                                        raw_text,
-                                        crate::core::external_mailbox::MAILBOX_MAX_MESSAGE_BYTES,
-                                    );
-                                    let dedup_key = format!(
-                                        "auto_reply:{peer_host}:{remote_thread}:{remote_input}"
-                                    );
-                                    let _ = host.inner.external_mailboxes.send(
-                                        &peer_id,
-                                        remote_thread.as_str(),
-                                        &peer_host,
-                                        kind,
-                                        &text,
-                                        Some(remote_input.as_str()),
-                                        Some(&dedup_key),
-                                        None,
-                                        crate::core::external_mailbox::now_unix_ms(),
-                                    );
-                                    break;
-                                }
-                                "still_running" | "needs_human" => continue,
-                                _ => break,
-                            }
+                let _watcher_guard = watcher_guard;
+                let cfg = RemoteMailboxWatchConfig {
+                    max_total: Duration::from_secs(30 * 60),
+                    needs_human_initial_backoff: REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_INITIAL,
+                    needs_human_max_backoff: REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_MAX,
+                };
+                run_remote_external_mailbox_watch_loop(
+                    &host,
+                    RemoteMailboxWatchTarget {
+                        peer_host: &peer_host,
+                        peer_id: &peer_id,
+                        remote_thread: &remote_thread,
+                        remote_input: &remote_input,
+                        after_seq,
+                        cfg,
+                    },
+                    |cursor_seq| {
+                        let host = host.clone();
+                        let caller = caller.clone();
+                        let peer_host = peer_host.clone();
+                        let remote_thread = remote_thread.clone();
+                        let remote_input = remote_input.clone();
+                        async move {
+                            let args = crate::api::ThreadWaitArgs {
+                                thread_id: remote_thread,
+                                host: Some(peer_host.clone()),
+                                run_id: None,
+                                timeout_ms: Some(25_000),
+                                after_seq: Some(cursor_seq),
+                                input_id: Some(remote_input),
+                                return_reply: Some(true),
+                                until_delegated_work_settled: None,
+                            };
+                            crate::mcp::remote_dispatch::thread_wait_remote(
+                                &host, &caller, &peer_host, args,
+                            )
+                            .await
                         }
-                        SurfaceResult::NeedsHuman { .. } => continue,
-                        SurfaceResult::Error { .. } => break,
-                    }
-                }
+                    },
+                )
+                .await;
             },
         ));
         self.track(&task);
@@ -5915,11 +6111,16 @@ impl McpHost for Host {
                     "replyTo is only supported for outside MCP clients",
                 );
             };
-            match self.inner.external_mailboxes.verify_peer_for_token(
-                &client.token_id,
-                peer_id,
-                crate::core::external_mailbox::now_unix_ms(),
-            ) {
+            match self
+                .inner
+                .external_mailboxes
+                .verify_peer_for_token_async(
+                    client.token_id.clone(),
+                    peer_id.clone(),
+                    crate::core::external_mailbox::now_unix_ms(),
+                )
+                .await
+            {
                 Ok(meta) => Some(meta),
                 Err(e) => {
                     return SurfaceResult::Error {
@@ -6019,11 +6220,15 @@ impl McpHost for Host {
                 let state = self.inbox_state(caller, &child.id, &input_id, &value);
                 value["inbox"] = json!(state);
                 if let Some(ref meta) = verified_reply_to {
-                    let _ = self.inner.external_mailboxes.grant_reply(
-                        child.id.as_str(),
-                        &meta.peer_id,
-                        crate::core::external_mailbox::now_unix_ms(),
-                    );
+                    let _ = self
+                        .inner
+                        .external_mailboxes
+                        .grant_reply_async(
+                            child.id.as_str().to_owned(),
+                            meta.peer_id.clone(),
+                            crate::core::external_mailbox::now_unix_ms(),
+                        )
+                        .await;
                     value["replyTo"] = json!(meta.peer_id);
                     if let Some(after) = value["baselineSeq"].as_u64() {
                         self.watch_for_external_mailbox(
@@ -6246,11 +6451,15 @@ impl McpHost for Host {
                     let state = self.inbox_state(caller, &child.id, &input_id, &value);
                     value["inbox"] = json!(state);
                     if let Some(ref meta) = verified_reply_to {
-                        let _ = self.inner.external_mailboxes.grant_reply(
-                            child.id.as_str(),
-                            &meta.peer_id,
-                            crate::core::external_mailbox::now_unix_ms(),
-                        );
+                        let _ = self
+                            .inner
+                            .external_mailboxes
+                            .grant_reply_async(
+                                child.id.as_str().to_owned(),
+                                meta.peer_id.clone(),
+                                crate::core::external_mailbox::now_unix_ms(),
+                            )
+                            .await;
                         value["replyTo"] = json!(meta.peer_id);
                         if let Some(after) = value["baselineSeq"].as_u64() {
                             self.watch_for_external_mailbox(
@@ -6427,13 +6636,18 @@ impl McpHost for Host {
             );
         };
         let now_ms = crate::core::external_mailbox::now_unix_ms();
-        match self.inner.external_mailboxes.register(
-            &client.token_id,
-            args.label.as_deref(),
-            args.session_hint.as_deref(),
-            args.ttl_sec,
-            now_ms,
-        ) {
+        match self
+            .inner
+            .external_mailboxes
+            .register_async(
+                client.token_id.clone(),
+                args.label,
+                args.session_hint,
+                args.ttl_sec,
+                now_ms,
+            )
+            .await
+        {
             Ok(res) => match serde_json::to_value(res) {
                 Ok(v) => SurfaceResult::ok(v),
                 Err(e) => internal(e),
@@ -6464,17 +6678,22 @@ impl McpHost for Host {
             grant_candidates.push(parent.thread_id.as_str().to_owned());
         }
         let now_ms = crate::core::external_mailbox::now_unix_ms();
-        match self.inner.external_mailboxes.send(
-            &args.peer_id,
-            caller.thread_id.as_str(),
-            "local",
-            args.kind.unwrap_or_default(),
-            &args.text,
-            args.in_reply_to_input_id.as_deref(),
-            args.client_request_id.as_deref(),
-            Some(&grant_candidates),
-            now_ms,
-        ) {
+        match self
+            .inner
+            .external_mailboxes
+            .send_async(
+                args.peer_id,
+                caller.thread_id.as_str().to_owned(),
+                "local".to_owned(),
+                args.kind.unwrap_or_default(),
+                args.text,
+                args.in_reply_to_input_id,
+                args.client_request_id,
+                Some(grant_candidates),
+                now_ms,
+            )
+            .await
+        {
             Ok(res) => match serde_json::to_value(res) {
                 Ok(v) => SurfaceResult::ok(v),
                 Err(e) => internal(e),
@@ -6498,15 +6717,20 @@ impl McpHost for Host {
             );
         };
         let now_ms = crate::core::external_mailbox::now_unix_ms();
-        match self.inner.external_mailboxes.read(
-            &client.token_id,
-            &args.peer_id,
-            &args.mailbox_token,
-            args.after_seq.unwrap_or(0),
-            args.limit,
-            crate::core::external_mailbox::MAILBOX_PAGE_MAX_BYTES,
-            now_ms,
-        ) {
+        match self
+            .inner
+            .external_mailboxes
+            .read_async(
+                client.token_id.clone(),
+                args.peer_id,
+                args.mailbox_token,
+                args.after_seq.unwrap_or(0),
+                args.limit,
+                crate::core::external_mailbox::MAILBOX_PAGE_MAX_BYTES,
+                now_ms,
+            )
+            .await
+        {
             Ok(res) => match serde_json::to_value(res) {
                 Ok(v) => SurfaceResult::ok(v),
                 Err(e) => internal(e),
@@ -6567,12 +6791,17 @@ impl McpHost for Host {
             );
         };
         let now_ms = crate::core::external_mailbox::now_unix_ms();
-        match self.inner.external_mailboxes.close(
-            &client.token_id,
-            &args.peer_id,
-            &args.mailbox_token,
-            now_ms,
-        ) {
+        match self
+            .inner
+            .external_mailboxes
+            .close_async(
+                client.token_id.clone(),
+                args.peer_id,
+                args.mailbox_token,
+                now_ms,
+            )
+            .await
+        {
             Ok(res) => match serde_json::to_value(res) {
                 Ok(v) => SurfaceResult::ok(v),
                 Err(e) => internal(e),
@@ -6588,18 +6817,74 @@ impl McpHost for Host {
         caller: &Caller,
         mut result: SurfaceResult,
     ) -> SurfaceResult {
-        if outside_client_for_caller(caller).is_none() {
+        let Some(outside_client) = outside_client_for_caller(caller) else {
             return result;
-        }
+        };
         let SurfaceResult::Ok { value, .. } = &mut result else {
             return result;
         };
+        let thread = value["threadId"].as_str().map(ThreadId::new);
+        let input = value["inputId"].as_str().map(goat2_contracts::InputId::new);
+        let baseline_seq = value["baselineSeq"].as_u64();
+
+        // P2-2: Re-attach external mailbox auto-mirroring when a keyed `thread.send { replyTo }`
+        // replays after restart, covering both local sends and remote sends (which omit `inbox`).
+        if let (Some(peer_id), Some(thread_ref), Some(input_ref), Some(after_seq)) = (
+            value["replyTo"].as_str(),
+            thread.as_ref(),
+            input.as_ref(),
+            baseline_seq,
+        ) {
+            let now_ms = crate::core::external_mailbox::now_unix_ms();
+            if self
+                .inner
+                .external_mailboxes
+                .verify_peer_for_token_async(
+                    outside_client.token_id.clone(),
+                    peer_id.to_owned(),
+                    now_ms,
+                )
+                .await
+                .is_ok()
+            {
+                match crate::mcp::remote_dispatch::resolve_target_host(self, value["host"].as_str())
+                {
+                    Ok(Some(peer_host)) => {
+                        self.watch_remote_for_external_mailbox(
+                            caller.clone(),
+                            peer_host,
+                            peer_id.to_owned(),
+                            thread_ref.clone(),
+                            input_ref.clone(),
+                            after_seq,
+                        );
+                    }
+                    Ok(None) if self.readable_local_thread(thread_ref).is_ok() => {
+                        let _ = self
+                            .inner
+                            .external_mailboxes
+                            .grant_reply_async(
+                                thread_ref.as_str().to_owned(),
+                                peer_id.to_owned(),
+                                now_ms,
+                            )
+                            .await;
+                        self.watch_for_external_mailbox(
+                            peer_id.to_owned(),
+                            thread_ref.clone(),
+                            input_ref.clone(),
+                            after_seq,
+                        );
+                    }
+                    Ok(None) | Err(_) => {}
+                }
+            }
+        }
+
         // Only a local send's answer has `inbox` (a send with `host` has none).
         if value.get("inbox").is_none() {
             return result;
         }
-        let thread = value["threadId"].as_str().map(ThreadId::new);
-        let input = value["inputId"].as_str().map(goat2_contracts::InputId::new);
         let (Some(thread), Some(input)) = (thread, input) else {
             return result;
         };
@@ -16411,5 +16696,679 @@ mod mcp3b_contract_tests {
             "reopening store after host.shutdown() + drop must succeed (no leaked watch_for_inbox holding Host): {:?}",
             reopened.err()
         );
+    }
+
+    #[tokio::test]
+    async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after_restart() {
+        use crate::api::McpHost as _;
+        use crate::auth::{
+            ACTIVE_OUTSIDE_CLIENT, ClientTokenMode, CreateClientTokenRequest,
+            SCOPE_ORCHESTRATION_OPERATE, SCOPE_ORCHESTRATION_READ,
+        };
+        use crate::core::external_mailbox::MAILBOX_PAGE_MAX_BYTES;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use goat2_contracts::{
+            InputAccepted, InputId, InputSource, ItemCompleted, ItemId, LogEvent, MessageId,
+            RunFinished, RunId, RunOutcome, RunStarted, RuntimeMode, TurnItem, TurnItemBody,
+            TurnItemStatus,
+        };
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(LaneAStore::open(dir.path()).expect("open store").0);
+        let opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(opts, store, fake, stall).unwrap();
+
+        let thread = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Replay After Restart".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-test".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: dir.path().display().to_string(),
+                },
+                bot_work_kind: None,
+            },
+        )
+        .expect("create target thread");
+
+        let created = host
+            .inner
+            .client_tokens
+            .create(CreateClientTokenRequest {
+                label: "ext-replay".into(),
+                mode: Some(ClientTokenMode::FullAccess),
+                scopes: Some(vec![
+                    SCOPE_ORCHESTRATION_READ.to_owned(),
+                    SCOPE_ORCHESTRATION_OPERATE.to_owned(),
+                ]),
+                ttl_secs: Some(3600),
+            })
+            .unwrap();
+        let grant = host.inner.client_tokens.verify(&created.token).unwrap();
+        let caller = Caller {
+            process_generation: 1,
+            thread_id: ThreadId::new(format!("client:{}", grant.token_id)),
+            run_id: RunId::new("client"),
+            kind: ThreadKind::User,
+        };
+
+        let now = crate::core::external_mailbox::now_unix_ms();
+        let reg = host
+            .inner
+            .external_mailboxes
+            .register(&grant.token_id, Some("replay-peer"), None, Some(3600), now)
+            .unwrap();
+
+        // Simulate a thread input + final assistant reply persisted in the log while no watcher
+        // was alive (as happens across a `goat2-host` restart).
+        let input_id = InputId::new("in_replay_restart_1");
+        let run_id = RunId::new("run_replay_restart_1");
+        let before_seq = host
+            .inner
+            .store
+            .card(&thread.id)
+            .map_or(0, |c| c.applied_seq);
+        host.append(
+            &thread.id,
+            vec![
+                LogEvent::InputAccepted(InputAccepted {
+                    input_id: input_id.clone(),
+                    client_request_id: "mcp:client:send:key-1".into(),
+                    from: InputSource::System,
+                    created_by: Some(goat2_contracts::Actor::Agent),
+                    sender_thread_id: None,
+                    creation_source: Some(goat2_contracts::CreationSource::Mcp),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run: true,
+                    text: "ping after restart".into(),
+                    attachments: Vec::new(),
+                    context_records: Vec::new(),
+                    mode: crate::core::actor::agent_send_mode(None).unwrap(),
+                    model_override: None,
+                }),
+                LogEvent::RunStarted(RunStarted {
+                    run_id: run_id.clone(),
+                    input_ids: vec![input_id.clone()],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                    run_id: run_id.clone(),
+                    item: TurnItem {
+                        id: ItemId::new("msg_replay_1"),
+                        thread_id: thread.id.clone(),
+                        run_id: Some(run_id.clone()),
+                        provider_thread_id: None,
+                        provider_turn_id: None,
+                        native_item_ref: None,
+                        parent_item_id: None,
+                        ordinal: 1,
+                        status: TurnItemStatus::Completed,
+                        title: None,
+                        started_at: None,
+                        completed_at: None,
+                        updated_at: "2026-12-07T00:00:00Z".into(),
+                        body: TurnItemBody::AssistantMessage {
+                            phase: None,
+                            delivery: None,
+                            message_id: MessageId::new("msg_replay_1"),
+                            text: "replayed final answer after restart".into(),
+                            attachments: None,
+                            streaming: false,
+                        },
+                    },
+                    engine_locator: None,
+                    blob: None,
+                })),
+                LogEvent::RunFinished(RunFinished {
+                    run_id: run_id.clone(),
+                    outcome: RunOutcome::Completed,
+                    reason: None,
+                    stopped_by: None,
+                    token_usage: None,
+                    model_unavailable: None,
+                }),
+            ],
+        )
+        .unwrap();
+
+        // Replay cached keyed `thread.send` outcome (even without `inbox` field, and also with it)
+        // through `refresh_send_inbox`.
+        let cached = SurfaceResult::ok(json!({
+            "threadId": thread.id,
+            "inputId": input_id,
+            "baselineSeq": before_seq,
+            "replyTo": reg.peer_id,
+        }));
+        let _ = ACTIVE_OUTSIDE_CLIENT
+            .scope(
+                Some(grant.clone()),
+                host.refresh_send_inbox(&caller, cached),
+            )
+            .await;
+
+        let mut delivered = false;
+        for _ in 0..40 {
+            let page = host
+                .inner
+                .external_mailboxes
+                .read(
+                    &grant.token_id,
+                    &reg.peer_id,
+                    &reg.mailbox_token,
+                    0,
+                    Some(10),
+                    MAILBOX_PAGE_MAX_BYTES,
+                    crate::core::external_mailbox::now_unix_ms(),
+                )
+                .unwrap();
+            if page
+                .messages
+                .iter()
+                .any(|m| m.text.contains("replayed final answer after restart"))
+            {
+                delivered = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        host.shutdown().await;
+        assert!(
+            delivered,
+            "refresh_send_inbox must re-attach watch_for_external_mailbox for keyed replyTo replay after restart"
+        );
+    }
+
+    #[tokio::test]
+    async fn p2_2_refresh_send_inbox_reattaches_remote_watcher_and_enforces_token_ownership() {
+        use crate::api::McpHost as _;
+        use crate::auth::{
+            ACTIVE_OUTSIDE_CLIENT, ClientTokenMode, CreateClientTokenRequest,
+            SCOPE_ORCHESTRATION_OPERATE, SCOPE_ORCHESTRATION_READ,
+        };
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use goat2_contracts::RunId;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(LaneAStore::open(dir.path()).expect("open store").0);
+        let opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(opts, store, fake, stall).unwrap();
+
+        let owner_created = host
+            .inner
+            .client_tokens
+            .create(CreateClientTokenRequest {
+                label: "owner-remote".into(),
+                mode: Some(ClientTokenMode::FullAccess),
+                scopes: Some(vec![
+                    SCOPE_ORCHESTRATION_READ.to_owned(),
+                    SCOPE_ORCHESTRATION_OPERATE.to_owned(),
+                ]),
+                ttl_secs: Some(3600),
+            })
+            .unwrap();
+        let owner_grant = host
+            .inner
+            .client_tokens
+            .verify(&owner_created.token)
+            .unwrap();
+        let owner_caller = Caller {
+            process_generation: 1,
+            thread_id: ThreadId::new(format!("client:{}", owner_grant.token_id)),
+            run_id: RunId::new("client"),
+            kind: ThreadKind::User,
+        };
+
+        let other_created = host
+            .inner
+            .client_tokens
+            .create(CreateClientTokenRequest {
+                label: "other-remote".into(),
+                mode: Some(ClientTokenMode::FullAccess),
+                scopes: Some(vec![
+                    SCOPE_ORCHESTRATION_READ.to_owned(),
+                    SCOPE_ORCHESTRATION_OPERATE.to_owned(),
+                ]),
+                ttl_secs: Some(3600),
+            })
+            .unwrap();
+        let other_grant = host
+            .inner
+            .client_tokens
+            .verify(&other_created.token)
+            .unwrap();
+        let other_caller = Caller {
+            process_generation: 1,
+            thread_id: ThreadId::new(format!("client:{}", other_grant.token_id)),
+            run_id: RunId::new("client"),
+            kind: ThreadKind::User,
+        };
+
+        let now = crate::core::external_mailbox::now_unix_ms();
+        let reg = host
+            .inner
+            .external_mailboxes
+            .register(
+                &owner_grant.token_id,
+                Some("remote-replay"),
+                None,
+                Some(3600),
+                now,
+            )
+            .unwrap();
+
+        // Remote thread.send result has `host` + `replyTo` and NO `inbox` field.
+        let remote_cached = SurfaceResult::ok(json!({
+            "threadId": "thr_remote_99",
+            "inputId": "in_remote_99",
+            "baselineSeq": 7,
+            "host": "peer-remote-alpha",
+            "replyTo": reg.peer_id,
+        }));
+
+        // 1. Wrong MCP client token MUST NOT attach a remote watcher.
+        let tasks_before_rogue = host.tracked_tasks();
+        let _ = ACTIVE_OUTSIDE_CLIENT
+            .scope(
+                Some(other_grant),
+                host.refresh_send_inbox(&other_caller, remote_cached.clone()),
+            )
+            .await;
+        assert_eq!(
+            host.tracked_tasks(),
+            tasks_before_rogue,
+            "cross-token replay must not spawn a remote external mailbox watcher"
+        );
+
+        // 2. If the exact (peer_id, host_key, thread_id, input_id) watcher is already active,
+        //    refresh_send_inbox must deduplicate and spawn 0 extra tasks.
+        let pre_guard = host
+            .inner
+            .external_mailboxes
+            .acquire_watcher(
+                reg.peer_id.clone(),
+                "peer-remote-alpha",
+                "thr_remote_99",
+                "in_remote_99",
+            )
+            .unwrap();
+        let tasks_while_held = host.tracked_tasks();
+        let _ = ACTIVE_OUTSIDE_CLIENT
+            .scope(
+                Some(owner_grant.clone()),
+                host.refresh_send_inbox(&owner_caller, remote_cached.clone()),
+            )
+            .await;
+        assert_eq!(
+            host.tracked_tasks(),
+            tasks_while_held,
+            "active watcher dedup guard must prevent duplicate remote watcher spawn"
+        );
+        drop(pre_guard);
+
+        // 3. After restart (no active watcher guard), owner replay MUST spawn the remote watcher
+        //    even though `inbox` is absent!
+        let tasks_before_owner = host.tracked_tasks();
+        let _ = ACTIVE_OUTSIDE_CLIENT
+            .scope(
+                Some(owner_grant),
+                host.refresh_send_inbox(&owner_caller, remote_cached),
+            )
+            .await;
+        assert_eq!(
+            host.tracked_tasks(),
+            tasks_before_owner + 1,
+            "owner remote replay without `inbox` must re-attach watch_remote_for_external_mailbox"
+        );
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn p1_5_and_p2_3b_remote_watch_needs_human_backoff_early_exit_and_long_peer_host() {
+        use super::{
+            REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_INITIAL, REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_MAX,
+            RemoteMailboxWatchConfig, RemoteMailboxWatchTarget,
+            run_remote_external_mailbox_watch_loop,
+        };
+        use crate::core::external_mailbox::MAILBOX_PAGE_MAX_BYTES;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use goat2_contracts::InputId;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(LaneAStore::open(dir.path()).expect("open store").0);
+        let opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(opts, store, fake, stall).unwrap();
+
+        let now = crate::core::external_mailbox::now_unix_ms();
+        let reg = host
+            .inner
+            .external_mailboxes
+            .register("tok_remote_w", Some("remote-w"), None, Some(3600), now)
+            .unwrap();
+        let thread = ThreadId::new("thr_remote_backoff");
+        let input = InputId::new("in_remote_backoff");
+
+        // 1. `outcome: "needs_human"` backs off cleanly (<= 2 calls in 250ms, never a tight hot-loop).
+        let ok_calls = Arc::new(AtomicUsize::new(0));
+        let ok_calls_ref = ok_calls.clone();
+        run_remote_external_mailbox_watch_loop(
+            &host,
+            RemoteMailboxWatchTarget {
+                peer_host: "peer-needs-human",
+                peer_id: &reg.peer_id,
+                remote_thread: &thread,
+                remote_input: &input,
+                after_seq: 0,
+                cfg: RemoteMailboxWatchConfig {
+                    max_total: Duration::from_millis(250),
+                    needs_human_initial_backoff: Duration::from_millis(120),
+                    needs_human_max_backoff: Duration::from_millis(250),
+                },
+            },
+            move |_cursor| {
+                let c = ok_calls_ref.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    SurfaceResult::ok(json!({ "outcome": "needs_human", "nextAfterSeq": 1 }))
+                }
+            },
+        )
+        .await;
+        let ok_count = ok_calls.load(Ordering::SeqCst);
+        assert!(
+            (1..=2).contains(&ok_count),
+            "expected 1..=2 polls in 250ms on outcome=needs_human, got {ok_count}"
+        );
+
+        // 2. `SurfaceResult::NeedsHuman` with production constants (2s -> 5s) polls <= 1 time in 250ms.
+        let variant_calls = Arc::new(AtomicUsize::new(0));
+        let variant_calls_ref = variant_calls.clone();
+        run_remote_external_mailbox_watch_loop(
+            &host,
+            RemoteMailboxWatchTarget {
+                peer_host: "peer-needs-human-variant",
+                peer_id: &reg.peer_id,
+                remote_thread: &thread,
+                remote_input: &input,
+                after_seq: 0,
+                cfg: RemoteMailboxWatchConfig {
+                    max_total: Duration::from_millis(250),
+                    needs_human_initial_backoff: REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_INITIAL,
+                    needs_human_max_backoff: REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_MAX,
+                },
+            },
+            move |_cursor| {
+                let c = variant_calls_ref.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    SurfaceResult::NeedsHuman {
+                        handoff: crate::api::Handoff {
+                            handoff_id: "req_1".into(),
+                            kind: "approval".into(),
+                            title: "approval needed".into(),
+                            state: "pending".into(),
+                            expires_at: None,
+                            target_path: "thread.wait".into(),
+                        },
+                        next: None,
+                        cell_abort: None,
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(
+            variant_calls.load(Ordering::SeqCst),
+            1,
+            "production 2s..5s backoff must allow only 1 NeedsHuman poll in 250ms"
+        );
+
+        // 3. P2-3 Part B: 80-char `peer_host` remote auto-reply succeeds without hitting the
+        //    128-char clientRequestId limit or silently dropping the reply!
+        let long_host = "h".repeat(80);
+        let long_thread = ThreadId::new("thr_very_long_remote_thread_identifier_1234567890");
+        let long_input = InputId::new("in_very_long_remote_input_identifier_1234567890");
+        run_remote_external_mailbox_watch_loop(
+            &host,
+            RemoteMailboxWatchTarget {
+                peer_host: &long_host,
+                peer_id: &reg.peer_id,
+                remote_thread: &long_thread,
+                remote_input: &long_input,
+                after_seq: 0,
+                cfg: RemoteMailboxWatchConfig {
+                    max_total: Duration::from_secs(2),
+                    needs_human_initial_backoff: Duration::from_millis(50),
+                    needs_human_max_backoff: Duration::from_millis(100),
+                },
+            },
+            |_cursor| async {
+                SurfaceResult::ok(json!({
+                    "outcome": "replied",
+                    "replyText": "remote reply from 80-char peer host",
+                    "nextAfterSeq": 2,
+                }))
+            },
+        )
+        .await;
+        let page = host
+            .inner
+            .external_mailboxes
+            .read(
+                "tok_remote_w",
+                &reg.peer_id,
+                &reg.mailbox_token,
+                0,
+                Some(10),
+                MAILBOX_PAGE_MAX_BYTES,
+                crate::core::external_mailbox::now_unix_ms(),
+            )
+            .unwrap();
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.messages[0].from_host, long_host);
+        assert_eq!(page.messages[0].text, "remote reply from 80-char peer host");
+
+        // 4. Closing the mailbox causes the remote watch loop to exit early (well before 5s).
+        let close_calls = Arc::new(AtomicUsize::new(0));
+        let close_calls_ref = close_calls.clone();
+        let host_for_close = host.clone();
+        let peer_for_close = reg.peer_id.clone();
+        let tok_for_close = reg.mailbox_token.clone();
+        let started = tokio::time::Instant::now();
+        run_remote_external_mailbox_watch_loop(
+            &host,
+            RemoteMailboxWatchTarget {
+                peer_host: "peer-close-early",
+                peer_id: &reg.peer_id,
+                remote_thread: &thread,
+                remote_input: &input,
+                after_seq: 0,
+                cfg: RemoteMailboxWatchConfig {
+                    max_total: Duration::from_secs(5),
+                    needs_human_initial_backoff: Duration::from_millis(30),
+                    needs_human_max_backoff: Duration::from_millis(60),
+                },
+            },
+            move |_cursor| {
+                let c = close_calls_ref.clone();
+                let h = host_for_close.clone();
+                let p = peer_for_close.clone();
+                let t = tok_for_close.clone();
+                async move {
+                    if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let _ = h.inner.external_mailboxes.close(
+                            "tok_remote_w",
+                            &p,
+                            &t,
+                            crate::core::external_mailbox::now_unix_ms(),
+                        );
+                    }
+                    SurfaceResult::ok(json!({ "outcome": "needs_human" }))
+                }
+            },
+        )
+        .await;
+        assert_eq!(close_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "closed mailbox must terminate remote watcher promptly, elapsed={:?}",
+            started.elapsed()
+        );
+
+        // 5. After host.shutdown(), remote watch loop exits immediately with 0 polls.
+        let reg2 = host
+            .inner
+            .external_mailboxes
+            .register("tok_remote_w", Some("remote-w2"), None, Some(3600), now)
+            .unwrap();
+        host.shutdown().await;
+        let post_shutdown_calls = Arc::new(AtomicUsize::new(0));
+        let post_shutdown_ref = post_shutdown_calls.clone();
+        run_remote_external_mailbox_watch_loop(
+            &host,
+            RemoteMailboxWatchTarget {
+                peer_host: "peer-post-shutdown",
+                peer_id: &reg2.peer_id,
+                remote_thread: &thread,
+                remote_input: &input,
+                after_seq: 0,
+                cfg: RemoteMailboxWatchConfig {
+                    max_total: Duration::from_secs(2),
+                    needs_human_initial_backoff: Duration::from_millis(50),
+                    needs_human_max_backoff: Duration::from_millis(100),
+                },
+            },
+            move |_cursor| {
+                let c = post_shutdown_ref.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    SurfaceResult::ok(json!({ "outcome": "needs_human" }))
+                }
+            },
+        )
+        .await;
+        assert_eq!(post_shutdown_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn p1_5b_watch_for_external_mailbox_dedups_and_releases_on_shutdown() {
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use goat2_contracts::{InputId, RuntimeMode};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(LaneAStore::open(dir.path()).expect("open store").0);
+        let opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(opts, store, fake, stall).unwrap();
+
+        let thread = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Dedup Watch".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-test".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: dir.path().display().to_string(),
+                },
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+
+        let now = crate::core::external_mailbox::now_unix_ms();
+        let reg = host
+            .inner
+            .external_mailboxes
+            .register("tok_dedup_w", Some("dedup"), None, Some(3600), now)
+            .unwrap();
+        let input = InputId::new("in_dedup_1");
+
+        let tasks_before = host.tracked_tasks();
+        host.watch_for_external_mailbox(reg.peer_id.clone(), thread.id.clone(), input.clone(), 0);
+        assert_eq!(host.tracked_tasks(), tasks_before + 1);
+        assert_eq!(host.inner.external_mailboxes.active_watcher_count(), 1);
+
+        // Duplicate call for identical (peer_id, "local", thread, input) MUST NOT spawn a 2nd task!
+        host.watch_for_external_mailbox(reg.peer_id.clone(), thread.id.clone(), input.clone(), 0);
+        assert_eq!(host.tracked_tasks(), tasks_before + 1);
+        assert_eq!(host.inner.external_mailboxes.active_watcher_count(), 1);
+
+        host.shutdown().await;
+        // Wait briefly for aborted task to unwind and drop MailboxWatcherGuard.
+        for _ in 0..40 {
+            if host.inner.external_mailboxes.active_watcher_count() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(host.inner.external_mailboxes.active_watcher_count(), 0);
     }
 }

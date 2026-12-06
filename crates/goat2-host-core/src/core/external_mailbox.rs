@@ -8,13 +8,13 @@
 //! gives GOAT 2 threads a server-authorized `mailbox.send` return path.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use ring::rand::{SecureRandom, SystemRandom};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
@@ -45,6 +45,11 @@ pub const MAILBOX_READ_MAX_LIMIT: u32 = 50;
 pub const MAILBOX_WAIT_DEFAULT_MS: u64 = 20_000;
 pub const MAILBOX_WAIT_MAX_MS: u64 = 25_000;
 pub const MAILBOX_MAX_GLOBAL_WAITERS: usize = 64;
+pub const MAX_ACTIVE_MAILBOX_WATCHERS: usize = 128;
+
+pub const MAILBOX_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+const AUTO_VACUUM_MIGRATION_MAX_BYTES: i64 = 32 * 1024 * 1024;
+const SQLITE_BUSY_TIMEOUT_MS: i64 = 5_000;
 
 /// Response byte packing cap for `mailbox.read` / `mailbox.wait` so pages stay safely beneath
 /// Antigravity's 8 KiB MCP result budget while always returning at least 1 message if available.
@@ -98,6 +103,8 @@ CREATE TABLE IF NOT EXISTS external_mailbox_idempotency (
     PRIMARY KEY (from_thread_id, peer_id, client_request_id),
     FOREIGN KEY (peer_id) REFERENCES external_mailboxes(peer_id) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS idx_ext_mb_idem_peer_seq
+    ON external_mailbox_idempotency(peer_id, seq);
 "#;
 
 #[derive(Debug)]
@@ -160,6 +167,32 @@ impl Drop for WaiterGuard {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MailboxWatcherKey {
+    pub peer_id: String,
+    pub host_key: String,
+    pub thread_id: String,
+    pub input_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatcherAcquireRejection {
+    Duplicate,
+    CapacityReached,
+}
+
+pub struct MailboxWatcherGuard {
+    watchers: Arc<Mutex<HashSet<MailboxWatcherKey>>>,
+    key: MailboxWatcherKey,
+}
+
+impl Drop for MailboxWatcherGuard {
+    fn drop(&mut self) {
+        let mut guard = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
+        guard.remove(&self.key);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedPeerMeta {
     pub peer_id: String,
@@ -172,6 +205,8 @@ pub struct VerifiedPeerMeta {
 pub struct ExternalMailboxStore {
     conn: Arc<Mutex<Connection>>,
     waiters: Arc<Mutex<WaiterState>>,
+    watchers: Arc<Mutex<HashSet<MailboxWatcherKey>>>,
+    db_path: Option<Arc<PathBuf>>,
 }
 
 impl std::fmt::Debug for ExternalMailboxStore {
@@ -182,41 +217,99 @@ impl std::fmt::Debug for ExternalMailboxStore {
 }
 
 impl ExternalMailboxStore {
-    /// Open or create `<data_dir>/external_mailboxes.sqlite` with WAL, foreign keys, and `0o600`
-    /// permissions on Unix.
+    /// Open or create `<data_dir>/external_mailboxes.sqlite` with symlink refusal,
+    /// `SQLITE_OPEN_NOFOLLOW`, `0o600` permissions on `.sqlite`/`-wal`/`-shm`, incremental
+    /// `auto_vacuum`, bounded WAL `journal_size_limit`, and foreign keys.
     pub fn open(path: &Path) -> Result<Self, MailboxError> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                builder.mode(0o700);
+            }
+            builder
+                .create(parent)
                 .map_err(|e| MailboxError::Internal(format!("create mailbox dir: {e}")))?;
         }
-        let conn = Connection::open(path)
-            .map_err(|e| MailboxError::Internal(format!("open mailbox db: {e}")))?;
+        // SQLITE_OPEN_NOFOLLOW refuses a symlink anywhere in the path, and macOS system paths
+        // such as /var -> /private/var are symlinks: canonicalize the parent directory once while
+        // keeping the target DB and sidecar paths strictly non-symlink/regular files.
+        let resolved;
+        let db_path: &Path = match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+                resolved = std::fs::canonicalize(parent)
+                    .map_err(|e| MailboxError::Internal(format!("canonicalize mailbox dir: {e}")))?
+                    .join(name);
+                &resolved
+            }
+            _ => path,
+        };
+        ensure_not_symlink_or_special(db_path)?;
+        ensure_not_symlink_or_special(&sidecar_path(db_path, "-wal"))?;
+        ensure_not_symlink_or_special(&sidecar_path(db_path, "-shm"))?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt as _;
+            if matches!(
+                std::fs::symlink_metadata(db_path),
+                Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
+            ) {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(db_path)
+                {
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        ensure_not_symlink_or_special(db_path)?;
+                    }
+                    Err(err) => {
+                        return Err(MailboxError::Internal(format!("create mailbox db: {err}")));
+                    }
+                }
+            }
+            restrict_file_0600(db_path)?;
         }
-        Self::init_connection(conn)
+        let open_flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let conn = Connection::open_with_flags(db_path, open_flags)
+            .map_err(|e| MailboxError::Internal(format!("open mailbox db: {e}")))?;
+        let store = Self::init_connection(conn, Some(db_path.to_path_buf()))?;
+        harden_sqlite_files(db_path)?;
+        Ok(store)
     }
 
     /// Open an in-memory SQLite mailbox store (for unit tests without filesystem overhead).
     pub fn open_in_memory() -> Result<Self, MailboxError> {
         let conn = Connection::open_in_memory()
             .map_err(|e| MailboxError::Internal(format!("open in-memory mailbox db: {e}")))?;
-        Self::init_connection(conn)
+        Self::init_connection(conn, None)
     }
 
-    fn init_connection(conn: Connection) -> Result<Self, MailboxError> {
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| MailboxError::Internal(format!("mailbox WAL pragma: {e}")))?;
-        conn.pragma_update(None, "synchronous", "NORMAL")
-            .map_err(|e| MailboxError::Internal(format!("mailbox sync pragma: {e}")))?;
-        conn.pragma_update(None, "busy_timeout", 5000_i64)
+    fn init_connection(conn: Connection, db_path: Option<PathBuf>) -> Result<Self, MailboxError> {
+        conn.pragma_update(None, "busy_timeout", SQLITE_BUSY_TIMEOUT_MS)
             .map_err(|e| MailboxError::Internal(format!("mailbox busy_timeout: {e}")))?;
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(|e| MailboxError::Internal(format!("mailbox foreign_keys: {e}")))?;
+        if db_path.is_some() {
+            // Must be configured before journal_mode = WAL or table creation on a brand-new DB.
+            configure_auto_vacuum(&conn)
+                .map_err(|e| MailboxError::Internal(format!("mailbox auto_vacuum pragma: {e}")))?;
+            conn.pragma_update(None, "journal_mode", "WAL")
+                .map_err(|e| MailboxError::Internal(format!("mailbox WAL pragma: {e}")))?;
+            conn.pragma_update(None, "journal_size_limit", MAILBOX_JOURNAL_SIZE_LIMIT_BYTES)
+                .map_err(|e| {
+                    MailboxError::Internal(format!("mailbox journal_size_limit pragma: {e}"))
+                })?;
+            conn.pragma_update(None, "synchronous", "NORMAL")
+                .map_err(|e| MailboxError::Internal(format!("mailbox sync pragma: {e}")))?;
+        }
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| MailboxError::Internal(format!("mailbox schema init: {e}")))?;
         conn.pragma_update(None, "user_version", 1_i64)
@@ -224,7 +317,202 @@ impl ExternalMailboxStore {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             waiters: Arc::new(Mutex::new(WaiterState::default())),
+            watchers: Arc::new(Mutex::new(HashSet::new())),
+            db_path: db_path.map(Arc::new),
         })
+    }
+
+    fn harden_sidecars_best_effort(&self) {
+        if let Some(ref path) = self.db_path {
+            let _ = harden_sqlite_files(path);
+        }
+    }
+
+    /// Acquire an RAII watcher slot deduplicated by `(peer_id, host_key, thread_id, input_id)`
+    /// and capped globally at `MAX_ACTIVE_MAILBOX_WATCHERS`.
+    pub fn acquire_watcher(
+        &self,
+        peer_id: impl Into<String>,
+        host_key: impl Into<String>,
+        thread_id: impl Into<String>,
+        input_id: impl Into<String>,
+    ) -> Result<MailboxWatcherGuard, WatcherAcquireRejection> {
+        let key = MailboxWatcherKey {
+            peer_id: peer_id.into(),
+            host_key: host_key.into(),
+            thread_id: thread_id.into(),
+            input_id: input_id.into(),
+        };
+        let mut guard = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.contains(&key) {
+            return Err(WatcherAcquireRejection::Duplicate);
+        }
+        if guard.len() >= MAX_ACTIVE_MAILBOX_WATCHERS {
+            return Err(WatcherAcquireRejection::CapacityReached);
+        }
+        guard.insert(key.clone());
+        Ok(MailboxWatcherGuard {
+            watchers: self.watchers.clone(),
+            key,
+        })
+    }
+
+    /// Number of currently tracked active external mailbox watchers.
+    pub fn active_watcher_count(&self) -> usize {
+        self.watchers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len()
+    }
+
+    /// Returns `true` if `peer_id` exists and has not expired at `now_ms`.
+    pub fn has_live_peer(&self, peer_id: &str, now_ms: i64) -> Result<bool, MailboxError> {
+        let peer_id = peer_id.trim();
+        if !is_valid_peer_id(peer_id) {
+            return Ok(false);
+        }
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM external_mailboxes WHERE peer_id = ?1 AND expires_at_ms > ?2",
+                params![peer_id, now_ms],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| MailboxError::Internal(format!("check live mailbox: {e}")))?;
+        Ok(exists.is_some())
+    }
+
+    pub async fn has_live_peer_async(
+        &self,
+        peer_id: String,
+        now_ms: i64,
+    ) -> Result<bool, MailboxError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.has_live_peer(&peer_id, now_ms))
+            .await
+            .map_err(|e| MailboxError::Internal(format!("mailbox blocking task failed: {e}")))?
+    }
+
+    pub async fn register_async(
+        &self,
+        token_id: String,
+        label: Option<String>,
+        session_hint: Option<String>,
+        ttl_sec: Option<u64>,
+        now_ms: i64,
+    ) -> Result<MailboxRegisterResult, MailboxError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            store.register(
+                &token_id,
+                label.as_deref(),
+                session_hint.as_deref(),
+                ttl_sec,
+                now_ms,
+            )
+        })
+        .await
+        .map_err(|e| MailboxError::Internal(format!("mailbox blocking task failed: {e}")))?
+    }
+
+    pub async fn verify_peer_for_token_async(
+        &self,
+        token_id: String,
+        peer_id: String,
+        now_ms: i64,
+    ) -> Result<VerifiedPeerMeta, MailboxError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            store.verify_peer_for_token(&token_id, &peer_id, now_ms)
+        })
+        .await
+        .map_err(|e| MailboxError::Internal(format!("mailbox blocking task failed: {e}")))?
+    }
+
+    pub async fn grant_reply_async(
+        &self,
+        target_thread_id: String,
+        peer_id: String,
+        now_ms: i64,
+    ) -> Result<(), MailboxError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.grant_reply(&target_thread_id, &peer_id, now_ms))
+            .await
+            .map_err(|e| MailboxError::Internal(format!("mailbox blocking task failed: {e}")))?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_async(
+        &self,
+        peer_id: String,
+        from_thread_id: String,
+        from_host: String,
+        kind: MailboxMessageKind,
+        text: String,
+        in_reply_to_input_id: Option<String>,
+        client_request_id: Option<String>,
+        require_grant_for_threads: Option<Vec<String>>,
+        now_ms: i64,
+    ) -> Result<MailboxSendResult, MailboxError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            store.send(
+                &peer_id,
+                &from_thread_id,
+                &from_host,
+                kind,
+                &text,
+                in_reply_to_input_id.as_deref(),
+                client_request_id.as_deref(),
+                require_grant_for_threads.as_deref(),
+                now_ms,
+            )
+        })
+        .await
+        .map_err(|e| MailboxError::Internal(format!("mailbox blocking task failed: {e}")))?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn read_async(
+        &self,
+        token_id: String,
+        peer_id: String,
+        mailbox_token: String,
+        after_seq: u64,
+        limit: Option<u32>,
+        max_page_bytes: usize,
+        now_ms: i64,
+    ) -> Result<MailboxReadResult, MailboxError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            store.read(
+                &token_id,
+                &peer_id,
+                &mailbox_token,
+                after_seq,
+                limit,
+                max_page_bytes,
+                now_ms,
+            )
+        })
+        .await
+        .map_err(|e| MailboxError::Internal(format!("mailbox blocking task failed: {e}")))?
+    }
+
+    pub async fn close_async(
+        &self,
+        token_id: String,
+        peer_id: String,
+        mailbox_token: String,
+        now_ms: i64,
+    ) -> Result<MailboxCloseResult, MailboxError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            store.close(&token_id, &peer_id, &mailbox_token, now_ms)
+        })
+        .await
+        .map_err(|e| MailboxError::Internal(format!("mailbox blocking task failed: {e}")))?
     }
 
     /// Register a new capability-bound mailbox owned by `token_id`.
@@ -310,6 +598,8 @@ impl ExternalMailboxStore {
 
         tx.commit()
             .map_err(|e| MailboxError::Internal(format!("commit register tx: {e}")))?;
+        drop(conn);
+        self.harden_sidecars_best_effort();
 
         Ok(MailboxRegisterResult {
             peer_id,
@@ -589,6 +879,15 @@ impl ExternalMailboxStore {
             )
             .map_err(|e| MailboxError::Internal(format!("update mailbox counters: {e}")))?;
 
+            if oldest_retained_seq > 1 {
+                tx.execute(
+                    "DELETE FROM external_mailbox_idempotency
+                     WHERE peer_id = ?1 AND seq < ?2",
+                    params![peer_id, oldest_retained_seq],
+                )
+                .map_err(|e| MailboxError::Internal(format!("prune mailbox idempotency: {e}")))?;
+            }
+
             if let Some(crid) = clean_crid {
                 tx.execute(
                     "INSERT INTO external_mailbox_idempotency (
@@ -617,6 +916,7 @@ impl ExternalMailboxStore {
             }
         };
 
+        self.harden_sidecars_best_effort();
         self.notify_peer(peer_id);
         Ok(result)
     }
@@ -737,16 +1037,19 @@ impl ExternalMailboxStore {
         }
 
         // Authenticate BEFORE acquiring a waiter slot so an unauthenticated caller can never hold
-        // or DOS another session's single waiter slot!
-        let initial = self.read(
-            token_id,
-            peer_id,
-            mailbox_token,
-            after_seq,
-            limit,
-            max_page_bytes,
-            now_fn(),
-        )?;
+        // or DOS another session's single waiter slot! Offload SQLite via spawn_blocking so
+        // BEGIN IMMEDIATE / busy_timeout never stalls Tokio worker threads.
+        let initial = self
+            .read_async(
+                token_id.to_owned(),
+                peer_id.to_owned(),
+                mailbox_token.to_owned(),
+                after_seq,
+                limit,
+                max_page_bytes,
+                now_fn(),
+            )
+            .await?;
         if !initial.messages.is_empty() {
             return Ok(MailboxWaitResult {
                 status: "delivered".into(),
@@ -763,22 +1066,24 @@ impl ExternalMailboxStore {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
 
         loop {
-            // Pin and register `notified` BEFORE `self.read(...)` so a concurrent `send()` or
-            // `close()` calling `Notify::notify_waiters()` between `read()` and `.await` is never
-            // lost (P1-B5-1).
+            // Pin and register `notified` BEFORE `self.read_async(...)` so a concurrent `send()`
+            // or `close()` calling `Notify::notify_waiters()` between `read_async()` and `.await`
+            // is never lost (P1-B5-1).
             let notified = notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            let page = self.read(
-                token_id,
-                peer_id,
-                mailbox_token,
-                after_seq,
-                limit,
-                max_page_bytes,
-                now_fn(),
-            )?;
+            let page = self
+                .read_async(
+                    token_id.to_owned(),
+                    peer_id.to_owned(),
+                    mailbox_token.to_owned(),
+                    after_seq,
+                    limit,
+                    max_page_bytes,
+                    now_fn(),
+                )
+                .await?;
             if !page.messages.is_empty() {
                 return Ok(MailboxWaitResult {
                     status: "delivered".into(),
@@ -885,6 +1190,92 @@ impl ExternalMailboxStore {
             n.notify_waiters();
         }
     }
+}
+
+/// Compute a deterministic, fixed-length (43-byte) `clientRequestId` for auto-mirrored replies so
+/// long `peer_host`, `thread_id`, or `input_id` values never exceed
+/// `MAILBOX_MAX_CLIENT_REQUEST_ID_CHARS` (128).
+pub fn auto_reply_dedup_key(host_key: &str, thread_id: &str, input_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"auto_reply:v1\0");
+    hasher.update(host_key.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(thread_id.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(input_id.as_bytes());
+    let digest = hasher.finalize();
+    let sha256_hex = hex_lower(&digest);
+    format!("auto_reply:{}", &sha256_hex[..32])
+}
+
+fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn ensure_not_symlink_or_special(path: &Path) -> Result<(), MailboxError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(()),
+        Ok(_) => Err(MailboxError::Internal(format!(
+            "mailbox db path must be a regular file (symlinks and special files are refused): {}",
+            path.display()
+        ))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(MailboxError::Internal(format!(
+            "stat mailbox db path {}: {err}",
+            path.display()
+        ))),
+    }
+}
+
+#[cfg(unix)]
+fn restrict_file_0600(path: &Path) -> Result<(), MailboxError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    ensure_not_symlink_or_special(path)?;
+    match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(MailboxError::Internal(format!(
+            "chmod 0600 mailbox file {}: {err}",
+            path.display()
+        ))),
+    }
+}
+
+fn harden_sqlite_files(db_path: &Path) -> Result<(), MailboxError> {
+    #[cfg(unix)]
+    {
+        restrict_file_0600(db_path)?;
+        restrict_file_0600(&sidecar_path(db_path, "-wal"))?;
+        restrict_file_0600(&sidecar_path(db_path, "-shm"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = db_path;
+    }
+    Ok(())
+}
+
+fn configure_auto_vacuum(conn: &Connection) -> rusqlite::Result<()> {
+    let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    let current: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+    if current == 2 {
+        return Ok(());
+    }
+    if page_count == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        return Ok(());
+    }
+    let page_size: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+    let db_bytes = page_count.saturating_mul(page_size);
+    if db_bytes <= AUTO_VACUUM_MIGRATION_MAX_BYTES {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let _ = conn.pragma_update(None, "auto_vacuum", "INCREMENTAL");
+        let _ = conn.execute_batch("VACUUM;");
+        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS as u64));
+    }
+    Ok(())
 }
 
 pub fn now_unix_ms() -> i64 {
@@ -1056,4 +1447,420 @@ fn hex_lower(bytes: &[u8]) -> String {
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
     out
+}
+
+#[cfg(test)]
+mod w8_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn p2_3a_idempotency_rows_stay_bounded_after_500_unique_client_request_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join(MAILBOX_DB_FILENAME);
+        let store = ExternalMailboxStore::open(&db_path).unwrap();
+        let now = 1_796_000_000_000_i64;
+
+        let reg = store
+            .register("tok_idem_prune", Some("prune"), None, None, now)
+            .unwrap();
+        store.grant_reply("thr_prune", &reg.peer_id, now).unwrap();
+
+        for i in 1..=500u64 {
+            let sent = store
+                .send(
+                    &reg.peer_id,
+                    "thr_prune",
+                    "local",
+                    MailboxMessageKind::Progress,
+                    &format!("payload-{i}"),
+                    None,
+                    Some(&format!("crid-{i}")),
+                    Some(&["thr_prune".to_owned()]),
+                    now + i as i64,
+                )
+                .unwrap();
+            assert_eq!(sent.seq, i);
+            assert!(!sent.deduplicated);
+        }
+
+        // Most recent key must still deduplicate.
+        let dup = store
+            .send(
+                &reg.peer_id,
+                "thr_prune",
+                "local",
+                MailboxMessageKind::Progress,
+                "payload-500",
+                None,
+                Some("crid-500"),
+                Some(&["thr_prune".to_owned()]),
+                now + 600,
+            )
+            .unwrap();
+        assert!(dup.deduplicated);
+        assert_eq!(dup.seq, 500);
+
+        let idem_count: i64 = {
+            let conn = store.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT COUNT(*) FROM external_mailbox_idempotency WHERE peer_id = ?1",
+                params![&reg.peer_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert!(
+            (idem_count as usize) <= MAILBOX_MAX_MESSAGES,
+            "expected external_mailbox_idempotency to stay <= {MAILBOX_MAX_MESSAGES} rows after 500 sends, got {idem_count}"
+        );
+    }
+
+    #[test]
+    fn p2_4a_sqlite_refuses_symlinks_hardens_0600_and_sets_wal_pragmas() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join(MAILBOX_DB_FILENAME);
+        let store = ExternalMailboxStore::open(&db_path).unwrap();
+        let now = 1_796_000_000_000_i64;
+        // Write once so WAL and SHM sidecars are materialized on disk.
+        let _ = store
+            .register("tok_hard", Some("hard"), None, None, now)
+            .unwrap();
+
+        {
+            let conn = store.conn.lock().unwrap();
+            let auto_vacuum: i64 = conn
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                auto_vacuum, 2,
+                "expected PRAGMA auto_vacuum = INCREMENTAL (2), got {auto_vacuum}"
+            );
+            let journal_size_limit: i64 = conn
+                .pragma_query_value(None, "journal_size_limit", |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                journal_size_limit, 67_108_864,
+                "expected PRAGMA journal_size_limit = 67108864, got {journal_size_limit}"
+            );
+            let journal_mode: String = conn
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for suffix in ["", "-wal", "-shm"] {
+                let mut os = db_path.as_os_str().to_os_string();
+                os.push(suffix);
+                let p = std::path::PathBuf::from(os);
+                assert!(
+                    p.exists(),
+                    "expected SQLite file {} to exist after WAL write",
+                    p.display()
+                );
+                let mode = std::fs::symlink_metadata(&p).unwrap().permissions().mode() & 0o777;
+                assert_eq!(
+                    mode,
+                    0o600,
+                    "expected {} permissions to be 0600, got {:04o}",
+                    p.display(),
+                    mode
+                );
+            }
+        }
+        drop(store);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            // 1. Refuse symlink at .sqlite
+            let sym_dir = tempfile::tempdir().unwrap();
+            let real_target = sym_dir.path().join("target.sqlite");
+            std::fs::write(&real_target, b"").unwrap();
+            let sym_db = sym_dir.path().join(MAILBOX_DB_FILENAME);
+            symlink(&real_target, &sym_db).unwrap();
+            assert!(
+                ExternalMailboxStore::open(&sym_db).is_err(),
+                "ExternalMailboxStore::open must refuse a symlinked .sqlite path"
+            );
+
+            // 2. Refuse symlink at -wal
+            let wal_dir = tempfile::tempdir().unwrap();
+            let wal_db = wal_dir.path().join(MAILBOX_DB_FILENAME);
+            let wal_target = wal_dir.path().join("evil-wal");
+            std::fs::write(&wal_target, b"").unwrap();
+            let mut wal_os = wal_db.as_os_str().to_os_string();
+            wal_os.push("-wal");
+            symlink(&wal_target, std::path::PathBuf::from(wal_os)).unwrap();
+            assert!(
+                ExternalMailboxStore::open(&wal_db).is_err(),
+                "ExternalMailboxStore::open must refuse a symlinked -wal sidecar"
+            );
+
+            // 3. Refuse symlink at -shm
+            let shm_dir = tempfile::tempdir().unwrap();
+            let shm_db = shm_dir.path().join(MAILBOX_DB_FILENAME);
+            let shm_target = shm_dir.path().join("evil-shm");
+            std::fs::write(&shm_target, b"").unwrap();
+            let mut shm_os = shm_db.as_os_str().to_os_string();
+            shm_os.push("-shm");
+            symlink(&shm_target, std::path::PathBuf::from(shm_os)).unwrap();
+            assert!(
+                ExternalMailboxStore::open(&shm_db).is_err(),
+                "ExternalMailboxStore::open must refuse a symlinked -shm sidecar"
+            );
+
+            // 4. Refuse broken (dangling) symlink at .sqlite
+            let dangling_dir = tempfile::tempdir().unwrap();
+            let dangling_db = dangling_dir.path().join(MAILBOX_DB_FILENAME);
+            symlink(dangling_dir.path().join("does-not-exist"), &dangling_db).unwrap();
+            assert!(
+                ExternalMailboxStore::open(&dangling_db).is_err(),
+                "ExternalMailboxStore::open must refuse a dangling symlink"
+            );
+        }
+
+        // 5. Legacy DB with auto_vacuum = NONE (0) migrates cleanly to INCREMENTAL (2).
+        let legacy_dir = tempfile::tempdir().unwrap();
+        let legacy_db = legacy_dir.path().join(MAILBOX_DB_FILENAME);
+        {
+            let raw = Connection::open(&legacy_db).unwrap();
+            raw.execute_batch(
+                "PRAGMA auto_vacuum = NONE; CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);",
+            )
+            .unwrap();
+            let before: i64 = raw
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .unwrap();
+            assert_eq!(before, 0);
+        }
+        let migrated = ExternalMailboxStore::open(&legacy_db).unwrap();
+        let after: i64 = {
+            let conn = migrated.conn.lock().unwrap();
+            conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(
+            after, 2,
+            "legacy DB with auto_vacuum=NONE must migrate to INCREMENTAL (2)"
+        );
+    }
+
+    #[test]
+    fn p1_5b_watcher_dedup_global_cap_and_raii_drop() {
+        let store = ExternalMailboxStore::open_in_memory().unwrap();
+        let g1 = store
+            .acquire_watcher("ext:tok:0123456789abcdef", "local", "thr_1", "in_1")
+            .unwrap();
+        assert_eq!(store.active_watcher_count(), 1);
+
+        // Exact duplicate key must be rejected.
+        assert_eq!(
+            store
+                .acquire_watcher("ext:tok:0123456789abcdef", "local", "thr_1", "in_1")
+                .err(),
+            Some(WatcherAcquireRejection::Duplicate)
+        );
+        assert_eq!(store.active_watcher_count(), 1);
+
+        // Distinct host_key is allowed.
+        let mut guards = vec![g1];
+        for i in 1..MAX_ACTIVE_MAILBOX_WATCHERS {
+            let g = store
+                .acquire_watcher(
+                    "ext:tok:0123456789abcdef",
+                    format!("peer-{i}"),
+                    "thr_1",
+                    "in_1",
+                )
+                .expect("under cap");
+            guards.push(g);
+        }
+        assert_eq!(store.active_watcher_count(), MAX_ACTIVE_MAILBOX_WATCHERS);
+
+        // Cap exceeded -> CapacityReached.
+        assert_eq!(
+            store
+                .acquire_watcher("ext:tok:0123456789abcdef", "peer-overflow", "thr_1", "in_1")
+                .err(),
+            Some(WatcherAcquireRejection::CapacityReached)
+        );
+
+        // Dropping one RAII guard frees a slot immediately.
+        guards.pop();
+        assert_eq!(
+            store.active_watcher_count(),
+            MAX_ACTIVE_MAILBOX_WATCHERS - 1
+        );
+        let replacement = store
+            .acquire_watcher(
+                "ext:tok:0123456789abcdef",
+                "peer-after-drop",
+                "thr_1",
+                "in_1",
+            )
+            .expect("slot freed after RAII drop");
+        assert_eq!(store.active_watcher_count(), MAX_ACTIVE_MAILBOX_WATCHERS);
+        drop(replacement);
+        drop(guards);
+        assert_eq!(store.active_watcher_count(), 0);
+    }
+
+    #[test]
+    fn p2_3b_auto_reply_dedup_key_fixed_length_collision_safe_and_long_peer_host() {
+        let long_host = "h".repeat(80);
+        let k1 = auto_reply_dedup_key(
+            &long_host,
+            "thr_long_id_1234567890",
+            "in_long_id_1234567890",
+        );
+        let k2 = auto_reply_dedup_key(
+            &long_host,
+            "thr_long_id_1234567890",
+            "in_long_id_1234567890",
+        );
+        assert_eq!(k1, k2);
+        assert_eq!(k1.len(), 43);
+        assert!(k1.starts_with("auto_reply:"));
+        assert!(k1.len() <= MAILBOX_MAX_CLIENT_REQUEST_ID_CHARS);
+
+        // Null-delimited hashing avoids colon-boundary ambiguity collisions.
+        assert_ne!(
+            auto_reply_dedup_key("a:b", "c", "d"),
+            auto_reply_dedup_key("a", "b:c", "d")
+        );
+
+        let store = ExternalMailboxStore::open_in_memory().unwrap();
+        let now = 1_796_000_000_000_i64;
+        let reg = store
+            .register("tok_long_host", Some("long"), None, None, now)
+            .unwrap();
+        let first = store
+            .send(
+                &reg.peer_id,
+                "thr_long_id_1234567890",
+                &long_host,
+                MailboxMessageKind::Reply,
+                "hello from 80-char host",
+                Some("in_long_id_1234567890"),
+                Some(&k1),
+                None,
+                now + 10,
+            )
+            .unwrap();
+        assert!(!first.deduplicated);
+        let replay = store
+            .send(
+                &reg.peer_id,
+                "thr_long_id_1234567890",
+                &long_host,
+                MailboxMessageKind::Reply,
+                "hello from 80-char host",
+                Some("in_long_id_1234567890"),
+                Some(&k1),
+                None,
+                now + 20,
+            )
+            .unwrap();
+        assert!(replay.deduplicated);
+        assert_eq!(replay.seq, first.seq);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn p2_4b_spawn_blocking_offloads_wait_and_read_async_without_stalling_tokio_workers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let store = Arc::new(ExternalMailboxStore::open_in_memory().unwrap());
+        let now = 1_796_000_000_000_i64;
+        let reg = store
+            .register("tok_offload", Some("offload"), None, None, now)
+            .unwrap();
+        store
+            .send(
+                &reg.peer_id,
+                "thr_1",
+                "local",
+                MailboxMessageKind::Reply,
+                "ready",
+                None,
+                None,
+                None,
+                now + 1,
+            )
+            .unwrap();
+
+        // Hold the SQLite mutex from an OS thread for 250ms so any caller invoking SQLite on a
+        // Tokio worker thread would stall that worker; spawn_blocking keeps Tokio workers free!
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let conn_for_blocker = store.conn.clone();
+        let blocker = std::thread::spawn(move || {
+            let _guard = conn_for_blocker.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+        });
+        locked_rx.recv().unwrap();
+
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let ticks_ref = ticks.clone();
+        let ticker = tokio::spawn(async move {
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                ticks_ref.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        // Launch 2 concurrent wait/read_async calls equal to the total number of Tokio workers (2).
+        // If SQLite ran synchronously on Tokio workers, both workers would block and `ticker`
+        // would starve until the 250ms OS lock cleared!
+        let s1 = store.clone();
+        let s2 = store.clone();
+        let p1 = reg.peer_id.clone();
+        let t1 = reg.mailbox_token.clone();
+        let p2 = reg.peer_id.clone();
+        let t2 = reg.mailbox_token.clone();
+        let f1 = tokio::spawn(async move {
+            s1.wait(
+                "tok_offload",
+                &p1,
+                &t1,
+                0,
+                Some(2_000),
+                None,
+                MAILBOX_PAGE_MAX_BYTES,
+                move || now + 5,
+            )
+            .await
+            .unwrap()
+        });
+        let f2 = tokio::spawn(async move {
+            s2.read_async(
+                "tok_offload".to_owned(),
+                p2,
+                t2,
+                0,
+                None,
+                MAILBOX_PAGE_MAX_BYTES,
+                now + 5,
+            )
+            .await
+            .unwrap()
+        });
+
+        let tick_start = tokio::time::Instant::now();
+        ticker.await.unwrap();
+        let tick_elapsed = tick_start.elapsed();
+        assert_eq!(ticks.load(Ordering::SeqCst), 5);
+        assert!(
+            tick_elapsed < Duration::from_millis(200),
+            "Tokio workers stalled behind blocked SQLite mutex (ticker took {tick_elapsed:?})"
+        );
+
+        let (w_res, r_res) = tokio::join!(f1, f2);
+        blocker.join().unwrap();
+        assert_eq!(w_res.unwrap().status, "delivered");
+        assert_eq!(r_res.unwrap().messages.len(), 1);
+    }
 }
