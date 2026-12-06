@@ -269,26 +269,50 @@ export interface ChatMarkdownContextReference {
 const EMPTY_MARKDOWN_SKILLS: ReadonlyArray<ServerProviderSkill> = [];
 const EMPTY_REMARK_PLUGINS: NonNullable<ReactMarkdownOptions["remarkPlugins"]> = [];
 // Heading ids are added after sanitizing, which would prefix them a second time.
+type LiveHtmlHastNode = {
+  type?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: LiveHtmlHastNode[];
+};
+
+function isLiveHtmlPreNode(node: LiveHtmlHastNode): boolean {
+  if (node.tagName !== "pre") return false;
+  const code = node.children?.find((child) => child.type === "element" && child.tagName === "code");
+  const className = code?.properties?.className;
+  const classes = Array.isArray(className) ? className : typeof className === "string" ? [className] : [];
+  return classes.some((cls) => typeof cls === "string" && extractFenceLanguage(cls) === "live-html");
+}
+
+// GOAT 2: a live-html visual's id keys its height slot in the shared WidgetViewportLru. Timeline rows key it by their
+// message (streamingId). A document with a visual scope (ChatMarkdownVisualScopeContext: a file preview, a PR
+// description, a plan card) keys it by that scope and the parsed AST ordinal among actual live-html <pre><code>
+// blocks (single O(N) HAST pass, immune to fence-like prose or other code blocks), so edits keep the id and iframe.
+function rehypeLiveHtmlOrdinals() {
+  return (tree: LiveHtmlHastNode) => {
+    let ordinal = 0;
+    const visit = (node: LiveHtmlHastNode): void => {
+      if (isLiveHtmlPreNode(node)) {
+        node.properties = { ...node.properties, "data-live-html-ordinal": String(ordinal++) };
+        return;
+      }
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+  };
+}
+
 const CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS = [
   ...CHAT_MARKDOWN_REHYPE_PLUGINS,
   rehypeHeadingIds,
   rehypeTextDirection,
+  rehypeLiveHtmlOrdinals,
 ] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
 const CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS = [
   rehypeHeadingIds,
   rehypeTextDirection,
+  rehypeLiveHtmlOrdinals,
 ] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
-
-// GOAT 2: a live-html visual's id keys its height slot in the shared WidgetViewportLru. Timeline rows key it by their
-// message (streamingId). A document with a visual scope (ChatMarkdownVisualScopeContext: a file preview, a PR
-// description) keys it by that scope and the fence's ordinal among live-html fences, so edits to the prose or to the
-// visual keep its id (and its iframe) while the same text in another pane gets another id. Every fence opening counts,
-// so a later fence's ordinal is always larger than an earlier one's.
-const LIVE_HTML_FENCE_OPENING = /(?:`{3,}|~{3,})[ \t]*live-html(?![\w-])/g;
-
-function liveHtmlFenceOrdinal(text: string, offset: number): number {
-  return text.slice(0, offset).match(LIVE_HTML_FENCE_OPENING)?.length ?? 0;
-}
 
 function markdownUrlTransform(href: string) {
   if (parseAssistantCitationHref(href)) return href;
@@ -1505,12 +1529,14 @@ const CHAT_MARKDOWN_COMPONENTS = {
       const { mode, title, compact } = parseLiveHtmlFenceMeta(fenceMeta);
       const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
       const offset = node?.position?.start.offset ?? 0;
+      const parsedOrdinal = node?.properties?.["data-live-html-ordinal"];
+      const visualOrdinal = typeof parsedOrdinal === "string" ? parsedOrdinal : String(offset);
       const visualScope = streamingId === undefined ? use(ChatMarkdownVisualScopeContext) : undefined;
       const visualId =
         streamingId !== undefined
           ? `live-html:${streamingId}:${blockIndex}:${offset}`
           : visualScope !== undefined
-            ? `live-html:${visualScope}:${blockIndex}:f${liveHtmlFenceOrdinal(text, offset)}`
+            ? `live-html:${visualScope}:${blockIndex}:f${visualOrdinal}`
             : `live-html:${threadRef?.threadId ?? "inline"}:${blockIndex}:${offset}`;
       return (
         <RenderErrorBoundary

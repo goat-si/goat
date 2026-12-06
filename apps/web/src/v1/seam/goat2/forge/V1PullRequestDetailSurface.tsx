@@ -73,6 +73,7 @@ import {
 } from "./pullRequestPresentation.tsx";
 
 export interface V1PullRequestDetailSurfaceProps {
+  readonly surfaceId?: string | undefined;
   readonly threadId: string | null;
   readonly cwd: string | null;
   readonly reference: PullRequestRef;
@@ -96,6 +97,7 @@ function supportsAtVersion(port: ForgePort, version: number, method: PrActionMet
 }
 
 export function V1PullRequestDetailSurface({
+  surfaceId,
   threadId,
   cwd,
   reference,
@@ -474,7 +476,7 @@ export function V1PullRequestDetailSurface({
                       lineBreaks
                       headingLevelOffset={3}
                       className="text-xs leading-relaxed"
-                      visualScopeKey={`pr:${actionScopeKey}`}
+                      visualScopeKey={`pr:${surfaceId ?? "main"}:${actionScopeKey}`}
                     />
                   </div>
                 ) : (

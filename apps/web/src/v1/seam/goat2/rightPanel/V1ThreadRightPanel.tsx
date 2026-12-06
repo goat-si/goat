@@ -788,6 +788,7 @@ function PresentRightPanel(
     // P3-G / S12: the Pull Request detail tab (Summary / Guide / Timeline / Code, gated on host forge capability).
     <V1PullRequestDetailSurface
       key={`${scopedThreadKey(ref)}:${activeSurface.id}:${props.cwd ?? ""}`}
+      surfaceId={activeSurface.id}
       threadId={props.threadId}
       cwd={props.cwd}
       reference={{

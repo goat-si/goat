@@ -95,20 +95,46 @@ describe("live-html visual ids", () => {
     expect(lru.getCachedHeight(leftId!)).toBe(320);
   });
 
-  it("keeps the id and the mounted frame through edits to the prose and to the visual", async () => {
+  it("keeps the id, mounted frame, and iframe through edits to prose, fake fence text, and visual html", async () => {
     const preview = await mount(PLAN, { scope: "files:thr-visual-ids:tab-1:docs/plan.md" });
     const [frame] = frames(preview.host);
+    const iframeBefore = preview.host.querySelector("iframe");
+    expect(iframeBefore).not.toBeNull();
     const [id] = ids(preview.host);
-    const edits = [
-      doc("# Plan\n\nA new paragraph above the visual.", "<div class='card'>alpha</div>", "Closing words."),
-      doc("# Plan\n\nA new paragraph above the visual.", "<div class='card'>alpha</div>", "Different closing words."),
-      doc("# Plan\n\nA new paragraph above the visual.", "<div class='card'>alpha, edited</div><p>more</p>", "Different closing words."),
+    const sameStructureEdits = [
+      doc("# Plan — Intro: the literal ```live-html is mentioned here.", "<div class='card'>alpha</div>", "Closing words."),
+      doc("# Plan — Intro: the literal ```live-html is mentioned here.", "<div class='card'>alpha</div>", "Different closing words."),
+      doc("# Plan — Intro: the literal ```live-html is mentioned here.", "<div class='card'>alpha, edited</div><p>```live-html</p>", "Different closing words."),
     ];
-    for (const next of edits) {
+    for (const next of sameStructureEdits) {
       await preview.rerender(next);
       expect(ids(preview.host)).toEqual([id]);
       expect(frames(preview.host)[0]).toBe(frame);
+      expect(preview.host.querySelector("iframe")).toBe(iframeBefore);
     }
+    // Inserting a preceding markdown code fence containing literal ```live-html also keeps the exact same visualId (f0)
+    const withPrecedingMarkdownFence = doc(
+      "# Plan\n\nIntro: the literal ```live-html is mentioned here.\n\n````markdown\n```live-html\n<div>example only</div>\n```\n````",
+      "<div class='card'>alpha</div>",
+      "Closing words.",
+    );
+    await preview.rerender(withPrecedingMarkdownFence);
+    expect(ids(preview.host)).toEqual([id]);
+  });
+
+  it("ignores literal live-html text inside an earlier visual when numbering subsequent visuals", async () => {
+    const text = [
+      doc("# Two visuals", "<pre>```live-html\n<div>literal</div></pre>"),
+      "",
+      "```live-html",
+      "<div>second</div>",
+      "```",
+    ].join("\n");
+    const { host } = await mount(text, { scope: "files:thr-visual-ids:tab-1:docs/two.md" });
+    expect(ids(host)).toEqual([
+      "live-html:files:thr-visual-ids:tab-1:docs/two.md:0:f0",
+      "live-html:files:thr-visual-ids:tab-1:docs/two.md:0:f1",
+    ]);
   });
 
   it("gets the same id back when the same preview unmounts and mounts again", async () => {
