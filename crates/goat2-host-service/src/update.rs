@@ -773,7 +773,16 @@ pub fn switch_launchers(prefix: &Path, bin: &Path, target: &Path) -> Result<(), 
     for name in ["goat2-host", "goat2"] {
         check(&bin.join(name))?;
     }
-    for name in ["goat2-host", "goat2"] {
+    let mut names = vec!["goat2-host", "goat2"];
+    // Atomically sync bundled `goat2-pen` launcher when shipped in the version dir and the slot is
+    // absent or already managed under `<prefix>/versions` (never clobbering an unmanaged install).
+    let bundled_pen = target.join("goat2-pen");
+    if fs::symlink_metadata(&bundled_pen).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+        && check(&bin.join("goat2-pen")).is_ok()
+    {
+        names.push("goat2-pen");
+    }
+    for name in names {
         let path = bin.join(name);
         let staged = bin.join(format!(".goat2-link.{}", uuid::Uuid::new_v4().simple()));
         symlink(target.join(name), &staged).map_err(|e| e.to_string())?;
@@ -787,7 +796,9 @@ pub fn switch_launchers(prefix: &Path, bin: &Path, target: &Path) -> Result<(), 
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn windows_launcher_target(launcher_name: &str, has_cli_exe: bool) -> &'static str {
-    if launcher_name == "goat2" && has_cli_exe {
+    if launcher_name == "goat2-pen" {
+        "goat2-pen.exe"
+    } else if launcher_name == "goat2" && has_cli_exe {
         "goat2.exe"
     } else {
         "goat2-host.exe"
@@ -836,7 +847,13 @@ pub fn switch_launchers(prefix: &Path, _bin: &Path, target: &Path) -> Result<(),
     for name in ["goat2-host", "goat2"] {
         check(&bin.join(format!("{name}.cmd")))?;
     }
-    for name in ["goat2-host", "goat2"] {
+    let mut names = vec!["goat2-host", "goat2"];
+    let has_pen_exe = fs::symlink_metadata(target.join("goat2-pen.exe"))
+        .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0);
+    if has_pen_exe && check(&bin.join("goat2-pen.cmd")).is_ok() {
+        names.push("goat2-pen");
+    }
+    for name in names {
         let path = bin.join(format!("{name}.cmd"));
         let tmp = bin.join(format!(".goat2-link.{}.cmd", uuid::Uuid::new_v4().simple()));
         let mut f = fs::OpenOptions::new()
@@ -1268,6 +1285,35 @@ fn release_tag_download_base(base_url: &url::Url) -> Result<url::Url, String> {
         download_base.set_path(&format!("{prefix}/releases/download/"));
     }
     validate_release_base_url(download_base.as_str())
+}
+
+/// Normalizes a release base URL for remote installer scripts (`install-goat2-server.{sh,ps1}`).
+///
+/// Nightly builds use `https://raw.githubusercontent.com/<owner>/<repo>/<ref>/feeds/host-nightly.json`
+/// as `release_base_url`. Passing that `.json` feed URL into directory-style `<base>/<version>/<asset>`
+/// resolution yields HTTP 404; rewrite GitHub raw host-feed URLs to the concrete GitHub Releases
+/// download base (`https://github.com/<owner>/<repo>/releases/download`). Other URLs (including
+/// custom mirrors and loopback test feeds) are preserved cleanly without trailing slash.
+pub(crate) fn resolve_installer_base_url(raw: &str) -> Result<String, String> {
+    let parsed = validate_release_base_url(raw)?;
+    if release_source::is_host_feed(&parsed)
+        && parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("raw.githubusercontent.com"))
+    {
+        let segs: Vec<&str> = parsed
+            .path_segments()
+            .map(|it| it.filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
+        if segs.len() >= 4 {
+            let owner = segs[0];
+            let repo = segs[1];
+            let rewritten = format!("https://github.com/{owner}/{repo}/releases/download");
+            let validated = validate_release_base_url(&rewritten)?;
+            return Ok(validated.as_str().trim_end_matches('/').to_owned());
+        }
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
 fn download(options: &Options, versions: &Path) -> Result<DownloadedRelease, String> {
@@ -3358,6 +3404,71 @@ mod tests {
         assert_eq!(
             windows_launcher_target("goat2-host", false),
             "goat2-host.exe"
+        );
+        assert_eq!(windows_launcher_target("goat2-pen", true), "goat2-pen.exe");
+    }
+
+    #[test]
+    fn resolve_installer_base_url_rewrites_raw_github_host_feed_to_releases_download() {
+        assert_eq!(
+            resolve_installer_base_url(
+                "https://raw.githubusercontent.com/goat-si/goat2-releases/main/feeds/host-nightly.json"
+            )
+            .unwrap(),
+            "https://github.com/goat-si/goat2-releases/releases/download"
+        );
+        assert_eq!(
+            resolve_installer_base_url(
+                "https://github.com/goat-si/goat2-releases/releases/latest/download/"
+            )
+            .unwrap(),
+            "https://github.com/goat-si/goat2-releases/releases/latest/download"
+        );
+        assert_eq!(
+            resolve_installer_base_url("http://127.0.0.1:9999/feeds/host-nightly.json").unwrap(),
+            "http://127.0.0.1:9999/feeds/host-nightly.json"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn switch_launchers_atomically_syncs_bundled_goat2_pen_without_clobbering_unmanaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("prefix");
+        let bin = dir.path().join("bin");
+        let v1 = prefix.join("versions/v1");
+        let v2 = prefix.join("versions/v2");
+        fs::create_dir_all(&v1).unwrap();
+        fs::create_dir_all(&v2).unwrap();
+        for (dir, label) in [(&v1, "v1"), (&v2, "v2")] {
+            fs::write(dir.join("goat2-host"), label).unwrap();
+            fs::write(dir.join("goat2"), label).unwrap();
+            fs::write(dir.join("goat2-pen"), format!("pen-{label}")).unwrap();
+        }
+
+        // Absent goat2-pen -> created pointing to v1, then atomically switched to v2.
+        switch_launchers(&prefix, &bin, &v1).unwrap();
+        assert_eq!(
+            fs::canonicalize(bin.join("goat2-pen")).unwrap(),
+            fs::canonicalize(v1.join("goat2-pen")).unwrap()
+        );
+        switch_launchers(&prefix, &bin, &v2).unwrap();
+        assert_eq!(
+            fs::canonicalize(bin.join("goat2-pen")).unwrap(),
+            fs::canonicalize(v2.join("goat2-pen")).unwrap()
+        );
+
+        // Unmanaged external goat2-pen binary in bin/ is preserved without failing host switch.
+        fs::remove_file(bin.join("goat2-pen")).unwrap();
+        fs::write(bin.join("goat2-pen"), "standalone-pen").unwrap();
+        switch_launchers(&prefix, &bin, &v1).unwrap();
+        assert_eq!(
+            fs::read_to_string(bin.join("goat2-pen")).unwrap(),
+            "standalone-pen"
+        );
+        assert_eq!(
+            fs::canonicalize(bin.join("goat2-host")).unwrap(),
+            fs::canonicalize(v1.join("goat2-host")).unwrap()
         );
     }
 

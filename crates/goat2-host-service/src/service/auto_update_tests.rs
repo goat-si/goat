@@ -877,11 +877,12 @@ async fn a_failing_runtime_update_never_holds_back_the_server() {
     assert!(detail.contains("GOAT 2 server 0.4.0 → 0.5.0"), "{detail}");
 }
 
-/// Owner report 2026-12-05 (cc-02, lidge): an OpenCodex Child that cannot find or read its Home
-/// updated nothing, not even its GOAT 2 server. GOAT 1 never ties the server to OpenCodex roles
-/// (autoUpdate.ts reads only automaticServerUpdates); OpenCodex itself still waits for the Home.
+/// Hub-first invariant: a Child NEVER updates its GOAT 2 server ahead of its Home/Hub; when Home
+/// is unreachable or still on an older version, the Child fails closed (holds in `Waiting`) until
+/// Home reaches the target version.
 #[tokio::test(start_paused = true)]
-async fn a_child_without_a_readable_home_still_updates_its_server_but_not_opencodex() {
+async fn a_child_waits_for_home_before_updating_its_server_and_fails_closed_when_home_unreachable()
+{
     let fleet = Arc::new(FakeFleet {
         targets: vec![target("local", true), target("studio", false)],
         ..FakeFleet::default()
@@ -900,15 +901,65 @@ async fn a_child_without_a_readable_home_still_updates_its_server_but_not_openco
         .lock()
         .unwrap()
         .insert("local".into(), server("0.4.0", "0.5.0"));
-    // No Home among the fleet rows, and none readable.
+    // 1. No Home among the fleet rows: fail-closed for both server and OpenCodex.
     let host = Arc::new(FakeHost::new(true));
-    let state = runner(&fleet, &host, None).run_round().await;
-    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
-    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
+    let runner = runner(&fleet, &host, None);
+    let state = runner.run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Waiting, "{state:?}");
+    assert!(
+        host.replacements.lock().unwrap().is_empty(),
+        "server must NOT update when Home is unreachable"
+    );
     assert!(
         fleet.applied().is_empty(),
         "OpenCodex never runs ahead of its Home"
     );
+
+    // 2. Home reachable, but still on 0.4.0: Child STILL holds server update.
+    fleet.set_runtimes(
+        "studio",
+        vec![runtime(
+            "opencodex",
+            Some(OpenCodexRole::Home),
+            "2.100.12",
+            "2.100.14",
+        )],
+    );
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("studio".into(), server("0.4.0", "0.5.0"));
+    *host.home.lock().unwrap() = Some(Switches {
+        runtimes: true,
+        servers: true,
+    });
+    next_round(&host).await;
+    let waiting = runner.run_round().await;
+    assert_eq!(
+        waiting.outcome,
+        FleetAutoUpdateOutcome::Waiting,
+        "{waiting:?}"
+    );
+    assert!(
+        host.replacements.lock().unwrap().is_empty(),
+        "server must NOT update while Home is still on 0.4.0"
+    );
+
+    // 3. Home updated to 0.5.0: Child now proceeds to update its server.
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("studio".into(), server("0.5.0", "0.5.0"));
+    next_round(&host).await;
+    let updating = runner.run_round().await;
+    assert_eq!(
+        updating.outcome,
+        FleetAutoUpdateOutcome::Updating,
+        "{updating:?}"
+    );
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
 }
 /// cc-01/04/06/07/10 (2026-12-05): the automatic replacement staged the release and switched the
 /// launcher, then "No service is installed for this data directory": nothing restarted the host.

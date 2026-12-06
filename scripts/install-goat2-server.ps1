@@ -67,17 +67,49 @@ try {
   if (-not ($Archive -or $Binary)) {
     if ($BaseUrl) {
       $base = $BaseUrl.TrimEnd('/')
-      if ($Version -eq 'latest') { $Version = (Invoke-WebRequest -UseBasicParsing -Uri "$base/latest").Content.Trim() }
-      if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
-      if ($base.EndsWith('/releases/latest/download')) {
-        $dlBase = $base.Substring(0, $base.Length - '/releases/latest/download'.Length) + "/releases/download/$Version"
+      if ($base -match '\.json$') {
+        $feedObj = (Invoke-WebRequest -UseBasicParsing -Uri $base).Content | ConvertFrom-Json
+        if (-not $feedObj.tag -or -not $feedObj.sha256sumsUrl -or -not $feedObj.archives) { Fail "invalid release feed JSON ($base)" }
+        $platformKey = "windows-$arch"
+        $entry = $feedObj.archives.$platformKey
+        if (-not $entry) { Fail "platform $platformKey is not published in release feed ($base)" }
+        $feedVersion = [string]$feedObj.tag
+        $asset = [string]$entry.fileName
+        $assetUrl = [string]$entry.url
+        $sumsUrl = [string]$feedObj.sha256sumsUrl
+        if ($feedVersion -notmatch '^[A-Za-z0-9_+.-]+$' -or $feedVersion -in @('.', '..')) { Fail 'invalid version in release feed' }
+        Assert-SafeAssetName $asset
+        $localFeed = $base -match '^(http://(127\.0\.0\.1|localhost)(:|/)|file://)'
+        if ($Version -eq 'latest' -or $Version -eq $feedVersion) {
+          $Version = $feedVersion
+          if (-not $localFeed) { Assert-SafeDownloadUrl $assetUrl; Assert-SafeDownloadUrl $sumsUrl }
+          $Archive = Join-Path $work $asset
+          Invoke-WebRequest -UseBasicParsing -Uri $assetUrl -OutFile $Archive
+          Invoke-WebRequest -UseBasicParsing -Uri $sumsUrl -OutFile (Join-Path $work 'SHA256SUMS')
+        } else {
+          if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
+          $suffix = "/$feedVersion/SHA256SUMS"
+          if (-not $sumsUrl.EndsWith($suffix)) { Fail "release feed ($base) names $feedVersion, not $Version" }
+          $dlBase = $sumsUrl.Substring(0, $sumsUrl.Length - $suffix.Length) + "/$Version"
+          $asset = "goat2-host-windows-$arch.zip"
+          if (-not $localFeed) { Assert-SafeDownloadUrl "$dlBase/$asset"; Assert-SafeDownloadUrl "$dlBase/SHA256SUMS" }
+          $Archive = Join-Path $work $asset
+          Invoke-WebRequest -UseBasicParsing -Uri "$dlBase/$asset" -OutFile $Archive
+          Invoke-WebRequest -UseBasicParsing -Uri "$dlBase/SHA256SUMS" -OutFile (Join-Path $work 'SHA256SUMS')
+        }
       } else {
-        $dlBase = "$base/$Version"
+        if ($Version -eq 'latest') { $Version = (Invoke-WebRequest -UseBasicParsing -Uri "$base/latest").Content.Trim() }
+        if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
+        if ($base.EndsWith('/releases/latest/download')) {
+          $dlBase = $base.Substring(0, $base.Length - '/releases/latest/download'.Length) + "/releases/download/$Version"
+        } else {
+          $dlBase = "$base/$Version"
+        }
+        $asset = "goat2-host-windows-$arch.zip"
+        $Archive = Join-Path $work $asset
+        Invoke-WebRequest -UseBasicParsing -Uri "$dlBase/$asset" -OutFile $Archive
+        Invoke-WebRequest -UseBasicParsing -Uri "$dlBase/SHA256SUMS" -OutFile (Join-Path $work 'SHA256SUMS')
       }
-      $asset = "goat2-host-windows-$arch.zip"
-      $Archive = Join-Path $work $asset
-      Invoke-WebRequest -UseBasicParsing -Uri "$dlBase/$asset" -OutFile $Archive
-      Invoke-WebRequest -UseBasicParsing -Uri "$dlBase/SHA256SUMS" -OutFile (Join-Path $work 'SHA256SUMS')
     } elseif ($Version -eq 'latest') {
       $feedChannel = if ($Channel -eq 'nightly') { 'nightly' } else { 'latest' }
       $feedBase = if ($env:GOAT2_RELEASE_FEED_BASE_URL) { $env:GOAT2_RELEASE_FEED_BASE_URL.TrimEnd('/') } else { "https://raw.githubusercontent.com/$Repo/main/feeds" }
@@ -218,6 +250,23 @@ try {
       Assert-OwnedShim $shim
       if (Test-Path -LiteralPath $shim) { [IO.File]::Replace($new, $shim, [NullString]::Value) } else { [IO.File]::Move($new, $shim) }
     } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force } }
+  }
+  if (Test-Path -LiteralPath (Join-Path $target 'goat2-pen.exe')) {
+    $penShim = Join-Path $bin 'goat2-pen.cmd'
+    $penOwned = -not (Test-Path -LiteralPath $penShim)
+    if (-not $penOwned) {
+      $penItem = Get-Item -LiteralPath $penShim -Force
+      if (-not $penItem.PSIsContainer -and -not ($penItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        $penOwned = (Get-Content -LiteralPath $penShim -TotalCount 1) -ceq $marker
+      }
+    }
+    if ($penOwned) {
+      $new = Join-Path $bin ('.goat2-pen-' + [Guid]::NewGuid().ToString('N') + '.cmd')
+      [IO.File]::WriteAllText($new, "$marker`r`n@echo off`r`n`"%~dp0..\versions\$Version\goat2-pen.exe`" %*`r`n", [Text.Encoding]::ASCII)
+      try {
+        if (Test-Path -LiteralPath $penShim) { [IO.File]::Replace($new, $penShim, [NullString]::Value) } else { [IO.File]::Move($new, $penShim) }
+      } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force } }
+    }
   }
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   if (($userPath -split ';') -notcontains $bin) { [Environment]::SetEnvironmentVariable('Path', (($userPath, $bin | Where-Object { $_ }) -join ';'), 'User') }

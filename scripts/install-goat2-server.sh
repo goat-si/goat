@@ -152,19 +152,55 @@ if [ -z "$archive$binary" ]; then
  [ -n "$version" ] || version=latest
  if [ -n "$base" ]; then
   base=${base%/}
-  if [ "$version" = latest ]; then
-   fetch "$base/latest" "$work/latest" || fail 'could not resolve latest version'
-   version=$(tr -d '\r\n' < "$work/latest")
-  fi
-  case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
   case $base in
-   */releases/latest/download) dl_base=${base%/releases/latest/download}/releases/download/$version;;
-   *) dl_base=$base/$version;;
+   *.json)
+    fetch "$base" "$work/host-feed.json" || fail "could not fetch release feed ($base)"
+    parse_code=0; parsed=$(parse_host_feed "$os-$arch" < "$work/host-feed.json") || parse_code=$?
+    [ "$parse_code" -ne 3 ] || fail "platform $os-$arch is not published in release feed ($base)"
+    [ "$parse_code" -eq 0 ] || fail "invalid release feed JSON ($base)"
+    feed_version=$(printf '%s\n' "$parsed" | sed -n '1p')
+    asset=$(printf '%s\n' "$parsed" | sed -n '2p')
+    asset_url=$(printf '%s\n' "$parsed" | sed -n '3p')
+    sums_url=$(printf '%s\n' "$parsed" | sed -n '4p')
+    case $feed_version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version in release feed';; esac
+    validate_asset_name "$asset"
+    if [ "$version" = latest ] || [ "$version" = "$feed_version" ]; then
+     version=$feed_version
+     case $base in http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*|file://*) ;; *) validate_download_url "$asset_url"; validate_download_url "$sums_url";; esac
+     fetch "$asset_url" "$work/$asset" || fail 'archive download failed'
+     fetch "$sums_url" "$work/SHA256SUMS" || fail 'checksum download failed'
+     archive=$work/$asset
+    else
+     case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
+     case $sums_url in
+      */"$feed_version"/SHA256SUMS)
+       dl_base=${sums_url%/"$feed_version"/SHA256SUMS}/$version
+       asset=goat2-host-$os-$arch.tar.gz
+       case $base in http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*|file://*) ;; *) validate_download_url "$dl_base/$asset"; validate_download_url "$dl_base/SHA256SUMS";; esac
+       fetch "$dl_base/$asset" "$work/$asset" || fail 'archive download failed'
+       fetch "$dl_base/SHA256SUMS" "$work/SHA256SUMS" || fail 'checksum download failed'
+       archive=$work/$asset
+       ;;
+      *) fail "release feed ($base) names $feed_version, not $version";;
+     esac
+    fi
+    ;;
+   *)
+    if [ "$version" = latest ]; then
+     fetch "$base/latest" "$work/latest" || fail 'could not resolve latest version'
+     version=$(tr -d '\r\n' < "$work/latest")
+    fi
+    case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
+    case $base in
+     */releases/latest/download) dl_base=${base%/releases/latest/download}/releases/download/$version;;
+     *) dl_base=$base/$version;;
+    esac
+    asset=goat2-host-$os-$arch.tar.gz
+    fetch "$dl_base/$asset" "$work/$asset" || fail 'archive download failed'
+    fetch "$dl_base/SHA256SUMS" "$work/SHA256SUMS" || fail 'checksum download failed'
+    archive=$work/$asset
+    ;;
   esac
-  asset=goat2-host-$os-$arch.tar.gz
-  fetch "$dl_base/$asset" "$work/$asset" || fail 'archive download failed'
-  fetch "$dl_base/SHA256SUMS" "$work/SHA256SUMS" || fail 'checksum download failed'
-  archive=$work/$asset
  elif [ "$version" = latest ]; then
   feed_channel=latest; [ "$channel" = nightly ] && feed_channel=nightly
   feed_base=${GOAT2_RELEASE_FEED_BASE_URL:-https://raw.githubusercontent.com/$repo/main/feeds}
@@ -347,6 +383,15 @@ for name in goat2-host goat2; do
  check_launcher "$bin/$name"
  mv -f "$link" "$bin/$name" || { rm -f "$link"; fail "cannot switch launcher"; }
 done
+if [ -f "$target/goat2-pen" ]; then
+ pen_slot=$bin/goat2-pen
+ if [ ! -e "$pen_slot" ] && [ ! -L "$pen_slot" ] || { [ -L "$pen_slot" ] && owned_launcher "$pen_slot"; }; then
+  link=$(mktemp "$bin/.goat2-link.XXXXXXXX") || fail "cannot stage goat2-pen launcher"
+  rm -f "$link"
+  ln -s "$target/goat2-pen" "$link" || fail "cannot stage goat2-pen launcher"
+  mv -f "$link" "$pen_slot" || { rm -f "$link"; fail "cannot switch goat2-pen launcher"; }
+ fi
+fi
 host=$bin/goat2-host
 say "Installed $version at $target."
 case :$PATH: in *:"$bin":*) ;; *) say "Add $bin to PATH.";; esac

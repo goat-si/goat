@@ -1056,9 +1056,9 @@ async fn validate_request(
 
     let base_url = match request.base_url.as_deref() {
         Some(raw) => {
-            let parsed = crate::update::validate_release_base_url(raw)
+            let normalized = crate::update::resolve_installer_base_url(raw)
                 .map_err(|e| (SshHostPrepareStage::Validate, e))?;
-            Some(parsed.as_str().trim_end_matches('/').to_owned())
+            Some(normalized)
         }
         None => None,
     };

@@ -22,9 +22,25 @@ pub const MAX_STDERR_TAIL_BYTES: usize = 4096;
 /// Boxed future alias used by [`HealthProbe`].
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Status returned by probing an external local Pen daemon over its control socket.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExternalPenStatus {
+    pub version: Option<String>,
+    pub pid: Option<u32>,
+}
+
 /// Probes whether the local Pen daemon is responsive (for example via its control socket).
 pub trait HealthProbe: Send + Sync {
     fn check(&self) -> BoxFuture<'_, Result<(), String>>;
+    fn status(&self) -> BoxFuture<'_, Result<ExternalPenStatus, String>> {
+        Box::pin(async move {
+            self.check().await?;
+            Ok(ExternalPenStatus::default())
+        })
+    }
+    fn stop_external(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Default [`HealthProbe`] that connects to the local Pen node's control socket.
@@ -48,56 +64,94 @@ impl ControlSocketProbe {
             timeout: config.health_probe_timeout,
         }
     }
+
+    async fn query_status(&self) -> Result<ExternalPenStatus, String> {
+        let probe_fut = async {
+            use tokio::io::{
+                AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader,
+            };
+
+            let mut stream = goat2_mesh::pen::connect(&self.node)
+                .await
+                .map_err(|err| err.to_string())?;
+            stream
+                .write_all(b"{\"op\":\"status\"}\n")
+                .await
+                .map_err(|err| format!("control socket probe write failed: {err}"))?;
+            stream
+                .flush()
+                .await
+                .map_err(|err| format!("control socket probe flush failed: {err}"))?;
+
+            let mut reader = BufReader::new(stream).take(64 * 1024);
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .await
+                .map_err(|err| format!("control socket probe read failed: {err}"))?;
+            if n == 0 {
+                return Err("control socket closed before status reply".to_owned());
+            }
+            let value: serde_json::Value = serde_json::from_str(line.trim())
+                .map_err(|err| format!("control socket status reply invalid JSON: {err}"))?;
+            let obj = value
+                .as_object()
+                .ok_or_else(|| "control socket status reply is not a JSON object".to_owned())?;
+            for key in ["err", "error"] {
+                if let Some(msg) = obj.get(key).and_then(serde_json::Value::as_str)
+                    && !msg.trim().is_empty()
+                {
+                    return Err(format!("control socket status error: {msg}"));
+                }
+            }
+            let version = obj
+                .get("version")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned);
+            let pid = obj
+                .get("pid")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|p| u32::try_from(p).ok());
+            Ok(ExternalPenStatus { version, pid })
+        };
+
+        match tokio::time::timeout(self.timeout, probe_fut).await {
+            Ok(res) => res,
+            Err(_) => Err("control socket probe timed out".to_owned()),
+        }
+    }
 }
 
 impl HealthProbe for ControlSocketProbe {
     fn check(&self) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            let probe_fut = async {
-                use tokio::io::{
-                    AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader,
-                };
+        Box::pin(async move { self.query_status().await.map(|_| ()) })
+    }
 
+    fn status(&self) -> BoxFuture<'_, Result<ExternalPenStatus, String>> {
+        Box::pin(async move { self.query_status().await })
+    }
+
+    fn stop_external(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let fut = async {
+                use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
                 let mut stream = goat2_mesh::pen::connect(&self.node)
                     .await
                     .map_err(|err| err.to_string())?;
                 stream
-                    .write_all(b"{\"op\":\"status\"}\n")
+                    .write_all(b"{\"op\":\"stop\"}\n")
                     .await
-                    .map_err(|err| format!("control socket probe write failed: {err}"))?;
-                stream
-                    .flush()
-                    .await
-                    .map_err(|err| format!("control socket probe flush failed: {err}"))?;
-
-                let mut reader = BufReader::new(stream).take(64 * 1024);
+                    .map_err(|e| e.to_string())?;
+                stream.flush().await.map_err(|e| e.to_string())?;
                 let mut line = String::new();
-                let n = reader
-                    .read_line(&mut line)
-                    .await
-                    .map_err(|err| format!("control socket probe read failed: {err}"))?;
-                if n == 0 {
-                    return Err("control socket closed before status reply".to_owned());
-                }
-                let value: serde_json::Value = serde_json::from_str(line.trim())
-                    .map_err(|err| format!("control socket status reply invalid JSON: {err}"))?;
-                let obj = value
-                    .as_object()
-                    .ok_or_else(|| "control socket status reply is not a JSON object".to_owned())?;
-                for key in ["err", "error"] {
-                    if let Some(msg) = obj.get(key).and_then(serde_json::Value::as_str)
-                        && !msg.trim().is_empty()
-                    {
-                        return Err(format!("control socket status error: {msg}"));
-                    }
-                }
+                let _ = BufReader::new(stream).read_line(&mut line).await;
                 Ok(())
             };
-
-            match tokio::time::timeout(self.timeout, probe_fut).await {
-                Ok(res) => res,
-                Err(_) => Err("control socket probe timed out".to_owned()),
-            }
+            tokio::time::timeout(self.timeout, fut)
+                .await
+                .map_err(|_| "control socket stop timed out".to_owned())?
         })
     }
 }
@@ -133,6 +187,9 @@ pub struct SupervisorConfig {
     /// Whether an OS service manager (launchd/systemd) manages the local Pen daemon, preventing
     /// the supervisor from spawning a competing unmanaged child when the daemon is stopped.
     pub external_service_managed: bool,
+    /// Optional explicit version of the bundled `goat2-pen` binary (when unset, probed once via
+    /// `<binary> version` so strictly-older external Pen daemons are upgraded on attach).
+    pub bundled_version: Option<String>,
 }
 
 impl SupervisorConfig {
@@ -152,6 +209,7 @@ impl SupervisorConfig {
             unhealthy_threshold: 2,
             graceful_stop_timeout: Duration::from_secs(5),
             external_service_managed: false,
+            bundled_version: None,
         }
     }
 
@@ -583,6 +641,41 @@ fn external_service_installed(config: &SupervisorConfig) -> bool {
     }
 }
 
+fn pen_needs_upgrade(running: Option<&str>, bundled: Option<&str>) -> bool {
+    matches!(
+        (running, bundled),
+        (Some(r), Some(b))
+            if goat2_fleet::auto_update::compare_versions(r, b) == Some(std::cmp::Ordering::Less)
+    )
+}
+
+async fn resolve_bundled_version(config: &SupervisorConfig) -> Option<String> {
+    if let Some(ref v) = config.bundled_version {
+        return Some(v.clone());
+    }
+    let mut cmd = tokio::process::Command::new(&config.binary);
+    cmd.arg("version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
+    let out = tokio::time::timeout(Duration::from_secs(2), child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let ver = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    goat2_fleet::auto_update::compare_versions(&ver, &ver).map(|_| ver)
+}
+
 async fn run_supervisor_loop(
     config: SupervisorConfig,
     spawner: Arc<dyn ProcessSpawner>,
@@ -590,6 +683,7 @@ async fn run_supervisor_loop(
     mut shutdown_rx: watch::Receiver<bool>,
     health_tx: watch::Sender<PenHealthSnapshot>,
 ) {
+    let bundled_version = resolve_bundled_version(&config).await;
     let mut backoff = BackoffPolicy::new(
         config.initial_backoff,
         config.max_backoff,
@@ -604,44 +698,65 @@ async fn run_supervisor_loop(
     let publish = |snapshot: PenHealthSnapshot| {
         let _ = health_tx.send(snapshot);
     };
+    let stopped_snap =
+        |restart_count, consecutive_failures, last_exit: Option<PenExitInfo>| PenHealthSnapshot {
+            state: PenHealthState::Stopped,
+            pid: None,
+            external: false,
+            restart_count,
+            consecutive_failures,
+            last_exit,
+            next_retry_ms: None,
+            uptime_ms: None,
+        };
 
     loop {
         if *shutdown_rx.borrow() {
-            publish(PenHealthSnapshot {
-                state: PenHealthState::Stopped,
-                pid: None,
-                external: false,
-                restart_count,
-                consecutive_failures,
-                last_exit,
-                next_retry_ms: None,
-                uptime_ms: None,
-            });
+            publish(stopped_snap(restart_count, consecutive_failures, last_exit));
             return;
         }
 
         // Before spawning a child process, check whether an external Pen daemon is already alive
-        // on the control socket so we attach to it instead of spawning a duplicate daemon.
+        // on the control socket. Attach without restarting when versions match or running is newer
+        // (Pen continuity); only stop and spawn bundled `goat2-pen` when running is strictly older.
         if let Some(ref health_probe) = probe {
-            let external_alive = tokio::select! {
+            let external_status = tokio::select! {
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
-                        publish(PenHealthSnapshot {
-                            state: PenHealthState::Stopped,
-                            pid: None,
-                            external: false,
-                            restart_count,
-                            consecutive_failures,
-                            last_exit,
-                            next_retry_ms: None,
-                            uptime_ms: None,
-                        });
+                        publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                         return;
                     }
-                    false
+                    None
                 }
-                res = run_probe(health_probe.as_ref(), config.health_probe_timeout) => res.is_ok(),
+                res = tokio::time::timeout(
+                    config.health_probe_timeout.max(Duration::from_millis(5)),
+                    health_probe.status(),
+                ) => res.ok().and_then(Result::ok),
             };
+            let mut external_alive = external_status.is_some();
+            if let Some(ref ext) = external_status
+                && pen_needs_upgrade(ext.version.as_deref(), bundled_version.as_deref())
+                && !stop_marker_present(&config.pen_home)
+                && !external_service_installed(&config)
+            {
+                tracing::info!(
+                    running = ?ext.version,
+                    bundled = ?bundled_version,
+                    "external goat2-pen is older than bundled binary; restarting onto bundled version"
+                );
+                let _ = health_probe.stop_external().await;
+                let deadline = Instant::now() + config.graceful_stop_timeout;
+                while Instant::now() < deadline {
+                    if run_probe(health_probe.as_ref(), config.health_probe_timeout)
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                external_alive = false;
+            }
             if external_alive {
                 let attached_at = Instant::now();
                 consecutive_failures = 0;
@@ -666,16 +781,7 @@ async fn run_supervisor_loop(
                     tokio::select! {
                         _ = shutdown_rx.changed() => {
                             if *shutdown_rx.borrow() {
-                                publish(PenHealthSnapshot {
-                                    state: PenHealthState::Stopped,
-                                    pid: None,
-                                    external: false,
-                                    restart_count,
-                                    consecutive_failures,
-                                    last_exit,
-                                    next_retry_ms: None,
-                                    uptime_ms: None,
-                                });
+                                publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                                 return;
                             }
                         }
@@ -704,16 +810,7 @@ async fn run_supervisor_loop(
                     }
                 }
                 if *shutdown_rx.borrow() {
-                    publish(PenHealthSnapshot {
-                        state: PenHealthState::Stopped,
-                        pid: None,
-                        external: false,
-                        restart_count,
-                        consecutive_failures,
-                        last_exit,
-                        next_retry_ms: None,
-                        uptime_ms: None,
-                    });
+                    publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                     return;
                 }
             }
@@ -724,16 +821,7 @@ async fn run_supervisor_loop(
         if stop_marker_present(&config.pen_home) || external_service_installed(&config) {
             consecutive_failures = 0;
             backoff.reset();
-            publish(PenHealthSnapshot {
-                state: PenHealthState::Stopped,
-                pid: None,
-                external: false,
-                restart_count,
-                consecutive_failures: 0,
-                last_exit: last_exit.clone(),
-                next_retry_ms: None,
-                uptime_ms: None,
-            });
+            publish(stopped_snap(restart_count, 0, last_exit.clone()));
             let mut standby_timer = tokio::time::interval(probe_interval);
             standby_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             standby_timer.tick().await;
@@ -741,16 +829,7 @@ async fn run_supervisor_loop(
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
                         if *shutdown_rx.borrow() {
-                            publish(PenHealthSnapshot {
-                                state: PenHealthState::Stopped,
-                                pid: None,
-                                external: false,
-                                restart_count,
-                                consecutive_failures: 0,
-                                last_exit,
-                                next_retry_ms: None,
-                                uptime_ms: None,
-                            });
+                            publish(stopped_snap(restart_count, 0, last_exit));
                             return;
                         }
                     }
@@ -759,16 +838,7 @@ async fn run_supervisor_loop(
                             let external_alive = tokio::select! {
                                 _ = shutdown_rx.changed() => {
                                     if *shutdown_rx.borrow() {
-                                        publish(PenHealthSnapshot {
-                                            state: PenHealthState::Stopped,
-                                            pid: None,
-                                            external: false,
-                                            restart_count,
-                                            consecutive_failures: 0,
-                                            last_exit,
-                                            next_retry_ms: None,
-                                            uptime_ms: None,
-                                        });
+                                        publish(stopped_snap(restart_count, 0, last_exit));
                                         return;
                                     }
                                     false
@@ -828,16 +898,7 @@ async fn run_supervisor_loop(
                     uptime_ms: None,
                 });
                 if wait_backoff_or_shutdown(delay, &mut shutdown_rx).await {
-                    publish(PenHealthSnapshot {
-                        state: PenHealthState::Stopped,
-                        pid: None,
-                        external: false,
-                        restart_count,
-                        consecutive_failures,
-                        last_exit,
-                        next_retry_ms: None,
-                        uptime_ms: None,
-                    });
+                    publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                     return;
                 }
                 continue;
@@ -852,16 +913,7 @@ async fn run_supervisor_loop(
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
                         child.terminate().await;
-                        publish(PenHealthSnapshot {
-                            state: PenHealthState::Stopped,
-                            pid: None,
-                            external: false,
-                            restart_count,
-                            consecutive_failures,
-                            last_exit,
-                            next_retry_ms: None,
-                            uptime_ms: None,
-                        });
+                        publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                         return;
                     }
                     false
@@ -904,16 +956,7 @@ async fn run_supervisor_loop(
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
                         child.terminate().await;
-                        publish(PenHealthSnapshot {
-                            state: PenHealthState::Stopped,
-                            pid: None,
-                            external: false,
-                            restart_count,
-                            consecutive_failures,
-                            last_exit,
-                            next_retry_ms: None,
-                            uptime_ms: None,
-                        });
+                        publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                         return;
                     }
                 }
@@ -929,16 +972,7 @@ async fn run_supervisor_loop(
                             _ = shutdown_rx.changed() => {
                                 if *shutdown_rx.borrow() {
                                     child.terminate().await;
-                                    publish(PenHealthSnapshot {
-                                        state: PenHealthState::Stopped,
-                                        pid: None,
-                                        external: false,
-                                        restart_count,
-                                        consecutive_failures,
-                                        last_exit,
-                                        next_retry_ms: None,
-                                        uptime_ms: None,
-                                    });
+                                    publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                                     return;
                                 }
                                 false
@@ -989,30 +1023,12 @@ async fn run_supervisor_loop(
                             tokio::task::yield_now().await;
                             if *shutdown_rx.borrow() {
                                 child.terminate().await;
-                                publish(PenHealthSnapshot {
-                                    state: PenHealthState::Stopped,
-                                    pid: None,
-                                    external: false,
-                                    restart_count,
-                                    consecutive_failures,
-                                    last_exit,
-                                    next_retry_ms: None,
-                                    uptime_ms: None,
-                                });
+                                publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                                 return;
                             }
                             child.terminate().await;
                             if *shutdown_rx.borrow() {
-                                publish(PenHealthSnapshot {
-                                    state: PenHealthState::Stopped,
-                                    pid: None,
-                                    external: false,
-                                    restart_count,
-                                    consecutive_failures,
-                                    last_exit,
-                                    next_retry_ms: None,
-                                    uptime_ms: None,
-                                });
+                                publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                                 return;
                             }
                             let stderr_tail = child.stderr_tail();
@@ -2253,5 +2269,74 @@ mod tests {
             "expected status error message, got: {err}"
         );
         err_server.await.expect("error server task");
+    }
+
+    struct VersionedProbe {
+        alive: AtomicBool,
+        stops: AtomicUsize,
+        version: Option<String>,
+    }
+    impl HealthProbe for VersionedProbe {
+        fn check(&self) -> BoxFuture<'_, Result<(), String>> {
+            let ok = self.alive.load(Ordering::SeqCst);
+            Box::pin(async move { if ok { Ok(()) } else { Err("stopped".into()) } })
+        }
+        fn status(&self) -> BoxFuture<'_, Result<ExternalPenStatus, String>> {
+            let ok = self.alive.load(Ordering::SeqCst);
+            let version = self.version.clone();
+            Box::pin(async move {
+                if ok {
+                    Ok(ExternalPenStatus { version, pid: Some(77) })
+                } else {
+                    Err("stopped".into())
+                }
+            })
+        }
+        fn stop_external(&self) -> BoxFuture<'_, Result<(), String>> {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            self.alive.store(false, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn external_pen_attaches_when_current_and_restarts_only_when_strictly_older() {
+        assert!(!pen_needs_upgrade(Some("pen 0.1.0-nightly.20261205.6"), Some("pen 0.1.0-nightly.20261205.6")));
+        assert!(!pen_needs_upgrade(Some("pen 0.1.0-nightly.20261205.7"), Some("pen 0.1.0-nightly.20261205.6")));
+        assert!(pen_needs_upgrade(Some("pen 0.1.0-nightly.20261205.3"), Some("pen 0.1.0-nightly.20261205.6")));
+        assert!(!pen_needs_upgrade(None, Some("pen 0.1.0-nightly.20261205.6")));
+
+        // Matching version -> attach without restarting (0 stops, 0 spawns).
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilTerminated {
+            pid: 88,
+            healthy: Arc::new(AtomicBool::new(true)),
+            terminated: Arc::new(AtomicBool::new(false)),
+        }]));
+        let same_probe = Arc::new(VersionedProbe {
+            alive: AtomicBool::new(true),
+            stops: AtomicUsize::new(0),
+            version: Some("pen 0.1.0-nightly.20261205.6".into()),
+        });
+        let mut cfg = SupervisorConfig::new("/bin/pen".into(), dir.path().into(), PenChannel::Release);
+        cfg.bundled_version = Some("pen 0.1.0-nightly.20261205.6".into());
+        cfg.health_probe_interval = Duration::from_millis(20);
+        let sup = PenSupervisor::start_with_spawner_and_probe(cfg.clone(), spawner.clone(), same_probe.clone());
+        let mut rx = sup.subscribe();
+        let snap = wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| s.state == PenHealthState::Healthy && s.external).await;
+        assert!(snap.external && same_probe.stops.load(Ordering::SeqCst) == 0 && spawner.spawns.load(Ordering::SeqCst) == 0);
+        sup.stop().await;
+
+        // Strictly older running Pen -> stops external and spawns bundled binary.
+        let older_probe = Arc::new(VersionedProbe {
+            alive: AtomicBool::new(true),
+            stops: AtomicUsize::new(0),
+            version: Some("pen 0.1.0-nightly.20261205.3".into()),
+        });
+        let sup2 = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), older_probe.clone());
+        let mut rx2 = sup2.subscribe();
+        let upgraded = wait_for_snapshot(&mut rx2, Duration::from_secs(3), |s| s.pid.is_some() && !s.external).await;
+        assert!(!upgraded.external && older_probe.stops.load(Ordering::SeqCst) == 1 && spawner.spawns.load(Ordering::SeqCst) == 1);
+        sup2.stop().await;
     }
 }
