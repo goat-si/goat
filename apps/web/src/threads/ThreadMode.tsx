@@ -1074,6 +1074,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const [error, setError] = useState<string | null>(null);
   const [handoffFeedback, setHandoffFeedback] = useState<{ threadId: string; result: WorktreeMcpHandoffResult } | null>(null);
   const [stoppingHeldTurn, setStoppingHeldTurn] = useState(false);
+  const [goalControlPending, setGoalControlPending] = useState(false);
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const [checkoutBranchState, setCheckoutBranchState] = useState<{ readonly cwd: string; readonly branch: string | null } | null>(null);
   const [restoringBranch, setRestoringBranch] = useState(false);
@@ -1778,10 +1779,25 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       if (mounted.current) setStoppingBackgroundWork(false);
     }
   };
-  const handleSendGoalCommand = async (text: string, failureMessage: string) => {
-    if (!card) return;
-    const sent = await followUp(card, text);
-    if (!sent && mounted.current) setError(failureMessage);
+  const handleGoalControl = async (action: import("@goat2/contracts-rs").GoalControlAction, failureMessage: string) => {
+    if (!card || goalControlPending) return;
+    setGoalControlPending(true);
+    try {
+      const r = await run({
+        type: "goal_control",
+        threadId: card.id,
+        action,
+        ...(card.machine ? { machine: card.machine } : {}),
+      });
+      if (!mounted.current) return;
+      if (!r.ok) {
+        setError(r.error?.message || failureMessage);
+      } else {
+        setError(null);
+      }
+    } finally {
+      if (mounted.current) setGoalControlPending(false);
+    }
   };
   const handleRestoreBranch = (branch: string) => {
     if (!localBranchCwd || restoringBranch) return;
@@ -1947,7 +1963,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 restoringBranch={restoringBranch}
                 onOpenThread={onStarted}
                 onStopBackgroundWork={handleStopBackgroundWork}
-                onSendGoalCommand={handleSendGoalCommand}
+                goalControlPending={goalControlPending}
+                onGoalControl={handleGoalControl}
                 onRestoreBranch={handleRestoreBranch}
                 attachedAbove={queuedBanner}
                 {...(remoteLocked ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}

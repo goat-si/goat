@@ -2264,5 +2264,8 @@
   "7f3403edf7245d2a": "Drop",
   "48d4c6292d6b4766": "Diamond",
   "8827a88e42359db6": "Shield",
-  "49566d9951d1116a": "Tall"
+  "49566d9951d1116a": "Tall",
+  "0b648faed7ce7f29": "Connected via {via}",
+  "ce74703192803c21": "Connected via {via} ({offline} offline)",
+  "7f598566d781f81f": "Switch to {name}"
 }

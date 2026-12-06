@@ -1036,6 +1036,9 @@ async fn start_launched(
         goal_activation_generation: 0,
         stopped_goal_activations: HashSet::new(),
         goal_pausing: 0,
+        next_direct_goal: 0,
+        direct_goals: HashMap::new(),
+        last_finished_host_turn: None,
         turn_aliases: VecDeque::new(),
         allowance_epoch: 0,
         resume_busy: opened_active,
@@ -1464,6 +1467,11 @@ enum Command {
         native_turn_id: String,
         reply: oneshot::Sender<Result<goat2_contracts::StopHeldTurnOutcome, EngineError>>,
     },
+    GoalControl {
+        action: goat2_contracts::GoalControlAction,
+        run_id: Option<goat2_contracts::RunId>,
+        reply: oneshot::Sender<Result<goat2_engine_api::EngineGoalControlResult, EngineError>>,
+    },
     Answer {
         key: String,
         answer: RequestAnswer,
@@ -1629,6 +1637,25 @@ impl EngineSession for CodexSession {
         answer
             .await
             .unwrap_or(Ok(goat2_contracts::StopHeldTurnOutcome::None))
+            .map_err(|e| redact_error(&self.redact, e))
+    }
+
+    async fn goal_control(
+        &self,
+        action: goat2_contracts::GoalControlAction,
+        run_id: Option<goat2_contracts::RunId>,
+    ) -> Result<goat2_engine_api::EngineGoalControlResult, EngineError> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(Command::GoalControl {
+                action,
+                run_id,
+                reply,
+            })
+            .map_err(|_| EngineError::Transport("the Codex process has ended".into()))?;
+        answer
+            .await
+            .unwrap_or_else(|_| Err(EngineError::Transport("the Codex driver stopped".into())))
             .map_err(|e| redact_error(&self.redact, e))
     }
 
@@ -1829,6 +1856,14 @@ enum Internal {
         mutation: bool,
         result: Result<Value, CallError>,
     },
+    DirectGoalControlAnswered {
+        id: u64,
+        generation: u64,
+        goal_rev: u64,
+        action: goat2_contracts::GoalControlAction,
+        host_turn: Option<String>,
+        result: Result<Value, CallError>,
+    },
     /// `status_gen` when the list was asked for: a status change since then makes it stale.
     TurnsListed {
         status_gen: u64,
@@ -2019,8 +2054,9 @@ const SETTLED_RING: usize = 64;
 const TURN_ALIASES: usize = 4096;
 /// Status reads in a row that may fail while a start waits behind a refused steer.
 const FOREIGN_TURN_READ_FAILURES: u8 = 3;
-/// v1 bounds the goal pause at 10 s (CodexAdapterV2.ts:5604-5610).
-const GOAL_PAUSE_BOUND: Duration = Duration::from_secs(10);
+/// Bound the pause-before-interrupt RPC at 500 ms (ChatGPT.app `interruptConversation` parity),
+/// so stopping an active turn with an active goal always pauses first without stalling interrupt.
+const GOAL_PAUSE_BOUND: Duration = Duration::from_millis(500);
 
 struct Actor {
     /// Marks the instance when Codex refuses its credentials on a turn.
@@ -2065,6 +2101,14 @@ struct Actor {
     /// thread/goal/set paused requests GOAT sent that have not answered yet: a turn that starts
     /// meanwhile still continues the goal.
     goal_pausing: u32,
+    next_direct_goal: u64,
+    direct_goals: HashMap<
+        u64,
+        oneshot::Sender<Result<goat2_engine_api::EngineGoalControlResult, EngineError>>,
+    >,
+    /// Most recent `host_turn` that emitted `EngineEvent::TurnFinished` after running, so
+    /// `DirectGoalControlAnswered` can distinguish a fast-settled turn from an unstarted hold.
+    last_finished_host_turn: Option<String>,
     /// Codex turns that continued a run's goal, with the run's turn id (newest last, at most
     /// TURN_ALIASES): events of such a turn, also late ones of the native subagents it spawned,
     /// reach the host under the run's id (v1 keeps every goal turn's context, goalRuns,
@@ -2301,6 +2345,7 @@ impl Actor {
             && self.dispatch.is_none()
             && self.pending.is_empty()
             && self.steers.is_empty()
+            && self.direct_goals.is_empty()
             && !self.thread_active
             && self.native_running.is_none()
             && !self.subagents.any_active()
@@ -2331,6 +2376,11 @@ impl Actor {
             } => {
                 let _ = reply.send(self.stop_held_turn(&native_turn_id));
             }
+            Command::GoalControl {
+                action,
+                run_id,
+                reply,
+            } => self.direct_goal_control(action, run_id, reply),
             Command::Answer { key, answer, reply } => {
                 let _ = reply.send(self.answer(&key, answer));
             }
@@ -2356,6 +2406,9 @@ impl Actor {
             }
             Command::StopHeldTurn { reply, .. } => {
                 let _ = reply.send(Ok(goat2_contracts::StopHeldTurnOutcome::None));
+            }
+            Command::GoalControl { reply, .. } => {
+                let _ = reply.send(Err(EngineError::Transport(reason)));
             }
             Command::Answer { reply, .. } => {
                 let _ = reply.send(Err(EngineError::Transport(reason)));
@@ -3207,6 +3260,127 @@ impl Actor {
         Ok(goat2_contracts::StopHeldTurnOutcome::Stopping)
     }
 
+    /// Direct non-chat 1-click goal control (`thread/goal/set` / `thread/goal/clear` with
+    /// `origin: "user"`), matching ChatGPT.app without injecting chat messages, without empty
+    /// `turn/start`, and without synthetic assistant turns.
+    fn direct_goal_control(
+        &mut self,
+        action: goat2_contracts::GoalControlAction,
+        run_id: Option<goat2_contracts::RunId>,
+        reply: oneshot::Sender<Result<goat2_engine_api::EngineGoalControlResult, EngineError>>,
+    ) {
+        use goat2_contracts::GoalControlAction;
+        self.goal_revision = self.goal_revision.wrapping_add(1);
+        match action {
+            GoalControlAction::Resume => {
+                if self.owned.is_some()
+                    || self.dispatch.is_some()
+                    || self.thread_active
+                    || self.native_running.is_some()
+                    || self.resume_busy
+                {
+                    let _ = reply.send(Err(EngineError::NotAllowed(
+                        "Codex is already running a turn; wait for it to finish before resuming the goal."
+                            .into(),
+                    )));
+                    return;
+                }
+                if self.goal_activating || self.goal_pausing > 0 {
+                    let _ = reply.send(Err(EngineError::NotAllowed(
+                        "The previous goal change is still settling; try again in a moment.".into(),
+                    )));
+                    return;
+                }
+                self.next_direct_goal += 1;
+                let id = self.next_direct_goal;
+                let host_turn = format!("goal-resume-{}-{id}", self.process_generation);
+                // Arm a run-hold slot before sending `thread/goal/set { status: "active" }` so
+                // Codex's server-side `continue_if_idle()` -> `start_goal_turn_if_idle()` turn
+                // is adopted into this run instead of being killed as an unsolicited orphan.
+                self.owned = Some(Owned {
+                    turn_id: host_turn.clone(),
+                    host_turn: host_turn.clone(),
+                    hold: Some((TurnOutcome::Done, far_future())),
+                    started: false,
+                    interrupting: false,
+                    ordinal: 0,
+                    ticket: self.rejected.ticket(),
+                    run_id,
+                    retry_attempt: None,
+                    announced: std::cell::Cell::new(false),
+                    positions: HashMap::new(),
+                    outputs: HashMap::new(),
+                    completed: HashSet::new(),
+                    accepted_steers: HashMap::new(),
+                    consumed_client_ids: HashSet::new(),
+                });
+                self.goal_activating = true;
+                self.goal_activation_stopped = false;
+                self.last_finished_host_turn = None;
+                self.goal_activation_generation += 1;
+                let generation = self.goal_activation_generation;
+                let goal_rev = self.goal_revision;
+                self.direct_goals.insert(id, reply);
+                let conn = self.conn.clone();
+                let internal = self.internal.clone();
+                let thread = self.codex_thread.clone();
+                tokio::spawn(async move {
+                    // P0-01.8: ungated on purpose; goal set carries only the goal's status.
+                    let result = conn
+                        .request_value(
+                            methods::THREAD_GOAL_SET,
+                            &json!({ "threadId": thread, "origin": "user", "status": "active" }),
+                        )
+                        .await;
+                    let _ = internal.send(Internal::DirectGoalControlAnswered {
+                        id,
+                        generation,
+                        goal_rev,
+                        action,
+                        host_turn: Some(host_turn),
+                        result,
+                    });
+                });
+            }
+            GoalControlAction::Pause | GoalControlAction::Clear => {
+                if self.goal_activating {
+                    self.goal_activation_stopped = true;
+                    self.stopped_goal_activations
+                        .insert(self.goal_activation_generation);
+                }
+                self.next_direct_goal += 1;
+                let id = self.next_direct_goal;
+                self.direct_goals.insert(id, reply);
+                let conn = self.conn.clone();
+                let internal = self.internal.clone();
+                let thread = self.codex_thread.clone();
+                tokio::spawn(async move {
+                    // P0-01.8: ungated on purpose; goal set/clear carry no GOAT context.
+                    let (method, params) = match action {
+                        GoalControlAction::Pause => (
+                            methods::THREAD_GOAL_SET,
+                            json!({ "threadId": thread, "origin": "user", "status": "paused" }),
+                        ),
+                        GoalControlAction::Clear => (
+                            methods::THREAD_GOAL_CLEAR,
+                            json!({ "threadId": thread, "origin": "user" }),
+                        ),
+                        GoalControlAction::Resume => unreachable!(),
+                    };
+                    let result = conn.request_value(method, &params).await;
+                    let _ = internal.send(Internal::DirectGoalControlAnswered {
+                        id,
+                        generation: 0,
+                        goal_rev: 0,
+                        action,
+                        host_turn: None,
+                        result,
+                    });
+                });
+            }
+        }
+    }
+
     fn spawn_interrupt(&self, turn_id: &str) {
         self.spawn_interrupts(vec![(self.codex_thread.clone(), turn_id.to_string())]);
     }
@@ -3245,10 +3419,10 @@ impl Actor {
             let mut calls: Vec<Pin<Box<dyn Future<Output = ()> + Send>>> = Vec::new();
             if let Some(internal) = pause {
                 let conn = conn.clone();
-                // The pause is answered (or times out) before any interrupt goes out, so Codex
-                // never sees a goal turn stopped while its goal still reads active (v1 awaits it,
-                // CodexAdapterV2.ts:4080-4090, 5605-5620).
-                let params = json!({ "threadId": thread, "status": "paused" });
+                // The pause is answered (or times out at 500 ms, ChatGPT.app parity) before any
+                // interrupt goes out, so Codex never sees a goal turn stopped while its goal
+                // still reads active (v1 awaits it, CodexAdapterV2.ts:4080-4090, 5605-5620).
+                let params = json!({ "threadId": thread, "origin": "user", "status": "paused" });
                 // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
                 // goal set carries only the goal's status (and the person's objective).
                 let call = conn.request_value(methods::THREAD_GOAL_SET, &params);
@@ -3575,6 +3749,7 @@ impl Actor {
                         while self.turn_aliases.len() > TURN_ALIASES {
                             self.turn_aliases.pop_front();
                         }
+                        self.announce();
                         let ready: Vec<u64> = self
                             .steers
                             .iter()
@@ -3685,6 +3860,7 @@ impl Actor {
                     } else {
                         self.cancel_unread_steers(&host_turn, owned.accepted_steers);
                         self.decline_waiting_steers(&host_turn);
+                        self.last_finished_host_turn = Some(host_turn.clone());
                         self.emit(EngineEvent::TurnFinished {
                             turn_id: host_turn,
                             outcome,
@@ -4368,6 +4544,9 @@ impl Actor {
         };
         self.cancel_unread_steers(&owned.host_turn, owned.accepted_steers);
         self.decline_waiting_steers(&owned.host_turn);
+        if owned.announced.get() {
+            self.last_finished_host_turn = Some(owned.host_turn.clone());
+        }
         self.emit(EngineEvent::TurnFinished {
             turn_id: owned.host_turn,
             outcome: outcome.unwrap_or(held),
@@ -5166,6 +5345,203 @@ impl Actor {
                     self.complete_goal_control(text.into());
                 }
             }
+            Internal::DirectGoalControlAnswered {
+                id,
+                generation,
+                goal_rev,
+                action,
+                host_turn,
+                result,
+            } => {
+                use goat2_contracts::GoalControlAction;
+                while let Ok(inbound) = self.inbound.try_recv() {
+                    Box::pin(self.on_inbound_event(Some(inbound))).await;
+                    if self.exited {
+                        return;
+                    }
+                }
+                let Some(reply) = self.direct_goals.remove(&id) else {
+                    return;
+                };
+                match action {
+                    GoalControlAction::Resume => {
+                        let stopped = self.stopped_goal_activations.remove(&generation)
+                            || self.goal_activation_stopped;
+                        if generation == self.goal_activation_generation {
+                            self.goal_activating = false;
+                            self.goal_activation_stopped = false;
+                        }
+                        if stopped {
+                            if !matches!(result, Err(CallError::Rpc(_))) {
+                                self.spawn_goal_pause(Vec::new());
+                            }
+                            self.owned.take_if(|o| {
+                                host_turn.as_deref() == Some(o.host_turn.as_str())
+                                    && o.hold.is_some()
+                            });
+                            self.flush_goal();
+                            let _ = reply.send(Err(EngineError::NotAllowed(
+                                "Goal resume was interrupted.".into(),
+                            )));
+                            return;
+                        }
+                        match result {
+                            Ok(value) => {
+                                let parsed_goal = value.get("goal").and_then(provider_goal);
+                                if value.pointer("/goal/status").and_then(Value::as_str)
+                                    == Some("active")
+                                {
+                                    // Preserve any newer non-active goal state observed in the
+                                    // drained inbound batch instead of forcing goal_active=true.
+                                    let drained_non_active =
+                                        self.goal_revision != goal_rev && !self.goal_active;
+                                    let drained_goal = drained_non_active
+                                        .then(|| self.held_goal.clone())
+                                        .flatten();
+                                    if !drained_non_active {
+                                        self.goal_active = true;
+                                        if let Some(goal) = parsed_goal.clone() {
+                                            self.held_goal = Some(goal);
+                                        }
+                                    }
+                                    self.flush_goal();
+                                    if !self.goal_active {
+                                        if self.owned.as_ref().is_some_and(|o| {
+                                            host_turn.as_deref() == Some(o.host_turn.as_str())
+                                                && o.hold.is_some()
+                                                && !o.announced.get()
+                                        }) {
+                                            // Unstarted hold: drop silently so no spurious
+                                            // TurnFinished is emitted when no host run is armed.
+                                            self.owned = None;
+                                        } else {
+                                            self.release_hold();
+                                        }
+                                    }
+                                    if self.goal_active
+                                        && let Some(owned) = self.owned.as_mut()
+                                        && host_turn.as_deref() == Some(owned.host_turn.as_str())
+                                        && let Some((_, until)) = &mut owned.hold
+                                    {
+                                        *until =
+                                            Instant::now() + self.options.goal_continuation_grace;
+                                    }
+                                    let still_owned = self.owned.as_ref().is_some_and(|o| {
+                                        host_turn.as_deref() == Some(o.host_turn.as_str())
+                                    });
+                                    let finished_in_drain = self
+                                        .last_finished_host_turn
+                                        .as_deref()
+                                        .is_some_and(|t| host_turn.as_deref() == Some(t));
+                                    let resumed_turn_id = if still_owned || finished_in_drain {
+                                        host_turn
+                                    } else {
+                                        None
+                                    };
+                                    let reported_goal = if let Some(goal) = drained_goal {
+                                        redact_goal(&self.redact, goal)
+                                    } else {
+                                        redact_goal(&self.redact, parsed_goal.flatten())
+                                    };
+                                    let cleared = drained_non_active && reported_goal.is_none();
+                                    let _ =
+                                        reply.send(Ok(goat2_engine_api::EngineGoalControlResult {
+                                            goal: reported_goal,
+                                            cleared,
+                                            resumed_turn_id,
+                                        }));
+                                } else if let Some(goal) = parsed_goal {
+                                    self.goal_active = false;
+                                    self.held_goal = Some(goal.clone());
+                                    self.flush_goal();
+                                    self.owned.take_if(|o| {
+                                        host_turn.as_deref() == Some(o.host_turn.as_str())
+                                            && o.hold.is_some()
+                                    });
+                                    let _ =
+                                        reply.send(Ok(goat2_engine_api::EngineGoalControlResult {
+                                            goal: redact_goal(&self.redact, goal),
+                                            cleared: false,
+                                            resumed_turn_id: None,
+                                        }));
+                                } else {
+                                    self.goal_active = false;
+                                    self.flush_goal();
+                                    self.owned.take_if(|o| {
+                                        host_turn.as_deref() == Some(o.host_turn.as_str())
+                                            && o.hold.is_some()
+                                    });
+                                    let _ = reply.send(Err(EngineError::Transport(
+                                        "Malformed goal set response".into(),
+                                    )));
+                                }
+                            }
+                            Err(error) => {
+                                self.goal_active = false;
+                                self.flush_goal();
+                                self.owned.take_if(|o| {
+                                    host_turn.as_deref() == Some(o.host_turn.as_str())
+                                        && o.hold.is_some()
+                                });
+                                let _ = reply.send(Err(EngineError::Transport(format!(
+                                    "Goal resume failed: {error}"
+                                ))));
+                            }
+                        }
+                    }
+                    GoalControlAction::Pause => match result {
+                        Ok(value)
+                            if value.pointer("/goal/status").and_then(Value::as_str)
+                                == Some("paused") =>
+                        {
+                            self.goal_active = false;
+                            let goal = value.get("goal").and_then(provider_goal).flatten();
+                            self.held_goal = None;
+                            self.publish_goal(goal.clone());
+                            self.release_hold();
+                            let _ = reply.send(Ok(goat2_engine_api::EngineGoalControlResult {
+                                goal: redact_goal(&self.redact, goal),
+                                cleared: false,
+                                resumed_turn_id: None,
+                            }));
+                        }
+                        Ok(_) => {
+                            let _ = reply.send(Err(EngineError::Transport(
+                                "Malformed goal pause response".into(),
+                            )));
+                        }
+                        Err(error) => {
+                            let _ = reply.send(Err(EngineError::Transport(format!(
+                                "Goal pause failed: {error}"
+                            ))));
+                        }
+                    },
+                    GoalControlAction::Clear => match result {
+                        Ok(value) => {
+                            if let Some(cleared) = value.get("cleared").and_then(Value::as_bool) {
+                                self.goal_active = false;
+                                self.held_goal = None;
+                                self.publish_goal(None);
+                                self.release_hold();
+                                let _ = reply.send(Ok(goat2_engine_api::EngineGoalControlResult {
+                                    goal: None,
+                                    cleared,
+                                    resumed_turn_id: None,
+                                }));
+                            } else {
+                                let _ = reply.send(Err(EngineError::Transport(
+                                    "Malformed goal clear response".into(),
+                                )));
+                            }
+                        }
+                        Err(error) => {
+                            let _ = reply.send(Err(EngineError::Transport(format!(
+                                "Goal clear failed: {error}"
+                            ))));
+                        }
+                    },
+                }
+            }
             Internal::TurnsListed { status_gen, result } => {
                 // Notifications Codex sent before answering the list are queued: apply them
                 // first, so the list is judged against the state at its answer (v1 re-checks
@@ -5404,7 +5780,7 @@ impl Actor {
                     // the goal reads active.
                     None => self.note(
                         "goal_pause",
-                        "thread/goal/set paused failed or did not answer within 10 s",
+                        "thread/goal/set paused failed or did not answer within 500 ms",
                     ),
                 }
             }
@@ -5727,6 +6103,9 @@ impl Actor {
                 reason: reason.to_string(),
             }
         });
+        for (_, reply) in self.direct_goals.drain() {
+            let _ = reply.send(Err(EngineError::Transport(reason.to_string())));
+        }
         for (_, mut steer) in self.steers.drain() {
             if let Some(reply) = steer.reply.take() {
                 // A steer still waiting for its turn's native start was never written.

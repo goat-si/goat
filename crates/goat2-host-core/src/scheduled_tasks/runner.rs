@@ -56,6 +56,7 @@ struct ActiveScheduledRun {
     input_id: Option<InputId>,
     run_id: Option<RunId>,
     fresh_thread: bool,
+    webhook: bool,
 }
 
 /// Host-owned scheduled task registry, persistence facade, and background runner.
@@ -73,6 +74,18 @@ pub struct ScheduledTaskService {
 }
 
 impl ScheduledTaskService {
+    /// Whether one of the captured system inputs belongs to an active webhook firing.
+    pub(crate) fn memory_is_webhook_input(&self, thread: &ThreadId, inputs: &[InputId]) -> bool {
+        self.active_runs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .any(|run| {
+                run.webhook
+                    && &run.thread_id == thread
+                    && run.input_id.as_ref().is_some_and(|id| inputs.contains(id))
+            })
+    }
     /// Open a persistent service backed by `<data_dir>/scheduled-tasks.sqlite`.
     pub fn open(data_dir: &Path, clock: Option<ScheduleClock>) -> Result<Arc<Self>, ScheduleError> {
         let clock = clock.unwrap_or_else(system_clock);
@@ -1571,6 +1584,7 @@ nothing_to_do: None,
             firing_id.clone(),
             target_tid.clone(),
             is_fresh_thread,
+            webhook_id.is_some(),
         );
 
         // Subscribe to thread events and card updates BEFORE sending Msg::Input so we cannot
@@ -2296,6 +2310,7 @@ impl ActiveRunGuard {
         firing_id: String,
         thread_id: ThreadId,
         fresh_thread: bool,
+        webhook: bool,
     ) -> Self {
         let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
         guard.insert(
@@ -2306,6 +2321,7 @@ impl ActiveRunGuard {
                 input_id: None,
                 run_id: None,
                 fresh_thread,
+                webhook,
             },
         );
         Self {
@@ -2372,6 +2388,28 @@ impl Drop for DispatchGuard {
             guard.remove(&self.task_id);
         }
         self.done.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+mod memory_origin_tests {
+    use super::*;
+
+    #[test]
+    fn memory_webhook_origin_matches_only_the_firing_input() {
+        let service = ScheduledTaskService::in_memory(None).unwrap();
+        let thread = ThreadId::new("thread");
+        let guard = ActiveRunGuard::register(
+            &service.active_runs,
+            "task".into(),
+            "firing".into(),
+            thread.clone(),
+            false,
+            true,
+        );
+        guard.set_input_and_run(&InputId::new("webhook"), None);
+        assert!(service.memory_is_webhook_input(&thread, &[InputId::new("webhook")]));
+        assert!(!service.memory_is_webhook_input(&thread, &[InputId::new("other")]));
     }
 }
 

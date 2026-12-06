@@ -269,6 +269,8 @@ export type * from "./GitStatusResult.ts";
 export type * from "./GitWorkingTreeStatus.ts";
 export type * from "./GlobalSkillEntry.ts";
 export type * from "./GlobalSkillsInventory.ts";
+export type * from "./GoalControlAction.ts";
+export type * from "./GoalControlResult.ts";
 export type * from "./GoalUpdated.ts";
 export type * from "./GoatBotAlerts.ts";
 export type * from "./GoatBotAlertsKnown.ts";

@@ -601,6 +601,7 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "threadId",
             "nativeTurnId",
         ],
+        Some("goal_control") => &["type", "reqId", "clientRequestId", "threadId", "action"],
         Some("fork_thread") => &[
             "type",
             "reqId",
@@ -1193,6 +1194,7 @@ mod tests {
             // ui_thread_control.more_commands/1.
             json!({"type":"reorder_pinned_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "orderKey":"a0"}),
             json!({"type":"stop_held_turn", "reqId":"r", "clientRequestId":"c", "threadId":"t", "nativeTurnId":"turn-1"}),
+            json!({"type":"goal_control", "reqId":"r", "clientRequestId":"c", "threadId":"t", "action":"pause"}),
         ] {
             let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
             assert!(

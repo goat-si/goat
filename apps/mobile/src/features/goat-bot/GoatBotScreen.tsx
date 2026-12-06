@@ -79,6 +79,7 @@ import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
 import { useGoatBotDraftAttachments } from "./useGoatBotDraftAttachments";
 import { useGoatBotDraftOwner } from "./useGoatBotDraftOwner";
+import { useGoatBotTriggerSources } from "./useGoatBotTriggerSources";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import {
   startOpeningDetail,
@@ -86,6 +87,7 @@ import {
 } from "../workspace/useSelectWorkspaceDetail";
 import { botThreadDetail, openBotThreadAction } from "./goatBotThreadNavigation";
 import { useMobileGoatBotHomeSettings } from "./useMobileGoatBotHomeSettings";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useMobileGoatBotSession } from "./useMobileGoatBotSession";
 import { GoatBotDayStamp } from "./GoatBotDayStamp";
 import { GoatBotChipFace, GoatBotHeaderFace } from "./GoatBotFace";
@@ -429,6 +431,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const taskId = session.supportsTaskThreads ? props.taskId : undefined;
   const homeSettings = useMobileGoatBotHomeSettings();
   const moveTarget = homeSettings.moveTarget;
+  const switchTarget = homeSettings.failoverTarget ?? null;
+  const gt = useSafeGT();
   const selectDetail = useSelectWorkspaceDetail();
   const navigation = useNavigation();
   const selectThread = useCallback(
@@ -768,6 +772,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     onPromptChange: setText,
     runtimeMode: session.chatShell?.runtimeMode ?? null,
   });
+  // `$` skills, `@` threads and machines, `/` commands of the machine the message goes to.
+  const triggerSources = useGoatBotTriggerSources({
+    environmentId: session.sendEnvironmentId ?? session.historyEnvironmentId,
+    chatThreadId: session.threadId,
+    providerInstanceId: session.chatShell?.modelSelection?.instanceId ?? null,
+    text,
+  });
   const chatTasks = useMemo(
     () =>
       taskId === undefined && homeListsTasks
@@ -945,6 +956,20 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               >
                 <Text className="text-sm text-foreground">
                   Move {mainName} to {moveTarget.label}
+                </Text>
+              </Pressable>
+            ) : null}
+            {(session.availability === "offline" || session.availability === "home_offline") &&
+            switchTarget !== null &&
+            !(session.availability === "home_offline" && moveTarget) ? (
+              <Pressable
+                accessibilityRole="button"
+                testID="goat-bot-switch-computer"
+                onPress={() => homeSettings.switchBotComputer(switchTarget.environmentId)}
+                className="self-start rounded-lg border border-border px-3 py-2"
+              >
+                <Text className="text-sm text-foreground">
+                  {gt("Switch to {name}", { name: switchTarget.label })}
                 </Text>
               </Pressable>
             ) : null}
@@ -1128,6 +1153,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           attachments={attachments}
           environmentId={session.historyEnvironmentId}
           onRemoveAttachment={files.remove}
+          triggerSources={triggerSources}
           // A pasted image joins the message like a picked photo, where the chat takes files.
           onPasteImages={
             support ? goatBotAttachmentPaste(files.target(support.maxUploadBytes)) : undefined

@@ -33,7 +33,6 @@ import { HeaderHeightContext } from "@react-navigation/elements";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import * as Regions from "../../lib/reserved-regions";
 import {
-  CommandId,
   MessageId,
   type RuntimeRequestId,
   type ScopedThreadRef,
@@ -57,7 +56,6 @@ import { formatModelSlugName, resolveSelectableModel } from "@goat/shared/model"
 import {
   AuthOrchestrationOperateScope,
   isProviderNativeSubagentThread,
-  parseGoalCommand,
 } from "@goat/contracts";
 import type { ActiveTurnComposerAction } from "@goat/client-runtime/state/composer-dispatch";
 import * as Haptics from "expo-haptics";
@@ -152,7 +150,6 @@ import {
 } from "./floating-working-status";
 import { ComposerStatusBanners } from "./ComposerStatusBanners";
 import { useThreadComposerTasks } from "./composerTasksPresentation";
-import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import { workingFloatingStatus } from "./turn-settle";
 import {
   derivePendingUserInputMaxHeight,
@@ -411,37 +408,18 @@ function ThreadDetailBody(
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
-  const startThreadTurn = useAtomCommand(threadEnvironment.startTurn, {
+  const controlThreadGoal = useAtomCommand(threadEnvironment.goalControl, {
     reportFailure: false,
   });
   const goalCommandInFlightRef = useRef(false);
-  const sendGoalCommand = (text: string, failureMessage: string) => {
+  const handleGoalControl = (action: "resume" | "pause" | "clear", failureMessage: string) => {
     if (!props.canOperateThread || goalCommandInFlightRef.current) return;
     goalCommandInFlightRef.current = true;
-    const goalCommand = parseGoalCommand({ text });
-    const dispatchMode =
-      props.activeThreadBusy && (goalCommand?.type === "clear" || goalCommand?.type === "pause")
-        ? props.canSteerActiveTurn
-          ? "steer"
-          : "restart"
-        : "start";
-    const metadata = makeTurnCommandMetadata();
-    void startThreadTurn({
+    void controlThreadGoal({
       environmentId: props.environmentId,
       input: {
-        commandId: CommandId.make(metadata.commandId),
-        creationSource: "mobile",
         threadId: props.selectedThread.id,
-        message: {
-          messageId: MessageId.make(metadata.messageId),
-          role: "user",
-          text,
-          attachments: [],
-        },
-        modelSelection: props.selectedThread.modelSelection,
-        runtimeMode: props.selectedThread.runtimeMode,
-        interactionMode: props.selectedThread.interactionMode,
-        dispatchMode,
+        action,
       },
     })
       .then((result) => {
@@ -1619,7 +1597,7 @@ function ThreadDetailBody(
                       backgroundStopPending={statusPending}
                       onOpenBackgroundWork={openBackgroundWork}
                       onStopBackgroundWork={() => void runStatusAction("stop")}
-                      onSendGoalCommand={sendGoalCommand}
+                      onGoalControl={handleGoalControl}
                     />
                   ) : null}
                   {props.queuedRunEdit !== null ? (

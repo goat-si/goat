@@ -90,6 +90,7 @@ export const REMOTE_THREAD_OPS = {
   reorder_queued: cmd("Reordering queued messages of"), promote_to_steer: cmd("Steering a queued message of"),
   resume_queue: cmd("Resuming the queue of"), retry_thread: cmd("Retrying"), stop_agents: cmd("Stopping agents of"),
   stop_held_turn: { remote: "owner", since: "remoteMoreThreadCommands", what: "Stopping a held Codex turn of" },
+  goal_control: { remote: "owner", since: "remoteMoreThreadCommands", what: "Controlling the goal of" },
   // timeline
   create_asset_url: { remote: "owner", since: "remoteAssets", what: "Opening images and files of" }, get_turn_item: cmd("Loading item details of"),
   // Sent to the thread's machine only, over the direct peer link and before any cache (goat2-host-core commands.rs

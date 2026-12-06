@@ -8,8 +8,11 @@ import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
 
 const mocks = vi.hoisted(() => ({
   startTurnCalls: [] as Array<unknown>,
+  goalControlCalls: [] as Array<unknown>,
   floatingStatus: null as { readonly kind: string; readonly label?: string } | null,
-  onBannerGoalCommand: null as ((text: string, failureMessage: string) => void) | null,
+  onBannerGoalControl: null as
+    | ((action: "resume" | "pause" | "clear", failureMessage: string) => void)
+    | null,
   hasBlockingTopDrawer: undefined as boolean | undefined,
   offlineSnapshotAge: null as string | null,
   composerMaxWidth: undefined as number | undefined,
@@ -131,6 +134,7 @@ vi.mock("../../state/threads", () => ({
   threadEnvironment: {
     interruptTurn: { tag: "interruptTurn" },
     startTurn: { tag: "startTurn" },
+    goalControl: { tag: "goalControl" },
     unsnooze: { tag: "unsnooze" },
     unsettle: { tag: "unsettle" },
     updateMetadata: { tag: "updateMetadata" },
@@ -142,6 +146,8 @@ vi.mock("../../state/use-atom-command", () => ({
     vi.fn(async (arg: unknown) => {
       if (cmd.tag === "startTurn") {
         mocks.startTurnCalls.push(arg);
+      } else if (cmd.tag === "goalControl") {
+        mocks.goalControlCalls.push(arg);
       }
       return { _tag: "Success", value: {} };
     }),
@@ -235,10 +241,13 @@ vi.mock("./floating-working-control", () => ({
 }));
 vi.mock("./ComposerStatusBanners", () => ({
   ComposerStatusBanners: (props: {
-    readonly onSendGoalCommand?: (text: string, failureMessage: string) => void;
+    readonly onGoalControl?: (
+      action: "resume" | "pause" | "clear",
+      failureMessage: string,
+    ) => void;
     readonly hasBlockingTopDrawer?: boolean;
   }) => {
-    mocks.onBannerGoalCommand = props.onSendGoalCommand ?? null;
+    mocks.onBannerGoalControl = props.onGoalControl ?? null;
     mocks.hasBlockingTopDrawer = props.hasBlockingTopDrawer;
     return null;
   },
@@ -420,8 +429,9 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     mocks.startTurnCalls = [];
+    mocks.goalControlCalls = [];
     mocks.floatingStatus = null;
-    mocks.onBannerGoalCommand = null;
+    mocks.onBannerGoalControl = null;
     mocks.offlineSnapshotAge = null;
     mocks.composerMaxWidth = undefined;
   });
@@ -466,7 +476,9 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
     await act(async () => root.unmount());
   });
 
-  it("dispatches /goal clear and /goal pause with steer or restart when activeThreadBusy is true", async () => {
+  it("routes banner pause, resume, and clear through non-chat goalControl without startTurn", async () => {
+    mocks.startTurnCalls.length = 0;
+    mocks.goalControlCalls.length = 0;
     const container = document.createElement("div");
     const root = createRoot(container);
 
@@ -479,10 +491,10 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       ),
     );
     await act(async () => {
-      mocks.onBannerGoalCommand?.("/goal clear", "Failed to clear goal.");
+      mocks.onBannerGoalControl?.("clear", "Failed to clear goal.");
     });
-    expect(mocks.startTurnCalls.at(-1)).toMatchObject({
-      input: expect.objectContaining({ dispatchMode: "steer" }),
+    expect(mocks.goalControlCalls.at(-1)).toMatchObject({
+      input: { threadId: ThreadId.make("thr_1"), action: "clear" },
     });
 
     await act(async () =>
@@ -494,11 +506,19 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       ),
     );
     await act(async () => {
-      mocks.onBannerGoalCommand?.("/goal pause", "Failed to pause goal.");
+      mocks.onBannerGoalControl?.("pause", "Failed to pause goal.");
     });
-    expect(mocks.startTurnCalls.at(-1)).toMatchObject({
-      input: expect.objectContaining({ dispatchMode: "restart" }),
+    expect(mocks.goalControlCalls.at(-1)).toMatchObject({
+      input: { threadId: ThreadId.make("thr_1"), action: "pause" },
     });
+
+    await act(async () => {
+      mocks.onBannerGoalControl?.("resume", "Failed to resume goal.");
+    });
+    expect(mocks.goalControlCalls.at(-1)).toMatchObject({
+      input: { threadId: ThreadId.make("thr_1"), action: "resume" },
+    });
+    expect(mocks.startTurnCalls).toHaveLength(0);
 
     await act(async () => root.unmount());
   });

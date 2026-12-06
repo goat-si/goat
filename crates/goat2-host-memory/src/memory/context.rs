@@ -184,9 +184,10 @@ pub fn build_l1_context_v2(
         None => None,
     };
     let opts = l1_options_for(memory_root, valid_bot_id, exclude_shared_memory);
-    let Some(res) = goat2_memory::context::build_l1_context_v2(memory_root, &opts)? else {
+    let Some(mut res) = goat2_memory::context::build_l1_context_v2(memory_root, &opts)? else {
         return Ok(None);
     };
+    compact_rendered_provenance(memory_root, &res.slots, &mut res.rendered, &mut res.l1_hash);
     let sources: Vec<String> = res
         .slots
         .iter()
@@ -207,6 +208,99 @@ pub fn build_l1_context_v2(
         slots: res.slots,
         policy: None,
     }))
+}
+
+/// Compress source annotations in the delivered snapshot and rehash its canonical body.
+pub(super) fn compact_rendered_provenance(
+    root: &Path,
+    slots: &[MemoryEffectivePromptSlot],
+    rendered: &mut String,
+    hash: &mut String,
+) {
+    use std::sync::LazyLock;
+    static SOURCE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)\(source:[^\n)]*\)").unwrap());
+    static DATE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\b\d{4}-\d{2}-\d{2}\b").unwrap());
+    // The renderer removes metadata comments; recover dates only for the immediately
+    // following line and only from included, symlink-safe source files. Ambiguous lines
+    // deliberately retain their source annotation.
+    let mut observed = std::collections::BTreeMap::<String, Option<String>>::new();
+    for slot in slots.iter().filter(|slot| slot.included) {
+        let Some(path) = slot.path.as_deref() else {
+            continue;
+        };
+        let Ok(Some(raw)) = safe_read_to_string(root, Path::new(path)) else {
+            continue;
+        };
+        let mut pending: Option<String> = None;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("<!--") && trimmed.ends_with("-->") {
+                pending = trimmed
+                    .find("observed:")
+                    .and_then(|i| DATE.find(&trimmed[i..]))
+                    .map(|date| date.as_str().to_owned());
+                continue;
+            }
+            let date = pending.take();
+            if SOURCE.is_match(line) {
+                let key = line.replace('<', "&lt;");
+                observed
+                    .entry(key)
+                    .and_modify(|old| {
+                        if *old != date {
+                            *old = None;
+                        }
+                    })
+                    .or_insert(date);
+            }
+        }
+    }
+    let mut changed = false;
+    let updated = rendered
+        .split_inclusive('\n')
+        .map(|line| {
+            let fallback = line
+                .find("observed:")
+                .and_then(|i| DATE.find(&line[i..]))
+                .map(|m| m.as_str())
+                .or_else(|| {
+                    observed
+                        .get(line.trim_end_matches('\n'))
+                        .and_then(|date| date.as_deref())
+                });
+            SOURCE
+                .replace_all(line, |caps: &regex::Captures<'_>| {
+                    let original = caps.get(0).unwrap().as_str();
+                    let date = DATE.find(original).map(|m| m.as_str()).or(fallback);
+                    match date
+                        .filter(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok())
+                    {
+                        Some(date) => {
+                            changed = true;
+                            format!("(as of {date})")
+                        }
+                        None => original.to_owned(),
+                    }
+                })
+                .into_owned()
+        })
+        .collect::<String>();
+    if !changed {
+        return;
+    }
+    if let Some((header, rest)) = updated.split_once('\n')
+        && let Some(body) = rest.strip_suffix("\n</goat_memory>")
+        && let Some((prefix, tail)) = header.split_once("l1_hash=\"")
+        && let Some((_, suffix)) = tail.split_once('"')
+    {
+        *hash = goat2_memory::io::sha256_hex(body.as_bytes());
+        *rendered = format!(
+            "{prefix}l1_hash=\"{}\"{suffix}\n{body}\n</goat_memory>",
+            &hash[..12]
+        );
+    }
 }
 
 /// Options for the frozen L1 block of a session (or its Settings preview) scoped to `bot_id`.
@@ -458,6 +552,56 @@ fn extract_first_injected_fact(block: &str) -> Option<String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn l1_provenance_is_compacted_without_changing_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = "## Current\n- Use Rust (Source: thread abc, observed:2026-06-15).\n";
+        fs::write(dir.path().join("MEMORY.md"), content).unwrap();
+        let frozen = build_l1_context_v2(dir.path(), None, false)
+            .unwrap()
+            .unwrap();
+        assert!(frozen.rendered.contains("(as of 2026-06-15)"));
+        assert!(!frozen.rendered.contains("(Source:"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("MEMORY.md")).unwrap(),
+            content
+        );
+    }
+
+    #[test]
+    fn l1_provenance_uses_observed_date_from_fact_comment() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = "## Current\n<!-- fact:one observed:2026-06-14 src:user -->\n- Use Rust (Source: thread abc).\n";
+        fs::write(dir.path().join("MEMORY.md"), content).unwrap();
+        let frozen = build_l1_context_v2(dir.path(), None, false)
+            .unwrap()
+            .unwrap();
+        assert!(frozen.rendered.contains("(as of 2026-06-14)"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("MEMORY.md")).unwrap(),
+            content
+        );
+    }
+
+    #[test]
+    fn undated_duplicate_does_not_inherit_another_facts_date() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("USER.md"),
+            "<!-- fact:a observed:2026-06-14 -->\n- Use Rust (Source: thread abc).\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("MEMORY.md"),
+            "- Use Rust (Source: thread abc).\n",
+        )
+        .unwrap();
+        let frozen = build_l1_context_v2(dir.path(), None, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(frozen.rendered.matches("(Source: thread abc)").count(), 2);
+    }
 
     #[test]
     fn independent_slot_budgets_prevent_memory_md_from_crowding_out_user_and_bot() {

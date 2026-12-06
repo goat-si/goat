@@ -65,6 +65,8 @@ export interface CuaSafetyBridgeDeps {
   readonly log?: ((line: string) => void) | undefined;
   readonly setTimer?: ((callback: () => void, delayMs: number) => unknown) | undefined;
   readonly clearTimer?: ((handle: unknown) => void) | undefined;
+  /** Bounded timeout (ms) for localhost POST requests such as emergency-stop (default: 5000ms). */
+  readonly postTimeoutMs?: number | undefined;
 }
 
 export interface CuaSafetyBridge {
@@ -92,6 +94,7 @@ const WINDOWS_PANIC_ACCELERATORS = ["CommandOrControl+Shift+Escape", "Control+Al
 const EMERGENCY_STOP_REASON = "Stopped computer use (Esc)";
 const RECONNECT_BACKOFF_MS = [500, 1_000, 2_000, 5_000] as const;
 const MAX_LINE_BUFFER_CHARS = 65_536;
+const POST_TIMEOUT_MS = 5_000;
 const PERMISSION_CHECK_TIMEOUT_MS = 10_000;
 const UNAVAILABLE_PERMISSION_STATES = new Set([
   "helper_unreachable",
@@ -236,6 +239,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
   const setTimer = deps.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
   const clearTimer =
     deps.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  const postTimeoutMs = Math.max(1, deps.postTimeoutMs ?? POST_TIMEOUT_MS);
 
   const sessionLockGuard = makeSessionLockGuard();
   const guardHandlers = new Map<string, Set<() => void>>();
@@ -277,16 +281,31 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     target: CuaHostTarget,
     path: string,
     body?: Record<string, unknown>,
+    timeoutMs: number = postTimeoutMs,
   ): Promise<boolean> => {
     if (disposed) return false;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const headers: Record<string, string> = { Authorization: `Bearer ${target.token}` };
-      const init: RequestInit = { method: "POST", headers };
+      const init: RequestInit = { method: "POST", headers, signal: controller.signal };
       if (body !== undefined) {
         headers["Content-Type"] = "application/json";
         init.body = JSON.stringify(body);
       }
-      const res = await fetchFn(`http://127.0.0.1:${target.port}${path}`, init);
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error(`POST ${path} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        timer.unref?.();
+      });
+      const fetchPromise = Promise.resolve().then(() =>
+        fetchFn(`http://127.0.0.1:${target.port}${path}`, init),
+      );
+      // Avoid unhandled rejection if timeout fires first and fetchFn rejects asynchronously on abort.
+      fetchPromise.catch(() => undefined);
+      const res = await Promise.race([fetchPromise, timeoutPromise]);
       if (!res.ok) {
         log(`cua-safety: POST ${path} returned ${res.status}`);
         return false;
@@ -295,6 +314,8 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     } catch (error) {
       if (!disposed) log(`cua-safety: POST ${path} failed: ${String(error)}`);
       return false;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   };
 

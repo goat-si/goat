@@ -134,7 +134,7 @@ export function useMobileGoatBotModelMenu() {
   const { main } = useMobileGoatBotMember(undefined);
   const diagnosedHome = goatBotDiagnosticsHome(
     home,
-    pickMobileGoatBotHomeEnvironment(home.environments, home.botRef),
+    pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId),
     home.environments,
   );
   const environmentId =

@@ -1257,6 +1257,14 @@ export const client_frame__git_status = {
   "type": "git_status"
 } satisfies ClientFrame;
 
+export const client_frame__goal_control = {
+  "action": "pause",
+  "clientRequestId": "example",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "goal_control"
+} satisfies ClientFrame;
+
 export const client_frame__handoff_take_over = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -11500,6 +11508,7 @@ export const memory_dream_report__example = {
       "sourceTurnId": "turn-4"
     }
   ],
+  "deferredContradictions": 0,
   "duplicatesPruned": 1,
   "factsExtracted": 4,
   "factsRejectedUnverified": 1,

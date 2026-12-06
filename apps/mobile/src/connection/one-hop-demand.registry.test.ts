@@ -14,6 +14,7 @@ import {
 import { ClientCapabilities, Persistence } from "@goat/client-runtime/platform";
 import type { RpcSession } from "@goat/client-runtime/rpc";
 import { EnvironmentId } from "@goat/contracts";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -34,7 +35,12 @@ vi.mock("expo-secure-store", () => ({
 }));
 
 import { resolveMobileMaxConcurrentConnections } from "./governor-instance";
-import { createMobileSocketGovernor } from "./mobile-socket-governor";
+import {
+  HUB_FAILBACK_PROBE_BASE_MS,
+  HUB_FAILBACK_STABLE_MS,
+  HUB_FAILOVER_GRACE_MS,
+} from "./hubFailover";
+import { MAX_ACTIVE_MOBILE_SOCKETS, createMobileSocketGovernor } from "./mobile-socket-governor";
 import type { MobileSocketGovernor } from "./mobile-socket-governor";
 import {
   MOBILE_PEER_IDLE_RELEASE_MS,
@@ -86,6 +92,8 @@ function makeHarness(options: {
       options.network ?? "online",
     );
     const failing = new Set(options.failingNodeIds ?? []);
+    /** Open sockets by node: drop() closes one as a machine going offline would. */
+    const open = new Map<string, Deferred.Deferred<never, ConnectionTransientError>>();
     let socketSeq = 0;
 
     const driver = ConnectionDriver.of({
@@ -103,6 +111,7 @@ function makeHarness(options: {
             });
           }
           const closed = yield* Deferred.make<never, ConnectionTransientError>();
+          open.set(target.nodeId, closed);
           socketSeq += 1;
           const lease = options.governor?.acquireSocket({
             socketId: `sock-${socketSeq}`,
@@ -250,7 +259,18 @@ function makeHarness(options: {
       ),
       Layer.provide(deps),
     );
-    return { registryLayer, dialed, network };
+    /** The machine goes offline: its open socket closes and every redial fails. */
+    const drop = (nodeId: string) => {
+      failing.add(nodeId);
+      const closed = open.get(nodeId);
+      if (closed !== undefined) {
+        Deferred.doneUnsafe(
+          closed,
+          Exit.fail(new ConnectionTransientError({ reason: "transport", detail: "machine offline" })),
+        );
+      }
+    };
+    return { registryLayer, dialed, network, failing, drop };
   });
 }
 
@@ -408,7 +428,7 @@ describe("mobile 1-hop connection demand (D6)", () => {
         yield* TestClock.adjust("120 seconds");
         expect(yield* Ref.get(harness.dialed)).toEqual([]);
         expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1)]);
-        expect(demand.snapshot().failedEntryIds).toEqual([]);
+        expect(demand.snapshot().hubFailover.failedOver).toBe(false);
         // Back online: the same single entry host connects.
         yield* SubscriptionRef.set(harness.network, "online");
         yield* awaitPhase(registry, env(1), (state) => state.phase === "connected");
@@ -615,3 +635,143 @@ describe("mobile 1-hop connection demand (D6)", () => {
     }),
   );
 });
+
+describe("mobile hub failover through the real registry", () => {
+  it.effect("a hub offline past the grace hands Socket #1 to one standby within the socket cap", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const governor = createMobileSocketGovernor();
+      const harness = yield* makeHarness({ targets: FIVE, failingNodeIds: ["node-1"], governor });
+      const demand = createMobileOneHopDemand({ readConfiguredHome: () => env(1) });
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(runMobileOneHopDemand(demand, { governor }));
+        demand.setHome(env(1));
+        let maxSockets = 0;
+        let maxDesired = 0;
+        let promotedAtMs: number | null = null;
+        for (let second = 1; second <= 30; second += 1) {
+          yield* TestClock.adjust("1 second");
+          maxSockets = Math.max(maxSockets, governor.getActiveSocketCount());
+          maxDesired = Math.max(maxDesired, (yield* desiredIds(registry, FIVE_IDS)).length);
+          if (promotedAtMs === null && (yield* Ref.get(harness.dialed)).includes("node-2")) {
+            promotedAtMs = second * 1_000;
+          }
+        }
+        // Not before the grace ran out, and soon after it.
+        expect(promotedAtMs).not.toBeNull();
+        expect(promotedAtMs!).toBeGreaterThanOrEqual(HUB_FAILOVER_GRACE_MS);
+        expect(promotedAtMs!).toBeLessThanOrEqual(HUB_FAILOVER_GRACE_MS + 2_000);
+        yield* awaitPhase(registry, env(2), (state) => state.phase === "connected");
+        expect(demand.hubFailover()).toMatchObject({
+          preferredHubId: env(1),
+          activeHubId: env(2),
+          failedOver: true,
+          failoverReason: "preferred-unreachable",
+        });
+        // Mac Studio now holds the hub slot; nobody else was woken and the cap held throughout.
+        expect(governor.getSnapshot().homeNodeId).toBe("node-2");
+        expect(governor.getSnapshot().homeSocket?.nodeId).toBe("node-2");
+        expect((yield* Ref.get(harness.dialed)).filter((node) => node !== "node-1")).toEqual([
+          "node-2",
+        ]);
+        expect(maxSockets).toBeLessThanOrEqual(MAX_ACTIVE_MOBILE_SOCKETS);
+        expect(maxDesired).toBeLessThanOrEqual(MAX_ACTIVE_MOBILE_SOCKETS);
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(2)]);
+      }).pipe(
+        Effect.provide(harness.registryLayer),
+        Effect.scoped,
+        Effect.ensuring(
+          Effect.sync(() => {
+            governor.dispose();
+            vi.useRealTimers();
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("a connected, settled hub that goes offline fails over with no other event (review P1)", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ targets: FIVE });
+      const demand = createMobileOneHopDemand({ readConfiguredHome: () => env(1) });
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(runMobileOneHopDemand(demand));
+        demand.setHome(env(1));
+        yield* awaitPhase(registry, env(1), (state) => state.phase === "connected");
+        // Settled on the healthy hub: nothing pending.
+        yield* TestClock.adjust("2 minutes");
+        expect(demand.nextDeadlineMs(yield* Clock.currentTimeMillis)).toBeNull();
+        harness.drop("node-1");
+        for (let second = 0; second < HUB_FAILOVER_GRACE_MS / 1_000 + 5; second += 1) {
+          yield* TestClock.adjust("1 second");
+        }
+        yield* awaitPhase(registry, env(2), (state) => state.phase === "connected");
+        expect(demand.hubFailover()).toMatchObject({ activeHubId: env(2), failedOver: true });
+      }).pipe(Effect.provide(harness.registryLayer), Effect.scoped);
+    }),
+  );
+
+  it.effect("the phone fails back to its preferred hub through one probe once it stays healthy", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const governor = createMobileSocketGovernor();
+      const harness = yield* makeHarness({ targets: FIVE, failingNodeIds: ["node-1"], governor });
+      const demand = createMobileOneHopDemand({ readConfiguredHome: () => env(1) });
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(runMobileOneHopDemand(demand, { governor }));
+        demand.setHome(env(1));
+        yield* TestClock.adjust(`${HUB_FAILOVER_GRACE_MS + 2_000} millis`);
+        yield* awaitPhase(registry, env(2), (state) => state.phase === "connected");
+        expect(demand.hubFailover().activeHubId).toBe(env(2));
+
+        // The MacBook Pro wakes up. Nothing dials it until the probe is due.
+        harness.failing.delete("node-1");
+        const node1Dials = () =>
+          Ref.get(harness.dialed).pipe(
+            Effect.map((dialed) => dialed.filter((node) => node === "node-1").length),
+          );
+        const dialsBeforeProbe = yield* node1Dials();
+        yield* TestClock.adjust(`${HUB_FAILBACK_PROBE_BASE_MS - 5_000} millis`);
+        expect(yield* node1Dials()).toBe(dialsBeforeProbe);
+
+        let maxDesired = 0;
+        for (let second = 0; second < 40; second += 1) {
+          yield* TestClock.adjust("1 second");
+          vi.advanceTimersByTime(1_000);
+          maxDesired = Math.max(maxDesired, (yield* desiredIds(registry, FIVE_IDS)).length);
+        }
+        // Probe, a stable cool-down, then back on the preferred hub alone.
+        yield* awaitPhase(registry, env(1), (state) => state.phase === "connected");
+        expect(demand.hubFailover()).toMatchObject({
+          activeHubId: env(1),
+          failedOver: false,
+          failbackProbeId: null,
+        });
+        expect(HUB_FAILBACK_STABLE_MS).toBe(15_000);
+        expect(maxDesired).toBeLessThanOrEqual(MAX_ACTIVE_MOBILE_SOCKETS);
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1)]);
+        expect(governor.getSnapshot().homeNodeId).toBe("node-1");
+        expect(governor.getActiveSocketCount()).toBeLessThanOrEqual(MAX_ACTIVE_MOBILE_SOCKETS);
+        expect((yield* Ref.get(harness.dialed)).filter((node) => node !== "node-1")).toEqual([
+          "node-2",
+        ]);
+      }).pipe(
+        Effect.provide(harness.registryLayer),
+        Effect.scoped,
+        Effect.ensuring(
+          Effect.sync(() => {
+            governor.dispose();
+            vi.useRealTimers();
+          }),
+        ),
+      );
+    }),
+  );
+});
+

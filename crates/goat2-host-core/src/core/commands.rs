@@ -1700,6 +1700,14 @@ impl CallerRun {
 }
 
 #[inline(never)]
+fn box_slack_channel_command<'a>(
+    host: &'a Host,
+    frame: Command,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(slack_channel_command(host, frame))
+}
+
+#[inline(never)]
 fn box_managed_secret_command<'a>(
     host: &'a Host,
     frame: Command,
@@ -1822,6 +1830,198 @@ fn box_handle_read_command<'a>(
     Box::pin(handle_read_command(host, key, frame))
 }
 
+#[inline(never)]
+fn box_execute<'a>(
+    host: &'a Host,
+    frame: Command,
+    arrived: tokio::time::Instant,
+    conn_id: u64,
+    conn_alive: Option<&'a Arc<std::sync::atomic::AtomicBool>>,
+    restrict_workspace: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Executed> + Send + 'a>> {
+    Box::pin(execute(
+        host,
+        frame,
+        arrived,
+        conn_id,
+        conn_alive,
+        restrict_workspace,
+    ))
+}
+
+#[inline(never)]
+fn box_remote_control_command<'a>(
+    host: &'a Host,
+    frame: Command,
+    from_phone: bool,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<crate::api::CommandValue, Refused>> + Send + 'a>,
+> {
+    Box::pin(remote_control_command(host, frame, from_phone))
+}
+
+#[inline(never)]
+fn box_execute_send_for<'a>(
+    host: &'a Host,
+    frame: Command,
+    caller_run: CallerRun,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Executed> + Send + 'a>> {
+    Box::pin(execute_send_for(host, frame, caller_run))
+}
+
+#[inline(never)]
+fn box_refresh_command<'a>(
+    host: &'a Host,
+    frame: Command,
+    key: String,
+    arrived: tokio::time::Instant,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(refresh_command(host, frame, key, arrived))
+}
+
+#[inline(never)]
+fn box_remote_side_chat_fork<'a>(
+    host: &'a Host,
+    frame: Command,
+    from_run: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<CommandReply, Command>> + Send + 'a>>
+{
+    Box::pin(remote_side_chat_fork(host, frame, from_run))
+}
+
+#[inline(never)]
+fn box_remote_secret_answer<'a>(
+    host: &'a Host,
+    frame: Command,
+    from_run: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(remote_secret_answer(host, frame, from_run))
+}
+
+#[inline(never)]
+fn box_answer_secret_request<'a>(
+    host: &'a Host,
+    thread_id: ThreadId,
+    request_id: goat2_contracts::RequestId,
+    answer: goat2_contracts::SecretRequestAnswer,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(answer_secret_request(host, thread_id, request_id, answer))
+}
+
+#[inline(never)]
+fn box_forge_execute_read<'a>(
+    host: &'a Host,
+    request: crate::forge::ws::ForgeReadRequest,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(crate::forge::ws::execute_read(
+        host,
+        &host.inner.forge,
+        request,
+    ))
+}
+
+#[inline(never)]
+fn box_ui_asset_url<'a>(
+    host: &'a Host,
+    machine: &'a goat2_contracts::MachineRef,
+    frame: Command,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(crate::mcp::remote_dispatch::ui_asset_url(
+        host, machine, frame,
+    ))
+}
+
+#[inline(never)]
+fn box_local_machine_start<'a>(
+    host: &'a Host,
+    frame: &'a mut Command,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    Box::pin(local_machine_start(host, frame))
+}
+
+#[inline(never)]
+fn spawn_memory_command_task(
+    owned_host: Host,
+    key: String,
+    args: Value,
+    frame: Command,
+    command_label: &'static str,
+    fresh_read: bool,
+    answered: tokio::sync::watch::Sender<Option<CommandReply>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut finish = FinishInFlight {
+            host: &owned_host,
+            key: &key,
+            answered: Some(answered),
+            persist_unknown_on_drop: false,
+            unknown_on_drop: true,
+        };
+        #[cfg(test)]
+        pause_test_memory(&key).await;
+        let executed = Box::pin(execute_11(&owned_host, frame)).await;
+        let _guard = owned_host.inner.command_lock.lock(command_label).await;
+        let reply = remember(&owned_host, key.clone(), args, executed, false, fresh_read);
+        finish.answer(reply);
+    })
+}
+
+#[inline(never)]
+fn build_change_or_send_task(
+    task_host: Host,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+    arrived: tokio::time::Instant,
+    conn_id: u64,
+    task_conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+    restrict_workspace: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Executed> + Send>> {
+    Box::pin(async move {
+        match caller_run {
+            Some(caller) if matches!(frame, Command::SendInput { .. }) => {
+                box_execute_send_for(&task_host, frame, caller).await
+            }
+            _ => {
+                box_execute(
+                    &task_host,
+                    frame,
+                    arrived,
+                    conn_id,
+                    task_conn_alive.as_ref(),
+                    restrict_workspace,
+                )
+                .await
+            }
+        }
+    })
+}
+
+#[inline(never)]
+fn spawn_change_or_send_task(
+    owned_host: Host,
+    task_key: String,
+    args: Value,
+    command_label: &'static str,
+    change_fence: Option<tokio::sync::OwnedMutexGuard<()>>,
+    answered: tokio::sync::watch::Sender<Option<CommandReply>>,
+    task: std::pin::Pin<Box<dyn std::future::Future<Output = Executed> + Send>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let _change_fence = change_fence;
+        let mut finish = FinishInFlight {
+            host: &owned_host,
+            key: &task_key,
+            answered: Some(answered),
+            persist_unknown_on_drop: false,
+            unknown_on_drop: true,
+        };
+        let executed = task.await;
+        let _guard = owned_host.inner.command_lock.lock(command_label).await;
+        let reply = remember(&owned_host, task_key.clone(), args, executed, false, false);
+        finish.answer(reply);
+    })
+}
+
 fn is_managed_secret_command(frame: &Command) -> bool {
     matches!(
         frame,
@@ -1845,8 +2045,12 @@ fn is_reserved_read_command(frame: &Command) -> bool {
     ) || (matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves())
 }
 
-pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
-    handle_for_connection(host, 0, None, frame, false).await
+#[inline(never)]
+pub(crate) fn handle<'a>(
+    host: &'a Host,
+    frame: Command,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    handle_for_connection(host, 0, None, frame, false)
 }
 
 /// Apply phone workspace authorization on the owner before looking up command receipts.
@@ -1855,20 +2059,21 @@ pub(crate) async fn handle_remote_phone_workspace(host: &Host, frame: Command) -
     handle_for_connection(host, 0, None, frame, true).await
 }
 
-pub(crate) async fn handle_for_connection(
-    host: &Host,
+#[inline(never)]
+pub(crate) fn handle_for_connection<'a>(
+    host: &'a Host,
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     frame: Command,
     restrict_workspace: bool,
-) -> CommandReply {
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
     if matches!(frame, Command::SlackChannel { .. }) {
-        return Box::pin(slack_channel_command(host, frame)).await;
+        return box_slack_channel_command(host, frame);
     }
     if is_managed_secret_command(&frame) {
-        return box_managed_secret_command(host, frame).await;
+        return box_managed_secret_command(host, frame);
     }
-    box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive, restrict_workspace).await
+    box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive, restrict_workspace)
 }
 
 /// `slack_channel` (S4a): Slack settings and the Socket Mode bridge. Its `configure` op carries
@@ -1896,21 +2101,22 @@ async fn slack_channel_command(host: &Host, frame: Command) -> CommandReply {
     }
 }
 
-pub(crate) async fn handle_merge_back_for(
-    host: &Host,
+#[inline(never)]
+pub(crate) fn handle_merge_back_for<'a>(
+    host: &'a Host,
     frame: Command,
     caller_run: Option<CallerRun>,
-) -> CommandReply {
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
     // The command future is large (every command's state machine plus CommandValue); boxing it keeps
     // it off the caller's stack, so a caller's own future stays small (C5-36: merge_back tests had
     // reached the 2 MiB test-thread stack on Linux debug builds).
     if matches!(frame, Command::SlackChannel { .. }) {
-        return Box::pin(slack_channel_command(host, frame)).await;
+        return box_slack_channel_command(host, frame);
     }
     if is_managed_secret_command(&frame) {
-        return box_managed_secret_command(host, frame).await;
+        return box_managed_secret_command(host, frame);
     }
-    box_handle_merge_back_inner(host, frame, caller_run, 0, None, false).await
+    box_handle_merge_back_inner(host, frame, caller_run, 0, None, false)
 }
 
 async fn handle_read_command(host: &Host, key: String, frame: Command) -> CommandReply {
@@ -2201,26 +2407,97 @@ fn box_merge_back_admission<'a>(
     })
 }
 
+struct PreLockCommand {
+    frame: Command,
+    caller_run: Option<CallerRun>,
+    conn_id: u64,
+    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+    restrict_workspace: bool,
+    command_label: &'static str,
+    arrived: tokio::time::Instant,
+    key: String,
+}
+
+type PreLockOutcome = Result<Box<CommandReply>, Box<PreLockCommand>>;
+type PreLockFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = PreLockOutcome> + Send + 'a>>;
+
+#[inline(never)]
+fn box_handle_merge_back_pre_lock<'a>(
+    host: &'a Host,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+    conn_id: u64,
+    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+    restrict_workspace: bool,
+) -> PreLockFuture<'a> {
+    Box::pin(handle_merge_back_pre_lock(
+        host,
+        frame,
+        caller_run,
+        conn_id,
+        conn_alive,
+        restrict_workspace,
+    ))
+}
+
+#[inline(never)]
+fn box_handle_merge_back_locked<'a>(
+    host: &'a Host,
+    passed: Box<PreLockCommand>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(handle_merge_back_locked(host, passed))
+}
+
 async fn handle_merge_back_inner(
+    host: &Host,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+    conn_id: u64,
+    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+    restrict_workspace: bool,
+) -> CommandReply {
+    match box_handle_merge_back_pre_lock(
+        host,
+        frame,
+        caller_run,
+        conn_id,
+        conn_alive,
+        restrict_workspace,
+    )
+    .await
+    {
+        Ok(reply) => *reply,
+        Err(passed) => box_handle_merge_back_locked(host, passed).await,
+    }
+}
+
+/// Pre-lock fast paths and guards split out from [`handle_merge_back_locked`] so commands that
+/// never enter the serialized lock path (e.g. `RefreshProviders`, `MergeBack`, reads, secrets)
+/// do not pay the locked path's debug stack frame.
+async fn handle_merge_back_pre_lock(
     host: &Host,
     mut frame: Command,
     caller_run: Option<CallerRun>,
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     restrict_workspace: bool,
-) -> CommandReply {
+) -> PreLockOutcome {
     let command_label = super::command_lock::command_label(&frame);
     if caller_run.is_none()
         && let Err(error) = require_local_thread_for_command(host, &frame)
     {
-        let key = frame
-            .client_request_id()
-            .ok_or_else(|| command_error(Reason::InvalidRequest, "not a command frame"))?;
+        let Some(key) = frame.client_request_id() else {
+            return Ok(Box::new(Err(command_error(
+                Reason::InvalidRequest,
+                "not a command frame",
+            ))));
+        };
         if key.is_empty() {
-            return Err(command_error(
+            return Ok(Box::new(Err(command_error(
                 Reason::InvalidRequest,
                 "clientRequestId is empty",
-            ));
+            ))));
         }
         if is_reserved_read_command(&frame)
             || matches!(
@@ -2228,7 +2505,9 @@ async fn handle_merge_back_inner(
                 Command::GitStatus { .. } | Command::ThreadPullRequest { .. }
             )
         {
-            host.reserve_read(key, args_of(&frame)).await?;
+            if let Err(err) = host.reserve_read(key, args_of(&frame)).await {
+                return Ok(Box::new(Err(err)));
+            }
         } else {
             let args = dedupe_args(&frame);
             let _guard = host.inner.command_lock.lock(command_label).await;
@@ -2246,12 +2525,12 @@ async fn handle_merge_back_inner(
                 .get(key)
                 .is_some_and(|entry| entry.args != args)
             {
-                return Err(conflict());
+                return Ok(Box::new(Err(conflict())));
             }
             let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
             if let Some(entry) = dedupe.get(key) {
                 if !entry.matches(&frame, &args) {
-                    return Err(conflict());
+                    return Ok(Box::new(Err(conflict())));
                 }
             } else {
                 dedupe.insert(
@@ -2265,7 +2544,7 @@ async fn handle_merge_back_inner(
                 );
             }
         }
-        return Err(error);
+        return Ok(Box::new(Err(error)));
     }
     // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
     let arrived = tokio::time::Instant::now();
@@ -2276,7 +2555,7 @@ async fn handle_merge_back_inner(
             ..
         }
     ) {
-        Box::pin(local_machine_start(host, &mut frame)).await;
+        box_local_machine_start(host, &mut frame).await;
     }
     // Plan off (HostOptions::plan_mode_enabled): refuse Plan from any client; an explicit default is what every
     // current client sends and stays accepted.
@@ -2292,19 +2571,21 @@ async fn handle_merge_back_inner(
         _ => false,
     };
     if plan_requested && !host.inner.opts.plan_mode_enabled {
-        return Err(command_error(
+        return Ok(Box::new(Err(command_error(
             Reason::NotAllowed,
             "Plan mode is not enabled",
-        ));
+        ))));
     }
     // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (docs/structure/71
     // I-3): values are never serialized into dedupe args, logged, written to goat.jsonl, or echoed
     // in replies. Per-request serialization happens inside SecretRequests::answer.
     if matches!(frame, Command::AnswerSecretRequest { .. }) && is_remote_control(host, &frame) {
-        return remote_secret_answer(host, frame, caller_run.is_some()).await;
+        return Ok(Box::new(
+            box_remote_secret_answer(host, frame, caller_run.is_some()).await,
+        ));
     }
-    frame = match Box::pin(remote_side_chat_fork(host, frame, caller_run.is_some())).await {
-        Ok(reply) => return reply,
+    frame = match box_remote_side_chat_fork(host, frame, caller_run.is_some()).await {
+        Ok(reply) => return Ok(Box::new(reply)),
         Err(frame) => frame,
     };
     // A file of a thread on another machine (H3): that machine mints its URL, this host serves it.
@@ -2315,16 +2596,13 @@ async fn handle_merge_back_inner(
         && crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some()
     {
         if caller_run.is_some() {
-            return Err(command_error(
+            return Ok(Box::new(Err(command_error(
                 Reason::NotAllowed,
                 "a run cannot open files of another machine",
-            ));
+            ))));
         }
         let machine = machine.clone();
-        return Box::pin(crate::mcp::remote_dispatch::ui_asset_url(
-            host, &machine, frame,
-        ))
-        .await;
+        return Ok(Box::new(box_ui_asset_url(host, &machine, frame).await));
     }
     if let Command::AnswerSecretRequest {
         client_request_id,
@@ -2335,40 +2613,74 @@ async fn handle_merge_back_inner(
     } = frame
     {
         if client_request_id.is_empty() {
-            return Err(command_error(
+            return Ok(Box::new(Err(command_error(
                 Reason::InvalidRequest,
                 "clientRequestId is empty",
-            ));
+            ))));
         }
-        return answer_secret_request(host, thread_id, request_id, answer).await;
-    }
-    let Some(key) = frame.client_request_id().map(str::to_owned) else {
-        return Err(command_error(Reason::InvalidRequest, "not a command frame"));
-    };
-    if key.is_empty() {
-        return Err(command_error(
-            Reason::InvalidRequest,
-            "clientRequestId is empty",
+        return Ok(Box::new(
+            box_answer_secret_request(host, thread_id, request_id, answer).await,
         ));
     }
+    let Some(key) = frame.client_request_id().map(str::to_owned) else {
+        return Ok(Box::new(Err(command_error(
+            Reason::InvalidRequest,
+            "not a command frame",
+        ))));
+    };
+    if key.is_empty() {
+        return Ok(Box::new(Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        ))));
+    }
     if is_reserved_read_command(&frame) {
-        return box_handle_read_command(host, key, frame).await;
+        return Ok(Box::new(box_handle_read_command(host, key, frame).await));
     }
     // P3-G forge & Git status reads: key reserved with arguments, every identical repeat reads afresh.
     let frame = match crate::forge::ws::take_read_frame(frame) {
         Ok(taken) => {
-            crate::api::WsHost::reserve_read(host, &key, taken.args()).await?;
-            return crate::forge::ws::execute_read(host, &host.inner.forge, taken.request).await;
+            if let Err(err) = crate::api::WsHost::reserve_read(host, &key, taken.args()).await {
+                return Ok(Box::new(Err(err)));
+            }
+            return Ok(Box::new(box_forge_execute_read(host, taken.request).await));
         }
         Err(frame) => frame,
     };
     if matches!(frame, Command::MergeBack { .. }) {
-        return box_merge_back_admission(host, frame, caller_run, key, command_label).await;
+        return Ok(Box::new(
+            box_merge_back_admission(host, frame, caller_run, key, command_label).await,
+        ));
     }
     // refresh_providers has its own path: never the command lock (see refresh_command).
     if matches!(frame, Command::RefreshProviders { .. }) {
-        return refresh_command(host, frame, key, arrived).await;
+        return Ok(Box::new(
+            box_refresh_command(host, frame, key, arrived).await,
+        ));
     }
+    Err(Box::new(PreLockCommand {
+        frame,
+        caller_run,
+        conn_id,
+        conn_alive,
+        restrict_workspace,
+        command_label,
+        arrived,
+        key,
+    }))
+}
+
+async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> CommandReply {
+    let PreLockCommand {
+        frame,
+        caller_run,
+        conn_id,
+        conn_alive,
+        restrict_workspace,
+        command_label,
+        arrived,
+        key,
+    } = *passed;
     // Probe before taking either command fence or the global lock.
     if matches!(
         frame,
@@ -2423,23 +2735,15 @@ async fn handle_merge_back_inner(
                 RefreshAdmission::Wait(receiver) => (receiver, true),
                 RefreshAdmission::Run(answered) => {
                     let receiver = answered.subscribe();
-                    let owned_host = host.clone();
-                    let task = tokio::spawn(async move {
-                        let mut finish = FinishInFlight {
-                            host: &owned_host,
-                            key: &key,
-                            answered: Some(answered),
-                            persist_unknown_on_drop: false,
-                            unknown_on_drop: true,
-                        };
-                        #[cfg(test)]
-                        pause_test_memory(&key).await;
-                        let executed = Box::pin(execute_11(&owned_host, frame)).await;
-                        let _guard = owned_host.inner.command_lock.lock(command_label).await;
-                        let reply =
-                            remember(&owned_host, key.clone(), args, executed, false, fresh_read);
-                        finish.answer(reply);
-                    });
+                    let task = spawn_memory_command_task(
+                        host.clone(),
+                        key.clone(),
+                        args.clone(),
+                        frame,
+                        command_label,
+                        fresh_read,
+                        answered,
+                    );
                     let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
                     tasks.retain(|task| !task.is_finished());
                     tasks.push(task);
@@ -2674,14 +2978,14 @@ async fn handle_merge_back_inner(
             persist_unknown_on_drop: false,
             unknown_on_drop: false,
         };
-        let executed = Box::pin(execute(
+        let executed = box_execute(
             host,
             frame,
             arrived,
             conn_id,
             conn_alive.as_ref(),
             restrict_workspace,
-        ))
+        )
         .await;
         let rerun = passing_refusal(&executed)
             || matches!(&executed, Err(refused) if refused.reconcile_fork);
@@ -2781,26 +3085,15 @@ async fn handle_merge_back_inner(
                 reply: receiver.clone(),
             },
         );
-        let task_host = host.clone();
-        let task_conn_alive = conn_alive.clone();
-        let mut task = Box::pin(async move {
-            match caller_run {
-                Some(caller) if matches!(frame, Command::SendInput { .. }) => {
-                    Box::pin(execute_send_for(&task_host, frame, caller)).await
-                }
-                _ => {
-                    Box::pin(execute(
-                        &task_host,
-                        frame,
-                        arrived,
-                        conn_id,
-                        task_conn_alive.as_ref(),
-                        restrict_workspace,
-                    ))
-                    .await
-                }
-            }
-        });
+        let mut task = build_change_or_send_task(
+            host.clone(),
+            frame,
+            caller_run,
+            arrived,
+            conn_id,
+            conn_alive.clone(),
+            restrict_workspace,
+        );
         let first = futures_util::poll!(task.as_mut());
         if let std::task::Poll::Ready(executed) = first {
             let reply = remember(host, key.clone(), args, executed, false, false);
@@ -2833,20 +3126,15 @@ async fn handle_merge_back_inner(
                 finish.answer(reply.clone());
                 return reply;
             }
-            let task = tokio::spawn(async move {
-                let _change_fence = change_fence;
-                let mut finish = FinishInFlight {
-                    host: &owned_host,
-                    key: &task_key,
-                    answered: Some(answered),
-                    persist_unknown_on_drop: false,
-                    unknown_on_drop: true,
-                };
-                let executed = task.await;
-                let _guard = owned_host.inner.command_lock.lock(command_label).await;
-                let reply = remember(&owned_host, task_key.clone(), args, executed, false, false);
-                finish.answer(reply);
-            });
+            let task = spawn_change_or_send_task(
+                owned_host,
+                task_key,
+                args,
+                command_label,
+                change_fence,
+                answered,
+                task,
+            );
             let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
             tasks.retain(|task| !task.is_finished());
             tasks.push(task);
@@ -3154,21 +3442,21 @@ async fn handle_merge_back_inner(
         pause_test_memory(&key).await;
     }
     let executed = if remote_control && caller_run.is_none() {
-        Box::pin(remote_control_command(host, frame, false)).await
+        box_remote_control_command(host, frame, false).await
     } else {
         match caller_run {
             Some(caller) if matches!(frame, Command::SendInput { .. }) => {
-                Box::pin(execute_send_for(host, frame, caller)).await
+                box_execute_send_for(host, frame, caller).await
             }
             _ => {
-                Box::pin(execute(
+                box_execute(
                     host,
                     frame,
                     arrived,
                     conn_id,
                     conn_alive.as_ref(),
                     restrict_workspace,
-                ))
+                )
                 .await
             }
         }
@@ -4504,7 +4792,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SendInput { .. }
         | Command::StopAgents { .. }
         | Command::StopThread { .. }
-        | Command::StopHeldTurn { .. } => 3,
+        | Command::StopHeldTurn { .. }
+        | Command::GoalControl { .. } => 3,
         Command::ArchiveThread { .. }
         | Command::DeleteThread { .. }
         | Command::ListDeleteReceipts { .. }
@@ -6873,6 +7162,15 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             let outcome = host.stop_held_turn(&thread_id, &native_turn_id).await?;
             Ok(CommandValue {
                 stop_held_turn_outcome: Some(outcome),
+                ..thread_value(&thread_id)
+            })
+        }
+        Command::GoalControl {
+            thread_id, action, ..
+        } => {
+            let outcome = host.goal_control(&thread_id, action).await?;
+            Ok(CommandValue {
+                goal_control: Some(Box::new(outcome)),
                 ..thread_value(&thread_id)
             })
         }

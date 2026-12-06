@@ -6,4 +6,4 @@ import type { MemoryDreamWatermark } from "./MemoryDreamWatermark.ts";
 /**
  * Summary report emitted by one bounded memory consolidation (dreaming) cycle.
  */
-export type MemoryDreamReport = { runId: string, status: MemoryDreamStatus, startedAt: string, finishedAt: string, threadsScanned: number, turnsScanned: number, factsExtracted: number, factsVerified: number, factsRejectedUnverified: number, factsWritten: number, duplicatesPruned: number, staleEntriesDecayed: number, conflicts: Array<MemoryDreamConflict>, watermarks: Array<MemoryDreamWatermark>, bounded: boolean, };
+export type MemoryDreamReport = { runId: string, status: MemoryDreamStatus, startedAt: string, finishedAt: string, threadsScanned: number, turnsScanned: number, factsExtracted: number, factsVerified: number, factsRejectedUnverified: number, factsWritten: number, duplicatesPruned: number, staleEntriesDecayed: number, deferredContradictions: number, conflicts: Array<MemoryDreamConflict>, watermarks: Array<MemoryDreamWatermark>, bounded: boolean, };

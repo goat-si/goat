@@ -450,8 +450,10 @@ export function useMobileGoatBotSession(
   member: BotProfile | null = null,
 ) {
   const home = useMobileGoatBotHomeMode();
-  const environment = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef);
+  const environment = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
   const environmentId = environment?.environmentId ?? null;
+  // The computer the bot belongs to even while this device does not list it.
+  const savedEnvironmentId = home.botRef?.environmentId ?? home.pickedEnvironmentId;
   const configs = useServerConfigs();
   const capabilities =
     environmentId === null ? undefined : configs.get(environmentId)?.environment.capabilities;
@@ -855,8 +857,8 @@ export function useMobileGoatBotSession(
     turnsWaitingCount: turnsWaiting.length, activeWork, activity, connected,
   });
   const resolved: GoatBotAvailability =
-    !selection.supported && environment === null && home.botRef !== null
-      ? { kind: "offline", environmentId: home.botRef.environmentId }
+    !selection.supported && environment === null && savedEnvironmentId !== null
+      ? { kind: "offline", environmentId: savedEnvironmentId }
       : resolveGoatBotAvailability({
           environments: selection.supported ? home.environments : environment ? [environment] : [],
           botRef: home.botRef,

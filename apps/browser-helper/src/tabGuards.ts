@@ -19,6 +19,7 @@ export interface DocumentReplaceCheck {
 }
 
 const MAX_FILLED_SECRETS_PER_THREAD = 256;
+const MAX_TAINTED_ORIGINS_PER_THREAD = 256;
 
 interface TabGuardEntry {
   readonly threadKey: string;
@@ -66,6 +67,7 @@ export async function readMainFrameLoaderId(page: Pick<PageLike, "sendCdp">): Pr
 export class TabGuardStore {
   private readonly tabs = new Map<string, TabGuardEntry>();
   private readonly secretsByThread = new Map<string, Set<string>>();
+  private readonly taintedOriginsByThread = new Map<string, Set<string>>();
 
   registerTab(tabId: string, threadKey: string): void {
     this.tabs.set(tabId, {
@@ -91,11 +93,13 @@ export class TabGuardStore {
       if (entry.threadKey === threadKey) this.tabs.delete(tabId);
     }
     this.secretsByThread.delete(threadKey);
+    this.taintedOriginsByThread.delete(threadKey);
   }
 
   clearAll(): void {
     this.tabs.clear();
     this.secretsByThread.clear();
+    this.taintedOriginsByThread.clear();
   }
 
   controllerOf(tabId: string): TabController {
@@ -194,19 +198,35 @@ export class TabGuardStore {
   recordEvaluate(tabId: string, origin: string | null, loaderId?: string | null): void {
     const entry = this.tabs.get(tabId);
     if (!entry) return;
+    const originKey = origin ?? "*";
     let origins = entry.evaluateTaintedDocs.get(entry.docGeneration);
     if (!origins) {
       origins = new Set<string>();
       entry.evaluateTaintedDocs.set(entry.docGeneration, origins);
     }
-    origins.add(origin ?? "*");
+    origins.add(originKey);
     if (loaderId) {
       let loaderOrigins = entry.evaluateTaintedLoaders.get(loaderId);
       if (!loaderOrigins) {
         loaderOrigins = new Set<string>();
         entry.evaluateTaintedLoaders.set(loaderId, loaderOrigins);
       }
-      loaderOrigins.add(origin ?? "*");
+      loaderOrigins.add(originKey);
+    }
+    // Persist origin taint at the thread BrowserContext level so closing the evaluated tab
+    // (deleteTab) cannot wipe taint while ServiceWorkers / SharedWorkers / storage hooks survive.
+    let threadOrigins = this.taintedOriginsByThread.get(entry.threadKey);
+    if (!threadOrigins) {
+      threadOrigins = new Set<string>();
+      this.taintedOriginsByThread.set(entry.threadKey, threadOrigins);
+    }
+    if (!threadOrigins.has(originKey)) {
+      if (threadOrigins.size >= MAX_TAINTED_ORIGINS_PER_THREAD) {
+        threadOrigins.clear();
+        threadOrigins.add("*");
+      } else {
+        threadOrigins.add(originKey);
+      }
     }
   }
 
@@ -216,6 +236,10 @@ export class TabGuardStore {
     expectedOrigin: string,
     currentLoaderId?: string | null,
   ): boolean {
+    const threadOrigins = this.taintedOriginsByThread.get(threadKey);
+    if (threadOrigins && (threadOrigins.has(expectedOrigin) || threadOrigins.has("*"))) {
+      return true;
+    }
     for (const [candidateId, entry] of this.tabs) {
       if (entry.threadKey !== threadKey) continue;
       if (currentLoaderId) {
@@ -262,10 +286,20 @@ export class TabGuardStore {
     if (loaderId) entry.fencedLoaderIds.add(loaderId);
   }
 
-  isSecretFenced(tabId: string, currentLoaderId?: string | null): boolean {
+  isSecretFenced(tabId: string, currentLoaderId?: string | null, currentOrigin?: string | null): boolean {
     const entry = this.tabs.get(tabId);
     if (!entry) return false;
     if (currentLoaderId && entry.fencedLoaderIds.has(currentLoaderId)) return true;
-    return entry.fencedDocGeneration !== null && entry.fencedDocGeneration === entry.docGeneration;
+    if (entry.fencedDocGeneration !== null && entry.fencedDocGeneration === entry.docGeneration) return true;
+    if (currentOrigin !== undefined) {
+      for (const [otherId, other] of this.tabs) {
+        if (otherId === tabId || other.threadKey !== entry.threadKey) continue;
+        if (other.fencedDocGeneration === null || other.fencedDocGeneration !== other.docGeneration) continue;
+        if (currentOrigin === null || other.fencedOrigin === null || other.fencedOrigin === currentOrigin) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 }

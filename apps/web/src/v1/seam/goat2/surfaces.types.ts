@@ -1017,7 +1017,9 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly restoringBranch: boolean;
   readonly onOpenThread: (threadId: string) => void;
   readonly onStopBackgroundWork: () => Promise<void>;
-  readonly onSendGoalCommand: (text: string, failureMessage: string) => Promise<void>;
+  readonly goalControlPending?: boolean;
+  readonly onGoalControl?: (action: import("@goat2/contracts-rs").GoalControlAction, failureMessage: string) => Promise<void>;
+  readonly onSendGoalCommand?: (text: string, failureMessage: string) => Promise<void>;
   readonly onRestoreBranch: (branch: string) => void;
   /** The host gave up on the model (card.providerWait exhausted): send the run's messages again (retry_thread). */
   readonly onRetryProviderWait?: (runId: string) => void;
@@ -1416,6 +1418,12 @@ export declare function setGoat2InboxSource(source: {
     readonly items: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
     readonly caughtUp: boolean;
   }>>;
+  readonly inbox?: {
+    readonly loaded: boolean;
+    readonly items: ReadonlyArray<import("@goat2/contracts-rs").DecisionItem>;
+    readonly unreadable?: import("@goat2/contracts-rs").InboxUnreadable;
+    readonly unavailable?: string | null;
+  } | null;
 } | null): void;
 /** A resolve_request body the inbox sends (the composer dock's bodies). */
 export type V1InboxResolve = { readonly threadId: string; readonly requestId: string } & (
