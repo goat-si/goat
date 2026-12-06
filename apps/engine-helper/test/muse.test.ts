@@ -602,3 +602,97 @@ test("Muse probe falls back to stderr for --version and returns null when empty"
     delete process.env.GOAT2_ENGINE_HELPER_SDK_MUSE;
   }
 });
+
+test("P2-4: Muse caps item/delta accumulation at TOOL_OUTPUT_READ_MAX_BYTES + 1 without quadratic copies", async () => {
+  const h = setup();
+  const session = await museEngine.start(init, h.host);
+  try {
+    const turn = await session.startTurn(input("hold"), settings);
+    assert.equal(turn.status, "accepted");
+    if (turn.status !== "accepted") throw new Error("not accepted");
+    await new Promise((resolve) => setImmediate(resolve));
+    const base = { sessionId: session.engineRef, turnId: turn.turnId };
+    fixture.sendNotification("item/started", {
+      ...base,
+      item: { itemId: "cmd-big", turnId: turn.turnId, kind: "toolCall", tool: "shell", args: '{"command":"yes"}', revision: 1, status: "inProgress" },
+    });
+    const mebibyte = "x".repeat(1024 * 1024);
+    for (let i = 0; i <= 64; i += 1) {
+      fixture.sendNotification("item/delta", { ...base, itemId: "cmd-big", field: "output", delta: mebibyte });
+    }
+    const chunk = "y".repeat(4096);
+    const startedAt = performance.now();
+    for (let i = 0; i < 200; i += 1) {
+      fixture.sendNotification("item/delta", { ...base, itemId: "cmd-big", field: "output", delta: chunk });
+    }
+    const elapsed = performance.now() - startedAt;
+    assert.ok(elapsed < 1000, `200 chunks past cap took ${Math.round(elapsed)} ms (expected O(1) bounded)`);
+
+    // Also verify text field on agentMessage is capped at TOOL_OUTPUT_READ_MAX_BYTES + 1
+    fixture.sendNotification("item/started", {
+      ...base,
+      item: { itemId: "msg-big", turnId: turn.turnId, kind: "agentMessage", revision: 1, status: "inProgress" },
+    });
+    for (let i = 0; i <= 64; i += 1) {
+      fixture.sendNotification("item/delta", { ...base, itemId: "msg-big", field: "text", delta: mebibyte });
+    }
+    fixture.sendNotification("item/delta", { ...base, itemId: "msg-big", field: "text", delta: chunk });
+
+    fixture.sendNotification("turn/completed", { ...base, terminal: "completed" });
+    await h.wait((e) => e.type === "turn_finished");
+
+    const cmdItem = h.events.find(
+      (e): e is Extract<EngineEvent, { type: "item_completed" }> =>
+        e.type === "item_completed" && e.item.type === "command_execution",
+    )?.item;
+    assert.ok(cmdItem && cmdItem.type === "command_execution");
+    assert.equal(cmdItem.output, undefined);
+    assert.equal(cmdItem.outputOmitted, true);
+
+    const msgItem = h.events.find(
+      (e): e is Extract<EngineEvent, { type: "item_completed" }> =>
+        e.type === "item_completed" && e.item.type === "assistant_message",
+    )?.item;
+    assert.ok(msgItem && msgItem.type === "assistant_message");
+    assert.equal(msgItem.text.length, 64 * 1024 * 1024 + 1);
+  } finally {
+    await session.shutdown();
+  }
+});
+
+test("P2-5: MuseSession.steer returns unknown and emits no steer_updated when turn/completed lands mid-flight", async () => {
+  const h = setup();
+  const session = await museEngine.start(init, h.host);
+  try {
+    const turn = await session.startTurn(input("hold"), settings);
+    assert.equal(turn.status, "accepted");
+    if (turn.status !== "accepted") throw new Error("not accepted");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    fixture.onSteer(async (params, emit) => {
+      // Turn completes while turn/steer RPC is in flight
+      emit("turn/completed", {
+        sessionId: params.sessionId,
+        turnId: params.expectedTurnId,
+        terminal: "completed",
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      return { turnId: params.expectedTurnId };
+    });
+
+    const steerResult = await session.steer(turn.turnId, input("late steer"));
+    assert.deepEqual(steerResult, {
+      status: "unknown",
+      reason: "Muse turn ended before steering settled",
+    });
+    assert.ok(h.events.some((e) => e.type === "turn_finished"), "turn_finished should have been emitted");
+    assert.equal(
+      h.events.some((e) => e.type === "steer_updated"),
+      false,
+      "steer_updated must never be emitted after turn_finished",
+    );
+  } finally {
+    fixture.onSteer(undefined);
+    await session.shutdown();
+  }
+});

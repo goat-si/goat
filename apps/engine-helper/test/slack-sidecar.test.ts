@@ -685,4 +685,63 @@ describe("SlackSocketSidecar end-to-end deterministic tests", () => {
     );
     h2.sidecar.shutdown();
   });
+
+  test("P2-6: requestSlackSocketUrl sets default timeout signal and sidecar aborts openConnection on shutdown/revokeLease", async () => {
+    const { requestSlackSocketUrl } = await import("../src/slack/webApi.ts");
+
+    // 1) requestSlackSocketUrl without caller signal still supplies a default AbortSignal
+    let defaultSignal: AbortSignal | undefined;
+    const url = await requestSlackSocketUrl(
+      async (_endpoint, init) => {
+        defaultSignal = init.signal;
+        return makeJsonResponse({ ok: true, url: "wss://wss-primary.slack.com/link/?ticket=ok" });
+      },
+      "https://slack.com/api",
+      APP_TOKEN,
+    );
+    assert.equal(url, "wss://wss-primary.slack.com/link/?ticket=ok");
+    assert.ok(defaultSignal instanceof AbortSignal, "default timeout AbortSignal must be passed to fetchImpl");
+
+    // 2) SlackSocketSidecar.shutdown() aborts an in-flight apps.connections.open call
+    let shutdownOpenSignal: AbortSignal | undefined;
+    const hShutdown = createHarness({
+      fetchImpl: async (endpoint, init) => {
+        if (endpoint.endsWith("/apps.connections.open")) {
+          shutdownOpenSignal = init.signal;
+          return new Promise<SlackHttpResponse>((_, reject) => {
+            init.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          });
+        }
+        return makeJsonResponse({ ok: true });
+      },
+    });
+    const startDuringShutdown = hShutdown.sidecar.start();
+    await flushMicrotasks();
+    assert.ok(shutdownOpenSignal instanceof AbortSignal, "openConnection must pass lifecycle AbortSignal");
+    assert.equal(shutdownOpenSignal.aborted, false);
+    hShutdown.sidecar.shutdown("test_stop");
+    assert.equal(shutdownOpenSignal.aborted, true, "shutdown() must abort in-flight apps.connections.open");
+    await assert.rejects(startDuringShutdown, SlackApiError);
+
+    // 3) SlackSocketSidecar.revokeLease() aborts an in-flight apps.connections.open call
+    let revokeOpenSignal: AbortSignal | undefined;
+    const hRevoke = createHarness({
+      fetchImpl: async (endpoint, init) => {
+        if (endpoint.endsWith("/apps.connections.open")) {
+          revokeOpenSignal = init.signal;
+          return new Promise<SlackHttpResponse>((_, reject) => {
+            init.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          });
+        }
+        return makeJsonResponse({ ok: true });
+      },
+    });
+    const startDuringRevoke = hRevoke.sidecar.start();
+    await flushMicrotasks();
+    assert.ok(revokeOpenSignal instanceof AbortSignal, "openConnection must pass lifecycle AbortSignal");
+    assert.equal(revokeOpenSignal.aborted, false);
+    hRevoke.sidecar.revokeLease("lease_failover", 1);
+    assert.equal(revokeOpenSignal.aborted, true, "revokeLease() must abort in-flight apps.connections.open");
+    await assert.rejects(startDuringRevoke, SlackApiError);
+  });
 });

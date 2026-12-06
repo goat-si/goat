@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import type { InteractionUpdate, Run, SDKAgent, CursorAgentPlatform, SDKImage } from "@cursor/sdk";
+import { ImageReadError, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES, readRegularImageFile } from "../muse/attachments.ts";
 import type { EngineHost, EngineModule, EngineSession } from "../../engine.ts";
 import { HelperError, type EngineInput, type InitializeParams, type Instructions, type LaunchSpec, type ProbeParams, type ProbeResult, type RequestAnswer, type TurnSettings } from "../../protocol.ts";
 import { containRejections } from "../../rejections.ts";
@@ -40,6 +41,22 @@ type Sdk = typeof import("@cursor/sdk") & {
   readonly readKeychainAccessToken?: () => Promise<string | null>;
 };
 const CHECKPOINT_USAGE_TIMEOUT_MS = 2_000;
+const SHUTDOWN_CANCEL_TIMEOUT_MS = 2_000;
+
+async function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 let contained = false;
 let diagnosticsGuarded = false;
 let loadedBackend: string | undefined;
@@ -261,6 +278,8 @@ class CursorSession implements EngineSession {
     this.starting = true;
     const images: SDKImage[] = [];
     const parts: string[] = [];
+    let declaredTotalImageBytes = 0;
+    let totalImageBytes = 0;
     for (const input of inputs) {
       let text = input.text;
       for (const attachment of input.attachments) {
@@ -269,10 +288,41 @@ class CursorSession implements EngineSession {
           ? `[Attached ${attachment.type} "${attachment.name}" is unavailable: could not resolve a saved path for attachment '${attachment.id}'.]`
           : `[Attached ${attachment.type} "${attachment.name}" is saved at: ${path}]`;
         text = text ? `${text}\n\n${context}` : context;
-        if (attachment.type === "image" && ["image/gif", "image/jpeg", "image/png", "image/webp"].includes(attachment.mimeType.toLowerCase())) {
-          if (path === null) { this.starting = false; return { status: "declined" as const, reason: `Invalid attachment id '${attachment.id}'.` }; }
-          try { images.push({ data: (await readFile(path)).toString("base64"), mimeType: attachment.mimeType }); }
-          catch { this.starting = false; return { status: "declined" as const, reason: `Failed to read attachment '${attachment.id}'.` }; }
+        if (attachment.type === "image" && ["image/gif", "image/jpeg", "image/png", "image/webp"].includes(attachment.mimeType.trim().toLowerCase())) {
+          if (path === null || !isAbsolute(path)) { this.starting = false; return { status: "declined" as const, reason: `Invalid attachment id '${attachment.id}'.` }; }
+          if (typeof attachment.sizeBytes === "number" && attachment.sizeBytes > MAX_IMAGE_BYTES) {
+            this.starting = false;
+            return { status: "declined" as const, reason: `Image attachment '${attachment.id}' exceeds the 20 MiB limit.` };
+          }
+          if (typeof attachment.sizeBytes === "number" && attachment.sizeBytes > 0) {
+            declaredTotalImageBytes += attachment.sizeBytes;
+            if (declaredTotalImageBytes > MAX_TOTAL_IMAGE_BYTES || totalImageBytes + attachment.sizeBytes > MAX_TOTAL_IMAGE_BYTES) {
+              this.starting = false;
+              return { status: "declined" as const, reason: "Image attachments exceed the 80 MiB total size limit." };
+            }
+          }
+          const remainingBytes = MAX_TOTAL_IMAGE_BYTES - totalImageBytes;
+          const readCap = Math.min(MAX_IMAGE_BYTES, remainingBytes);
+          if (readCap <= 0) {
+            this.starting = false;
+            return { status: "declined" as const, reason: "Image attachments exceed the 80 MiB total size limit." };
+          }
+          try {
+            const bytes = await readRegularImageFile(path, readCap);
+            totalImageBytes += bytes.byteLength;
+            images.push({ data: Buffer.from(bytes).toString("base64"), mimeType: attachment.mimeType });
+          } catch (error) {
+            this.starting = false;
+            if (error instanceof ImageReadError && error.code === "too_large") {
+              return {
+                status: "declined" as const,
+                reason: readCap < MAX_IMAGE_BYTES
+                  ? "Image attachments exceed the 80 MiB total size limit."
+                  : `Image attachment '${attachment.id}' exceeds the 20 MiB limit.`,
+              };
+            }
+            return { status: "declined" as const, reason: `Failed to read attachment '${attachment.id}'.` };
+          }
         }
       }
       parts.push(text);
@@ -445,8 +495,28 @@ class CursorSession implements EngineSession {
       await Promise.race([this.admission, new Promise((resolve) => { timer = setTimeout(resolve, 4_000); timer.unref(); })]);
       if (timer) clearTimeout(timer);
     }
-    try { if (this.active) { this.active.interrupted = true; await this.active.run.cancel(); } this.agent.close(); }
-    catch { throw new HelperError("transport", "Cursor could not close the agent."); }
+    let cancelError: unknown;
+    try {
+      const active = this.active;
+      if (active) {
+        active.interrupted = true;
+        const cancelPromise = Promise.resolve().then(() => active.run.cancel());
+        // Swallow any late rejection if the timeout wins so it never becomes an unhandled rejection.
+        void cancelPromise.catch(() => {});
+        await raceWithTimeout(cancelPromise, SHUTDOWN_CANCEL_TIMEOUT_MS);
+      }
+    } catch (error) {
+      cancelError = error;
+    } finally {
+      try {
+        this.agent.close();
+      } catch (error) {
+        cancelError ??= error;
+      }
+    }
+    if (cancelError !== undefined) {
+      throw new HelperError("transport", "Cursor could not close the agent.");
+    }
   }
 }
 

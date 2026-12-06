@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { EngineHost, EngineModule, EngineSession } from "../../engine.ts";
-import { errorItem, item } from "../../items.ts";
+import { errorItem, item, TOOL_OUTPUT_READ_MAX_BYTES } from "../../items.ts";
 import { detectGoatScreenCall, extractGoatCallTarget, extractGoatToolName, formatGoatScreenApproval, isNonCacheableGoatApproval, sanitizeApprovalPart, type FormattedApproval } from "../../screenApproval.ts";
 import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type EngineEvent, type EngineInput, type InitializeParams, type Instructions, type RequestAnswer, type TurnSettings, type TurnStartResult, type SteerResult, type ProbeParams, type ProbeResult } from "../../protocol.ts";
@@ -15,7 +15,7 @@ import { generateMuseText } from "./textGeneration.ts";
 
 type Native = Record<string, any>;
 type Host = Awaited<ReturnType<typeof createMuseHost>>;
-type Active = { id: string; native: string; interrupted: boolean; admitted: boolean; draining: boolean; queue: Array<[string, Native]>; items: Map<string, Native>; completed: Set<string>; joined: Set<string>; done: Promise<void>; finish: () => void; retries: Map<string, { attempt: number; maxAttempts: number | null; retryDelayMs: number | null }> };
+type Active = { id: string; native: string; interrupted: boolean; admitted: boolean; draining: boolean; queue: Array<[string, Native]>; items: Map<string, Native>; deltaBytes: Map<string, Map<string, number>>; completed: Set<string>; joined: Set<string>; done: Promise<void>; finish: () => void; retries: Map<string, { attempt: number; maxAttempts: number | null; retryDelayMs: number | null }> };
 const environment = (params: InitializeParams | ProbeParams) => ({ ...process.env, ...params.launch?.env });
 const launchOptions = (params: InitializeParams | ProbeParams) => ({ binary: params.launch?.binary || "muse", ...(params.launch?.args ? { args: params.launch.args } : {}), ...(params.cwd ? { cwd: params.cwd } : {}), env: environment(params) });
 const textInput = (inputs: readonly EngineInput[]) => inputs.map((input) => input.text).filter(Boolean).join("\n");
@@ -346,6 +346,7 @@ class MuseSession implements EngineSession {
       const previous = turn.items.get(native.itemId);
       if (previous && previous.revision >= native.revision) return;
       turn.items.set(native.itemId, native);
+      turn.deltaBytes.delete(native.itemId);
       if (native.status !== "inProgress") this.delta(turn, native.itemId, "", true);
       if (native.kind === "subagent") this.host.emit({ type: "subagent_update", turnId: turn.id, subagentId: native.subagentId ?? native.itemId, status: native.status === "inProgress" ? "running" : native.status === "completed" ? "completed" : native.status === "cancelled" ? "cancelled" : "failed", title: native.objective ?? native.role ?? "Muse agent", progress: native.result?.summary ?? null });
       if (method === "item/completed" || (native.status !== "inProgress" && method === "item/updated")) this.emitItem(turn, native);
@@ -353,12 +354,12 @@ class MuseSession implements EngineSession {
       const native = turn.items.get(p.itemId);
       if (!native || native.status !== "inProgress" || typeof p.delta !== "string") return;
       const field = p.field ?? "text";
-      if (field === "text") native.text = (native.text ?? "") + p.delta;
-      else if (field === "output" || field === "visibleOutput") native.visibleOutput = (native.visibleOutput ?? "") + p.delta;
+      if (field === "text") native.text = this.appendBoundedDelta(turn, native.itemId, "text", native.text, p.delta);
+      else if (field === "output" || field === "visibleOutput") native.visibleOutput = this.appendBoundedDelta(turn, native.itemId, "visibleOutput", native.visibleOutput, p.delta);
       else if (/^summary\.(?:0|[1-9]\d?)$/.test(field)) {
         const index = Number(field.slice(8));
         native.summary ??= [];
-        native.summary[index] = (native.summary[index] ?? "") + p.delta;
+        native.summary[index] = this.appendBoundedDelta(turn, native.itemId, field, native.summary[index], p.delta);
       } else return;
       if (native.kind === "agentMessage" && field === "text") this.delta(turn, native.itemId, p.delta);
       else if (native.kind === "reasoning" && (field === "text" || field.startsWith("summary."))) this.delta(turn, native.itemId, p.delta, false, "reasoning_text");
@@ -410,6 +411,22 @@ class MuseSession implements EngineSession {
       const value = item({ id: key, turnId: turn.id, driver: "muse", now: this.host.now() }, "todo_list", { planId: key, steps });
       this.host.emit({ type: "item_completed", turnId: turn.id, item: value, locator: { turnId: turn.id, itemId: "todo" } });
     }
+  }
+  private appendBoundedDelta(turn: Active, itemId: string, fieldKey: string, current: string | undefined, delta: string): string {
+    let perField = turn.deltaBytes.get(itemId);
+    if (!perField) {
+      perField = new Map();
+      turn.deltaBytes.set(itemId, perField);
+    }
+    const kept = current ?? "";
+    const trackedBytes = perField.get(fieldKey) ?? Buffer.byteLength(kept, "utf8");
+    const totalBytes = trackedBytes + Buffer.byteLength(delta, "utf8");
+    perField.set(fieldKey, totalBytes);
+    if (kept.length > TOOL_OUTPUT_READ_MAX_BYTES || trackedBytes > TOOL_OUTPUT_READ_MAX_BYTES) {
+      return kept;
+    }
+    const remaining = TOOL_OUTPUT_READ_MAX_BYTES + 1 - kept.length;
+    return delta.length > remaining ? kept + delta.slice(0, remaining) : kept + delta;
   }
   /**
    * Accept a workflow child's approval under full access (v1 adapter.ts:1183-1199) with v1's
@@ -490,7 +507,7 @@ class MuseSession implements EngineSession {
     let finish: () => void = () => {};
     const done = new Promise<void>(resolve => { finish = resolve; });
     // The host sees a GOAT turn ID; Muse's own wake turn ID is used only towards Muse.
-    const turn: Active = { id: globalThis.crypto.randomUUID(), native: wake.id, interrupted: false, admitted: true, draining: true, queue: wake.events, items: new Map(), completed: new Set(), joined: new Set(), done, finish, retries: new Map() };
+    const turn: Active = { id: globalThis.crypto.randomUUID(), native: wake.id, interrupted: false, admitted: true, draining: true, queue: wake.events, items: new Map(), deltaBytes: new Map(), completed: new Set(), joined: new Set(), done, finish, retries: new Map() };
     this.active = turn;
     setImmediate(() => { if (this.active !== turn) return; turn.draining = false; for (const [method, params] of turn.queue.splice(0)) this.notify(method, params); });
     return { status: "accepted", turnId: turn.id };
@@ -516,7 +533,7 @@ class MuseSession implements EngineSession {
       const id = this.native.host.connection.mintCommandId();
       let finish: () => void = () => {};
       const done = new Promise<void>((resolve) => { finish = resolve; });
-      const turn: Active = { id, native: id, interrupted: false, admitted: false, draining: true, queue: [], items: new Map(), completed: new Set(), joined: new Set(), done, finish, retries: new Map() };
+      const turn: Active = { id, native: id, interrupted: false, admitted: false, draining: true, queue: [], items: new Map(), deltaBytes: new Map(), completed: new Set(), joined: new Set(), done, finish, retries: new Map() };
       this.active = turn;
       const wake = this.wake;
       if (wake) { this.withdrawWake(); turn.joined.add(wake.id); turn.queue.push(...wake.events); }
@@ -545,11 +562,15 @@ class MuseSession implements EngineSession {
       ? await buildMuseInputParts(inputs)
       : buildMuseTextParts(inputs);
     if (!built.ok) return { status: "declined", reason: built.reason };
-    if (!this.active || this.active.id !== turnId) return { status: "declined", reason: "This Muse turn cannot be steered" };
+    const turn = this.active;
+    if (!turn || turn.id !== turnId) return { status: "declined", reason: "This Muse turn cannot be steered" };
     try {
       // Muse answers with its own turn ID; the host knows the turn by GOAT's ID.
-      const native = this.active.native;
+      const native = turn.native;
       const result = await this.command("turn/steer", { expectedTurnId: native, input: built.parts });
+      if (this.closed || this.active !== turn) {
+        return { status: "unknown", reason: "Muse turn ended before steering settled" };
+      }
       if (result.turnId !== native) return { status: "unknown", reason: "Muse steering targeted a different turn" };
       // MSP turn/steer answers once the input is in the running turn, so it is read on acceptance;
       // the goat2 contract wants every accepted steer settled before that turn's turn_finished.

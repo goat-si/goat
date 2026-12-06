@@ -22,11 +22,141 @@ import {
   type WithdrawMemoryParams,
 } from "./protocol.ts";
 import { SpeechWorkerBridge, type SpeechWorkerBridgeOptions } from "./speech/index.ts";
+import { MIN_REDACTABLE_SECRET_LEN, redactableExternalMcpSecrets } from "./redact.ts";
+import { redactSlackTokens } from "./slack/types.ts";
 
 export type EngineLoaders = Readonly<Record<EngineKind, () => Promise<EngineModule>>>;
 
 const NO_SPEECH_ENGINE_REASON = "No local speech engine configured";
 const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+const ENV_SECRET_NAME_RE = /(?:token|secret|password|api[_-]?key|credential|authorization)/i;
+const BASIC_AUTH_RE = /\bBasic\s+[A-Za-z0-9_.~+/-]{8,}=*/gi;
+const URL_USERINFO_RE = /(https?:\/\/|wss?:\/\/)([^\s/@:]+:[^\s/@]+)@/gi;
+const KNOWN_SECRET_TOKEN_RE =
+  /(^|[^A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,})/g;
+const QUERY_SECRET_PARAM_RE =
+  /([?&](?:token|api[_-]?key|access[_-]?token|secret|password|auth|key)=)[^&#\s"']+/gi;
+const KV_SECRET_RE =
+  /((?:["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|server[_-]?password|client[_-]?secret|password|passwd|secret|token|credential)["']?\s*[:=]\s*))(?:["'][^"'\r\n]*["']|[^\s,;&}"']+)/gi;
+
+/** Maximum byte length accepted for a single stdin JSONL line (80 MiB). */
+export const MAX_STDIN_LINE_BYTES = 80 * 1024 * 1024;
+const DEFAULT_FAIL_SHUTDOWN_GRACE_MS = 1_500;
+
+/**
+ * Redacts known credential patterns (Bearer/Basic/Slack/API tokens, URL userinfo, secret query
+ * parameters, key-value secret fields), process environment secrets, and optional session secrets.
+ */
+export function redactText(
+  text: string,
+  extraSecrets?: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  const secrets = new Set<string>();
+  for (const secret of extraSecrets ?? []) {
+    if (typeof secret === "string" && secret.trim().length > 0) secrets.add(secret);
+  }
+  for (const [key, value] of Object.entries(env)) {
+    if (
+      typeof value === "string" &&
+      value.trim().length >= MIN_REDACTABLE_SECRET_LEN &&
+      ENV_SECRET_NAME_RE.test(key)
+    ) {
+      secrets.add(value);
+    }
+  }
+  let result = text;
+  const ordered = [...secrets].sort((a, b) => b.length - a.length);
+  for (const secret of ordered) {
+    result = result.replaceAll(secret, "[redacted]");
+  }
+  result = redactSlackTokens(result);
+  result = result.replace(BASIC_AUTH_RE, "Basic [redacted]");
+  result = result.replace(URL_USERINFO_RE, "$1[redacted]@");
+  result = result.replace(KNOWN_SECRET_TOKEN_RE, "$1[redacted]");
+  result = result.replace(QUERY_SECRET_PARAM_RE, "$1[redacted]");
+  result = result.replace(KV_SECRET_RE, "$1[redacted]");
+  return result;
+}
+
+export interface StdinLineFramerOptions {
+  readonly onLine: (line: string) => void;
+  readonly onOversizedLine?: (bytes: number) => void;
+  readonly maxLineBytes?: number;
+}
+
+/**
+ * LF-only line framer (avoids readline splitting on U+2028/U+2029) with a strict byte ceiling so
+ * an oversized line is discarded incrementally without unbounded memory growth.
+ */
+export function createStdinLineFramer(options: StdinLineFramerOptions): {
+  push(chunk: string): void;
+  end(): void;
+} {
+  const maxLineBytes = options.maxLineBytes ?? MAX_STDIN_LINE_BYTES;
+  let buffer = "";
+  let bufferedBytes = 0;
+  let discardingOversized = false;
+
+  return {
+    push(chunk: string) {
+      let start = 0;
+      while (start < chunk.length) {
+        const newline = chunk.indexOf("\n", start);
+        if (newline >= 0) {
+          const segment = chunk.slice(start, newline);
+          if (discardingOversized) {
+            discardingOversized = false;
+            buffer = "";
+            bufferedBytes = 0;
+          } else {
+            const segBytes = Buffer.byteLength(segment, "utf8");
+            if (bufferedBytes + segBytes > maxLineBytes) {
+              const total = bufferedBytes + segBytes;
+              buffer = "";
+              bufferedBytes = 0;
+              options.onOversizedLine?.(total);
+            } else {
+              const line = buffer.length > 0 ? buffer + segment : segment;
+              buffer = "";
+              bufferedBytes = 0;
+              options.onLine(line);
+            }
+          }
+          start = newline + 1;
+        } else {
+          const tail = chunk.slice(start);
+          if (tail.length > 0 && !discardingOversized) {
+            const tailBytes = Buffer.byteLength(tail, "utf8");
+            if (bufferedBytes + tailBytes > maxLineBytes) {
+              const total = bufferedBytes + tailBytes;
+              buffer = "";
+              bufferedBytes = 0;
+              discardingOversized = true;
+              options.onOversizedLine?.(total);
+            } else {
+              buffer += tail;
+              bufferedBytes += tailBytes;
+            }
+          }
+          break;
+        }
+      }
+    },
+    end() {
+      if (!discardingOversized && buffer.length > 0) {
+        const line = buffer;
+        buffer = "";
+        bufferedBytes = 0;
+        options.onLine(line);
+      } else {
+        buffer = "";
+        bufferedBytes = 0;
+        discardingOversized = false;
+      }
+    },
+  };
+}
 
 export interface ServerOptions {
   readonly engines: EngineLoaders;
@@ -37,6 +167,10 @@ export interface ServerOptions {
   readonly now?: () => string;
   /** How long `shutdown` waits for the engine before exiting anyway. */
   readonly shutdownGraceMs?: number;
+  /** Short grace period for `fail()` to stop active resources before exiting. */
+  readonly failShutdownGraceMs?: number;
+  /** Optional extra cleanup hook invoked during shutdown/close/fail (e.g. Slack sidecars). */
+  readonly onStop?: () => void | Promise<void>;
   /** Optional local speech transcription bridge or configuration. */
   readonly speech?: SpeechWorkerBridge | Omit<SpeechWorkerBridgeOptions, "onEvent">;
 }
@@ -97,9 +231,40 @@ function errorMessage(cause: unknown): string {
 export function createServer(options: ServerOptions): HelperServer {
   const now = options.now ?? (() => new Date().toISOString());
   let session: EngineSession | undefined;
-  let starting = false;
+  let startPromise: Promise<EngineSession> | undefined;
+  let closing = false;
+  let failing = false;
   let ended = false;
+  let stopping: Promise<void> | undefined;
   const activeGenerations = new Set<{ controller: AbortController; done: Promise<void> }>();
+  const sessionSecrets = new Set<string>();
+
+  const recordInitializeSecrets = (params: unknown) => {
+    if (!isObject(params)) return;
+    const mcp = params.mcp;
+    if (isObject(mcp) && typeof mcp.bearerToken === "string" && mcp.bearerToken.trim().length > 0) {
+      sessionSecrets.add(mcp.bearerToken);
+    }
+    const launch = params.launch;
+    if (isObject(launch) && isObject(launch.env)) {
+      for (const [key, value] of Object.entries(launch.env)) {
+        if (
+          typeof value === "string" &&
+          value.trim().length >= MIN_REDACTABLE_SECRET_LEN &&
+          ENV_SECRET_NAME_RE.test(key)
+        ) {
+          sessionSecrets.add(value);
+        }
+      }
+    }
+    if (Array.isArray(params.externalMcpServers)) {
+      for (const secret of redactableExternalMcpSecrets(params.externalMcpServers as never)) {
+        sessionSecrets.add(secret);
+      }
+    }
+  };
+
+  const redactServerText = (text: string): string => redactText(text, [...sessionSecrets]);
 
   const send = (frame: unknown, done?: () => void) => {
     options.write(JSON.stringify(frame), done);
@@ -227,9 +392,39 @@ export function createServer(options: ServerOptions): HelperServer {
   };
 
   const fail = (reason: string) => {
-    if (ended) return;
+    if (failing || ended) return;
+    failing = true;
+    closing = true;
     ended = true;
-    send({ event: { type: "exited", reason } }, () => options.exit(1));
+    const safeReason = redactServerText(reason);
+    const finishFail = () => {
+      let exited = false;
+      const exitOnce = () => {
+        if (exited) return;
+        exited = true;
+        options.exit(1);
+      };
+      try {
+        send({ event: { type: "exited", reason: safeReason } }, exitOnce);
+      } catch {
+        exitOnce();
+      }
+    };
+    const hasResources =
+      session !== undefined ||
+      startPromise !== undefined ||
+      activeGenerations.size > 0 ||
+      speechBridge !== undefined ||
+      options.onStop !== undefined ||
+      stopping !== undefined;
+    if (!hasResources) {
+      finishFail();
+      return;
+    }
+    const failGrace =
+      options.failShutdownGraceMs ??
+      Math.min(options.shutdownGraceMs ?? 5_000, DEFAULT_FAIL_SHUTDOWN_GRACE_MS);
+    void stopSession(failGrace).catch(() => undefined).finally(finishFail);
   };
 
   const host: EngineHost = { emit, log, fail, now };
@@ -249,22 +444,44 @@ export function createServer(options: ServerOptions): HelperServer {
   };
 
   const initialize = async (params: unknown) => {
-    if (session !== undefined || starting) {
+    if (closing || ended) {
+      throw new HelperError("unavailable", "server is shutting down");
+    }
+    if (session !== undefined || startPromise !== undefined) {
       throw new HelperError("bad_request", "already initialized");
     }
-    starting = true;
-    try {
+    recordInitializeSecrets(params);
+    const pendingStart = (async (): Promise<EngineSession> => {
       const [, module] = await loadEngine(params);
       if (isObject(params)) validateInitializeSkills(params.skills);
+      if (closing || ended) {
+        throw new HelperError("unavailable", "server is shutting down");
+      }
+      let started: EngineSession;
       try {
-        session = await module.start(params as unknown as InitializeParams, host);
+        started = await module.start(params as unknown as InitializeParams, host);
       } catch (cause) {
         if (cause instanceof HelperError) throw cause;
         throw new HelperError("start_failed", errorMessage(cause));
       }
-      return { engineRef: session.engineRef, ...(session.unreadSteersCancelledOnExit ? { unreadSteersCancelledOnExit: true } : {}) };
+      if (closing || ended) {
+        await started
+          .shutdown()
+          .catch((cause) => log("warn", `engine shutdown failed: ${errorMessage(cause)}`));
+        throw new HelperError("unavailable", "server is shutting down");
+      }
+      session = started;
+      return started;
+    })();
+    startPromise = pendingStart;
+    try {
+      const started = await pendingStart;
+      return {
+        engineRef: started.engineRef,
+        ...(started.unreadSteersCancelledOnExit ? { unreadSteersCancelledOnExit: true } : {}),
+      };
     } finally {
-      starting = false;
+      if (startPromise === pendingStart) startPromise = undefined;
     }
   };
 
@@ -409,41 +626,59 @@ export function createServer(options: ServerOptions): HelperServer {
     }
   };
 
-  const stopSession = async () => {
-    const grace = options.shutdownGraceMs ?? 5_000;
-    const pending: Array<Promise<unknown>> = [];
-    for (const entry of activeGenerations) {
-      entry.controller.abort(new Error("shutdown"));
-      pending.push(entry.done);
-    }
-    const current = session;
-    if (current !== undefined) {
-      pending.push(
-        current.shutdown().catch((cause) => log("warn", `engine shutdown failed: ${errorMessage(cause)}`)),
-      );
-    }
-    if (speechBridge !== undefined) {
-      const bridgeToDispose = speechBridge;
-      speechBridge = undefined;
-      pending.push(
-        bridgeToDispose
-          .dispose()
-          .catch((cause) => log("warn", `speech bridge dispose failed: ${errorMessage(cause)}`))
-          .finally(() => {
-            unsubscribeSpeechEvents?.();
-            unsubscribeSpeechEvents = undefined;
-          }),
-      );
-    }
-    if (pending.length === 0) return;
+  const stopSession = async (graceOverrideMs?: number) => {
+    closing = true;
+    const grace = graceOverrideMs ?? options.shutdownGraceMs ?? 5_000;
+    const runStop = () => {
+      const pending: Array<Promise<unknown>> = [];
+      for (const entry of activeGenerations) {
+        entry.controller.abort(new Error("shutdown"));
+        pending.push(entry.done);
+      }
+      const current = session;
+      if (current !== undefined) {
+        session = undefined;
+        pending.push(
+          current.shutdown().catch((cause) => log("warn", `engine shutdown failed: ${errorMessage(cause)}`)),
+        );
+      }
+      const pendingInit = startPromise;
+      if (pendingInit !== undefined) {
+        pending.push(pendingInit.catch(() => undefined));
+      }
+      if (speechBridge !== undefined) {
+        const bridgeToDispose = speechBridge;
+        speechBridge = undefined;
+        pending.push(
+          bridgeToDispose
+            .dispose()
+            .catch((cause) => log("warn", `speech bridge dispose failed: ${errorMessage(cause)}`))
+            .finally(() => {
+              unsubscribeSpeechEvents?.();
+              unsubscribeSpeechEvents = undefined;
+            }),
+        );
+      }
+      if (options.onStop !== undefined) {
+        const onStop = options.onStop;
+        pending.push(Promise.resolve().then(() => onStop()).catch(() => undefined));
+      }
+      if (pending.length === 0) return Promise.resolve();
+      return Promise.allSettled(pending).then(() => undefined);
+    };
+    const work = stopping ?? (stopping = runStop());
     let timer: NodeJS.Timeout | undefined;
-    await Promise.race([
-      Promise.allSettled(pending),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, grace);
-      }),
-    ]);
-    if (timer !== undefined) clearTimeout(timer);
+    try {
+      await Promise.race([
+        work,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, grace);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   };
 
   const handleLine = (raw: string) => {
@@ -476,7 +711,10 @@ export function createServer(options: ServerOptions): HelperServer {
   };
 
   const close = async () => {
-    if (ended) return;
+    if (ended) {
+      if (stopping !== undefined) await stopSession();
+      return;
+    }
     await stopSession();
     if (ended) return;
     ended = true;

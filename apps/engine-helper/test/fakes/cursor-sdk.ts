@@ -4,7 +4,7 @@ let checkpoint: unknown;
 // Every message sent to an agent, for in-process tests.
 export const sent: string[] = [];
 // In-process race hooks: a gate makes listRuns or a send wait until the test releases it.
-export const hooks: { listRunsGate?: Promise<void>; listRunsReached?: () => void; sendGate?: Promise<void>; sendReached?: () => void; cancelHangs?: boolean; cancelledRuns: string[] } = { cancelledRuns: [] };
+export const hooks: { listRunsGate?: Promise<void>; listRunsReached?: () => void; sendGate?: Promise<void>; sendReached?: () => void; cancelHangs?: boolean; cancelRejects?: boolean; cancelledRuns: string[]; closedAgents: string[] } = { cancelledRuns: [], closedAgents: [] };
 export async function createAgentPlatform() {
   return { store: {}, checkpointStore: { loadLatest: async () => { if (checkpoint === "throw") throw new Error("unavailable"); if (checkpoint === "hang") return new Promise(() => {}); return checkpoint; } }, eventStore: undefined, eventNotifier: undefined,
     prewarmLocalWorkspace: async () => async () => {} };
@@ -43,7 +43,7 @@ export class CursorAgentPlatform {
   }
   private agent(agentId: string) {
     const platform = this;
-    return { agentId, close() {}, async send(input: string | { text: string; images?: unknown[] }, options: any) {
+    return { agentId, close() { hooks.closedAgents.push(agentId); }, async send(input: string | { text: string; images?: unknown[] }, options: any) {
       if (process.env.GOAT_TEST_NO_MCP === "1" && JSON.stringify(options.mcpServers) !== "{}") throw new Error("MCP was not cleared");
       if (process.env.GOAT_TEST_EXPECT_SEND_MODE && options.mode !== process.env.GOAT_TEST_EXPECT_SEND_MODE) {
         throw new Error("send mode mismatch: " + String(options.mode));
@@ -73,6 +73,7 @@ export class CursorAgentPlatform {
         hooks.cancelledRuns.push(id);
         if (process.env.GOAT_TEST_CANCEL_LOG) (await import("node:fs")).appendFileSync(process.env.GOAT_TEST_CANCEL_LOG, id + "\n");
         if (hooks.cancelHangs) return new Promise<void>(() => {});
+        if (hooks.cancelRejects) throw new Error("scripted cancel rejection");
         if (message === "cancel-retry-hang" && ++cancelCount === 1) throw new Error("temporary cancel failure");
         if (message === "wait-done-cancel-hang") { resolve({ id, status: "finished" }); return new Promise<void>(() => {}); }
         if (message === "wait-error-cancel-hang") { reject(new Error("cancelled")); await new Promise<void>(r => setImmediate(r)); return; }
