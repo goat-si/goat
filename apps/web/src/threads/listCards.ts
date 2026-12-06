@@ -2,7 +2,7 @@ import { changedCardKeys, publishCardRevision } from "../host/cardRevisions.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import type { UiState } from "../ui-state/uiState.ts";
-import { hiddenAsBotConversation } from "./botCodingFold.ts";
+import { botWorkOwnerOf, hiddenAsBotConversation, inBotCodingFold } from "./botCodingFold.ts";
 import { isThreadUnread, type ReadMarks } from "./readState.ts";
 
 // A card shown with this client's unread flag: one copy per card object and flag, so the sidebar's per-card shell cache
@@ -32,6 +32,12 @@ function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parame
   return unread;
 }
 
+/** Whether the fold shows this card's coding work: the card itself, or the coding thread its subagent chain runs under. */
+function inFoldWithSubagents(c: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, foldKeys: ReadonlySet<string> | undefined): boolean {
+  const owner = botWorkOwnerOf(c, cards);
+  return owner?.kind === "coding" && inBotCodingFold(owner.card, foldKeys);
+}
+
 /** The thread sidebar's cards: thread cards (not bots or archived ones) with this client's unread flag (readState.ts). */
 type ListReadState = Pick<UiState, "readPositions" | "firstSeenAnswers" | "hostReadState" | "threadId">;
 const noMarks = Object.freeze({});
@@ -40,9 +46,15 @@ export const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? 
  * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on: a bot's own thread,
  * the threads under it that are not coding work, and its coding work while it runs (the "Bots · N running" line at the
  * top shows that, BotCodingFold.tsx; botCodingFold.ts walks the lineage). */
-export function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReadMarks, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>, live: ThreadCard = c): ThreadCard | null {
+export function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReadMarks, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>, live: ThreadCard = c, foldKeys?: ReadonlySet<string>): ThreadCard | null {
   if (c.archivedAt) return null;
-  if (!showBotConversations && (c.kind === "bot" || hiddenAsBotConversation(c, cards))) return null;
+  // foldKeys: the fold's own membership (useBotCodingFoldKeys), so a coding thread the fold holds between turns stays out.
+  if (!showBotConversations) {
+    if (c.kind === "bot" || hiddenAsBotConversation(c, cards, foldKeys)) return null;
+  } else if (inFoldWithSubagents(c, cards, foldKeys)) {
+    // Shown bot conversations still leave the fold's coding work (and its subagents) to the fold: never in both.
+    return null;
+  }
   const unread = unreadOf(live, ui.threadId, marks, manualUnread);
   return unread === (c.unread ?? false) ? c : withUnread(c, unread);
 }
@@ -55,7 +67,7 @@ interface ListProjection {
   readonly canonicalKeys: boolean;
 }
 
-function rebuildList(cards: Cards, ui: ListReadState, marks: ReadMarks, manual: ReadonlySet<string>, show: boolean, live: Cards): ListProjection {
+function rebuildList(cards: Cards, ui: ListReadState, marks: ReadMarks, manual: ReadonlySet<string>, show: boolean, live: Cards, foldKeys?: ReadonlySet<string>): ListProjection {
   const rows: Record<string, ThreadCard> = {};
   let canonicalKeys = true;
   for (const key in cards) {
@@ -63,15 +75,15 @@ function rebuildList(cards: Cards, ui: ListReadState, marks: ReadMarks, manual: 
     if (!card) continue;
     const rowKey = threadKey(card.id, card.machine);
     if (key !== rowKey) canonicalKeys = false;
-    const row = listCardOf(card, ui, marks, manual, show, cards, live[key] ?? card);
+    const row = listCardOf(card, ui, marks, manual, show, cards, live[key] ?? card, foldKeys);
     if (row !== null) rows[rowKey] = row;
   }
   return { rows, canonicalKeys };
 }
 
 /** A quiet row keeps its display fields, while its unread flag comes from the current live card. */
-export function listCardsOf(cards: Cards, ui: ListReadState, manual: ReadonlySet<string>, show = false, live: Cards = cards) {
-  return rebuildList(cards, ui, marksOf(ui), manual, show, live).rows;
+export function listCardsOf(cards: Cards, ui: ListReadState, manual: ReadonlySet<string>, show = false, live: Cards = cards, foldKeys?: ReadonlySet<string>) {
+  return rebuildList(cards, ui, marksOf(ui), manual, show, live, foldKeys).rows;
 }
 
 interface LastList extends ListProjection {
@@ -81,6 +93,7 @@ interface LastList extends ListProjection {
   readonly threadId: string | null;
   readonly manual: ReadonlySet<string>;
   readonly show: boolean;
+  readonly foldKeys: ReadonlySet<string> | undefined;
 }
 
 function sameListLineage(a: ThreadCard, b: ThreadCard): boolean {
@@ -97,7 +110,7 @@ function updateList(last: LastList, keys: readonly string[], cards: Cards, ui: L
     const before = last.cards[key];
     const after = cards[key];
     if (!before || !after || threadKey(after.id, after.machine) !== key || !sameListLineage(before, after)) return null;
-    const row = listCardOf(after, ui, last.marks, last.manual, last.show, cards);
+    const row = listCardOf(after, ui, last.marks, last.manual, last.show, cards, after, last.foldKeys);
     if ((row === null) !== (last.rows[key] === undefined)) return null;
     if (row !== null && row !== last.rows[key]) {
       if (rows === last.rows) rows = { ...rows };
@@ -110,12 +123,12 @@ function updateList(last: LastList, keys: readonly string[], cards: Cards, ui: L
 /** One mounted list keeps only its current inputs and rows. Skipped publications use the full pass. */
 export function createListCardsProjector(readChanges: (previous: Cards, next: Cards) => readonly string[] | null = changedCardKeys) {
   let last: LastList | undefined;
-  return (cards: Cards, ui: ListReadState, manual: ReadonlySet<string>, show: boolean, live: Cards) => {
+  return (cards: Cards, ui: ListReadState, manual: ReadonlySet<string>, show: boolean, live: Cards, foldKeys?: ReadonlySet<string>) => {
     const marks = marksOf(ui);
     const readFromDisplayedCards = live === cards;
     let projection: ListProjection | null = null;
     if (last?.canonicalKeys && last.readFromDisplayedCards && readFromDisplayedCards &&
-        last.manual === manual && last.show === show && last.threadId === ui.threadId &&
+        last.manual === manual && last.show === show && last.foldKeys === foldKeys && last.threadId === ui.threadId &&
         last.marks.positions === marks.positions && last.marks.firstSeen === marks.firstSeen &&
         last.marks.hostReadState === marks.hostReadState) {
       const keys = readChanges(last.cards, cards);
@@ -124,8 +137,8 @@ export function createListCardsProjector(readChanges: (previous: Cards, next: Ca
         if (projection && projection.rows !== last.rows) publishCardRevision(last.rows, projection.rows, new Set(keys));
       }
     }
-    projection ??= rebuildList(cards, ui, marks, manual, show, live);
-    last = { ...projection, cards, readFromDisplayedCards, marks, threadId: ui.threadId, manual, show };
+    projection ??= rebuildList(cards, ui, marks, manual, show, live, foldKeys);
+    last = { ...projection, cards, readFromDisplayedCards, marks, threadId: ui.threadId, manual, show, foldKeys };
     return projection.rows;
   };
 }

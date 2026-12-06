@@ -321,6 +321,8 @@ vi.mock("../workspace/navigation-tab-order", () => ({ resolveSelectedNavigationT
 vi.mock("../workspace/WorkspaceSearchField", () => ({ WorkspaceSearchField: () => null }));
 
 import { ThreadsTabHeader } from "../workspace/ThreadsTabHeader";
+vi.mock("../goat-bot/GoatBotFace", () => ({ GoatBotFace: () => null, GoatBotFaceAvatar: () => null }));
+vi.mock("../goat-bot/useMobileBotRoster", () => ({ useMobileBotRoster: () => ({ listedBots: [] }) }));
 import { environmentThreadShells } from "../../state/threads";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { WorkspaceTabsContext } from "../workspace/WorkspaceTabsContext";
@@ -775,7 +777,7 @@ describe("Bots · N running on the phone Threads home", () => {
     renderHome([makeThread()]);
     const listHeader = container.querySelector('[data-testid="home-list-header"]')!;
     expect(listHeader.textContent).toContain("Bots · 1 running");
-    expect(container.querySelector('button[aria-label="bot-coding, running"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="bot-coding, GOAT, running"]')).toBeNull();
   });
 
   it("shows the fold on an empty Threads home when the only running coding is a bot's child", () => {
@@ -788,10 +790,11 @@ describe("Bots · N running on the phone Threads home", () => {
     expect(foldHeader()?.getAttribute("aria-label")).toBe("Bots, 1 running");
 
     act(() => foldHeader()?.click());
-    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="bot-child, running"]')?.click());
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="bot-child, GOAT, running"]')?.click());
     expect(onSelectThread).toHaveBeenCalledWith(child);
 
     act(() => registry.set(shellsAtom, [botCoding("bot-child", false, true)]));
+    act(() => vi.advanceTimersByTime(2500));
     expect(foldHeader()).toBeNull();
     expect(container.textContent).not.toContain("Bots ·");
     expect(onSelectThread).toHaveBeenCalledTimes(1);

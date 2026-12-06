@@ -116,6 +116,13 @@ const hidden = (
 const SESSION = "goat-bot-session:conversation";
 
 describe("goatBotObservationThreadKeys", () => {
+  it("hides GOAT 2 bot sessions and their subagents", () => {
+    const session = thread("thr_123");
+    const coding = thread("coding", { subagentOf: "thr_123" });
+    const threads = [{ ...session, source: { ...session.source, botSession: true } }, thread("child", { subagentOf: "thr_123" }), { ...coding, source: { ...coding.source, botWorkKind: "coding" } }, thread("person")];
+    expect(hidden(threads)).toEqual([key("thr_123"), key("child")].toSorted());
+  });
+
   it("hides session threads by their id prefix only", () => {
     expect(hidden([thread(SESSION), thread("not-goat-bot-session:x")])).toEqual([key(SESSION)]);
   });

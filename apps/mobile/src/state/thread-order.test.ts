@@ -23,9 +23,11 @@ vi.mock("./atom-registry", async () => {
 });
 vi.mock("./threads", async () => {
   const { Atom } = await import("effect/reactivity");
+  const shells = Atom.make([]).pipe(Atom.keepAlive);
   return {
     environmentThreadShells: {
-      threadShellsAtom: Atom.make([]).pipe(Atom.keepAlive),
+      threadShellsAtom: shells,
+      quietThreadShellsAtom: shells,
       goatBotObservationThreadKeysAtom: Atom.make(new Set<string>()).pipe(Atom.keepAlive),
     },
   };

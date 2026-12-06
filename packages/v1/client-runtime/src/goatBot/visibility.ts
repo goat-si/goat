@@ -29,6 +29,8 @@ export interface GoatBotVisibilityThread {
       | undefined;
     /** What the bot that started the thread dispatched it for (GOAT 2), when one did. */
     readonly botWorkKind?: OrchestrationV2ThreadShell["botWorkKind"];
+    readonly botSession?: OrchestrationV2ThreadShell["botSession"];
+    readonly botId?: OrchestrationV2ThreadShell["botId"];
   };
 }
 
@@ -120,6 +122,7 @@ const isVisibleWork = (thread: GoatBotVisibilityThread) => {
   const launcher = thread.source.launchedBy;
   return (
     launcher?.kind === "promotion" ||
+    thread.source.botWorkKind === "coding" ||
     (launcher?.kind === "launch" && launcher.via !== "delegate_task")
   );
 };
@@ -181,6 +184,7 @@ export function goatBotObservationThreadKeys(input: {
     const key = keyOf(thread.environmentId, thread.id);
     if (
       isGoatBotConversationThreadId(thread.id) ||
+      thread.source.botSession === true ||
       isGoatBotOwnWork(thread) ||
       (isListed(key, thread) && thread.source.launchedBy?.kind !== "promotion")
     ) {

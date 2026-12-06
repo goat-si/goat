@@ -41,6 +41,7 @@ import { useWorkspaceState } from "../../state/workspace";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { useThreadListV2 } from "./useThreadListV2";
+import { ThreadListBotsFold } from "./ThreadListBotsFold";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { requestThreadMessageJump } from "./threadMessageJump";
 import { useThreadListSearchMatches } from "./useThreadListSearchMatches";
@@ -801,7 +802,10 @@ function ThreadNavigationSidebarPane(
                 renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
                 itemLayoutAnimation={THREAD_SIDEBAR_ROW_LAYOUT}
                 data={listItems}
-                ListHeaderComponent={<DecisionInboxRow onPress={props.onOpenDecisions} />}
+                ListHeaderComponent={<>
+                  <DecisionInboxRow onPress={props.onOpenDecisions} />
+                  {props.searchQuery.trim() === "" ? <ThreadListBotsFold visible={props.visible} pane="sidebar" onSelectThread={handleSelectThread} /> : null}
+                </>}
                 drawDistance={500}
                 estimatedItemSize={64}
                 extraData={listExtraData}
@@ -875,7 +879,10 @@ function ThreadNavigationSidebarPane(
               <AnimatedLegendList
                 itemLayoutAnimation={THREAD_SIDEBAR_ROW_LAYOUT}
                 data={listItems}
-                ListHeaderComponent={<DecisionInboxRow onPress={props.onOpenDecisions} />}
+                ListHeaderComponent={<>
+                  <DecisionInboxRow onPress={props.onOpenDecisions} />
+                  {props.searchQuery.trim() === "" ? <ThreadListBotsFold visible={props.visible} pane="sidebar" onSelectThread={handleSelectThread} /> : null}
+                </>}
                 drawDistance={500}
                 estimatedItemSize={64}
                 extraData={listExtraData}

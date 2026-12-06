@@ -2025,6 +2025,10 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   providerWait: Schema.optional(Goat2ProviderWait),
   /** GOAT 2: what a bot started this thread for ([OrchestrationV2BotWorkKind]). */
   botWorkKind: Schema.optional(OrchestrationV2BotWorkKind),
+  /** GOAT 2: the bot associated with this thread, when known. */
+  botId: Schema.optional(Schema.String),
+  /** GOAT 2: this thread is a bot conversation. */
+  botSession: Schema.optional(Schema.Boolean),
   id: ThreadId,
   projectId: ProjectId,
   title: Schema.String,

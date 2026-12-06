@@ -42,6 +42,7 @@ import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
 import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } from "../settings/bot/botThreadsVisibility.ts";
 import { BotCodingFold } from "./BotCodingFold.tsx";
+import { useBotCodingFoldKeys } from "./useBotCodingFoldKeys.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -503,6 +504,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // The list's cards (docs/structure/72): thread cards, not archived ones (bot conversations only when this device opts in),
   // with unread from readState.ts + manual unread.
   const showBotConversations = useShowBotConversationsInThreads();
+  // The "Bots · N running" fold's membership, read by the fold and the list alike (useBotCodingFoldKeys.ts).
+  const botFoldKeys = useBotCodingFoldKeys();
+  const botFoldKeysRef = useRef(botFoldKeys);
+  botFoldKeysRef.current = botFoldKeys;
+  const projectNames = projectNamesOf(hostProjects.projects);
   // A hidden window does not render (the store wakes React only on animation frames), so the cards that change while it
   // is hidden would all be turned into v1 shells in the one draw when it shows again (mesh-30 return phase). While hidden,
   // a card watcher (HostClient.watchCards, woken without animation frames, at most once a second) prepares the shells of
@@ -523,7 +529,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         const shown: Record<string, ThreadCard> = {};
         for (const id of changes.all ? Object.keys(cards) : changes.ids) {
           const card = cards[id];
-          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual, readShowBotConversationsInThreads(), cards);
+          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual, readShowBotConversationsInThreads(), cards, card, botFoldKeysRef.current);
           if (listed !== null) shown[id] = listed;
         }
         prepareThreadShells(shown, cards);
@@ -665,10 +671,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         <ThreadSidebarHeader projects={hostProjects.projects} projectsUnavailable={hostProjects.unavailable} onNewThread={() => { setUi({ threadId: null }); if (sidebarOverlay) onDismissOverlay?.(); }} onOpenThread={open} />
       </V1Boundary>
       {/* D5: every bot's running coding work as one collapsed line above the list (BotCodingFold.tsx). */}
-      <BotCodingFold activeThreadId={ui.threadId} onOpenThread={open} /></>}
+      <BotCodingFold activeThreadId={ui.threadId} foldKeys={botFoldKeys} projectNames={projectNames} onOpenThread={open} /></>}
       list={<><V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflowX: "hidden", overflowY: "auto" }}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
-        <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
+        <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} botFoldKeys={botFoldKeys} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
           sidebarView={effectiveActivityActive ? "activity" : "projects"}
           foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}
           snoozedOpen={ui.snoozedShelfOpen ?? false} onSnoozedOpenChange={(snoozedShelfOpen) => setUi({ snoozedShelfOpen })}
@@ -965,17 +971,25 @@ const REMOTE_FORWARDED_WRITES = new Set<string>(["stop_thread", "change_thread",
 
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = Object.freeze({});
 
+// Project titles by id for the bot fold's rows, one map per projects feed.
+const projectNameMaps = new WeakMap<ReadonlyArray<{ id: string; title: string }>, Readonly<Record<string, string>>>();
+function projectNamesOf(projects: ReadonlyArray<{ id: string; title: string }>): Readonly<Record<string, string>> {
+  let names = projectNameMaps.get(projects);
+  if (!names) { names = Object.fromEntries(projects.map((p) => [p.id, p.title])); projectNameMaps.set(projects, names); }
+  return names;
+}
+
 /** The sidebar list with its own cards subscription (PERF-P0-05): a card change re-renders the list, not ThreadMode. */
-function ThreadSidebarCards({ ui, manualUnread, showBotConversations, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean }) {
+function ThreadSidebarCards({ ui, manualUnread, showBotConversations, botFoldKeys, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean; botFoldKeys: ReadonlySet<string> }) {
   // GOAT 1 quiet shells (quietCards.ts): a running thread's routine frame keeps the cards the sidebar has.
   const client = useClient();
-  const visualInputs: unknown[] = [ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations];
+  const visualInputs: unknown[] = [ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations, botFoldKeys];
   for (const [key, value] of Object.entries(props)) {
     if (typeof value !== "function") visualInputs.push(key, value);
   }
   const { cards, flush, project } = useSidebarCards(client, visualInputs);
   // Read state is decided on the live cards whenever the list is derived (a read mark, a non-quiet frame).
-  const listCards = useMemo(() => project(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, project, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
+  const listCards = useMemo(() => project(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards, botFoldKeys), [cards, client, project, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations, botFoldKeys]);
   return <SidebarCardsFlushContext.Provider value={flush}><ThreadSidebarList cards={listCards} {...props} /></SidebarCardsFlushContext.Provider>;
 }
 

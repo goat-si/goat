@@ -1,23 +1,21 @@
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import { goatBotAccent } from "@goat/client-runtime/goatBot";
 import { memo, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
+import { environmentThreadShells } from "../../state/threads";
+import { GoatBotFace, GoatBotFaceAvatar } from "../goat-bot/GoatBotFace";
+import { mobileGoatBotMemberPicture } from "../goat-bot/mobileGoatBotMembers";
+import { useMobileBotRoster } from "../goat-bot/useMobileBotRoster";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { runningBotCodingThreadsAtom } from "./threadListBotsFoldAtom";
-import { botsFoldRowLabel, rowKey } from "./threadListBotsFoldRows";
+import { botsFoldRowLabel, dispatchingBot, rowKey } from "./threadListBotsFoldRows";
 
 type SelectThread = (thread: EnvironmentThreadShell) => void;
 
-/**
- * One line at the top of Threads, `Bots · N running`, folded by default: the coding threads bots
- * are running now. The header only folds and unfolds; a row opens its thread. A thread leaves
- * when its run ends, which never touches a thread already open. No running coding work (or none
- * loaded yet) draws nothing, so the row never claims zero. While Threads is hidden it keeps its
- * last rows and stops reading thread shells.
- */
 export const ThreadListBotsFold = memo(function ThreadListBotsFold(props: {
   readonly visible: boolean;
   readonly pane?: "screen" | "sidebar";
@@ -25,105 +23,70 @@ export const ThreadListBotsFold = memo(function ThreadListBotsFold(props: {
 }) {
   const running = useAtomValueWhileVisible(runningBotCodingThreadsAtom, props.visible);
   if (running.length === 0) return null;
-  // Mounted only while bots run, so the fold starts folded each time they start again.
-  return <BotsFold running={running} pane={props.pane} onSelectThread={props.onSelectThread} />;
+  return <BotsFold running={running} visible={props.visible} pane={props.pane} onSelectThread={props.onSelectThread} />;
 });
 
 function BotsFold(props: {
   readonly running: ReadonlyArray<EnvironmentThreadShell>;
+  readonly visible: boolean;
   readonly pane?: "screen" | "sidebar";
   readonly onSelectThread: SelectThread;
 }) {
   const [expanded, setExpanded] = useState(false);
+  // Every row counts, a held one too (threadListBotsFoldAtom keeps a thread BOT_CODING_HOLD_MS after its run ends), so
+  // the count and dots do not blink between two turns.
   const count = props.running.length;
   const sidebar = props.pane === "sidebar";
   return (
-    <View
-      className={cn(
-        "mb-1 mt-2 overflow-hidden rounded-xl border",
-        sidebar ? "mx-3 border-drawer-border" : "mx-4 border-border",
-      )}
-    >
+    <View>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Bots, ${count} running`}
         accessibilityHint={`${expanded ? "Collapses" : "Expands"} the coding threads bots are running.`}
         accessibilityState={{ expanded }}
-        className="min-h-11 flex-row items-center gap-2 px-3.5 py-2.5 active:opacity-70"
+        className={cn("mb-1.5 mt-4 min-h-11 flex-row items-center gap-2.5 active:opacity-70", sidebar ? "px-3" : "px-5")}
         onPress={() => setExpanded((value) => !value)}
       >
-        <Text
-          className={cn(
-            "min-w-0 flex-1 text-sm font-goat-medium",
-            sidebar ? "text-drawer-foreground" : "text-foreground",
-          )}
-          numberOfLines={1}
-        >
+        <SymbolView name="chevron.right" size={10}
+          tintColorClassName={sidebar ? "accent-drawer-foreground-muted" : "accent-foreground-muted"}
+          type="monochrome" style={{ transform: [{ rotate: expanded ? "90deg" : "0deg" }] }} />
+        <Text className={cn("min-w-0 flex-1 text-xs font-goat-medium", sidebar ? "text-drawer-foreground-muted" : "text-foreground-tertiary")} numberOfLines={1}>
           {`Bots · ${count} running`}
         </Text>
-        <SymbolView
-          name="chevron.down"
-          size={10}
-          tintColorClassName={sidebar ? "accent-drawer-foreground-muted" : "accent-foreground-muted"}
-          type="monochrome"
-          style={{ transform: [{ rotate: expanded ? "180deg" : "0deg" }] }}
-        />
+        {props.running.slice(0, 8).map((thread) => <View key={rowKey(thread)} className="size-[6px] rounded-full bg-status-online" />)}
       </Pressable>
-      {expanded
-        ? props.running.map((thread) => (
-            <BotsFoldRow
-              key={rowKey(thread)}
-              thread={thread}
-              sidebar={sidebar}
-              onSelectThread={props.onSelectThread}
-            />
-          ))
-        : null}
+      {expanded ? <BotsFoldRows running={props.running} visible={props.visible} sidebar={sidebar} onSelectThread={props.onSelectThread} /> : null}
     </View>
   );
 }
 
-const BotsFoldRow = memo(function BotsFoldRow(props: {
-  readonly thread: EnvironmentThreadShell;
+/** The open fold's rows, each with the bot that dispatched it. Mounted only while the fold is open, so a closed fold
+ * reads no thread shells or roster. */
+function BotsFoldRows(props: {
+  readonly running: ReadonlyArray<EnvironmentThreadShell>;
+  readonly visible: boolean;
   readonly sidebar: boolean;
   readonly onSelectThread: SelectThread;
 }) {
-  const { title, machine } = botsFoldRowLabel(props.thread);
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={machine ? `${title}, on ${machine}, running` : `${title}, running`}
-      accessibilityHint="Opens the thread."
-      className={cn(
-        "min-h-11 flex-row items-center gap-2 border-t px-3.5 py-2.5 active:opacity-70",
-        props.sidebar ? "border-drawer-border" : "border-border",
-      )}
-      onPress={() => props.onSelectThread(props.thread)}
-    >
-      <View className="min-w-0 flex-1">
-        <Text
-          className={cn("text-sm", props.sidebar ? "text-drawer-foreground" : "text-foreground")}
-          numberOfLines={1}
-        >
-          {title}
-        </Text>
-        {machine ? (
-          <Text
-            className={cn(
-              "text-xs",
-              props.sidebar ? "text-drawer-foreground-muted" : "text-foreground-tertiary",
-            )}
-            numberOfLines={1}
-          >
-            {machine}
-          </Text>
-        ) : null}
-      </View>
-      <SymbolView
-        name="chevron.right"
-        size={12}
-        tintColorClassName={props.sidebar ? "accent-drawer-foreground-muted" : "accent-icon-subtle"}
-      />
-    </Pressable>
-  );
-});
+  const threads = useAtomValueWhileVisible(environmentThreadShells.quietThreadShellsAtom, props.visible);
+  const roster = useMobileBotRoster();
+  const bots = roster.listedBots ?? [];
+  return <>{props.running.map((thread) => {
+        const bot = dispatchingBot(thread, threads, bots);
+        const member = bot !== null && bot.role !== "main" && bot.botId !== "main";
+        const { title, machine } = botsFoldRowLabel(thread);
+        return (
+          <Pressable key={rowKey(thread)} accessibilityRole="button"
+            accessibilityLabel={`${title}, ${bot?.name ?? "GOAT"}${machine ? `, on ${machine}` : ""}, running`}
+            accessibilityHint="Opens the thread."
+            className={cn("min-h-11 flex-row items-center gap-2.5 py-2 active:opacity-70", props.sidebar ? "px-3" : "px-5")}
+            onPress={() => props.onSelectThread(thread)}>
+            {member ? <GoatBotFaceAvatar state="working" size={20} emoji={bot.avatar ?? mobileGoatBotMemberPicture(bot)} accent={goatBotAccent(bot)} /> : <GoatBotFace state="working" size={20} />}
+            <View className="min-w-0 flex-1">
+              <Text className={cn("text-sm", props.sidebar ? "text-drawer-foreground" : "text-foreground")} numberOfLines={1}>{title}</Text>
+              <Text className={cn("text-xs", props.sidebar ? "text-drawer-foreground-muted" : "text-foreground-tertiary")} numberOfLines={1}>{bot?.name ?? "GOAT"}{machine ? ` · ${machine}` : ""}</Text>
+            </View>
+          </Pressable>
+        );
+  })}</>;
+}

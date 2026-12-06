@@ -1,11 +1,8 @@
-/* "Bots · N running" (threads/BotCodingFold.tsx): a neutral surface with a 1px border, no side accent and no gradient;
-   state is told by text (the count) and aria-expanded / aria-current, never by color alone. */
+/* "Bots · N running" (threads/BotCodingFold.tsx): a native sidebar disclosure row on the sidebar canvas, as the list's
+   own folds draw ("53 threads · 4 running" with its dots): no border, no card, no side accent, no gradient. Color is
+   only in the running dots; state is told by text (the count) and aria-expanded / aria-current. */
 .goat2-bot-coding-fold {
-  margin: 0 8px 8px;
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
-  background-color: var(--goat2-surface, #FFFFFF);
-  overflow: hidden;
+  margin: 0 8px 2px;
   font-family: "SF Pro", system-ui, sans-serif;
 }
 
@@ -26,24 +23,28 @@
 }
 
 .goat2-bot-coding-fold button:focus-visible {
-  outline: 2px solid var(--goat2-ink, #0D0D0D);
+  outline: 2px solid var(--goat2-focus-ring, #0D0D0D);
   outline-offset: -2px;
 }
 
 .goat2-bot-coding-fold__toggle {
   align-items: center;
   gap: 6px;
-  min-height: 32px;
-  padding: 0 10px;
-  color: var(--goat2-ink-secondary, #3C3C3C);
-  font-size: 13px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--goat2-muted, #5D5D5D);
+  font-size: 12px;
   font-weight: 500;
   line-height: 16px;
 }
 
+.goat2-bot-coding-fold__toggle:hover {
+  color: var(--goat2-ink, #0D0D0D);
+}
+
 .goat2-bot-coding-fold__chevron {
   flex-shrink: 0;
-  color: var(--goat2-muted, #5D5D5D);
   transition: transform 120ms ease-out;
 }
 
@@ -51,26 +52,69 @@
   transform: rotate(90deg);
 }
 
+.goat2-bot-coding-fold__summary {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.goat2-bot-coding-fold__dots {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  min-width: 0;
+  margin-left: auto;
+  padding-left: 4px;
+  overflow: hidden;
+}
+
+.goat2-bot-coding-fold__dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--goat2-accent-blue, #0169CC);
+}
+
 .goat2-bot-coding-fold__list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
   margin: 0;
   padding: 0;
   list-style: none;
-  border-top: 1px solid var(--goat2-border, #ECECEC);
 }
 
 .goat2-bot-coding-fold__row {
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 8px;
   min-height: 40px;
-  padding: 6px 10px 6px 28px;
+  padding: 4px 8px;
+  border-radius: 6px;
 }
 
 .goat2-bot-coding-fold__row[aria-current="true"] {
   background-color: var(--goat2-row-selected, #EAEAEA);
 }
 
+.goat2-bot-coding-fold__face {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+}
+
+.goat2-bot-coding-fold__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .goat2-bot-coding-fold__title {
-  max-width: 100%;
   overflow: hidden;
   color: var(--goat2-ink, #0D0D0D);
   font-size: 13px;
@@ -80,7 +124,6 @@
 }
 
 .goat2-bot-coding-fold__meta {
-  max-width: 100%;
   overflow: hidden;
   color: var(--goat2-muted, #5D5D5D);
   font-size: 12px;
