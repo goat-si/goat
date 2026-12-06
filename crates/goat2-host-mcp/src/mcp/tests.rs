@@ -2339,7 +2339,12 @@ fn registry_schema_fields_match_structs() {
     }
     for e in registry() {
         match e["path"].as_str().unwrap() {
-            "thread.fork" => fields::<api::ThreadForkArgs>(e),
+            "thread.fork" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["capabilities"] =
+                    json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
+                fields::<api::ThreadForkArgs>(&full);
+            }
             "thread.merge_back" => fields::<api::ThreadMergeBackArgs>(e),
             "thread.organize" => {
                 let mut args = e["examples"][0]["args"].clone();
@@ -2356,6 +2361,10 @@ fn registry_schema_fields_match_structs() {
                 args.insert("isolation".into(), json!("worktree"));
                 args.insert("botWorkKind".into(), json!("coding"));
                 args.insert(
+                    "capabilities".into(),
+                    json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES),
+                );
+                args.insert(
                     "machine".into(),
                     json!({"nodeId": "peer-a", "name": "Peer A"}),
                 );
@@ -2367,12 +2376,16 @@ fn registry_schema_fields_match_structs() {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
                 full["examples"][0]["args"]["botWorkKind"] = json!("coding");
+                full["examples"][0]["args"]["capabilities"] =
+                    json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
                 fields::<api::ThreadLaunchArgs>(&full);
             }
             "task.create" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
                 full["examples"][0]["args"]["botWorkKind"] = json!("general");
+                full["examples"][0]["args"]["capabilities"] =
+                    json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
                 fields::<api::TaskCreateArgs>(&full);
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
