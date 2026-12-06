@@ -231,7 +231,7 @@ impl SafeRefusalCode {
         if bytes.len() < 2 || bytes.len() > 64 {
             return None;
         }
-        if !matches!(bytes[0], b'a'..=b'z') {
+        if !bytes[0].is_ascii_lowercase() {
             return None;
         }
         if !bytes[1..]

@@ -368,6 +368,7 @@ pub fn group_refusal_for(
 /// inspects every guarded member before any of them is sent. Allows batches where EVERY member is
 /// verified native browser chrome/dialog/sheet, and returns `(offending_index, exact_error)` if
 /// any member targets web content, the address bar, or an unverified browser element.
+#[allow(clippy::type_complexity)] // Internal batch member tuple slice.
 pub fn group_refusal_batch<'a, F>(
     members: &[(
         usize,
@@ -391,6 +392,7 @@ where
     }
     None
 }
+#[allow(clippy::result_large_err)] // AppError is the crate-wide CUA error type.
 pub fn guard(
     bound: &BoundWindow,
     method: &str,

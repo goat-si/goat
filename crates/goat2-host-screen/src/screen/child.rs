@@ -460,7 +460,7 @@ fn extract_batch_meta(frame: &Value) -> Option<(usize, usize)> {
         .and_then(Value::as_object)?;
     let index = batch.get("index")?.as_u64()? as usize;
     let size = batch.get("size")?.as_u64()? as usize;
-    (size >= 2 && size <= 16 && index < size).then_some((index, size))
+    ((2..=16).contains(&size) && index < size).then_some((index, size))
 }
 
 fn not_run_response(halted_by: u64) -> Value {
