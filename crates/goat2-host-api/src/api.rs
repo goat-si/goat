@@ -8,6 +8,7 @@ pub mod envelope;
 mod mailbox_args;
 mod mcp_args;
 mod mcp_model_target;
+mod remote_mcp_args;
 mod reply_inbox;
 mod run_watch;
 
@@ -32,6 +33,7 @@ pub use mcp_model_target::{
     LAUNCH_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE, TaskCreateTarget, model_shape_hint,
     with_model_shape_hint,
 };
+pub use remote_mcp_args::RemoteMcpHttpError;
 pub use reply_inbox::{
     BadCursor, InboxFull, InboxWatch, REPLY_INBOX_MAX_CALLERS, REPLY_INBOX_MAX_DELIVERIES,
     REPLY_INBOX_MAX_PENDING, REPLY_INBOX_MAX_READ, REPLY_INBOX_TTL_MS, ReplyInbox,

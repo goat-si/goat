@@ -41,6 +41,9 @@ pub mod production;
 pub mod provider_wait;
 mod providers_host;
 pub(crate) mod queue_policy;
+pub mod remote_mcp_tunnel;
+#[cfg(test)]
+mod remote_mcp_tunnel_tests;
 pub mod repository_keys;
 mod restart_recovery_helpers;
 pub mod sched;
@@ -989,6 +992,8 @@ pub struct Inner {
     pub preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
     pub tokens: Mutex<HashMap<String, McpGrant>>,
     pub client_tokens: crate::auth::ClientTokenStore,
+    /// Opt-in Remote MCP Connect (`mcp.trygoat.ai`) controller and outbound WS bridge.
+    pub remote_mcp: Arc<remote_mcp_tunnel::RemoteMcpController>,
     pub screen: Arc<crate::screen::supervisor::Supervisor>,
     /// Host-authoritative cell replay journals for Universal Code Mode (`goat_run`).
     pub cell_journals: Arc<crate::screen::journal::CellJournalStore>,
@@ -1727,6 +1732,7 @@ impl Host {
             Arc::new(fleet_backend),
         ));
         let client_tokens = crate::auth::ClientTokenStore::new(&opts.data_dir);
+        let data_dir_for_remote_mcp = opts.data_dir.clone();
         let external_mailboxes = Arc::new(
             external_mailbox::ExternalMailboxStore::open(
                 &opts.data_dir.join(external_mailbox::MAILBOX_DB_FILENAME),
@@ -1817,6 +1823,9 @@ impl Host {
                 repository_keys: repository_keys::RepositoryKeys::default(),
                 tokens: Mutex::new(HashMap::new()),
                 client_tokens,
+                remote_mcp: Arc::new(remote_mcp_tunnel::RemoteMcpController::new(
+                    data_dir_for_remote_mcp,
+                )),
                 screen: Arc::new(
                     crate::screen::supervisor::Supervisor::with_app_engine(
                         {
@@ -2428,6 +2437,9 @@ impl Host {
         self.spawn_repository_keys();
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.memory.start_background();
+        self.inner
+            .remote_mcp
+            .start_if_enabled(Arc::new(self.clone()));
         self.start_memory_v2_subsystems();
         self.inner.usage_ledger.start_background();
         self.inner.scheduled_tasks.start_background(self);
@@ -2757,6 +2769,7 @@ impl Host {
         self.inner.forge.shutdown().await;
         self.inner.devices.shutdown_all().await;
         self.inner.tab_port.shutdown().await;
+        self.inner.remote_mcp.stop_tunnel();
         self.inner.remote_dispatch.shutdown();
         if let Some(links) = self.inner.remote_links.get() {
             links.stop_all();

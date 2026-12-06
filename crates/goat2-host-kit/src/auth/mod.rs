@@ -1,6 +1,7 @@
 //! Host authentication helpers, short-lived single-use credential issuance, and MCP client tokens.
 
 pub mod client_tokens;
+pub mod remote_mcp;
 pub mod ws_ticket;
 
 pub use client_tokens::{
@@ -16,6 +17,12 @@ pub use client_tokens::{
     SCOPE_SETTINGS_WRITE, SCOPE_SOURCE_CONTROL_WRITE, SCOPE_TERMINAL_OPERATE, SCOPE_TERMINAL_READ,
     active_outside_client, redact_client_tokens, redact_client_tokens_value,
     resolve_mode_and_scopes,
+};
+pub use remote_mcp::{
+    ACTIVE_REMOTE_MCP, DEFAULT_REMOTE_MCP_AUTH_URL, DEFAULT_REMOTE_MCP_GATEWAY_URL,
+    REMOTE_MCP_CONFIG_FILE, REMOTE_MCP_ENCRYPTION_NOTICE, REMOTE_MCP_TOKEN_PREFIX,
+    RemoteExternalMcp, RemoteMcpScope, active_remote_mcp, redact_remote_mcp_tokens,
+    validate_remote_mcp_base_url,
 };
 pub use ws_ticket::{
     DEFAULT_MAX_PENDING_TICKETS, DEFAULT_WS_TICKET_TTL, MAX_WS_TICKET_TTL, MintedWsTicket,

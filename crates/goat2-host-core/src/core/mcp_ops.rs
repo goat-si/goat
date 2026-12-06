@@ -585,6 +585,18 @@ impl Host {
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, Box<SurfaceResult>> {
         // Held through the commit: the actor ends the run under the same lock.
         let guard = self.fence_lock(&caller.thread_id).lock_owned().await;
+        if let Some(remote) = crate::auth::active_remote_mcp() {
+            if !self.inner.remote_mcp.config().enabled
+                || caller.thread_id.as_str() != format!("client:remote:{}", remote.grant_id)
+            {
+                return Err(Box::new(err(
+                    ErrorCode::Unauthenticated,
+                    "token_revoked",
+                    "Remote MCP Connect has been disabled or revoked.",
+                )));
+            }
+            return Ok(guard);
+        }
         if let Some(client) = outside_client_for_caller(caller) {
             if !self.inner.client_tokens.is_active(&client.token_id) {
                 return Err(Box::new(err(
@@ -5054,6 +5066,28 @@ impl McpHost for Host {
     }
 
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError> {
+        if let Some(remote) = crate::auth::active_remote_mcp() {
+            let expected_id = format!("remote:{}", remote.grant_id);
+            if !self.inner.remote_mcp.config().enabled
+                || grant
+                    .client
+                    .as_ref()
+                    .is_none_or(|c| c.token_id != expected_id)
+            {
+                return Err(SurfaceError::new(
+                    ErrorCode::Unauthenticated,
+                    "token_revoked",
+                    "Remote MCP Connect has been disabled or revoked.",
+                    false,
+                ));
+            }
+            return Ok(Caller {
+                thread_id: ThreadId::from(format!("client:{expected_id}")),
+                run_id: goat2_contracts::RunId::from("client:none"),
+                process_generation: 0,
+                kind: ThreadKind::User,
+            });
+        }
         if let Some(client) = &grant.client {
             if !self.inner.client_tokens.is_active(&client.token_id) {
                 return Err(SurfaceError::new(

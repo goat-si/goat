@@ -139,6 +139,11 @@ fn resolve_call_args(args: &Value) -> Result<(String, Value), String> {
 use goat2_host_ports::mcp::failure_classes;
 pub(crate) use goat2_host_ports::mcp::key_domains;
 mod operations;
+pub mod remote_mcp_policy;
+pub use remote_mcp_policy::{
+    REMOTE_MCP_ALLOWED_METHODS, REMOTE_MCP_MAX_REQUEST_BYTES, REMOTE_MCP_MAX_RESPONSE_BYTES,
+    RemoteMcpDispatcher, check_remote_external_mcp_policy, is_local_only_control_plane,
+};
 // The shared MCP model lives in goat2-host-ports (Wave 2 W2-ports); goat2-host keeps the `keys` shim
 // with its host test.
 use goat2_host_ports::mcp::keys;
@@ -1794,7 +1799,16 @@ impl Service {
             );
         };
         let path = e["path"].as_str().unwrap_or("");
-        let resolved_caller = if let Some(client) = grant.client.as_ref() {
+        let resolved_caller = if let Some(remote) = crate::auth::active_remote_mcp() {
+            let caller = match self.host.caller(&grant).await {
+                Ok(c) => c,
+                Err(err) => return err.into(),
+            };
+            if let Err(err) = check_remote_external_mcp_policy(&remote, path, e, Some(&args)) {
+                return err.into();
+            }
+            Some(caller)
+        } else if let Some(client) = grant.client.as_ref() {
             let caller = match self.host.caller(&grant).await {
                 Ok(c) => c,
                 Err(err) => return err.into(),

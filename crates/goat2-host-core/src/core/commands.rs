@@ -10408,6 +10408,33 @@ impl WsHost for Host {
     ) -> Result<goat2_contracts::VcsListRefsResult, CommandError> {
         crate::mcp::remote_dispatch::ui_list_refs(self, machine, request).await
     }
+    async fn remote_mcp_status(&self) -> Result<Value, crate::api::RemoteMcpHttpError> {
+        self.inner.remote_mcp.status().await
+    }
+    async fn remote_mcp_update_settings(
+        &self,
+        body: Value,
+    ) -> Result<Value, crate::api::RemoteMcpHttpError> {
+        self.inner
+            .remote_mcp
+            .update_settings(Arc::new(self.clone()), body)
+            .await
+    }
+    async fn remote_mcp_create_grant(
+        &self,
+        body: Value,
+    ) -> Result<Value, crate::api::RemoteMcpHttpError> {
+        self.inner.remote_mcp.create_grant(body).await
+    }
+    async fn remote_mcp_revoke_grant(
+        &self,
+        grant_id: &str,
+    ) -> Result<Value, crate::api::RemoteMcpHttpError> {
+        self.inner.remote_mcp.revoke_grant(grant_id).await
+    }
+    async fn remote_mcp_revoke_all(&self) -> Result<Value, crate::api::RemoteMcpHttpError> {
+        self.inner.remote_mcp.revoke_all().await
+    }
     fn ui_token(&self) -> String {
         self.inner.opts.ui_token.clone()
     }
