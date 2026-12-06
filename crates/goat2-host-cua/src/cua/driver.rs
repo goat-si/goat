@@ -64,6 +64,7 @@ const PASSED_ENV: &[&str] = &[
     "PROGRAMDATA",
     "DISPLAY",
     "WAYLAND_DISPLAY",
+    "CUA_DRIVER_RS_ENABLE_WAYLAND",
     "XDG_RUNTIME_DIR",
     "XDG_SESSION_TYPE",
     "DBUS_SESSION_BUS_ADDRESS",
@@ -72,6 +73,7 @@ const PASSED_ENV: &[&str] = &[
     "DESKTOP_SESSION",
     "NO_AT_BRIDGE",
     "XAUTHORITY",
+    "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "SWAYSOCK",
     "HYPRLAND_INSTANCE_SIGNATURE",
@@ -90,6 +92,7 @@ const PASSED_ENV: &[&str] = &[
 const LINUX_SYSTEMD_HYDRATED_ENV: &[&str] = &[
     "DISPLAY",
     "WAYLAND_DISPLAY",
+    "CUA_DRIVER_RS_ENABLE_WAYLAND",
     "XAUTHORITY",
     "XDG_RUNTIME_DIR",
     "XDG_SESSION_TYPE",
@@ -97,6 +100,7 @@ const LINUX_SYSTEMD_HYDRATED_ENV: &[&str] = &[
     "XDG_SESSION_DESKTOP",
     "DESKTOP_SESSION",
     "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "SWAYSOCK",
     "HYPRLAND_INSTANCE_SIGNATURE",
@@ -192,19 +196,6 @@ pub const HELPER_BUNDLE_IDS: &[&str] = &[
     "si.goat.goat2.nightly.computer-use",
     "si.goat.goat2.computer-use",
 ];
-
-/// True when `bundle_id` is accepted by legacy `permissions.rs` compatibility checks.
-///
-/// `HelperApp::at_with_mode` strictly accepts only [HELPER_BUNDLE_IDS]; this temporary shim
-/// remains only until `permissions.rs` migrates directly to [HELPER_BUNDLE_IDS].
-#[doc(hidden)]
-pub fn is_accepted_helper_bundle_id(bundle_id: &str) -> bool {
-    HELPER_BUNDLE_IDS.contains(&bundle_id)
-        || matches!(
-            bundle_id,
-            "si.goat.desktop.nightly.computer-use" | "si.goat.desktop.computer-use"
-        )
-}
 
 /// Wire transport used to speak to a running `cua-driver` process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,8 +318,20 @@ impl HelperApp {
     /// [super::permissions::BundleTrustMode::StrictTeamPin] so ad-hoc helpers are refused.
     #[cfg(target_os = "macos")]
     pub fn at_with_mode(app: &Path, mode: super::permissions::BundleTrustMode) -> Option<Self> {
-        let info = super::permissions::verify_goat_bundle(app, None, mode)?;
+        Self::at_with_mode_and_sig(app, mode).map(|(helper, _, _)| helper)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn at_with_mode_and_sig(
+        app: &Path,
+        mode: super::permissions::BundleTrustMode,
+    ) -> Option<(Self, super::permissions::CodeSignatureInfo, Option<String>)> {
+        let info = super::permissions::read_code_signature(app)?;
         if !HELPER_BUNDLE_IDS.contains(&info.bundle_id.as_str()) {
+            return None;
+        }
+        let requirement = super::permissions::required_goat_requirement(&info, None, mode).ok()?;
+        if !super::permissions::verify_bundle_signature_strict_deep(app, requirement.as_deref()) {
             return None;
         }
         let name = super::permissions::bundle_executable(app)?;
@@ -338,16 +341,27 @@ impl HelperApp {
         let executable = app.join("Contents").join("MacOS").join(&name);
         let is_regular =
             std::fs::symlink_metadata(&executable).is_ok_and(|meta| meta.file_type().is_file());
-        is_regular.then(|| Self {
-            app: app.to_path_buf(),
-            executable,
-            bundle_id: info.bundle_id,
-            source: super::helper::HelperSource::Bundled,
+        is_regular.then(|| {
+            let helper = Self {
+                app: app.to_path_buf(),
+                executable,
+                bundle_id: info.bundle_id.clone(),
+                source: super::helper::HelperSource::Bundled,
+            };
+            (helper, info, requirement)
         })
     }
 
     #[cfg(not(target_os = "macos"))]
     pub fn at_with_mode(_app: &Path, _mode: super::permissions::BundleTrustMode) -> Option<Self> {
+        None
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn at_with_mode_and_sig(
+        _app: &Path,
+        _mode: super::permissions::BundleTrustMode,
+    ) -> Option<(Self, super::permissions::CodeSignatureInfo, Option<String>)> {
         None
     }
 
@@ -357,12 +371,9 @@ impl HelperApp {
     }
 }
 
-/// The person-facing name of a computer use helper by its bundle id.
+/// The person-facing name of a GOAT 2 computer use helper by its bundle id.
 pub fn helper_display_name(bundle_id: &str) -> &'static str {
     match bundle_id {
-        "si.goat.desktop.nightly.computer-use" | "si.goat.desktop.computer-use" => {
-            "GOAT Computer Use"
-        }
         "si.goat.goat2.dev.computer-use" => "GOAT 2 Computer Use (Dev)",
         "si.goat.goat2.nightly.computer-use" => "GOAT 2 Computer Use (Nightly)",
         _ if bundle_id.ends_with(".dev.computer-use") => "GOAT 2 Computer Use (Dev)",
@@ -370,23 +381,25 @@ pub fn helper_display_name(bundle_id: &str) -> &'static str {
     }
 }
 
-/// Determines the helper trust mode from the enclosing GOAT app bundle: Developer ID signed apps
-/// (including `.dev` in dev signed mode) and all release/nightly apps require
-/// [super::permissions::BundleTrustMode::StrictTeamPin], refusing ad-hoc helpers.
-#[cfg(target_os = "macos")]
-fn enclosing_app_trust_mode(app: &Path) -> super::permissions::BundleTrustMode {
-    let sig = super::permissions::read_code_signature(app);
-    super::permissions::mode_for_enclosing_app(sig.as_ref())
+/// Bundled helper plus already-verified signature metadata so `install_managed_helper` avoids
+/// duplicate `codesign` subprocesses (`DF-102`).
+#[derive(Debug, Clone)]
+pub(crate) struct VerifiedBundledHelper {
+    pub helper: HelperApp,
+    pub app_sig: Option<super::permissions::CodeSignatureInfo>,
+    pub source_sig: super::permissions::CodeSignatureInfo,
+    pub verified_requirement: Option<String>,
 }
 
-#[cfg(not(target_os = "macos"))]
-fn enclosing_app_trust_mode(_app: &Path) -> super::permissions::BundleTrustMode {
-    super::permissions::BundleTrustMode::StrictTeamPin
-}
+/// Finds a verified GOAT 2 helper bundle inside `<app>/Contents/Helpers/`, returning the host app
+/// and helper signature info read during discovery so callers do not re-run `codesign` (`DF-102`).
+pub(crate) fn find_bundled_helper_with_sigs(app: &Path) -> Option<VerifiedBundledHelper> {
+    #[cfg(target_os = "macos")]
+    let app_sig = super::permissions::read_code_signature(app);
+    #[cfg(not(target_os = "macos"))]
+    let app_sig: Option<super::permissions::CodeSignatureInfo> = None;
 
-/// Finds a verified GOAT 2 helper bundle inside `<app>/Contents/Helpers/`.
-pub fn find_bundled_helper(app: &Path) -> Option<HelperApp> {
-    let mode = enclosing_app_trust_mode(app);
+    let mode = super::permissions::mode_for_enclosing_app(app_sig.as_ref());
     let helpers = app.join("Contents").join("Helpers");
     let mut found: Vec<PathBuf> = std::fs::read_dir(&helpers)
         .ok()?
@@ -394,7 +407,20 @@ pub fn find_bundled_helper(app: &Path) -> Option<HelperApp> {
         .filter(|p| p.extension().is_some_and(|e| e == "app"))
         .collect();
     found.sort();
-    found.iter().find_map(|p| HelperApp::at_with_mode(p, mode))
+    found.iter().find_map(|p| {
+        let (helper, source_sig, verified_requirement) = HelperApp::at_with_mode_and_sig(p, mode)?;
+        Some(VerifiedBundledHelper {
+            helper,
+            app_sig: app_sig.clone(),
+            source_sig,
+            verified_requirement,
+        })
+    })
+}
+
+/// Finds a verified GOAT 2 helper bundle inside `<app>/Contents/Helpers/`.
+pub fn find_bundled_helper(app: &Path) -> Option<HelperApp> {
+    find_bundled_helper_with_sigs(app).map(|v| v.helper)
 }
 
 /// The helper a host uses: in a packaged host, the GOAT 2 helper in its own app's
@@ -440,9 +466,9 @@ pub struct DriverLaunch {
 impl DriverLaunch {
     /// Full async resolution for a host ([super::helper::resolve_helper]): GOAT 2's atomic managed
     /// helper install at `<data_dir>/computer-use-helper/GOAT Computer Use.app` or its bundled
-    /// helper in `Contents/Helpers/` first; a read-only shared GOAT 1 helper only when GOAT 2 has
-    /// none usable and it speaks GOAT 2's hello features. Returns the resolved launch (if any) and
-    /// an optional diagnostic note.
+    /// helper in `Contents/Helpers/` (zero legacy fallback), backed by the in-memory
+    /// stat-fingerprint cache (`DF-102`). Returns the resolved launch (if any) and an optional
+    /// diagnostic note.
     pub async fn resolve_for_host(
         data_dir: &Path,
         state_dir: impl Into<PathBuf>,
@@ -450,32 +476,28 @@ impl DriverLaunch {
     ) -> (Option<Self>, Option<String>) {
         let state_dir = state_dir.into();
         let host_exe = std::env::current_exe().ok();
-        let home_dir = std::env::var_os("HOME").map(PathBuf::from);
         let helper_env = std::env::var_os(HELPER_ENV);
         let driver_env = std::env::var_os(DRIVER_ENV);
-        let resolution = super::helper::resolve_helper(
+        let cached = super::helper::resolve_launch_cached(
             data_dir,
             host_exe.as_deref(),
-            home_dir.as_deref(),
             helper_env.as_deref(),
+            driver_env.as_deref(),
             busy,
         )
         .await;
-        if let Some(helper) = resolution.helper {
+        if let Some(helper) = cached.helper.helper {
             return (
                 Some(Self::through(helper, state_dir)),
-                resolution.diagnostic_reason,
+                cached.helper.diagnostic_reason,
             );
         }
-        if host_exe.as_deref().and_then(enclosing_bundle).is_some() {
-            return (None, resolution.diagnostic_reason);
-        }
-        let launch = choose_executable(host_exe.as_deref(), driver_env).map(|executable| Self {
+        let launch = cached.direct_driver.map(|executable| Self {
             executable,
             state_dir,
             helper: None,
         });
-        (launch, resolution.diagnostic_reason)
+        (launch, cached.helper.diagnostic_reason)
     }
 
     /// The driver this host uses: the one shipped beside goat2-host when there is one; a host in
@@ -601,28 +623,48 @@ impl DriverLaunch {
     }
 }
 
-/// [DriverLaunch::for_host]'s rule: a bundled driver that is a file wins; a host inside an app
-/// bundle (a path with `.app/Contents/`) runs its bundled driver or none, never one an inherited
-/// [DRIVER_ENV] names (a broken bundle answers driver_unavailable); any other host may use a
-/// non-empty [DRIVER_ENV] (cargo runs, the live tests). An unknown host path counts as packaged.
-fn choose_executable(
+/// True when `host_exe` resides inside a packaged GOAT 2 install on any supported OS (`WL-103` /
+/// `WL-205`):
+/// - macOS `.app` bundle (`<X>.app/Contents/...`),
+/// - Windows or Linux packaged Electron app (`.../resources/bin/<exe>`, case-insensitive),
+/// - Linux ephemeral AppImage mount (`/tmp/.mount_*` or `/var/tmp/.mount_*`),
+/// - Packaged server core archive (`runtime-manifest.json` regular file beside `host_exe`).
+pub fn is_packaged_executable(host_exe: &Path) -> bool {
+    if super::provision::is_packaged_host(host_exe)
+        || super::provision::is_ephemeral_appimage_mount(host_exe)
+    {
+        return true;
+    }
+    let Some(parent) = host_exe.parent() else {
+        return false;
+    };
+    parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+        && parent
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("resources"))
+}
+
+/// [DriverLaunch::for_host]'s rule: a bundled driver that is a regular file wins; a host inside a
+/// packaged install (macOS `.app/Contents/`, Windows/Linux `resources/bin/`, Linux AppImage mount,
+/// or packaged server archive with `runtime-manifest.json`) runs its bundled driver or none, never
+/// one an inherited [DRIVER_ENV] names (a broken package answers `driver_unavailable`); any other
+/// host may use a non-empty [DRIVER_ENV] (cargo runs, the live tests). An unknown host path counts
+/// as packaged.
+pub(crate) fn choose_executable(
     host_exe: Option<&std::path::Path>,
     env: Option<std::ffi::OsString>,
 ) -> Option<PathBuf> {
     let host_exe = host_exe?;
     let beside = host_exe.parent()?.join(BUNDLED_DRIVER);
-    if beside.is_file() {
+    if std::fs::symlink_metadata(&beside).is_ok_and(|meta| meta.file_type().is_file()) {
         return Some(beside);
     }
-    let packaged = host_exe
-        .components()
-        .collect::<Vec<_>>()
-        .windows(2)
-        .any(|pair| {
-            matches!(pair, [std::path::Component::Normal(app), std::path::Component::Normal(contents)]
-                if std::path::Path::new(app).extension().is_some_and(|e| e == "app") && *contents == "Contents")
-        });
-    if packaged {
+    if is_packaged_executable(host_exe) {
         return None;
     }
     env.filter(|v| !v.is_empty()).map(PathBuf::from)
@@ -763,8 +805,7 @@ pub type EmergencyStopCallback = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 pub type HumanInputCallback =
     std::sync::Arc<dyn Fn(i64, Option<super::input_log::InputKind>) + Send + Sync>;
 
-/// Callbacks wired to the helper's overlay/safety channel (`--overlay-fd` on GOAT 2 helpers,
-/// legacy fd 3 on adopted GOAT 1 helpers).
+/// Callbacks wired to the helper's overlay/safety channel (`--overlay-fd` on GOAT 2 helpers).
 #[derive(Default, Clone)]
 pub struct DriverCallbacks {
     pub on_emergency_stop: Option<EmergencyStopCallback>,
@@ -4314,6 +4355,269 @@ impl CuaDriver {
     }
 }
 
+/// Maximum decoded size accepted for a computer-use screenshot image block (`25 MiB`, GOAT 1
+/// `ComputerUseDriverReply.ts` `COMPUTER_USE_SCREENSHOT_MAX_BYTES`, `DF-408`).
+pub const COMPUTER_USE_SCREENSHOT_MAX_BYTES: usize = 25 * 1024 * 1024;
+
+const PNG_MAGIC: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8, 0xFF];
+
+/// Validates a driver MCP image block (`mimeType` + base64 `data`) BEFORE decoding the full payload
+/// (`DF-408`, GOAT 1 `ComputerUseDriverReply.ts` `withheldReason`):
+/// - MIME type must be `image/png` or `image/jpeg` (case-insensitive);
+/// - `data` must be valid standard base64 with decoded size `<= 25 MiB`;
+/// - Decoded leading bytes must match the declared PNG or JPEG magic bytes.
+///
+/// Returns `None` when the image may pass, or `Some(reason)` when it must be withheld.
+pub fn withheld_screenshot_reason(mime_type: &str, data_base64: &str) -> Option<&'static str> {
+    use base64::Engine as _;
+
+    let (canonical_mime, expected_magic): (&'static str, &'static [u8]) =
+        match mime_type.trim().to_ascii_lowercase().as_str() {
+            "image/png" => ("image/png", PNG_MAGIC),
+            "image/jpeg" => ("image/jpeg", JPEG_MAGIC),
+            _ => return Some("it is not a PNG or JPEG image"),
+        };
+
+    let bytes = data_base64.as_bytes();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return Some("its data is not base64");
+    }
+    let padding = if bytes.ends_with(b"==") {
+        2
+    } else if bytes.ends_with(b"=") {
+        1
+    } else {
+        0
+    };
+    let body = &bytes[..bytes.len() - padding];
+    if !body
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/')
+    {
+        return Some("its data is not base64");
+    }
+    let decoded_len = (bytes.len() / 4).saturating_mul(3).saturating_sub(padding);
+    if decoded_len > COMPUTER_USE_SCREENSHOT_MAX_BYTES {
+        return Some("it is larger than 25 MiB");
+    }
+    // Decode only the first 16 base64 characters (12 bytes) to verify magic bytes in O(1).
+    let head_end = bytes.len().min(16);
+    let Ok(head) = base64::engine::general_purpose::STANDARD.decode(&bytes[..head_end]) else {
+        return Some("its data is not base64");
+    };
+    if !head.starts_with(expected_magic) {
+        return Some(if canonical_mime == "image/png" {
+            "its bytes are not image/png"
+        } else {
+            "its bytes are not image/jpeg"
+        });
+    }
+    None
+}
+
+/// Who holds macOS Automation consent on this host (GOAT 1 `ComputerUseAutomationRefusal.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutomationHolder {
+    Helper,
+    App,
+}
+
+impl AutomationHolder {
+    fn as_wire(self) -> &'static str {
+        match self {
+            Self::Helper => "helper",
+            Self::App => "app",
+        }
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Self::Helper => "GOAT Computer Use",
+            Self::App => "GOAT",
+        }
+    }
+}
+
+fn extract_automation_refusal_detail(
+    structured: &serde_json::Map<String, Value>,
+) -> Option<&'static str> {
+    let map_code = |code: &str| match code {
+        "automation_denied" => Some("automation_not_allowed"),
+        "automation_timeout" => Some("automation_pending"),
+        _ => None,
+    };
+    let nested = structured.get("refusal").and_then(Value::as_object);
+    for candidate in [
+        structured.get("code").and_then(Value::as_str),
+        structured.get("cause").and_then(Value::as_str),
+        nested.and_then(|r| r.get("code")).and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(detail) = map_code(candidate) {
+            return Some(detail);
+        }
+    }
+    if structured.get("code").and_then(Value::as_str) == Some("background_unavailable")
+        && let Some(msg) = nested
+            .and_then(|r| r.get("message"))
+            .and_then(Value::as_str)
+        && let Some(rest) = msg.split("scripting interface did not complete (").nth(1)
+        && let Some((cause, _)) = rest.split_once(": ")
+    {
+        return map_code(cause);
+    }
+    None
+}
+
+/// Port of GOAT 1 `ComputerUseAutomationRefusal.ts` (`DF-408`): adds GOAT's typed refusal
+/// (`automation_not_allowed` -> `permissionsNotGranted`, `automation_pending` ->
+/// `permissionsPending`), `block`, and guidance note when the driver refused a call for macOS
+/// Automation consent.
+pub fn type_automation_refusal(
+    envelope: &mut Value,
+    holder: Option<AutomationHolder>,
+    target_bundle_id: Option<&str>,
+) {
+    let Some(holder) = holder else {
+        return;
+    };
+    let Some(result) = envelope.get_mut("result").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if result.get("isError").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let Some(structured) = result.get("structuredContent").and_then(Value::as_object) else {
+        return;
+    };
+    let marked_refused = match structured.get("effect") {
+        None => structured.get("status").and_then(Value::as_str) == Some("refused"),
+        Some(effect) => effect.as_str() == Some("refused"),
+    };
+    if !marked_refused {
+        return;
+    }
+    let Some(detail) = extract_automation_refusal_detail(structured) else {
+        return;
+    };
+    let refused = if detail == "automation_not_allowed" {
+        "permissionsNotGranted"
+    } else {
+        "permissionsPending"
+    };
+    let target = target_bundle_id
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            structured
+                .get("app")
+                .or_else(|| structured.get("bundle_id"))
+                .or_else(|| structured.get("bundleId"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+        });
+    let mut block = serde_json::Map::new();
+    block.insert(
+        "reason".into(),
+        Value::String("permissionsNotGranted".into()),
+    );
+    block.insert("missing".into(), serde_json::json!(["automation"]));
+    block.insert("holder".into(), Value::String(holder.as_wire().into()));
+    if let Some(ref t) = target {
+        block.insert("target".into(), Value::String(t.clone()));
+    }
+    let holder_name = holder.display_name();
+    let note = if detail == "automation_not_allowed" {
+        let target_label = target.as_deref().unwrap_or("the target app");
+        format!(
+            "GOAT: macOS Automation permission is off for {holder_name} to control {target_label} (System Settings > Privacy & Security > Automation). Tell the person which app it is, and do not try this route again until they say they have allowed it."
+        )
+    } else {
+        let target_label = target.as_deref().unwrap_or("The app");
+        format!(
+            "GOAT: {target_label} did not answer the Apple Events in time; macOS may be showing its Automation prompt for {holder_name} on this Mac. Ask the person to answer it, observe the window, then try once more."
+        )
+    };
+    if let Some(structured_mut) = result
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    {
+        structured_mut.insert("refused".into(), Value::String(refused.into()));
+        structured_mut.insert("detail".into(), Value::String(detail.into()));
+        if let Some(t) = target {
+            structured_mut.insert("app".into(), Value::String(t));
+        }
+        structured_mut.insert("block".into(), Value::Object(block));
+    }
+    let content_arr = result
+        .entry("content".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Some(arr) = content_arr.as_array_mut() {
+        arr.push(serde_json::json!({"type": "text", "text": note}));
+    }
+}
+
+const MANIFEST_REFUSAL_NOTE: &str = "GOAT: this is outside what GOAT lets agents do with computer use on this host, not a missing macOS permission. Do not ask the person to change Privacy & Security for it. If the app opened after computer use started, ask for it with goat_computer_use_request; once it is available, observe it again before acting on it. Otherwise use another route or tell the person.";
+
+/// Port of GOAT 1 `ComputerUseManifestRefusal.ts` (`DF-408`): when the driver refuses a call
+/// outside GOAT's capability manifest with `permission_denied`, types it as
+/// `refused: "targetRefused"`, `detail: "outside_manifest"` so agents never confuse it with a
+/// missing macOS Privacy & Security grant.
+pub fn type_manifest_refusal(envelope: &mut Value) {
+    let Some(result) = envelope.get_mut("result").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if result.get("isError").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let Some(structured) = result.get("structuredContent").and_then(Value::as_object) else {
+        return;
+    };
+    if structured.contains_key("refused") {
+        return;
+    }
+    let nested = structured.get("refusal").and_then(Value::as_object);
+    let is_perm_denied = structured.get("code").and_then(Value::as_str)
+        == Some("permission_denied")
+        || nested.and_then(|r| r.get("code")).and_then(Value::as_str) == Some("permission_denied");
+    if !is_perm_denied {
+        return;
+    }
+    let mentions_manifest = result
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .chain(
+            nested
+                .and_then(|r| r.get("message"))
+                .and_then(Value::as_str),
+        )
+        .chain(structured.get("message").and_then(Value::as_str))
+        .any(|text| text.contains("capability manifest"));
+    if !mentions_manifest {
+        return;
+    }
+    if let Some(structured_mut) = result
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    {
+        structured_mut.insert("refused".into(), Value::String("targetRefused".into()));
+        structured_mut.insert("detail".into(), Value::String("outside_manifest".into()));
+    }
+    let content_arr = result
+        .entry("content".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Some(arr) = content_arr.as_array_mut() {
+        arr.push(serde_json::json!({"type": "text", "text": MANIFEST_REFUSAL_NOTE}));
+    }
+}
+
 /// A picture in a driver answer with the pixel size its header gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SizedImage {
@@ -4603,8 +4907,19 @@ impl CuaDriver {
                         item.get("mimeType").and_then(Value::as_str),
                         item.get("data").and_then(Value::as_str),
                     ) else {
+                        texts.push(serde_json::json!({
+                            "type": "text",
+                            "text": "GOAT withheld a screenshot from this result: its image fields are missing.",
+                        }));
                         continue;
                     };
+                    if let Some(reason) = withheld_screenshot_reason(mime, data) {
+                        texts.push(serde_json::json!({
+                            "type": "text",
+                            "text": format!("GOAT withheld a screenshot from this result: {reason}."),
+                        }));
+                        continue;
+                    }
                     let size = base64::engine::general_purpose::STANDARD
                         .decode(data)
                         .ok()
@@ -4616,6 +4931,11 @@ impl CuaDriver {
                             width,
                             height,
                         });
+                    } else {
+                        texts.push(serde_json::json!({
+                            "type": "text",
+                            "text": "GOAT withheld a screenshot from this result: its image header is incomplete.",
+                        }));
                     }
                 }
                 _ => texts.push(item.clone()),
@@ -4629,20 +4949,35 @@ impl CuaDriver {
         body.insert("isError".into(), Value::Bool(is_error));
         // Mark unverified replies: an input error that may have acted becomes effect
         // "unverifiable", so it reads back as unknown_outcome.
-        EnvelopeReply {
-            envelope: super::driver_outcome::mark_unverified(
-                Some(tool),
-                serde_json::json!({"status": "settled", "result": body}),
-                Some(&sent_args),
-            ),
-            images,
-        }
+        let mut envelope = super::driver_outcome::mark_unverified(
+            Some(tool),
+            serde_json::json!({"status": "settled", "result": body}),
+            Some(&sent_args),
+        );
+        let holder = if cfg!(target_os = "macos") {
+            Some(if self.helper.is_some() {
+                AutomationHolder::Helper
+            } else {
+                AutomationHolder::App
+            })
+        } else {
+            None
+        };
+        let arg_bundle = sent_args
+            .get("bundle_id")
+            .or_else(|| sent_args.get("bundleId"))
+            .or_else(|| sent_args.get("app"))
+            .and_then(Value::as_str);
+        type_automation_refusal(&mut envelope, holder, arg_bundle);
+        type_manifest_refusal(&mut envelope);
+        EnvelopeReply { envelope, images }
     }
 }
 
 /// Split an MCP tool result into a reply or the driver's own error (cua-driver-sdk
 /// normalize_result / refusal_message: `code` or `refusal.code`, `message` or
-/// `refusal.message`, else the text).
+/// `refusal.message`, else the text), enforcing 25 MiB + PNG/JPEG magic-byte screenshot
+/// validation (`DF-408`).
 fn reply_from_parts(
     tool: &str,
     content: Value,
@@ -4650,22 +4985,41 @@ fn reply_from_parts(
     is_error: bool,
 ) -> Result<ToolReply, CuaError> {
     let items = content.as_array().cloned().unwrap_or_default();
-    let text = items
-        .iter()
-        .filter(|i| i.get("type").and_then(Value::as_str) == Some("text"))
-        .filter_map(|i| i.get("text").and_then(Value::as_str))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let images = items
-        .iter()
-        .filter(|i| i.get("type").and_then(Value::as_str) == Some("image"))
-        .filter_map(|i| {
-            Some(ToolImage {
-                mime_type: i.get("mimeType")?.as_str()?.to_owned(),
-                data_base64: i.get("data")?.as_str()?.to_owned(),
-            })
-        })
-        .collect();
+    let mut text_parts: Vec<String> = Vec::new();
+    let mut images: Vec<ToolImage> = Vec::new();
+    for item in &items {
+        match item.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(t) = item.get("text").and_then(Value::as_str) {
+                    text_parts.push(t.to_owned());
+                }
+            }
+            Some("image") => {
+                let (Some(mime), Some(data)) = (
+                    item.get("mimeType").and_then(Value::as_str),
+                    item.get("data").and_then(Value::as_str),
+                ) else {
+                    text_parts.push(
+                        "GOAT withheld a screenshot from this result: its image fields are missing."
+                            .to_owned(),
+                    );
+                    continue;
+                };
+                if let Some(reason) = withheld_screenshot_reason(mime, data) {
+                    text_parts.push(format!(
+                        "GOAT withheld a screenshot from this result: {reason}."
+                    ));
+                    continue;
+                }
+                images.push(ToolImage {
+                    mime_type: mime.to_owned(),
+                    data_base64: data.to_owned(),
+                });
+            }
+            _ => {}
+        }
+    }
+    let text = text_parts.join("\n");
     let structured = structured.filter(Value::is_object);
     if is_error {
         let field = |key: &str| {
@@ -5774,11 +6128,10 @@ for raw in sys.stdin:
                 bundle_id.starts_with("si.goat.goat2."),
                 "{bundle_id} must be a GOAT 2 helper bundle id"
             );
-            assert!(is_accepted_helper_bundle_id(bundle_id));
         }
         assert!(!HELPER_BUNDLE_IDS.contains(&"si.goat.desktop.nightly.computer-use"));
         assert!(!HELPER_BUNDLE_IDS.contains(&"si.goat.desktop.computer-use"));
-        assert!(!is_accepted_helper_bundle_id("com.example.other"));
+        assert!(!HELPER_BUNDLE_IDS.contains(&"com.example.other"));
     }
 
     #[test]
@@ -5811,6 +6164,195 @@ for raw in sys.stdin:
         assert_eq!(get("QT_ACCESSIBILITY"), Some("1"));
         assert_eq!(get("GTK_MODULES"), Some("gail:atk-bridge"));
         assert_eq!(get("UNRELATED_SECRET"), None);
+    }
+
+    #[test]
+    fn passed_env_preserves_wayland_enable_and_xdg_config_home() {
+        let host = [
+            ("CUA_DRIVER_RS_ENABLE_WAYLAND", "1"),
+            ("XDG_CONFIG_HOME", "/home/me/.config"),
+            ("SECRET_TOKEN", "drop-me"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let env = launch().environment(host);
+        let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        assert_eq!(get("CUA_DRIVER_RS_ENABLE_WAYLAND"), Some("1"));
+        assert_eq!(get("XDG_CONFIG_HOME"), Some("/home/me/.config"));
+        assert_eq!(get("SECRET_TOKEN"), None);
+    }
+
+    #[test]
+    fn packaged_windows_and_linux_installs_fail_closed_without_bundled_driver() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_driver = Some(std::ffi::OsString::from("/untrusted/cua-driver"));
+        // Packaged Linux/Windows Electron desktop layout: .../resources/bin/goat2-host(.exe)
+        let desktop_bin = dir.path().join("GOAT 2/resources/bin");
+        std::fs::create_dir_all(&desktop_bin).unwrap();
+        assert_eq!(
+            choose_executable(Some(&desktop_bin.join("goat2-host")), env_driver.clone()),
+            None
+        );
+        assert_eq!(
+            choose_executable(
+                Some(&desktop_bin.join("goat2-host.exe")),
+                env_driver.clone()
+            ),
+            None
+        );
+        // Packaged server core archive: sibling runtime-manifest.json beside goat2-host
+        let server_dir = dir.path().join("goat2-server");
+        std::fs::create_dir_all(&server_dir).unwrap();
+        std::fs::write(server_dir.join("runtime-manifest.json"), "{}").unwrap();
+        assert_eq!(
+            choose_executable(Some(&server_dir.join("goat2-host")), env_driver),
+            None
+        );
+    }
+
+    #[test]
+    fn screenshot_validation_rejects_bad_magic_bad_mime_and_oversized_images() {
+        // Spoofed MIME (SVG or PNG bytes claiming image/jpeg) must be withheld.
+        let reply = reply_from_parts(
+            "get_window_state",
+            json!([
+                {"type": "image", "mimeType": "image/svg+xml", "data": "PHN2Zz48L3N2Zz4="},
+                {"type": "image", "mimeType": "image/jpeg", "data": "iVBORw0KGgo="},
+                {"type": "image", "mimeType": "image/png", "data": "not-base64!!!"},
+                {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}
+            ]),
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(reply.images.len(), 1, "only valid PNG image should pass");
+        assert_eq!(reply.images[0].mime_type, "image/png");
+        assert!(
+            reply.text.contains("GOAT withheld a screenshot"),
+            "withheld images must emit a note: {}",
+            reply.text
+        );
+
+        // 25 MiB exact boundary: > 25 MiB is rejected BEFORE decoding without allocating the full payload.
+        assert_eq!(
+            withheld_screenshot_reason("image/png", "iVBORw0KGgo="),
+            None
+        );
+        assert_eq!(withheld_screenshot_reason("image/jpeg", "/9j/4AAQ"), None);
+        assert_eq!(
+            withheld_screenshot_reason("image/gif", "R0lGODlh"),
+            Some("it is not a PNG or JPEG image")
+        );
+        // Construct a base64 string whose decoded length is 25 MiB + 3 bytes (starts with PNG magic).
+        let over_limit_b64_len = ((COMPUTER_USE_SCREENSHOT_MAX_BYTES / 3) + 2) * 4;
+        let mut oversized = String::with_capacity(over_limit_b64_len);
+        oversized.push_str("iVBORw0KGgoA");
+        while oversized.len() < over_limit_b64_len {
+            oversized.push('A');
+        }
+        assert_eq!(
+            withheld_screenshot_reason("image/png", &oversized),
+            Some("it is larger than 25 MiB")
+        );
+    }
+
+    #[test]
+    fn automation_and_manifest_refusal_mapping_matches_goat1_semantics() {
+        // 1. automation_denied -> permissionsNotGranted / automation_not_allowed + block + note.
+        let mut auto_denied = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "content": [{"type": "text", "text": "Apple Events denied"}],
+                "structuredContent": {
+                    "effect": "refused",
+                    "code": "automation_denied"
+                }
+            }
+        });
+        type_automation_refusal(
+            &mut auto_denied,
+            Some(AutomationHolder::Helper),
+            Some("com.apple.TextEdit"),
+        );
+        let sc = &auto_denied["result"]["structuredContent"];
+        assert_eq!(sc["refused"], "permissionsNotGranted");
+        assert_eq!(sc["detail"], "automation_not_allowed");
+        assert_eq!(sc["app"], "com.apple.TextEdit");
+        assert_eq!(sc["block"]["holder"], "helper");
+        assert_eq!(sc["block"]["target"], "com.apple.TextEdit");
+        assert_eq!(sc["block"]["missing"], json!(["automation"]));
+
+        // 2. background_unavailable wrapping automation_timeout -> permissionsPending / automation_pending.
+        let mut auto_timeout = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "content": [],
+                "structuredContent": {
+                    "status": "refused",
+                    "code": "background_unavailable",
+                    "refusal": {
+                        "message": "scripting interface did not complete (automation_timeout: timed out)"
+                    }
+                }
+            }
+        });
+        type_automation_refusal(&mut auto_timeout, Some(AutomationHolder::App), None);
+        assert_eq!(
+            auto_timeout["result"]["structuredContent"]["refused"],
+            "permissionsPending"
+        );
+        assert_eq!(
+            auto_timeout["result"]["structuredContent"]["detail"],
+            "automation_pending"
+        );
+
+        // 3. Manifest denial (permission_denied + "capability manifest") -> targetRefused / outside_manifest.
+        let mut manifest_denied = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "content": [{"type": "text", "text": "denied by capability manifest"}],
+                "structuredContent": {
+                    "code": "permission_denied",
+                    "effect": "refused"
+                }
+            }
+        });
+        type_manifest_refusal(&mut manifest_denied);
+        assert_eq!(
+            manifest_denied["result"]["structuredContent"]["refused"],
+            "targetRefused"
+        );
+        assert_eq!(
+            manifest_denied["result"]["structuredContent"]["detail"],
+            "outside_manifest"
+        );
+        assert!(
+            manifest_denied["result"]["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("not a missing macOS permission")))
+        );
+
+        // Non-manifest permission_denied passes through untouched.
+        let mut normal_denied = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "content": [{"type": "text", "text": "missing accessibility"}],
+                "structuredContent": {"code": "permission_denied"}
+            }
+        });
+        type_manifest_refusal(&mut normal_denied);
+        assert!(
+            normal_denied["result"]["structuredContent"]
+                .get("refused")
+                .is_none()
+        );
     }
 
     #[test]

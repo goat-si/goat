@@ -245,12 +245,6 @@ pub fn write_version_floor(root: &Path, version: &str) -> Result<(), String> {
 /// Where the active macOS computer use helper `.app` came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelperSource {
-    /// Legacy compatibility variant; never constructed by GOAT 2 helper resolution.
-    #[doc(hidden)]
-    SharedNightly,
-    /// Legacy compatibility variant; never constructed by GOAT 2 helper resolution.
-    #[doc(hidden)]
-    SharedStable,
     /// GOAT 2's managed copy installed at `<dataDir>/computer-use-helper/GOAT Computer Use.app`.
     Installed,
     /// Bundled helper inside GOAT 2's app bundle (`Contents/Helpers/`), or `GOAT2_CUA_HELPER`.
@@ -260,12 +254,6 @@ pub enum HelperSource {
 impl HelperSource {
     pub fn to_contract(self) -> ComputerUseHelperSource {
         match self {
-            Self::SharedNightly => {
-                ComputerUseHelperSource::from(ComputerUseHelperSourceKnown::SharedGoat1Nightly)
-            }
-            Self::SharedStable => {
-                ComputerUseHelperSource::from(ComputerUseHelperSourceKnown::SharedGoat1)
-            }
             Self::Installed => {
                 ComputerUseHelperSource::from(ComputerUseHelperSourceKnown::Installed)
             }
@@ -543,13 +531,24 @@ pub async fn probe_hello(
     }
 }
 
-/// Ask a fresh helper for its grants; with `prompt`, macOS shows its prompts for the missing
-/// ones first. Returns a typed [HelperProbeError] when the helper does not start, times out,
-/// closes early, refuses the host, or answers an unreadable payload, keeping helper failures
-/// strictly distinct from missing grants.
+/// Ask a fresh helper for its grants in a single pass (`settle: false`); with `prompt`, macOS
+/// shows its prompts for the missing ones first. Returns a typed [HelperProbeError] when the
+/// helper does not start, times out, closes early, refuses the host, or answers an unreadable
+/// payload, keeping helper failures strictly distinct from missing grants.
 pub async fn probe_grants(
     app: &HelperApp,
     prompt: bool,
+    deadline: tokio::time::Instant,
+) -> Result<HelperGrants, HelperProbeError> {
+    probe_grants_with_settle(app, prompt, false, deadline).await
+}
+
+/// Like [probe_grants], allowing callers to explicitly choose whether the helper runs its
+/// multi-read grant-settling loop (`settle: true`) or answers single-pass (`settle: false`).
+pub async fn probe_grants_with_settle(
+    app: &HelperApp,
+    prompt: bool,
+    settle: bool,
     deadline: tokio::time::Instant,
 ) -> Result<HelperGrants, HelperProbeError> {
     let mut command = helper_command(&app.executable);
@@ -591,8 +590,11 @@ pub async fn probe_grants(
                     app.bundle_id
                 );
             })?;
-        let request =
-            json!({"id": "grants", "method": "permissions", "params": {"prompt": prompt}});
+        let request = json!({
+            "id": "grants",
+            "method": "permissions",
+            "params": {"prompt": prompt, "settle": settle}
+        });
         stdin
             .write_all(format!("{request}\n").as_bytes())
             .await
@@ -675,6 +677,21 @@ pub async fn probe_grants(
     match answer {
         Ok(mut grants) => {
             grants.stderr_diagnostics = stderr;
+            tracing::debug!(
+                target: "goat2_host::cua::helper",
+                bundle_id = %app.bundle_id,
+                prompt,
+                settle,
+                accessibility = grants.accessibility,
+                screen_recording = grants.screen_recording,
+                input_monitoring = ?grants.input_monitoring,
+                settled = ?grants.settled,
+                waited_ms = ?grants.waited_ms,
+                accessibility_reads = ?grants.accessibility_reads,
+                screen_recording_reads = ?grants.screen_recording_reads,
+                stderr_diagnostics = ?grants.stderr_diagnostics,
+                "helper grant probe completed"
+            );
             Ok(grants)
         }
         Err(err) => {
@@ -832,8 +849,9 @@ impl InstallerOps for MacInstallerOps {
     ) -> GatekeeperAssessment {
         let bundle = bundle.to_path_buf();
         let info = info.clone();
+        let policy = self.gatekeeper_policy();
         tokio::task::spawn_blocking(move || {
-            super::permissions::assess_gatekeeper(&bundle, &info, mode)
+            super::permissions::assess_gatekeeper_with_policy(&bundle, &info, mode, policy)
         })
         .await
         .unwrap_or_else(|e| GatekeeperAssessment::Unavailable {
@@ -1153,6 +1171,18 @@ async fn keep_active_if_current(
     }
 }
 
+/// Pre-verified signature metadata carried over from [super::driver::find_bundled_helper_with_sigs]
+/// so [install_managed_helper] never invokes duplicate `codesign` subprocesses for the same app
+/// and bundled helper (`DF-102`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PreverifiedSignatures {
+    pub app_sig: Option<CodeSignatureInfo>,
+    pub source_sig: Option<CodeSignatureInfo>,
+    /// When `Some(req)`, `verify_bundle_signature_strict_deep(source, req.as_deref())` already
+    /// succeeded during bundled-helper discovery for this exact requirement.
+    pub source_verified_requirement: Option<Option<String>>,
+}
+
 /// Installs/updates GOAT 2's managed `GOAT Computer Use.app` at `<root>/GOAT Computer Use.app`
 /// using atomic staging and rollback.
 ///
@@ -1164,16 +1194,30 @@ pub async fn install_managed_helper(
     input: &HelperInstallInput,
     ops: &dyn InstallerOps,
 ) -> HelperInstallResult {
+    install_managed_helper_with_preverified(input, ops, PreverifiedSignatures::default()).await
+}
+
+pub(crate) async fn install_managed_helper_with_preverified(
+    input: &HelperInstallInput,
+    ops: &dyn InstallerOps,
+    preverified: PreverifiedSignatures,
+) -> HelperInstallResult {
     // 1. Verify host app's signature under GOAT's Team-ID policy:
     //    - Release/nightly apps ALWAYS require Developer ID team U9ATA49N28.
     //    - Dev apps signed with a Team ID MUST be U9ATA49N28 (arbitrary third-party teams refused).
     //    - Unsigned/unreadable host apps fail closed.
-    let Some(app_sig) = ops.signature(&input.app).await else {
-        return HelperInstallResult::Unusable {
-            message: format!(
-                "Could not verify GOAT 2 code signature for {MANAGED_HELPER_APP_NAME}."
-            ),
-        };
+    let app_sig = match preverified.app_sig {
+        Some(sig) => sig,
+        None => match ops.signature(&input.app).await {
+            Some(sig) => sig,
+            None => {
+                return HelperInstallResult::Unusable {
+                    message: format!(
+                        "Could not verify GOAT 2 code signature for {MANAGED_HELPER_APP_NAME}."
+                    ),
+                };
+            }
+        },
     };
     if !super::permissions::GOAT_APP_BUNDLE_IDS.contains(&app_sig.bundle_id.as_str()) {
         return HelperInstallResult::Unusable {
@@ -1200,13 +1244,19 @@ pub async fn install_managed_helper(
     //    - Dev signed mode (enclosing app signed with U9ATA49N28) ALWAYS refuses ad-hoc helpers.
     //    - Any helper carrying a Team ID MUST be U9ATA49N28 (arbitrary third-party teams refused).
     let trust_mode = mode_for_enclosing_app(Some(&app_sig));
-    let Some(source_sig) = ops.signature(&input.source).await else {
-        return HelperInstallResult::Unusable {
-            message: format!(
-                "{MANAGED_HELPER_APP_NAME} in GOAT 2 has no readable code signature for {}.",
-                input.bundle_id
-            ),
-        };
+    let source_sig = match preverified.source_sig {
+        Some(sig) => sig,
+        None => match ops.signature(&input.source).await {
+            Some(sig) => sig,
+            None => {
+                return HelperInstallResult::Unusable {
+                    message: format!(
+                        "{MANAGED_HELPER_APP_NAME} in GOAT 2 has no readable code signature for {}.",
+                        input.bundle_id
+                    ),
+                };
+            }
+        },
     };
     if !super::permissions::helper_matches_app_channel(&app_sig.bundle_id, &source_sig.bundle_id) {
         return HelperInstallResult::Unusable {
@@ -1232,27 +1282,37 @@ pub async fn install_managed_helper(
         }
     };
 
-    if let Some(ref req) = required_req
-        && !ops.satisfies(&input.source, req).await
-    {
-        return HelperInstallResult::Unusable {
-            message: format!(
-                "{MANAGED_HELPER_APP_NAME} in GOAT 2 failed designated requirement check for team {GOAT_DEVELOPER_ID_TEAM}."
-            ),
-        };
+    if let Some(ref req) = required_req {
+        let already_verified =
+            preverified.source_verified_requirement.as_ref() == Some(&Some(req.clone()));
+        if !already_verified && !ops.satisfies(&input.source, req).await {
+            return HelperInstallResult::Unusable {
+                message: format!(
+                    "{MANAGED_HELPER_APP_NAME} in GOAT 2 failed designated requirement check for team {GOAT_DEVELOPER_ID_TEAM}."
+                ),
+            };
+        }
     }
 
+    let policy = ops.gatekeeper_policy();
     let assessment = ops
         .assess_gatekeeper(&input.source, &source_sig, trust_mode)
-        .await;
+        .await
+        .classify_for_policy(&source_sig, policy);
     let gatekeeper_note = assessment.diagnostic_note(&input.bundle_id);
-    if assessment.is_blocking(&input.bundle_id, ops.gatekeeper_policy()) {
+    if assessment.is_blocking(&input.bundle_id, policy) {
         return HelperInstallResult::Unusable {
             message: gatekeeper_note.unwrap_or_else(|| "Gatekeeper rejected the helper".into()),
         };
     }
-    if let Some(note) = &gatekeeper_note {
-        tracing::warn!("{note}");
+    if let Some(note) = &gatekeeper_note
+        && super::permissions::should_log_gatekeeper_warning(&source_sig.cdhash)
+    {
+        if matches!(assessment, GatekeeperAssessment::Advisory { .. }) {
+            tracing::info!(target: "goat2_host::cua::helper", "{note}");
+        } else {
+            tracing::warn!(target: "goat2_host::cua::helper", "{note}");
+        }
     }
     // Ad-hoc `.dev` host apps run their verified bundled `.dev` helper in place.
     if app_sig.team_id.is_none() {
@@ -1630,6 +1690,391 @@ pub struct HelperResolution {
     pub diagnostic_reason: Option<String>,
 }
 
+/// Default TTL for the in-memory helper/driver stat-fingerprint cache (`DF-102`).
+pub const HELPER_RESOLUTION_CACHE_TTL: Duration = Duration::from_secs(120);
+
+/// Shorter TTL for negative (missing/unusable) resolution entries so transient probe errors
+/// recover promptly while still stopping per-poll subprocess storms.
+const HELPER_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(15);
+
+/// Stat fingerprint of one path (app bundle, bundled helper, active managed helper, driver,
+/// Info.plist, CodeResources, version floor, or rejected link). Any change in existence, device,
+/// inode, size, mtime, or ctime immediately invalidates cached helper resolutions (`DF-102`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PathStatFingerprint {
+    pub path: PathBuf,
+    pub exists: bool,
+    pub dev: u64,
+    pub inode: u64,
+    pub size: u64,
+    pub mtime_secs: u64,
+    pub mtime_nanos: u32,
+    pub ctime_secs: i64,
+    pub ctime_nanos: i64,
+}
+
+impl PathStatFingerprint {
+    pub fn capture(path: &Path) -> Self {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return Self {
+                path: path.to_path_buf(),
+                exists: false,
+                dev: 0,
+                inode: 0,
+                size: 0,
+                mtime_secs: 0,
+                mtime_nanos: 0,
+                ctime_secs: 0,
+                ctime_nanos: 0,
+            };
+        };
+        let (mtime_secs, mtime_nanos) = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| (d.as_secs(), d.subsec_nanos()))
+            .unwrap_or((0, 0));
+        #[cfg(unix)]
+        let (dev, inode, ctime_secs, ctime_nanos) = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+        };
+        #[cfg(not(unix))]
+        let (dev, inode, ctime_secs, ctime_nanos) = (0, 0, 0, 0);
+        Self {
+            path: path.to_path_buf(),
+            exists: true,
+            dev,
+            inode,
+            size: meta.len(),
+            mtime_secs,
+            mtime_nanos,
+            ctime_secs,
+            ctime_nanos,
+        }
+    }
+}
+
+/// Environment policy inputs that affect helper resolution validity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HelperPolicyKey {
+    pub gatekeeper: GatekeeperPolicy,
+    pub allow_downgrade: bool,
+}
+
+impl HelperPolicyKey {
+    pub fn from_env() -> Self {
+        Self {
+            gatekeeper: GatekeeperPolicy::from_env(),
+            allow_downgrade: std::env::var(ALLOW_HELPER_DOWNGRADE_ENV)
+                .ok()
+                .is_some_and(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    )
+                }),
+        }
+    }
+}
+
+/// Lookup key for [HelperResolutionCache].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HelperCacheLookupKey {
+    pub data_dir: PathBuf,
+    pub host_exe: Option<PathBuf>,
+    pub helper_env: Option<std::ffi::OsString>,
+    pub driver_env: Option<std::ffi::OsString>,
+    pub policy: HelperPolicyKey,
+}
+
+/// Cached helper + direct driver resolution outcome returned by [HelperResolutionCache].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedLaunchResolution {
+    pub helper: HelperResolution,
+    pub direct_driver: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedHelperEntry {
+    value: CachedLaunchResolution,
+    fingerprints: Vec<PathStatFingerprint>,
+    recorded_at: std::time::Instant,
+    computed_while_busy: bool,
+}
+
+/// In-memory stat-fingerprint cache for `resolve_for_host` / `resolve_helper` (`DF-102`).
+///
+/// Keyed by `(data_dir, host_exe, helper_env, driver_env, policy)` and validated on every read
+/// against live `symlink_metadata` (inode + mtime + ctime + size) for the app bundle, bundled
+/// helper, active managed helper, and driver paths so any on-disk change invalidates immediately.
+#[derive(Debug)]
+pub struct HelperResolutionCache {
+    ttl: Duration,
+    entries: std::collections::HashMap<HelperCacheLookupKey, CachedHelperEntry>,
+}
+
+impl HelperResolutionCache {
+    pub fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            entries: std::collections::HashMap::new(),
+        }
+    }
+
+    pub fn get(
+        &self,
+        key: &HelperCacheLookupKey,
+        busy: bool,
+        now: std::time::Instant,
+    ) -> Option<CachedLaunchResolution> {
+        let entry = self.entries.get(key)?;
+        // A resolution computed while `busy == true` may have deferred an upgrade swap; once
+        // `busy == false`, miss so the installer can finish the swap.
+        if entry.computed_while_busy && !busy {
+            return None;
+        }
+        let has_usable = entry.value.helper.helper.is_some() || entry.value.direct_driver.is_some();
+        let max_age = if has_usable {
+            self.ttl
+        } else {
+            self.ttl.min(HELPER_NEGATIVE_CACHE_TTL)
+        };
+        if now.saturating_duration_since(entry.recorded_at) >= max_age {
+            return None;
+        }
+        let fresh = entry
+            .fingerprints
+            .iter()
+            .all(|fp| PathStatFingerprint::capture(&fp.path) == *fp);
+        fresh.then(|| entry.value.clone())
+    }
+
+    pub fn put(
+        &mut self,
+        key: HelperCacheLookupKey,
+        value: CachedLaunchResolution,
+        fingerprints: Vec<PathStatFingerprint>,
+        busy: bool,
+        now: std::time::Instant,
+    ) {
+        if self.entries.len() >= 64 {
+            self.entries.clear();
+        }
+        self.entries.insert(
+            key,
+            CachedHelperEntry {
+                value,
+                fingerprints,
+                recorded_at: now,
+                computed_while_busy: busy,
+            },
+        );
+    }
+}
+
+fn push_bundle_fingerprints(out: &mut Vec<PathStatFingerprint>, bundle: &Path) {
+    out.push(PathStatFingerprint::capture(bundle));
+    out.push(PathStatFingerprint::capture(
+        &bundle.join("Contents").join("Info.plist"),
+    ));
+    out.push(PathStatFingerprint::capture(
+        &bundle
+            .join("Contents")
+            .join("_CodeSignature")
+            .join("CodeResources"),
+    ));
+    out.push(PathStatFingerprint::capture(&helper_driver_path(bundle)));
+}
+
+pub(crate) fn collect_resolution_fingerprints(
+    data_dir: &Path,
+    host_exe: Option<&Path>,
+    app_bundle: Option<&Path>,
+    source_bundle: Option<&Path>,
+    resolved: &CachedLaunchResolution,
+    helper_env: Option<&OsStr>,
+) -> Vec<PathStatFingerprint> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut add = |p: PathBuf| {
+        if !paths.contains(&p) {
+            paths.push(p);
+        }
+    };
+    if let Some(exe) = host_exe {
+        add(exe.to_path_buf());
+        if let Some(parent) = exe.parent() {
+            add(parent.join(super::driver::BUNDLED_DRIVER));
+        }
+    }
+    if let Some(app) = app_bundle {
+        add(app.to_path_buf());
+        add(app.join("Contents").join("Info.plist"));
+        add(app
+            .join("Contents")
+            .join("_CodeSignature")
+            .join("CodeResources"));
+        add(app.join("Contents").join("Helpers"));
+    }
+    let managed_root = data_dir.join(MANAGED_HELPER_DIR);
+    let active = managed_root.join(MANAGED_HELPER_APP_NAME);
+    add(managed_root.clone());
+    add(managed_root.join(HELPER_VERSION_FLOOR_FILE));
+    add(managed_root.join("rejected"));
+    let mut fps = Vec::with_capacity(paths.len() + 12);
+    for p in &paths {
+        fps.push(PathStatFingerprint::capture(p));
+    }
+    push_bundle_fingerprints(&mut fps, &active);
+    if let Some(source) = source_bundle {
+        push_bundle_fingerprints(&mut fps, source);
+    }
+    if let Some(helper) = resolved.helper.helper.as_ref() {
+        push_bundle_fingerprints(&mut fps, &helper.app);
+        fps.push(PathStatFingerprint::capture(&helper.executable));
+    }
+    if let Some(driver) = resolved.direct_driver.as_ref() {
+        fps.push(PathStatFingerprint::capture(driver));
+    }
+    if let Some(env_path) = helper_env.filter(|v| !v.is_empty()) {
+        push_bundle_fingerprints(&mut fps, Path::new(env_path));
+    }
+    // Deduplicate by path so repeated captures are minimal.
+    let mut seen = std::collections::HashSet::new();
+    fps.retain(|fp| seen.insert(fp.path.clone()));
+    fps
+}
+
+static HELPER_RESOLUTION_CACHE: std::sync::LazyLock<std::sync::Mutex<HelperResolutionCache>> =
+    std::sync::LazyLock::new(|| {
+        std::sync::Mutex::new(HelperResolutionCache::new(HELPER_RESOLUTION_CACHE_TTL))
+    });
+
+/// Resolves the active computer use helper (and direct driver when unpackaged) using the
+/// process-global stat-fingerprint cache (`DF-102`).
+pub(crate) async fn resolve_launch_cached(
+    data_dir: &Path,
+    host_exe: Option<&Path>,
+    helper_env: Option<&OsStr>,
+    driver_env: Option<&OsStr>,
+    busy: bool,
+) -> CachedLaunchResolution {
+    static RESOLVE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = RESOLVE_LOCK.lock().await;
+
+    let key = HelperCacheLookupKey {
+        data_dir: data_dir.to_path_buf(),
+        host_exe: host_exe.map(Path::to_path_buf),
+        helper_env: helper_env.map(OsStr::to_os_string),
+        driver_env: driver_env.map(OsStr::to_os_string),
+        policy: HelperPolicyKey::from_env(),
+    };
+    let now = std::time::Instant::now();
+    if let Some(hit) = HELPER_RESOLUTION_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key, busy, now)
+    {
+        return hit;
+    }
+
+    let Some(host_exe_path) = host_exe else {
+        return CachedLaunchResolution {
+            helper: HelperResolution {
+                helper: None,
+                diagnostic_reason: None,
+            },
+            direct_driver: None,
+        };
+    };
+
+    let (resolved, app_bundle, source_bundle) =
+        if let Some(app_bundle) = super::driver::enclosing_bundle(host_exe_path) {
+            let app_for_scan = app_bundle.clone();
+            let verified = tokio::task::spawn_blocking(move || {
+                super::driver::find_bundled_helper_with_sigs(&app_for_scan)
+            })
+            .await
+            .ok()
+            .flatten();
+            let source_bundle = verified.as_ref().map(|v| v.helper.app.clone());
+            let (bundled, preverified) = match verified {
+                Some(v) => (
+                    Some(v.helper),
+                    PreverifiedSignatures {
+                        app_sig: v.app_sig,
+                        source_sig: Some(v.source_sig),
+                        source_verified_requirement: Some(v.verified_requirement),
+                    },
+                ),
+                None => (None, PreverifiedSignatures::default()),
+            };
+            let helper = resolve_packaged_helper_with_preverified(
+                PackagedHelperInput {
+                    app_bundle: app_bundle.clone(),
+                    bundled,
+                    data_dir,
+                    busy,
+                },
+                &MacInstallerOps,
+                preverified,
+            )
+            .await;
+            (
+                CachedLaunchResolution {
+                    helper,
+                    direct_driver: None,
+                },
+                Some(app_bundle),
+                source_bundle,
+            )
+        } else {
+            let helper_env_owned = helper_env
+                .filter(|v| !v.is_empty())
+                .map(OsStr::to_os_string);
+            let helper = match helper_env_owned {
+                Some(p) => tokio::task::spawn_blocking(move || HelperApp::at(Path::new(&p)))
+                    .await
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+            let direct_driver = if helper.is_some() {
+                None
+            } else {
+                super::driver::choose_executable(
+                    Some(host_exe_path),
+                    driver_env.map(OsStr::to_os_string),
+                )
+            };
+            (
+                CachedLaunchResolution {
+                    helper: HelperResolution {
+                        helper,
+                        diagnostic_reason: None,
+                    },
+                    direct_driver,
+                },
+                None,
+                None,
+            )
+        };
+
+    let fps = collect_resolution_fingerprints(
+        data_dir,
+        Some(host_exe_path),
+        app_bundle.as_deref(),
+        source_bundle.as_deref(),
+        &resolved,
+        helper_env,
+    );
+    HELPER_RESOLUTION_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .put(key, resolved.clone(), fps, busy, std::time::Instant::now());
+    resolved
+}
+
 /// Resolves the active computer use helper for a host with zero legacy fallback:
 /// 1. Packaged host:
 ///    - GOAT 2's bundled helper (`<app>/Contents/Helpers/*.app`) installed atomically at
@@ -1639,7 +2084,8 @@ pub struct HelperResolution {
 ///      and never scans or adopts legacy helper directories.
 /// 2. Unpackaged host: `GOAT2_CUA_HELPER` if set and valid.
 ///
-/// Serialized per process so concurrent status checks and engine starts never race installer directories.
+/// Serialized per process and backed by the stat-fingerprint cache so concurrent status checks and
+/// engine starts never trigger subprocess storms or race installer directories.
 pub async fn resolve_helper(
     data_dir: &Path,
     host_exe: Option<&Path>,
@@ -1647,38 +2093,9 @@ pub async fn resolve_helper(
     helper_env: Option<&OsStr>,
     busy: bool,
 ) -> HelperResolution {
-    static RESOLVE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _guard = RESOLVE_LOCK.lock().await;
-
-    let Some(host_exe) = host_exe else {
-        return HelperResolution {
-            helper: None,
-            diagnostic_reason: None,
-        };
-    };
-
-    let Some(app_bundle) = super::driver::enclosing_bundle(host_exe) else {
-        // Unpackaged host: honor GOAT2_CUA_HELPER when explicitly set.
-        let helper = helper_env
-            .filter(|v| !v.is_empty())
-            .and_then(|p| HelperApp::at(Path::new(p)));
-        return HelperResolution {
-            helper,
-            diagnostic_reason: None,
-        };
-    };
-
-    let bundled = super::driver::find_bundled_helper(&app_bundle);
-    resolve_packaged_helper(
-        PackagedHelperInput {
-            app_bundle,
-            bundled,
-            data_dir,
-            busy,
-        },
-        &MacInstallerOps,
-    )
-    .await
+    resolve_launch_cached(data_dir, host_exe, helper_env, None, busy)
+        .await
+        .helper
 }
 
 /// What [resolve_packaged_helper] needs about a packaged host.
@@ -1698,6 +2115,15 @@ pub async fn resolve_packaged_helper(
     input: PackagedHelperInput<'_>,
     installer_ops: &dyn InstallerOps,
 ) -> HelperResolution {
+    resolve_packaged_helper_with_preverified(input, installer_ops, PreverifiedSignatures::default())
+        .await
+}
+
+pub(crate) async fn resolve_packaged_helper_with_preverified(
+    input: PackagedHelperInput<'_>,
+    installer_ops: &dyn InstallerOps,
+    preverified: PreverifiedSignatures,
+) -> HelperResolution {
     let mut notes = Vec::new();
 
     if let Some(bundled) = input.bundled {
@@ -1708,7 +2134,9 @@ pub async fn resolve_packaged_helper(
             root: input.data_dir.join(MANAGED_HELPER_DIR),
             busy: input.busy,
         };
-        match install_managed_helper(&install_input, installer_ops).await {
+        match install_managed_helper_with_preverified(&install_input, installer_ops, preverified)
+            .await
+        {
             HelperInstallResult::Found { path, source, note } => {
                 if let Some(note) = note {
                     notes.push(note);
@@ -3037,5 +3465,243 @@ for line in sys.stdin:
                 .contains("tcc-read-error: dyld missing symbol"),
             "{err_grants}"
         );
+    }
+
+    #[test]
+    fn stat_fingerprint_cache_hits_and_invalidates_on_file_change_policy_or_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let app = dir.path().join("GOAT 2 (Dev).app");
+        let source = app.join("Contents/Helpers/GOAT Computer Use.app");
+        let source_driver = helper_driver_path(&source);
+        std::fs::create_dir_all(source_driver.parent().unwrap()).unwrap();
+        std::fs::write(&source_driver, b"driver-v1").unwrap();
+        let host_exe = app.join("Contents/Resources/bin/goat2-host");
+        std::fs::create_dir_all(host_exe.parent().unwrap()).unwrap();
+        std::fs::write(&host_exe, b"host").unwrap();
+
+        let helper_app = HelperApp {
+            app: source.clone(),
+            executable: source.join("Contents/MacOS/GOAT Computer Use"),
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            source: HelperSource::Bundled,
+        };
+        std::fs::create_dir_all(helper_app.executable.parent().unwrap()).unwrap();
+        std::fs::write(&helper_app.executable, b"helper-v1").unwrap();
+
+        let resolved = CachedLaunchResolution {
+            helper: HelperResolution {
+                helper: Some(helper_app),
+                diagnostic_reason: None,
+            },
+            direct_driver: None,
+        };
+        let key = HelperCacheLookupKey {
+            data_dir: data_dir.clone(),
+            host_exe: Some(host_exe.clone()),
+            helper_env: None,
+            driver_env: None,
+            policy: HelperPolicyKey {
+                gatekeeper: GatekeeperPolicy::Advisory,
+                allow_downgrade: false,
+            },
+        };
+        let fps = collect_resolution_fingerprints(
+            &data_dir,
+            Some(&host_exe),
+            Some(&app),
+            Some(&source),
+            &resolved,
+            None,
+        );
+        let t0 = std::time::Instant::now();
+        let mut cache = HelperResolutionCache::new(Duration::from_secs(120));
+        cache.put(key.clone(), resolved.clone(), fps, false, t0);
+
+        // 1. Immediate hit within TTL for both busy=false and busy=true.
+        assert_eq!(
+            cache.get(&key, false, t0 + Duration::from_secs(30)),
+            Some(resolved.clone())
+        );
+        assert_eq!(
+            cache.get(&key, true, t0 + Duration::from_secs(30)),
+            Some(resolved.clone())
+        );
+
+        // 2. Policy change misses immediately.
+        let strict_key = HelperCacheLookupKey {
+            policy: HelperPolicyKey {
+                gatekeeper: GatekeeperPolicy::EnforceRelease,
+                allow_downgrade: false,
+            },
+            ..key.clone()
+        };
+        assert_eq!(
+            cache.get(&strict_key, false, t0 + Duration::from_secs(1)),
+            None
+        );
+
+        // 3. TTL expiry misses.
+        assert_eq!(cache.get(&key, false, t0 + Duration::from_secs(121)), None);
+
+        // 4. Modifying a tracked file (driver content/size/mtime) invalidates IMMEDIATELY within TTL.
+        std::fs::write(&source_driver, b"driver-v2-longer-content").unwrap();
+        assert_eq!(
+            cache.get(&key, false, t0 + Duration::from_secs(1)),
+            None,
+            "modifying driver binary must immediately invalidate the stat-fingerprint cache"
+        );
+    }
+
+    #[tokio::test]
+    async fn preverified_signatures_deduplicate_codesign_calls_in_installer() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct CountingOps {
+            inner: FakeInstallerOps,
+            sig_calls: AtomicUsize,
+            satisfies_calls: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl InstallerOps for CountingOps {
+            async fn bundle_version(&self, bundle: &Path) -> Option<String> {
+                self.inner.bundle_version(bundle).await
+            }
+            async fn signature(&self, bundle: &Path) -> Option<CodeSignatureInfo> {
+                self.sig_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.signature(bundle).await
+            }
+            async fn satisfies(&self, bundle: &Path, requirement: &str) -> bool {
+                self.satisfies_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.satisfies(bundle, requirement).await
+            }
+            async fn copy_bundle(&self, from: &Path, to: &Path) -> Result<(), String> {
+                self.inner.copy_bundle(from, to).await
+            }
+            async fn driver_version_ok(&self, bundle: &Path) -> bool {
+                self.inner.driver_version_ok(bundle).await
+            }
+            async fn same_driver(&self, a: &Path, b: &Path) -> bool {
+                self.inner.same_driver(a, b).await
+            }
+            async fn probe(&self, bundle: &Path, bundle_id: &str) -> Result<(), String> {
+                self.inner.probe(bundle, bundle_id).await
+            }
+            async fn grants(&self, bundle: &Path, bundle_id: &str) -> Option<HelperGrants> {
+                self.inner.grants(bundle, bundle_id).await
+            }
+            async fn resolve_executable(&self, bundle: &Path) -> Option<PathBuf> {
+                self.inner.resolve_executable(bundle).await
+            }
+            fn is_busy(&self) -> bool {
+                self.inner.is_busy()
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Dev).app");
+        let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
+        let root = dir.path().join("userdata/computer-use-helper");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "gen1aaa".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: bundle_id.into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let ops = CountingOps {
+            inner: FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM)),
+            sig_calls: AtomicUsize::new(0),
+            satisfies_calls: AtomicUsize::new(0),
+        };
+        let app_sig = ops.inner.signature(&app).await.unwrap();
+        let source_sig = ops.inner.signature(&source).await.unwrap();
+        let req =
+            required_goat_requirement(&source_sig, Some(bundle_id), BundleTrustMode::StrictTeamPin)
+                .unwrap();
+        let input = HelperInstallInput {
+            app,
+            source,
+            bundle_id: bundle_id.into(),
+            root,
+            busy: false,
+        };
+
+        // Install once with preverified app_sig, source_sig, and source requirement.
+        let res = install_managed_helper_with_preverified(
+            &input,
+            &ops,
+            PreverifiedSignatures {
+                app_sig: Some(app_sig),
+                source_sig: Some(source_sig),
+                source_verified_requirement: Some(req),
+            },
+        )
+        .await;
+        assert!(matches!(
+            res,
+            HelperInstallResult::Found {
+                source: HelperSource::Installed,
+                ..
+            }
+        ));
+        // Only the staged bundle needed `signature` + `satisfies` (1 each), zero redundant calls
+        // for `app` or `source`!
+        assert_eq!(ops.sig_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ops.satisfies_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_grants_sends_settle_false_single_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-settle-check-helper");
+        let captured = dir.path().join("req.json");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        super::super::test_script::write_fake_executable(
+            &exe,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, os, sys
+sys.stdout.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["sessions", "overlayAck"]}}) + "\n")
+sys.stdout.flush()
+line = sys.stdin.readline()
+with open({captured:?}, "w") as f:
+    f.write(line)
+req = json.loads(line)
+sys.stdout.write(json.dumps({{
+    "id": req["id"],
+    "result": {{
+        "accessibility": True,
+        "screenRecording": True,
+        "settled": True,
+        "waitedMs": 0,
+        "accessibilityReads": 1,
+        "screenRecordingReads": 1,
+    }}
+}}) + "\n")
+sys.stdout.flush()
+"#,
+                captured = captured.display().to_string(),
+            ),
+        );
+        let app = HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: HelperSource::Bundled,
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let grants = probe_grants(&app, false, deadline).await.unwrap();
+        assert!(grants.complete());
+        let req: Value =
+            serde_json::from_str(&std::fs::read_to_string(&captured).unwrap()).unwrap();
+        assert_eq!(req["params"]["prompt"], false);
+        assert_eq!(req["params"]["settle"], false);
     }
 }

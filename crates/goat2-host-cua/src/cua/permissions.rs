@@ -23,8 +23,8 @@ pub const GOAT_APP_BUNDLE_IDS: &[&str] = &[
     "si.goat.goat2.dev",
 ];
 
-/// GOAT's Apple Developer ID Team ID (shared across installed signed helpers for zero-regrant
-/// helper adoption and atomic helper installs).
+/// GOAT's Apple Developer ID Team ID (pinned for GOAT 2 app bundles and atomic managed helper
+/// installs).
 pub const GOAT_DEVELOPER_ID_TEAM: &str = "U9ATA49N28";
 
 /// Dev-channel GOAT bundle ids that may run ad-hoc signed during local dev/test runs when
@@ -46,7 +46,7 @@ pub fn is_dev_goat_bundle_id(bundle_id: &str) -> bool {
     GOAT_DEV_BUNDLE_IDS.contains(&bundle_id)
 }
 
-/// True for release and nightly GOAT bundle IDs (GOAT 2 app/helper and shared signed helper).
+/// True for release and nightly GOAT 2 bundle IDs (apps and computer-use helpers).
 pub fn is_release_or_nightly_goat_bundle_id(bundle_id: &str) -> bool {
     GOAT_RELEASE_OR_NIGHTLY_BUNDLE_IDS.contains(&bundle_id)
 }
@@ -743,7 +743,7 @@ pub const AUTOMATION_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
 pub const AUTOMATION_SETTINGS_PANE: &str = "Automation";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GatekeeperPolicy {
     Advisory,
     EnforceRelease,
@@ -764,10 +764,21 @@ impl GatekeeperPolicy {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GatekeeperAssessment {
-    Accepted { source: Option<String> },
+    Accepted {
+        source: Option<String>,
+    },
     SkippedAdHocDev,
-    Rejected { reason: String },
-    Unavailable { reason: String },
+    /// Non-blocking advisory for locally Developer ID-signed unnotarized bundles under
+    /// [GatekeeperPolicy::Advisory] (or `.dev` bundles). Kept distinct from hard `Rejected`.
+    Advisory {
+        reason: String,
+    },
+    Rejected {
+        reason: String,
+    },
+    Unavailable {
+        reason: String,
+    },
 }
 impl GatekeeperAssessment {
     pub fn is_blocking(&self, bundle_id: &str, policy: GatekeeperPolicy) -> bool {
@@ -777,6 +788,10 @@ impl GatekeeperAssessment {
     }
     pub fn diagnostic_note(&self, bundle_id: &str) -> Option<String> {
         match self {
+            Self::Advisory { reason } => Some(format!(
+                "Gatekeeper advisory (local Developer ID unnotarized) for {bundle_id}: {}",
+                reason.split_whitespace().collect::<Vec<_>>().join(" ")
+            )),
             Self::Rejected { reason } => Some(format!(
                 "Gatekeeper rejected {bundle_id}: {}",
                 reason.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -784,30 +799,130 @@ impl GatekeeperAssessment {
             _ => None,
         }
     }
+    /// Separates non-blocking local Developer ID unnotarized diagnostics into
+    /// [GatekeeperAssessment::Advisory] when `policy` does not enforce notarization for this
+    /// bundle (`DF-701`).
+    pub fn classify_for_policy(self, info: &CodeSignatureInfo, policy: GatekeeperPolicy) -> Self {
+        match self {
+            Self::Rejected { reason }
+                if info.team_id.as_deref() == Some(GOAT_DEVELOPER_ID_TEAM)
+                    && reason.to_ascii_lowercase().contains("unnotarized")
+                    && (policy == GatekeeperPolicy::Advisory
+                        || is_dev_goat_bundle_id(&info.bundle_id)) =>
+            {
+                Self::Advisory { reason }
+            }
+            other => other,
+        }
+    }
 }
 pub fn parse_spctl_assessment(stdout: &str, stderr: &str, success: bool) -> GatekeeperAssessment {
-    let mut lines = stderr
+    let lines: Vec<&str> = stderr
         .lines()
         .chain(stdout.lines())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .collect();
     if success {
         GatekeeperAssessment::Accepted {
             source: lines
+                .into_iter()
                 .filter_map(|line| line.strip_prefix("source="))
                 .next()
                 .map(str::to_owned),
         }
     } else {
-        GatekeeperAssessment::Rejected {
-            reason: lines.next().unwrap_or("assessment failed").to_owned(),
-        }
+        let reason = if lines.is_empty() {
+            "assessment failed".to_owned()
+        } else {
+            lines.into_iter().take(3).collect::<Vec<_>>().join(" ")
+        };
+        GatekeeperAssessment::Rejected { reason }
     }
 }
+
+/// Process-local cache for `spctl` Gatekeeper assessments keyed by `(cdhash, policy)` plus
+/// once-per-`(cdhash, process)` warning deduplication (`DF-102`).
+#[derive(Debug, Default)]
+pub struct SpctlAssessmentCache {
+    entries: std::collections::HashMap<(String, GatekeeperPolicy), GatekeeperAssessment>,
+    warned: std::collections::HashSet<(String, u32)>,
+}
+
+impl SpctlAssessmentCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, cdhash: &str, policy: GatekeeperPolicy) -> Option<GatekeeperAssessment> {
+        self.entries.get(&(cdhash.to_owned(), policy)).cloned()
+    }
+
+    pub fn insert(
+        &mut self,
+        cdhash: &str,
+        policy: GatekeeperPolicy,
+        assessment: GatekeeperAssessment,
+    ) {
+        if !matches!(assessment, GatekeeperAssessment::Unavailable { .. })
+            && is_valid_cdhash(cdhash)
+        {
+            if self.entries.len() >= 128 {
+                self.entries.clear();
+            }
+            self.entries.insert((cdhash.to_owned(), policy), assessment);
+        }
+    }
+
+    /// Returns a cached definitive assessment for `(cdhash, policy)` or runs `assess` once.
+    pub fn get_or_assess<F>(
+        &mut self,
+        cdhash: &str,
+        policy: GatekeeperPolicy,
+        assess: F,
+    ) -> GatekeeperAssessment
+    where
+        F: FnOnce() -> GatekeeperAssessment,
+    {
+        if let Some(cached) = self.get(cdhash, policy) {
+            return cached;
+        }
+        let result = assess();
+        self.insert(cdhash, policy, result.clone());
+        result
+    }
+
+    /// Returns `true` only on the first call for `(cdhash, pid)` in this process.
+    pub fn record_warn_once(&mut self, cdhash: &str, pid: u32) -> bool {
+        if self.warned.len() >= 256 {
+            self.warned.clear();
+        }
+        self.warned.insert((cdhash.to_owned(), pid))
+    }
+}
+
+static SPCTL_CACHE: std::sync::LazyLock<std::sync::Mutex<SpctlAssessmentCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(SpctlAssessmentCache::new()));
+
+/// Rate-limits Gatekeeper rejection/advisory logs to once per `(cdhash, process)` (`DF-102`).
+pub fn should_log_gatekeeper_warning(cdhash: &str) -> bool {
+    let mut cache = SPCTL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.record_warn_once(cdhash, std::process::id())
+}
+
 pub fn assess_gatekeeper(
     app: &std::path::Path,
     info: &CodeSignatureInfo,
     mode: BundleTrustMode,
+) -> GatekeeperAssessment {
+    assess_gatekeeper_with_policy(app, info, mode, GatekeeperPolicy::from_env())
+}
+
+pub fn assess_gatekeeper_with_policy(
+    app: &std::path::Path,
+    info: &CodeSignatureInfo,
+    mode: BundleTrustMode,
+    policy: GatekeeperPolicy,
 ) -> GatekeeperAssessment {
     if mode == BundleTrustMode::AllowAdHocDevOnly
         && is_dev_goat_bundle_id(&info.bundle_id)
@@ -815,31 +930,44 @@ pub fn assess_gatekeeper(
     {
         return GatekeeperAssessment::SkippedAdHocDev;
     }
-    #[cfg(target_os = "macos")]
-    {
-        match run_bounded(
-            std::process::Command::new("/usr/sbin/spctl")
-                .args(["--assess", "--type", "execute", "--verbose=4"])
-                .arg(app),
-            TOOL_TIMEOUT,
-        ) {
-            Some(out) => parse_spctl_assessment(
-                &String::from_utf8_lossy(&out.stdout),
-                &String::from_utf8_lossy(&out.stderr),
-                out.status.success(),
-            ),
-            None => GatekeeperAssessment::Unavailable {
-                reason: "spctl timed out or could not start".into(),
-            },
+    if is_valid_cdhash(&info.cdhash) {
+        let cached = SPCTL_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&info.cdhash, policy);
+        if let Some(hit) = cached {
+            return hit;
         }
     }
+    #[cfg(target_os = "macos")]
+    let raw = match run_bounded(
+        std::process::Command::new("/usr/sbin/spctl")
+            .args(["--assess", "--type", "execute", "--verbose=4"])
+            .arg(app),
+        TOOL_TIMEOUT,
+    ) {
+        Some(out) => parse_spctl_assessment(
+            &String::from_utf8_lossy(&out.stdout),
+            &String::from_utf8_lossy(&out.stderr),
+            out.status.success(),
+        ),
+        None => GatekeeperAssessment::Unavailable {
+            reason: "spctl timed out or could not start".into(),
+        },
+    };
     #[cfg(not(target_os = "macos"))]
-    {
+    let raw = {
         let _ = app;
         GatekeeperAssessment::Unavailable {
             reason: "Gatekeeper assessment is macOS only".into(),
         }
-    }
+    };
+    let assessment = raw.classify_for_policy(info, policy);
+    SPCTL_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(&info.cdhash, policy, assessment.clone());
+    assessment
 }
 pub fn read_bundle_short_version(app: &std::path::Path) -> Option<String> {
     #[cfg(target_os = "macos")]
@@ -1023,26 +1151,165 @@ pub fn input_monitoring_warning(app_name: &str) -> String {
         "Physical Esc emergency stop needs Input Monitoring: open System Settings > Privacy & Security > Input Monitoring and turn on {app_name}."
     )
 }
-/// The driver's `check_permissions` structuredContent (fields GOAT reads).
 #[derive(Debug, Clone, Deserialize)]
+struct RawPermissionStatus {
+    #[serde(default)]
+    accessibility: Option<bool>,
+    #[serde(default)]
+    screen_recording: Option<bool>,
+    #[serde(default)]
+    automation: Option<AutomationDiagnostics>,
+    #[serde(default, alias = "inputMonitoring")]
+    input_monitoring: Option<bool>,
+    #[serde(default)]
+    source: Option<Value>,
+    // Windows `check_permissions` fields (`goat-cu` `platform-windows`):
+    #[serde(default)]
+    elevated: Option<bool>,
+    #[serde(default)]
+    integrity_level: Option<String>,
+    #[serde(default)]
+    integrity_level_rid: Option<u32>,
+    #[serde(default)]
+    uia: Option<bool>,
+    #[serde(default)]
+    post_message: Option<bool>,
+    // Linux `check_permissions` fields (`goat-cu` `platform-linux`):
+    #[serde(default)]
+    x11: Option<bool>,
+    #[serde(default)]
+    wayland: Option<bool>,
+    #[serde(default)]
+    wayland_enabled: Option<bool>,
+    #[serde(default)]
+    atspi: Option<bool>,
+    #[serde(default)]
+    atspi_bus_address: Option<String>,
+    #[serde(default)]
+    toolkit_accessibility: Option<bool>,
+    #[serde(default)]
+    accessibility_enabled_env: Option<String>,
+    #[serde(default)]
+    dbus_session_bus_address: Option<String>,
+    #[serde(default)]
+    xsend_event: Option<bool>,
+    #[serde(default)]
+    portal_capture: Option<bool>,
+}
+
+/// Windows-specific fields reported by `goat-cu`'s `check_permissions` (`platform-windows`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowsPermissionStatus {
+    pub elevated: Option<bool>,
+    pub integrity_level: Option<String>,
+    pub integrity_level_rid: Option<u32>,
+    pub uia: Option<bool>,
+    pub post_message: Option<bool>,
+}
+
+/// Linux-specific fields reported by `goat-cu`'s `check_permissions` (`platform-linux`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinuxPermissionStatus {
+    pub x11: Option<bool>,
+    pub wayland: Option<bool>,
+    pub wayland_enabled: Option<bool>,
+    pub atspi: Option<bool>,
+    pub atspi_bus_address: Option<String>,
+    pub toolkit_accessibility: Option<bool>,
+    pub accessibility_enabled_env: Option<String>,
+    pub dbus_session_bus_address: Option<String>,
+    pub xsend_event: Option<bool>,
+    pub portal_capture: Option<bool>,
+}
+
+/// The driver's `check_permissions` structuredContent (macOS TCC grants, Windows integrity/UIA
+/// status, and Linux X11/Wayland/AT-SPI/portal status).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(from = "RawPermissionStatus")]
 pub struct PermissionStatus {
     pub accessibility: bool,
     pub screen_recording: bool,
-    #[serde(default)]
+    /// Explicit macOS `accessibility` value when reported by the driver (`None` on Windows/Linux).
+    pub accessibility_grant: Option<bool>,
+    /// Explicit macOS `screen_recording` value when reported by the driver (`None` on Windows/Linux).
+    pub screen_recording_grant: Option<bool>,
     pub automation: Option<AutomationDiagnostics>,
     /// Optional Input Monitoring grant status (non-blocking; used for physical Esc emergency stop).
-    #[serde(default, alias = "inputMonitoring")]
     pub input_monitoring: Option<bool>,
     /// Who the grants belong to (`attribution`, `embedded`, responsible process).
-    #[serde(default)]
     pub source: Option<Value>,
+    /// Populated when the driver answered with Windows `check_permissions` fields.
+    pub windows: Option<Box<WindowsPermissionStatus>>,
+    /// Populated when the driver answered with Linux `check_permissions` fields.
+    pub linux: Option<Box<LinuxPermissionStatus>>,
     /// The helper service the driver ran under (G36), from its hello; None for a driver the
     /// host started directly. Set by the host, never read from the driver's answer.
-    #[serde(skip)]
     pub helper: Option<super::driver::HelperHello>,
 }
 
+impl From<RawPermissionStatus> for PermissionStatus {
+    fn from(raw: RawPermissionStatus) -> Self {
+        let has_windows = raw.elevated.is_some()
+            || raw.integrity_level.is_some()
+            || raw.integrity_level_rid.is_some()
+            || raw.uia.is_some()
+            || raw.post_message.is_some();
+        let has_linux = raw.x11.is_some()
+            || raw.wayland.is_some()
+            || raw.wayland_enabled.is_some()
+            || raw.atspi.is_some()
+            || raw.atspi_bus_address.is_some()
+            || raw.toolkit_accessibility.is_some()
+            || raw.accessibility_enabled_env.is_some()
+            || raw.dbus_session_bus_address.is_some()
+            || raw.xsend_event.is_some()
+            || raw.portal_capture.is_some();
+        let windows = has_windows.then(|| {
+            Box::new(WindowsPermissionStatus {
+                elevated: raw.elevated,
+                integrity_level: raw.integrity_level,
+                integrity_level_rid: raw.integrity_level_rid,
+                uia: raw.uia,
+                post_message: raw.post_message,
+            })
+        });
+        let linux = has_linux.then(|| {
+            Box::new(LinuxPermissionStatus {
+                x11: raw.x11,
+                wayland: raw.wayland,
+                wayland_enabled: raw.wayland_enabled,
+                atspi: raw.atspi,
+                atspi_bus_address: raw.atspi_bus_address,
+                toolkit_accessibility: raw.toolkit_accessibility,
+                accessibility_enabled_env: raw.accessibility_enabled_env,
+                dbus_session_bus_address: raw.dbus_session_bus_address,
+                xsend_event: raw.xsend_event,
+                portal_capture: raw.portal_capture,
+            })
+        });
+        Self {
+            accessibility: raw.accessibility.unwrap_or(false),
+            screen_recording: raw.screen_recording.unwrap_or(false),
+            accessibility_grant: raw.accessibility,
+            screen_recording_grant: raw.screen_recording,
+            automation: raw.automation,
+            input_monitoring: raw.input_monitoring,
+            source: raw.source,
+            windows,
+            linux,
+            helper: None,
+        }
+    }
+}
+
 impl PermissionStatus {
+    /// True when the driver reported Windows or Linux platform fields without macOS TCC grants.
+    pub fn is_non_macos_platform(&self) -> bool {
+        self.accessibility_grant.is_none()
+            && self.screen_recording_grant.is_none()
+            && (self.windows.is_some() || self.linux.is_some())
+    }
+
     pub fn diagnostics(&self) -> PermissionDiagnostics {
         PermissionDiagnostics {
             accessibility: self.accessibility,
@@ -1051,8 +1318,12 @@ impl PermissionStatus {
             gatekeeper: None,
         }
     }
-    /// Missing grants, Accessibility first.
+    /// Missing macOS TCC grants, Accessibility first. Empty for Windows/Linux payloads that have
+    /// no macOS TCC grants.
     pub fn missing(&self) -> Vec<Permission> {
+        if self.is_non_macos_platform() {
+            return Vec::new();
+        }
         let mut missing = Vec::new();
         if !self.accessibility {
             missing.push(Permission::Accessibility);
@@ -1575,7 +1846,11 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
         }
     }
 
-    let is_wayland = session.as_deref() == Some("wayland") || has_wayland;
+    let is_wayland = match session.as_deref() {
+        Some("wayland") => true,
+        Some("x11") => false,
+        _ => has_wayland,
+    };
     let is_gnome = snapshot
         .xdg_current_desktop
         .as_deref()
@@ -2789,6 +3064,23 @@ TeamIdentifier=not set\n";
         });
         assert!(gnome_ok.is_empty());
 
+        // Explicit XDG_SESSION_TYPE=x11 overrides a stale WAYLAND_DISPLAY (matching desktop
+        // cuaSafetyBridge.ts): GNOME on X11 does not emit the Wayland winrects@cua advisory.
+        let x11_stale_wayland = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            xdg_session_type: Some("x11".into()),
+            wayland_display: Some("wayland-0".into()),
+            display: Some(":0".into()),
+            xdg_runtime_dir: Some(std::path::PathBuf::from("/run/user/1000")),
+            xdg_current_desktop: Some("GNOME".into()),
+            gnome_winrects_installed: Some(false),
+            a11y_enabled: Some(true),
+            ..Default::default()
+        });
+        assert!(
+            x11_stale_wayland.is_empty(),
+            "explicit XDG_SESSION_TYPE=x11 must override stale WAYLAND_DISPLAY: {x11_stale_wayland:?}"
+        );
+
         // TTY-launched Wayland compositors (Sway, Hyprland, Niri) are recognized even when
         // XDG_SESSION_TYPE=tty and WAYLAND_DISPLAY is unset.
         for compositor_snapshot in [
@@ -2876,5 +3168,137 @@ TeamIdentifier=not set\n";
         std::fs::create_dir_all(meta_path.parent().unwrap()).unwrap();
         std::fs::write(&meta_path, r#"{"uuid":"winrects@cua"}"#).unwrap();
         assert!(gnome_winrects_extension_installed(Some(&data_home), None));
+    }
+
+    #[test]
+    fn permission_status_deserializes_macos_windows_and_linux_payloads() {
+        // macOS payload (explicit accessibility + screen_recording).
+        let mac: PermissionStatus = serde_json::from_value(json!({
+            "accessibility": true,
+            "screen_recording": false,
+            "source": {"embedded": true, "attribution": "host", "pid": 900, "responsible_pid": 500}
+        }))
+        .expect("macOS check_permissions payload must deserialize");
+        assert!(mac.accessibility);
+        assert!(!mac.screen_recording);
+        assert_eq!(mac.missing(), vec![Permission::ScreenRecording]);
+
+        // Windows payload from goat-cu platform-windows check_permissions (no accessibility/screen_recording).
+        let win: PermissionStatus = serde_json::from_value(json!({
+            "elevated": false,
+            "integrity_level": "Medium",
+            "integrity_level_rid": 8192,
+            "uia": true,
+            "post_message": true
+        }))
+        .expect("Windows check_permissions payload must deserialize without crashing serde");
+        assert!(win.is_non_macos_platform());
+        let win_fields = win.windows.as_deref().expect("Windows fields captured");
+        assert_eq!(win_fields.elevated, Some(false));
+        assert_eq!(win_fields.integrity_level.as_deref(), Some("Medium"));
+        assert_eq!(win_fields.integrity_level_rid, Some(8192));
+        assert_eq!(win_fields.uia, Some(true));
+        assert_eq!(win_fields.post_message, Some(true));
+        assert!(
+            win.missing().is_empty(),
+            "Windows payload has no macOS TCC grants to report missing"
+        );
+        assert!(win.not_ready("GOAT 2", &HostTcc::NotApplicable).is_none());
+
+        // Linux payload from goat-cu platform-linux check_permissions (no accessibility/screen_recording).
+        let linux: PermissionStatus = serde_json::from_value(json!({
+            "x11": true,
+            "wayland": true,
+            "wayland_enabled": true,
+            "atspi": true,
+            "portal_capture": true,
+            "xsend_event": true
+        }))
+        .expect("Linux check_permissions payload must deserialize without crashing serde");
+        assert!(linux.is_non_macos_platform());
+        let linux_fields = linux.linux.as_deref().expect("Linux fields captured");
+        assert_eq!(linux_fields.x11, Some(true));
+        assert_eq!(linux_fields.wayland, Some(true));
+        assert_eq!(linux_fields.wayland_enabled, Some(true));
+        assert_eq!(linux_fields.atspi, Some(true));
+        assert_eq!(linux_fields.portal_capture, Some(true));
+        assert_eq!(linux_fields.xsend_event, Some(true));
+        assert!(
+            linux.missing().is_empty(),
+            "Linux payload has no macOS TCC grants to report missing"
+        );
+        assert!(linux.not_ready("GOAT 2", &HostTcc::NotApplicable).is_none());
+    }
+
+    #[test]
+    fn spctl_cache_dedupes_by_cdhash_policy_warns_once_and_separates_advisory_unnotarized() {
+        let mut cache = SpctlAssessmentCache::new();
+        let mut invocations = 0usize;
+        let dev_id_info = CodeSignatureInfo {
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            cdhash: "deadbeef01234567".into(),
+            team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+        };
+
+        // 1. Same (cdhash, policy) invokes spctl runner exactly once across repeated calls.
+        for _ in 0..10 {
+            let res = cache.get_or_assess(&dev_id_info.cdhash, GatekeeperPolicy::Advisory, || {
+                invocations += 1;
+                parse_spctl_assessment(
+                    "",
+                    "/path: rejected\nsource=Unnotarized Developer ID\n",
+                    false,
+                )
+                .classify_for_policy(&dev_id_info, GatekeeperPolicy::Advisory)
+            });
+            assert!(
+                matches!(res, GatekeeperAssessment::Advisory { .. }),
+                "DF-701: local Developer ID unnotarized under Advisory must be Advisory, got {res:?}"
+            );
+            assert!(!res.is_blocking(&dev_id_info.bundle_id, GatekeeperPolicy::Advisory));
+            let note = res.diagnostic_note(&dev_id_info.bundle_id).unwrap();
+            assert!(note.contains("advisory"), "{note}");
+        }
+        assert_eq!(invocations, 1, "spctl must run once per (cdhash, policy)");
+
+        // 2. Different policy on the same cdhash runs once more and caches separately.
+        let release_info = CodeSignatureInfo {
+            bundle_id: "si.goat.goat2.computer-use".into(),
+            cdhash: "deadbeef01234567".into(),
+            team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+        };
+        let enforced = cache.get_or_assess(
+            &release_info.cdhash,
+            GatekeeperPolicy::EnforceRelease,
+            || {
+                invocations += 1;
+                parse_spctl_assessment(
+                    "",
+                    "/path: rejected\nsource=Unnotarized Developer ID\n",
+                    false,
+                )
+                .classify_for_policy(&release_info, GatekeeperPolicy::EnforceRelease)
+            },
+        );
+        assert!(matches!(enforced, GatekeeperAssessment::Rejected { .. }));
+        assert!(enforced.is_blocking(&release_info.bundle_id, GatekeeperPolicy::EnforceRelease));
+        assert_eq!(invocations, 2);
+
+        // 3. Warn rate-limit fires strictly once per (cdhash, pid), suppressing 121x spam.
+        let pid = 4242;
+        let mut warns = 0usize;
+        for _ in 0..121 {
+            if cache.record_warn_once(&dev_id_info.cdhash, pid) {
+                warns += 1;
+            }
+        }
+        assert_eq!(
+            warns, 1,
+            "Gatekeeper WARN must fire once per (cdhash, process)"
+        );
+        assert!(
+            cache.record_warn_once("differentcdhash99", pid),
+            "different cdhash gets its own single warning"
+        );
     }
 }

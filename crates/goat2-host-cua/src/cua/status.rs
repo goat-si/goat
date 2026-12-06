@@ -34,10 +34,14 @@ pub const PROBE_DIR: &str = "cua-permissions";
 const PROBE_TOOLS: &[&str] = &["check_permissions"];
 
 /// True where this host answers `computer_use_permissions` (`host_status.computerUsePermissions`):
-/// macOS, where crate::cua::permissions can judge the grants. Elsewhere the command stays
-/// `not_available` (passing).
+/// macOS, Windows, and Linux (every OS where GOAT ships a pinned `cua-driver`).
 pub fn serves() -> bool {
-    cfg!(target_os = "macos")
+    serves_for_os(std::env::consts::OS)
+}
+
+/// Pure OS dispatch check for [serves] (testable across macOS, Windows, and Linux).
+pub fn serves_for_os(os: &str) -> bool {
+    matches!(os, "macos" | "windows" | "linux")
 }
 
 /// What asking the driver gave.
@@ -173,6 +177,36 @@ async fn host_tcc() -> HostTcc {
     .clone()
 }
 
+/// True only when host-side macOS Automation TCC probing is valid: macOS direct mode without a
+/// signed helper (`DF-702`: when `launch.helper.is_some()`, Automation TCC belongs to the signed
+/// helper bundle, never to `goat2-host`).
+pub(crate) fn should_probe_host_automation_tcc(
+    has_helper: bool,
+    has_automation: bool,
+    os: &str,
+) -> bool {
+    os == "macos" && !has_helper && !has_automation
+}
+
+async fn finalize_probe_status(
+    mut status: PermissionStatus,
+    helper: Option<super::driver::HelperHello>,
+    has_helper: bool,
+    os: &str,
+    automation_probe: impl FnOnce() -> super::permissions::AutomationDiagnostics + Send + 'static,
+) -> PermissionStatus {
+    status.helper = helper;
+    if should_probe_host_automation_tcc(has_helper, status.automation.is_some(), os) {
+        status.automation = tokio::task::spawn_blocking(automation_probe).await.ok();
+    }
+    // DF-704: Never spawn a redundant 2nd `probe_grants` helper process here; when running
+    // without a helper on macOS, read Input Monitoring in-process with zero spawns.
+    if status.input_monitoring.is_none() && !has_helper && os == "macos" {
+        status.input_monitoring = Some(super::permissions::input_monitoring_granted());
+    }
+    status
+}
+
 async fn probe(launch: &DriverLaunch) -> Probe {
     let text = manifest::capability_manifest(&[], Some(PROBE_TOOLS));
     let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
@@ -210,10 +244,9 @@ async fn probe(launch: &DriverLaunch) -> Probe {
     };
     match reply.map(|r| r.structured) {
         Ok(Some(value)) => match serde_json::from_value::<PermissionStatus>(value) {
-            Ok(mut status) => {
-                status.helper = helper;
-                if status.automation.is_none() {
-                    status.automation = tokio::task::spawn_blocking(|| {
+            Ok(status) => {
+                let finalized =
+                    finalize_probe_status(status, helper, has_helper, std::env::consts::OS, || {
                         super::permissions::AutomationDiagnostics::from_targets(vec![
                             super::permissions::AutomationTargetStatus {
                                 bundle_id: "com.apple.systemevents".into(),
@@ -223,23 +256,8 @@ async fn probe(launch: &DriverLaunch) -> Probe {
                             },
                         ])
                     })
-                    .await
-                    .ok();
-                }
-                if status.input_monitoring.is_none() {
-                    if let Some(helper_app) = launch.helper.as_ref() {
-                        if tokio::time::Instant::now() < deadline
-                            && let Ok(grants) =
-                                super::helper::probe_grants(helper_app, false, deadline).await
-                        {
-                            status.input_monitoring = grants.input_monitoring;
-                        }
-                    } else if cfg!(target_os = "macos") {
-                        status.input_monitoring =
-                            Some(super::permissions::input_monitoring_granted());
-                    }
-                }
-                Probe::Answered(status)
+                    .await;
+                Probe::Answered(finalized)
             }
             Err(error) => {
                 tracing::warn!(target: "goat2_host::cua::status", "permissions check: unreadable answer: {error}");
@@ -304,6 +322,18 @@ pub fn answer_with_meta(
     checked_at: u64,
     meta: &StatusMeta,
 ) -> ComputerUsePermissions {
+    answer_with_meta_for_os(probe, host, checked_at, meta, std::env::consts::OS)
+}
+
+/// Like [answer_with_meta], parameterized by target OS (`"macos"` / `"windows"` / `"linux"`) for
+/// deterministic cross-OS status tests (`WL-303`).
+pub fn answer_with_meta_for_os(
+    probe: &Probe,
+    host: &HostTcc,
+    checked_at: u64,
+    meta: &StatusMeta,
+    os: &str,
+) -> ComputerUsePermissions {
     use ComputerUseGrant::{Granted, Missing, Undetermined};
     // Through the helper the grants, and so the name a person looks for, are the helper's.
     let app = match probe {
@@ -317,7 +347,19 @@ pub fn answer_with_meta(
             .map(|h| h.display_name())
             .unwrap_or_else(|| app_name(host)),
     };
-    let grant = |on: bool| if on { Granted } else { Missing };
+    let grant_for = |status: &PermissionStatus, explicit: Option<bool>, value: bool| match explicit
+    {
+        Some(true) => Granted,
+        Some(false) => Missing,
+        None if status.is_non_macos_platform() => Undetermined,
+        None => {
+            if value {
+                Granted
+            } else {
+                Missing
+            }
+        }
+    };
     let (mut state, accessibility, screen_recording, mut next_step) = match probe {
         Probe::NoDriver => (
             ComputerUseReadiness::DriverUnavailable,
@@ -374,8 +416,12 @@ pub fn answer_with_meta(
             });
             (
                 state,
-                grant(status.accessibility),
-                grant(status.screen_recording),
+                grant_for(status, status.accessibility_grant, status.accessibility),
+                grant_for(
+                    status,
+                    status.screen_recording_grant,
+                    status.screen_recording,
+                ),
                 next_step,
             )
         }
@@ -414,6 +460,7 @@ pub fn answer_with_meta(
                     probe,
                     Probe::Answered(status)
                         if (*host == HostTcc::NotApplicable || status.host_attributed(host))
+                            && !status.is_non_macos_platform()
                             && !status.screen_recording
                 ),
         )
@@ -463,13 +510,13 @@ pub fn answer_with_meta(
         .and_then(|s| clean_wire_line(s, 1024));
 
     ComputerUsePermissions {
-        grantee: grantee(probe, host),
-        platform: platform(),
+        grantee: grantee(probe, host, meta.helper.as_ref()),
+        platform: platform_for_os(os),
         state,
         accessibility,
         screen_recording,
         next_step,
-        panes: panes(),
+        panes: panes_for_os(os),
         checked_at,
         enabled: meta.enabled,
         helper_source,
@@ -481,10 +528,11 @@ pub fn answer_with_meta(
 }
 
 /// The app whose grants the answer reports (C5-44 `grantee`): through the helper the helper
-/// (G36), else the GOAT app the host runs in; absent when the host cannot name it.
+/// (G36, `DF-507`), else the GOAT app the host runs in; absent when the host cannot name it.
 fn grantee(
     probe: &Probe,
     host: &HostTcc,
+    meta_helper: Option<&HelperApp>,
 ) -> Option<goat2_contracts::computer_use_permissions::ComputerUseGrantee> {
     if matches!(probe, Probe::Answered(_))
         && *host != HostTcc::NotApplicable
@@ -504,6 +552,20 @@ fn grantee(
                 name: super::driver::helper_display_name(&helper.bundle_id).to_owned(),
             },
         ),
+        Probe::NoDriver | Probe::HelperUnreachable(_) | Probe::Failed
+            if host.is_goat_app()
+                && meta_helper.is_some_and(|h| {
+                    super::driver::HELPER_BUNDLE_IDS.contains(&h.bundle_id.as_str())
+                }) =>
+        {
+            let helper = meta_helper?;
+            Some(
+                goat2_contracts::computer_use_permissions::ComputerUseGrantee {
+                    bundle_id: helper.bundle_id.clone(),
+                    name: helper.display_name().to_owned(),
+                },
+            )
+        }
         _ => match host {
             HostTcc::Responsible {
                 bundle_id: Some(id),
@@ -525,35 +587,68 @@ fn status_attributed(probe: &Probe, host: &HostTcc) -> bool {
     matches!(probe, Probe::Answered(status) if status.host_attributed(host))
 }
 
-fn platform() -> ComputerUsePlatform {
-    match std::env::consts::OS {
+fn platform_for_os(os: &str) -> ComputerUsePlatform {
+    match os {
         "windows" => ComputerUsePlatform::Windows,
         "linux" => ComputerUsePlatform::Linux,
         _ => ComputerUsePlatform::Macos,
     }
 }
 
-/// macOS System Settings pane URLs and titles for Accessibility and Screen Recording.
+/// Platform-appropriate system settings panes (`WL-303`): macOS emits Privacy & Security System
+/// Settings deep links; Windows emits `ms-settings:` URIs; Linux emits neutral non-macOS panes
+/// satisfying the wire contract without ever leaking `x-apple.systempreferences:`.
 pub fn panes() -> ComputerUsePanes {
-    let pane = |permission: Permission| ComputerUsePane {
-        url: match permission {
-            Permission::Accessibility => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    panes_for_os(std::env::consts::OS)
+}
+
+/// Pure OS-dispatch version of [panes] for cross-OS verification (`WL-303`).
+pub fn panes_for_os(os: &str) -> ComputerUsePanes {
+    match os {
+        "macos" => {
+            let pane = |permission: Permission| {
+                ComputerUsePane {
+                url: match permission {
+                    Permission::Accessibility => {
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+                    }
+                    Permission::ScreenRecording => {
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+                    }
+                }
+                .into(),
+                name: match permission {
+                    Permission::Accessibility => "Accessibility",
+                    Permission::ScreenRecording => "Screen Recording",
+                }
+                .into(),
             }
-            Permission::ScreenRecording => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            };
+            ComputerUsePanes {
+                accessibility: pane(Permission::Accessibility),
+                screen_recording: pane(Permission::ScreenRecording),
             }
         }
-        .into(),
-        name: match permission {
-            Permission::Accessibility => "Accessibility",
-            Permission::ScreenRecording => "Screen Recording",
-        }
-        .into(),
-    };
-    ComputerUsePanes {
-        accessibility: pane(Permission::Accessibility),
-        screen_recording: pane(Permission::ScreenRecording),
+        "windows" => ComputerUsePanes {
+            accessibility: ComputerUsePane {
+                url: "ms-settings:easeofaccess".into(),
+                name: "Accessibility".into(),
+            },
+            screen_recording: ComputerUsePane {
+                url: "ms-settings:privacy".into(),
+                name: "Privacy & security".into(),
+            },
+        },
+        _ => ComputerUsePanes {
+            accessibility: ComputerUsePane {
+                url: "about:blank".into(),
+                name: "Desktop Accessibility".into(),
+            },
+            screen_recording: ComputerUsePane {
+                url: "about:blank".into(),
+                name: "Screen Capture".into(),
+            },
+        },
     }
 }
 
@@ -643,12 +738,15 @@ mod tests {
 
     #[test]
     fn granted_in_a_goat_app_is_ready_with_no_next_step() {
-        let p = answer(
+        let p = answer_with_meta_for_os(
             &Probe::Answered(status(true, true, 500)),
             &goat("si.goat.goat2.dev"),
             7,
+            &StatusMeta::default(),
+            "macos",
         );
         let v = wire(&p);
+        assert_eq!(v["platform"], "macos");
         assert_eq!(v["state"], "ready");
         assert_eq!(v["accessibility"], "granted");
         assert_eq!(v["screenRecording"], "granted");
@@ -827,6 +925,9 @@ mod tests {
             v["diagnosticReason"],
             "helper exited before answering hello"
         );
+        // DF-507: meta.helper must populate grantee even when the helper is unreachable.
+        assert_eq!(v["grantee"]["bundleId"], "si.goat.goat2.computer-use");
+        assert_eq!(v["grantee"]["name"], "GOAT 2 Computer Use");
     }
 
     #[cfg(unix)]
@@ -1062,6 +1163,170 @@ mod tests {
         assert_eq!(
             diag,
             super::super::permissions::input_monitoring_warning("GOAT 2 (Dev)")
+        );
+    }
+
+    #[tokio::test]
+    async fn helper_probe_skips_host_automation_tcc_probe() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // DF-702: when launch.helper.is_some(), host-side probe_automation_tcc MUST NEVER run.
+        assert!(!should_probe_host_automation_tcc(true, false, "macos"));
+        assert!(!should_probe_host_automation_tcc(false, true, "macos"));
+        assert!(!should_probe_host_automation_tcc(false, false, "linux"));
+        assert!(!should_probe_host_automation_tcc(false, false, "windows"));
+        assert!(should_probe_host_automation_tcc(false, false, "macos"));
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_helper = Arc::clone(&calls);
+        let helper_hello = super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+        };
+        let finalized_helper = finalize_probe_status(
+            status(true, true, 4242),
+            Some(helper_hello),
+            true,
+            "macos",
+            move || {
+                calls_for_helper.fetch_add(1, Ordering::SeqCst);
+                super::super::permissions::AutomationDiagnostics::default()
+            },
+        )
+        .await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "host-side Automation TCC probe must not run when helper is present"
+        );
+        assert!(finalized_helper.automation.is_none());
+
+        // Direct mode (no helper) on macOS still runs the host-side Automation TCC probe.
+        let calls_for_direct = Arc::clone(&calls);
+        let finalized_direct =
+            finalize_probe_status(status(true, true, 500), None, false, "macos", move || {
+                calls_for_direct.fetch_add(1, Ordering::SeqCst);
+                super::super::permissions::AutomationDiagnostics::default()
+            })
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(finalized_direct.automation.is_some());
+    }
+
+    #[test]
+    fn cross_os_serves_and_panes_avoid_macos_urls_on_windows_and_linux() {
+        assert!(serves_for_os("macos"));
+        assert!(serves_for_os("windows"));
+        assert!(serves_for_os("linux"));
+        assert!(!serves_for_os("freebsd"));
+
+        let mac_panes = panes_for_os("macos");
+        assert!(
+            mac_panes
+                .accessibility
+                .url
+                .starts_with("x-apple.systempreferences:")
+        );
+        assert!(
+            mac_panes
+                .screen_recording
+                .url
+                .starts_with("x-apple.systempreferences:")
+        );
+
+        let win_panes = panes_for_os("windows");
+        assert!(
+            !win_panes
+                .accessibility
+                .url
+                .contains("x-apple.systempreferences")
+        );
+        assert!(
+            !win_panes
+                .screen_recording
+                .url
+                .contains("x-apple.systempreferences")
+        );
+        assert!(win_panes.accessibility.url.starts_with("ms-settings:"));
+        assert!(win_panes.screen_recording.url.starts_with("ms-settings:"));
+
+        let linux_panes = panes_for_os("linux");
+        assert!(
+            !linux_panes
+                .accessibility
+                .url
+                .contains("x-apple.systempreferences")
+        );
+        assert!(
+            !linux_panes
+                .screen_recording
+                .url
+                .contains("x-apple.systempreferences")
+        );
+
+        // Full wire roundtrip with Windows & Linux PermissionStatus payloads.
+        let win_status: PermissionStatus = serde_json::from_value(json!({
+            "elevated": false,
+            "integrity_level": "Medium",
+            "integrity_level_rid": 8192,
+            "uia": true,
+            "post_message": true
+        }))
+        .unwrap();
+        let win_answer = answer_with_meta_for_os(
+            &Probe::Answered(win_status),
+            &HostTcc::NotApplicable,
+            123,
+            &StatusMeta {
+                enabled: Some(true),
+                ..Default::default()
+            },
+            "windows",
+        );
+        let win_wire = wire(&win_answer);
+        assert_eq!(win_wire["platform"], "windows");
+        assert_eq!(win_wire["state"], "ready");
+        assert_eq!(win_wire["accessibility"], "unknown");
+        assert_eq!(win_wire["screenRecording"], "unknown");
+        assert_eq!(win_wire["needsRestart"], false);
+        assert!(
+            !win_wire["panes"]["accessibility"]["url"]
+                .as_str()
+                .unwrap()
+                .contains("x-apple")
+        );
+
+        let linux_status: PermissionStatus = serde_json::from_value(json!({
+            "x11": true,
+            "wayland": true,
+            "wayland_enabled": true,
+            "atspi": true,
+            "portal_capture": true
+        }))
+        .unwrap();
+        let linux_answer = answer_with_meta_for_os(
+            &Probe::Answered(linux_status),
+            &HostTcc::NotApplicable,
+            124,
+            &StatusMeta {
+                enabled: Some(true),
+                ..Default::default()
+            },
+            "linux",
+        );
+        let linux_wire = wire(&linux_answer);
+        assert_eq!(linux_wire["platform"], "linux");
+        assert_eq!(linux_wire["state"], "ready");
+        assert_eq!(linux_wire["accessibility"], "unknown");
+        assert_eq!(linux_wire["screenRecording"], "unknown");
+        assert_eq!(linux_wire["needsRestart"], false);
+        assert!(
+            !linux_wire["panes"]["accessibility"]["url"]
+                .as_str()
+                .unwrap()
+                .contains("x-apple")
         );
     }
 
