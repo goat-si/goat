@@ -73,6 +73,7 @@ import {
 } from "./pullRequestPresentation.tsx";
 
 export interface V1PullRequestDetailSurfaceProps {
+  readonly surfaceId?: string | undefined;
   readonly threadId: string | null;
   readonly cwd: string | null;
   readonly reference: PullRequestRef;
@@ -96,6 +97,7 @@ function supportsAtVersion(port: ForgePort, version: number, method: PrActionMet
 }
 
 export function V1PullRequestDetailSurface({
+  surfaceId,
   threadId,
   cwd,
   reference,
@@ -263,7 +265,7 @@ export function V1PullRequestDetailSurface({
     <div
       data-right-panel="pull-request"
       data-pr-number={reference.number}
-      className="relative flex min-h-0 flex-1 flex-col bg-background text-foreground"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground"
     >
       {/* Header */}
       <div className="space-y-2 border-b border-border/60 px-3 py-2.5">
@@ -406,7 +408,7 @@ export function V1PullRequestDetailSurface({
       {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && port.supportsPullRequestDiff?.() && port.getPullRequestDiff ? (
         <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /></Suspense></PullRequestMarkdownContext>
       ) : <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-4 p-3 text-sm">
+        <div className="min-w-0 space-y-4 p-3 text-sm">
           {error ? (
             <div className="flex flex-col items-center gap-2 py-6 text-center">
               <p className="text-destructive text-xs">{localizeHostError(error)}</p>
@@ -462,7 +464,7 @@ export function V1PullRequestDetailSurface({
               {activeDetail.reviewers || (capabilities?.reviewers.request && capabilities.reviewers.listCandidates) ? <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} picker={capabilities?.reviewers.request && capabilities.reviewers.listCandidates ? <PullRequestReviewerPicker /> : undefined} /> : null}
               {capabilities?.labels === true ? <div className="grid min-h-7 min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-center gap-2 text-xs sm:min-h-6"><span className="flex items-center gap-1.5 text-muted-foreground"><TagIcon className="size-3.5" />{webT("pullRequestPanel.labels")}</span><span className="flex min-w-0 flex-wrap items-center gap-1">{people.labels ? people.labels.candidates.filter((entry) => people.overlays[entry.name] ?? entry.isApplied).map((entry) => <span key={entry.name} className="rounded-full border border-border/70 px-2 py-0.5 text-xs">{entry.name}{people.uncertain && people.overlays[entry.name] !== undefined ? ` ${webT("pullRequestPanel.outcomeUncertain")}` : ""}</span>) : <span className="text-muted-foreground">{webT("settings.voice.statusUnavailable")}</span>}{people.labels && !people.labels.candidates.some((entry) => people.overlays[entry.name] ?? entry.isApplied) ? <span className="text-muted-foreground">{people.labels.truncated ? webT("pullRequestPanel.labelsPartial") : webT("providers.details.none")}</span> : null}<PullRequestLabelPicker /></span></div> : null}
 
-              <section className="space-y-1.5">
+              <section className="min-w-0 space-y-1.5">
                 <h4 className="font-medium text-xs text-muted-foreground">{webT("pullRequest.description")}</h4>
                 {activeDetail.body && activeDetail.body.trim().length > 0 ? (
                   <div data-pr-detail-body="">
@@ -474,6 +476,7 @@ export function V1PullRequestDetailSurface({
                       lineBreaks
                       headingLevelOffset={3}
                       className="text-xs leading-relaxed"
+                      visualScopeKey={`pr:${surfaceId ?? "main"}:${actionScopeKey}`}
                     />
                   </div>
                 ) : (

@@ -37,6 +37,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 import { registerFilesThread, setGoat2FilesClient, useWorkspaceMutationRevision } from "./hostFiles";
+import { ChatMarkdownVisualScopeContext } from "../../components/chat/chatMarkdownVisualScope";
 
 registerOpenFileInThreadHandler(({ threadId, relativePath }) => {
   const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
@@ -405,26 +406,30 @@ export function V1FilesSurface({
         {selected ? (
           <div data-files-file className="flex min-h-0 min-w-0 flex-1 flex-col">
             <Suspense fallback={<FileSurfaceLoading />}>
-              <FilePreviewPanel
-                environmentId={GOAT2_ENVIRONMENT_ID}
-                cwd={cwd}
-                projectName={projectName}
-                relativePath={selected.path}
-                threadRef={threadRef}
-                composerDraftTarget={threadRef}
-                keybindings={keybindings}
-                availableEditors={availableEditors}
-                openInShortcutEnabled={availableEditors.length > 0}
-                revealLine={selected.line}
-                revealRequestId={selected.revealId}
-                onOpenFile={openFile}
-                onNavigateFolder={navigateFolder}
-                folderTrail={selected.folderTrail}
-                onPendingChange={markPending}
-                selectedFilePending={pending.has(selected.path)}
-                workspaceMutationId={viewerMutationId}
-                hideExplorerBesideFile
-              />
+              {/* Live-html visuals in a Markdown preview are keyed by this tab and file, never by the text, so an edit
+                  keeps them mounted and the same file in another tab keeps its own height slot. */}
+              <ChatMarkdownVisualScopeContext value={`files:${threadRef.threadId}:${surfaceId}:${selected.path}`}>
+                <FilePreviewPanel
+                  environmentId={GOAT2_ENVIRONMENT_ID}
+                  cwd={cwd}
+                  projectName={projectName}
+                  relativePath={selected.path}
+                  threadRef={threadRef}
+                  composerDraftTarget={threadRef}
+                  keybindings={keybindings}
+                  availableEditors={availableEditors}
+                  openInShortcutEnabled={availableEditors.length > 0}
+                  revealLine={selected.line}
+                  revealRequestId={selected.revealId}
+                  onOpenFile={openFile}
+                  onNavigateFolder={navigateFolder}
+                  folderTrail={selected.folderTrail}
+                  onPendingChange={markPending}
+                  selectedFilePending={pending.has(selected.path)}
+                  workspaceMutationId={viewerMutationId}
+                  hideExplorerBesideFile
+                />
+              </ChatMarkdownVisualScopeContext>
             </Suspense>
           </div>
         ) : (

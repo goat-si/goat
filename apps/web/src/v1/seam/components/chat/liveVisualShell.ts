@@ -227,7 +227,8 @@ export const GOAT_LIVE_VISUAL_KIT_CSS = [
   ":where(img:not(a[href] img,button img)){cursor:zoom-in;max-width:100%;height:auto}",
   "input,select,textarea{font-family:inherit;font-size:13px;color:var(--foreground);background:var(--card);border:1px solid var(--input);border-radius:calc(var(--radius) - 3px);padding:5px 8px}",
   "table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}",
-  "th,td{padding:7px 10px;border-bottom:1px solid var(--border);text-align:left;white-space:normal}",
+  // Korean cells keep whole words (Hangul otherwise breaks between syllables and a squeezed column stacks one per line).
+  "th,td{padding:7px 10px;border-bottom:1px solid var(--border);text-align:left;white-space:normal;word-break:keep-all;overflow-wrap:break-word}",
   "th{font-size:11px;font-weight:600;color:var(--muted-foreground);background:var(--muted)}",
   "svg,canvas{max-width:100%;display:block}",
   "h1,h2,h3,h4{margin:0 0 8px;font-weight:600;line-height:1.25;letter-spacing:-0.02em;text-wrap:balance;word-break:keep-all}",
