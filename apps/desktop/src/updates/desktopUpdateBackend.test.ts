@@ -357,63 +357,6 @@ describe("createDesktopUpdaterBackend", () => {
     assert.equal(ipcMain.handlers.size, 0);
   });
 
-  it("keeps launching Windows installers through the OS and quits, without the in-place helper", async () => {
-    const dir = await makeTempDir();
-    const userDataDir = join(dir, "userData");
-    const execPath = join(dir, "GOAT 2.exe");
-    await writeFile(execPath, "win-binary-1.0.0");
-    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-    const fixture = makeSignedFixture(Buffer.from("signed-windows-installer"), {
-      version: "1.2.0",
-      fileName: "goat2-1.2.0-x64.exe",
-      signWith: privateKey,
-    });
-    const ipcMain = new FakeIpcMain();
-    const openedFiles: string[] = [];
-    let quitCalls = 0;
-    const inPlace = makeFakeInPlaceDeps();
-    const backend = createDesktopUpdaterBackend({
-      inPlaceUpdateDeps: inPlace,
-      appVersion: "1.0.0",
-      isPackaged: false,
-      isDevChannel: false,
-      userDataDir,
-      execPath,
-      platform: "win32",
-      arch: "x64",
-      env: {
-        GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
-        GOAT2_RELEASE_PUBLIC_KEY: publicKey.export({ type: "spki", format: "pem" }).toString(),
-      },
-      fetch: fixture.fetch,
-      runningWork: makeIdleWork(),
-      ipcMain,
-      isTrustedInvoke: (event) => event === trustedEvent,
-      getBroadcastTargets: () => [],
-      askInstall: async () => "now",
-      openVerifiedArtifact: async (filePath) => {
-        openedFiles.push(filePath);
-        return "";
-      },
-      quitApp: () => {
-        quitCalls += 1;
-      },
-      autoDownload: false,
-    });
-    backend.configure();
-    try {
-      await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent);
-      await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent);
-      const install = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trustedEvent)) as { completed: boolean };
-      assert.equal(install.completed, true);
-      assert.deepEqual(openedFiles, [join(userDataDir, "updates", "cache", "goat2-1.2.0-x64.exe")]);
-      assert.equal(quitCalls, 1);
-      assert.equal(inPlace.calls.length + inPlace.spawns.length, 0);
-    } finally {
-      backend.dispose();
-    }
-  });
-
   it("verifies via GOAT2_RELEASE_PUBLIC_KEY_PATH and runs installOnQuit without recursive quitApp", async () => {
     const dir = await makeTempDir();
     const userDataDir = join(dir, "userData");

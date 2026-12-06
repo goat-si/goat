@@ -121,6 +121,8 @@ export interface CreateDesktopUpdaterBackendOptions<
   readonly inPlaceUpdateDeps?: InPlaceUpdateDeps;
   /** PID the swap helper waits on before replacing the app; defaults to process.pid. */
   readonly processId?: number;
+  /** The goat2-host this app started and still owns, if any (the Windows update helper waits for it to exit). */
+  readonly hostProcessId?: () => number | null;
   readonly autoDownload?: boolean;
   readonly checkTimeoutMs?: number;
   readonly idleInstallDelayMs?: number;
@@ -531,6 +533,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
             execPath: options.execPath,
             macAppBundlePath,
             ...(channelBundleId !== undefined ? { expectedBundleId: channelBundleId } : {}),
+            ...(options.hostProcessId !== undefined ? { hostProcessId: options.hostProcessId() } : {}),
             env,
           },
           inPlaceUpdateDeps,

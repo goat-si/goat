@@ -2,8 +2,9 @@ import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { access, chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
 
 /**
  * Applies a verified desktop update in place: stage and check the new app while GOAT still runs, then hand a
@@ -25,6 +26,8 @@ export interface InPlaceUpdateDeps {
   readonly execFile: (file: string, args: readonly string[]) => Promise<ExecFileResult>;
   /** Starts the detached swap helper; resolves with its pid once the child process exists. */
   readonly spawnDetached: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number | undefined>;
+  /** Ends a helper that never proved it started (Windows ready marker). */
+  readonly killProcess?: (pid: number) => void;
 }
 
 export interface InPlaceUpdateRequest {
@@ -38,6 +41,10 @@ export interface InPlaceUpdateRequest {
   readonly macAppBundlePath?: string | null;
   /** Channel CFBundleIdentifier this build must keep (macOS). */
   readonly expectedBundleId?: string;
+  /** The goat2-host this app started (Windows: the helper also waits for it, it holds files in the install folder). */
+  readonly hostProcessId?: number | null;
+  /** Windows: how long to wait for the helper's ready marker before refusing (default 30 s). */
+  readonly helperReadyTimeoutMs?: number;
   readonly env: Readonly<Record<string, string | undefined>>;
   /**
    * Seconds the helper waits for this process to exit before giving up and leaving the app untouched. Default 0:
@@ -51,7 +58,7 @@ export type InPlaceUpdateResult =
   | { readonly kind: "helper-spawned"; readonly method: InPlaceMethod; readonly targetPath: string; readonly logPath: string }
   | { readonly kind: "not-applicable" };
 
-export type InPlaceMethod = "mac-dmg" | "mac-zip" | "linux-appimage" | "linux-tarball";
+export type InPlaceMethod = "mac-dmg" | "mac-zip" | "linux-appimage" | "linux-tarball" | "windows-installer";
 
 export const SWAP_HELPER_LOG_FILENAME = "install-helper.log";
 const STAGING_PREFIX = "staging-";
@@ -413,6 +420,11 @@ function selectMethod(request: InPlaceUpdateRequest): InPlaceMethod | null {
     if (name.endsWith(".tar.gz")) return "linux-tarball";
     return null;
   }
+  if (request.platform === "win32") {
+    // The NSIS setup.exe release (package-platform-release.ts); .msi/.msix are left to the OS.
+    if (name.endsWith(".exe")) return "windows-installer";
+    return null;
+  }
   return null;
 }
 
@@ -427,6 +439,26 @@ export async function applyVerifiedUpdateInPlace(
 ): Promise<InPlaceUpdateResult> {
   const method = selectMethod(request);
   if (method === null) return { kind: "not-applicable" };
+
+  if (method === "windows-installer") {
+    // Windows cannot rename a running app's folder: a detached helper waits for GOAT to exit, runs the NSIS
+    // installer silently (it swaps the install folder itself) and starts the new version (windowsUpdateInstaller.ts).
+    const started = await startWindowsUpdateInstall(
+      {
+        setupPath: request.downloadedFile,
+        updatesDir: request.updatesDir,
+        processId: request.processId,
+        ...(request.hostProcessId !== undefined ? { hostProcessId: request.hostProcessId } : {}),
+        execPath: request.execPath,
+        ...(request.expectedBundleId !== undefined ? { bundleId: request.expectedBundleId } : {}),
+        env: helperEnvironment(request.env),
+        ...(request.waitSeconds !== undefined ? { waitSeconds: request.waitSeconds } : {}),
+        ...(request.helperReadyTimeoutMs !== undefined ? { readyTimeoutMs: request.helperReadyTimeoutMs } : {}),
+      },
+      deps,
+    );
+    return { kind: "helper-spawned", method, targetPath: win32.dirname(request.execPath), logPath: started.logPath };
+  }
 
   let targetPath: string;
   let relaunchKind: "open" | "exec";
@@ -532,12 +564,15 @@ export function createNodeInPlaceUpdateDeps(): InPlaceUpdateDeps {
       }),
     spawnDetached: (file, args, env) =>
       new Promise((resolvePromise, reject) => {
-        const child = nodeSpawn(file, [...args], { detached: true, stdio: "ignore", env });
+        const child = nodeSpawn(file, [...args], { detached: true, stdio: "ignore", env, windowsHide: true });
         child.once("error", reject);
         child.once("spawn", () => {
           child.unref();
           resolvePromise(child.pid);
         });
       }),
+    killProcess: (pid) => {
+      process.kill(pid);
+    },
   };
 }

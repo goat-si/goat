@@ -11,7 +11,7 @@ import {
   SWAP_HELPER_SCRIPT,
   type InPlaceUpdateRequest,
 } from "./applyVerifiedUpdate.ts";
-import { makeFakeInPlaceDeps, type FakeInPlaceOptions } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
+import { FAKE_WINDOWS_HELPER_PID, makeFakeInPlaceDeps, type FakeInPlaceOptions } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -231,12 +231,79 @@ describe("applyVerifiedUpdateInPlace: macOS", () => {
   });
 
   it("leaves real installers to the OS", async () => {
-    for (const [platform, name] of [["darwin", "a.pkg"], ["win32", "a.exe"], ["win32", "a.msi"], ["linux", "a.deb"], ["linux", "a.rpm"]] as const) {
+    for (const [platform, name] of [["darwin", "a.pkg"], ["win32", "a.msi"], ["win32", "a.msix"], ["linux", "a.deb"], ["linux", "a.rpm"]] as const) {
       const f = await macFixture(name);
       const deps = makeFakeInPlaceDeps();
       assert.deepEqual(await applyVerifiedUpdateInPlace({ ...f.request, platform }, deps), { kind: "not-applicable" });
       assert.equal(deps.calls.length + deps.spawns.length, 0);
     }
+  });
+});
+
+describe("applyVerifiedUpdateInPlace: Windows", () => {
+  const INSTALL_DIR = "C:\\Users\\Jane Doe\\AppData\\Local\\Programs\\GOAT 2 (Nightly)";
+
+  async function windowsRequest(overrides: Partial<InPlaceUpdateRequest> = {}): Promise<InPlaceUpdateRequest> {
+    const root = await tempRoot();
+    const updatesDir = join(root, "userData", "updates");
+    await mkdir(join(updatesDir, "cache"), { recursive: true });
+    const downloadedFile = join(updatesDir, "cache", "GOAT-2-nightly-0.2.0-abc1234-win-x64-setup.exe");
+    await writeFile(downloadedFile, "verified-installer");
+    return {
+      platform: "win32",
+      downloadedFile,
+      updatesDir,
+      processId: 1200,
+      hostProcessId: 1300,
+      isPackaged: true,
+      execPath: INSTALL_DIR + "\\GOAT 2 (Nightly).exe",
+      expectedBundleId: "si.goat.goat2.nightly",
+      env: {
+        SystemRoot: "C:\\Windows",
+        LOCALAPPDATA: "C:\\Users\\Jane Doe\\AppData\\Local",
+        GOAT2_HOST_TOKEN: "secret-token",
+        ELECTRON_RUN_AS_NODE: "1",
+        PATH: "C:\\Windows",
+      },
+      ...overrides,
+    };
+  }
+
+  it("hands the NSIS setup.exe to the helper, which waits for the app and its host, with a scrubbed environment", async () => {
+    const request = await windowsRequest();
+    const deps = makeFakeInPlaceDeps();
+    const result = await applyVerifiedUpdateInPlace(request, deps);
+    assert.deepEqual(result, {
+      kind: "helper-spawned",
+      method: "windows-installer",
+      targetPath: INSTALL_DIR,
+      logPath: join(request.updatesDir, "install-helper.log"),
+    });
+    assert.equal(deps.calls.length, 0, "nothing is unpacked or run before the helper");
+    assert.equal(deps.spawns.length, 1);
+    const spawn = deps.spawns[0]!;
+    assert.equal(spawn.file, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    const at = (flag: string) => spawn.args[spawn.args.indexOf(flag) + 1];
+    assert.equal(at("-SetupPath"), request.downloadedFile);
+    assert.equal(at("-WaitPids"), "1200,1300");
+    assert.equal(at("-ExeName"), "GOAT 2 (Nightly).exe");
+    assert.equal(at("-RegKey"), "GOAT2Nightly");
+    assert.equal(at("-TimeoutSeconds"), "300");
+    assert.equal(spawn.env["GOAT2_HOST_TOKEN"], undefined);
+    assert.equal(spawn.env["ELECTRON_RUN_AS_NODE"], undefined);
+    assert.equal(spawn.env["SystemRoot"], "C:\\Windows");
+    assert.deepEqual(deps.kills, []);
+  });
+
+  it("throws and ends the helper when it never reports ready", async () => {
+    const deps = makeFakeInPlaceDeps({ windowsHelper: "silent" });
+    const started = Date.now();
+    await assert.rejects(
+      applyVerifiedUpdateInPlace(await windowsRequest({ helperReadyTimeoutMs: 1_000 }), deps),
+      /update helper did not start/u,
+    );
+    assert.ok(Date.now() - started >= 1_000, "waits for the ready marker before giving up");
+    assert.deepEqual(deps.kills, [FAKE_WINDOWS_HELPER_PID]);
   });
 });
 

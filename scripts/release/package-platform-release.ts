@@ -227,6 +227,9 @@ export async function collectWindowsUninstallInventory(stageDir: string): Promis
   return { files, dirs };
 }
 
+/** Marks a folder beside the install as made by this installer, so a later run may empty it. */
+export const WINDOWS_UPDATE_FOLDER_MARKER = ".goat2-update-folder";
+
 export function buildWindowsNsisScript(params: {
   readonly appName: string;
   readonly exeName: string;
@@ -248,41 +251,175 @@ export function buildWindowsNsisScript(params: {
   const removeDirLines = params.uninstallInventory.dirs.map(
     (rel) => `  RMDir "$INSTDIR\\${escapeNsisString(rel)}"`,
   );
+  const uninstallKey = `Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}`;
+  const defaultInstallDir = `$LOCALAPPDATA\\Programs\\${appName}`;
+  const registryLines = (displayVersion: string): string[] => [
+    `  CreateShortcut "$SMPROGRAMS\\${appName}.lnk" "$INSTDIR\\${exeName}"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "DisplayName" "${appName}"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "DisplayVersion" "${displayVersion}"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "Publisher" "GOAT"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "InstallLocation" "$INSTDIR"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "DisplayIcon" "$INSTDIR\\${exeName}"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "UninstallString" "$\\"$INSTDIR\\Uninstall.exe$\\""`,
+    `  WriteRegStr HKCU "${uninstallKey}" "QuietUninstallString" "$\\"$INSTDIR\\Uninstall.exe$\\" /S"`,
+    `  WriteRegDWORD HKCU "${uninstallKey}" "NoModify" 1`,
+    `  WriteRegDWORD HKCU "${uninstallKey}" "NoRepair" 1`,
+  ];
+  // A folder of GOAT files is emptied by the uninstaller inside it, which deletes exactly the files of the version
+  // that wrote it (_?= runs it in place on that folder); files it does not know stay, and so does the folder.
+  const removeWithOwnUninstaller = (dir: string, label: string): string[] => [
+    `  IfFileExists "${dir}\\Uninstall.exe" 0 goat2_${label}_rmdir`,
+    `  ExecWait '"${dir}\\Uninstall.exe" /S _?=${dir}'`,
+    `  Delete "${dir}\\Uninstall.exe"`,
+    `goat2_${label}_rmdir:`,
+    `  Delete "${dir}\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
+    `  RMDir "${dir}"`,
+  ];
+  // A folder beside the install is only touched when an earlier run of this installer marked it as its own.
+  const removeOwnedLeftover = (dir: string, label: string): string[] => [
+    `  IfFileExists "${dir}\\${WINDOWS_UPDATE_FOLDER_MARKER}" 0 goat2_${label}_kept`,
+    ...removeWithOwnUninstaller(dir, label),
+    `goat2_${label}_kept:`,
+  ];
+  const markFolder = (dir: string): string[] => [
+    `  FileOpen $R8 "${dir}\\${WINDOWS_UPDATE_FOLDER_MARKER}" w`,
+    "  FileClose $R8",
+  ];
+  // Every failure path: an older uninstaller run above may have removed the uninstall entry and shortcut of the
+  // install that stays, so they are written again for the version that was installed ($R9), then it exits.
+  const failLines = (label: string, code: number, message: string, cleanup: readonly string[]): string[] => [
+    `goat2_${label}:`,
+    '  SetOutPath "$TEMP"',
+    ...cleanup,
+    `  StrCmp $R9 "" goat2_${label}_exit`,
+    ...registryLines("$R9"),
+    `goat2_${label}_exit:`,
+    `  MessageBox MB_OK|MB_ICONSTOP "${escapeNsisString(message)}" /SD IDOK`,
+    `  SetErrorLevel ${code}`,
+    "  Quit",
+  ];
+  const unchanged = "Your installed version was not changed.";
   return [
     "Unicode True",
     `Name "${appName}"`,
     `OutFile "${outputExePath}"`,
-    `InstallDir "$LOCALAPPDATA\\Programs\\${appName}"`,
+    `InstallDir "${defaultInstallDir}"`,
+    // An update (/S, no /D=) goes where the app is installed, never into a second copy.
+    `InstallDirRegKey HKCU "${uninstallKey}" "InstallLocation"`,
     "RequestExecutionLevel user",
     // Nightly builds use solid zlib (~45s vs ~8.8m for single-threaded solid lzma on hosted Windows runners);
     // stable releases retain solid lzma for smallest installer size.
     params.channel === "stable" ? "SetCompressor /SOLID lzma" : "SetCompressor /SOLID zlib",
     "",
+    // Updates (the desktop updater runs this setup with /S after GOAT quit, apps/desktop/src/updates/
+    // windowsUpdateInstaller.ts) replace the default per-user folder as a whole: the new tree is unpacked beside it,
+    // the old folder is renamed aside (Windows refuses while any file in it is in use), the new one renamed in, and
+    // the old folder is emptied by its own uninstaller. No file of the old version survives, the uninstall list
+    // matches what is installed, and every failure leaves the old install as it was. A folder chosen with /D= may
+    // hold other files and cannot be swapped, so an update over it is refused. Nothing is ever deleted recursively,
+    // and a folder beside the install is only touched when it carries this installer's marker. Exit codes:
+    // 3 unpack failed, 4 a file of the install is in use, 5 the swap failed (old install restored), 6 a folder of an
+    // earlier update is in the way, 7 the old install could not be moved back (it is registered where it now is),
+    // 8 the install is in a custom folder.
     'Section "Install"',
-    '  SetRegView 64',
+    "  SetRegView 64",
+    '  SetOutPath "$TEMP"',
+    `  ReadRegStr $R9 HKCU "${uninstallKey}" "DisplayVersion"`,
+    `  IfFileExists "$INSTDIR\\${exeName}" 0 goat2_fresh`,
+    `  StrCmp "$INSTDIR" "${defaultInstallDir}" goat2_update goat2_custom`,
+    "goat2_fresh:",
     '  SetOutPath "$INSTDIR"',
     `  File /r "${stageDir}\\*.*"`,
     '  WriteUninstaller "$INSTDIR\\Uninstall.exe"',
-    `  CreateShortcut "$SMPROGRAMS\\${appName}.lnk" "$INSTDIR\\${exeName}"`,
-    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "DisplayName" "${appName}"`,
-    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "DisplayVersion" "${version}"`,
-    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "Publisher" "GOAT"`,
-    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "InstallLocation" "$INSTDIR"`,
-    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "DisplayIcon" "$INSTDIR\\${exeName}"`,
-    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "UninstallString" "$\\"$INSTDIR\\Uninstall.exe$\\""`,
-    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "QuietUninstallString" "$\\"$INSTDIR\\Uninstall.exe$\\" /S"`,
-    `  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "NoModify" 1`,
-    `  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "NoRepair" 1`,
+    "  Goto goat2_registry",
+    "goat2_update:",
+    ...removeOwnedLeftover("$INSTDIR.update-new", "clear_new"),
+    ...removeOwnedLeftover("$INSTDIR.update-old", "clear_old"),
+    '  IfFileExists "$INSTDIR.update-new\\*.*" goat2_leftover',
+    '  IfFileExists "$INSTDIR.update-old\\*.*" goat2_leftover',
+    "  ClearErrors",
+    '  SetOutPath "$INSTDIR.update-new"',
+    // The marker and the uninstaller first, so an interrupted unpack leaves a folder the next run can empty.
+    ...markFolder("$INSTDIR.update-new"),
+    '  WriteUninstaller "$INSTDIR.update-new\\Uninstall.exe"',
+    `  File /r "${stageDir}\\*.*"`,
+    "  IfErrors goat2_unpack_failed",
+    // The installer's own working folder must not sit inside either folder being renamed.
+    '  SetOutPath "$TEMP"',
+    // Marks the old folder before it moves aside, so a later run knows it may empty it. Best effort: without the
+    // marker a leftover old folder only stops the next update (exit 6).
+    ...markFolder("$INSTDIR"),
+    "  ClearErrors",
+    '  Rename "$INSTDIR" "$INSTDIR.update-old"',
+    "  IfErrors goat2_in_use",
+    '  Rename "$INSTDIR.update-new" "$INSTDIR"',
+    "  IfErrors goat2_swap_failed",
+    `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
+    ...removeWithOwnUninstaller("$INSTDIR.update-old", "drop_old"),
+    "  Goto goat2_registry",
+    ...failLines(
+      "custom",
+      8,
+      `${params.appName} is installed in a custom folder that an update cannot replace safely. Uninstall it and run this installer again. ${unchanged}`,
+      [],
+    ),
+    ...failLines(
+      "leftover",
+      6,
+      `A folder named "${params.appName}.update-new" or "${params.appName}.update-old" is next to the install folder. Move it away and run this installer again. ${unchanged}`,
+      [],
+    ),
+    ...failLines(
+      "unpack_failed",
+      3,
+      `Could not unpack ${params.appName}. ${unchanged}`,
+      removeWithOwnUninstaller("$INSTDIR.update-new", "unpack_failed_new"),
+    ),
+    ...failLines("in_use", 4, `${params.appName} is still running. Close it and run this installer again. ${unchanged}`, [
+      `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
+      ...removeWithOwnUninstaller("$INSTDIR.update-new", "in_use_new"),
+    ]),
+    "goat2_swap_failed:",
+    "  ClearErrors",
+    '  Rename "$INSTDIR.update-old" "$INSTDIR"',
+    "  IfErrors goat2_restore_failed",
+    ...failLines("swap_restored", 5, `Could not replace ${params.appName}. ${unchanged}`, [
+      `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
+      ...removeWithOwnUninstaller("$INSTDIR.update-new", "swap_failed_new"),
+    ]),
+    // The old app is complete but stuck beside its folder: register it where it is, so the updater (which starts the
+    // app found through InstallLocation) and the Start menu still reach it. The new version stays unpacked beside it.
+    "goat2_restore_failed:",
+    '  StrCpy $INSTDIR "$INSTDIR.update-old"',
+    // It is the registered install now: never a leftover a later run may empty.
+    `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
+    ...failLines(
+      "restore_failed_exit",
+      7,
+      `Could not move ${params.appName} back into its folder. It still works from the folder "${params.appName}.update-old"; reinstall it to move it back.`,
+      [],
+    ),
+    "goat2_registry:",
+    '  SetOutPath "$INSTDIR"',
+    ...registryLines(version),
     "SectionEnd",
     "",
     'Section "Uninstall"',
-    '  SetRegView 64',
+    "  SetRegView 64",
+    // Only the registered install owns the uninstall entry and the shortcut: the updater runs this uninstaller on
+    // a folder beside the install (_?=) and must leave both to the install that stays.
+    `  ReadRegStr $0 HKCU "${uninstallKey}" "InstallLocation"`,
+    '  StrCmp $0 "" goat2_un_owner 0',
+    "  StrCmp $0 $INSTDIR goat2_un_owner goat2_un_files",
+    "goat2_un_owner:",
     `  Delete "$SMPROGRAMS\\${appName}.lnk"`,
+    `  DeleteRegKey HKCU "${uninstallKey}"`,
+    "goat2_un_files:",
     '  Delete "$INSTDIR\\Uninstall.exe"',
+    `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
     ...deleteFileLines,
     ...removeDirLines,
     '  RMDir "$INSTDIR"',
-    `  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}"`,
     "SectionEnd",
     "",
   ].join("\n");

@@ -1144,6 +1144,8 @@ const desktopUpdaterBackend = createDesktopUpdaterBackend({
   },
   openVerifiedArtifact: (filePath) => shell.openPath(filePath),
   quitApp: () => app.quit(),
+  // Windows: the update helper waits for the host this app started (it runs from the install folder).
+  hostProcessId: () => (supervisor.state.mode === "owned" ? supervisor.state.pid : null),
   log,
 });
 const checkMacAccessibilityAccess = (): boolean =>

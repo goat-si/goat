@@ -24,11 +24,17 @@ export interface FakeInPlaceOptions {
   readonly tarExeName?: string;
   /** Linux tarball: whether to include the .sh wrapper. */
   readonly tarWrapper?: boolean;
+  /** Windows: whether the fake PowerShell helper writes its ready marker (default) or never does. */
+  readonly windowsHelper?: "ready" | "silent";
 }
+
+/** PID the fake Windows helper reports. */
+export const FAKE_WINDOWS_HELPER_PID = 4711;
 
 export interface FakeInPlaceDeps extends InPlaceUpdateDeps {
   readonly calls: Array<{ readonly file: string; readonly args: readonly string[] }>;
   readonly spawns: Array<{ readonly file: string; readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv }>;
+  readonly kills: number[];
 }
 
 async function writeFakeApp(appDir: string, options: FakeInPlaceOptions): Promise<void> {
@@ -54,11 +60,13 @@ async function populate(dir: string, options: FakeInPlaceOptions): Promise<void>
 export function makeFakeInPlaceDeps(options: FakeInPlaceOptions = {}): FakeInPlaceDeps {
   const calls: FakeInPlaceDeps["calls"] = [];
   const spawns: FakeInPlaceDeps["spawns"] = [];
+  const kills: number[] = [];
   const ok = (stdout = "", stderr = ""): ExecFileResult => ({ stdout, stderr });
   const isStaged = (path: string) => path.includes("/staging-");
   return {
     calls,
     spawns,
+    kills,
     async execFile(file, args) {
       calls.push({ file, args: [...args] });
       const last = args[args.length - 1] ?? "";
@@ -112,7 +120,16 @@ export function makeFakeInPlaceDeps(options: FakeInPlaceOptions = {}): FakeInPla
     async spawnDetached(file, args, env) {
       if (options.spawnFails === true) throw new Error("spawn EAGAIN");
       spawns.push({ file, args: [...args], env });
+      const readyIndex = args.indexOf("-ReadyPath");
+      if (readyIndex >= 0) {
+        // The Windows helper proves it runs by writing its pid to the ready marker.
+        if (options.windowsHelper !== "silent") await writeFile(args[readyIndex + 1] as string, String(FAKE_WINDOWS_HELPER_PID));
+        return FAKE_WINDOWS_HELPER_PID;
+      }
       return undefined;
+    },
+    killProcess(pid) {
+      kills.push(pid);
     },
   };
 }
