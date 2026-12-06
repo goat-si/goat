@@ -340,6 +340,9 @@ pub(crate) fn check_outside_client_policy(
             | "html.list"
             | "html.render"
             | "bot.notes_read"
+            | "bot.wait_until"
+            | "bot.list_waits"
+            | "bot.cancel_wait"
             | "bot.notes_change"
             | "bot.propose"
             | "bot.proposals"
@@ -1504,6 +1507,18 @@ async fn run_handler(
         }
         "bot.notes_read" => {
             host.bot_notes_read(caller, decode!(args, e, api::BotNotesReadArgs))
+                .await
+        }
+        "bot.wait_until" => {
+            host.bot_wait_until(caller, decode!(args, e, api::BotWaitUntilArgs))
+                .await
+        }
+        "bot.list_waits" => {
+            host.bot_list_waits(caller, decode!(args, e, api::BotListWaitsArgs))
+                .await
+        }
+        "bot.cancel_wait" => {
+            host.bot_cancel_wait(caller, decode!(args, e, api::BotCancelWaitArgs))
                 .await
         }
         "bot.propose" => {
@@ -3280,7 +3295,10 @@ impl Service {
         {
             return result;
         }
-        if e["idempotency"] == "key"
+        // A wait's key lives with its active row, and becomes reusable after it fires or is
+        // cancelled. Generic MCP receipts outlive that row and would replay a stale wait.
+        if path != "bot.wait_until"
+            && e["idempotency"] == "key"
             && let Some(id) = args.get("clientRequestId").and_then(Value::as_str)
         {
             // S3: every answer to a keyed send, a replayed one included, passes the reply inbox (a
@@ -4461,6 +4479,8 @@ mod core_signature_tests {
             "pull_request.link",
             "html.render",
             "bot.notes_change",
+            "bot.wait_until",
+            "bot.cancel_wait",
             "ssh.thread_launch",
             "ssh.host_add",
             "ssh.host_forget",

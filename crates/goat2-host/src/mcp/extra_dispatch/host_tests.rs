@@ -207,6 +207,11 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
             }),
         ),
         (
+            "bot.wait_until",
+            json!({ "condition": { "kind": "file_exists", "path": "/tmp/ready" } }),
+        ),
+        ("bot.cancel_wait", json!({ "waitId": "wait-1" })),
+        (
             "pull_request.link",
             json!({ "url": "https://github.com/org/repo/pull/1" }),
         ),
