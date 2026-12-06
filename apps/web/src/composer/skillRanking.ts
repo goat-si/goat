@@ -287,7 +287,7 @@ export function mergeCatalogAndProviderSkills(
     const displayName = rawSkill.displayName?.trim();
     const description = rawSkill.shortDescription?.trim() || rawSkill.description?.trim();
     const entry: ComposerSkillEntry = {
-      pickBehavior: "provider-text",
+      pickBehavior: "skill-chip",
       name: trimmedName,
       ...(displayName ? { displayName } : {}),
       ...(description ? { description } : {}),
