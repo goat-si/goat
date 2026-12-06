@@ -40,12 +40,20 @@ const { Goat2BrowserHost, goat2RuntimeTabId } = await import("./Goat2BrowserHost
 const { useAgentBrowserSessions, isAgentBrowserTabClosed } = await import("../preview-sessions/agentBrowserSessions.ts");
 const { useRightPanelStore } = await import("../../../rightPanelStore.ts");
 const { GOAT2_ENVIRONMENT_ID } = await import("../environment.ts");
+const {
+  noteExplicitBrowserTakeover,
+  reloadPersonHoldsForTests,
+  usePersonHeldBrowserTabs,
+} = await import("./personHold.ts");
+const { HostProvider } = await import("../../../../host/HostProvider.tsx");
+const { emptyState, emptyThread } = await import("../../../../host/store.ts");
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 afterEach(() => {
   useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
   useRightPanelStore.setState({ byThreadKey: {}, closeRevisionByThreadKey: {} });
+  reloadPersonHoldsForTests();
 });
 
 it("updates useAgentBrowserSessions URL immediately on bridge.onStateChange navigation and closes immediately on close_tab (BD-211)", async () => {
@@ -101,5 +109,62 @@ it("updates useAgentBrowserSessions URL immediately on bridge.onStateChange navi
   } finally {
     await act(async () => root.unmount());
     container.remove();
+  }
+});
+
+it("clears explicitTakeovers and desktop human-takeover latch when a thread is evicted from host state (B-P1-7)", async () => {
+  const prevDesktop = window.goat2Desktop;
+  const setExplicitHumanTakeover = vi.fn().mockResolvedValue(undefined);
+  window.goat2Desktop = {
+    ...(prevDesktop ?? { platform: "darwin", revealWindow: async () => {}, setNotificationBadge: async () => {} }),
+    preview: { setExplicitHumanTakeover } as never,
+  };
+
+  let state = emptyState();
+  state.threads["t-evict"] = emptyThread("t-evict", null);
+  const subs = new Set<() => void>();
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => ({ state, connection: "open" }),
+    subscribe: (fn: () => void) => {
+      subs.add(fn);
+      return () => subs.delete(fn);
+    },
+    subscribeAgentCursor: () => () => undefined,
+    subscribeAgentCursorReset: () => () => undefined,
+    subscribeBrowserOwners: () => () => undefined,
+    watchSettings: () => () => undefined,
+  };
+
+  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-evict"));
+  const runtimeTabId = goat2RuntimeTabId(threadRef, "tab-evict");
+  noteExplicitBrowserTakeover("t-evict", runtimeTabId, true);
+  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[runtimeTabId]).toBe("t-evict");
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null } as never}>
+          <Goat2BrowserHost />
+        </HostProvider>,
+      );
+    });
+
+    // Evict t-evict from host state.threads -> explicitTakeovers & main-process latch both clear.
+    state = emptyState();
+    await act(async () => {
+      for (const fn of subs) fn();
+      await Promise.resolve();
+    });
+
+    expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[runtimeTabId]).toBeUndefined();
+    expect(setExplicitHumanTakeover).toHaveBeenCalledWith(runtimeTabId, false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    window.goat2Desktop = prevDesktop;
   }
 });

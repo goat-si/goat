@@ -112,23 +112,23 @@ export function useExplicitTakeoverTabs(): Readonly<Record<string, string>> {
   return usePersonHeldBrowserTabs((state) => state.explicitTakeovers);
 }
 
+export function setDesktopExplicitHumanTakeover(
+  runtimeTabId: string,
+  active: boolean,
+  onError?: (error: unknown) => void,
+): Promise<void> {
+  const fn = typeof window !== "undefined" ? window.goat2Desktop?.preview?.setExplicitHumanTakeover : undefined;
+  if (typeof fn !== "function") return Promise.resolve();
+  return Promise.resolve(fn(runtimeTabId, active)).catch((error) => {
+    onError?.(error);
+  });
+}
+
 export function clearDesktopExplicitHumanTakeover(
   runtimeTabId: string,
   onError?: (error: unknown) => void,
 ): Promise<void> {
-  const desktopPreview = (
-    typeof window !== "undefined"
-      ? (
-          window as unknown as {
-            goat2Desktop?: { preview?: { setExplicitHumanTakeover?: (tabId: string, active: boolean) => Promise<void> } };
-          }
-        ).goat2Desktop?.preview
-      : undefined
-  );
-  if (typeof desktopPreview?.setExplicitHumanTakeover !== "function") return Promise.resolve();
-  return Promise.resolve(desktopPreview.setExplicitHumanTakeover(runtimeTabId, false)).catch((error) => {
-    onError?.(error);
-  });
+  return setDesktopExplicitHumanTakeover(runtimeTabId, false, onError);
 }
 
 export type HoldReason = "person" | "unknown";

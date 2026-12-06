@@ -56,6 +56,7 @@ import {
   noteExplicitBrowserTakeover,
   notePersonInput,
   releasePersonHolds,
+  usePersonHeldBrowserTabs,
   useTabHold,
 } from "./personHold";
 import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, DEFAULT_BROWSER_WARM_SOFT_CAP, selectWarmBrowserTabIds } from "./browserWarmSet";
@@ -65,6 +66,7 @@ import { closeWithoutReopenRecord, rememberClosedBrowserTabs } from "../rightPan
 import { useClosedViewStore } from "../../../closedViewStore";
 import { getResolvedKeybindings, subscribeResolvedKeybindings } from "../keybindingsStore";
 import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
+import { BrowserPermissionDock } from "./BrowserPermissionDock";
 
 export { goat2RuntimeTabId } from "./browserRuntimeTabId";
 
@@ -102,6 +104,12 @@ function markShown(runtimeTabIds: ReadonlyArray<string>): void {
 }
 
 function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
+  const { explicitTakeovers } = usePersonHeldBrowserTabs.getState();
+  for (const tabId of runtimeTabIds) {
+    if (tabId in explicitTakeovers) {
+      void clearDesktopExplicitHumanTakeover(tabId);
+    }
+  }
   // A closed tab's person hold ends whether or not this window showed it (a hold can come from another window, personHold.ts).
   releasePersonHolds(runtimeTabIds);
   for (const tabId of runtimeTabIds) {
@@ -308,7 +316,9 @@ function useBrowserHostLifetime(): void {
       if (!client) return;
       const threads = client.getSnapshot().state?.threads;
       if (!threads) return;
+      const seenThreads = new Set<string>();
       for (const [tid, threadView] of Object.entries(threads)) {
+        seenThreads.add(tid);
         const hasOpenHandoff = deriveThread(threadView).openRequests.some((req) => req.kind === "handoff");
         if (openHandoffsByThread.get(tid) === true && !hasOpenHandoff) {
           for (const tabId of explicitTakeoverTabIdsForThread(tid)) {
@@ -317,6 +327,15 @@ function useBrowserHostLifetime(): void {
           }
         }
         openHandoffsByThread.set(tid, hasOpenHandoff);
+      }
+      // B-P1-7: Release any explicit browser takeover latch for threads evicted/unsubscribed from host state.
+      for (const trackedTid of [...openHandoffsByThread.keys()]) {
+        if (seenThreads.has(trackedTid)) continue;
+        openHandoffsByThread.delete(trackedTid);
+        for (const tabId of explicitTakeoverTabIdsForThread(trackedTid)) {
+          noteExplicitBrowserTakeover(trackedTid, tabId, false);
+          void clearDesktopExplicitHumanTakeover(tabId);
+        }
       }
     };
     syncHandoffCompletion();
@@ -402,7 +421,13 @@ function useBrowserHostLifetime(): void {
         if (after === before) continue;
         if (after === undefined) {
           const closedThreadRef = parseScopedThreadKey(threadKey);
-          if (closedThreadRef) clearThreadAgentCursors(closedThreadRef.threadId);
+          if (closedThreadRef) {
+            clearThreadAgentCursors(closedThreadRef.threadId);
+            for (const tabId of explicitTakeoverTabIdsForThread(closedThreadRef.threadId)) {
+              noteExplicitBrowserTakeover(closedThreadRef.threadId, tabId, false);
+              void clearDesktopExplicitHumanTakeover(tabId);
+            }
+          }
         }
         const kept = new Set(
           (after?.surfaces ?? []).flatMap((surface) =>
@@ -550,6 +575,7 @@ function Goat2BrowserHostContent() {
   if (!previewBridge) return null;
   return (
     <div className="contents" data-electron-browser-host data-goat2-browser-host>
+        <BrowserPermissionDock />
         {tabs.filter(({ runtimeTabId }) => !hibernated.has(runtimeTabId)).map(({ threadRef, tab, runtimeTabId, viewport, zoomFactor, audioMuted, colorScheme }) => {
           const requestVersion = requests.get(runtimeTabId)?.version ?? 0;
           const canHibernate = () => {

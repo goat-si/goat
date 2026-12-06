@@ -5,7 +5,9 @@ import {
   PREVIEW_FRAME_MAX_WIDTH,
   PREVIEW_FRAME_MIN_INTERVAL_MS,
   type AgentCursorSnapshot,
+  type LiveViewControlState,
   type PreviewFrameEvent,
+  type PreviewFrameSurface,
 } from "@goat2/contracts-rs";
 import type { PreviewSessionFrameEvent } from "@goat/contracts";
 import type { HostClient } from "../../../../host/client.ts";
@@ -88,6 +90,8 @@ export function useDocumentVisible(doc: Document | undefined = typeof document =
 export interface LivePreviewTarget {
   readonly cardId?: string | undefined;
   readonly threadId: string;
+  readonly surface?: PreviewFrameSurface | undefined;
+  readonly tabId?: string | undefined;
   readonly bundleId?: string | undefined;
   readonly target?: string | undefined;
 }
@@ -117,11 +121,15 @@ export function useLiveDesktopFrame(
   const [state, setState] = useState(EMPTY_FRAME_STATE);
   const cardId = target?.cardId;
   const threadId = target?.threadId ?? null;
+  const surface = target?.surface;
+  const tabId = target?.tabId;
   const bundleId = target?.bundleId;
   const label = target?.target;
   const maxWidth = options.maxWidth ?? PREVIEW_FRAME_MAX_WIDTH;
   const frameIntervalMs = options.frameIntervalMs ?? PREVIEW_FRAME_MIN_INTERVAL_MS;
-  const key = target ? `${cardId ?? ""}\0${target.threadId}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}` : null;
+  const key = target
+    ? `${cardId ?? ""}\0${target.threadId}\0${surface ?? ""}\0${tabId ?? ""}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}`
+    : null;
   const subKey = watching && client && threadId && typeof client.subscribePreviewFrames === "function" ? key : null;
 
   // oxlint-disable-next-line goat/react-effect-budget -- subscribes to external host preview_frame WebSocket stream while visible
@@ -131,6 +139,8 @@ export function useLiveDesktopFrame(
     const unsubscribe = client.subscribePreviewFrames(
       {
         threadId,
+        ...(surface === "browser" ? { surface } : {}),
+        ...(surface === "browser" && tabId ? { tabId } : {}),
         ...(bundleId ? { bundleId } : {}),
         ...(label ? { target: label } : {}),
         maxWidth,
@@ -151,7 +161,7 @@ export function useLiveDesktopFrame(
       unsubscribe();
       setState((prev) => (prev.client === client && prev.subKey === subKey ? EMPTY_FRAME_STATE : prev));
     };
-  }, [client, subKey, cardId, threadId, bundleId, label, maxWidth, frameIntervalMs]);
+  }, [client, subKey, cardId, threadId, surface, tabId, bundleId, label, maxWidth, frameIntervalMs]);
 
   return subKey !== null && state.subKey === subKey && state.client === client ? state.event : null;
 }
@@ -316,4 +326,102 @@ export function useObservedCursorTimestamp(snapshot: AgentCursorSnapshot | null)
   }, [snapshot]);
 
   return tracked.snapshot === snapshot ? tracked.observedAt : null;
+}
+
+export interface LiveViewControlTarget {
+  readonly threadId: string;
+  readonly surface: PreviewFrameSurface;
+  readonly tabId?: string | undefined;
+}
+
+interface LiveViewControlBucket {
+  readonly listeners: Set<() => void>;
+  readonly states: Map<string, LiveViewControlState>;
+  readonly subscribe: (listener: () => void) => () => void;
+  offControl: (() => void) | null;
+  offConn: (() => void) | null;
+  lastEpoch: number;
+}
+
+const liveViewBuckets = new WeakMap<HostClient, LiveViewControlBucket>();
+
+function liveViewControlKey(threadId: string, surface: PreviewFrameSurface, tabId?: string): string {
+  return `${threadId}\0${surface}\0${tabId ?? ""}`;
+}
+
+function getLiveViewBucket(client: HostClient): LiveViewControlBucket {
+  let bucket = liveViewBuckets.get(client);
+  if (!bucket) {
+    const created: LiveViewControlBucket = {
+      listeners: new Set(),
+      states: new Map(),
+      offControl: null,
+      offConn: null,
+      lastEpoch: typeof client.getPreviewDisconnectEpoch === "function" ? client.getPreviewDisconnectEpoch() : 0,
+      subscribe: (listener) => {
+        if (typeof client.subscribeLiveViewControl !== "function") return () => undefined;
+        created.listeners.add(listener);
+        if (created.offControl === null) {
+          created.offControl = client.subscribeLiveViewControl((control) => {
+            const controlKey = liveViewControlKey(control.threadId, control.surface, control.tabId);
+            created.states.set(controlKey, control);
+            notifyLiveViewBucket(created);
+          });
+          created.offConn = client.subscribe(() => {
+            const epoch = typeof client.getPreviewDisconnectEpoch === "function" ? client.getPreviewDisconnectEpoch() : 0;
+            const open = client.getSnapshot().connection === "open";
+            if (!open || epoch !== created.lastEpoch) {
+              created.lastEpoch = epoch;
+              if (created.states.size > 0) {
+                created.states.clear();
+                notifyLiveViewBucket(created);
+              }
+            }
+          });
+        }
+        return () => {
+          created.listeners.delete(listener);
+          if (created.listeners.size === 0) {
+            created.offControl?.();
+            created.offConn?.();
+            created.offControl = null;
+            created.offConn = null;
+          }
+        };
+      },
+    };
+    liveViewBuckets.set(client, created);
+    bucket = created;
+  }
+  return bucket;
+}
+
+function notifyLiveViewBucket(bucket: LiveViewControlBucket): void {
+  for (const listener of bucket.listeners) listener();
+}
+
+/**
+ * External-store subscription to authoritative `live_view_control_changed` updates for one
+ * `(threadId, surface, tabId)` target (0 useEffect hooks; resets cleanly on WS disconnect).
+ */
+export function useLiveViewControl(
+  client: HostClient | null,
+  target: LiveViewControlTarget | null,
+): LiveViewControlState | null {
+  const key = target ? liveViewControlKey(target.threadId, target.surface, target.tabId) : null;
+  const subscribe = client && key ? getLiveViewBucket(client).subscribe : noopSubscribe;
+  return useSyncExternalStore(
+    subscribe,
+    () => {
+      if (!client || !key) return null;
+      const bucket = liveViewBuckets.get(client);
+      if (!bucket) return null;
+      return (
+        bucket.states.get(key) ??
+        (target?.tabId ? bucket.states.get(liveViewControlKey(target.threadId, target.surface)) : undefined) ??
+        null
+      );
+    },
+    () => null,
+  );
 }

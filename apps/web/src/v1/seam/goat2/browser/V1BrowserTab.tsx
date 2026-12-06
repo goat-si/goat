@@ -50,6 +50,7 @@ import {
   useGoat2ThreadBrowser,
 } from "../../previewStateStore";
 import { BrowserAgentCursorOverlay } from "./BrowserAgentCursorOverlay";
+import { BrowserDownloadPill } from "./BrowserDownloadPill";
 import { BrowserEnginePill } from "./BrowserEnginePill";
 import { BrowserFindBar } from "./BrowserFindBar";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
@@ -258,6 +259,40 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         .catch(() => undefined);
     }
   };
+  const clearDataInput = {
+    environmentId: threadRef.environmentId,
+    ...(tab?.profileId !== undefined ? { profileId: tab.profileId } : {}),
+  };
+  const handleClearCookies = previewBridge?.clearCookies
+    ? () => {
+        const clearCookies = previewBridge?.clearCookies;
+        if (!clearCookies) return;
+        void Promise.resolve(clearCookies(clearDataInput)).then(
+          () => {
+            toastManager.add({ type: "success", title: t("browser.preview.cookiesCleared") });
+          },
+          (error) => {
+            const detail = error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : String(error);
+            toastManager.add({ type: "error", title: t("browser.preview.clearCookiesFailed"), description: detail });
+          },
+        );
+      }
+    : undefined;
+  const handleClearCache = previewBridge?.clearCache
+    ? () => {
+        const clearCache = previewBridge?.clearCache;
+        if (!clearCache) return;
+        void Promise.resolve(clearCache(clearDataInput)).then(
+          () => {
+            toastManager.add({ type: "success", title: t("browser.preview.cacheCleared") });
+          },
+          (error) => {
+            const detail = error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : String(error);
+            toastManager.add({ type: "error", title: t("browser.preview.clearCacheFailed"), description: detail });
+          },
+        );
+      }
+    : undefined;
   const handleToggleDeviceToolbar = () => {
     if (!runtimeTabId || !tabId) return;
     const target = { threadRef, tabId, runtimeTabId };
@@ -294,8 +329,9 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
       typeof document !== "undefined" && document.documentElement.classList.contains("dark")
         ? "dark"
         : "light";
+    const canSendAnnotation = Boolean(props.onAsk);
     void annotationBridge
-      .startPick(runtimeTabId, { theme, sendEnabled: false })
+      .startPick(runtimeTabId, { theme, sendEnabled: canSendAnnotation })
       .then(() => {
         if (pickSeqRef.current === seq) setPickActive(true);
       })
@@ -340,14 +376,21 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
       }
     };
   }, [annotationBridge, runtimeTabId]);
-  // ratchet-allow react-effect-hooks -- cancels active element picker when the browser tab is hidden or becomes unreachable
+  const canSendAnnotation = Boolean(props.onAsk);
+  // ratchet-allow react-effect-hooks -- cancels active element picker when the browser tab is hidden or becomes unreachable, and syncs sendEnabled while active
   useEffect(() => {
-    if (!pickActive || (visible && !isUnreachable)) return;
-    setPickActive(false);
-    if (annotationBridge && runtimeTabId) {
-      void annotationBridge.cancelPick(runtimeTabId).catch(() => undefined);
+    if (!pickActive) return;
+    if (!visible || isUnreachable) {
+      setPickActive(false);
+      if (annotationBridge && runtimeTabId) {
+        void annotationBridge.cancelPick(runtimeTabId).catch(() => undefined);
+      }
+      return;
     }
-  }, [annotationBridge, isUnreachable, pickActive, runtimeTabId, visible]);
+    if (annotationBridge && runtimeTabId && typeof annotationBridge.setSendEnabled === "function") {
+      void annotationBridge.setSendEnabled(runtimeTabId, canSendAnnotation).catch(() => undefined);
+    }
+  }, [annotationBridge, canSendAnnotation, isUnreachable, pickActive, runtimeTabId, visible]);
 
   const onPreviewAction = useEffectEvent((action: PreviewAction) => {
     switch (action) {
@@ -434,6 +477,8 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     zoomOut: handleZoomOut,
     resetZoom: handleResetZoom,
     toggleAudioMuted: handleToggleAudioMuted,
+    ...(handleClearCookies ? { clearCookies: handleClearCookies } : {}),
+    ...(handleClearCache ? { clearCache: handleClearCache } : {}),
   };
   const moreMenu = previewBridge && tabId ? (
     <PreviewMoreMenu
@@ -462,8 +507,10 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
       {t("browser.ask")}
     </Button>
   ) : null;
-  const trailingActions = moreMenu || ask ? (
+  const downloadsPill = previewBridge?.downloads ? <BrowserDownloadPill /> : null;
+  const trailingActions = downloadsPill || moreMenu || ask ? (
     <>
+      {downloadsPill}
       {moreMenu}
       {ask}
     </>
@@ -537,7 +584,8 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
                   ).then(
                     (res) => {
                       if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-                        reportError((res as { message?: string; code?: string }).message ?? (res as { code?: string }).code ?? "Failed to hand back browser control.");
+                        const err = (res as { error?: { message?: string; reason?: string; code?: string }; message?: string; code?: string });
+                        reportError(err.error?.message ?? err.error?.reason ?? err.error?.code ?? err.message ?? err.code ?? "Failed to hand back browser control.");
                       }
                     },
                     reportError,

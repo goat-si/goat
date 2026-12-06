@@ -675,3 +675,92 @@ it("resumes a paused physical device card via devicePhysicalResume without calli
   });
   expect(resumeComputerUse).not.toHaveBeenCalled();
 });
+
+it("surfaces nested res.error.message when handoff_take_over fails on a browser card", async () => {
+  reloadPersonHoldsForTests();
+  const toastSpy = vi.spyOn(toastManager, "add").mockImplementation(() => "toast-err");
+  const state = emptyState();
+  const now = new Date().toISOString();
+  state.cards["t-err"] = {
+    ...thread_card__example,
+    id: "t-err",
+    title: "Handoff error test",
+    activeRunId: "run-err",
+    status: "running",
+    archivedAt: null,
+    fenced: null,
+    machine: null,
+  } as never;
+  state.threads["t-err"] = {
+    ...emptyThread("t-err", null),
+    lines: [
+      line(1, now, {
+        type: "request.opened",
+        requestId: "ho-err-1",
+        kind: "handoff",
+        summary: "Sign in to continue",
+        runId: "run-err",
+        item: null,
+      } as never),
+    ],
+  };
+  const command = vi.fn().mockResolvedValue({
+    type: "command_result",
+    reqId: "r-1",
+    ok: false,
+    error: { code: "failed_precondition", reason: "handoff_closed", message: "Handoff was already closed on host" },
+  });
+  const snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    watchThread: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+    command,
+    stopComputerUse: vi.fn(),
+    resumeComputerUse: vi.fn(),
+  };
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-err"));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  unmount = () => {
+    act(() => root.unmount());
+    container.remove();
+    useRightPanelStore.getState().removeThread(ref);
+    useAgentBrowserSessions.getState().close("runtime-ho-err");
+    reloadPersonHoldsForTests();
+  };
+
+  await act(async () =>
+    root.render(
+      <HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+        <PreviewSessionStack threadId="t-err" onOpenThread={() => {}} />
+      </HostProvider>,
+    ),
+  );
+  await act(async () =>
+    useAgentBrowserSessions.getState().open({
+      environmentId: GOAT2_ENVIRONMENT_ID,
+      threadId: "t-err",
+      tabId: "tab-ho-err",
+      runtimeTabId: "runtime-ho-err",
+      url: "https://login.example.test/",
+    }),
+  );
+
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('[aria-label="Take over"]')?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(toastSpy).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "error",
+      description: "Handoff was already closed on host",
+    }),
+  );
+});

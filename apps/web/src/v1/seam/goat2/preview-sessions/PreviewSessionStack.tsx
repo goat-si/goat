@@ -35,6 +35,7 @@ import {
   clearDesktopExplicitHumanTakeover,
   explicitTakeoverTabIdsForThread,
   noteExplicitBrowserTakeover,
+  setDesktopExplicitHumanTakeover,
   useExplicitTakeoverTabs,
   useThreadHold,
 } from "../browser/personHold.ts";
@@ -231,6 +232,16 @@ function DesktopSessionInfoButton({
   );
 }
 
+function commandFailureMessage(res: unknown, fallback: string): string {
+  if (!res || typeof res !== "object") return fallback;
+  const record = res as {
+    readonly error?: { readonly message?: string; readonly reason?: string; readonly code?: string };
+    readonly message?: string;
+    readonly code?: string;
+  };
+  return record.error?.message ?? record.error?.reason ?? record.error?.code ?? record.message ?? record.code ?? fallback;
+}
+
 function runtimeTabIdForCard(card: PreviewCard): string | null {
   if (!card.tabId) return null;
   if (card.tabId.startsWith("[")) return card.tabId;
@@ -266,13 +277,30 @@ function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscope
   const threadHold = useThreadHold(browser ? card.threadId : undefined);
   const visible = useDocumentVisible();
   const layoutVersion = useContext(AgentStackLayoutContext);
-  const picture = <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground">{browser ? <Placeholder icon="globe" text={stopped || card.status === "stopped" ? undefined : t("previewSessions.noPreview")} dimmed={stopped || card.status === "stopped"} /> : <TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} stopped={stopped} agentCursor={agentCursor} allowUnscopedCursor={allowUnscopedCursor} /></TimelineThreadContext.Provider>}</div>;
+  const browserFallback = (
+    <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground">
+      <Placeholder icon="globe" text={stopped || card.status === "stopped" ? undefined : t("previewSessions.noPreview")} dimmed={stopped || card.status === "stopped"} />
+    </div>
+  );
+  const picture = (
+    <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground">
+      <TimelineThreadContext.Provider value={card.threadId ?? null}>
+        <PreviewSessionPicture
+          card={card}
+          stopped={stopped}
+          agentCursor={agentCursor}
+          allowUnscopedCursor={allowUnscopedCursor}
+          interactiveLiveView={large}
+        />
+      </TimelineThreadContext.Provider>
+    </div>
+  );
   const mask = !browser ? null : hosted ? (hosted.overlay?.controller === "human" ? "person" : hosted.hold) : card.threadId === undefined ? "unknown" : threadHold;
   if (mask) {
     return <><div data-browser-card-mask={mask} className="flex size-full items-center justify-center overflow-hidden"><Placeholder icon={mask === "person" ? "person" : "lock"} text={t(mask === "person" ? "previewSessions.personInControl" : "previewSessions.ownershipUnknown")} /></div>{controls({ overWebview: false })}</>;
   }
   if (hosted && card.status !== "stopped") {
-    return <NativeBrowserPicture hosted={hosted} live={visible} layoutVersion={`${layoutVersion}|${large ? "large" : "card"}`} controls={controls} fallback={picture} />;
+    return <NativeBrowserPicture hosted={hosted} live={visible} layoutVersion={`${layoutVersion}|${large ? "large" : "card"}`} controls={controls} fallback={browserFallback} />;
   }
   if (card.kind === "device" && onDeviceShieldClick) {
     return <>{picture}<DeviceCardShield onShieldClick={onDeviceShieldClick} />{controls({ overWebview: false })}</>;
@@ -619,13 +647,8 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       if (card.threadId && runtimeTabId) {
         noteExplicitBrowserTakeover(card.threadId, runtimeTabId, true);
       }
-      const desktopPreview = (
-        window as unknown as {
-          goat2Desktop?: { preview?: { setExplicitHumanTakeover?: (tabId: string, active: boolean) => Promise<void> } };
-        }
-      ).goat2Desktop?.preview;
-      if (runtimeTabId && typeof desktopPreview?.setExplicitHumanTakeover === "function") {
-        void Promise.resolve(desktopPreview.setExplicitHumanTakeover(runtimeTabId, true)).catch(reportTakeOverError);
+      if (runtimeTabId) {
+        void setDesktopExplicitHumanTakeover(runtimeTabId, true, reportTakeOverError);
       }
       if (client && card.threadId) {
         const threadView = client.getSnapshot().state.threads[card.threadId];
@@ -636,7 +659,7 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
           ).then(
             (res) => {
               if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-                reportTakeOverError((res as { message?: string; code?: string }).message ?? (res as { code?: string }).code ?? "Failed to take over browser handoff.");
+                reportTakeOverError(commandFailureMessage(res, "Failed to take over browser handoff."));
               }
             },
             reportTakeOverError,
@@ -681,7 +704,7 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       ).then(
         (res) => {
           if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-            reportTakeOverError((res as { message?: string; code?: string }).message ?? (res as { code?: string }).code ?? "Failed to take over desktop handoff.");
+            reportTakeOverError(commandFailureMessage(res, "Failed to take over desktop handoff."));
           }
         },
         reportTakeOverError,
@@ -710,7 +733,7 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
           ).then(
             (res) => {
               if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-                reportResumeError((res as { message?: string; code?: string }).message ?? (res as { code?: string }).code ?? "Failed to hand back browser control.");
+                reportResumeError(commandFailureMessage(res, "Failed to hand back browser control."));
               }
             },
             reportResumeError,

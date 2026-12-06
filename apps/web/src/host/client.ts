@@ -377,10 +377,20 @@ export type PreviewFrameSubscribeInput = {
   readonly threadId: ThreadId;
   /** The thread's machine when the caller knows it (a remote card); otherwise resolved from the thread. */
   readonly machine?: MachineRef | null;
+  /** Live surface to watch (`"desktop"` default when absent, or `"browser"`). */
+  readonly surface?: import("@goat2/contracts-rs").PreviewFrameSurface;
+  /** Optional browser tab id when `surface === "browser"`; absent watches the thread's active tab. */
+  readonly tabId?: import("@goat2/contracts-rs").ScreenRelayTabId;
   readonly bundleId?: string;
   readonly target?: string;
   readonly maxWidth?: number;
   readonly frameIntervalMs?: number;
+};
+export type LiveViewTargetInput = {
+  readonly threadId: ThreadId;
+  readonly machine?: MachineRef | null;
+  readonly surface: import("@goat2/contracts-rs").PreviewFrameSurface;
+  readonly tabId?: import("@goat2/contracts-rs").ScreenRelayTabId;
 };
 type PreviewFrameWatch = PreviewFrameSubscribeInput & {
   subId: string | null;
@@ -553,6 +563,7 @@ export class HostClient {
   private readonly vcsBranchSubs = new Map<string, VcsBranchWatch>();
   private readonly previewFrameWatches = new Set<PreviewFrameWatch>();
   private readonly previewFrameSubs = new Map<string, PreviewFrameWatch>();
+  private readonly liveViewControlListeners = new Set<(control: import("@goat2/contracts-rs").LiveViewControlState) => void>();
   private previewDisconnectEpoch = 0;
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
@@ -1582,6 +1593,10 @@ export class HostClient {
     }
     if (frame.type === "preview_frame") {
       this.previewFrameSubs.get(frame.subId)?.cb(frame.event);
+      return;
+    }
+    if (frame.type === "live_view_control_changed") {
+      this.notifyLiveViewControlListeners(frame.control);
       return;
     }
     if (frame.type === "git_action_progress") {
@@ -3494,6 +3509,8 @@ export class HostClient {
     const watch: PreviewFrameWatch = {
       threadId: target.threadId,
       remoteMachine: target.machine ?? null,
+      ...(input.surface !== undefined ? { surface: input.surface } : {}),
+      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
       ...(input.bundleId !== undefined ? { bundleId: input.bundleId } : {}),
       ...(input.target !== undefined ? { target: input.target } : {}),
       ...(input.maxWidth !== undefined ? { maxWidth: input.maxWidth } : {}),
@@ -3523,10 +3540,109 @@ export class HostClient {
       subId,
       threadId: watch.threadId,
       ...(watch.remoteMachine ? { machine: watch.remoteMachine } : {}),
+      ...(watch.surface !== undefined ? { surface: watch.surface } : {}),
+      ...(watch.tabId !== undefined ? { tabId: watch.tabId } : {}),
       ...(watch.bundleId !== undefined ? { bundleId: watch.bundleId } : {}),
       ...(watch.target !== undefined ? { target: watch.target } : {}),
       ...(watch.maxWidth !== undefined ? { maxWidth: watch.maxWidth } : {}),
       ...(watch.frameIntervalMs !== undefined ? { frameIntervalMs: watch.frameIntervalMs } : {}),
+    });
+  }
+  /** Subscribe to authoritative `live_view_control_changed` updates pushed by the host. */
+  subscribeLiveViewControl(
+    cb: (control: import("@goat2/contracts-rs").LiveViewControlState) => void,
+  ): () => void {
+    this.liveViewControlListeners.add(cb);
+    return () => {
+      this.liveViewControlListeners.delete(cb);
+    };
+  }
+  private notifyLiveViewControlListeners(control: import("@goat2/contracts-rs").LiveViewControlState): void {
+    for (const cb of this.liveViewControlListeners) {
+      try { cb(control); }
+      catch (error) { console.error("live_view_control_changed listener threw:", error); }
+    }
+  }
+  /** Explicitly take interactive control of a live-view desktop or browser surface. */
+  async liveViewTakeControl(input: LiveViewTargetInput): Promise<CommandResult> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
+    const result = await this.command({
+      type: "live_view_take_control",
+      threadId: target.threadId,
+      ...(target.machine ? { machine: target.machine } : {}),
+      surface: input.surface,
+      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
+    });
+    if (result.ok && result.value?.liveViewControl) {
+      this.notifyLiveViewControlListeners(result.value.liveViewControl);
+    }
+    return result;
+  }
+  /** Release interactive control of a live-view desktop or browser surface ("Give back"). */
+  async liveViewReleaseControl(input: LiveViewTargetInput): Promise<CommandResult> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
+    const result = await this.command({
+      type: "live_view_release_control",
+      threadId: target.threadId,
+      ...(target.machine ? { machine: target.machine } : {}),
+      surface: input.surface,
+      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
+    });
+    if (result.ok && result.value?.liveViewControl) {
+      this.notifyLiveViewControlListeners(result.value.liveViewControl);
+    }
+    return result;
+  }
+  /** Dispatch one interactive mouse/wheel/key/text/history/reload event while holding live-view control. */
+  liveViewInput(
+    input: LiveViewTargetInput & { readonly event: import("@goat2/contracts-rs").LiveViewInputEvent },
+  ): Promise<CommandResult> {
+    const reqId = newId();
+    if (this.snapshot.connection !== "open") {
+      return Promise.resolve({
+        type: "command_result",
+        reqId,
+        ok: false,
+        error: {
+          code: "unavailable",
+          reason: "disconnected",
+          message: "Lost the connection to the host before it answered.",
+          retryable: true,
+        },
+      });
+    }
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
+    return new Promise<CommandResult>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.pending.delete(reqId)) return;
+        this.pendingReadOnly.delete(reqId);
+        resolve({
+          type: "command_result",
+          reqId,
+          ok: false,
+          error: {
+            code: "timeout",
+            reason: "client_timeout",
+            message: "Timed out waiting for live view input acknowledgement.",
+            retryable: true,
+          },
+        });
+      }, this.commandTimeoutMs);
+      this.pendingReadOnly.add(reqId);
+      this.pending.set(reqId, (result) => {
+        clearTimeout(timer);
+        this.pendingReadOnly.delete(reqId);
+        resolve(result);
+      });
+      this.send({
+        type: "live_view_input",
+        reqId,
+        threadId: target.threadId,
+        ...(target.machine ? { machine: target.machine } : {}),
+        surface: input.surface,
+        ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
+        event: input.event,
+      });
     });
   }
   /** The host's live pressure, disk and run admission (host_status); the latest frame is replayed, null while unknown. */

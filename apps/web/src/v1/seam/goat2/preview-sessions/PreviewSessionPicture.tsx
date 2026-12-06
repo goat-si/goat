@@ -1,12 +1,22 @@
 // Adapted from GOAT 1 PreviewSessionThumbnail.tsx:49-97,171-296 @916b5ccc1b2.
-import { type ReactNode, useEffect, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  useEffect,
+  useState,
+} from "react";
 import type { AssetResource } from "@goat/contracts";
 import {
   PREVIEW_FRAME_STALE_MS,
+  type LiveViewInputEvent,
+  type LiveViewMouseButton,
   type PreviewFrameEvent,
   type PreviewFrameNoPicture,
+  type PreviewFrameSurface,
 } from "@goat2/contracts-rs";
 import { GlobeIcon, LockIcon, MonitorIcon, MousePointerClickIcon, SmartphoneIcon } from "../../../components/solar/index.tsx";
+import { toastManager } from "../../../components/ui/toast";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useAssetUrls } from "../../assets/assetUrls.ts";
@@ -21,6 +31,7 @@ import {
   useDocumentVisible,
   useHostConnectionEpoch,
   useLiveDesktopFrame,
+  useLiveViewControl,
   wasPreviewCardDisconnected,
   wasPreviewCardPrivate,
 } from "./livePictureSource.ts";
@@ -104,6 +115,43 @@ export function Placeholder({ icon, text, dimmed }: { readonly icon: keyof typeo
   );
 }
 
+function mouseButtonFromIndex(button: number): LiveViewMouseButton {
+  if (button === 1) return "middle";
+  if (button === 2) return "right";
+  return "left";
+}
+
+function modifiersBitmask(event: {
+  readonly shiftKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly metaKey: boolean;
+}): number {
+  return (
+    (event.altKey ? 1 : 0) |
+    (event.ctrlKey ? 2 : 0) |
+    (event.metaKey ? 4 : 0) |
+    (event.shiftKey ? 8 : 0)
+  );
+}
+
+function scaleClientPoint(
+  el: HTMLElement,
+  clientX: number,
+  clientY: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): { readonly x: number; readonly y: number } {
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+  const rx = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  const ry = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+  return {
+    x: Math.round(rx * viewportWidth),
+    y: Math.round(ry * viewportHeight),
+  };
+}
+
 /**
  * `agentCursor`: draw the card's run's app cursor over the live picture (v1 PreviewSessionThumbnail.tsx:262-268).
  * Pairs `frame.cursorState` / `frame.cursor` directly when carried on the frame, or falls back to the window-scoped
@@ -114,21 +162,45 @@ export function PreviewSessionPicture({
   stopped = false,
   agentCursor = false,
   allowUnscopedCursor = true,
+  interactiveLiveView = false,
 }: {
   readonly card: PreviewCard;
   readonly stopped?: boolean;
   readonly agentCursor?: boolean;
   readonly allowUnscopedCursor?: boolean;
+  readonly interactiveLiveView?: boolean;
 }) {
   const t = useWebT();
   const client = useOptionalHostClient();
   const visible = useDocumentVisible();
   const isStopped = stopped || card.status === "stopped";
-  const watching = card.kind === "desktop" && Boolean(card.threadId) && visible && !isStopped;
-  const liveTarget = card.kind === "desktop" && card.threadId
-    ? { cardId: card.id, threadId: card.threadId, ...(card.bundleId ? { bundleId: card.bundleId } : {}), target: card.target }
+  const surface: PreviewFrameSurface | null =
+    card.kind === "desktop" ? "desktop" : card.kind === "browser" ? "browser" : null;
+  const watching = surface !== null && Boolean(card.threadId) && visible && !isStopped;
+  const liveTarget = surface !== null && card.threadId
+    ? {
+        cardId: card.id,
+        threadId: card.threadId,
+        ...(surface === "browser" ? { surface } : {}),
+        ...(surface === "browser" && card.tabId ? { tabId: card.tabId } : {}),
+        ...(card.bundleId ? { bundleId: card.bundleId } : {}),
+        target: card.target,
+      }
     : null;
   const event = useLiveDesktopFrame(client, liveTarget, watching);
+  const liveControlTarget =
+    interactiveLiveView && surface !== null && card.threadId
+      ? {
+          threadId: card.threadId,
+          surface,
+          ...(surface === "browser" && card.tabId ? { tabId: card.tabId } : {}),
+        }
+      : null;
+  const liveControl = useLiveViewControl(client, liveControlTarget);
+  const inLiveControl = Boolean(
+    liveControlTarget && liveControl?.controller === "you" && liveControl.canOperate && !isStopped,
+  );
+  const [controlBusy, setControlBusy] = useState(false);
 
   const connectionEpoch = useHostConnectionEpoch(client);
   const colon = connectionEpoch.indexOf(":");
@@ -210,29 +282,185 @@ export function PreviewSessionPicture({
 
   const shownLive = liveNow ?? (isStopped ? nextLastLive : null);
   if (shownLive) {
+    const viewportWidth = liveControl?.viewportWidth ?? liveFrame?.width ?? 1280;
+    const viewportHeight = liveControl?.viewportHeight ?? liveFrame?.height ?? 800;
+    const canToggleLiveControl = Boolean(
+      interactiveLiveView &&
+        !isStopped &&
+        liveControlTarget &&
+        client &&
+        typeof client.liveViewTakeControl === "function" &&
+        typeof client.liveViewReleaseControl === "function",
+    );
+
+    const reportLiveControlError = (title: string, error: unknown) => {
+      const detail = error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : String(error);
+      toastManager.add({ type: "error", title, description: detail });
+    };
+
+    const handleTakeLiveControl = () => {
+      if (!client || !liveControlTarget || controlBusy) return;
+      setControlBusy(true);
+      void Promise.resolve(client.liveViewTakeControl(liveControlTarget))
+        .then((res) => {
+          if (!res.ok) {
+            reportLiveControlError(
+              t("previewSessions.liveView.takeControl"),
+              res.error?.message ?? res.error?.reason ?? res.error?.code ?? "Failed to take live view control.",
+            );
+          }
+        }, (error) => reportLiveControlError(t("previewSessions.liveView.takeControl"), error))
+        .finally(() => setControlBusy(false));
+    };
+
+    const handleReleaseLiveControl = () => {
+      if (!client || !liveControlTarget || controlBusy) return;
+      setControlBusy(true);
+      void Promise.resolve(client.liveViewReleaseControl(liveControlTarget))
+        .then((res) => {
+          if (!res.ok) {
+            reportLiveControlError(
+              t("previewSessions.liveView.giveBack"),
+              res.error?.message ?? res.error?.reason ?? res.error?.code ?? "Failed to release live view control.",
+            );
+          }
+        }, (error) => reportLiveControlError(t("previewSessions.liveView.giveBack"), error))
+        .finally(() => setControlBusy(false));
+    };
+
+    const sendLiveInput = (inputEvent: LiveViewInputEvent) => {
+      if (!inLiveControl || !client || !liveControlTarget || typeof client.liveViewInput !== "function") return;
+      void Promise.resolve(client.liveViewInput({ ...liveControlTarget, event: inputEvent })).catch(() => undefined);
+    };
+
+    const dispatchPointer = (action: "down" | "move" | "up", pointerEvent: ReactPointerEvent<HTMLDivElement>) => {
+      if (!inLiveControl) return;
+      if (action === "down") {
+        pointerEvent.currentTarget.focus();
+      }
+      const { x, y } = scaleClientPoint(
+        pointerEvent.currentTarget,
+        pointerEvent.clientX,
+        pointerEvent.clientY,
+        viewportWidth,
+        viewportHeight,
+      );
+      sendLiveInput({
+        type: "mouse",
+        action,
+        x,
+        y,
+        button: mouseButtonFromIndex(pointerEvent.button),
+        buttons: pointerEvent.buttons,
+        clickCount: action === "down" ? Math.max(1, pointerEvent.detail) : 0,
+        modifiers: modifiersBitmask(pointerEvent),
+      });
+    };
+
+    const dispatchKey = (action: "down" | "up", keyEvent: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (!inLiveControl) return;
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      sendLiveInput({
+        type: "key",
+        action,
+        key: keyEvent.key,
+        code: keyEvent.code,
+        ...(typeof keyEvent.keyCode === "number" && keyEvent.keyCode > 0 ? { keyCode: keyEvent.keyCode } : {}),
+        ...(action === "down" && keyEvent.key.length === 1 ? { text: keyEvent.key } : {}),
+        modifiers: modifiersBitmask(keyEvent),
+      });
+    };
+
+    // React 19 ref cleanup registers a non-passive wheel listener while in live control (0 useEffect hooks).
+    const attachLiveWheelRef = (node: HTMLDivElement | null) => {
+      if (!node || !inLiveControl) return;
+      const onWheel = (wheelEvent: WheelEvent) => {
+        wheelEvent.preventDefault();
+        wheelEvent.stopPropagation();
+        const { x, y } = scaleClientPoint(node, wheelEvent.clientX, wheelEvent.clientY, viewportWidth, viewportHeight);
+        sendLiveInput({
+          type: "wheel",
+          x,
+          y,
+          deltaX: Math.round(wheelEvent.deltaX),
+          deltaY: Math.round(wheelEvent.deltaY),
+          modifiers: modifiersBitmask(wheelEvent),
+        });
+      };
+      node.addEventListener("wheel", onWheel, { passive: false });
+      return () => {
+        node.removeEventListener("wheel", onWheel);
+      };
+    };
+
     return (
       <div className="relative size-full">
         <FittedScreen aspect={shownLive.aspect}>
-          <img
-            src={shownLive.src}
-            alt={card.target}
-            data-live-frame="true"
-            className={`size-full object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
-          />
-          {agentCursor &&
-          liveNow !== null &&
-          !isStopped &&
-          card.kind === "desktop" &&
-          card.threadId &&
-          (card.runId || liveFrame?.cursorState || liveFrame?.cursor) ? (
-            <AppPictureAgentCursor
-              threadId={card.threadId}
-              runId={card.runId ?? ""}
-              frame={liveFrame}
-              allowUnscopedFallback={allowUnscopedCursor && Boolean(card.runId)}
+          <div
+            ref={attachLiveWheelRef}
+            tabIndex={inLiveControl ? 0 : undefined}
+            data-live-view-interactive={inLiveControl ? "true" : undefined}
+            className={`relative size-full outline-none ${inLiveControl ? "cursor-crosshair" : ""}`}
+            onPointerDown={inLiveControl ? (ev) => dispatchPointer("down", ev) : undefined}
+            onPointerMove={inLiveControl ? (ev) => dispatchPointer("move", ev) : undefined}
+            onPointerUp={inLiveControl ? (ev) => dispatchPointer("up", ev) : undefined}
+            onKeyDown={inLiveControl ? (ev) => dispatchKey("down", ev) : undefined}
+            onKeyUp={inLiveControl ? (ev) => dispatchKey("up", ev) : undefined}
+          >
+            <img
+              src={shownLive.src}
+              alt={card.target}
+              data-live-frame="true"
+              draggable={false}
+              className={`size-full select-none object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
             />
-          ) : null}
+            {agentCursor &&
+            liveNow !== null &&
+            !isStopped &&
+            card.kind === "desktop" &&
+            card.threadId &&
+            (card.runId || liveFrame?.cursorState || liveFrame?.cursor) ? (
+              <AppPictureAgentCursor
+                threadId={card.threadId}
+                runId={card.runId ?? ""}
+                frame={liveFrame}
+                allowUnscopedFallback={allowUnscopedCursor && Boolean(card.runId)}
+              />
+            ) : null}
+          </div>
         </FittedScreen>
+        {canToggleLiveControl ? (
+          <div className="pointer-events-none absolute top-2 left-10 z-10 flex items-center gap-1.5">
+            {inLiveControl ? (
+              <button
+                type="button"
+                disabled={controlBusy}
+                data-live-view-release-control=""
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  handleReleaseLiveControl();
+                }}
+                className="pointer-events-auto flex h-6 items-center gap-1 rounded-full bg-black/75 px-2.5 text-[11px] font-medium text-white shadow-sm ring-1 ring-inset ring-white/15 backdrop-blur-md transition-colors hover:bg-black/90 disabled:opacity-50"
+              >
+                {t("previewSessions.liveView.giveBack")}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={controlBusy}
+                data-live-view-take-control=""
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  handleTakeLiveControl();
+                }}
+                className="pointer-events-auto flex h-6 items-center gap-1 rounded-full bg-black/70 px-2.5 text-[11px] font-medium text-white/95 shadow-sm ring-1 ring-inset ring-white/15 backdrop-blur-md transition-colors hover:bg-black/85 disabled:opacity-50"
+              >
+                {t("previewSessions.liveView.takeControl")}
+              </button>
+            )}
+          </div>
+        ) : null}
         {stale ? (
           <span
             data-live-frame-stale="true"
@@ -251,8 +479,9 @@ export function PreviewSessionPicture({
   }
 
   // Once a card has been private or its live WebSocket tore down, never fall back to a stale
-  // screen-cell image until a fresh non-private live frame arrives.
-  if (!nextHadPrivate && !nextDisconnected && fallbackSrc) {
+  // screen-cell image until a fresh non-private live frame arrives. Browser cards never fall back
+  // to an unverified static screenshot when live frames are absent.
+  if (card.kind !== "browser" && !nextHadPrivate && !nextDisconnected && fallbackSrc) {
     return (
       <img
         src={fallbackSrc}

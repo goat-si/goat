@@ -3,6 +3,7 @@
 // across contextBridge, and folds private-content events into the recording input stream.
 import {
   type DesktopPreviewBridge,
+  type DesktopPreviewColorScheme,
   type DesktopPreviewFindBridge,
   type DesktopPreviewWebviewConfig,
   type PreviewAnnotationPayload,
@@ -105,7 +106,48 @@ export type Goat2PreviewBridge = Pick<
     readonly permissions?: Goat2PreviewPermissionsBridge;
     /** Element picker & page annotation capture bridge (S2-15). */
     readonly annotation?: Goat2PreviewAnnotationBridge;
+    /** Active & recent browser downloads bridge. */
+    readonly downloads?: Goat2PreviewDownloadsBridge;
+    /** Clear cookies for the active browser partition/profile. */
+    readonly clearCookies?: (input?: Goat2PreviewClearDataInput) => Promise<void>;
+    /** Clear HTTP cache for the active browser partition/profile. */
+    readonly clearCache?: (input?: Goat2PreviewClearDataInput) => Promise<void>;
+    /** Latch or release explicit human takeover of an agent browser tab in desktop main. */
+    readonly setExplicitHumanTakeover?: (tabId: string, active: boolean) => Promise<void>;
+    /** Optional color scheme override for hosted preview tabs. */
+    readonly setColorScheme?: (
+      tabId: string,
+      colorScheme: DesktopPreviewColorScheme,
+    ) => Promise<void>;
   };
+
+export type Goat2PreviewDownloadState = "progressing" | "completed" | "cancelled" | "interrupted";
+
+export interface Goat2PreviewDownloadRecord {
+  readonly id: string;
+  readonly url: string;
+  readonly filename: string;
+  readonly mimeType: string;
+  readonly savePath: string;
+  readonly totalBytes: number;
+  readonly receivedBytes: number;
+  readonly state: Goat2PreviewDownloadState;
+  readonly startedAt: number;
+  readonly completedAt: number | null;
+  readonly webContentsId: number | null;
+}
+
+export interface Goat2PreviewDownloadsBridge {
+  readonly list: () => Promise<ReadonlyArray<Goat2PreviewDownloadRecord>>;
+  readonly cancel: (downloadId: string) => Promise<boolean>;
+  readonly onUpdate: (listener: (record: Goat2PreviewDownloadRecord) => void) => () => void;
+}
+
+export interface Goat2PreviewClearDataInput {
+  readonly environmentId?: string | undefined;
+  readonly profileId?: string | undefined;
+  readonly incognito?: boolean | undefined;
+}
 
 export type Goat2PreviewAnnotationThemeMode = "light" | "dark";
 

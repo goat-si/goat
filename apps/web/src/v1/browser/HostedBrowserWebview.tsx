@@ -139,12 +139,12 @@ export function HostedBrowserWebview(props: {
   }, [clientSettingsHydrated, runtimeTabId, serverDriven, tabId, threadRef.threadId]);
 
   useEffect(() => {
-    const bridge = window.desktopBridge?.preview;
-    if (!bridge || serverColorScheme === undefined) return;
-    withDesktopTab(runtimeTabId, () => bridge.setColorScheme(runtimeTabId, serverColorScheme));
+    const setColorScheme = previewBridge?.setColorScheme;
+    if (!setColorScheme || serverColorScheme === undefined) return;
+    withDesktopTab(runtimeTabId, () => setColorScheme(runtimeTabId, serverColorScheme));
   }, [runtimeTabId, serverColorScheme]);
   useEffect(() => {
-    const bridge = window.desktopBridge?.preview;
+    const bridge = previewBridge;
     if (!bridge || serverZoomFactor === undefined) return;
     withDesktopTab(runtimeTabId, () => bridge.setZoomFactor(runtimeTabId, serverZoomFactor));
   }, [runtimeTabId, serverZoomFactor]);
@@ -465,7 +465,7 @@ export function HostedBrowserWebview(props: {
 
   // oxlint-disable-next-line goat/react-effect-budget -- Report the mounted webview's visibility to the desktop host.
   useEffect(() => {
-    const bridge = window.desktopBridge?.preview;
+    const bridge = previewBridge;
     if (!clientSettingsHydrated || !bridge || !serverDriven) return;
     withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, shown));
     return () => withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, false));
@@ -474,7 +474,7 @@ export function HostedBrowserWebview(props: {
   const fullDetail = backgroundActivity || pictureInPicture || recordingActive;
   // oxlint-disable-next-line goat/react-effect-budget -- A screenshot waits for the registered guest's full-detail compositor frame.
   useEffect(() => {
-    const report = window.desktopBridge?.preview?.setCaptureDrawn;
+    const report = previewBridge?.setCaptureDrawn;
     if (!clientSettingsHydrated || !serverDriven || registeredGuestId === null || !report) return;
     const send = (drawn: boolean) =>
       withDesktopTab(runtimeTabId, () => report(runtimeTabId, registeredGuestId, drawn));
