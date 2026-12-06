@@ -582,4 +582,89 @@ impl AssetService {
         }
         Err(AssetError::Outside)
     }
+
+    /// Returns `true` iff `viewed_path` can actually be served for `thread_id` via either
+    /// thread-owned media ([Self::open_thread_media_file]) or the thread's workspace asset route
+    /// (`workspace_asset_url` on a workspace-relative or lexically workspace-contained path).
+    ///
+    /// Used during tool-output image ingestion so unserveable or missing `viewedImagePath` values
+    /// (e.g. transient `/tmp/...` screenshots outside the workspace) fall back to persisting the
+    /// inline Base64 bytes into `threads/<id>/blobs/` instead of dropping the image.
+    pub fn can_serve_viewed_image_path(&self, thread_id: &ThreadId, viewed_path: &str) -> bool {
+        use super::content_type_for_path;
+        use std::path::{Component, Path};
+
+        let trimmed = viewed_path.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().any(char::is_control)
+            || trimmed.contains(['\r', '\n'])
+        {
+            return false;
+        }
+        if self.open_thread_media_file(thread_id, trimmed).is_ok() {
+            return true;
+        }
+        // Client workspace asset URL minting never expands `~` and rejects any `..` segment.
+        if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+            return false;
+        }
+        let path = Path::new(trimmed);
+        if path.components().any(|c| matches!(c, Component::ParentDir)) {
+            return false;
+        }
+        let Some(card) = self.store.card(thread_id) else {
+            return false;
+        };
+        let cwd = card.resolved_cwd();
+        if cwd.is_empty() {
+            return false;
+        }
+        let relative = if path.is_absolute() {
+            if trimmed.starts_with("\\\\")
+                || trimmed.starts_with("//")
+                || trimmed.starts_with("\\/")
+                || trimmed.starts_with("/\\")
+            {
+                return false;
+            }
+            let Ok(root) = crate::files::paths::normalize_root(cwd) else {
+                return false;
+            };
+            let lexical = crate::files::paths::lexical(path);
+            let Ok(stripped) = lexical.strip_prefix(&root) else {
+                return false;
+            };
+            let rel: Vec<String> = stripped
+                .components()
+                .filter_map(|c| match c {
+                    Component::Normal(s) => s.to_str().map(str::to_owned),
+                    _ => None,
+                })
+                .collect();
+            if rel.is_empty() {
+                return false;
+            }
+            rel.join("/")
+        } else {
+            trimmed.to_owned()
+        };
+        let Ok(resolved) =
+            crate::files::file_io::resolve_asset_file(cwd, &relative, self.internal_dir.as_deref())
+        else {
+            return false;
+        };
+        if !std::fs::metadata(&resolved).is_ok_and(|m| m.is_file() && m.len() > 0) {
+            return false;
+        }
+        matches!(
+            content_type_for_path(&resolved),
+            "image/png"
+                | "image/jpeg"
+                | "image/gif"
+                | "image/webp"
+                | "image/avif"
+                | "image/bmp"
+                | "image/apng"
+        )
+    }
 }

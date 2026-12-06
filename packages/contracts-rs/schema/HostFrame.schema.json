@@ -461,7 +461,7 @@
       "type": "object"
     },
     "AssetUrl": {
-      "description": "v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`): a same-origin path on the host's\n127.0.0.1 port with a signed token. Re-mint before `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).",
+      "description": "v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`, optional `imageDimensions` and\n`fileRevision`): a same-origin path on the host's 127.0.0.1 port with a signed token. Re-mint\nbefore `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).",
       "properties": {
         "expiresAt": {
           "description": "Unix time in milliseconds.",
@@ -469,6 +469,24 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "fileRevision": {
+          "description": "Strong file revision token (inode/size/mtime) for cache-busting edited assets.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "imageDimensions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageDimensions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Sniffed natural pixel dimensions (EXIF orientation applied for JPEG); omitted for non-images."
         },
         "relativeUrl": {
           "type": "string"
@@ -7486,6 +7504,28 @@
         "nativeTurnIds",
         "nativeItemIds",
         "nativeRequestIds"
+      ],
+      "type": "object"
+    },
+    "ImageDimensions": {
+      "description": "Natural pixel dimensions of an image asset, sniffed from the image header on mint (v1\n`AssetImageDimensions`).",
+      "properties": {
+        "height": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height"
       ],
       "type": "object"
     },

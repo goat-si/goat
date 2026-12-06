@@ -115,6 +115,10 @@ fn typescript_output_has_the_wire_shape() {
         ts("LogLine").contains("seq: number"),
         "u64 must be number, not bigint"
     );
+    assert!(ts("AssetUrl").contains("imageDimensions?: ImageDimensions"));
+    assert!(ts("AssetUrl").contains("fileRevision?: string"));
+    assert!(ts("ImageDimensions").contains("width: number"));
+    assert!(ts("ImageDimensions").contains("height: number"));
     let limits = &files[&format!("{TS_DIR}/limits.ts")];
     assert!(limits.contains("export const MAX_SAFE_WIRE_INTEGER = 9007199254740991;"));
     assert!(limits.contains("\"input.changed\""));

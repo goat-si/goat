@@ -301,6 +301,7 @@ export type * from "./HostSettingsFile.ts";
 export type * from "./HtmlRenderReference.ts";
 export type * from "./IdentityAccountMode.ts";
 export type * from "./IdentityCapabilities.ts";
+export type * from "./ImageDimensions.ts";
 export type * from "./InboxPart.ts";
 export type * from "./InboxUnreadable.ts";
 export type * from "./InheritedHistory.ts";
