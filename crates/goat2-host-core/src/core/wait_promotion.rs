@@ -1,0 +1,131 @@
+//! Signals that release waits when a person queues a new bot input.
+
+use std::collections::HashMap;
+
+use goat2_contracts::{InputId, RunId, ThreadId};
+use tokio::sync::oneshot;
+
+use super::Host;
+
+#[derive(Clone, Debug)]
+pub(crate) enum PromotionReason {
+    QueuedFollowUp,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PromotionSignal {
+    pub reason: PromotionReason,
+    pub trigger_input_id: InputId,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // Additional wait kinds are wired by the follow-on slice.
+pub(crate) enum InflightWaitKind {
+    Child,
+    RunEnd,
+    Reply,
+    RemoteReply,
+    StartWait,
+}
+
+struct RegisteredWait {
+    id: u64,
+    run_id: RunId,
+    _kind: InflightWaitKind,
+    tx: oneshot::Sender<PromotionSignal>,
+}
+
+#[derive(Default)]
+pub(crate) struct WaitPromotionHub {
+    next_id: u64,
+    by_caller: HashMap<ThreadId, Vec<RegisteredWait>>,
+}
+
+pub(crate) struct InflightWaitGuard {
+    host: Host,
+    caller: ThreadId,
+    id: u64,
+}
+
+impl Drop for InflightWaitGuard {
+    fn drop(&mut self) {
+        let mut hub = self
+            .host
+            .inner
+            .inflight_waits
+            .lock()
+            .expect("inflight_waits");
+        if let Some(waits) = hub.by_caller.get_mut(&self.caller) {
+            waits.retain(|wait| wait.id != self.id);
+            if waits.is_empty() {
+                hub.by_caller.remove(&self.caller);
+            }
+        }
+    }
+}
+
+impl Host {
+    pub(crate) fn register_inflight_wait(
+        &self,
+        caller: &ThreadId,
+        run: &RunId,
+        kind: InflightWaitKind,
+    ) -> (InflightWaitGuard, oneshot::Receiver<PromotionSignal>) {
+        let (tx, rx) = oneshot::channel();
+        let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
+        let id = hub.next_id;
+        hub.next_id = hub.next_id.checked_add(1).expect("wait id overflow");
+        hub.by_caller
+            .entry(caller.clone())
+            .or_default()
+            .push(RegisteredWait {
+                id,
+                run_id: run.clone(),
+                _kind: kind,
+                tx,
+            });
+        (
+            InflightWaitGuard {
+                host: self.clone(),
+                caller: caller.clone(),
+                id,
+            },
+            rx,
+        )
+    }
+
+    pub(crate) fn promote_inflight_waits(
+        &self,
+        caller: &ThreadId,
+        run: &RunId,
+        input_id: InputId,
+    ) -> usize {
+        let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
+        let Some(waits) = hub.by_caller.get_mut(caller) else {
+            return 0;
+        };
+        let mut promoted = 0;
+        waits.retain_mut(|wait| {
+            if &wait.run_id != run {
+                return true;
+            }
+            // Move the sender out without sending to waits belonging to another run.
+            let (placeholder, _) = oneshot::channel();
+            let sender = std::mem::replace(&mut wait.tx, placeholder);
+            if sender
+                .send(PromotionSignal {
+                    reason: PromotionReason::QueuedFollowUp,
+                    trigger_input_id: input_id.clone(),
+                })
+                .is_ok()
+            {
+                promoted += 1;
+            }
+            false
+        });
+        if waits.is_empty() {
+            hub.by_caller.remove(caller);
+        }
+        promoted
+    }
+}

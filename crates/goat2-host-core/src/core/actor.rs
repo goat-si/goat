@@ -4231,6 +4231,16 @@ impl Actor {
         }
         self.starts_admitted |= starts_run;
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
+        if card.kind == ThreadKind::Bot
+            && input.from.is_human()
+            && accepted.created_by != Some(goat2_contracts::Actor::Agent)
+            && matches!(mode, InputMode::Steer | InputMode::Followup)
+            && let Phase::Running(run) = &self.phase
+            && !run.stopping
+        {
+            self.host
+                .promote_inflight_waits(&self.id, &run.run_id, input_id.clone());
+        }
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
             created_by: accepted.created_by.clone(),

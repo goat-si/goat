@@ -46,6 +46,7 @@ pub mod settle;
 pub(crate) mod side_chat;
 mod stop_agents;
 pub(crate) mod tool_images;
+pub(crate) mod wait_promotion;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -1010,6 +1011,7 @@ pub struct Inner {
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
     /// of that run stops them even after the wait call timed out (v1 task mode).
     pub wait_mode: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
+    pub(crate) inflight_waits: Mutex<wait_promotion::WaitPromotionHub>,
     /// Child slots reserved by in-flight starts, per parent (atomic cap check).
     pub child_reservations: Mutex<HashMap<ThreadId, usize>>,
     /// Serializes follow-up child.started read-check-append across MCP and direct human sends.
@@ -1844,6 +1846,7 @@ impl Host {
                 ),
                 waiters: Mutex::new(HashMap::new()),
                 wait_mode: Mutex::new(HashMap::new()),
+                inflight_waits: Mutex::new(wait_promotion::WaitPromotionHub::default()),
                 child_reservations: Mutex::new(HashMap::new()),
                 child_registrations: Mutex::new(()),
                 fences: Mutex::new(HashMap::new()),
@@ -4623,6 +4626,10 @@ impl Host {
             .entry(parent_run.clone())
             .or_default()
             .insert(child.clone());
+    }
+
+    pub(crate) fn detach_wait_mode_child(&self, parent_run: &RunId, child: &ThreadId) {
+        self.forget_wait_mode_children(parent_run, std::slice::from_ref(child));
     }
 
     pub(crate) fn forget_wait_mode(&self, parent_run: &RunId) {
