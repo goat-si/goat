@@ -741,7 +741,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         : ui.panelThreadId
         ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
         : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
-          ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%" }}><button type="button" onClick={() => setBotDiffThreadId(null)}>Back to overview</button><V1ThreadRightPanel threadId={bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={null} /></V1Boundary>
+          ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%" }}><button type="button" onClick={() => setBotDiffThreadId(null)}>{webTForLocale("botHome.peekBack", undefined, locale)}</button><V1ThreadRightPanel threadId={bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={null} /></V1Boundary>
           : <BotInspector key={bot.botId} bot={bot} scene={scene} hiddenSuggestions={ui.hiddenBotSuggestions ?? []}
               focusWorkNonce={botWorkFocusNonce}
               onHideSuggestion={(id) => setUi((s) => ({ hiddenBotSuggestions: [...(s.hiddenBotSuggestions ?? []).filter((x) => x !== id), id] }))}
@@ -1356,7 +1356,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       else if (e.kind === "bot") items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} />} />);
       // Worker threads (child entries) are tasks: the right panel lists them, the chat never shows task cards (D3/D4).
       else if (e.kind === "ask") {
-        items.push(<P.AskedLine key={e.key} text={"Asked: " + e.summary} state={"· " + (e.answer ?? "waiting")} />);
+        items.push(<P.AskedLine key={e.key} text={webTForLocale("botChat.askedPrefix", { summary: e.summary }, locale)} state={"· " + (e.answer ?? webTForLocale("botChat.waitingState", undefined, locale))} />);
       }
     }
     for (const o of outbox) {
@@ -1568,11 +1568,11 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     try {
       const r = await runCommand({ type: "stop_held_turn", threadId: bot.threadId, nativeTurnId });
       if (!r.ok) {
-        setError(r.error?.message || "Could not stop the Codex turn.");
+        setError(r.error?.message || webTForLocale("botChat.stopTurnFailed", undefined, locale));
         return;
       }
       if (r.value?.stopHeldTurnOutcome === "none") {
-        setError("That Codex turn no longer holds this thread.");
+        setError(webTForLocale("botChat.turnLostThread", undefined, locale));
       }
     } finally {
       setStoppingHeldTurn(false);
@@ -1641,7 +1641,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
         {dock.error && <div role="alert" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>{dock.error}</div>}
         {(error || editing) && (
           <div role={error ? "alert" : undefined} style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>
-            {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
+            {error ?? <>{webTForLocale("thread.editingQueued", undefined, locale)} · <span {...(btn(webTForLocale("botChat.cancelEditing", undefined, locale), () => { setEditing(null); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>{webTForLocale("welcome.bot.cancel", undefined, locale)}</span></>}
           </div>
         )}
         {editing === null ? <BotReplyChip polish={polish} /> : null}
@@ -1690,8 +1690,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
             <V1ComposerEditor
               ref={inputRef}
               value={activeDraft}
-              placeholder={dock.placeholder ?? `Message ${bot.name}`}
-              ariaLabel={`Message ${bot.name}`}
+              placeholder={dock.placeholder ?? webTForLocale("agents.detail.messageAria", { name: bot.name }, locale)}
+              ariaLabel={webTForLocale("agents.detail.messageAria", { name: bot.name }, locale)}
               disabled={dock.inputDisabled}
               isRunning={running && editing === null && dock.active !== "question"}
               largePastes={editing !== null ? [] : composer.largePastes}

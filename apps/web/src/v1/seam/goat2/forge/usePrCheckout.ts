@@ -26,25 +26,25 @@ export function usePrCheckout(client: HostClient | null, port: ForgePort, key: s
     const unknown = error?.code === "unknown_outcome" || error?.reason === "unknown_outcome";
     if (unknown && phase === "checkout") invalidateWorkspace();
     const unavailable = !!machine && ["remote_outdated", "remote_unsupported", "unsupported", "not_available"].some((value) => error?.reason === value || error?.code === value);
-    const message = unknown ? phase === "checkout" ? "Checkout may have changed the repository. Check the repository before trying again." : "The thread may have started. Check the sidebar before trying again." : unavailable ? `Pull request checkout unavailable on ${machine?.name || machine?.nodeId}.` : `${error?.reason === "checkout_unsupported" ? "Checkout is unsupported for this provider. " : ""}${error?.message || fallback}${error?.retryable ? " Try again." : ""}`;
+    const message = unknown ? phase === "checkout" ? t("pullRequestPanel.checkoutUncertainRepo") : t("pullRequestPanel.checkoutUncertainThread") : unavailable ? t("pullRequestPanel.checkoutUnavailableOnMachine", { machine: machine?.name || machine?.nodeId || "" }) : `${error?.reason === "checkout_unsupported" ? `${t("pullRequestPanel.checkoutProviderUnsupported")} ` : ""}${error?.message || fallback}${error?.retryable ? ` ${t("pullRequestPanel.retryHint")}` : ""}`;
     update((state) => ({ ...state, pending: false, uncertain: unknown, unavailable, message }));
   };
   const startPrepared = async (prepared: GitPreparePullRequestThreadResult, canNavigate: () => boolean) => {
-    if (!client || !cwd || !card || !canStart || !knownMode(card.engine.runtimeMode)) { failure(undefined, "The current thread's model is unavailable.", "thread"); return; }
+    if (!client || !cwd || !card || !canStart || !knownMode(card.engine.runtimeMode)) { failure(undefined, t("pullRequestPanel.modelUnavailable"), "thread"); return; }
     try {
       const result = await client.startThread({ type: "start_thread", kind: "user", title: `PR #${prepared.pullRequest.number}: ${prepared.pullRequest.title}`, modelSelection: card.engine.modelSelection, runtimeMode: card.engine.runtimeMode, cwd, ...(card.projectId ? { projectId: card.projectId } : {}), ...(machine ? { machine } : {}), ...(prepared.worktreePath ? { workspaceStrategy: { type: "existing_worktree", worktreePath: prepared.worktreePath, branch: prepared.branch } } : {}) });
-      if (!result.ok) { failure(result.error, "Could not start the pull request thread.", "thread"); return; }
+      if (!result.ok) { failure(result.error, t("pullRequestPanel.checkoutStartFailed"), "thread"); return; }
       if (!result.value?.threadId) { failure({ code: "unknown_outcome" }, "", "thread"); return; }
       const target = threadKey(result.value.threadId, machine);
       let linkWarning: string | null = null;
       if (summary && port.supportsPrMethod?.("link_thread_pull_request")) {
         try {
           const linked = await client.linkThreadPullRequest({ threadId: result.value.threadId, pullRequest: { host: summary.host, repository: summary.repository, number: summary.number }, url: prepared.pullRequest.url, ...(machine ? { machine } : {}) }, newId());
-          if (!linked.ok) linkWarning = linked.error?.code === "unknown_outcome" || linked.error?.reason === "unknown_outcome" ? "The thread started, but the PR link may not have applied. Check the thread before retrying." : `The thread started, but the PR link could not be added: ${linked.error?.message ?? "unavailable"}`;
+          if (!linked.ok) linkWarning = linked.error?.code === "unknown_outcome" || linked.error?.reason === "unknown_outcome" ? t("pullRequestPanel.threadStartedLinkUncertain") : t("pullRequestPanel.threadStartedLinkFailed", { reason: linked.error?.message ?? t("pullRequestPanel.unavailableShort") });
           else port.invalidateThreadPullRequest?.({ threadId: result.value.threadId, ...(machine ? { machine } : {}) });
-        } catch { linkWarning = "The thread started, but the PR link may not have applied. Check the thread before retrying."; }
-      } else linkWarning = "The thread started, but the PR link is unavailable on this host.";
-      const warnings = [linkWarning, prepared.isOnPullRequestHead ? null : "Checked out, but not confirmed on the latest commit. This checkout may differ from the pull request."].filter((value): value is string => value !== null);
+        } catch { linkWarning = t("pullRequestPanel.threadStartedLinkUncertain"); }
+      } else linkWarning = t("pullRequestPanel.threadStartedLinkUnavailable");
+      const warnings = [linkWarning, prepared.isOnPullRequestHead ? null : t("pullRequestPanel.checkoutNotLatestCommit")].filter((value): value is string => value !== null);
       update((state) => ({ ...state, pending: false, startedThreadId: target, message: warnings.length ? warnings.join(" ") : null }));
       if (linkWarning) toastManager.add({ type: "warning", title: t("pullRequestPanel.threadStarted"), description: linkWarning });
       if (!prepared.isOnPullRequestHead) toastManager.add({ type: "warning", title: t("pullRequestPanel.checkoutUnconfirmed"), description: t("pullRequestPanel.checkoutUnconfirmedDetail") });
@@ -54,14 +54,14 @@ export function usePrCheckout(client: HostClient | null, port: ForgePort, key: s
   const prepare = async (mode: "local" | "worktree") => {
     if (!client || !store || !cwd || !threadId || !summary || !canStart || (mode === "worktree" && machine)) return;
     const current = store.get(key); if (current.pending || current.uncertain || current.unavailable || current.startedThreadId) return;
-    if (!current.prepared && !port.supportsPrMethod?.("git_prepare_pull_request_thread")) { update((state) => ({ ...state, unavailable: true, message: "Pull request checkout is unavailable on this host." })); return; }
+    if (!current.prepared && !port.supportsPrMethod?.("git_prepare_pull_request_thread")) { update((state) => ({ ...state, unavailable: true, message: t("pullRequestPanel.checkoutUnavailable") })); return; }
     const attemptEpoch = epoch.current;
     const canNavigate = () => mounted.current && currentKey.current === key && epoch.current === attemptEpoch;
     update((state) => ({ ...state, pending: true, message: null, mode }));
     if (current.prepared) { await startPrepared(current.prepared, canNavigate); return; }
     try {
       const result = await client.gitPreparePullRequestThread({ cwd, reference: { host: summary.host, repository: summary.repository, number: summary.number }, mode, threadId, ...(machine ? { machine } : {}) }, newId());
-      if (!result.ok) { failure(result.error, "Could not prepare the pull request checkout.", "checkout"); return; }
+      if (!result.ok) { failure(result.error, t("pullRequestPanel.checkoutPrepareFailed"), "checkout"); return; }
       const prepared = result.value?.gitPreparePullRequestThread;
       if (!prepared || prepared.pullRequest.number !== summary.number || !prepared.branch.trim() || (mode === "worktree" ? !prepared.worktreePath : prepared.worktreePath !== null)) { failure({ code: "unknown_outcome" }, "", "checkout"); return; }
       invalidateWorkspace();

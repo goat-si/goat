@@ -2,6 +2,7 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { findThreadCard } from "../../../../host/threadIdentity";
+import { useWebT, webT } from "../../../../i18n/index.ts";
 
 const noSubscribe = () => () => {};
 
@@ -15,9 +16,10 @@ export function useRemoteThreadMachine(threadId: string | null): MachineRef | nu
 }
 
 export function remoteSurfaceMessage(surface: string, machine: MachineRef): string {
-  return `${surface} on ${machine.name.trim() || machine.nodeId} isn't available yet · Local threads only for now`;
+  return webT("remote.surfaceUnavailable", { surface, machine: machine.name.trim() || machine.nodeId });
 }
 
 export function RemoteSurfaceNotice({ surface, machine }: { readonly surface: string; readonly machine: MachineRef }) {
-  return <div role="status" className="p-3 text-xs text-muted-foreground">{remoteSurfaceMessage(surface, machine)}</div>;
+  const t = useWebT();
+  return <div role="status" className="p-3 text-xs text-muted-foreground">{t("remote.surfaceUnavailable", { surface, machine: machine.name.trim() || machine.nodeId })}</div>;
 }

@@ -158,8 +158,8 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
     <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", justifyContent: "space-between" }}>
       <button
         type="button"
-        aria-label="Back to Overview"
-        title="Back to Overview"
+        aria-label={copy.peekBack}
+        title={copy.peekBack}
         onClick={onBack}
         style={{ ...iconButtonStyle, height: 28, width: 28 }}
       >
@@ -187,8 +187,8 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
         ) : null}
         <button
           type="button"
-          aria-label="Close thread"
-          title="Close thread"
+          aria-label={copy.peekCloseThread}
+          title={copy.peekCloseThread}
           onClick={onBack}
           style={iconButtonStyle}
         >

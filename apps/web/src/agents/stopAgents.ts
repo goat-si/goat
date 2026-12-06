@@ -1,4 +1,5 @@
 import type { AgentEntry } from './model'
+import { webT } from '../i18n/index.ts'
 import type { HostClient } from '../host/client.ts'
 import type { ClientFrame } from '../host/wire.ts'
 
@@ -76,7 +77,7 @@ export class StopAgentsController {
     try {
       const results = await this.port(requests)
       return requests.flatMap(({ key, target }) => {
-        const result = results.find(result => result.key === key) ?? { key, status: 'failed' as const, message: 'No result was returned' }
+        const result = results.find(result => result.key === key) ?? { key, status: 'failed' as const, message: webT('agents.stop.noResult') }
         return aliases.get(JSON.stringify(target))!.map(alias => ({ ...result, key: alias }))
       })
     } catch (error) {

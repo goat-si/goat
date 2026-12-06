@@ -5,12 +5,13 @@ import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import type { EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
+import { webT } from "../../../../i18n/index.ts";
 
 const never = Atom.make(false);
 
 export const startProviderHostSync: EnvironmentAtomCommand<unknown, never, Error> = {
-  label: "Sync provider to machines",
+  label: webT("providers.syncMachinesLabel"),
   permissionAtom: () => never,
   run: async () =>
-    AsyncResult.failure(Cause.fail(new Error("GOAT 2 runs on one machine; there are no other hosts to sync to."))),
+    AsyncResult.failure(Cause.fail(new Error(webT("providers.syncMachinesUnavailable")))),
 };

@@ -9,6 +9,7 @@ import type { ThreadCard } from "../host/wire.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import type { NowItem } from "./nowItems.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { useWebT } from "../i18n/index.ts";
 
 const oneLine = { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
 
@@ -23,6 +24,7 @@ export function workingDurationLabel(elapsedMs: number): string {
 
 /** "Working 3m" from the run's start (card.activeRunStartedAt), plain "Working" while unknown; pauses when hidden. */
 function WorkingFor({ startedAt }: { readonly startedAt: string | null | undefined }) {
+  const t = useWebT();
   const startedMs = Date.parse(startedAt ?? "");
   const known = Number.isFinite(startedMs);
   const [now, setNow] = useState(() => Date.now());
@@ -31,7 +33,7 @@ function WorkingFor({ startedAt }: { readonly startedAt: string | null | undefin
     const id = setInterval(() => { if (document.visibilityState === "visible") setNow(Date.now()); }, 1000);
     return () => clearInterval(id);
   }, [known]);
-  return <span data-now-working="" style={{ ...text(12, MUTED), flexShrink: 0 }}>{known ? "Working " + workingDurationLabel(now - startedMs) : "Working"}</span>;
+  return <span data-now-working="" style={{ ...text(12, MUTED), flexShrink: 0 }}>{known ? t("botHome.nowWorkingDuration", { duration: workingDurationLabel(now - startedMs) }) : t("botHome.nowWorking")}</span>;
 }
 
 export function NowStrip({ items, providers, onOpen }: {
@@ -39,9 +41,10 @@ export function NowStrip({ items, providers, onOpen }: {
   readonly providers: ReadonlyArray<ServerProviderEntry> | null;
   readonly onOpen: (card: ThreadCard) => void;
 }) {
+  const t = useWebT();
   if (items.length === 0) return null;
   return (
-    <section data-now-strip="" aria-label="Now" style={{ display: "flex", flexDirection: "column", gap: 6, padding: "4px 8px 10px" }}>
+    <section data-now-strip="" aria-label={t("botHome.nowLabel")} style={{ display: "flex", flexDirection: "column", gap: 6, padding: "4px 8px 10px" }}>
       {items.map((item) => {
         const { card } = item;
         const open = () => onOpen(card);
@@ -49,8 +52,8 @@ export function NowStrip({ items, providers, onOpen }: {
         const machine = card.machine?.name ?? null;
         const ariaLabel =
           item.kind === "needs-you"
-            ? `Answer: ${item.question} (${card.title})`
-            : `${card.title}, working`;
+            ? t("botHome.nowAnswerAria", { question: item.question, title: card.title })
+            : t("botHome.nowWorkingAria", { title: card.title });
         return (
           <button
             key={threadKey(card.id, card.machine)}
@@ -90,7 +93,7 @@ export function NowStrip({ items, providers, onOpen }: {
                       padding: "1px 8px",
                     }}
                   >
-                    Answer
+                    {t("botHome.nowAnswer")}
                   </span>
                 </span>
                 <span style={{ ...text(12, MUTED), ...oneLine, display: "block", width: "100%" }}>{machine ? `${card.title} · ${machine}` : card.title}</span>

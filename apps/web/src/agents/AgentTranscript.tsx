@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { V1Boundary, V1ThreadTimeline } from '@v1/surfaces'
+import { webT } from '../i18n/index.ts'
 import type { LogLine, TurnItem } from '../host/wire'
 import type { AgentEntry } from './model'
 import type { AgentDetailData } from './AgentDetail'
@@ -44,7 +45,7 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
   if (activity?.truncated) {
     pushItem(lines, at, 'activity-truncated', 'completed', null, {
       type: 'system_notice',
-      message: 'Earlier subagent activity was truncated.',
+      message: webT('agents.transcript.truncated'),
       severity: 'info',
     })
   }
@@ -95,7 +96,7 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
     }
 
     if (step.kind === 'tool_output') {
-      const toolLabel = tools.length > 0 ? tools.join(', ') : step.error ? 'Tool failed' : 'Tool output'
+      const toolLabel = tools.length > 0 ? tools.join(', ') : step.error ? webT('agents.transcript.toolFailed') : webT('agents.transcript.toolOutput')
       pushItem(lines, stepAt, `step-tool-${i}`, step.error ? 'failed' : 'completed', toolLabel, {
         type: 'dynamic_tool',
         toolName: tools[0] ?? toolLabel,
