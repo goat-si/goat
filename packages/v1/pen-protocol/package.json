@@ -17,6 +17,7 @@
     "./client/pairing": "./src/client/pairing.ts",
     "./client/pairing-flow": "./src/client/pairingFlow.ts",
     "./client/relay-client": "./src/client/relayClient.ts",
+    "./client/tunnel-client": "./src/client/tunnelClient.ts",
     "./client/race": "./src/client/race.ts",
     "./client/stream": "./src/client/stream.ts",
     "./client/http1": "./src/client/http1.ts",

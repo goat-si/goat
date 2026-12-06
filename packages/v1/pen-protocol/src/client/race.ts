@@ -37,6 +37,7 @@ export interface SessionOptions {
   readonly clock: Clock;
   readonly random: Random;
   readonly entitlementToken?: string | undefined;
+  readonly proto?: string | undefined;
 }
 
 export interface OpenedSession {
@@ -195,6 +196,7 @@ async function handshake(link: RelayLink, options: SessionOptions): Promise<Hand
     localStatic: options.localStatic,
     payload: options.payload,
     ...(options.psk === undefined ? {} : { psk: options.psk }),
+    ...(options.proto === undefined ? {} : { proto: options.proto }),
     random: options.random,
   });
   link.send(initiator.message1);

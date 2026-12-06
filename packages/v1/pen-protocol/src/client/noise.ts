@@ -29,9 +29,17 @@ export const MESSAGE2_PAYLOAD_TEXT = '{"v":1}\n';
 const MESSAGE2_PAYLOAD = asciiEncode(MESSAGE2_PAYLOAD_TEXT);
 const EMPTY = new Uint8Array(0);
 
-/** "pen/1" || nodeId || kind. */
-export function prologue(nodeId: string, kind: Kind): Uint8Array {
-  return concatBytes(asciiEncode("pen/1" + nodeId), Uint8Array.of(kind));
+export const DEFAULT_NOISE_PROTO = "pen";
+export const GOAT2_NOISE_PROTO = "goat2-pen";
+export const GOAT2_DEV_NOISE_PROTO = "goat2-dev-pen";
+
+/** `${proto}/1` || nodeId || kind (default proto = "pen"; GOAT 2 uses "goat2-pen" / "goat2-dev-pen"). */
+export function prologue(
+  nodeId: string,
+  kind: Kind,
+  proto: string = DEFAULT_NOISE_PROTO,
+): Uint8Array {
+  return concatBytes(asciiEncode(proto + "/1" + nodeId), Uint8Array.of(kind));
 }
 
 /** One JSON object as one line (UTF-8 + LF), at most 256 bytes. */
@@ -188,6 +196,8 @@ export interface InitiatorOptions {
   readonly payload: Readonly<Record<string, unknown>>;
   /** Required for kind 0x03 (IKpsk2), refused otherwise. */
   readonly psk?: Uint8Array;
+  /** Protocol domain prefix for the Noise prologue (defaults to "pen"; GOAT 2 uses "goat2-pen" / "goat2-dev-pen"). */
+  readonly proto?: string | undefined;
   readonly random: Random;
 }
 
@@ -220,7 +230,7 @@ export function startInitiator(options: InitiatorOptions): Initiator {
   const ephemeral = generateX25519(options.random);
 
   const state = new SymmetricState(protocolName(kind));
-  state.mixHash(prologue(options.nodeId, kind));
+  state.mixHash(prologue(options.nodeId, kind, options.proto));
   state.mixHash(remoteStatic);
   // -> e, es, s, ss
   state.mixHash(ephemeral.publicKey);

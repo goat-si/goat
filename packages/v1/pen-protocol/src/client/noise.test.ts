@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - node:crypto is the independent reference for the rekey schedule.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFs from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 import vector from "../../vectors/session.json" with { type: "json" };
 import { fromHex, toHex } from "./bytes.ts";
@@ -7,20 +8,25 @@ import { x25519PublicKey } from "./crypto.ts";
 import { PenError } from "./errors.ts";
 import {
   cipherStateAt,
+  DEFAULT_NOISE_PROTO,
   encodePayloadLine,
+  GOAT2_DEV_NOISE_PROTO,
+  GOAT2_NOISE_PROTO,
   Kind,
   MAX_PLAINTEXT,
+  prologue,
   REKEY_INTERVAL,
   startInitiator,
 } from "./noise.ts";
 import { respond } from "./testing/noiseResponder.ts";
 import { HTTP1_LIMITS } from "./http1.ts";
-import { LEGACY_PAIR_LINK_SCHEMES, PAIR_LINK_SCHEMES } from "./pairing.ts";
+import { joinInviteId, joinPsk, LEGACY_PAIR_LINK_SCHEMES, PAIR_LINK_SCHEMES } from "./pairing.ts";
 import { FETCH_LIMITS } from "./penFetch.ts";
 import { PEN_WEBSOCKET_LIMITS } from "./penWebSocket.ts";
 import { RACE_LIMITS } from "./race.ts";
 import { RELAY_LIMITS } from "./relayClient.ts";
 import { STREAM_LIMITS } from "./stream.ts";
+import { TUNNEL_LIMITS } from "./tunnelClient.ts";
 import { Opcode, WEBSOCKET_LIMITS } from "./websocket.ts";
 
 const fixedRandom = (hex: string) => () => fromHex(hex);
@@ -63,6 +69,7 @@ describe("Noise initiator against vectors/session.json (CONTRACT Sessions, Recor
       RACE_LIMITS,
       RELAY_LIMITS,
       STREAM_LIMITS,
+      TUNNEL_LIMITS,
       WEBSOCKET_LIMITS,
     };
     for (const [name, value] of Object.entries(exported))
@@ -239,5 +246,121 @@ describe("rekey boundary (CONTRACT Record layer: REKEY every 2^20 messages per d
     expect(() => cipherStateAt(key, Number.MAX_SAFE_INTEGER).seal(new Uint8Array(1))).toThrow(
       expect.objectContaining({ code: "nonce-exhausted" }),
     );
+  });
+});
+
+describe('Go↔TS "goat2-pen/1" golden vectors (pen/protocol/vectors/session.json)', () => {
+  const goVector = JSON.parse(
+    NodeFs.readFileSync(
+      new URL("../../../../../pen/protocol/vectors/session.json", import.meta.url),
+      "utf8",
+    ),
+  ) as typeof vector;
+
+  const goResponderKey = localStatic(goVector.responder.noisePriv);
+  const goInitiatorKey = localStatic(goVector.initiator.noisePriv);
+  const goCases = [
+    { name: "IK (kind 0x01, goat2-pen/1)", data: goVector.ik, psk: undefined },
+    {
+      name: "IKpsk2 (kind 0x03, goat2-pen/1)",
+      data: goVector.ikpsk2,
+      psk: fromHex(goVector.ikpsk2.psk),
+    },
+  ] as const;
+
+  it("derives identical inviteId, joinPsk, and prologue for goat2-pen/1 (and preserves pen/1 default)", () => {
+    const secret = fromHex(goVector.inviteSecret);
+    expect(joinInviteId(secret, GOAT2_NOISE_PROTO)).toBe(goVector.inviteId);
+    expect(
+      toHex(joinPsk(secret, goVector.responder.nodeId, goResponderKey.publicKey, GOAT2_NOISE_PROTO)),
+    ).toBe(goVector.joinPsk);
+    expect(toHex(prologue(goVector.responder.nodeId, Kind.Session, GOAT2_NOISE_PROTO))).toBe(
+      goVector.ik.prologue,
+    );
+    expect(toHex(prologue(goVector.responder.nodeId, Kind.Join, GOAT2_NOISE_PROTO))).toBe(
+      goVector.ikpsk2.prologue,
+    );
+    expect(toHex(prologue(vector.responder.nodeId, Kind.Session))).toBe(vector.ik.prologue);
+    expect(toHex(prologue(vector.responder.nodeId, Kind.Session, DEFAULT_NOISE_PROTO))).toBe(
+      vector.ik.prologue,
+    );
+  });
+
+  it.each(goCases)(
+    "$name: TS initiator and responder match Go flynn/noise transcript byte for byte",
+    ({ data, psk }) => {
+      const init = startInitiator({
+        kind: data.kind as 1 | 3,
+        nodeId: goVector.responder.nodeId,
+        remoteStatic: goResponderKey.publicKey,
+        localStatic: goInitiatorKey,
+        payload: payload(data.payload1),
+        ...(psk ? { psk } : {}),
+        proto: GOAT2_NOISE_PROTO,
+        random: fixedRandom(data.initiatorEphemeralPriv),
+      });
+      expect(toHex(init.message1)).toBe(data.message1);
+
+      const resp = respond({
+        kind: data.kind as 1 | 3,
+        nodeId: goVector.responder.nodeId,
+        localStatic: goResponderKey,
+        message1: init.message1,
+        psk: () => psk,
+        proto: GOAT2_NOISE_PROTO,
+        random: fixedRandom(data.responderEphemeralPriv),
+      });
+      expect(toHex(resp.message2)).toBe(data.message2);
+      expect(toHex(resp.handshakeHash)).toBe(data.handshakeHash);
+
+      const keys = init.readMessage2(fromHex(data.message2));
+      expect(toHex(keys.handshakeHash)).toBe(data.handshakeHash);
+      expect(toHex(keys.send.seal(new Uint8Array(0)))).toBe(data.keyConfirmation);
+      expect(toHex(keys.send.seal(utf8(data.initiatorRecordPlaintext)))).toBe(data.initiatorRecord);
+      expect(new TextDecoder().decode(keys.recv.open(fromHex(data.responderRecord)))).toBe(
+        data.responderRecordPlaintext,
+      );
+    },
+  );
+
+  it("supports goat2-dev-pen/1 and rejects mismatched proto prologues", () => {
+    const devPrologue = prologue(goVector.responder.nodeId, Kind.Session, GOAT2_DEV_NOISE_PROTO);
+    expect(new TextDecoder().decode(devPrologue.subarray(0, 15))).toBe("goat2-dev-pen/1");
+
+    const devInit = startInitiator({
+      kind: Kind.Session,
+      nodeId: goVector.responder.nodeId,
+      remoteStatic: goResponderKey.publicKey,
+      localStatic: goInitiatorKey,
+      payload: { v: 1, stream: "service", name: "goat" },
+      proto: GOAT2_DEV_NOISE_PROTO,
+      random: fixedRandom(goVector.ik.initiatorEphemeralPriv),
+    });
+    const devResp = respond({
+      kind: Kind.Session,
+      nodeId: goVector.responder.nodeId,
+      localStatic: goResponderKey,
+      message1: devInit.message1,
+      psk: () => undefined,
+      proto: GOAT2_DEV_NOISE_PROTO,
+      random: fixedRandom(goVector.ik.responderEphemeralPriv),
+    });
+    const keys = devInit.readMessage2(devResp.message2);
+    expect(toHex(keys.handshakeHash)).toBe(toHex(devResp.handshakeHash));
+
+    // A responder on "goat2-pen" or "pen" MUST NOT decrypt a "goat2-dev-pen" message 1.
+    for (const wrongProto of [GOAT2_NOISE_PROTO, DEFAULT_NOISE_PROTO]) {
+      expect(() =>
+        respond({
+          kind: Kind.Session,
+          nodeId: goVector.responder.nodeId,
+          localStatic: goResponderKey,
+          message1: devInit.message1,
+          psk: () => undefined,
+          proto: wrongProto,
+          random: fixedRandom(goVector.ik.responderEphemeralPriv),
+        }),
+      ).toThrow();
+    }
   });
 });

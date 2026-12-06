@@ -117,6 +117,14 @@ type Server struct {
 	MaxPendingPerNode int
 	// EnableV2Tunnel enables the multiplexed /v2/tunnel/<nodeId> endpoint. Default false (returns 404).
 	EnableV2Tunnel bool
+	// WSTicketAllowedOrigins overrides DefaultWSTicketAllowedOrigins for POST /v2/ws-ticket CORS.
+	WSTicketAllowedOrigins []string
+	// RequireBrowserWorkspaceClaim gates POST /v2/ws-ticket on ent.BrowserWorkspace == true.
+	RequireBrowserWorkspaceClaim bool
+	// WSTicketTTL overrides DefaultWSTicketTTL (30s) for single-use /v2/ws-ticket tokens.
+	WSTicketTTL time.Duration
+	// MaxWSTickets bounds unexpired in-memory WS tickets (0 defaults to DefaultMaxWSTickets).
+	MaxWSTickets int
 	// MaxTunnelStreams caps concurrent logical streams per /v2/tunnel/<nodeId> socket (0 defaults
 	// to max(DefaultMaxTunnelStreams, MaxActivePerNode)).
 	MaxTunnelStreams int
@@ -248,6 +256,10 @@ type Server struct {
 	revStop     chan struct{}
 	ownerOnce   sync.Once
 	ownerSlots  *OwnerSlotRegistry
+
+	// Single-use browser WS ticket store (ws_ticket.go).
+	wsTicketMu sync.Mutex
+	wsTickets  map[[32]byte]*wsTicketEntry
 }
 
 // Default caps.
@@ -503,6 +515,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleOwnerSlotGet(w, r)
 		return
+	case "/v2/ws-ticket":
+		s.handleWSTicket(w, r)
+		return
 	}
 	if am := accountRoomRoute.FindStringSubmatch(r.URL.Path); am != nil {
 		s.serveAccountRoom(w, r, am[1])
@@ -523,6 +538,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var (
 		ent            *Entitlement
+		offeredPenV2   bool
 		wsRejectCode   uint16
 		wsRejectReason string
 	)
@@ -536,11 +552,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		wsRejectReason = msg
 	} else {
-		ent, wsRejectCode, wsRejectReason = s.verifyClientEntitlement(r)
+		ent, offeredPenV2, wsRejectCode, wsRejectReason = s.verifyClientOrTunnelAuth(r, role, nodeID)
 	}
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		http.Error(w, "websocket upgrade required", http.StatusUpgradeRequired)
 		return
+	}
+	acceptOpts := &websocket.AcceptOptions{
+		CompressionMode: websocket.CompressionDisabled,
+		// Browsers' Origin headers are not checked: the Noise layer and the uplink challenge
+		// authenticate, and clients may run on any page.
+		InsecureSkipVerify: true,
+	}
+	if role == "tunnel" && offeredPenV2 {
+		// Echo ONLY "pen-v2" — never echo any secret "pen-ticket.<opaque>" subprotocol.
+		acceptOpts.Subprotocols = []string{WSTunnelSubprotocol}
 	}
 	if wsRejectCode != 0 {
 		k := &sock{srv: s, nodeID: nodeID, ip: s.clientSourceKey(r)}
@@ -550,10 +576,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer s.handlers.Done()
-		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-			CompressionMode:    websocket.CompressionDisabled,
-			InsecureSkipVerify: true,
-		})
+		ws, err := websocket.Accept(w, r, acceptOpts)
 		if err == nil {
 			_ = ws.Close(websocket.StatusCode(wsRejectCode), wsRejectReason)
 		}
@@ -631,12 +654,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// net/http clears its read and write deadlines when Accept hijacks the connection; an upgraded
 	// socket keeps its own idle and write timeouts.
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		CompressionMode: websocket.CompressionDisabled,
-		// Browsers' Origin headers are not checked: the Noise layer and the uplink challenge
-		// authenticate, and clients may run on any page.
-		InsecureSkipVerify: true,
-	})
+	ws, err := websocket.Accept(w, r, acceptOpts)
 	if err != nil {
 		s.unreserve(k)
 		return

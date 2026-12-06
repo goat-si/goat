@@ -127,6 +127,9 @@ type Entitlement struct {
 	MaxRateBytesPerSec float64  `json:"maxRateBytesPerSec,omitempty"`
 	MaxRateMiBS        float64  `json:"maxRateMiBs,omitempty"`
 	RelayAllowed       bool     `json:"relayAllowed"`
+	BrowserWorkspace   bool     `json:"browserWorkspace,omitempty"`
+	AllowProxy         bool     `json:"allowProxy,omitempty"`
+	AllowProxySnake    bool     `json:"allow_proxy,omitempty"`
 	NodeID             string   `json:"nodeId,omitempty"`
 	Audience           string   `json:"aud,omitempty"`
 	IssuedAt           int64    `json:"iat,omitempty"`
@@ -201,6 +204,11 @@ func (e *Entitlement) HasClientScope() bool {
 // HasProxyScope reports whether e grants proxy-relay capability ("proxy", "relay:proxy", or "*").
 func (e *Entitlement) HasProxyScope() bool {
 	return e != nil && (e.HasScope("proxy") || e.HasScope("relay:proxy") || e.HasScope("*"))
+}
+
+// HasForbiddenProxyClaim reports whether e carries an explicit proxy flag or proxy scope.
+func (e *Entitlement) HasForbiddenProxyClaim() bool {
+	return e != nil && (e.AllowProxy || e.AllowProxySnake || e.HasScope("proxy") || e.HasScope("relay:proxy"))
 }
 
 // IsUnmetered reports whether e bypasses the monthly 4430 byte cap (tier "ultra" or explicit
