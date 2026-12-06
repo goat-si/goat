@@ -525,21 +525,96 @@ func (c *Client) Keys(ctx context.Context) ([]Key, error) {
 	return k.Keys, nil
 }
 
+// RegisterResult is the 200 OK JSON body returned by POST /v1/mesh/register.
+// Entitlement holds the freshly minted post-register relay entitlement JWT (relayAllowed: true).
+type RegisterResult struct {
+	OK          bool   `json:"ok,omitempty"`
+	NodeID      string `json:"nodeId,omitempty"`
+	MeshID      string `json:"meshId,omitempty"`
+	DeviceKind  string `json:"deviceKind,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Entitlement string `json:"entitlement,omitempty"`
+}
+
 // Register lists id, the asserted node, under the assertion's account and meshID; id signs the
 // register proof.
 func (c *Client) Register(ctx context.Context, id *ident.Identity, a *Assertion, meshID string) error {
+	_, err := c.RegisterWithResult(ctx, id, a, meshID)
+	return err
+}
+
+// RegisterWithResult registers id under the assertion's account and meshID and parses the
+// post-register response (including the newly minted relay-authorized Entitlement JWT).
+func (c *Client) RegisterWithResult(ctx context.Context, id *ident.Identity, a *Assertion, meshID string) (*RegisterResult, error) {
 	proof := ed25519.Sign(id.SignPriv, RegisterMessage(a.Body, meshID))
 	code, body, err := c.post(ctx, "/v1/mesh/register", map[string]any{"assertion": a, "meshId": meshID, "proof": ident.B64.EncodeToString(proof)})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	switch code {
 	case http.StatusOK:
-		return nil
+		res := &RegisterResult{OK: true}
+		if len(bytes.TrimSpace(body)) > 0 {
+			_ = json.Unmarshal(body, res)
+			res.Entitlement = strings.TrimSpace(res.Entitlement)
+		}
+		return res, nil
 	case http.StatusConflict:
-		return parseConflictError(body, ErrOtherMesh)
+		return nil, parseConflictError(body, ErrOtherMesh)
 	}
-	return &HTTPError{Status: code, Body: string(body)}
+	return nil, &HTTPError{Status: code, Body: string(body)}
+}
+
+// EntitlementRefreshResult is the 200 OK JSON body returned by POST /v1/entitlement/refresh.
+type EntitlementRefreshResult struct {
+	Entitlement  string   `json:"entitlement"`
+	ExpiresAt    int64    `json:"expiresAt,omitempty"`
+	DeviceKind   string   `json:"deviceKind,omitempty"`
+	Scopes       []string `json:"scopes,omitempty"`
+	Tier         string   `json:"tier,omitempty"`
+	RelayAllowed bool     `json:"relayAllowed"`
+	CapBytes     uint64   `json:"capBytes,omitempty"`
+	Unmetered    bool     `json:"unmetered,omitempty"`
+	MaxHosts     *int     `json:"maxHosts,omitempty"`
+	MaxPhones    *int     `json:"maxPhones,omitempty"`
+	AllowProxy   bool     `json:"allowProxy"`
+	MaxRateMibS  int      `json:"maxRateMibS,omitempty"`
+}
+
+// RefreshEntitlement requests a fresh short-lived Ed25519 relay entitlement JWT via
+// POST /v1/entitlement/refresh using node Ed25519 PoP (strictly WITHOUT an Authorization Bearer
+// header so expired, pre-register, or soft-revoked nodes recover cleanly).
+func (c *Client) RefreshEntitlement(ctx context.Context, id *ident.Identity, accountID string, now time.Time) (*EntitlementRefreshResult, error) {
+	if id == nil {
+		return nil, errors.New("login: identity is required")
+	}
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return nil, errors.New("login: accountId is required")
+	}
+	ts := uint64(now.UnixMilli())
+	proof := ed25519.Sign(id.SignPriv, EntitlementRefreshMessage(accountID, ts))
+	code, body, err := c.post(ctx, "/v1/entitlement/refresh", map[string]any{
+		"accountId": accountID,
+		"by":        ident.B64.EncodeToString(id.SignPub),
+		"ts":        ts,
+		"proof":     ident.B64.EncodeToString(proof),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, &HTTPError{Status: code, Body: string(body)}
+	}
+	var res EntitlementRefreshResult
+	if err := json.Unmarshal(body, &res); err != nil {
+		return nil, fmt.Errorf("login: malformed entitlement refresh answer: %v", err)
+	}
+	res.Entitlement = strings.TrimSpace(res.Entitlement)
+	if res.Entitlement == "" {
+		return nil, errors.New("login: entitlement refresh returned empty token")
+	}
+	return &res, nil
 }
 
 // DeleteAccountResponse is the outcome of DELETE /v1/account.

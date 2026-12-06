@@ -160,6 +160,13 @@ type Options struct {
 	OnRevocationStoreFull func(RevocationEvent)
 	// OnRevocationStreamConnected, when set, is called once WatchRevocationStream completes its initial sync (tests).
 	OnRevocationStreamConnected func()
+	// EntitlementRefreshMinBackoff / MaxBackoff / Lead tune proactive & 403-triggered entitlement
+	// refresh cadence (defaults: 10s / 5m / 5m; tests shorten them).
+	EntitlementRefreshMinBackoff time.Duration
+	EntitlementRefreshMaxBackoff time.Duration
+	EntitlementRefreshLead       time.Duration
+	// OnEntitlementRefresh, when set, is called after each POST /v1/entitlement/refresh attempt (tests).
+	OnEntitlementRefresh func(err error)
 }
 
 // Daemon is one running node.
@@ -259,7 +266,9 @@ type Daemon struct {
 	svc serviceBook
 
 	// controlSlots holds one token per open control connection (serveControl).
-	controlSlots chan struct{}
+	controlSlots      chan struct{}
+	entRefreshCh      chan struct{}
+	entAuthRejectedCh chan struct{}
 
 	khMu sync.Mutex
 	// sshUser is published in this node's hostkeys records.
@@ -433,6 +442,7 @@ func New(opt Options) (*Daemon, error) {
 		sessions: map[uint64]*live{}, watchers: map[chan []byte]struct{}{}, snapWatchers: map[chan []byte]struct{}{}, snapGen: 1,
 		seen:     map[string]seenInfo{},
 		versions: versions, inviteWait: map[string]chan joinOutcome{}, stopCh: make(chan struct{}), reach: make(chan struct{}, 1),
+		entRefreshCh: make(chan struct{}, 1), entAuthRejectedCh: make(chan struct{}, 1),
 	}
 	d.svc.onPhones = opt.PhoneSlots
 	d.svc.maxDeliveries = clampMaxDeliveries(opt.MaxDeliveries)
@@ -557,6 +567,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.spawn(func() { d.wakeLoop(ctx) })
 	d.spawn(func() { d.reachLoop(ctx) })
 	d.spawn(func() { d.signOutLoop(ctx) })
+	d.spawn(func() { d.entitlementRefreshLoop(ctx) })
 	d.writeKnownHosts()
 	if d.opt.Ready != nil {
 		d.opt.Ready()
@@ -666,6 +677,7 @@ func (d *Daemon) startUplinks() {
 		sl := &uplinkSlot{url: url, cancel: cancel, state: "connecting"}
 		sl.up = relay.NewUplinkInto(url, d.id, d.accept)
 		sl.up.Entitlement = d.entitlementToken
+		sl.up.OnAuthRejected = d.onUplinkAuthRejected
 		sl.up.Logf = func(format string, args ...any) { d.opt.Logf(url+": "+format, args...) }
 		sl.up.OnState = func(up bool) { d.onUplink(sl, up) }
 		sl.up.OnPong = func(rtt time.Duration) { sl.setRTT(rtt, d.now()) }

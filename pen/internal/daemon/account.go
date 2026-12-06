@@ -982,6 +982,7 @@ func (d *Daemon) SetEntitlementToken(token string) {
 	d.acctSave.Unlock()
 	d.liftDeletionHold() // a non-empty entitlement is a sign-in (coordinator 2026-12-04); an empty one is not signed in
 	d.reconcileAccountUplinks(prevTok != token)
+	d.pokeEntitlementRefresh()
 }
 
 // SetLocalAccountState replaces the daemon's cached local account state, explicitly zeroing any
@@ -1048,6 +1049,7 @@ func (d *Daemon) SetLocalAccountState(st *LocalAccountState) {
 	d.acctSave.Unlock()
 	d.liftDeletionHold() // a sign-in; a nil or empty state is not signed in and lifts nothing
 	d.reconcileAccountUplinks(prevTok != nextTok)
+	d.pokeEntitlementRefresh()
 }
 
 // AccountEarlyAccess carries non-secret tier and relay-quota metadata decoded from the local
@@ -1411,8 +1413,23 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 	}
 	meshID := d.view().MeshID
 	if meshID != "" {
-		if err := cl.Register(ctx, d.id, tok.Assertion, meshID); err != nil {
-			return res, err
+		reg, err := cl.RegisterWithResult(ctx, d.id, tok.Assertion, meshID)
+		if err != nil {
+			if !errors.Is(err, login.ErrAssertionUsed) {
+				return res, err
+			}
+			// Assertion already registered this node: fetch the post-register relayAllowed:true JWT via PoP refresh.
+			if ref, rerr := cl.RefreshEntitlement(ctx, d.id, localState.AccountID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+				localState.EntitlementRaw = []byte(strings.TrimSpace(ref.Entitlement))
+			}
+		} else if reg != nil && strings.TrimSpace(reg.Entitlement) != "" {
+			// Replace pre-register fail-closed JWT (relayAllowed: false) with the freshly minted
+			// post-register JWT (relayAllowed: true) returned by POST /v1/mesh/register.
+			localState.EntitlementRaw = []byte(strings.TrimSpace(reg.Entitlement))
+		} else if len(localState.EntitlementRaw) == 0 || !entitlementAllowsRelay(string(localState.EntitlementRaw)) {
+			if ref, rerr := cl.RefreshEntitlement(ctx, d.id, localState.AccountID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+				localState.EntitlementRaw = []byte(strings.TrimSpace(ref.Entitlement))
+			}
 		}
 		bindAcct := &mesh.Account{
 			LoginURL:  loginURL,
@@ -1427,6 +1444,7 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 	} else {
 		d.SetLocalAccountState(localState)
 	}
+	d.pokeEntitlementRefresh()
 	res.Account = d.AccountStatus()
 	res.EarlyAccess = res.Account.EarlyAccess
 	return res, nil

@@ -46,6 +46,10 @@ type Uplink struct {
 	// request. Returning "" sends no entitlement header. Tokens are never placed in URL query
 	// strings or logged.
 	Entitlement func() string
+	// OnAuthRejected, when set, is called when the relay rejects a WebSocket dial with HTTP 401
+	// or 403 (e.g. expired or pre-register entitlement JWT) so the daemon can trigger a bounded
+	// entitlement refresh.
+	OnAuthRejected func(status int)
 	// Headers, when set, is called before each dial attempt and returns extra HTTP headers for
 	// the WebSocket upgrade request.
 	Headers func() http.Header
@@ -224,9 +228,12 @@ func (u *Uplink) runOnce(ctx context.Context) error {
 		}
 	}
 	dctx, dcancel := context.WithTimeout(ctx, AuthTimeout)
-	ws, err := dialWSWithHeaders(dctx, wsURL, nil, headers)
+	ws, status, err := dialWSWithHeadersStatus(dctx, wsURL, nil, headers)
 	if err != nil {
 		dcancel()
+		if (status == http.StatusForbidden || status == http.StatusUnauthorized) && u.OnAuthRejected != nil {
+			u.OnAuthRejected(status)
+		}
 		return err
 	}
 	typ, challenge, err := ws.Read(dctx)

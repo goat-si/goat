@@ -59,15 +59,16 @@ func ValidAccountID(id string) bool {
 }
 
 const (
-	startPrefix             = "pen-login/1 start"
-	pollPrefix              = "pen-login/1 poll"
-	forgetPrefix            = "pen-login/1 forget"
-	registerPrefix          = "pen-login/1 register"
-	assertionPrefix         = "pen-login/1 assertion"
-	appleSignInPrefix       = "pen-login/1 apple-signin"
-	deleteAccountPrefix     = "pen-login/1 delete-account"
-	linkIdentityPrefix      = "pen-login/1 link-identity"
-	redeemEarlyAccessPrefix = "pen-login/1 early-access-redeem"
+	startPrefix              = "pen-login/1 start"
+	pollPrefix               = "pen-login/1 poll"
+	forgetPrefix             = "pen-login/1 forget"
+	registerPrefix           = "pen-login/1 register"
+	entitlementRefreshPrefix = "pen-login/1 entitlement-refresh"
+	assertionPrefix          = "pen-login/1 assertion"
+	appleSignInPrefix        = "pen-login/1 apple-signin"
+	deleteAccountPrefix      = "pen-login/1 delete-account"
+	linkIdentityPrefix       = "pen-login/1 link-identity"
+	redeemEarlyAccessPrefix  = "pen-login/1 early-access-redeem"
 	// AssertionLifetime is exp - iat.
 	AssertionLifetime = 600 * time.Second
 	// Skew is the clock difference a member tolerates on iat and exp.
@@ -162,6 +163,14 @@ func AppleSignInMessage(signPub, noisePub []byte, name, identityToken, nonce str
 // DeleteAccountMessage is what a DELETE /v1/account proof signs; ts is in milliseconds.
 func DeleteAccountMessage(accountID string, ts uint64) []byte {
 	m := append([]byte(deleteAccountPrefix), accountID...)
+	return binary.BigEndian.AppendUint64(m, ts)
+}
+
+// EntitlementRefreshMessage is what a POST /v1/entitlement/refresh PoP proof signs; ts is in
+// milliseconds. Matches goat-cloud/src/crypto.ts entitlementRefreshMessage byte-for-byte:
+// "pen-login/1 entitlement-refresh" || UTF8(accountID) || uint64BE(tsMs).
+func EntitlementRefreshMessage(accountID string, ts uint64) []byte {
+	m := append([]byte(entitlementRefreshPrefix), accountID...)
 	return binary.BigEndian.AppendUint64(m, ts)
 }
 

@@ -72,6 +72,11 @@ func dialWSWith(ctx context.Context, wsURL string, client *http.Client) (*websoc
 }
 
 func dialWSWithHeaders(ctx context.Context, wsURL string, client *http.Client, headers http.Header) (*websocket.Conn, error) {
+	c, _, err := dialWSWithHeadersStatus(ctx, wsURL, client, headers)
+	return c, err
+}
+
+func dialWSWithHeadersStatus(ctx context.Context, wsURL string, client *http.Client, headers http.Header) (*websocket.Conn, int, error) {
 	if client == nil {
 		client = relayHTTP
 		if TLSConfig != nil {
@@ -85,12 +90,16 @@ func dialWSWithHeaders(ctx context.Context, wsURL string, client *http.Client, h
 	if len(headers) > 0 {
 		opts.HTTPHeader = headers.Clone()
 	}
-	c, _, err := websocket.Dial(ctx, wsURL, opts)
+	c, resp, err := websocket.Dial(ctx, wsURL, opts)
+	status := 0
+	if resp != nil {
+		status = resp.StatusCode
+	}
 	if err != nil {
-		return nil, err
+		return nil, status, err
 	}
 	c.SetReadLimit(wire.MaxMessage + 64)
-	return c, nil
+	return c, status, nil
 }
 
 // acker counts received relay bytes on arrival and acks every AckEvery bytes.

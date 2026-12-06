@@ -1,0 +1,295 @@
+package daemon
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/goat-si/goat/apps/pen/internal/login"
+)
+
+const (
+	defaultEntitlementRefreshMinBackoff = 10 * time.Second
+	defaultEntitlementRefreshMaxBackoff = 5 * time.Minute
+	defaultEntitlementRefreshLead       = 5 * time.Minute
+	entitlementRefreshRequestTimeout    = 15 * time.Second
+)
+
+type entitlementTiming struct {
+	iatSec       int64
+	expSec       int64
+	relayAllowed bool
+	hasRelayFlag bool
+	ok           bool
+}
+
+// decodeEntitlementTiming parses non-secret timing and relayAllowed claims from the JWT payload.
+// Never logs or returns raw token bytes.
+func decodeEntitlementTiming(rawJWT string) entitlementTiming {
+	tok := strings.TrimSpace(rawJWT)
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		return entitlementTiming{}
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || len(payloadBytes) == 0 {
+		return entitlementTiming{}
+	}
+	var claims struct {
+		Iat          int64 `json:"iat"`
+		Exp          int64 `json:"exp"`
+		RelayAllowed *bool `json:"relayAllowed"`
+	}
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return entitlementTiming{}
+	}
+	t := entitlementTiming{
+		iatSec: claims.Iat,
+		expSec: claims.Exp,
+		ok:     claims.Exp > 0 || claims.RelayAllowed != nil,
+	}
+	if claims.RelayAllowed != nil {
+		t.relayAllowed = *claims.RelayAllowed
+		t.hasRelayFlag = true
+	}
+	return t
+}
+
+func entitlementAllowsRelay(rawJWT string) bool {
+	t := decodeEntitlementTiming(rawJWT)
+	return t.ok && t.hasRelayFlag && t.relayAllowed
+}
+
+func (d *Daemon) pokeEntitlementRefresh() {
+	if d.entRefreshCh == nil {
+		return
+	}
+	select {
+	case d.entRefreshCh <- struct{}{}:
+	default:
+	}
+}
+
+func (d *Daemon) onUplinkAuthRejected(status int) {
+	if d.entAuthRejectedCh == nil {
+		return
+	}
+	d.opt.Logf("uplink rejected with HTTP %d; scheduling entitlement refresh", status)
+	select {
+	case d.entAuthRejectedCh <- struct{}{}:
+	default:
+	}
+}
+
+func (d *Daemon) entitlementRefreshBackoffs() (time.Duration, time.Duration) {
+	lo := d.opt.EntitlementRefreshMinBackoff
+	if lo <= 0 {
+		lo = defaultEntitlementRefreshMinBackoff
+	}
+	hi := d.opt.EntitlementRefreshMaxBackoff
+	if hi <= 0 {
+		hi = defaultEntitlementRefreshMaxBackoff
+	}
+	if hi < lo {
+		hi = lo
+	}
+	return lo, hi
+}
+
+func (d *Daemon) entitlementRefreshLead() time.Duration {
+	if d.opt.EntitlementRefreshLead > 0 {
+		return d.opt.EntitlementRefreshLead
+	}
+	return defaultEntitlementRefreshLead
+}
+
+func (d *Daemon) entitlementRefreshTarget() (accountID, loginURL, currentTok string, ready bool) {
+	if d.isAccountDeleting() || d.deletionHolds() {
+		return "", "", "", false
+	}
+	v := d.view()
+	if v == nil || v.MeshID == "" {
+		return "", "", "", false
+	}
+	st := d.AccountStatus()
+	if !st.Bound && st.AccountID == "" {
+		return "", "", "", false
+	}
+	accountID = strings.TrimSpace(st.AccountID)
+	if accountID == "" {
+		return "", "", "", false
+	}
+	loginURL = resolveLoginURL(st.LoginURL, "")
+	if loginURL == "" {
+		return "", "", "", false
+	}
+	if validated, err := validPushGatewayURL(loginURL); err == nil {
+		loginURL = validated
+	} else {
+		return "", "", "", false
+	}
+	return accountID, loginURL, d.entitlementToken(), true
+}
+
+func computeEntitlementRefreshDelay(now time.Time, tok string, defaultLead time.Duration) (delay time.Duration, needsNow bool) {
+	timing := decodeEntitlementTiming(tok)
+	if !timing.ok {
+		return 0, true
+	}
+	if timing.hasRelayFlag && !timing.relayAllowed {
+		return 0, true
+	}
+	if timing.expSec <= 0 {
+		return 0, false
+	}
+	exp := time.Unix(timing.expSec, 0)
+	lead := defaultLead
+	if timing.iatSec > 0 && timing.expSec > timing.iatSec {
+		ttl := time.Duration(timing.expSec-timing.iatSec) * time.Second
+		if half := ttl / 3; half < lead {
+			lead = half
+		}
+	}
+	refreshAt := exp.Add(-lead)
+	remaining := refreshAt.Sub(now)
+	if remaining <= 0 {
+		return 0, true
+	}
+	return remaining, false
+}
+
+// applyRefreshedEntitlement atomically installs a freshly minted entitlement token iff the daemon
+// is still signed into accountID and not deleting, persisting entitlement.token (0600) so both
+// daemon uplinks and CLI pipe/forward subprocesses immediately use it.
+func (d *Daemon) applyRefreshedEntitlement(accountID, token string) bool {
+	token = strings.TrimSpace(token)
+	if token == "" || d.isAccountDeleting() {
+		return false
+	}
+	d.acctSave.Lock()
+	d.mu.Lock()
+	if d.localAcct == nil || (d.localAcct.AccountID != "" && d.localAcct.AccountID != accountID) {
+		d.mu.Unlock()
+		d.acctSave.Unlock()
+		return false
+	}
+	prevTok := strings.TrimSpace(string(d.localAcct.EntitlementRaw))
+	d.mu.Unlock()
+	if prevTok == token {
+		d.acctSave.Unlock()
+		return false
+	}
+	// Persist durably to 0600 entitlement.token BEFORE exposing the new token in memory so any
+	// reader (daemon uplink, CLI pipe/forward subprocess, or AccountStatus) sees consistent state.
+	if err := d.persistEntitlementToken([]byte(token)); err != nil {
+		d.opt.Logf("%s: %v", entitlementTokenFile, err)
+	}
+	d.mu.Lock()
+	if d.localAcct == nil || (d.localAcct.AccountID != "" && d.localAcct.AccountID != accountID) {
+		d.mu.Unlock()
+		d.acctSave.Unlock()
+		return false
+	}
+	zeroSecretBytes(d.localAcct.EntitlementRaw)
+	d.localAcct.EntitlementRaw = []byte(token)
+	d.mu.Unlock()
+	d.acctSave.Unlock()
+	d.reconcileAccountUplinks(true)
+	return true
+}
+
+// entitlementRefreshLoop proactively refreshes short-lived Ed25519 relay entitlement JWTs before
+// expiry (exp - 5m / 1/3 TTL) and heals pre-register (relayAllowed: false) or HTTP 401/403-rejected
+// tokens using Ed25519 PoP against POST /v1/entitlement/refresh with bounded backoff.
+func (d *Daemon) entitlementRefreshLoop(ctx context.Context) {
+	minBackoff, maxBackoff := d.entitlementRefreshBackoffs()
+	backoff := minBackoff
+	var lastAttempt time.Time
+
+	for {
+		accountID, loginURL, currentTok, ready := d.entitlementRefreshTarget()
+		if !ready {
+			backoff = minBackoff
+			select {
+			case <-ctx.Done():
+				return
+			case <-d.entRefreshCh:
+			case <-d.entAuthRejectedCh:
+			}
+			continue
+		}
+
+		delay, needsNow := computeEntitlementRefreshDelay(d.now(), currentTok, d.entitlementRefreshLead())
+		if !needsNow {
+			if delay <= 0 {
+				// Token has no exp claim and allows relay: wait until state change or 401/403 rejection.
+				select {
+				case <-ctx.Done():
+					return
+				case <-d.entRefreshCh:
+					continue
+				case <-d.entAuthRejectedCh:
+					// Force an immediate bounded refresh after relay 401/403.
+				}
+			} else {
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-d.entRefreshCh:
+					timer.Stop()
+					continue
+				case <-d.entAuthRejectedCh:
+					timer.Stop()
+					// Fall through to bounded refresh attempt.
+				case <-timer.C:
+				}
+			}
+		}
+
+		// Bound refresh frequency so repeated 403s or server outages never hammer auth.trygoat.ai.
+		if !lastAttempt.IsZero() {
+			if wait := backoff - d.now().Sub(lastAttempt); wait > 0 {
+				timer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-d.entRefreshCh:
+					timer.Stop()
+					// Account changed (e.g. fresh login): re-evaluate immediately.
+					backoff = minBackoff
+					lastAttempt = time.Time{}
+					continue
+				case <-timer.C:
+				}
+			}
+		}
+
+		accountID, loginURL, _, ready = d.entitlementRefreshTarget()
+		if !ready {
+			continue
+		}
+		lastAttempt = d.now()
+		rctx, cancel := context.WithTimeout(ctx, entitlementRefreshRequestTimeout)
+		cl := login.New(loginURL)
+		res, err := cl.RefreshEntitlement(rctx, d.id, accountID, d.now())
+		cancel()
+		if d.opt.OnEntitlementRefresh != nil {
+			d.opt.OnEntitlementRefresh(err)
+		}
+		if err != nil {
+			d.opt.Logf("entitlement refresh failed (retry in %v): %v", backoff, err)
+			backoff = min(backoff*2, maxBackoff)
+			continue
+		}
+
+		backoff = minBackoff
+		if d.applyRefreshedEntitlement(accountID, res.Entitlement) {
+			d.opt.Logf("entitlement refreshed via /v1/entitlement/refresh")
+		}
+	}
+}

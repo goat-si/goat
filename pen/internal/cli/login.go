@@ -276,7 +276,9 @@ func (l *loginRun) foundAndBind(ctx context.Context, cur *mesh.Store) error {
 }
 
 func (l *loginRun) register(ctx context.Context, meshID string) error {
-	if err := l.lc.Register(ctx, l.id, l.tok.Assertion, meshID); err != nil {
+	var postRegEnt string
+	reg, err := l.lc.RegisterWithResult(ctx, l.id, l.tok.Assertion, meshID)
+	if err != nil {
 		if errors.Is(err, login.ErrOtherMesh) {
 			return fmt.Errorf("%w meanwhile; run goat2-pen login again", err)
 		}
@@ -285,6 +287,20 @@ func (l *loginRun) register(ctx context.Context, meshID string) error {
 		if !errors.Is(err, login.ErrAssertionUsed) {
 			return err
 		}
+	} else if reg != nil {
+		postRegEnt = strings.TrimSpace(reg.Entitlement)
+	}
+	if postRegEnt == "" && l.tok != nil {
+		if acctID := l.tok.Account.CanonicalAccountID(); acctID != "" {
+			if ref, rerr := l.lc.RefreshEntitlement(ctx, l.id, acctID, time.Now()); rerr == nil && ref != nil {
+				postRegEnt = strings.TrimSpace(ref.Entitlement)
+			}
+		}
+	}
+	if postRegEnt != "" {
+		l.tok.Entitlement = postRegEnt
+		var stReply daemon.AccountStatus
+		_ = daemon.Call(l.st, daemon.Request{Op: "entitlement.set", Token: postRegEnt}, &stReply)
 	}
 	return l.saveLogin(meshID)
 }

@@ -58,25 +58,28 @@ type Server struct {
 	// DeleteStatus, when set, overrides the HTTP status for DELETE /v1/account (e.g. 409 or 503).
 	DeleteStatus atomic.Int32
 
-	mu            sync.Mutex
-	entitlement   string
-	keys          []ed25519.PrivateKey
-	devices       map[string]*device
-	byUser        map[string]*device
-	registry      map[string]*entry
-	used          map[string]bool
-	names         map[string]string // assertion hash -> device name
-	appleTokens   map[string]login.Account
-	deletedAccts  map[string]bool
-	deletingAccts map[string]bool
-	eaCodes       map[string]*EarlyAccessCode
-	eaAccounts    map[string]login.EarlyAccessStatus
-	eaTokens      map[string]string // bearer token -> accountID
-	started       chan Device
-	forgot        chan string
-	deleted       chan string
-	attempts      chan int
-	http          *httptest.Server
+	mu                  sync.Mutex
+	entitlement         string
+	registerEntitlement string
+	refreshEntitlement  func(accountID, nodeID string) (string, int64)
+	refreshCalls        atomic.Int64
+	keys                []ed25519.PrivateKey
+	devices             map[string]*device
+	byUser              map[string]*device
+	registry            map[string]*entry
+	used                map[string]bool
+	names               map[string]string // assertion hash -> device name
+	appleTokens         map[string]login.Account
+	deletedAccts        map[string]bool
+	deletingAccts       map[string]bool
+	eaCodes             map[string]*EarlyAccessCode
+	eaAccounts          map[string]login.EarlyAccessStatus
+	eaTokens            map[string]string // bearer token -> accountID
+	started             chan Device
+	forgot              chan string
+	deleted             chan string
+	attempts            chan int
+	http                *httptest.Server
 }
 
 // New builds an unstarted fake with a fresh login key.
@@ -124,6 +127,24 @@ func (s *Server) SetEntitlement(tok string) {
 	s.entitlement = tok
 	s.mu.Unlock()
 }
+
+// SetRegisterEntitlement configures an optional post-register entitlement JWT returned by
+// POST /v1/mesh/register (simulating goat-cloud minting a relayAllowed:true token after register).
+func (s *Server) SetRegisterEntitlement(tok string) {
+	s.mu.Lock()
+	s.registerEntitlement = tok
+	s.mu.Unlock()
+}
+
+// SetRefreshEntitlement configures a handler for POST /v1/entitlement/refresh PoP requests.
+func (s *Server) SetRefreshEntitlement(fn func(accountID, nodeID string) (string, int64)) {
+	s.mu.Lock()
+	s.refreshEntitlement = fn
+	s.mu.Unlock()
+}
+
+// RefreshCalls returns the number of verified POST /v1/entitlement/refresh calls received.
+func (s *Server) RefreshCalls() int64 { return s.refreshCalls.Load() }
 
 // RegisterAppleToken registers a mock Apple identityToken -> Account mapping for tests.
 func (s *Server) RegisterAppleToken(identityToken string, acct login.Account) {
@@ -300,6 +321,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.forget(w, body)
 	case "/v1/early-access/redeem":
 		s.redeemEarlyAccess(w, r, body)
+	case "/v1/entitlement/refresh":
+		s.refreshEntitlementHandler(w, r, body)
 	default:
 		http.NotFound(w, r)
 	}
@@ -595,7 +618,72 @@ func (s *Server) register(w http.ResponseWriter, r interface{ Read([]byte) (int,
 	sp, _ := ident.DecodeKey(a.A.SignPub)
 	nodeID := ident.NodeID(sp)
 	e.nodes[nodeID] = login.OfferedMember{NodeID: nodeID, SignPub: a.A.SignPub, NoisePub: a.A.NoisePub, Name: s.names[a.Hash()]}
-	reply(w, http.StatusOK, map[string]bool{"ok": true})
+	resp := map[string]any{"ok": true, "nodeId": nodeID, "meshId": in.MeshID}
+	if s.registerEntitlement != "" {
+		resp["entitlement"] = s.registerEntitlement
+	}
+	reply(w, http.StatusOK, resp)
+}
+
+func (s *Server) refreshEntitlementHandler(w http.ResponseWriter, r *http.Request, body interface{ Read([]byte) (int, error) }) {
+	// Mirror goat-cloud/src/worker.ts:1239: Bearer header must not be used for PoP refresh.
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		reply(w, http.StatusUnauthorized, map[string]string{"error": "unexpected_bearer_on_pop_refresh"})
+		return
+	}
+	var in struct {
+		AccountID string `json:"accountId"`
+		By        string `json:"by"`
+		TS        uint64 `json:"ts"`
+		Proof     string `json:"proof"`
+	}
+	if !decode(body, &in) || in.AccountID == "" {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		return
+	}
+	by, err1 := ident.DecodeKey(in.By)
+	proof, err2 := ident.B64.DecodeString(in.Proof)
+	now := s.now()
+	skew := now.Sub(time.UnixMilli(int64(in.TS)))
+	if err1 != nil || err2 != nil || skew > login.ForgetWindow || skew < -login.ForgetWindow ||
+		!ed25519.Verify(by, login.EntitlementRefreshMessage(in.AccountID, in.TS), proof) {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "bad_proof_or_stale_ts"})
+		return
+	}
+	byID := ident.NodeID(by)
+	s.mu.Lock()
+	e := s.registry[in.AccountID]
+	registered := e != nil
+	if registered {
+		_, registered = e.nodes[byID]
+	}
+	fn := s.refreshEntitlement
+	fallbackTok := s.registerEntitlement
+	if fallbackTok == "" {
+		fallbackTok = s.entitlement
+	}
+	s.mu.Unlock()
+	if !registered {
+		reply(w, http.StatusForbidden, map[string]string{"error": "node_not_registered"})
+		return
+	}
+	tok := fallbackTok
+	exp := now.Add(30 * time.Minute).Unix()
+	if fn != nil {
+		tok, exp = fn(in.AccountID, byID)
+	}
+	if strings.TrimSpace(tok) == "" {
+		reply(w, http.StatusForbidden, map[string]string{"error": "entitlement_unavailable"})
+		return
+	}
+	s.refreshCalls.Add(1)
+	reply(w, http.StatusOK, map[string]any{
+		"entitlement":  tok,
+		"expiresAt":    exp,
+		"deviceKind":   "host",
+		"relayAllowed": true,
+		"allowProxy":   false,
+	})
 }
 
 func (s *Server) forget(w http.ResponseWriter, r interface{ Read([]byte) (int, error) }) {
