@@ -7,6 +7,7 @@ import { useCallback, useState } from "react";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { AndroidScreenHeader } from "../../components/ui/AndroidScreenHeader";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { LocalEnvironmentList } from "./LocalEnvironmentList";
@@ -14,6 +15,7 @@ import { useConnectHubEntryLabel } from "./useConnectHubEntryLabel";
 import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
 
 export function ConnectionsRouteScreen() {
+  const gt = useSafeGT();
   const {
     connectedEnvironments,
     onReconnectEnvironment,
@@ -33,7 +35,7 @@ export function ConnectionsRouteScreen() {
     <View collapsable={false} className="flex-1 bg-sheet">
       {Platform.OS === "android" ? (
         <AndroidScreenHeader
-          title="Environments"
+          title={gt("Environments")}
           onBack={() => navigation.goBack()}
           actions={[
             {
@@ -45,7 +47,7 @@ export function ConnectionsRouteScreen() {
         />
       ) : (
         <AppBar
-          title="Environments"
+          title={gt("Environments")}
           sidebar={false}
           actions={[
             {

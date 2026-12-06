@@ -1,3 +1,4 @@
+import { useSafeGT } from "../../i18n/safeGT";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useFocusEffect } from "@react-navigation/native";
@@ -31,6 +32,7 @@ export function MemoryProjectSettings({
   onBinding: (binding: MemoryProjectBinding | null) => void;
   beforeChange: () => Promise<void>;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const get = useAtomCommand(memory.projectBindingGet, { reportFailure: false });
   const update = useAtomCommand(memory.projectBindingUpdate, { reportFailure: false });
@@ -50,9 +52,9 @@ export function MemoryProjectSettings({
     } else {
       setBinding(null);
       onBinding(null);
-      setNotice("Project binding unavailable. Review the latest binding before changing it.");
+      setNotice(gt("Project binding unavailable. Review the latest binding before changing it."));
     }
-  }, [environmentId, memorySpaceId, project, get, onBinding]);
+  }, [environmentId, memorySpaceId, project, get, onBinding, gt]);
   useFocusEffect(
     useCallback(() => {
       void load();
@@ -102,18 +104,20 @@ export function MemoryProjectSettings({
       if (result._tag === "Success") {
         setBinding(result.value.binding);
         onBinding(result.value.binding);
-        setNotice("Project binding updated for future memories. Existing scopes stay unchanged.");
+        setNotice(gt("Project binding updated for future memories. Existing scopes stay unchanged."));
       } else {
         setBinding(null);
         onBinding(null);
         setNotice(
-          "Project binding changed or could not be saved. Review the latest binding before trying again.",
+          gt(
+            "Project binding changed or could not be saved. Review the latest binding before trying again.",
+          ),
         );
       }
     } catch {
       if (token === generation.current)
         setNotice(
-          "Could not retire the previous import. Reopen Settings before changing the binding.",
+          gt("Could not retire the previous import. Reopen Settings before changing the binding."),
         );
     } finally {
       pending.current = false;
@@ -121,25 +125,25 @@ export function MemoryProjectSettings({
     }
   }
   return (
-    <SettingsSection title="Project memory binding">
+    <SettingsSection title={gt("Project memory binding")}>
       <Text className="p-3 text-sm text-foreground-muted">
         {binding?.projectKey?.kind === "explicit"
-          ? "Using a shared project binding"
+          ? gt("Using a shared project binding")
           : binding?.repositoryKey
-            ? "Using the repository binding"
-            : "No repository binding available"}
+            ? gt("Using the repository binding")
+            : gt("No repository binding available")}
       </Text>
       <SettingsActionRow
         icon="brain"
-        label="Create shared project binding"
+        label={gt("Create shared project binding")}
         disabled={!allowed || !binding || busy}
         onPress={() => void save("setExplicit")}
       />
       <MemoryProjectPicker
         environmentId={environmentId}
         excludeProjectId={project.projectId}
-        label="Choose shared binding project…"
-        candidateLabel="Use shared binding from "
+        label={gt("Choose shared binding project…")}
+        candidateLabel={gt("Use shared binding from ")}
         disabled={!allowed || !binding || busy}
         onSelect={(projectId) => {
           const token = generation.current;
@@ -152,20 +156,22 @@ export function MemoryProjectSettings({
               void save("setExplicit", result.value.projectKey.sharedProjectId);
             else
               setNotice(
-                "That project has no shared binding. Create a shared binding there first, then select it here.",
+                gt(
+                  "That project has no shared binding. Create a shared binding there first, then select it here.",
+                ),
               );
           });
         }}
       />
       <SettingsActionRow
         icon="brain"
-        label="Use repository binding"
+        label={gt("Use repository binding")}
         disabled={!allowed || !binding || busy}
         onPress={() => void save("useRepository")}
       />
       <SettingsActionRow
         icon="brain"
-        label="Review latest project binding"
+        label={gt("Review latest project binding")}
         disabled={busy}
         onPress={() => void load()}
       />

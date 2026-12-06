@@ -9,6 +9,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { goatBotTime } from "./GoatBotMessageParts";
 import { useMobileOpenAsks } from "./useMobileOpenAsks";
@@ -34,6 +35,7 @@ export function MobileNeedsYouStrip(props: {
    */
   readonly onUnknownBot?: (() => void) | undefined;
 }) {
+  const gt = useSafeGT();
   const open = useMobileOpenAsks(props.environmentId, props.visible);
   const [expanded, setExpanded] = useState(false);
   const members = [
@@ -70,12 +72,13 @@ export function MobileNeedsYouStrip(props: {
       <View className="mx-4 my-2 rounded-2xl bg-goat-bot-message">
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Couldn't check what waits for you. Try again"
+          accessibilityLabel={gt("Couldn't check what waits for you. Try again")}
           onPress={open.retry}
           className="min-h-[44px] justify-center px-4 py-2"
         >
           <Text className="text-foreground-muted">
-            Couldn't check what waits for you. <Text className="text-foreground">Try again</Text>
+            {gt("Couldn't check what waits for you.")}{" "}
+            <Text className="text-foreground">{gt("Try again")}</Text>
           </Text>
         </Pressable>
       </View>
@@ -85,7 +88,7 @@ export function MobileNeedsYouStrip(props: {
     return (
       <View className="mx-4 my-2 rounded-2xl bg-goat-bot-message">
         <Text className="min-h-[44px] px-4 py-3 text-foreground-muted">
-          Needs you · unavailable while {open.computer} is offline
+          {gt("Needs you · unavailable while {computer} is offline", { computer: open.computer })}
         </Text>
       </View>
     );
@@ -97,22 +100,22 @@ export function MobileNeedsYouStrip(props: {
     if (ask.botId === MAIN_BOT_ID) return { entry: main, name: main?.profile?.name ?? "GOAT Bot" };
     const profile = members.find((member) => member.botId === ask.botId);
     return profile === undefined
-      ? { entry: null, name: "A bot" }
+      ? { entry: null, name: gt("A bot") }
       : { entry: { kind: "member", profile }, name: profile.name };
   };
   const count = `${open.total}${open.truncated ? "+" : ""}`;
-  const title = open.total > 0 ? `Needs you · ${count}` : "Needs you";
+  const title = open.total > 0 ? gt("Needs you · {count}", { count }) : gt("Needs you");
   const stale =
     open.staleRetry === null ? null : (
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Couldn't refresh, this may be out of date. Try again"
+        accessibilityLabel={gt("Couldn't refresh, this may be out of date. Try again")}
         onPress={open.staleRetry}
         className="min-h-[44px] justify-center border-t border-border px-4 py-2"
       >
         <Text className="text-xs text-foreground-muted">
-          Couldn't refresh, this may be out of date.{" "}
-          <Text className="text-foreground">Try again</Text>
+          {gt("Couldn't refresh, this may be out of date.")}{" "}
+          <Text className="text-foreground">{gt("Try again")}</Text>
         </Text>
       </Pressable>
     );
@@ -123,7 +126,9 @@ export function MobileNeedsYouStrip(props: {
       <View className="mx-4 my-2 overflow-hidden rounded-2xl bg-goat-bot-message">
         <View className="px-4 py-2">
           <Text className="font-semibold text-foreground">{title}</Text>
-          <Text className="text-foreground-muted">Some waiting work couldn't be read.</Text>
+          <Text className="text-foreground-muted">
+            {gt("Some waiting work couldn't be read.")}
+          </Text>
         </View>
         {stale}
       </View>
@@ -136,7 +141,11 @@ export function MobileNeedsYouStrip(props: {
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={`${count} waiting for you${open.staleRetry ? ", may be out of date" : ""}. ${line}`}
+        accessibilityLabel={
+          open.staleRetry
+            ? gt("{count} waiting for you, may be out of date. {line}", { count, line })
+            : gt("{count} waiting for you. {line}", { count, line })
+        }
         onPress={() => setExpanded((value) => !value)}
         className="min-h-[44px] flex-row items-center gap-2 px-4 py-2"
       >
@@ -163,7 +172,7 @@ export function MobileNeedsYouStrip(props: {
                 key={JSON.stringify([ask.taskId, ask.questionId ?? null, ask.requestId ?? null])}
                 accessibilityRole="button"
                 accessibilityLabel={`${bot.name}, ${goatBotTime(ask.askedAt)}: ${ask.text}`}
-                accessibilityHint={entry ? "Opens the task" : undefined}
+                accessibilityHint={entry ? gt("Opens the task") : undefined}
                 accessibilityState={{ disabled: entry === null }}
                 disabled={entry === null}
                 onPress={entry ? () => props.onOpenAsk(entry, ask.taskId) : undefined}
@@ -180,7 +189,7 @@ export function MobileNeedsYouStrip(props: {
           })}
           {hiddenRows > 0 ? (
             <Text className="border-t border-border px-4 py-2 text-xs text-foreground-muted">
-              {`Showing the newest ${open.asks.length} of ${count}.`}
+              {gt("Showing the newest {shown} of {total}.", { shown: open.asks.length, total: count })}
             </Text>
           ) : null}
         </>

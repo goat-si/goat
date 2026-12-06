@@ -1,3 +1,4 @@
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import type { BotProfile } from "@goat/contracts";
 import { botProfileChanges, type BotProfileValues } from "@goat/client-runtime/state/channels";
 import { useRef, useState, type ReactNode } from "react";
@@ -36,6 +37,7 @@ export function MobileBotProfileSheet(props: {
   /** Why `canSubmit` is false, shown by Save while it is off for that reason. */
   readonly unavailableReason?: string | undefined;
 }) {
+  const gt = useSafeGT();
   const [name, setName] = useState(props.draftName ?? props.initial.name);
   const [avatar, setAvatar] = useState(props.initial.avatar ?? "");
   const [purpose, setPurpose] = useState(props.initial.purpose);
@@ -53,7 +55,13 @@ export function MobileBotProfileSheet(props: {
   const nameMissing = blankName && nameChecked;
   const nameRef = useRef<TextInputInstance>(null);
   const saveDisabled = busy || !props.canSubmit;
-  const saveLabel = create ? (busy ? "Creating…" : "Create") : busy ? "Saving…" : "Save";
+  const saveLabel = create
+    ? busy
+      ? gt("Creating…")
+      : gt("Create")
+    : busy
+      ? gt("Saving…")
+      : gt("Save");
   const unavailable = !busy && !props.canSubmit ? props.unavailableReason : undefined;
 
   const save = async () => {
@@ -98,10 +106,10 @@ export function MobileBotProfileSheet(props: {
               onPress={props.onClose}
               className="min-h-[44px] justify-center px-2"
             >
-              <Text className="text-foreground">Cancel</Text>
+              <Text className="text-foreground">{gt("Cancel")}</Text>
             </Pressable>
             <Text accessibilityRole="header" className="text-base font-semibold text-foreground">
-              {props.mode === "create" ? "New bot" : "Edit bot"}
+              {props.mode === "create" ? gt("New bot") : gt("Edit bot")}
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -131,14 +139,14 @@ export function MobileBotProfileSheet(props: {
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-3 py-4">
             <Text className="text-foreground-muted">
               {props.mode === "create"
-                ? "The bot gets its own conversation."
-                : "Changes reach the bot when it starts its next conversation session."}
+                ? gt("The bot gets its own conversation.")
+                : gt("Changes reach the bot when it starts its next conversation session.")}
             </Text>
-            <Text className="text-foreground">Name</Text>
+            <Text className="text-foreground">{gt("Name")}</Text>
             <TextInput
               ref={nameRef}
-              accessibilityLabel="Name"
-              accessibilityHint={nameMissing ? "The bot needs a name." : undefined}
+              accessibilityLabel={gt("Name")}
+              accessibilityHint={nameMissing ? gt("The bot needs a name.") : undefined}
               value={name}
               maxLength={64}
               editable={!busy}
@@ -155,16 +163,16 @@ export function MobileBotProfileSheet(props: {
             />
             {nameMissing ? (
               <Text accessibilityLiveRegion="polite" className="text-foreground-muted">
-                The bot needs a name.
+                {gt("The bot needs a name.")}
               </Text>
             ) : null}
-            <Text className="text-foreground">Avatar</Text>
+            <Text className="text-foreground">{gt("Avatar")}</Text>
             <TextInput
-              accessibilityLabel="Avatar"
+              accessibilityLabel={gt("Avatar")}
               value={avatar}
               maxLength={16}
               editable={!busy}
-              placeholder="An emoji, or empty for the default face"
+              placeholder={gt("An emoji, or empty for the default face")}
               placeholderTextColorClassName="accent-placeholder"
               onChangeText={setAvatar}
               className={INPUT}
@@ -175,7 +183,7 @@ export function MobileBotProfileSheet(props: {
             {create ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="More"
+                accessibilityLabel={gt("More")}
                 accessibilityState={{ expanded: moreOpen }}
                 onPress={() => setMoreOpen((open) => !open)}
                 className="min-h-[44px] flex-row items-center gap-1 self-start"
@@ -185,19 +193,19 @@ export function MobileBotProfileSheet(props: {
                   size={12}
                   tintColorClassName="accent-icon-muted"
                 />
-                <Text className="text-foreground-muted">More</Text>
+                <Text className="text-foreground-muted">{gt("More")}</Text>
               </Pressable>
             ) : null}
             {moreOpen ? (
               <>
-                <Text className="text-foreground">Purpose</Text>
+                <Text className="text-foreground">{gt("Purpose")}</Text>
                 <TextInput
-                  accessibilityLabel="Purpose"
+                  accessibilityLabel={gt("Purpose")}
                   value={purpose}
                   maxLength={4000}
                   editable={!busy}
                   multiline
-                  placeholder="What should this bot help with?"
+                  placeholder={gt("What should this bot help with?")}
                   placeholderTextColorClassName="accent-placeholder"
                   onChangeText={setPurpose}
                   className={INPUT + " min-h-[120px]"}
@@ -212,26 +220,26 @@ export function MobileBotProfileSheet(props: {
             ) : null}
             {!create && props.tools !== undefined ? (
               <View className="gap-1">
-                <Text className="text-foreground">Tools</Text>
+                <Text className="text-foreground">{gt("Tools")}</Text>
                 <Text className="text-foreground-muted">
-                  MCP servers · {toolNames(props.tools?.mcpServers)}
+                  {gt("MCP servers · {names}", { names: toolNames(props.tools?.mcpServers, gt) })}
                 </Text>
                 <Text className="text-foreground-muted">
-                  Skills · {toolNames(props.tools?.skills)}
+                  {gt("Skills · {names}", { names: toolNames(props.tools?.skills, gt) })}
                 </Text>
               </View>
             ) : null}
             {!create && props.instructionsEditable === true ? (
               <>
-                <Text className="text-foreground">Instructions</Text>
+                <Text className="text-foreground">{gt("Instructions")}</Text>
                 <TextInput
-                  accessibilityLabel="Instructions"
+                  accessibilityLabel={gt("Instructions")}
                   value={instructions}
                   maxLength={16 * 1024}
                   editable={!busy}
                   multiline
                   numberOfLines={4}
-                  placeholder="What should this bot do every time?"
+                  placeholder={gt("What should this bot do every time?")}
                   placeholderTextColorClassName="accent-placeholder"
                   onChangeText={setInstructions}
                   className={INPUT}
@@ -245,7 +253,7 @@ export function MobileBotProfileSheet(props: {
   );
 }
 
-function toolNames(value: "all" | readonly string[] | undefined) {
-  if (value === undefined || value === "all") return "All";
-  return value.length === 0 ? "None" : value.join(", ");
+function toolNames(value: "all" | readonly string[] | undefined, gt: SafeGTFn) {
+  if (value === undefined || value === "all") return gt("All");
+  return value.length === 0 ? gt("None") : value.join(", ");
 }

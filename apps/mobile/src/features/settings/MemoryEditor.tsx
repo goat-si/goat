@@ -1,3 +1,4 @@
+import { useSafeGT } from "../../i18n/safeGT";
 import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import {
   type EnvironmentId,
@@ -59,6 +60,7 @@ export function MemoryEditor({
   readonly onReviewLatest?: () => void;
   readonly onClose: () => void;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const [id] = useState(() => start?.memoryId ?? MemoryId.make(Crypto.randomUUID()));
   const draftAtom = useMemo(
@@ -144,14 +146,16 @@ export function MemoryEditor({
   }
   return (
     <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
-      <Action label="Close editor" onPress={onClose} />
-      <Copy>Save to: {scopeLabel ?? memoryScopeLabel(start?.scope ?? scope)}</Copy>
+      <Action label={gt("Close editor")} onPress={onClose} />
+      <Copy>
+        {gt("Save to: {scope}", { scope: scopeLabel ?? memoryScopeLabel(start?.scope ?? scope) })}
+      </Copy>
       {text === null && !pending ? (
-        <Copy>The draft is no longer available. Close and reopen this memory.</Copy>
+        <Copy>{gt("The draft is no longer available. Close and reopen this memory.")}</Copy>
       ) : (
         <>
           <Field
-            label="Memory text"
+            label={gt("Memory text")}
             value={masked ? "" : (text ?? "")}
             onChange={(value) => {
               setDraft({ text: value, memoryIds: start ? [id] : [] });
@@ -161,10 +165,10 @@ export function MemoryEditor({
             multiline
           />
           {needsReview ? (
-            onReviewLatest && <Action label="Review latest memory" onPress={onReviewLatest} />
+            onReviewLatest && <Action label={gt("Review latest memory")} onPress={onReviewLatest} />
           ) : (
             <Action
-              label={retry ? "Retry save request" : "Save memory"}
+              label={retry ? gt("Retry save request") : gt("Save memory")}
               onPress={() => void save()}
               disabled={!allowed || pending || masked || !edited || !text?.trim()}
             />
@@ -185,14 +189,15 @@ export function MemoryEditRecovery({
   item: MemoryItem | null;
   canWrite: boolean;
 }) {
+  const gt = useSafeGT();
   return (
     <>
       {session.saveMessage ? <Copy>{session.saveMessage}</Copy> : null}
       {session.needsReview && canWrite ? (
-        <Action label="Review latest memory" onPress={session.reviewLatest} />
+        <Action label={gt("Review latest memory")} onPress={session.reviewLatest} />
       ) : null}
       {session.reviewing && session.ownRequest !== "pending" && item?.status === "active" ? (
-        <Copy>Current revision: {item.revision.revisionId}</Copy>
+        <Copy>{gt("Current revision: {revisionId}", { revisionId: item.revision.revisionId })}</Copy>
       ) : null}
     </>
   );
