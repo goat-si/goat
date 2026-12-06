@@ -12,7 +12,7 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import type { ThreadCard } from "../../../../host/wire.ts";
-import { InboxScreen } from "./InboxScreen.tsx";
+import { InboxScreen, useInboxSummary } from "./InboxScreen.tsx";
 import { setGoat2InboxSource } from "./source.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -101,5 +101,178 @@ describe("InboxScreen at fleet scale", () => {
     act(() => remote.click());
     expect(opened).toHaveBeenCalledWith(threadKey("remote-7", { nodeId: "node-007" }));
     act(() => root.unmount());
+  });
+
+  it("renders parent-routed items, excludes them from badge count, and reflects live escalations from SubscribeInbox (B-F09)", () => {
+    const personItem = {
+      id: "pending:t-person:req-1",
+      source: "pending_request" as const,
+      kind: "approval" as const,
+      counted: true,
+      dock: { threadId: "t-person", requestId: "req-1" },
+      from: { threadId: "t-person", threadTitle: "Deploy Service" },
+      title: "Approve prod deploy",
+      context: "kubectl apply",
+      options: [],
+      recommended: null,
+      expiresAt: null,
+      status: "open" as const,
+      answer: null,
+      answeredBy: null,
+      createdAt: "2026-12-06T01:00:00Z",
+      updatedAt: "2026-12-06T01:00:00Z",
+      humanRequired: true,
+      routedTo: "person" as const,
+      pending: {
+        threadId: "t-person",
+        requestId: "req-1",
+        questions: [],
+        approval: { kind: "command" as const, prompt: "kubectl apply" },
+      },
+    };
+    const parentRoutedItem = {
+      id: "pending:t-worker:req-2",
+      source: "pending_request" as const,
+      kind: "question" as const,
+      counted: false,
+      dock: { threadId: "t-worker", requestId: "req-2" },
+      from: {
+        threadId: "t-worker",
+        threadTitle: "API Worker",
+        parentThreadId: "t-lead",
+        parentThreadTitle: "Release Lead",
+      },
+      title: "Use REST or GraphQL?",
+      context: "Schema choice",
+      options: [],
+      recommended: null,
+      expiresAt: null,
+      status: "open" as const,
+      answer: null,
+      answeredBy: null,
+      createdAt: "2026-12-06T00:55:00Z",
+      updatedAt: "2026-12-06T00:55:00Z",
+      humanRequired: false,
+      routedTo: "parent" as const,
+      pending: {
+        threadId: "t-worker",
+        requestId: "req-2",
+        questions: [{ id: "q1", header: "API", question: "Use REST or GraphQL?", options: [] }],
+      },
+    };
+
+    setGoat2InboxSource({
+      connected: true,
+      waiting: [],
+      cards: {},
+      threads: {},
+      inbox: { loaded: true, items: [personItem, parentRoutedItem], unavailable: null },
+    } as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>);
+
+    let latestSummary = { count: -1, total: -1 };
+    function Harness() {
+      latestSummary = useInboxSummary();
+      return createElement(InboxScreen, { onOpenThread: () => {} });
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: null });
+    act(() =>
+      root.render(
+        createElement(HostProvider, {
+          value: { client, desktop: false, build: null, now: () => new Date() },
+          children: createElement(Harness),
+        }),
+      ),
+    );
+
+    // Badge count excludes parent-handled items; total includes both
+    expect(latestSummary).toEqual({ count: 1, total: 2 });
+    expect(container.querySelector("[data-inbox-loading]")).toBeNull();
+    const rows = container.querySelectorAll("[data-inbox-item]");
+    expect(rows).toHaveLength(2);
+    // Person-routed item ranks ahead of parent-routed item even when newer
+    expect(rows[0]?.textContent).toContain("Deploy Service");
+    expect(rows[1]?.textContent).toContain("API Worker");
+    expect(rows[1]?.textContent).toContain("Release Lead");
+    expect(rows[1]?.textContent).toMatch(/Release Lead.*handling|Handled by|Handling/i);
+
+    // Parent escalates item to person -> badge count jumps to 2 and escalation metadata renders live
+    act(() => {
+      setGoat2InboxSource({
+        connected: true,
+        waiting: [],
+        cards: {},
+        threads: {},
+        inbox: {
+          loaded: true,
+          items: [
+            personItem,
+            {
+              ...parentRoutedItem,
+              counted: true,
+              routedTo: "person" as const,
+              escalation: {
+                by: "Release Lead",
+                at: "2026-12-06T01:05:00Z",
+                reason: "Needs product owner call",
+              },
+            },
+          ],
+          unavailable: null,
+        },
+      } as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>);
+    });
+
+    expect(latestSummary).toEqual({ count: 2, total: 2 });
+    expect(container.textContent).toContain("Needs product owner call");
+    expect(container.textContent).toContain("Release Lead");
+
+    // Remote SubscribeInbox item renders machine attribution even without a local ThreadCard entry
+    const remoteMachine = { nodeId: "peer-tokyo", name: "Tokyo Mac" };
+    const opened = vi.fn();
+    act(() => {
+      setGoat2InboxSource({
+        connected: true,
+        waiting: [],
+        cards: {},
+        threads: {},
+        inbox: {
+          loaded: true,
+          items: [
+            {
+              ...personItem,
+              machine: remoteMachine,
+              id: "pending:t-remote:req-r9",
+              dock: { threadId: "t-remote", requestId: "req-r9" },
+              from: { threadId: "t-remote", threadTitle: "Remote Build" },
+              pending: {
+                threadId: "t-remote",
+                requestId: "req-r9",
+                questions: [],
+                approval: { kind: "command" as const, prompt: "cargo test" },
+              },
+            },
+          ],
+          unavailable: null,
+        },
+      } as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>);
+      root.render(
+        createElement(HostProvider, {
+          value: { client, desktop: false, build: null, now: () => new Date() },
+          children: createElement(InboxScreen, { onOpenThread: opened }),
+        }),
+      );
+    });
+    const remoteRow = container.querySelector("[data-inbox-item]") as HTMLButtonElement | null;
+    expect(remoteRow?.textContent).toContain("Remote Build");
+    expect(remoteRow?.textContent).toContain("On Tokyo Mac");
+    act(() => remoteRow?.click());
+    expect(opened).toHaveBeenCalledWith(threadKey("t-remote", remoteMachine));
+
+    act(() => root.unmount());
+    client.close();
   });
 });

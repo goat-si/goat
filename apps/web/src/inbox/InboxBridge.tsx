@@ -1,6 +1,8 @@
-// Feed the inbox from bounded local and remote thread watches, keeping machine-scoped identities.
-import { useEffect, useMemo, useRef } from "react";
+// Feed the inbox from the host's canonical SubscribeInbox stream (B-F09) with bounded per-thread fallback
+// for older hosts, demo mode, or remote threads not yet included in SubscribeInbox.
+import { useEffect, useMemo, useRef, useState } from "react";
 import { installGoat2InboxPort, setGoat2InboxSource } from "@v1/surfaces";
+import type { InboxFeed } from "../host/client.ts";
 import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
@@ -57,30 +59,59 @@ const oldestFirst = (a: ThreadCard, b: ThreadCard) =>
   (a.needsYouAt ?? a.updatedAt).localeCompare(b.needsYouAt ?? b.updatedAt) ||
   threadKey(a.id, a.machine).localeCompare(threadKey(b.id, b.machine));
 
+function coveredRemoteThreadKeys(inbox: InboxFeed | null): ReadonlySet<string> | null {
+  if (!inbox?.loaded) return null;
+  const keys = new Set<string>();
+  for (const item of inbox.items) {
+    if (!item.machine) continue;
+    const rawThreadId = item.from.threadId || item.dock?.threadId || item.pending?.threadId;
+    if (rawThreadId) keys.add(threadKey(rawThreadId, item.machine));
+  }
+  return keys;
+}
+
 export function InboxBridge(): null {
   const client = useClient();
   const t = useWebT();
   const cards = useHostSelector((s) => selectInboxCards(s.state.cards), shallowRecordEqual);
   const connected = useHostSelector((s) => s.connection === "open", Object.is);
+  const demo = useHostSelector((s) => s.demo !== null, Object.is);
+  const [inboxFeed, setInboxFeed] = useState<InboxFeed | null>(null);
+  const hostInbox = !demo && inboxFeed?.loaded ? inboxFeed : null;
   const waitingKey = useMemo(
     () => {
       const sorted = Object.values(cards).filter(waitsOnPerson).sort(oldestFirst);
+      const coveredRemote = coveredRemoteThreadKeys(hostInbox);
+      if (coveredRemote !== null) {
+        return sorted
+          .filter((c) => isRemoteCard(c) && !coveredRemote.has(threadKey(c.id, c.machine)))
+          .slice(0, INBOX_WATCH_LIMIT)
+          .map((c) => threadKey(c.id, c.machine))
+          .join("\n");
+      }
       return [...sorted.filter((c) => !isRemoteCard(c)).slice(0, INBOX_WATCH_LIMIT),
         ...sorted.filter(isRemoteCard).slice(0, INBOX_WATCH_LIMIT)]
         .map((c) => threadKey(c.id, c.machine)).join("\n");
     },
-    [cards],
+    [cards, hostInbox],
   );
   const waiting = useMemo(() => (waitingKey ? waitingKey.split("\n") : []), [waitingKey]);
   // Everything else waiting on the person is listed as a card row.
   const unwatchedKey = useMemo(() => {
     const watched = new Set(waiting);
+    const coveredRemote = coveredRemoteThreadKeys(hostInbox);
     return Object.values(cards)
-      .filter((c) => waitsOnPerson(c) && !watched.has(threadKey(c.id, c.machine)))
+      .filter((c) => {
+        if (!waitsOnPerson(c)) return false;
+        const key = threadKey(c.id, c.machine);
+        if (watched.has(key)) return false;
+        if (coveredRemote !== null) return isRemoteCard(c) && !coveredRemote.has(key);
+        return true;
+      })
       .sort(oldestFirst)
       .map((c) => threadKey(c.id, c.machine))
       .join("\n");
-  }, [cards, waiting]);
+  }, [cards, waiting, hostInbox]);
   const unwatched = useMemo(() => (unwatchedKey ? unwatchedKey.split("\n") : []), [unwatchedKey]);
   // Per-thread watches: only threads that start or stop waiting are watched or released.
   const watches = useRef(new Map<string, () => void>());
@@ -89,10 +120,22 @@ export function InboxBridge(): null {
     for (const [id, stop] of watches.current) if (!keep.has(id)) { stop(); watches.current.delete(id); }
     for (const id of waiting) if (!watches.current.has(id)) watches.current.set(id, client.watchThread(id));
   }, [client, waiting]);
-  useEffect(() => () => {
-    for (const stop of watches.current.values()) stop();
-    watches.current.clear();
-  }, [client]);
+  useEffect(() => {
+    if (demo) {
+      setInboxFeed(null);
+      return () => {
+        for (const stop of watches.current.values()) stop();
+        watches.current.clear();
+      };
+    }
+    const stopInbox = client.watchInbox(setInboxFeed);
+    return () => {
+      stopInbox();
+      setInboxFeed(null);
+      for (const stop of watches.current.values()) stop();
+      watches.current.clear();
+    };
+  }, [client, demo]);
   const views = useHostSelector(
     (s) => {
       if (waiting.length === 0) return EMPTY_VIEWS;
@@ -117,8 +160,16 @@ export function InboxBridge(): null {
       }
       threads[id] = entry;
     }
-    setGoat2InboxSource({ connected, waiting: waiting.filter((id) => !outdated.includes(id)), unwatched: [...unwatched, ...outdated], outdated, cards, threads });
-  }, [connected, cards, views, waiting, unwatched]);
+    setGoat2InboxSource({
+      connected,
+      waiting: waiting.filter((id) => !outdated.includes(id)),
+      unwatched: [...unwatched, ...outdated],
+      outdated,
+      cards,
+      threads,
+      inbox: hostInbox,
+    });
+  }, [connected, cards, views, waiting, unwatched, hostInbox]);
   useEffect(() => () => setGoat2InboxSource(null), []);
   useEffect(() => installGoat2InboxPort({
     resolve: async (body) => {

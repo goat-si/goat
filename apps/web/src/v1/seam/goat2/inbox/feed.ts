@@ -1,15 +1,28 @@
-// Lane F, gap G6 (structure/71 §1, §5): GOAT 2's open requests as v1's decision feed. v1 counts the inbox from its
-// environment's decision feed (client-runtime decisionInbox.ts:383-416: "a loaded feed is complete, so it alone decides
-// what is counted"), one item per open request. GOAT 2 has no feed from the host yet (lane C's inbox feed), so this
-// builds it from what the inbox bridge loaded: every open request of every waiting thread (approvals, questions, bot
-// decisions, sign-in and resend asks, as the dock lists them), routed to the person (structure/71 I-9: parent-first
-// routing not carried yet), with the launching thread named (v1 from.parentThreadId / parentThreadTitle, which v1's
-// inbox shows as "Asked by an agent in"). A waiting thread whose log is not loaded yet (first watch, reconnect) counts
-// its card's open asks plus open resends (at least one) until it loads, so the count stays per request while threads load; its items are
-// listed once it loads (v1 shows "Loading decisions…" meanwhile).
-import type { DecisionFeed } from "@goat/contracts";
+// Lane F, gap G6 (structure/71 §1, §5) + B-F09: GOAT 2's open requests as v1's decision feed.
+// When the host's canonical SubscribeInbox stream is loaded (`source.inbox?.loaded`), Web consumes host-computed
+// `routedTo` ("person" | "parent"), escalation metadata, durable decisions, and projected pending requests
+// directly without per-thread watch caps or local unwatched degradation. Older hosts (or demo/pre-load states)
+// seamlessly fall back to per-thread watches + card placeholders.
+import {
+  RuntimeRequestId,
+  type DecisionFeed,
+  type ProviderRequestKind,
+} from "@goat/contracts";
+import type {
+  PendingThreadRequests,
+  ThreadPendingApproval,
+  ThreadPendingUserInput,
+  ThreadUserInputQuestion,
+} from "@goat/client-runtime/state/thread-requests";
+import type { DecisionItem as HostDecisionItem, MachineRef, UserInputQuestion } from "@goat2/contracts-rs";
 import { threadKey } from "../../../../host/threadIdentity.ts";
-import { dockRequests } from "../dock/requests.ts";
+import {
+  dockRequests,
+  HANDOFF_QUESTION_ID,
+  RESEND_QUESTION_ID,
+  SECRET_QUESTION_ID,
+  SIGNIN_QUESTION_ID,
+} from "../dock/requests.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2InboxSource, Goat2InboxThread } from "./source.ts";
 
@@ -22,7 +35,48 @@ export function inboxDockRequests(thread: Goat2InboxThread) {
 type FeedItem = DecisionFeed["items"][number];
 type Card = Goat2InboxSource["cards"][string];
 
-function feedItem(id: string, from: FeedItem["from"], title: string, createdAt: string, threadId: string, requestId: string): FeedItem {
+const trimNonEmpty = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
+const clampApprovalKind = (kind: string): ProviderRequestKind => {
+  switch (kind) {
+    case "command":
+    case "file-read":
+    case "file-change":
+    case "mcp-elicitation":
+    case "permission":
+      return kind;
+    default:
+      return "permission";
+  }
+};
+
+const isOpenHostInboxItem = (item: HostDecisionItem): boolean =>
+  item.status === "open" && item.kind !== "usage_limit";
+
+/** Machine-scoped Web thread key for a host SubscribeInbox DecisionItem, or null when unaddressed. */
+export function scopedInboxThreadKey(item: HostDecisionItem): string | null {
+  const rawThreadId =
+    trimNonEmpty(item.from.threadId) ??
+    trimNonEmpty(item.dock?.threadId) ??
+    trimNonEmpty(item.pending?.threadId);
+  return rawThreadId ? threadKey(rawThreadId, item.machine) : null;
+}
+
+const hostRequestIdOf = (item: HostDecisionItem): string =>
+  trimNonEmpty(item.pending?.requestId) ?? trimNonEmpty(item.dock?.requestId) ?? item.id;
+
+function feedItem(
+  id: string,
+  from: FeedItem["from"],
+  title: string,
+  createdAt: string,
+  threadId: string,
+  requestId: string,
+): FeedItem {
   return {
     id,
     source: "pending_request",
@@ -55,8 +109,10 @@ function fromOf(card: Card, cards: Goat2InboxSource["cards"]): FeedItem["from"] 
   const launcherEnvironment = card.launchedBy?.environmentId;
   const machine = directParentId ? card.machine : launcherEnvironment ? { nodeId: launcherEnvironment } : card.machine;
   const scopedKey = parentId ? threadKey(parentId, machine) : undefined;
-  const parentKey = !directParentId && scopedKey && parentId && machine && !cards[scopedKey] && cards[parentId]
-    ? parentId : scopedKey;
+  const parentKey =
+    !directParentId && scopedKey && parentId && machine && !cards[scopedKey] && cards[parentId]
+      ? parentId
+      : scopedKey;
   const parentTitle = parentId
     ? (parentKey ? cards[parentKey]?.title : undefined) ??
       (directParentId ? undefined : card.launchedBy?.threadTitle || undefined)
@@ -74,6 +130,318 @@ function fromOf(card: Card, cards: Goat2InboxSource["cards"]): FeedItem["from"] 
   } as FeedItem["from"];
 }
 
+function sanitizeHostQuestion(question: UserInputQuestion, index: number): ThreadUserInputQuestion {
+  const id = trimNonEmpty(question.id) ?? `question-${index + 1}`;
+  const header = trimNonEmpty(question.header) ?? trimNonEmpty(question.question) ?? "Question";
+  const text = trimNonEmpty(question.question) ?? header;
+  const options = Array.isArray(question.options)
+    ? question.options.flatMap((option) => {
+        const label =
+          trimNonEmpty(option.label) ?? trimNonEmpty(option.value) ?? trimNonEmpty(option.description);
+        if (label === undefined) return [];
+        const description = trimNonEmpty(option.description) ?? label;
+        return [
+          {
+            label,
+            description,
+            ...(typeof option.value === "string" ? { value: option.value } : {}),
+            ...(typeof option.preview === "string" ? { preview: option.preview } : {}),
+          },
+        ];
+      })
+    : [];
+  return {
+    id,
+    header,
+    question: text,
+    options,
+    multiSelect: question.multiSelect === true,
+    ...(typeof question.allowCustomAnswer === "boolean" ? { allowCustomAnswer: question.allowCustomAnswer } : {}),
+    ...(typeof question.initialAnswer === "string" ? { initialAnswer: question.initialAnswer } : {}),
+    ...(typeof question.required === "boolean" ? { required: question.required } : {}),
+  };
+}
+
+function projectHostDecisionItem(
+  item: HostDecisionItem,
+  cards: Goat2InboxSource["cards"],
+): FeedItem | null {
+  if (!isOpenHostInboxItem(item)) return null;
+  const scopedThreadId = scopedInboxThreadKey(item);
+  if (scopedThreadId === null) return null;
+  const card = cards[scopedThreadId];
+  const cardFrom = card ? fromOf(card, cards) : null;
+  const rawParentId = trimNonEmpty(item.from.parentThreadId);
+  let parentThreadId: string | undefined;
+  if (rawParentId !== undefined) {
+    const scopedParent = threadKey(rawParentId, item.machine);
+    parentThreadId =
+      item.machine !== undefined && !cards[scopedParent] && cards[rawParentId]
+        ? rawParentId
+        : scopedParent;
+  } else {
+    parentThreadId = cardFrom?.parentThreadId;
+  }
+  const threadTitle = trimNonEmpty(item.from.threadTitle) ?? card?.title;
+  const parentThreadTitle =
+    trimNonEmpty(item.from.parentThreadTitle) ??
+    (parentThreadId !== undefined ? cards[parentThreadId]?.title : undefined) ??
+    cardFrom?.parentThreadTitle;
+
+  const from = {
+    environmentId: GOAT2_ENVIRONMENT_ID,
+    threadId: scopedThreadId,
+    ...(threadTitle !== undefined ? { threadTitle } : {}),
+    ...(parentThreadId !== undefined ? { parentThreadId } : {}),
+    ...(parentThreadTitle !== undefined ? { parentThreadTitle } : {}),
+  } as FeedItem["from"];
+
+  const options = Array.isArray(item.options)
+    ? item.options.flatMap((option) => {
+        const id = trimNonEmpty(option.id);
+        const label = trimNonEmpty(option.label);
+        if (id === undefined || label === undefined) return [];
+        return [{ id, label, consequence: typeof option.consequence === "string" ? option.consequence : "" }];
+      })
+    : [];
+
+  const isPending = item.source === "pending_request" || item.pending !== undefined;
+  const pending = isPending
+    ? {
+        threadId: scopedThreadId,
+        requestId: hostRequestIdOf(item),
+        questions: Array.isArray(item.pending?.questions)
+          ? item.pending.questions.map((question, index) => sanitizeHostQuestion(question, index))
+          : [],
+        ...(item.pending?.approval !== undefined
+          ? {
+              approval: {
+                kind: clampApprovalKind(item.pending.approval.kind),
+                ...(typeof item.pending.approval.prompt === "string"
+                  ? { prompt: item.pending.approval.prompt }
+                  : {}),
+              },
+            }
+          : {}),
+      }
+    : undefined;
+
+  const routedTo = item.routedTo === "parent" || item.routedTo === "person" ? item.routedTo : "person";
+
+  return {
+    id: item.id,
+    source: isPending ? "pending_request" : "decision",
+    from,
+    title: trimNonEmpty(item.title) ?? "Request",
+    context: typeof item.context === "string" ? item.context : "",
+    options,
+    recommended: typeof item.recommended === "string" ? item.recommended : null,
+    requiredProfile: item.humanRequired ? "person" : "agent",
+    expiresAt: typeof item.expiresAt === "string" ? item.expiresAt : null,
+    status: "open",
+    answer: typeof item.answer === "string" ? item.answer : null,
+    answeredBy: typeof item.answeredBy === "string" ? item.answeredBy : null,
+    ...(typeof item.answeredByLabel === "string" ? { answeredByLabel: item.answeredByLabel } : {}),
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    humanRequired: Boolean(item.humanRequired),
+    routedTo,
+    ...(item.escalation !== undefined ? { escalation: item.escalation } : {}),
+    ...(pending !== undefined ? { pending } : {}),
+  } as unknown as FeedItem;
+}
+
+// Per-source index of loaded SubscribeInbox items by scoped thread key (cached for O(1) lookup).
+interface HostInboxIndex {
+  readonly coveredThreads: ReadonlySet<string>;
+  readonly byThread: ReadonlyMap<string, ReadonlyArray<HostDecisionItem>>;
+  readonly machineByThread: ReadonlyMap<string, MachineRef>;
+}
+const hostIndexes = new WeakMap<Goat2InboxSource, HostInboxIndex | null>();
+
+function getHostInboxIndex(source: Goat2InboxSource): HostInboxIndex | null {
+  if (hostIndexes.has(source)) return hostIndexes.get(source) ?? null;
+  if (!source.inbox?.loaded) {
+    hostIndexes.set(source, null);
+    return null;
+  }
+  const coveredThreads = new Set<string>();
+  const byThread = new Map<string, HostDecisionItem[]>();
+  const machineByThread = new Map<string, MachineRef>();
+  for (const item of source.inbox.items) {
+    if (!isOpenHostInboxItem(item)) continue;
+    const key = scopedInboxThreadKey(item);
+    if (key === null) continue;
+    coveredThreads.add(key);
+    const list = byThread.get(key);
+    if (list) list.push(item);
+    else byThread.set(key, [item]);
+    if (item.machine !== undefined && !machineByThread.has(key)) {
+      machineByThread.set(key, item.machine);
+    }
+  }
+  const index: HostInboxIndex = { coveredThreads, byThread, machineByThread };
+  hostIndexes.set(source, index);
+  return index;
+}
+
+/** True when the canonical host SubscribeInbox feed has open items for this scoped thread key. */
+export function inboxHasHostThread(source: Goat2InboxSource, threadId: string): boolean {
+  return getHostInboxIndex(source)?.coveredThreads.has(threadId) ?? false;
+}
+
+/** Machine metadata carried on host SubscribeInbox items for a remote thread (fallback when card is absent). */
+export function hostInboxMachineForThread(source: Goat2InboxSource, threadId: string): MachineRef | undefined {
+  return getHostInboxIndex(source)?.machineByThread.get(threadId);
+}
+
+const SYNTHETIC_KIND_QUESTION_ID: Readonly<Record<string, string>> = {
+  resend: RESEND_QUESTION_ID,
+  signin: SIGNIN_QUESTION_ID,
+  secret: SECRET_QUESTION_ID,
+  handoff: HANDOFF_QUESTION_ID,
+};
+
+function hostItemToPendingRequest(
+  item: HostDecisionItem,
+): { readonly kind: "approval"; readonly request: ThreadPendingApproval } | { readonly kind: "user_input"; readonly request: ThreadPendingUserInput } {
+  const requestId = RuntimeRequestId.make(hostRequestIdOf(item));
+  const title = trimNonEmpty(item.title) ?? "Request";
+  const context = trimNonEmpty(item.context);
+  if (item.kind === "approval" || item.pending?.approval !== undefined) {
+    const prompt = trimNonEmpty(item.pending?.approval?.prompt);
+    const detail = title !== "Request" ? title : (prompt ?? context ?? title);
+    const reason = context && context !== detail ? context : prompt && prompt !== detail ? prompt : undefined;
+    return {
+      kind: "approval",
+      request: {
+        requestId,
+        requestKind: clampApprovalKind(item.pending?.approval?.kind ?? "permission"),
+        createdAt: item.createdAt,
+        detail,
+        ...(reason !== undefined ? { reason } : {}),
+        options: [],
+        responseCapability: "live",
+        supportsFeedback: false,
+      },
+    };
+  }
+  const syntheticQuestionId = item.kind !== undefined ? SYNTHETIC_KIND_QUESTION_ID[item.kind] : undefined;
+  const questions: ThreadUserInputQuestion[] =
+    syntheticQuestionId !== undefined
+      ? [{ id: syntheticQuestionId, header: title, question: title, options: [], multiSelect: false }]
+      : Array.isArray(item.pending?.questions) && item.pending.questions.length > 0
+        ? item.pending.questions.map((question, index) => sanitizeHostQuestion(question, index))
+        : [{ id: "question-1", header: title, question: title, options: [], multiSelect: false }];
+  return {
+    kind: "user_input",
+    request: {
+      requestId,
+      createdAt: item.createdAt,
+      questions,
+      responseCapability: "live",
+      dismissible: true,
+    },
+  };
+}
+
+function threadToPendingRequests(thread: Goat2InboxThread): PendingThreadRequests {
+  const dock = inboxDockRequests(thread);
+  const summaryById = new Map(thread.open.map((r) => [r.requestId, r.summary] as const));
+  const cuaApprovals: ThreadPendingApproval[] = [
+    ...dock.computerUsePermissions.map((request) => ({
+      requestId: request.requestId,
+      requestKind: "permission" as ProviderRequestKind,
+      createdAt: request.createdAt,
+      detail: summaryById.get(request.requestId) ?? request.missingPermissions ?? request.detail ?? "",
+      ...(request.detail ? { reason: request.detail } : {}),
+      options: [],
+      responseCapability: "live" as const,
+      supportsFeedback: false,
+    })),
+    ...dock.computerUseResumes.map((request) => ({
+      requestId: request.requestId,
+      requestKind: "permission" as ProviderRequestKind,
+      createdAt: request.createdAt,
+      detail: request.summary || summaryById.get(request.requestId) || "",
+      ...(request.detail ? { reason: request.detail } : {}),
+      options: [],
+      responseCapability: "live" as const,
+      supportsFeedback: false,
+    })),
+  ];
+  return {
+    approvals: [...cuaApprovals, ...dock.approvals],
+    userInputs: dock.userInputs,
+  };
+}
+
+const pendingByThread = new WeakMap<Goat2InboxThread, PendingThreadRequests>();
+const hostPendingBySource = new WeakMap<Goat2InboxSource, Map<string, PendingThreadRequests | null>>();
+
+/**
+ * Pending approvals and user inputs for one scoped thread key, consumed by v1's `createDecisionInboxAtoms`.
+ * When `SubscribeInbox` is loaded, projects directly from host `DecisionItem`s without requiring per-thread log watches.
+ */
+export function inboxPendingRequestsForThread(
+  source: Goat2InboxSource,
+  threadId: string,
+): PendingThreadRequests | null {
+  const index = getHostInboxIndex(source);
+  if (index !== null) {
+    let cache = hostPendingBySource.get(source);
+    if (!cache) {
+      cache = new Map();
+      hostPendingBySource.set(source, cache);
+    }
+    if (cache.has(threadId)) return cache.get(threadId) ?? null;
+
+    const hostItems = index.byThread.get(threadId);
+    if (hostItems && hostItems.length > 0) {
+      const loadedThread = source.threads[threadId];
+      const loadedPending = loadedThread ? threadToPendingRequests(loadedThread) : null;
+      const loadedApprovalsById = new Map(
+        (loadedPending?.approvals ?? []).map((req) => [req.requestId as string, req] as const),
+      );
+      const loadedInputsById = new Map(
+        (loadedPending?.userInputs ?? []).map((req) => [req.requestId as string, req] as const),
+      );
+      const approvals: ThreadPendingApproval[] = [];
+      const userInputs: ThreadPendingUserInput[] = [];
+      for (const item of hostItems) {
+        const isPending = item.source === "pending_request" || item.pending !== undefined;
+        if (!isPending) continue;
+        const reqId = hostRequestIdOf(item);
+        const existingApproval = loadedApprovalsById.get(reqId);
+        if (existingApproval) {
+          approvals.push(existingApproval);
+          continue;
+        }
+        const existingInput = loadedInputsById.get(reqId);
+        if (existingInput) {
+          userInputs.push(existingInput);
+          continue;
+        }
+        const projected = hostItemToPendingRequest(item);
+        if (projected.kind === "approval") approvals.push(projected.request);
+        else userInputs.push(projected.request);
+      }
+      const result: PendingThreadRequests = { approvals, userInputs };
+      cache.set(threadId, result);
+      return result;
+    }
+  }
+
+  const thread = source.threads[threadId];
+  if (!thread) return null;
+  let pending = pendingByThread.get(thread);
+  if (!pending) {
+    pending = threadToPendingRequests(thread);
+    pendingByThread.set(thread, pending);
+  }
+  return pending;
+}
+
 // One item list per loaded thread entry and naming, so an unchanged thread is not rebuilt on every card frame.
 const byThread = new WeakMap<Goat2InboxThread, { readonly key: string; readonly items: ReadonlyArray<FeedItem> }>();
 function loadedItems(threadId: string, thread: Goat2InboxThread, from: FeedItem["from"]): ReadonlyArray<FeedItem> {
@@ -88,7 +456,15 @@ function loadedItems(threadId: string, thread: Goat2InboxThread, from: FeedItem[
     ...requests.approvals,
     ...requests.userInputs,
   ].map((request) =>
-    feedItem(JSON.stringify(["pending", threadId, request.requestId]), from, summaries.get(request.requestId) ?? "", request.createdAt, threadId, request.requestId));
+    feedItem(
+      JSON.stringify(["pending", threadId, request.requestId]),
+      from,
+      summaries.get(request.requestId) ?? "",
+      request.createdAt,
+      threadId,
+      request.requestId,
+    ),
+  );
   byThread.set(thread, { key, items });
   return items;
 }
@@ -102,7 +478,16 @@ function placeholderItems(threadId: string, card: Card, from: FeedItem["from"]):
   const asks = cardAsks(card);
   const items: FeedItem[] = [];
   for (let i = 0; i < asks; i++) {
-    items.push(feedItem(JSON.stringify(["pending", threadId, "goat2-loading-" + i]), from, card.needsYou?.summary ?? "", card.updatedAt, threadId, "goat2-loading-" + i));
+    items.push(
+      feedItem(
+        JSON.stringify(["pending", threadId, "goat2-loading-" + i]),
+        from,
+        card.needsYou?.summary ?? "",
+        card.updatedAt,
+        threadId,
+        "goat2-loading-" + i,
+      ),
+    );
   }
   return items;
 }
@@ -111,6 +496,37 @@ export function goat2InboxFeed(source: Goat2InboxSource): DecisionFeed {
   const cached = feeds.get(source);
   if (cached) return cached;
   const items: FeedItem[] = [];
+  const hostIndex = getHostInboxIndex(source);
+  if (hostIndex !== null && source.inbox) {
+    for (const hostItem of source.inbox.items) {
+      const projected = projectHostDecisionItem(hostItem, source.cards);
+      if (projected !== null) items.push(projected);
+    }
+    // SubscribeInbox is authoritative for all local threads (no watch cap). Keep fallback only for remote
+    // waiting threads not yet included in SubscribeInbox (e.g. outdated peers or hosts prior to B-F08).
+    for (const threadId of source.waiting) {
+      if (hostIndex.coveredThreads.has(threadId)) continue;
+      const card = source.cards[threadId];
+      if (!card || card.machine === undefined) continue;
+      const from = fromOf(card, source.cards);
+      const thread = source.threads[threadId];
+      if (thread?.caughtUp) {
+        items.push(...loadedItems(threadId, thread, from));
+        continue;
+      }
+      items.push(...placeholderItems(threadId, card, from));
+    }
+    for (const threadId of source.unwatched ?? []) {
+      if (hostIndex.coveredThreads.has(threadId)) continue;
+      const card = source.cards[threadId];
+      if (!card || card.machine === undefined) continue;
+      items.push(...placeholderItems(threadId, card, fromOf(card, source.cards)));
+    }
+    const feed: DecisionFeed = { items };
+    feeds.set(source, feed);
+    return feed;
+  }
+
   for (const threadId of source.waiting) {
     const card = source.cards[threadId];
     if (!card) continue;
@@ -146,10 +562,15 @@ export interface InboxCardRow {
   readonly outdated: boolean;
 }
 export function inboxCardRows(source: Goat2InboxSource): ReadonlyArray<InboxCardRow> {
+  const hostIndex = getHostInboxIndex(source);
   const rows: InboxCardRow[] = [];
   for (const key of source.unwatched ?? []) {
     const card = source.cards[key];
     if (!card) continue;
+    if (hostIndex !== null) {
+      // SubscribeInbox covers all local threads without a watch cap, and any remote thread it already delivered.
+      if (card.machine === undefined || hostIndex.coveredThreads.has(key)) continue;
+    }
     rows.push({
       key,
       title: card.title,

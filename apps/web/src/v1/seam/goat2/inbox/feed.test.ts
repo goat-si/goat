@@ -205,4 +205,156 @@ describe("GOAT 2 inbox feed", () => {
     expect(feed.items).toHaveLength(2);
     expect(feed.items.map((item) => item.pending?.requestId)).toEqual(["cua_perm_1", "cua_resume_1"]);
   });
+
+  it("propagates real host routedTo (parent vs person) and escalation metadata from SubscribeInbox (B-F09)", () => {
+    const parentItem = {
+      id: "decision:worker-1:req-p1",
+      source: "decision",
+      kind: "decision",
+      counted: false,
+      dock: { threadId: "worker-1", requestId: "req-p1" },
+      from: {
+        threadId: "worker-1",
+        threadTitle: "Worker One",
+        parentThreadId: "coord-1",
+        parentThreadTitle: "Coordinator",
+      },
+      title: "Pick serializer",
+      context: "JSON vs CBOR",
+      options: [{ id: "json", label: "JSON", consequence: "Readable" }],
+      recommended: "json",
+      expiresAt: null,
+      status: "open",
+      answer: null,
+      answeredBy: null,
+      createdAt: "2026-12-06T01:00:00Z",
+      updatedAt: "2026-12-06T01:00:00Z",
+      humanRequired: false,
+      routedTo: "parent",
+    };
+    const escalatedItem = {
+      id: "pending:worker-2:req-e1",
+      source: "pending_request",
+      kind: "question",
+      counted: true,
+      dock: { threadId: "worker-2", requestId: "req-e1" },
+      from: {
+        threadId: "worker-2",
+        threadTitle: "Worker Two",
+        parentThreadId: "coord-1",
+        parentThreadTitle: "Coordinator",
+      },
+      title: "Production DB password?",
+      context: "Needs owner confirmation",
+      options: [],
+      recommended: null,
+      expiresAt: null,
+      status: "open",
+      answer: null,
+      answeredBy: null,
+      createdAt: "2026-12-06T01:05:00Z",
+      updatedAt: "2026-12-06T01:06:00Z",
+      humanRequired: true,
+      routedTo: "person",
+      escalation: {
+        by: "Coordinator",
+        at: "2026-12-06T01:06:00Z",
+        reason: "Requires human authorization",
+      },
+      pending: {
+        threadId: "worker-2",
+        requestId: "req-e1",
+        questions: [{ id: "q1", header: "Secret", question: "Production DB password?", options: [] }],
+      },
+    };
+    const usageLimit = {
+      ...escalatedItem,
+      id: "pending:worker-2:req-limit",
+      kind: "usage_limit",
+      counted: false,
+      pending: { threadId: "worker-2", requestId: "req-limit", questions: [] },
+    };
+
+    const source = {
+      connected: true,
+      waiting: [],
+      unwatched: ["local-unwatched-should-be-ignored"],
+      cards: {
+        "local-unwatched-should-be-ignored": card("local-unwatched-should-be-ignored", { openAsks: 1 } as Partial<Card>),
+      },
+      threads: {},
+      inbox: {
+        loaded: true,
+        items: [parentItem, escalatedItem, usageLimit],
+        unavailable: null,
+      },
+    } as unknown as Goat2InboxSource;
+
+    const feed = goat2InboxFeed(source);
+    expect(feed.items).toHaveLength(2);
+    expect(feed.items[0]).toMatchObject({
+      id: "decision:worker-1:req-p1",
+      source: "decision",
+      routedTo: "parent",
+      from: { threadId: "worker-1", threadTitle: "Worker One", parentThreadId: "coord-1", parentThreadTitle: "Coordinator" },
+    });
+    expect(feed.items[1]).toMatchObject({
+      id: "pending:worker-2:req-e1",
+      source: "pending_request",
+      routedTo: "person",
+      escalation: { by: "Coordinator", at: "2026-12-06T01:06:00Z", reason: "Requires human authorization" },
+      pending: { threadId: "worker-2", requestId: "req-e1" },
+    });
+    // Authoritative SubscribeInbox eliminates local unwatched card degradation
+    expect(inboxCardRows(source)).toEqual([]);
+  });
+
+  it("scopes remote SubscribeInbox items by machine and avoids duplicating them in unwatched card rows", () => {
+    const machine = { nodeId: "peer-west", name: "West Studio" };
+    const remoteKey = threadKey("t-remote", machine);
+    const remoteItem = {
+      machine,
+      id: "pending:t-remote:req-r1",
+      source: "pending_request",
+      kind: "approval",
+      counted: true,
+      dock: { threadId: "t-remote", requestId: "req-r1" },
+      from: { threadId: "t-remote", threadTitle: "Remote Deploy" },
+      title: "Run production migration?",
+      context: "alembic upgrade head",
+      options: [],
+      recommended: null,
+      expiresAt: null,
+      status: "open",
+      answer: null,
+      answeredBy: null,
+      createdAt: "2026-12-06T02:00:00Z",
+      updatedAt: "2026-12-06T02:00:00Z",
+      humanRequired: true,
+      routedTo: "person",
+      pending: {
+        threadId: "t-remote",
+        requestId: "req-r1",
+        questions: [],
+        approval: { kind: "command", prompt: "alembic upgrade head" },
+      },
+    };
+    const source = {
+      connected: true,
+      waiting: [],
+      unwatched: [remoteKey],
+      cards: { [remoteKey]: card("t-remote", { machine, openAsks: 1 } as Partial<Card>) },
+      threads: {},
+      inbox: { loaded: true, items: [remoteItem], unavailable: null },
+    } as unknown as Goat2InboxSource;
+
+    const feed = goat2InboxFeed(source);
+    expect(feed.items).toHaveLength(1);
+    expect(feed.items[0]).toMatchObject({
+      from: { threadId: remoteKey, threadTitle: "Remote Deploy" },
+      pending: { threadId: remoteKey, requestId: "req-r1" },
+      routedTo: "person",
+    });
+    expect(inboxCardRows(source)).toEqual([]);
+  });
 });

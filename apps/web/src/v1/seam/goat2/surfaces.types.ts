@@ -1416,6 +1416,12 @@ export declare function setGoat2InboxSource(source: {
     readonly items: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
     readonly caughtUp: boolean;
   }>>;
+  readonly inbox?: {
+    readonly loaded: boolean;
+    readonly items: ReadonlyArray<import("@goat2/contracts-rs").DecisionItem>;
+    readonly unreadable?: import("@goat2/contracts-rs").InboxUnreadable;
+    readonly unavailable?: string | null;
+  } | null;
 } | null): void;
 /** A resolve_request body the inbox sends (the composer dock's bodies). */
 export type V1InboxResolve = { readonly threadId: string; readonly requestId: string } & (

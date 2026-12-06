@@ -4,8 +4,16 @@
 // resolve_request (the same frames the composer dock sends). The source is an external store read by a readable atom,
 // so any atom registry (atom-react's default one, or v1's appAtomRegistry that useDecisionInbox reads) sees it.
 import { Atom } from "effect/reactivity";
+import type { DecisionItem as HostDecisionItem, InboxUnreadable } from "@goat2/contracts-rs";
 import type { ThreadCard, TurnItem } from "../../../../host/wire.ts";
 import type { Goat2OpenRequest } from "../dock/requests.ts";
+
+export interface Goat2InboxHostFeed {
+  readonly loaded: boolean;
+  readonly items: ReadonlyArray<HostDecisionItem>;
+  readonly unreadable?: InboxUnreadable;
+  readonly unavailable?: string | null;
+}
 
 export interface Goat2InboxThread {
   readonly open: ReadonlyArray<Goat2OpenRequest>;
@@ -23,6 +31,8 @@ export interface Goat2InboxSource {
   readonly outdated?: ReadonlyArray<string>;
   readonly cards: Readonly<Record<string, ThreadCard>>;
   readonly threads: Readonly<Record<string, Goat2InboxThread>>;
+  /** Canonical host SubscribeInbox feed when loaded (B-F09). */
+  readonly inbox?: Goat2InboxHostFeed | null;
 }
 
 /** A resolve_request body (the composer dock's, seam goat2/dock/requests.ts resolveBody / an approval decision). */

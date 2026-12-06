@@ -19,7 +19,7 @@ import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import { sanitizeProviderEntries } from "../providers/sanitize.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, DecisionItem, InboxUnreadable, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
@@ -96,6 +96,15 @@ export interface ProjectClonesFeed { readonly clones: ReadonlyArray<ProjectClone
  * until the next snapshot replaces it, never cleared), or the host's refusal. Null snapshot only before the first one.
  */
 export type FleetFeed = { readonly snapshot: FleetSnapshot | null; readonly unavailable: string | null };
+/** The host's canonical decision inbox (subscribe_inbox, B-F09): whole or reassembled split snapshots. */
+export interface InboxFeed {
+  readonly loaded: boolean;
+  readonly items: ReadonlyArray<DecisionItem>;
+  readonly unreadable?: InboxUnreadable;
+  readonly unavailable: string | null;
+}
+const INBOX_MAX_RESYNC_ATTEMPTS = 5;
+const INBOX_RESYNC_BACKOFF_MS: ReadonlyArray<number> = [25, 50, 100, 200, 250];
 /** Latest `open_machine` dial outcome for a remote machine on the current connection. */
 export type MachineOpenState =
   | { readonly status: "idle" }
@@ -454,6 +463,12 @@ export class HostClient {
   private fleetWatchers = new Set<(feed: FleetFeed) => void>();
   private fleetSubId: string | null = null;
   private lastFleet: FleetFeed | null = null;
+  private inboxWatchers = new Set<(feed: InboxFeed) => void>();
+  private inboxSubId: string | null = null;
+  private lastInbox: InboxFeed | null = null;
+  private inboxPartial: { readonly snapshotId: string; nextIndex: number; readonly items: DecisionItem[] } | null = null;
+  private inboxResyncAttempts = 0;
+  private inboxResyncTimer: ReturnType<typeof setTimeout> | null = null;
   /** Ref-counted CLI usage ledger subscription (subscribe_usage / query_usage). */
   private usageWatchers = 0;
   private usageSubId: string | null = null;
@@ -1011,6 +1026,10 @@ export class HostClient {
       if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.projectCloneWatchers.size > 0) this.subscribeProjectClones();
       if (this.fleetWatchers.size > 0) this.subscribeFleet();
+      if (this.inboxWatchers.size > 0) {
+        this.inboxResyncAttempts = 0;
+        this.subscribeInbox();
+      }
       if (this.usageWatchers > 0) this.subscribeUsage();
       this.phonesFeed.onOpen();
       this.memoryFeed.onOpen();
@@ -1028,6 +1047,10 @@ export class HostClient {
     } else if (s === "closed") {
       this.cleanupSubId = null;
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
+      this.inboxSubId = null;
+      this.inboxPartial = null;
+      this.inboxResyncAttempts = 0;
+      this.clearInboxResyncTimer();
       this.usageSubId = null;
       for (const waiter of this.usagePending.values()) {
         clearTimeout(waiter.timer);
@@ -1426,6 +1449,79 @@ export class HostClient {
     if (frame.type === "fleet") {
       if (frame.subId !== this.fleetSubId) return; // a stale subscription's snapshot
       this.publishFleet({ snapshot: frame.snapshot, unavailable: null });
+      return;
+    }
+    // Canonical inbox feed (subscribe_inbox, B-F09 / C5-20 / C5-31): supports whole and split snapshots.
+    if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.inboxSubId) {
+      if (frame.code === "store_error") {
+        this.scheduleInboxResync(frame.message || frame.code);
+      } else {
+        this.inboxSubId = null;
+        this.inboxPartial = null;
+        this.clearInboxResyncTimer();
+        this.publishInbox({ loaded: false, items: [], unavailable: frame.message || frame.code });
+      }
+      return;
+    }
+    if (frame.type === "inbox") {
+      if (frame.subId !== this.inboxSubId) return; // a stale subscription's snapshot
+      if (frame.part === undefined) {
+        if (this.inboxPartial !== null) {
+          this.scheduleInboxResync("Received whole inbox frame during an incomplete split snapshot.");
+          return;
+        }
+        this.inboxResyncAttempts = 0;
+        this.publishInbox({
+          loaded: true,
+          items: frame.items,
+          ...(frame.unreadable !== undefined ? { unreadable: frame.unreadable } : {}),
+          unavailable: null,
+        });
+        return;
+      }
+      const { part } = frame;
+      if (
+        (!part.last && frame.unreadable !== undefined) ||
+        typeof part.snapshotId !== "string" ||
+        part.snapshotId.length === 0
+      ) {
+        this.scheduleInboxResync("Received invalid split inbox part metadata.");
+        return;
+      }
+      if (this.inboxPartial === null) {
+        if (part.index !== 0) {
+          this.scheduleInboxResync(`Expected first inbox part index 0, received ${part.index}.`);
+          return;
+        }
+        if (part.last) {
+          this.inboxResyncAttempts = 0;
+          this.publishInbox({
+            loaded: true,
+            items: frame.items,
+            ...(frame.unreadable !== undefined ? { unreadable: frame.unreadable } : {}),
+            unavailable: null,
+          });
+          return;
+        }
+        this.inboxPartial = { snapshotId: part.snapshotId, nextIndex: 1, items: [...frame.items] };
+        return;
+      }
+      if (part.snapshotId !== this.inboxPartial.snapshotId || part.index !== this.inboxPartial.nextIndex) {
+        this.scheduleInboxResync(`Out-of-order inbox part ${part.snapshotId}#${part.index}.`);
+        return;
+      }
+      this.inboxPartial.items.push(...frame.items);
+      this.inboxPartial.nextIndex += 1;
+      if (!part.last) return;
+      const completedItems = this.inboxPartial.items;
+      this.inboxPartial = null;
+      this.inboxResyncAttempts = 0;
+      this.publishInbox({
+        loaded: true,
+        items: completedItems,
+        ...(frame.unreadable !== undefined ? { unreadable: frame.unreadable } : {}),
+        unavailable: null,
+      });
       return;
     }
     // Usage ledger (subscribe_usage / query_usage): tolerate older hosts gracefully without breaking the WS connection.
@@ -3070,6 +3166,72 @@ export class HostClient {
     for (const cb of this.fleetWatchers) cb(feed);
   }
 
+  /**
+   * The host's canonical decision inbox (`subscribe_inbox`, `acceptParts: true`). Shared across watchers,
+   * renewed on reconnect, and unsubscribed cleanly when the last watcher leaves.
+   */
+  watchInbox(cb: (feed: InboxFeed) => void): () => void {
+    this.inboxWatchers.add(cb);
+    if (this.inboxWatchers.size === 1 && this.inboxSubId === null && this.snapshot.connection === "open") {
+      this.inboxResyncAttempts = 0;
+      this.subscribeInbox();
+    }
+    if (this.lastInbox !== null) cb(this.lastInbox);
+    return () => {
+      this.inboxWatchers.delete(cb);
+      if (this.inboxWatchers.size > 0) return;
+      this.clearInboxResyncTimer();
+      this.inboxPartial = null;
+      this.inboxResyncAttempts = 0;
+      this.lastInbox = null;
+      if (this.inboxSubId && this.snapshot.connection === "open") {
+        this.send({ type: "unsubscribe", subId: this.inboxSubId });
+      }
+      this.inboxSubId = null;
+    };
+  }
+  private clearInboxResyncTimer() {
+    if (this.inboxResyncTimer !== null) {
+      clearTimeout(this.inboxResyncTimer);
+      this.inboxResyncTimer = null;
+    }
+  }
+  private subscribeInbox() {
+    this.clearInboxResyncTimer();
+    this.inboxPartial = null;
+    this.inboxSubId = `inbox-${++this.subCounter}`;
+    this.send({ type: "subscribe_inbox", subId: this.inboxSubId, acceptParts: true });
+  }
+  private scheduleInboxResync(reason: string) {
+    this.clearInboxResyncTimer();
+    this.inboxPartial = null;
+    const staleSubId = this.inboxSubId;
+    this.inboxSubId = null;
+    if (staleSubId && this.snapshot.connection === "open") {
+      this.send({ type: "unsubscribe", subId: staleSubId });
+    }
+    if (this.inboxWatchers.size === 0 || this.snapshot.connection !== "open") return;
+    this.inboxResyncAttempts += 1;
+    if (this.inboxResyncAttempts > INBOX_MAX_RESYNC_ATTEMPTS) {
+      this.publishInbox({ loaded: false, items: [], unavailable: reason });
+      return;
+    }
+    const delayMs =
+      INBOX_RESYNC_BACKOFF_MS[Math.min(this.inboxResyncAttempts - 1, INBOX_RESYNC_BACKOFF_MS.length - 1)] ?? 250;
+    this.inboxResyncTimer = setTimeout(() => {
+      this.inboxResyncTimer = null;
+      if (this.inboxWatchers.size > 0 && this.snapshot.connection === "open" && this.inboxSubId === null) {
+        this.subscribeInbox();
+      }
+    }, delayMs);
+  }
+  private publishInbox(feed: InboxFeed) {
+    this.lastInbox = feed;
+    for (const cb of [...this.inboxWatchers]) {
+      if (this.inboxWatchers.has(cb)) cb(feed);
+    }
+  }
+
   /** Connect or reuse a remote machine's Pen 2 link and fetch its status. */
   openMachine(machine: MachineRef, clientRequestId = newId()): Promise<CommandResult> {
     const nodeId = machine.nodeId;
@@ -4620,6 +4782,9 @@ export class HostClient {
 
   close() {
     this.intentionallyClosed = true;
+    this.clearInboxResyncTimer();
+    this.inboxPartial = null;
+    this.inboxSubId = null;
     this.clearAllAgentCursorsInternal();
     this.clearBrowserOwners(null);
     if (this.snapshot.intentionallyClosed !== true) {
