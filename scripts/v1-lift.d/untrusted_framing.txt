@@ -1,0 +1,3 @@
+# goat2_bot_untrusted_nonce_framing (SOTA-6A): GOAT tool-output readers unwrap <untrusted_tool_output_*> frames.
+adapted:packages/shared/src/toolOutput.ts 6cba12728c8a543fb07d096262602e2cc4bbd6e7462c911844c39c25d2cd0dc3  # unwrap untrusted tool-output frame before JSON parse
+adapted:packages/client-runtime/src/goatToolSummary.ts d5c3ff31b85854dc53acaa8b6063a79c9ed93052a5a43db097b159421199f1dc  # unwrap untrusted tool-output frame before JSON parse
