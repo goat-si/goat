@@ -1942,3 +1942,84 @@ async fn peer_usage_fast_cached_cold_path_and_explicit_refresh_true() {
     assert_eq!(refreshed["snapshot"]["all"]["totals"]["totalTokens"], 9_999);
     assert_eq!(host.query_refresh_calls.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn peer_rpc_and_mux_bad_frame_preserve_req_id() {
+    use crate::ws::peer::{PEER_MUX_PATH, PEER_RPC_PATH, PeerMuxResponse};
+    use goat2_host_peer::rpc::PeerRpcResponse;
+
+    let (_dir, host, _url) = setup().await;
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "p"]));
+    let streams = serve(&host, &access);
+
+    // /mesh/rpc: unknown op and unknown additive field must preserve valid reqId on bad_frame.
+    let mut rpc_ws = dial(&streams, "p", PEER_RPC_PATH).await.unwrap();
+    for (req_id, payload) in [
+        (
+            "rpc-future-1",
+            json!({"reqId": "rpc-future-1", "body": {"op": "future_op", "x": 1}}),
+        ),
+        (
+            "rpc-future-2",
+            json!({"reqId": "rpc-future-2", "body": {"op": "ui_new_thread_options", "futureField": true}}),
+        ),
+    ] {
+        rpc_ws
+            .send(ClientMessage::Text(payload.to_string().into()))
+            .await
+            .unwrap();
+        let frame = next_frame(&mut rpc_ws).await.expect("rpc bad_frame reply");
+        let resp: PeerRpcResponse = serde_json::from_value(frame).unwrap();
+        assert!(!resp.ok, "{resp:?}");
+        assert_eq!(resp.req_id, req_id, "{resp:?}");
+        assert_eq!(
+            resp.error.as_ref().map(|e| e.reason.as_str()),
+            Some("bad_frame"),
+            "{resp:?}"
+        );
+    }
+    // Oversized or blank reqId on /mesh/rpc falls back to empty string.
+    for bad_req_id in ["   ".to_owned(), "r".repeat(300)] {
+        rpc_ws
+            .send(ClientMessage::Text(
+                json!({"reqId": bad_req_id, "body": {"op": "future_op"}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let frame = next_frame(&mut rpc_ws).await.expect("rpc bad reqId reply");
+        let resp: PeerRpcResponse = serde_json::from_value(frame).unwrap();
+        assert!(!resp.ok, "{resp:?}");
+        assert_eq!(resp.req_id, "", "{resp:?}");
+    }
+
+    // /mesh/mux: unknown op must preserve valid reqId; oversized reqId falls back to "".
+    let mut mux_ws = dial(&streams, "p", PEER_MUX_PATH).await.unwrap();
+    mux_ws
+        .send(ClientMessage::Text(
+            json!({"reqId": "mux-future-1", "op": "future_mux_op"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let frame = next_frame(&mut mux_ws).await.expect("mux bad_frame reply");
+    let resp: PeerMuxResponse = serde_json::from_value(frame).unwrap();
+    assert!(!resp.ok, "{resp:?}");
+    assert_eq!(resp.req_id, "mux-future-1", "{resp:?}");
+
+    mux_ws
+        .send(ClientMessage::Text(
+            json!({"reqId": "m".repeat(300), "op": "future_mux_op"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let frame = next_frame(&mut mux_ws).await.expect("mux big reqId reply");
+    let resp: PeerMuxResponse = serde_json::from_value(frame).unwrap();
+    assert!(!resp.ok, "{resp:?}");
+    assert_eq!(resp.req_id, "", "{resp:?}");
+}

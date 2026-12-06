@@ -1676,6 +1676,15 @@ fn over_cap_refusal(
         },
     }
 }
+fn extract_client_frame_id(value: &Value, key: &str) -> Option<String> {
+    let id = value.get(key)?.as_str()?;
+    if id.is_empty() || id.encode_utf16().count() > goat2_contracts::limits::CLIENT_FRAME_ID_MAX_UTF16
+    {
+        return None;
+    }
+    Some(id.to_owned())
+}
+
 fn error(
     tx: &Tx,
     sub_id: Option<String>,
@@ -1938,7 +1947,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             } else if let Some(req_id) = unknown_send_mode(&value) {
                                 send(&tx, HostFrame::command_err(req_id, crate::api::command_error(crate::api::Reason::InvalidParams, UNKNOWN_SEND_MODE)));
                             } else {
-                                error(&tx,None,None,"bad_frame",bad_frame_message(Some(&value),None));
+                                let bad_sub_id = extract_client_frame_id(&value, "subId");
+                                let bad_req_id = extract_client_frame_id(&value, "reqId");
+                                error(&tx, bad_sub_id, bad_req_id, "bad_frame", bad_frame_message(Some(&value), None));
                             }
                             continue;
                         } };
@@ -7851,6 +7862,55 @@ mod tests {
         assert_eq!(reply["code"], "bad_frame");
         assert!(reply.get("reqId").is_none());
         assert!(reply.to_string().len() < 256);
+    }
+    #[tokio::test]
+    async fn bad_frame_preserves_valid_req_id_and_sub_id() {
+        let (_dir, _host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        // Unknown future frame type with reqId echoes reqId so callers fail fast instead of hanging.
+        write(
+            &mut ws,
+            json!({"type":"future_client_frame","reqId":"req-future-1","clientRequestId":"c"}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["code"], "bad_frame", "{reply}");
+        assert_eq!(reply["reqId"], "req-future-1", "{reply}");
+        assert!(reply.get("subId").is_none(), "{reply}");
+
+        // Unknown future subscription frame echoes subId.
+        write(
+            &mut ws,
+            json!({"type":"subscribe_future_feed","subId":"sub-future-1"}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["code"], "bad_frame", "{reply}");
+        assert_eq!(reply["subId"], "sub-future-1", "{reply}");
+        assert!(reply.get("reqId").is_none(), "{reply}");
+
+        // Known closed frame with an additive unknown field echoes reqId (and subId if present).
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"req-additive-1","subId":"sub-both-1","cwd":"/tmp","futureField":true}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["code"], "bad_frame", "{reply}");
+        assert_eq!(reply["reqId"], "req-additive-1", "{reply}");
+        assert_eq!(reply["subId"], "sub-both-1", "{reply}");
+
+        // Oversized subId is never echoed back.
+        let big_sub = "s".repeat(300);
+        write(
+            &mut ws,
+            json!({"type":"subscribe_future_feed","subId":big_sub}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["code"], "bad_frame", "{reply}");
+        assert!(reply.get("subId").is_none(), "{reply}");
+        assert!(reply.to_string().len() < 256, "{reply}");
     }
     #[tokio::test]
     async fn search_threads_answers_from_the_index_outside_the_command_path() {

@@ -823,4 +823,22 @@ public sealed class HelperTests
         Assert.Equal(1, events.Count(x => x == HumanInputSource.Keyboard));
     }
 
+    [Fact]
+    public void McpHelloGreeting_AdvertisesRequiredGoat2Features()
+    {
+        string greeting = Program.BuildMcpHelloGreeting(4242);
+        using JsonDocument doc = JsonDocument.Parse(greeting);
+        JsonElement root = doc.RootElement;
+        Assert.Equal("hello", root.GetProperty("type").GetString());
+        Assert.Equal(DriverService.ProtocolVersion, root.GetProperty("protocol").GetInt32());
+        Assert.Equal(4242, root.GetProperty("pid").GetInt32());
+        Assert.Equal("windows", root.GetProperty("platform").GetString());
+        string[] features = root.GetProperty("features")
+            .EnumerateArray()
+            .Select(x => x.GetString() ?? string.Empty)
+            .ToArray();
+        Assert.Contains("sessions", features);
+        Assert.Contains("overlayAck", features);
+    }
+
 }

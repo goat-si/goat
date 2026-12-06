@@ -11133,7 +11133,7 @@
           "items": {
             "$ref": "#/$defs/MeshText"
           },
-          "maxItems": 64,
+          "maxItems": 256,
           "type": "array"
         },
         "hostVersion": {

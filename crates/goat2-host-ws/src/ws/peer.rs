@@ -2214,6 +2214,17 @@ async fn upgrade_rpc(
 /// Maximum time a `/mesh/rpc` socket write may block before closing the stalled peer stream.
 const PEER_RPC_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Extracts a bounded, non-blank `reqId` from raw peer request JSON so parse-error replies
+/// (`bad_frame` / `invalid_request`) correlate back to the caller instead of leaving it hanging.
+fn extract_peer_req_id(text: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()?
+        .get("reqId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.trim().is_empty() && id.len() <= 256)
+        .map(str::to_owned)
+}
+
 async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
     use crate::mcp::remote_dispatch::{PeerRpcRequest, PeerRpcResponse};
     let (mut sink, mut stream) = socket.split();
@@ -2292,7 +2303,7 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                             Ok(req) if !req.req_id.trim().is_empty() && req.req_id.len() <= 256 => req,
                             _ => {
                                 let resp = PeerRpcResponse::err(
-                                    String::new(),
+                                    extract_peer_req_id(&text).unwrap_or_default(),
                                     crate::api::ErrorCode::InvalidRequest,
                                     "bad_frame",
                                     "Invalid peer RPC request",
@@ -2553,7 +2564,7 @@ async fn remote_update_connection(
                                 .await
                             }
                             Err(err) => RemoteUpdateResponse::err(
-                                None,
+                                extract_peer_req_id(&text),
                                 crate::api::ErrorCode::InvalidRequest,
                                 "invalid_request",
                                 format!("invalid peer remote update request: {err}"),
@@ -2697,7 +2708,7 @@ async fn mux_connection(
                             Ok(req) if !req.req_id.trim().is_empty() && req.req_id.len() <= 256 => req,
                             _ => {
                                 let resp = PeerMuxResponse {
-                                    req_id: String::new(),
+                                    req_id: extract_peer_req_id(&text).unwrap_or_default(),
                                     ok: false,
                                     status: None,
                                     error: Some("Invalid peer mux request".to_owned()),

@@ -2,8 +2,20 @@ using System.Text;
 
 namespace Goat.ComputerUseHelper;
 
-internal static class Program
+public static class Program
 {
+    public static readonly string[] McpHelloFeatures = ["sessions", "overlayAck"];
+
+    public static string BuildMcpHelloGreeting(int pid) =>
+        System.Text.Json.JsonSerializer.Serialize(new
+        {
+            type = "hello",
+            protocol = DriverService.ProtocolVersion,
+            pid,
+            platform = "windows",
+            features = McpHelloFeatures,
+        });
+
     public static async Task<int> Main(string[] args)
     {
         bool mcpMode = args.Contains("--mcp", StringComparer.Ordinal);
@@ -43,13 +55,7 @@ internal static class Program
                 }
             }
 
-            string greeting = System.Text.Json.JsonSerializer.Serialize(new
-            {
-                type = "hello",
-                protocol = DriverService.ProtocolVersion,
-                pid = Environment.ProcessId,
-                platform = "windows",
-            });
+            string greeting = BuildMcpHelloGreeting(Environment.ProcessId);
             Console.Error.WriteLine(greeting);
 
             var relay = new McpRelay();

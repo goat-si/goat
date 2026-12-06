@@ -178,6 +178,45 @@ fn hello_errors_do_not_echo_and_versions_are_checked() {
 }
 
 #[test]
+fn mesh_hello_allows_up_to_256_capabilities() {
+    let schema = codegen::schema_value::<MeshHello>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for count in [65usize, 256usize] {
+        let caps: Vec<String> = (0..count).map(|i| format!("cap.{i}/1")).collect();
+        let value = json!({
+            "protocolVersion": 1,
+            "minProtocolVersion": 1,
+            "capabilities": caps,
+            "hostVersion": "0.1.0",
+        });
+        assert!(validator.is_valid(&value), "schema must accept {count} capabilities");
+        let parsed: MeshHello = serde_json::from_value(value.clone())
+            .unwrap_or_else(|e| panic!("deserialize must accept {count} capabilities: {e}"));
+        assert_eq!(parsed.capabilities.len(), count);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), value);
+    }
+    let too_many: Vec<String> = (0..257).map(|i| format!("cap.{i}/1")).collect();
+    let over = json!({
+        "protocolVersion": 1,
+        "minProtocolVersion": 1,
+        "capabilities": too_many,
+        "hostVersion": "0.1.0",
+    });
+    assert!(!validator.is_valid(&over), "schema must reject 257 capabilities");
+    assert!(serde_json::from_value::<MeshHello>(over).is_err());
+    let constructed = MeshHello {
+        protocol_version: 1,
+        min_protocol_version: 1,
+        capabilities: (0..257).map(|i| format!("cap.{i}/1")).collect(),
+        host_version: "0.1.0".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&constructed).unwrap_err().to_string(),
+        "invalid mesh hello"
+    );
+}
+
+#[test]
 fn host_sample_boundaries_and_nested_closed_inputs() {
     use goat2_contracts::{HostSample, MachineStatus};
     let schema = codegen::schema_value::<HostSample>();

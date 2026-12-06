@@ -998,6 +998,9 @@ impl<'de> Deserialize<'de> for FleetMachineUsage {
     }
 }
 
+/// Maximum capabilities advertised in a single `MeshHello` frame.
+pub const MESH_HELLO_MAX_CAPABILITIES: usize = 256;
+
 #[derive(Debug, Clone, PartialEq, Eq, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshHello {
@@ -1005,7 +1008,7 @@ pub struct MeshHello {
     pub protocol_version: u32,
     #[schemars(range(min = 1))]
     pub min_protocol_version: u32,
-    #[schemars(with = "Vec<MeshText>", length(max = 64))]
+    #[schemars(with = "Vec<MeshText>", length(max = 256))]
     pub capabilities: Vec<String>,
     #[schemars(with = "MeshText")]
     pub host_version: String,
@@ -1044,7 +1047,7 @@ impl<'de> Deserialize<'de> for MeshHello {
         if r.protocol_version == 0
             || r.min_protocol_version == 0
             || r.min_protocol_version > r.protocol_version
-            || r.capabilities.len() > 64
+            || r.capabilities.len() > MESH_HELLO_MAX_CAPABILITIES
             || r.capabilities.iter().any(|x| clean_mesh_text(x).is_none())
             || clean_mesh_text(&r.host_version).is_none()
         {
@@ -1249,7 +1252,7 @@ impl Serialize for MeshHello {
         if self.protocol_version == 0
             || self.min_protocol_version == 0
             || self.min_protocol_version > self.protocol_version
-            || self.capabilities.len() > 64
+            || self.capabilities.len() > MESH_HELLO_MAX_CAPABILITIES
             || self
                 .capabilities
                 .iter()
