@@ -27,7 +27,7 @@ permissions:
   deployments: write
 
 concurrency:
-  group: web-app-deploy-${{ github.event_name == 'workflow_dispatch' && inputs.channel || (contains(github.ref_name, '-') && 'nightly' || 'production') }}
+  group: web-app-deploy-${{ github.event_name == 'workflow_dispatch' && inputs.channel || (contains(replace(github.ref_name, 'goat2-v', ''), '-') && 'nightly' || 'production') }}
   cancel-in-progress: false
 
 jobs:
@@ -48,7 +48,7 @@ jobs:
             ref="${{ inputs.sha }}"
           else
             ref="${{ github.ref_name }}"
-            case "$ref" in
+            case "${ref#goat2-v}" in
               *-*)
                 channel="nightly"
                 ;;
