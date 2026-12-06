@@ -1688,11 +1688,16 @@ async fn fix_tests_acks_starts_a_briefed_worker_and_reports_the_result() {
 }
 
 async fn child_report_fixture() -> (T, ThreadId) {
+    child_report_fixture_with_coalesce(Duration::ZERO).await
+}
+
+async fn child_report_fixture_with_coalesce(coalesce: Duration) -> (T, ThreadId) {
     let t = setup_opts(|opts| {
+        opts.child_coalesce = coalesce;
         opts.bot_guards.ack_after = Duration::from_secs(30);
         opts.bot_guards.fixed_after = Duration::from_secs(60);
-        opts.bot_guards.child_result_fallback_after = Duration::from_millis(300);
-        opts.bot_guards.child_result_streaming_grace = Duration::from_millis(300);
+        opts.bot_guards.child_result_fallback_after = Duration::from_secs(2);
+        opts.bot_guards.child_result_streaming_grace = Duration::from_secs(1);
         opts.bot_guards.check_every = Duration::from_millis(50);
     })
     .await;
@@ -1715,6 +1720,12 @@ async fn child_report_fixture() -> (T, ThreadId) {
     };
     let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
     t.fake.finish_turn(&id, "Started.");
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        eventually("parent finished", || !finished(&t, &id).is_empty()),
+    )
+    .await
+    .unwrap();
     eventually("worker running", || running(&t, &worker)).await;
     let me = caller(&t, &worker).await;
     let summary = format!(
@@ -1739,16 +1750,27 @@ async fn child_report_fixture() -> (T, ThreadId) {
             .is_ok()
     );
     t.fake.finish_turn(&worker, "Done.");
-    eventually("child report", || {
-        t.host
-            .store()
-            .read_after(&id, 0)
-            .unwrap()
-            .iter()
-            .any(|l| matches!(l.event, LogEvent::ChildReported(_)))
-    })
-    .await;
-    eventually("child wake run", || running(&t, &id)).await;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        eventually("child report", || {
+            t.host
+                .store()
+                .read_after(&id, 0)
+                .unwrap()
+                .iter()
+                .any(|l| matches!(l.event, LogEvent::ChildReported(_)))
+        }),
+    )
+    .await
+    .unwrap();
+    if coalesce.is_zero() {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            eventually("child wake run", || running(&t, &id)),
+        )
+        .await
+        .unwrap();
+    }
     (t, id)
 }
 
@@ -1779,7 +1801,75 @@ async fn child_report_fallback_is_redacted_and_clamped() {
 async fn child_report_result_suppresses_fallback() {
     let (t, id) = child_report_fixture().await;
     reply(&t, &id, "The worker finished.").await;
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+    assert!(
+        !notified(&t, &id)
+            .iter()
+            .any(|n| n.source == Some(goat2_contracts::NotificationSource::Fallback))
+    );
+}
+
+#[tokio::test]
+async fn child_report_result_during_steer_suppresses_fallback() {
+    let t = setup_opts(|opts| {
+        quiet(opts);
+        opts.bot_guards.child_result_fallback_after = Duration::from_secs(2);
+        opts.bot_guards.check_every = Duration::from_millis(50);
+    })
+    .await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "steered-child-human", "Start a worker").await;
+    eventually("parent running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let started = t
+        .host
+        .thread_start(
+            &me,
+            goat2_host::api::ThreadStartMcpInput {
+                task: "Do the work".into(),
+                ..goat2_host::api::thread_start_input("")
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = started else {
+        panic!("{started:?}")
+    };
+    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    eventually("worker running", || running(&t, &worker)).await;
+    let hold = t.fake.hold_steers();
+    let me = caller(&t, &worker).await;
+    assert!(
+        t.host
+            .report_result(
+                &me,
+                goat2_host::api::ReportResultArgs {
+                    outcome: goat2_host::api::ReportOutcome::Succeeded,
+                    summary: "done".into(),
+                    branch: None,
+                    commits: None,
+                    pull_requests: None,
+                    tests: None,
+                    run_id: None,
+                }
+            )
+            .await
+            .is_ok()
+    );
+    t.fake.finish_turn(&worker, "Done.");
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        eventually("child steer started", || {
+            t.fake
+                .calls()
+                .iter()
+                .any(|call| matches!(call, FakeCall::Steer { thread_id, .. } if thread_id == &id))
+        }),
+    )
+    .await
+    .unwrap();
+    reply(&t, &id, "The worker finished.").await;
+    hold.release();
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
     assert!(
         !notified(&t, &id)
             .iter()
@@ -1804,7 +1894,7 @@ async fn child_report_fallback_waits_for_streaming_grace() {
             .any(|s| s.item_id.as_str() == "child-stream")
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    tokio::time::sleep(Duration::from_millis(2_200)).await;
     assert!(
         !notified(&t, &id)
             .iter()
@@ -1823,7 +1913,19 @@ async fn person_stop_cancels_child_report_fallback() {
     let (t, id) = child_report_fixture().await;
     command(&t, serde_json::json!({"type":"stop_thread", "reqId":"stop-fallback", "clientRequestId":"stop-fallback", "threadId":id})).await.unwrap();
     eventually("stopped", || !running(&t, &id)).await;
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+    assert!(
+        !notified(&t, &id)
+            .iter()
+            .any(|n| n.source == Some(goat2_contracts::NotificationSource::Fallback))
+    );
+}
+
+#[tokio::test]
+async fn person_stop_cancels_queued_child_report_fallback() {
+    let (t, id) = child_report_fixture_with_coalesce(Duration::from_secs(5)).await;
+    command(&t, serde_json::json!({"type":"stop_thread", "reqId":"stop-queued-fallback", "clientRequestId":"stop-queued-fallback", "threadId":id})).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
     assert!(
         !notified(&t, &id)
             .iter()

@@ -281,7 +281,11 @@ pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, a
         if guard_input && !chain.nudged {
             return;
         }
-        chain.violation()
+        let action = chain.violation();
+        if action == PromiseAction::Notice {
+            guards.promise_nudged_chains.remove(thread);
+        }
+        action
     };
     match action {
         PromiseAction::Nudge => {
@@ -335,6 +339,7 @@ pub fn format_child_fallback(title: &str, status: &ChildResultStatus, summary: &
     let mut chars = redacted.chars();
     let mut short: String = chars.by_ref().take(240).collect();
     if chars.next().is_some() {
+        short.pop();
         short.push('…');
     }
     if short.is_empty() {
@@ -1230,7 +1235,7 @@ mod tests {
         assert!(text.starts_with("Worker finished: "));
         assert!(!text.contains(secret));
         assert!(text.ends_with('…'));
-        assert!(text.chars().count() <= "Worker finished: ".chars().count() + 241);
+        assert!(text.chars().count() <= "Worker finished: ".chars().count() + 240);
     }
 
     #[test]

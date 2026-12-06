@@ -40,6 +40,16 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
         .find(|b| b.role == BotRole::Main)
         .unwrap()
         .session_thread_id;
+    crate::bot::guards::watch(&host, &thread, &goat2_contracts::InputId::new("human"));
+    let run = goat2_contracts::RunId::new("test-run");
+    crate::bot::guards::check_promise(&host, &thread, &run, "I'll check later.").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !host.store().read_after(&thread, 0).unwrap().iter().any(|line| {
+            matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if input.client_request_id == "guard:fake-async-promise:test-run")
+        }) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
     write_journal(
         dir.path(),
         &JoinJournal {
@@ -50,9 +60,6 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
     )
     .unwrap();
     host.inner.bot.pool_on.store(true, Ordering::Relaxed);
-    crate::bot::guards::watch(&host, &thread, &goat2_contracts::InputId::new("human"));
-    let run = goat2_contracts::RunId::new("test-run");
-    crate::bot::guards::check_promise(&host, &thread, &run, "I'll check later.").await;
     crate::bot::guards::check_promise(&host, &thread, &run, "I'll check later.").await;
     let outcome = crate::core::ChildOutcome {
         child_thread_id: ThreadId::new("child"),
@@ -74,7 +81,7 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
     );
     tokio::time::sleep(Duration::from_millis(500)).await;
     let lines = host.store().read_after(&thread, 0).unwrap();
-    assert!(!lines.iter().any(|line| matches!(&line.event, goat2_contracts::LogEvent::UserNotified(n) if matches!(n.kind, NotifyKind::Notice | NotifyKind::Result))));
+    assert!(!lines.iter().any(|line| matches!(&line.event, goat2_contracts::LogEvent::UserNotified(n) if n.kind == NotifyKind::Notice || (n.kind == NotifyKind::Result && n.source == Some(goat2_contracts::NotificationSource::Fallback)))));
     host.shutdown().await;
 }
 
