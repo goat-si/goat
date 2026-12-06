@@ -669,8 +669,29 @@ async fn phone_speech_upgrade(
         )
             .into_response();
     }
-    let Some(session_guard) = service.try_register_session(session_id.clone()) else {
-        return (StatusCode::CONFLICT, "speech session_id is already active").into_response();
+    let session_guard = match service.try_register_ws_session(session_id.clone()) {
+        Ok(guard) => guard,
+        Err(crate::speech::SessionRegisterError::ShuttingDown) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "speech service is shutting down",
+            )
+                .into_response();
+        }
+        Err(crate::speech::SessionRegisterError::Duplicate) => {
+            return (StatusCode::CONFLICT, "speech session_id is already active").into_response();
+        }
+        Err(crate::speech::SessionRegisterError::Busy) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                axum::Json(json!({
+                    "ok": false,
+                    "code": "speech_busy",
+                    "message": "too many concurrent speech sessions",
+                })),
+            )
+                .into_response();
+        }
     };
     let phones = app.phones.clone();
     let gate = app.gate.clone();
@@ -2279,5 +2300,213 @@ mod tests {
                 &["orchestration:read"]
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn phone_speech_upgrade_enforces_ws_concurrency_cap_and_duplicate_conflict() {
+        use axum::http::header::{CONNECTION, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE};
+
+        struct DummySpeechBackend;
+
+        #[async_trait::async_trait]
+        impl SpeechBackend for DummySpeechBackend {
+            async fn transcribe_chunk(
+                &self,
+                _session_id: &str,
+                _config: &SpeechSessionConfig,
+                _pcm16: &[u8],
+                _accelerator: &ActiveAccelerator,
+            ) -> Result<Option<String>, SpeechBackendError> {
+                Ok(None)
+            }
+
+            async fn finish_session(
+                &self,
+                _session_id: &str,
+                _config: &SpeechSessionConfig,
+                _total_bytes: u64,
+                _accelerator: &ActiveAccelerator,
+            ) -> Result<String, SpeechBackendError> {
+                Ok(String::new())
+            }
+
+            async fn cancel_session(&self, _session_id: &str) {}
+        }
+
+        struct DummyWsHost {
+            store: Arc<dyn crate::store::ThreadStore>,
+            cards_tx: tokio::sync::broadcast::Sender<crate::api::CardUpdate>,
+            thread_tx: tokio::sync::broadcast::Sender<crate::api::ThreadLive>,
+        }
+
+        #[async_trait::async_trait]
+        impl WsHost for DummyWsHost {
+            fn ui_token(&self) -> String {
+                "tok".into()
+            }
+            fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
+                self.store.clone()
+            }
+            fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
+                Vec::new()
+            }
+            fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<crate::api::CardUpdate> {
+                self.cards_tx.subscribe()
+            }
+            fn watch_thread(
+                &self,
+                _id: &goat2_contracts::ThreadId,
+            ) -> (
+                tokio::sync::broadcast::Receiver<crate::api::ThreadLive>,
+                Vec<crate::api::StreamingItem>,
+            ) {
+                (self.thread_tx.subscribe(), Vec::new())
+            }
+            fn live_streams(
+                &self,
+                _id: &goat2_contracts::ThreadId,
+                _streams: &[u64],
+            ) -> std::collections::HashSet<u64> {
+                std::collections::HashSet::new()
+            }
+            fn running_items(
+                &self,
+                _id: &goat2_contracts::ThreadId,
+            ) -> Vec<Arc<goat2_contracts::TurnItem>> {
+                Vec::new()
+            }
+            fn item_is_running(
+                &self,
+                _id: &goat2_contracts::ThreadId,
+                _item: &Arc<goat2_contracts::TurnItem>,
+            ) -> bool {
+                false
+            }
+            async fn command(&self, _command: crate::api::Command) -> crate::api::CommandReply {
+                Err(crate::api::command_error(
+                    crate::api::Reason::NotAvailable,
+                    "unused",
+                ))
+            }
+        }
+
+        let phones = Arc::new(Phones::in_memory());
+        let invite = "0Fh_z1uKAGoODu_-";
+        let noise_pub = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY";
+        phones.live_invite_for_test(invite);
+        let (pairing_id, _) = phones
+            .start_pairing(
+                invite,
+                noise_pub,
+                "123456".into(),
+                "TestPhone".into(),
+                "ios".into(),
+                None,
+            )
+            .unwrap();
+        phones.answer(&pairing_id, true).await.unwrap();
+        let paired_id = phones.rows()[0].id.clone();
+        let client = Arc::new(ServiceClient {
+            id: paired_id,
+            noise_pub: noise_pub.to_owned(),
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
+            crate::store::LaneAStore::open_unsynced(tmp.path())
+                .unwrap()
+                .0,
+        );
+        let (cards_tx, _) = tokio::sync::broadcast::channel(4);
+        let (thread_tx, _) = tokio::sync::broadcast::channel(4);
+        let speech = SpeechService::with_components(
+            tmp.path().to_path_buf(),
+            "tok".into(),
+            Arc::new(DummySpeechBackend),
+            AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+        );
+
+        let host: Arc<dyn WsHost> = Arc::new(DummyWsHost {
+            store,
+            cards_tx,
+            thread_tx,
+        });
+        let gate = PhoneGate::new();
+        let services = PhoneServices {
+            speech: Some(speech.clone()),
+            ..PhoneServices::default()
+        };
+        let router = phone_router_with_services(host, phones, gate, WsOptions::default(), services)
+            .layer(axum::middleware::from_fn(
+                move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                    let client = client.clone();
+                    async move {
+                        req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
+                        next.run(req).await
+                    }
+                },
+            ));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let http = reqwest::Client::new();
+        let ws_upgrade = |sid: &str| {
+            let url = format!("http://{addr}/ws/speech/{sid}");
+            http.get(url)
+                .header(CONNECTION, "Upgrade")
+                .header(UPGRADE, "websocket")
+                .header(SEC_WEBSOCKET_VERSION, "13")
+                .header(SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+                .send()
+        };
+
+        // Fill all SPEECH_WS_MAX_CONCURRENT (4) permits.
+        let mut guards = Vec::new();
+        for idx in 0..crate::speech::SPEECH_WS_MAX_CONCURRENT {
+            let g = speech
+                .try_register_ws_session(format!("ws-active-{idx}"))
+                .expect("acquire ws session permit");
+            guards.push(g);
+        }
+
+        // Duplicate session_id must return 409 CONFLICT.
+        let dup_resp = ws_upgrade("ws-active-0").await.unwrap();
+        assert_eq!(dup_resp.status(), reqwest::StatusCode::CONFLICT);
+        assert_eq!(
+            dup_resp.text().await.unwrap(),
+            "speech session_id is already active"
+        );
+
+        // Distinct 5th session_id while all permits are held must return 429 TOO_MANY_REQUESTS + speech_busy.
+        let busy_resp = ws_upgrade("ws-overflow-5").await.unwrap();
+        assert_eq!(
+            busy_resp.status(),
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            "phone_speech_upgrade must enforce SPEECH_WS_MAX_CONCURRENT with 429"
+        );
+        let busy_body = busy_resp.text().await.unwrap();
+        assert!(
+            busy_body.contains("speech_busy"),
+            "expected speech_busy in 429 response body, got: {busy_body}"
+        );
+
+        // Releasing one permit must allow a new phone WS session to upgrade (101 Switching Protocols).
+        guards.pop();
+        let (mut ws_stream, upgrade_resp) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/speech/ws-after-release"))
+                .await
+                .expect("WS upgrade should succeed once a permit is released");
+        assert_eq!(
+            upgrade_resp.status(),
+            axum::http::StatusCode::SWITCHING_PROTOCOLS
+        );
+        let _ = ws_stream.close(None).await;
+
+        drop(guards);
+        srv.abort();
     }
 }

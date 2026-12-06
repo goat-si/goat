@@ -189,6 +189,8 @@ pub struct Service {
     operations: operations::OperationRegistry,
     /// Bounded concurrency semaphore guarding `thread.read` / `thread.list` / `thread.search`.
     pub(super) history_reads: Arc<tokio::sync::Semaphore>,
+    /// Bounded concurrency tracker guarding active `subscriptions/listen` streams.
+    pub(super) listen_sessions: Arc<ListenSessionTracker>,
     #[cfg(test)]
     producer_entry: Option<&'static Value>,
 }
@@ -922,6 +924,7 @@ pub fn router_with_circuit_breaker(
         },
         operations: operations::OperationRegistry::new(host.data_dir()),
         history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
+        listen_sessions: Arc::new(ListenSessionTracker::default()),
         #[cfg(test)]
         producer_entry: None,
     };
@@ -950,6 +953,7 @@ pub fn router_with_challenge_store(
         },
         operations: operations::OperationRegistry::new(host.data_dir()),
         history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
+        listen_sessions: Arc::new(ListenSessionTracker::default()),
         #[cfg(test)]
         producer_entry: None,
     };
@@ -1700,6 +1704,7 @@ impl Service {
             },
             operations: operations::OperationRegistry::new(host.data_dir()),
             history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
+            listen_sessions: Arc::new(ListenSessionTracker::default()),
             host,
             reservations: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
@@ -3608,6 +3613,127 @@ fn core_signatures(entries: &[Value]) -> Vec<String> {
 }
 /// Replies resource subscriptions one `subscriptions/listen` may hold.
 const MAX_REPLY_SUBSCRIPTIONS: usize = 32;
+/// Maximum concurrent `subscriptions/listen` sessions per caller identity (outside client token
+/// or thread caller).
+const MAX_LISTEN_SESSIONS_PER_CALLER: usize = 4;
+/// Maximum concurrent `subscriptions/listen` sessions host-wide.
+const MAX_LISTEN_SESSIONS_HOST: usize = 64;
+/// Re-check interval for active `subscriptions/listen` streams to detect revoked/expired tokens
+/// or host shutdown promptly (in addition to re-checking immediately before every emitted update).
+const LISTEN_AUTH_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+#[derive(Default)]
+struct ListenSessionCounts {
+    total: usize,
+    per_caller: HashMap<String, usize>,
+}
+
+pub(super) struct ListenSessionTracker {
+    max_per_caller: usize,
+    max_host: usize,
+    counts: std::sync::Mutex<ListenSessionCounts>,
+}
+
+impl Default for ListenSessionTracker {
+    fn default() -> Self {
+        Self::new(MAX_LISTEN_SESSIONS_PER_CALLER, MAX_LISTEN_SESSIONS_HOST)
+    }
+}
+
+impl ListenSessionTracker {
+    fn new(max_per_caller: usize, max_host: usize) -> Self {
+        Self {
+            max_per_caller,
+            max_host,
+            counts: std::sync::Mutex::new(ListenSessionCounts::default()),
+        }
+    }
+
+    fn try_acquire(self: &Arc<Self>, caller_key: String) -> Result<ListenSessionGuard, ErrorData> {
+        let mut counts = self.counts.lock().unwrap_or_else(|p| p.into_inner());
+        if counts.total >= self.max_host {
+            return Err(ErrorData::invalid_request(
+                format!(
+                    "too many concurrent subscriptions/listen sessions on this host (limit: {})",
+                    self.max_host
+                ),
+                None,
+            ));
+        }
+        let current = counts.per_caller.get(&caller_key).copied().unwrap_or(0);
+        if current >= self.max_per_caller {
+            return Err(ErrorData::invalid_request(
+                format!(
+                    "too many concurrent subscriptions/listen sessions for this client (limit: {})",
+                    self.max_per_caller
+                ),
+                None,
+            ));
+        }
+        counts.total += 1;
+        counts.per_caller.insert(caller_key.clone(), current + 1);
+        Ok(ListenSessionGuard {
+            tracker: Arc::clone(self),
+            caller_key,
+        })
+    }
+}
+
+struct ListenSessionGuard {
+    tracker: Arc<ListenSessionTracker>,
+    caller_key: String,
+}
+
+impl Drop for ListenSessionGuard {
+    fn drop(&mut self) {
+        let mut counts = self
+            .tracker
+            .counts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        counts.total = counts.total.saturating_sub(1);
+        if let Some(slot) = counts.per_caller.get_mut(&self.caller_key) {
+            if *slot <= 1 {
+                counts.per_caller.remove(&self.caller_key);
+            } else {
+                *slot -= 1;
+            }
+        }
+    }
+}
+
+/// Polls all active thread-reply watch receivers in a single fan-in future without spawning
+/// per-URI forwarder tasks. Dropping the future (or `watches`) drops every `mpsc::Receiver`,
+/// immediately closing upstream watch tasks with zero leaked tasks.
+async fn recv_any_watch(
+    watches: &mut Vec<(String, tokio::sync::mpsc::Receiver<()>)>,
+) -> Option<String> {
+    std::future::poll_fn(|cx| {
+        let mut i = 0;
+        while i < watches.len() {
+            match watches[i].1.poll_recv(cx) {
+                std::task::Poll::Ready(Some(())) => {
+                    let item = watches.remove(i);
+                    let uri = item.0.clone();
+                    watches.push(item);
+                    return std::task::Poll::Ready(Some(uri));
+                }
+                std::task::Poll::Ready(None) => {
+                    watches.swap_remove(i);
+                }
+                std::task::Poll::Pending => {
+                    i += 1;
+                }
+            }
+        }
+        if watches.is_empty() {
+            std::task::Poll::Ready(None)
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
 
 const REPLIES_RESOURCE_DESCRIPTION: &str = "Where a GOAT thread's replies stand: the latest run end with its final answer (replyText), whether a run is going, and an open request that needs an answer. Subscribe with subscriptions/listen {resourceSubscriptions:[uri]} to get notifications/resources/updated once when the listen starts and whenever a run starts or ends or a request opens or is answered; thread.wait with afterSeq and inputId waits for the reply to one message.";
 
@@ -3645,11 +3771,12 @@ fn replies_grant(ctx: &RequestContext<RoleServer>) -> Result<McpGrant, ErrorData
 }
 
 fn surface_to_mcp(error: api::SurfaceError) -> ErrorData {
+    let message = crate::auth::redact_client_tokens(&error.message);
     match error.code {
-        ErrorCode::NotFound => ErrorData::resource_not_found(error.message, None),
-        ErrorCode::InvalidRequest => ErrorData::invalid_params(error.message, None),
-        ErrorCode::Internal => ErrorData::internal_error(error.message, None),
-        _ => ErrorData::invalid_request(error.message, None),
+        ErrorCode::NotFound => ErrorData::resource_not_found(message, None),
+        ErrorCode::InvalidRequest => ErrorData::invalid_params(message, None),
+        ErrorCode::Internal => ErrorData::internal_error(message, None),
+        _ => ErrorData::invalid_request(message, None),
     }
 }
 
@@ -3713,7 +3840,9 @@ impl ServerHandler for CircuitGuardedService {
         let result = crate::auth::ACTIVE_OUTSIDE_CLIENT
             .scope(outside, async move {
                 let caller = host.caller(&grant).await.map_err(surface_to_mcp)?;
-                match host.thread_replies_read(&caller, thread).await {
+                let mut raw = host.thread_replies_read(&caller, thread).await;
+                redact_surface_result_client_tokens(&mut raw);
+                match raw {
                     SurfaceResult::Ok { value, .. } => Ok(value),
                     SurfaceResult::Error { error } => Err(surface_to_mcp(error)),
                     SurfaceResult::NeedsHuman { .. } => Err(ErrorData::internal_error(
@@ -3762,13 +3891,21 @@ impl ServerHandler for CircuitGuardedService {
             .clone()
             .unwrap_or_default();
         let outside = grant.client.clone();
-        let watches = crate::auth::ACTIVE_OUTSIDE_CLIENT
-            .scope(outside, async move {
-                let caller = host.caller(&grant).await.map_err(surface_to_mcp)?;
-                let mut watches = Vec::new();
+        let caller = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(outside.clone(), host.caller(&grant))
+            .await
+            .map_err(surface_to_mcp)?;
+        let _session_guard = self
+            .inner
+            .listen_sessions
+            .try_acquire(caller.thread_id.as_str().to_owned())?;
+        let watch_host = host.clone();
+        let mut watches = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(outside.clone(), async move {
+                let mut watches = Vec::with_capacity(uris.len());
                 for uri in uris {
                     let thread = replies_thread(&uri)?;
-                    let rx = host
+                    let rx = watch_host
                         .thread_replies_watch(&caller, &thread)
                         .map_err(|e| surface_to_mcp(*e))?;
                     watches.push((uri, rx));
@@ -3788,39 +3925,39 @@ impl ServerHandler for CircuitGuardedService {
                 return Ok(());
             }
         }
-        let (tx, mut changed) = tokio::sync::mpsc::channel::<String>(MAX_REPLY_SUBSCRIPTIONS);
-        let forwarders: Vec<_> = watches
-            .into_iter()
-            .map(|(uri, mut rx)| {
-                let tx = tx.clone();
-                tokio::spawn(async move {
-                    while rx.recv().await.is_some() {
-                        if tx.send(uri.clone()).await.is_err() {
-                            return;
-                        }
-                    }
-                })
-            })
-            .collect();
-        drop(tx);
-        let result = loop {
+        let mut auth_recheck = tokio::time::interval(LISTEN_AUTH_RECHECK_INTERVAL);
+        auth_recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Consume the immediate first tick; `grant` was just validated on open.
+        auth_recheck.tick().await;
+        loop {
             tokio::select! {
-                _ = context.cancelled() => break Ok(()),
-                uri = changed.recv() => match uri {
+                biased;
+                _ = context.cancelled() => return Ok(()),
+                _ = auth_recheck.tick() => {
+                    if let Err(err) = crate::auth::ACTIVE_OUTSIDE_CLIENT
+                        .scope(outside.clone(), host.caller(&grant))
+                        .await
+                    {
+                        return Err(surface_to_mcp(err));
+                    }
+                }
+                uri = recv_any_watch(&mut watches) => match uri {
                     Some(uri) => {
+                        if let Err(err) = crate::auth::ACTIVE_OUTSIDE_CLIENT
+                            .scope(outside.clone(), host.caller(&grant))
+                            .await
+                        {
+                            return Err(surface_to_mcp(err));
+                        }
                         if context.sink().notify_resource_updated(uri).await.is_err() {
-                            break Ok(());
+                            return Ok(());
                         }
                     }
-                    // Every watched thread is gone (deleted).
-                    None => break Ok(()),
+                    // Every watched thread is gone (deleted) or host shut down its watches.
+                    None => return Ok(()),
                 },
             }
-        };
-        for forwarder in forwarders {
-            forwarder.abort();
         }
-        result
     }
     async fn list_tools(
         &self,
