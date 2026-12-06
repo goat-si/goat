@@ -26,6 +26,8 @@ async fn config_defaults_false_and_persists_atomically() {
     assert_eq!(initial.host_status, DeviceHostStatus::Disabled);
     assert!(!initial.onboarding_completed);
     assert!(!initial.agent_access_enabled);
+    assert!(!initial.block_sensitive_apps);
+    assert!(!svc.block_sensitive_apps());
     assert!(!svc.agent_access_allowed().await);
 
     let updated = svc
@@ -33,18 +35,37 @@ async fn config_defaults_false_and_persists_atomically() {
             enabled: Some(false),
             agent_access_enabled: Some(true),
             onboarding_completed: Some(true),
+            block_sensitive_apps: Some(true),
             project_agent_access: None,
         })
         .await
         .unwrap();
     assert!(updated.onboarding_completed);
     assert!(updated.agent_access_enabled);
+    assert!(updated.block_sensitive_apps);
+    assert!(svc.block_sensitive_apps());
     assert!(!svc.agent_access_allowed().await);
 
     let reloaded = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
     let s = reloaded.state().await;
     assert!(s.onboarding_completed);
     assert!(s.agent_access_enabled);
+    assert!(s.block_sensitive_apps);
+    assert!(reloaded.block_sensitive_apps());
+
+    let turned_off = reloaded
+        .configure(DeviceConfigureInput {
+            block_sensitive_apps: Some(false),
+            ..DeviceConfigureInput::default()
+        })
+        .await
+        .unwrap();
+    assert!(!turned_off.block_sensitive_apps);
+    assert!(!reloaded.block_sensitive_apps());
+
+    let reloaded_again = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
+    assert!(!reloaded_again.state().await.block_sensitive_apps);
+    assert!(!reloaded_again.block_sensitive_apps());
 }
 
 #[tokio::test]
@@ -96,6 +117,7 @@ async fn revocation_blocks_agent_target_and_reconciles_per_project_configs() {
             enabled: Some(true),
             agent_access_enabled: Some(false),
             onboarding_completed: Some(true),
+            block_sensitive_apps: None,
             project_agent_access: Some(overrides),
         })
         .await
@@ -134,6 +156,7 @@ async fn revocation_blocks_agent_target_and_reconciles_per_project_configs() {
             enabled: None,
             agent_access_enabled: None,
             onboarding_completed: None,
+            block_sensitive_apps: None,
             project_agent_access: Some(remove_b),
         })
         .await;
@@ -208,6 +231,7 @@ async fn revoking_project_invalidates_captured_daemon_credential_while_other_pro
         enabled: Some(true),
         agent_access_enabled: Some(false),
         onboarding_completed: Some(true),
+        block_sensitive_apps: None,
         project_agent_access: Some(overrides),
     })
     .await
@@ -305,6 +329,7 @@ async fn revoking_project_invalidates_captured_daemon_credential_while_other_pro
         enabled: None,
         agent_access_enabled: None,
         onboarding_completed: None,
+        block_sensitive_apps: None,
         project_agent_access: Some(revoke_a),
     })
     .await
@@ -341,6 +366,7 @@ async fn real_agent_cli_drives_only_its_own_session_through_the_proxy() {
         enabled: Some(true),
         agent_access_enabled: Some(false),
         onboarding_completed: Some(true),
+        block_sensitive_apps: None,
         project_agent_access: Some(BTreeMap::from([
             ("proj-a".to_owned(), Some(true)),
             ("proj-b".to_owned(), Some(true)),

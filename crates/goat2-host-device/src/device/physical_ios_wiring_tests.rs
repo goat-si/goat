@@ -1711,5 +1711,34 @@ async fn device_service_routes_physical_ios_open_screenshot_and_sensitive_policy
     f.service.set_block_sensitive_apps(false);
     assert!(!phys.block_sensitive_apps());
 
+    // HTTP POST /api/device/configure accepts, persists, emits, and forwards blockSensitiveApps.
+    let res = f
+        .client
+        .post(format!("{}/api/device/configure", f.base))
+        .bearer_auth(UI)
+        .json(&json!({"blockSensitiveApps": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["blockSensitiveApps"], true);
+    assert!(f.service.block_sensitive_apps());
+    assert!(phys.block_sensitive_apps());
+
+    let res_off = f
+        .client
+        .post(format!("{}/api/device/configure", f.base))
+        .bearer_auth(UI)
+        .json(&json!({"blockSensitiveApps": false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res_off.status(), StatusCode::OK);
+    let body_off: Value = res_off.json().await.unwrap();
+    assert_eq!(body_off["blockSensitiveApps"], false);
+    assert!(!f.service.block_sensitive_apps());
+    assert!(!phys.block_sensitive_apps());
+
     f.finish().await;
 }

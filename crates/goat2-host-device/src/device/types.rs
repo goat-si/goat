@@ -247,6 +247,8 @@ pub struct DeviceServiceState {
     pub booted_by: Option<Vec<DeviceBootRecord>>,
     pub onboarding_completed: bool,
     pub agent_access_enabled: bool,
+    #[serde(default)]
+    pub block_sensitive_apps: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_agent_access: Option<BTreeMap<String, bool>>,
     pub hub_base_path: String,
@@ -672,6 +674,8 @@ pub struct DeviceConfigureInput {
         skip_serializing_if = "Option::is_none"
     )]
     pub onboarding_completed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_sensitive_apps: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_agent_access: Option<BTreeMap<String, Option<bool>>>,
 }

@@ -763,6 +763,8 @@ struct ConfigureRequestBody {
     #[serde(default)]
     device_onboarding_completed: Option<bool>,
     #[serde(default)]
+    block_sensitive_apps: Option<bool>,
+    #[serde(default)]
     project_agent_access: Option<std::collections::BTreeMap<String, Option<bool>>>,
 }
 
@@ -782,6 +784,7 @@ async fn post_configure(
         onboarding_completed: body
             .onboarding_completed
             .or(body.device_onboarding_completed),
+        block_sensitive_apps: body.block_sensitive_apps,
         project_agent_access: body.project_agent_access,
     };
     if input.enabled == Some(false) {

@@ -363,6 +363,7 @@ impl DeviceService {
             booted_by: None,
             onboarding_completed: config.onboarding_completed,
             agent_access_enabled: config.enable_agent_device_access,
+            block_sensitive_apps: config.block_sensitive_apps,
             project_agent_access: (!config.project_agent_access.is_empty())
                 .then(|| config.project_agent_access.clone()),
             hub_base_path: DEVICE_HUB_ROUTE_PREFIX.to_owned(),
@@ -371,6 +372,7 @@ impl DeviceService {
         let (events_tx, _) = broadcast::channel(128);
         let (media_stop_tx, _) = watch::channel(false);
         let (media_revocations, _) = watch::channel(0u64);
+        let initial_block_sensitive_apps = config.block_sensitive_apps;
         let inner = Arc::new(StdMutex::new(DeviceServiceInner {
             config,
             state,
@@ -389,7 +391,7 @@ impl DeviceService {
             physical_ios_factory,
             physical_ios_injected,
             allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool::new(false),
-            block_sensitive_apps: std::sync::atomic::AtomicBool::new(false),
+            block_sensitive_apps: std::sync::atomic::AtomicBool::new(initial_block_sensitive_apps),
             host,
             agent_proxy,
             data_dir,
@@ -1289,6 +1291,9 @@ impl DeviceService {
             if let Some(v) = input.onboarding_completed {
                 next_cfg.onboarding_completed = v;
             }
+            if let Some(v) = input.block_sensitive_apps {
+                next_cfg.block_sensitive_apps = v;
+            }
             if let Some(overrides) = input.project_agent_access {
                 for (pid, val) in overrides {
                     match val {
@@ -1353,6 +1358,8 @@ impl DeviceService {
             let enabled = next_cfg.enable_device_support;
             let agent = next_cfg.enable_agent_device_access;
             let onboarded = next_cfg.onboarding_completed;
+            let block_sensitive = next_cfg.block_sensitive_apps;
+            self.set_block_sensitive_apps(block_sensitive);
             let project_overrides = (!next_cfg.project_agent_access.is_empty())
                 .then(|| next_cfg.project_agent_access.clone());
             self.publish(!enabled, |state, _| {
@@ -1370,6 +1377,7 @@ impl DeviceService {
                     next.booting_devices = Some(Vec::new());
                 }
                 next.agent_access_enabled = agent;
+                next.block_sensitive_apps = block_sensitive;
                 next.project_agent_access = project_overrides.clone();
                 next.onboarding_completed = onboarded;
                 next
