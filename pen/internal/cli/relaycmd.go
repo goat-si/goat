@@ -176,13 +176,13 @@ func runRelayLs(stdout, stderr io.Writer) int {
 
 // serveConfig is goat2-pen relay serve's validated flags.
 type serveConfig struct {
-	listen       string
-	autocertHost string
-	cacheDir     string
-	certFile     string
-	keyFile      string
-	plain        bool
-	publicOrigin string
+	listen            string
+	autocertHost      string
+	cacheDir          string
+	certFile          string
+	keyFile           string
+	plain             bool
+	publicOrigin      string
 	maxSockets        int
 	maxPerIP          int
 	maxUnauth         int

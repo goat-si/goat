@@ -868,7 +868,8 @@ impl FleetUpdater {
         }
         server_results.extend(executed_hub_servers);
 
-        let mut allowed_child_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> = Vec::new();
+        let mut allowed_child_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> =
+            Vec::new();
         for (idx, entry, target) in child_servers {
             let mut block_reason = hub_server_failure.clone();
             if block_reason.is_none()
@@ -5865,7 +5866,7 @@ mod tests {
 
     #[tokio::test]
     async fn fleet_apply_enforces_hub_before_children_for_servers_including_desktop_app_and_failure()
-    {
+     {
         // 1. Hub runs an outdated DesktopApp (.3) + HostServer (.3); user selects only a Child (.3 -> .6).
         //    Child MUST be skipped fail-closed because Hub is still on .3.
         let behaviors = vec![

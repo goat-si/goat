@@ -10796,7 +10796,8 @@ impl WsHost for Host {
         }
         impl Drop for FleetObserverGuard {
             fn drop(&mut self) {
-                self.count.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                self.count
+                    .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                 self._pen_guard.take();
                 if let Some(links) = self
                     .pen_links

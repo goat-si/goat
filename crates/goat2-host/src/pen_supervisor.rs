@@ -1062,16 +1062,7 @@ async fn run_supervisor_loop(
             consecutive_failures = 0;
             backoff.reset();
             last_exit = Some(exit_info);
-            publish(PenHealthSnapshot {
-                state: PenHealthState::Stopped,
-                pid: None,
-                external: false,
-                restart_count,
-                consecutive_failures: 0,
-                last_exit: last_exit.clone(),
-                next_retry_ms: None,
-                uptime_ms: None,
-            });
+            publish(stopped_snap(restart_count, 0, last_exit.clone()));
             if *shutdown_rx.borrow() {
                 return;
             }
@@ -1083,16 +1074,7 @@ async fn run_supervisor_loop(
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
                         if *shutdown_rx.borrow() {
-                            publish(PenHealthSnapshot {
-                                state: PenHealthState::Stopped,
-                                pid: None,
-                                external: false,
-                                restart_count,
-                                consecutive_failures: 0,
-                                last_exit,
-                                next_retry_ms: None,
-                                uptime_ms: None,
-                            });
+                            publish(stopped_snap(restart_count, 0, last_exit));
                             return;
                         }
                     }
@@ -1105,16 +1087,7 @@ async fn run_supervisor_loop(
                             let external_alive = tokio::select! {
                                 _ = shutdown_rx.changed() => {
                                     if *shutdown_rx.borrow() {
-                                        publish(PenHealthSnapshot {
-                                            state: PenHealthState::Stopped,
-                                            pid: None,
-                                            external: false,
-                                            restart_count,
-                                            consecutive_failures: 0,
-                                            last_exit,
-                                            next_retry_ms: None,
-                                            uptime_ms: None,
-                                        });
+                                        publish(stopped_snap(restart_count, 0, last_exit));
                                         return;
                                     }
                                     false
@@ -2286,7 +2259,10 @@ mod tests {
             let version = self.version.clone();
             Box::pin(async move {
                 if ok {
-                    Ok(ExternalPenStatus { version, pid: Some(77) })
+                    Ok(ExternalPenStatus {
+                        version,
+                        pid: Some(77),
+                    })
                 } else {
                     Err("stopped".into())
                 }
@@ -2301,10 +2277,22 @@ mod tests {
 
     #[tokio::test]
     async fn external_pen_attaches_when_current_and_restarts_only_when_strictly_older() {
-        assert!(!pen_needs_upgrade(Some("pen 0.1.0-nightly.20261205.6"), Some("pen 0.1.0-nightly.20261205.6")));
-        assert!(!pen_needs_upgrade(Some("pen 0.1.0-nightly.20261205.7"), Some("pen 0.1.0-nightly.20261205.6")));
-        assert!(pen_needs_upgrade(Some("pen 0.1.0-nightly.20261205.3"), Some("pen 0.1.0-nightly.20261205.6")));
-        assert!(!pen_needs_upgrade(None, Some("pen 0.1.0-nightly.20261205.6")));
+        assert!(!pen_needs_upgrade(
+            Some("pen 0.1.0-nightly.20261205.6"),
+            Some("pen 0.1.0-nightly.20261205.6")
+        ));
+        assert!(!pen_needs_upgrade(
+            Some("pen 0.1.0-nightly.20261205.7"),
+            Some("pen 0.1.0-nightly.20261205.6")
+        ));
+        assert!(pen_needs_upgrade(
+            Some("pen 0.1.0-nightly.20261205.3"),
+            Some("pen 0.1.0-nightly.20261205.6")
+        ));
+        assert!(!pen_needs_upgrade(
+            None,
+            Some("pen 0.1.0-nightly.20261205.6")
+        ));
 
         // Matching version -> attach without restarting (0 stops, 0 spawns).
         let dir = tempfile::tempdir().unwrap();
@@ -2318,13 +2306,25 @@ mod tests {
             stops: AtomicUsize::new(0),
             version: Some("pen 0.1.0-nightly.20261205.6".into()),
         });
-        let mut cfg = SupervisorConfig::new("/bin/pen".into(), dir.path().into(), PenChannel::Release);
+        let mut cfg =
+            SupervisorConfig::new("/bin/pen".into(), dir.path().into(), PenChannel::Release);
         cfg.bundled_version = Some("pen 0.1.0-nightly.20261205.6".into());
         cfg.health_probe_interval = Duration::from_millis(20);
-        let sup = PenSupervisor::start_with_spawner_and_probe(cfg.clone(), spawner.clone(), same_probe.clone());
+        let sup = PenSupervisor::start_with_spawner_and_probe(
+            cfg.clone(),
+            spawner.clone(),
+            same_probe.clone(),
+        );
         let mut rx = sup.subscribe();
-        let snap = wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| s.state == PenHealthState::Healthy && s.external).await;
-        assert!(snap.external && same_probe.stops.load(Ordering::SeqCst) == 0 && spawner.spawns.load(Ordering::SeqCst) == 0);
+        let snap = wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
+            s.state == PenHealthState::Healthy && s.external
+        })
+        .await;
+        assert!(
+            snap.external
+                && same_probe.stops.load(Ordering::SeqCst) == 0
+                && spawner.spawns.load(Ordering::SeqCst) == 0
+        );
         sup.stop().await;
 
         // Strictly older running Pen -> stops external and spawns bundled binary.
@@ -2333,10 +2333,18 @@ mod tests {
             stops: AtomicUsize::new(0),
             version: Some("pen 0.1.0-nightly.20261205.3".into()),
         });
-        let sup2 = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), older_probe.clone());
+        let sup2 =
+            PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), older_probe.clone());
         let mut rx2 = sup2.subscribe();
-        let upgraded = wait_for_snapshot(&mut rx2, Duration::from_secs(3), |s| s.pid.is_some() && !s.external).await;
-        assert!(!upgraded.external && older_probe.stops.load(Ordering::SeqCst) == 1 && spawner.spawns.load(Ordering::SeqCst) == 1);
+        let upgraded = wait_for_snapshot(&mut rx2, Duration::from_secs(3), |s| {
+            s.pid.is_some() && !s.external
+        })
+        .await;
+        assert!(
+            !upgraded.external
+                && older_probe.stops.load(Ordering::SeqCst) == 1
+                && spawner.spawns.load(Ordering::SeqCst) == 1
+        );
         sup2.stop().await;
     }
 }

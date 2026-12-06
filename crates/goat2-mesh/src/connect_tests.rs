@@ -39,7 +39,10 @@ fn established_reconnect_delay_spreads_across_bounded_jitter() {
     assert_eq!(established_reconnect_delay(0.0), ESTABLISHED_RECONNECT_MIN);
     assert_eq!(established_reconnect_delay(1.0), ESTABLISHED_RECONNECT_MAX);
     assert_eq!(established_reconnect_delay(0.5), MS(1_500));
-    assert_eq!(established_reconnect_delay(f64::NAN), ESTABLISHED_RECONNECT_MIN);
+    assert_eq!(
+        established_reconnect_delay(f64::NAN),
+        ESTABLISHED_RECONNECT_MIN
+    );
     assert_eq!(established_reconnect_delay(-1.0), ESTABLISHED_RECONNECT_MIN);
     assert_eq!(established_reconnect_delay(2.0), ESTABLISHED_RECONNECT_MAX);
     let spread: Vec<Duration> = (0..30)
@@ -50,7 +53,13 @@ fn established_reconnect_delay_spreads_across_bounded_jitter() {
             .iter()
             .all(|d| *d >= ESTABLISHED_RECONNECT_MIN && *d <= ESTABLISHED_RECONNECT_MAX)
     );
-    assert!(spread.last().unwrap().saturating_sub(*spread.first().unwrap()) >= MS(1_500));
+    assert!(
+        spread
+            .last()
+            .unwrap()
+            .saturating_sub(*spread.first().unwrap())
+            >= MS(1_500)
+    );
 }
 
 #[tokio::test(start_paused = true)]

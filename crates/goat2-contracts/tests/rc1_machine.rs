@@ -189,7 +189,10 @@ fn mesh_hello_allows_up_to_256_capabilities() {
             "capabilities": caps,
             "hostVersion": "0.1.0",
         });
-        assert!(validator.is_valid(&value), "schema must accept {count} capabilities");
+        assert!(
+            validator.is_valid(&value),
+            "schema must accept {count} capabilities"
+        );
         let parsed: MeshHello = serde_json::from_value(value.clone())
             .unwrap_or_else(|e| panic!("deserialize must accept {count} capabilities: {e}"));
         assert_eq!(parsed.capabilities.len(), count);
@@ -202,7 +205,10 @@ fn mesh_hello_allows_up_to_256_capabilities() {
         "capabilities": too_many,
         "hostVersion": "0.1.0",
     });
-    assert!(!validator.is_valid(&over), "schema must reject 257 capabilities");
+    assert!(
+        !validator.is_valid(&over),
+        "schema must reject 257 capabilities"
+    );
     assert!(serde_json::from_value::<MeshHello>(over).is_err());
     let constructed = MeshHello {
         protocol_version: 1,

@@ -1678,7 +1678,8 @@ fn over_cap_refusal(
 }
 fn extract_client_frame_id(value: &Value, key: &str) -> Option<String> {
     let id = value.get(key)?.as_str()?;
-    if id.is_empty() || id.encode_utf16().count() > goat2_contracts::limits::CLIENT_FRAME_ID_MAX_UTF16
+    if id.is_empty()
+        || id.encode_utf16().count() > goat2_contracts::limits::CLIENT_FRAME_ID_MAX_UTF16
     {
         return None;
     }
