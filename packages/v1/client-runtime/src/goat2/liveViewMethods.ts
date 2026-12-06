@@ -130,7 +130,7 @@ export function subscribeGoat2LiveViewControl(
     Stream.filter((control) => {
       if (expectedThreadId !== undefined && control.threadId !== expectedThreadId) return false;
       if (input.surface !== undefined && control.surface !== input.surface) return false;
-      if (input.tabId !== undefined && control.tabId !== undefined && control.tabId !== input.tabId) {
+      if (input.tabId !== undefined && control.tabId !== input.tabId) {
         return false;
       }
       return true;

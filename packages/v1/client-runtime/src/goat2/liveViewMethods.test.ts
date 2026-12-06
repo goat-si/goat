@@ -293,4 +293,68 @@ describe("liveViewMethods and remote CUA stop/resume forwarding (X-P0-2 & C-P0-1
       machine: { nodeId: "peer-mac", name: "Mac Studio" },
     });
   });
+
+  it("drops control events missing tabId on a tab-scoped live-view control subscription (R4B-P2-3)", async () => {
+    const host = makeHostDouble();
+    const collected = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const fiber = yield* subscribeGoat2LiveViewControl(wire, {
+            threadId: "t-1",
+            surface: "browser",
+            tabId: "tab-9",
+          }).pipe(Stream.take(1), Stream.runCollect, Effect.forkChild);
+          yield* Effect.yieldNow;
+          // Missing tabId must NOT pass through a tab-scoped subscription.
+          host.push({
+            type: "live_view_control_changed",
+            control: {
+              threadId: "t-1",
+              surface: "browser",
+              controller: "you",
+              canOperate: true,
+              generation: 1,
+            },
+          });
+          // Different tabId must NOT pass through either.
+          host.push({
+            type: "live_view_control_changed",
+            control: {
+              threadId: "t-1",
+              surface: "browser",
+              tabId: "tab-other",
+              controller: "you",
+              canOperate: true,
+              generation: 2,
+            },
+          });
+          // Matching tabId passes through.
+          host.push({
+            type: "live_view_control_changed",
+            control: {
+              threadId: "t-1",
+              surface: "browser",
+              tabId: "tab-9",
+              controller: "agent",
+              canOperate: false,
+              generation: 3,
+            },
+          });
+          return yield* Fiber.join(fiber);
+        }),
+      ),
+    );
+
+    expect(collected).toEqual([
+      {
+        threadId: "t-1",
+        surface: "browser",
+        tabId: "tab-9",
+        controller: "agent",
+        canOperate: false,
+        generation: 3,
+      },
+    ]);
+  });
 });

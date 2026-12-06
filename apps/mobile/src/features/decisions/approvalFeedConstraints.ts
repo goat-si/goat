@@ -28,11 +28,12 @@ function feedItemMatchesApproval(
   if (pending === undefined || pending.requestId !== approval.requestId) {
     return false;
   }
-  if (pending.threadId === threadId) {
-    return true;
-  }
+  const feedHost = feedItem.from.host?.trim();
   const decoded = decodeRemoteMachineThreadId(threadId);
-  return decoded !== null && decoded.threadId === pending.threadId;
+  if (decoded !== null) {
+    return decoded.threadId === pending.threadId && feedHost === decoded.nodeId;
+  }
+  return pending.threadId === threadId && (feedHost === undefined || feedHost.length === 0);
 }
 
 function isSigninOptionSet(options: ReadonlyArray<ProviderApprovalOption>): boolean {

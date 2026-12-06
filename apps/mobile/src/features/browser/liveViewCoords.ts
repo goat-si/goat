@@ -89,3 +89,31 @@ export function mapLiveViewTouchToPoint(
     y: Math.round(fy * viewportHeight),
   };
 }
+
+/**
+ * Computes overlay coordinates for a normalized `[0, 1]` agent cursor inside a container
+ * whose frame is rendered with `resizeMode="contain"`, preventing cursor drift when
+ * letterboxing/pillarboxing occurs (e.g. under `maxHeight: "100%"`).
+ */
+export function liveViewCursorPosition(
+  fx: number,
+  fy: number,
+  layoutWidth: number,
+  layoutHeight: number,
+  frameWidth?: number,
+  frameHeight?: number,
+): { readonly left: number | `${number}%`; readonly top: number | `${number}%` } {
+  const clampedFx = Math.max(0, Math.min(1, fx));
+  const clampedFy = Math.max(0, Math.min(1, fy));
+  const rect = containImageRect(layoutWidth, layoutHeight, frameWidth, frameHeight);
+  if (rect !== null) {
+    return {
+      left: Math.round((rect.x + clampedFx * rect.width) * 100) / 100,
+      top: Math.round((rect.y + clampedFy * rect.height) * 100) / 100,
+    };
+  }
+  return {
+    left: `${clampedFx * 100}%`,
+    top: `${clampedFy * 100}%`,
+  };
+}

@@ -36,6 +36,7 @@ import {
   type PreviewPictureInPictureState,
   type PreviewStreamRef,
 } from "./PreviewStreamWebView";
+import { liveViewCursorPosition } from "./liveViewCoords";
 import {
   mapLiveViewTouchToPoint,
   useGoat2LiveView,
@@ -230,6 +231,17 @@ function Goat2LiveViewScreen({
     cursorPoint.fx <= 1 &&
     cursorPoint.fy >= 0 &&
     cursorPoint.fy <= 1;
+  const cursorStyle =
+    showCursor && cursorPoint !== undefined && liveView.frame !== null
+      ? liveViewCursorPosition(
+          cursorPoint.fx,
+          cursorPoint.fy,
+          layout.width,
+          layout.height,
+          liveView.frame.width,
+          liveView.frame.height,
+        )
+      : null;
 
   return (
     <View testID="goat2-live-view-screen" className="flex-1 bg-sheet" style={{ paddingBottom: insets.bottom }}>
@@ -284,13 +296,14 @@ function Goat2LiveViewScreen({
               resizeMode="contain"
               style={{ width: "100%", height: "100%" }}
             />
-            {showCursor && cursorPoint !== undefined ? (
+            {cursorStyle !== null ? (
               <View
+                testID="goat2-live-view-cursor"
                 pointerEvents="none"
                 style={{
                   position: "absolute",
-                  left: `${cursorPoint.fx * 100}%`,
-                  top: `${cursorPoint.fy * 100}%`,
+                  left: cursorStyle.left,
+                  top: cursorStyle.top,
                 }}
               >
                 <SymbolView

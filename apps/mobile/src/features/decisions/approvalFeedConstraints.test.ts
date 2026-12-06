@@ -129,5 +129,15 @@ describe("constrainApprovalWithFeed (R3B-P1-5)", () => {
       { decision: "cancel", label: "Cancel" },
     ]);
     expect(constrainApprovalWithFeed(constrained, remoteThreadId, feed)).toBe(constrained);
+
+    // Cross-machine mismatch must NOT apply constraints from another host (R4B-P2-2).
+    const otherRemoteThreadId = encodeRemoteMachineThreadId("node-other", "thr-remote-9");
+    const otherApproval = makeApproval({
+      requestId: RuntimeRequestId.make("req-signin-1"),
+      requestKind: "permission",
+    });
+    expect(constrainApprovalWithFeed(otherApproval, otherRemoteThreadId, feed)).toBe(otherApproval);
+    // Remote feed item must NOT match a local thread with the same bare threadId.
+    expect(constrainApprovalWithFeed(otherApproval, "thr-remote-9", feed)).toBe(otherApproval);
   });
 });

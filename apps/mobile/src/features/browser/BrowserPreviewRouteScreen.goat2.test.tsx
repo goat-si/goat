@@ -142,7 +142,7 @@ vi.mock("../../i18n/safeGT", () => ({
 }));
 
 import { BrowserPreviewRouteScreen } from "./BrowserPreviewRouteScreen";
-import { mapLiveViewTouchToPoint } from "./liveViewCoords";
+import { liveViewCursorPosition, mapLiveViewTouchToPoint } from "./liveViewCoords";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -200,6 +200,16 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2)", () => {
     expect(mapLiveViewTouchToPoint(250, 100, 400, 400, 600, 1200, 600, 1200)).toEqual({
       x: 450,
       y: 300,
+    });
+    // Agent cursor overlay uses the same contain rect so letterboxing never shifts the cursor (R4B-P2-1).
+    expect(liveViewCursorPosition(0, 0.5, 400, 400, 600, 1200)).toEqual({ left: 100, top: 200 });
+    expect(liveViewCursorPosition(0.75, 0.25, 400, 400, 600, 1200)).toEqual({
+      left: 250,
+      top: 100,
+    });
+    expect(liveViewCursorPosition(0.5, 0.25, 0, 0, 600, 1200)).toEqual({
+      left: "50%",
+      top: "25%",
     });
   });
 

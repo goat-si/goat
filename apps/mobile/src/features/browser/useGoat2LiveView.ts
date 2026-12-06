@@ -339,8 +339,8 @@ export function useGoat2LiveView(params: {
   }, [control]);
 
   useEffect(() => {
+    setFrameState({ frame: null, unavailableReason: null });
     if (!framesAtom) {
-      setFrameState({ frame: null, unavailableReason: null });
       return;
     }
     let active = true;
@@ -361,8 +361,9 @@ export function useGoat2LiveView(params: {
   }, [framesAtom]);
 
   useEffect(() => {
+    setControl(null);
+    setErrorMessage(null);
     if (!controlAtom) {
-      setControl(null);
       return;
     }
     let active = true;
