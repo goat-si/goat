@@ -227,7 +227,7 @@ export function TailscaleProxyRoutingSection({
   const runtime = runtimeOverride ?? liveRuntime;
   const data = runtime.data;
 
-  const [cliDisclosureOpen, setCliDisclosureOpen] = useState(false);
+  const [cliDisclosureOpen, setCliDisclosureOpen] = useState<boolean | null>(null);
   const [endpointDraft, setEndpointDraft] = useState<string | null>(null);
   const [endpointError, setEndpointError] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
@@ -258,7 +258,7 @@ export function TailscaleProxyRoutingSection({
   const tsRunning = ts.state === "running";
   const tsFailClosed = ts.proxyRoutingEnabled && !tsRunning;
   const effectiveEndpoint = endpointDraft !== null ? endpointDraft : (cp.endpoint ?? "");
-  const isCliExpanded = cliDisclosureOpen || cp.enabled || cp.configured;
+  const isCliExpanded = cliDisclosureOpen ?? (cp.enabled || cp.configured);
 
   const handleToggleTailscaleProxy = async () => {
     if (!tsRunning && !ts.proxyRoutingEnabled) return;
@@ -509,7 +509,7 @@ export function TailscaleProxyRoutingSection({
               type="button"
               data-cliproxy-disclosure=""
               aria-expanded={isCliExpanded}
-              onClick={() => setCliDisclosureOpen((open) => !open)}
+              onClick={() => setCliDisclosureOpen(!isCliExpanded)}
               style={SECONDARY_BTN}
             >
               <span>{isCliExpanded ? tr("fleet.runtime.hideOptions") : tr("fleet.runtime.configureOptional")}</span>

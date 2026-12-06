@@ -3,7 +3,7 @@
 // zero diffuse shadows, zero gradients, zero side accent bars). Only mounts on real runtimes when
 // the host requires sign-in (or in explicit ?fake=auth-gate* verification scenes).
 import { useState, type CSSProperties, type FormEvent } from "react";
-import { useWebT } from "../i18n/index.ts";
+import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
 import { isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
 import { StatusPill } from "../settings/projects/styles.tsx";
@@ -17,7 +17,21 @@ import {
   useCloudAccountStore,
   type CloudAccountStoreSnapshot,
   type CloudAuthProvider,
+  type CloudEarlyAccessInfo,
 } from "./cloudAccountClient.ts";
+
+function unlockedTierLabelKey(tier: CloudEarlyAccessInfo["tier"] | string | null | undefined): WebTranslationKey {
+  switch (tier) {
+    case "ultra":
+      return "settings.account.earlyAccessTierUltra";
+    case "pro":
+      return "settings.account.earlyAccessTierPro";
+    case "free":
+      return "settings.account.earlyAccessTierFree";
+    default:
+      return "settings.account.earlyAccessActiveBadge";
+  }
+}
 
 export interface CloudAuthGateProps {
   /** True when running under ?fake=auth-gate* verification scenes. */
@@ -269,6 +283,7 @@ export function CloudAuthGate({
   const [inviteCode, setInviteCode] = useState("");
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [inviteSuccess, setInviteSuccess] = useState(false);
+  const [redeemedTier, setRedeemedTier] = useState<string | null>(null);
   const [showHostDetails, setShowHostDetails] = useState(false);
   const [dismissedAfterUnlock, setDismissedAfterUnlock] = useState(false);
 
@@ -313,8 +328,9 @@ export function CloudAuthGate({
     }
     setInviteError(null);
     try {
-      await submitCloudInviteRedeem(normalized);
+      const outcome = await submitCloudInviteRedeem(normalized);
       setInviteCode("");
+      setRedeemedTier(outcome.tier ?? null);
       setInviteSuccess(true);
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : tr("settings.account.earlyAccessRedeemErrorFallback"));
@@ -537,7 +553,7 @@ export function CloudAuthGate({
                   <StatusPill
                     label={
                       inviteSuccess
-                        ? tr("settings.account.earlyAccessTierPro")
+                        ? tr(unlockedTierLabelKey(redeemedTier ?? data.earlyAccess?.tier))
                         : tr("settings.account.earlyAccessWaitlistBadge")
                     }
                     tone={inviteSuccess ? "ready" : "warn"}

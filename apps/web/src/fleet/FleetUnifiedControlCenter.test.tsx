@@ -145,6 +145,18 @@ describe("validateCliProxyEndpoint fail-closed security rules", () => {
       ok: false,
       reason: "userinfo_or_query_disallowed",
     });
+    expect(validateCliProxyEndpoint("http://127.0.0.1:8317?", active)).toEqual({
+      ok: false,
+      reason: "userinfo_or_query_disallowed",
+    });
+    expect(validateCliProxyEndpoint("http://127.0.0.1:8317#", active)).toEqual({
+      ok: false,
+      reason: "userinfo_or_query_disallowed",
+    });
+    expect(validateCliProxyEndpoint("http://127.0.0.1:8317?#", active)).toEqual({
+      ok: false,
+      reason: "userinfo_or_query_disallowed",
+    });
     expect(validateCliProxyEndpoint("http://127.0.0.1:8317#frag", active)).toEqual({
       ok: false,
       reason: "userinfo_or_query_disallowed",
@@ -203,6 +215,16 @@ describe("TailscaleProxyRoutingSection component", () => {
     expect(container.querySelector("[data-tailscale-fail-closed]")?.textContent).toContain(
       "never fall back to relay.trygoat.ai",
     );
+
+    // Configured CLI Proxy starts expanded and collapses cleanly when clicking Hide options
+    expect(container.querySelector("[data-cliproxy-panel]")).not.toBeNull();
+    const hideBtn = container.querySelector<HTMLButtonElement>("[data-cliproxy-disclosure]");
+    expect(hideBtn?.getAttribute("aria-expanded")).toBe("true");
+    act(() => {
+      hideBtn?.click();
+    });
+    expect(container.querySelector("[data-cliproxy-panel]")).toBeNull();
+    expect(hideBtn?.getAttribute("aria-expanded")).toBe("false");
   });
 });
 

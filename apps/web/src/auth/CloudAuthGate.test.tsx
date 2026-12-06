@@ -307,6 +307,60 @@ describe("CloudAuthGate component", () => {
     expect(container.querySelector('[role="alert"]')).not.toBeNull();
   });
 
+  it("derives the unlocked tier badge dynamically (e.g. Free or Ultra) instead of hardcoding Pro", async () => {
+    const waitlistSnap = buildFakeAccountSnapshot("auth-gate-waitlist");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/account/status")) {
+        return jsonResponse(waitlistSnap.data);
+      }
+      return jsonResponse({
+        earlyAccess: {
+          status: "earlyAccess",
+          relayAllowed: true,
+          tier: "ultra",
+          hostsUsed: 1,
+          maxHosts: 50,
+          phonesUsed: 0,
+          maxPhones: 10,
+          allowProxy: false,
+          monthlyCapBytes: 1_000_000_000,
+        },
+        message: "Ultra unlocked",
+      });
+    });
+    __resetCloudAccountStoreForTests({
+      snapshot: { ...waitlistSnap, fakeMode: null },
+      config: { baseUrl: "http://127.0.0.1:4193", token: "tok" },
+      fetchImpl: fetchMock,
+    });
+    const onUnlocked = vi.fn();
+    const { container } = mountGate({ forceVisible: true, onUnlocked });
+
+    const input = container.querySelector<HTMLInputElement>("[data-auth-gate-invite-input]");
+    const form = container.querySelector<HTMLFormElement>("form");
+    act(() => {
+      if (input) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(input, "GOAT-ULTR-9999");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    await act(async () => {
+      form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain("Ultra");
+    expect(container.textContent).not.toContain("Pro");
+    const continueBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-continue]");
+    expect(continueBtn).not.toBeNull();
+    act(() => {
+      continueBtn?.click();
+    });
+    expect(onUnlocked).toHaveBeenCalledTimes(1);
+  });
+
   it("renders offline/host-error recovery panel with retry and host details disclosure", () => {
     const errorSnap: CloudAccountStoreSnapshot = {
       phase: "error",

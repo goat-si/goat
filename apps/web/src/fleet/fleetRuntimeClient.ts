@@ -120,7 +120,14 @@ export function validateCliProxyEndpoint(
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return { ok: false, reason: "unsupported_scheme" };
   }
-  if (parsed.username !== "" || parsed.password !== "" || parsed.search !== "" || parsed.hash !== "") {
+  if (
+    trimmed.includes("?") ||
+    trimmed.includes("#") ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
     return { ok: false, reason: "userinfo_or_query_disallowed" };
   }
   const host = parsed.hostname.toLowerCase();
