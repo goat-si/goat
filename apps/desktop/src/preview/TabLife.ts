@@ -741,6 +741,7 @@ export const createTabLife = (deps: {
       pendingUrl &&
       latestNavStatus?.kind === "Loading" &&
       latestNavStatus.url === pendingUrl &&
+      !wc.isDestroyed() &&
       wc.getURL() !== pendingUrl
     ) {
       void attemptPromise({ operation: "registerWebview.loadPendingUrl", tabId, webContentsId }, () =>
@@ -783,8 +784,14 @@ export const createTabLife = (deps: {
 
   // URL tabs can paint before registerWebview; set the background at attach time.
   const prepareWebview = async (wc: Electron.WebContents): Promise<void> => {
+    if (wc.isDestroyed()) return;
     const webContentsId = wc.id;
-    const session = wc.session;
+    let session: Electron.Session;
+    try {
+      session = wc.session;
+    } catch {
+      return;
+    }
     jsDialogs.install(wc);
     trackEphemeralGuest(session, webContentsId);
     try { if (typeof wc.setBackgroundThrottling === "function") wc.setBackgroundThrottling(true); } catch { /* destroyed guest */ }
@@ -818,7 +825,7 @@ export const createTabLife = (deps: {
     });
     wc.on("did-fail-load", (_event, code, description, validatedUrl, isMainFrame) => {
       if (code === -3 || !isMainFrame) return;
-      guestLoadFailures.set(webContentsId, { url: validatedUrl || wc.getURL(), code, description });
+      guestLoadFailures.set(webContentsId, { url: validatedUrl || (wc.isDestroyed() ? "" : wc.getURL()), code, description });
     });
     const onDestroyed = () => {
       try { if (downloadListeners.get(webContentsId)?.listener === willDownload) cleanupDownloadListener(webContentsId); }

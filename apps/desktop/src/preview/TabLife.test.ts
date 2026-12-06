@@ -505,3 +505,19 @@ it("BR-DIALOG-01 & BR-POPUP-01: person-owned tabs preserve will-prevent-unload &
   await life.closeTab("tab-person");
   await life.closeTab("tab-agent");
 });
+
+it("prepareWebview returns cleanly when guest WebContents is already destroyed before session read", async () => {
+  const { manager } = makeTestManager();
+  const guest = makeListenedWebContents(109);
+  Object.defineProperty(guest.webContents, "isDestroyed", {
+    configurable: true,
+    value: () => true,
+  });
+  Object.defineProperty(guest.webContents, "session", {
+    configurable: true,
+    get() {
+      throw new TypeError("Object has been destroyed");
+    },
+  });
+  await assert.doesNotReject(() => manager.prepareWebview(guest.webContents as never));
+});
