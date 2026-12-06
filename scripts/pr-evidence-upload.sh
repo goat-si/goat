@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Runs on macOS /bin/bash 3.2: under set -u, bash < 4.4 treats an empty "${arr[@]}" as unbound,
+# so every array expansion that can be empty uses ${arr[@]+"${arr[@]}"}.
 
 # Create a descendant of the asset branch using a private index, never the caller's index.
 asset_commit() {
@@ -37,10 +39,14 @@ asset_commit() {
 
 main() (
   local repo=goat-si/goat number file ext size name short commit evidence_tmp
-  if [ "${1:-}" = --repo ]; then repo=${2:-}; shift 2; fi
+  local usage='Usage: pr-evidence-upload.sh [--repo owner/repo] <pr-number> <image-or-video>...'
+  if [ "${1:-}" = --repo ]; then
+    [ "$#" -ge 2 ] || { echo "$usage" >&2; return 1; }
+    repo=$2; shift 2
+  fi
   number=${1:-}; [ "$#" -gt 0 ] && shift
   [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo 'Invalid repository' >&2; return 1; }
-  [[ "$number" =~ ^[1-9][0-9]*$ ]] && [ "$#" -gt 0 ] || { echo 'Usage: pr-evidence-upload.sh [--repo owner/repo] <pr-number> <image-or-video>...' >&2; return 1; }
+  [[ "$number" =~ ^[1-9][0-9]*$ ]] && [ "$#" -gt 0 ] || { echo "$usage" >&2; return 1; }
   local -a names=()
   for file in "$@"; do
     [ -f "$file" ] && [ -r "$file" ] || { echo "Unreadable file: $file" >&2; return 1; }
@@ -48,8 +54,9 @@ main() (
     case "$ext" in png|jpg|jpeg|gif|webp|mp4|mov) ;; *) echo "Unsupported file: $file" >&2; return 1 ;; esac
     size=$(wc -c < "$file")
     [ "$size" -le 10485760 ] && [ "$size" -gt 0 ] || { echo "File must be 1 byte to 10 MiB: $file" >&2; return 1; }
-    name=$(basename "$file" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_')
-    for existing in "${names[@]}"; do [ "$existing" != "$name" ] || { echo "Duplicate asset name: $name" >&2; return 1; }; done
+    # Same sanitizing as asset_commit; printf '%s' keeps basename's newline out of tr.
+    name=$(basename "$file"); name=$(printf '%s' "$name" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_')
+    for existing in ${names[@]+"${names[@]}"}; do [ "$existing" != "$name" ] || { echo "Duplicate asset name: $name" >&2; return 1; }; done
     names+=("$name")
   done
   evidence_tmp=$(mktemp -d "${TMPDIR:-/tmp}/goat-pr-evidence.XXXXXXXX")
@@ -58,7 +65,7 @@ main() (
   gh pr view "$number" --repo goat-si/goat --json body --jq .body > "$evidence_tmp/body"
   short=$(git rev-parse --short=12 HEAD)
   commit=$(asset_commit "https://github.com/$repo.git" "$number" "$evidence_tmp/index" "$@")
-  python3 - "$evidence_tmp/body" "$evidence_tmp/new-body" "$repo" "$commit" "$number" "$short" "${names[@]}" <<'PY'
+  python3 - "$evidence_tmp/body" "$evidence_tmp/new-body" "$repo" "$commit" "$number" "$short" ${names[@]+"${names[@]}"} <<'PY'
 import pathlib, re, sys
 src, dst, repo, commit, number, short, *names = sys.argv[1:]
 body = pathlib.Path(src).read_text()
