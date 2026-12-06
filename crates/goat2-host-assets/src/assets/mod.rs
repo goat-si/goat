@@ -497,25 +497,130 @@ fn thread_folder(threads_dir: &Path, thread_id: &ThreadId) -> Option<PathBuf> {
     plain.then(|| threads_dir.join(id))
 }
 
+/// Set owner-only Unix permissions (`mode`, e.g. `0o700` for dirs or `0o600` for files).
+/// No-op on non-Unix platforms.
+#[cfg(unix)]
+pub(crate) fn set_owner_only_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn set_owner_only_mode(_path: &Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Create `dir` with `0o700` permissions on Unix, or verify an existing entry is a real directory
+/// (never a symlink) and tighten it to `0o700`. Returns `Ok(true)` when newly created.
+pub(crate) fn create_owner_only_dir(dir: &Path) -> std::io::Result<bool> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(dir) {
+        Ok(()) => {
+            set_owner_only_mode(dir, 0o700)?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !std::fs::symlink_metadata(dir)?.is_dir() {
+                return Err(std::io::Error::other("path is not a folder"));
+            }
+            set_owner_only_mode(dir, 0o700)?;
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Create a brand-new regular file (`create_new`) with `0o600` permissions on Unix (`OpenOptionsExt::mode`
+/// + `File::set_permissions` on the opened descriptor).
+pub(crate) fn create_owner_only_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
+/// Best-effort tightening of an existing real directory (never a symlink) to `0o700` on Unix.
+pub(crate) fn tighten_existing_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::symlink_metadata(dir)
+            && meta.is_dir()
+            && (meta.permissions().mode() & 0o777) != 0o700
+            && let Err(e) = set_owner_only_mode(dir, 0o700)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = ?e.kind(), "asset directory could not be made owner-only");
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+}
+
+/// Best-effort tightening of an existing regular file (never a symlink) to `0o600` on Unix.
+pub(crate) fn tighten_existing_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && meta.is_file()
+            && (meta.permissions().mode() & 0o777) != 0o600
+            && let Err(e) = set_owner_only_mode(path, 0o600)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = ?e.kind(), "asset file could not be made owner-only");
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// Best-effort tightening of an already-opened regular file descriptor to `0o600` on Unix.
+fn tighten_open_file(file: &std::fs::File) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = file.metadata()
+            && meta.is_file()
+            && (meta.permissions().mode() & 0o777) != 0o600
+            && let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        {
+            tracing::warn!(error = ?e.kind(), "opened asset blob could not be made owner-only");
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+    }
+}
+
 /// Write a new file `name` under `<thread_dir>/blobs/`: the folder must be a real folder (made when
 /// missing), the file is created new (never replacing one), written and synced. Call it only under
 /// the thread's write gate ([AssetService::gated]).
 fn write_new_blob(thread_dir: &Path, name: &str, bytes: &[u8]) -> Result<BlobRef, AssetError> {
     let blobs_dir = thread_dir.join("blobs");
-    match std::fs::symlink_metadata(&blobs_dir) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => return Err(AssetError::Storage),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(&blobs_dir).map_err(|_| AssetError::Storage)?;
-        }
-        Err(_) => return Err(AssetError::Storage),
-    }
+    create_owner_only_dir(&blobs_dir).map_err(|_| AssetError::Storage)?;
     let dest_path = blobs_dir.join(name);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&dest_path)
-        .map_err(|_| AssetError::Storage)?;
+    let mut file = create_owner_only_file(&dest_path).map_err(|_| AssetError::Storage)?;
     let written = (|| -> std::io::Result<()> {
         use std::io::Write;
         file.write_all(bytes)?;
@@ -850,10 +955,7 @@ impl AssetService {
         let bytes = serde_json::to_vec(index).map_err(|_| AssetError::Storage)?;
         let written = (|| {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
+            let mut f = create_owner_only_file(&tmp)?;
             f.write_all(&bytes)?;
             f.sync_all()?;
             std::fs::rename(&tmp, path)
@@ -1351,7 +1453,12 @@ impl AssetService {
             .strip_prefix("blobs/")
             .filter(|n| valid_blob_name(n))
             .ok_or(AssetError::NotFound)?;
-        let file = open_blob_no_follow(&thread_dir.join("blobs"), blob_name)?;
+        let blobs_dir = thread_dir.join("blobs");
+        let file = open_blob_no_follow(&blobs_dir, blob_name)?;
+        if self.write_refusal().is_none() {
+            tighten_existing_dir(&blobs_dir);
+            tighten_open_file(&file);
+        }
         // Only a type this service keeps is served as such (an edited index serves bytes).
         let mime = normalize_thread_blob_mime(&entry.mime)
             .unwrap_or("application/octet-stream")
@@ -2719,5 +2826,87 @@ mod tests {
         let relayed = assets.mint_remote("peer-node-1", &blob).unwrap();
         assert_eq!(relayed.image_dimensions, blob.image_dimensions);
         assert_eq!(relayed.file_revision, blob.file_revision);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn thread_blobs_and_blobs_dir_enforce_owner_only_unix_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode_of = |p: &Path| {
+            std::fs::symlink_metadata(p)
+                .unwrap_or_else(|e| panic!("metadata for {}: {e}", p.display()))
+                .permissions()
+                .mode()
+                & 0o777
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(store);
+        let thread_id = ThreadId::new("thr-blob-perms");
+        let engine: goat2_contracts::EngineConfig = serde_json::from_value(serde_json::json!({
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test"},
+            "runtimeMode": "full-access",
+            "cwd": "/tmp"
+        }))
+        .unwrap();
+        store
+            .create(
+                &thread_id,
+                goat2_contracts::ThreadCreated {
+                    kind: goat2_contracts::ThreadKind::User,
+                    title: "blob perms".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
+                },
+            )
+            .unwrap();
+
+        let threads_dir = dir.path().join("threads");
+        let assets = AssetService::new(threads_dir.clone(), store, Some(dir.path().to_path_buf()));
+        let blob_ref = assets
+            .put_thread_blob(&thread_id, "att-perm", "text/html", b"<h1>hi</h1>")
+            .unwrap();
+
+        let thread_dir = threads_dir.join(thread_id.as_str());
+        let blobs_dir = thread_dir.join("blobs");
+        let blob_path = thread_dir.join(&blob_ref.path);
+        let index_path = thread_dir.join(INDEX_FILE);
+        assert_eq!(mode_of(&blobs_dir), 0o700, "blobs/ dir must be 0700");
+        assert_eq!(mode_of(&blob_path), 0o600, "written blob file must be 0600");
+        assert_eq!(mode_of(&index_path), 0o600, "assets.json must be 0600");
+
+        // Legacy 0o755 / 0o644 blobs dir and file are tightened on open.
+        std::fs::set_permissions(&blobs_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&blob_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _ = assets
+            .mint(AssetSource::ThreadBlob {
+                thread_id: thread_id.clone(),
+                attachment_id: "att-perm".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            mode_of(&blobs_dir),
+            0o700,
+            "existing blobs/ dir must be tightened to 0700 on open"
+        );
+        assert_eq!(
+            mode_of(&blob_path),
+            0o600,
+            "existing blob file must be tightened to 0600 on open"
+        );
     }
 }

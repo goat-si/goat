@@ -565,6 +565,9 @@ impl AttachmentUploads {
         let parts_dir = threads_dir
             .parent()
             .map_or_else(|| PathBuf::from(PARTS_DIR), |d| d.join(PARTS_DIR));
+        if assets.write_refusal().is_none() {
+            Self::tighten_existing_storage(&threads_dir, &drafts_dir, &parts_dir);
+        }
         Self {
             threads_dir,
             drafts_dir,
@@ -650,8 +653,55 @@ impl AttachmentUploads {
             .then_some(dir)
     }
 
+    fn tighten_dir_regular_files(dir: &Path, suffix: Option<&str>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if let Some(ext) = suffix
+                    && !entry.file_name().to_str().is_some_and(|n| n.ends_with(ext))
+                {
+                    continue;
+                }
+                super::tighten_existing_file(&entry.path());
+            }
+        }
+    }
+
+    fn tighten_thread_area(area_dir: &Path) {
+        let uploads_dir = area_dir.join(UPLOADS_DIR);
+        super::tighten_existing_dir(&uploads_dir);
+        super::tighten_existing_file(&uploads_dir.join(RECORD_FILE));
+        let blobs_dir = area_dir.join(BLOB_DIR);
+        super::tighten_existing_dir(&blobs_dir);
+        Self::tighten_dir_regular_files(&blobs_dir, None);
+    }
+
+    /// Tighten pre-existing upload/blob/parts directories and files created by older builds
+    /// (which inherited umask `0755`/`0644`) to owner-only `0700`/`0600` on Unix.
+    fn tighten_existing_storage(threads_dir: &Path, drafts_dir: &Path, parts_dir: &Path) {
+        super::tighten_existing_dir(drafts_dir);
+        Self::tighten_thread_area(drafts_dir);
+        super::tighten_existing_dir(parts_dir);
+        Self::tighten_dir_regular_files(parts_dir, Some(PART_SUFFIX));
+        if let Ok(entries) = std::fs::read_dir(threads_dir) {
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with('.'))
+                {
+                    continue;
+                }
+                let path = entry.path();
+                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                    Self::tighten_thread_area(&path);
+                }
+            }
+        }
+    }
+
     fn read_record(thread_dir: &Path) -> Result<Record, ()> {
-        let path = thread_dir.join(UPLOADS_DIR).join(RECORD_FILE);
+        let uploads_dir = thread_dir.join(UPLOADS_DIR);
+        let path = uploads_dir.join(RECORD_FILE);
         match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Record {
@@ -661,7 +711,11 @@ impl AttachmentUploads {
             }
             Err(_) => return Err(()),
             Ok(m) if !m.is_file() => return Err(()),
-            Ok(_) => {}
+            Ok(_) => {
+                // Tighten legacy 0755/0644 uploads dir & record on load (matching phones.rs).
+                super::tighten_existing_dir(&uploads_dir);
+                super::tighten_existing_file(&path);
+            }
         }
         let bytes = std::fs::read(&path).map_err(|_| ())?;
         let record: Record = serde_json::from_slice(&bytes).map_err(|_| ())?;
@@ -675,13 +729,8 @@ impl AttachmentUploads {
     /// The thread's uploads folder, made when missing (never the thread folder itself).
     fn uploads_dir(thread_dir: &Path) -> std::io::Result<PathBuf> {
         let dir = thread_dir.join(UPLOADS_DIR);
-        match std::fs::create_dir(&dir) {
-            Ok(()) => sync_dir(thread_dir)?,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-        if !std::fs::symlink_metadata(&dir)?.is_dir() {
-            return Err(std::io::Error::other("uploads is not a folder"));
+        if super::create_owner_only_dir(&dir)? {
+            sync_dir(thread_dir)?;
         }
         Ok(dir)
     }
@@ -694,10 +743,7 @@ impl AttachmentUploads {
         let bytes = serde_json::to_vec(record).map_err(|_| ())?;
         let written = (|| {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
+            let mut f = super::create_owner_only_file(&tmp)?;
             f.write_all(&bytes)?;
             f.sync_all()?;
             std::fs::rename(&tmp, &path)?;
@@ -778,11 +824,7 @@ impl AttachmentUploads {
                 if self.assets.write_refusal().is_some() {
                     return Err(CreateError::Storage);
                 }
-                match std::fs::create_dir(&self.drafts_dir) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(_) => return Err(CreateError::Storage),
-                }
+                super::create_owner_only_dir(&self.drafts_dir).map_err(|_| CreateError::Storage)?;
                 &draft
             }
         };
@@ -1059,22 +1101,12 @@ impl AttachmentUploads {
             let parts_dir = self.parts_dir.clone();
             let attachment_id = attachment_id.clone();
             tokio::task::spawn_blocking(move || -> std::io::Result<(PathBuf, std::fs::File)> {
-                match std::fs::create_dir(&parts_dir) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(e) => return Err(e),
-                }
-                if !std::fs::symlink_metadata(&parts_dir)?.is_dir() {
-                    return Err(std::io::Error::other("upload-parts is not a folder"));
-                }
+                super::create_owner_only_dir(&parts_dir)?;
                 let path = parts_dir.join(format!(
                     "{attachment_id}.{:016x}{PART_SUFFIX}",
                     rand::random::<u64>()
                 ));
-                let file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)?;
+                let file = super::create_owner_only_file(&path)?;
                 Ok((path, file))
             })
             .await
@@ -1213,14 +1245,8 @@ impl AttachmentUploads {
         let thread_dir = self.thread_dir(thread_id).ok_or(UploadError::NotFound)?;
         let name = Self::blob_name(attachment_id, upload);
         let blobs = thread_dir.join(BLOB_DIR);
-        match std::fs::create_dir(&blobs) {
-            Ok(()) => sync_dir(&thread_dir).map_err(|_| UploadError::Storage)?,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(_) => return Err(UploadError::Storage),
-        }
-        // Only a real folder: a symlink there would carry the bytes out of the thread folder.
-        if !std::fs::symlink_metadata(&blobs).is_ok_and(|m| m.is_dir()) {
-            return Err(UploadError::Storage);
+        if super::create_owner_only_dir(&blobs).map_err(|_| UploadError::Storage)? {
+            sync_dir(&thread_dir).map_err(|_| UploadError::Storage)?;
         }
         let final_path = blobs.join(&name);
         // Publishing without replacement keeps an upload immutable (v1 :196-233): a hard link,
@@ -1242,6 +1268,7 @@ impl AttachmentUploads {
             if !same {
                 return Err(UploadError::Conflict);
             }
+            super::tighten_existing_file(&final_path);
         }
         sync_dir(&blobs).map_err(|_| UploadError::Storage)?;
         let blob = BlobRef {
@@ -1962,12 +1989,10 @@ impl AttachmentUploads {
         digest: &str,
     ) -> Result<(), ResolveError> {
         let blobs = thread_dir.join(BLOB_DIR);
-        match std::fs::create_dir(&blobs) {
-            Ok(()) => sync_dir(thread_dir).map_err(|_| ResolveError::Storage)?,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(_) => return Err(ResolveError::Storage),
+        if super::create_owner_only_dir(&blobs).map_err(|_| ResolveError::Storage)? {
+            sync_dir(thread_dir).map_err(|_| ResolveError::Storage)?;
         }
-        if !std::fs::symlink_metadata(&blobs).is_ok_and(|m| m.is_dir()) || !valid_blob_file(name) {
+        if !valid_blob_file(name) {
             return Err(ResolveError::Storage);
         }
         let to = blobs.join(name);
@@ -1985,6 +2010,7 @@ impl AttachmentUploads {
                 return Err(ResolveError::Storage);
             }
         }
+        super::tighten_existing_file(&to);
         sync_dir(&blobs).map_err(|_| ResolveError::Storage)
     }
 
@@ -2240,10 +2266,7 @@ fn copy_exclusive(
 ) -> Result<bool, UploadError> {
     let tmp = blobs.join(format!("{COPY_PREFIX}{:016x}.tmp", rand::random::<u64>()));
     let copied = (|| {
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut out = super::create_owner_only_file(&tmp)?;
         std::io::copy(&mut std::fs::File::open(from)?, &mut out)?;
         out.sync_all()
     })();
@@ -2660,5 +2683,179 @@ mod tests {
         assert!(parse_token("att_1.aaaa").is_none());
         assert!(parse_token(&format!(".att_1.{secret}")).is_none());
         assert!(parse_token(&format!("t...{secret}")).is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn upload_dirs_records_parts_and_blobs_enforce_owner_only_unix_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode_of = |p: &Path| {
+            std::fs::symlink_metadata(p)
+                .unwrap_or_else(|e| panic!("metadata for {}: {e}", p.display()))
+                .permissions()
+                .mode()
+                & 0o777
+        };
+
+        let (dir, service, thread, caller) = fixture();
+        let thread_dir = service.thread_dir(&thread).unwrap();
+
+        // 1. Thread upload + draft upload records and directories must be 0o700 / 0o600.
+        let thread_url = service
+            .create_for_caller(&thread, &caller, "perm-thread", request())
+            .unwrap();
+        let draft_url = service.create(None, "perm-draft", request()).unwrap();
+
+        let thread_uploads_dir = thread_dir.join(UPLOADS_DIR);
+        let thread_uploads_json = thread_uploads_dir.join(RECORD_FILE);
+        assert_eq!(mode_of(&thread_uploads_dir), 0o700, "uploads/ must be 0700");
+        assert_eq!(
+            mode_of(&thread_uploads_json),
+            0o600,
+            "uploads.json must be 0600"
+        );
+
+        let drafts_dir = dir.path().join(DRAFTS_DIR);
+        let drafts_uploads_dir = drafts_dir.join(UPLOADS_DIR);
+        let drafts_uploads_json = drafts_uploads_dir.join(RECORD_FILE);
+        assert_eq!(
+            mode_of(&drafts_dir),
+            0o700,
+            "attachment-uploads/ must be 0700"
+        );
+        assert_eq!(
+            mode_of(&drafts_uploads_dir),
+            0o700,
+            "attachment-uploads/uploads/ must be 0700"
+        );
+        assert_eq!(
+            mode_of(&drafts_uploads_json),
+            0o600,
+            "attachment-uploads/uploads/uploads.json must be 0600"
+        );
+
+        // 2. Inspect upload-parts/ (0o700) and the live .part file (0o600) while streaming PUT.
+        let parts_dir = dir.path().join(PARTS_DIR);
+        let parts_dir_for_stream = parts_dir.clone();
+        let observed_part_mode = Arc::new(Mutex::new(None::<(u32, u32)>));
+        let observed_clone = observed_part_mode.clone();
+        let body_stream = futures_util::stream::once(async move {
+            let dir_mode = std::fs::symlink_metadata(&parts_dir_for_stream)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let part_entry = std::fs::read_dir(&parts_dir_for_stream)
+                .unwrap()
+                .flatten()
+                .find(|e| {
+                    e.file_name()
+                        .to_str()
+                        .is_some_and(|n| n.ends_with(PART_SUFFIX))
+                })
+                .expect("live .part file must exist while PUT streams");
+            let part_mode = std::fs::symlink_metadata(part_entry.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            *observed_clone.lock().unwrap() = Some((dir_mode, part_mode));
+            Ok::<axum::body::Bytes, std::io::Error>(axum::body::Bytes::from_static(b"abc"))
+        });
+        let thread_token = thread_url
+            .relative_url
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .to_owned();
+        let thread_att = service
+            .clone()
+            .put(
+                thread_token,
+                Some(3),
+                axum::body::Body::from_stream(body_stream),
+            )
+            .await
+            .unwrap();
+        let (observed_parts_dir_mode, observed_part_file_mode) =
+            observed_part_mode.lock().unwrap().unwrap();
+        assert_eq!(observed_parts_dir_mode, 0o700, "upload-parts/ must be 0700");
+        assert_eq!(observed_part_file_mode, 0o600, ".part file must be 0600");
+
+        let thread_blobs_dir = thread_dir.join(BLOB_DIR);
+        let thread_blob_path = thread_dir.join(&thread_att.blob.as_ref().unwrap().path);
+        assert_eq!(mode_of(&thread_blobs_dir), 0o700, "blobs/ must be 0700");
+        assert_eq!(
+            mode_of(&thread_blob_path),
+            0o600,
+            "published blob must be 0600"
+        );
+
+        // 3. Copy-fallback publish also creates 0o600 blobs and 0o700 blobs/.
+        service.publish_by_copy_for_tests();
+        let draft_token = draft_url
+            .relative_url
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .to_owned();
+        let draft_att = service
+            .clone()
+            .put(draft_token, Some(3), axum::body::Body::from("xyz"))
+            .await
+            .unwrap();
+        let draft_blobs_dir = drafts_dir.join(BLOB_DIR);
+        let draft_blob_path = drafts_dir.join(&draft_att.blob.as_ref().unwrap().path);
+        assert_eq!(
+            mode_of(&draft_blobs_dir),
+            0o700,
+            "draft blobs/ must be 0700"
+        );
+        assert_eq!(
+            mode_of(&draft_blob_path),
+            0o600,
+            "copy-published blob must be 0600"
+        );
+
+        // 4. Legacy 0o755/0o644 directories and files are tightened on open/load.
+        let stale_part = parts_dir.join("att_legacy.0000000000000001.part");
+        std::fs::write(&stale_part, b"part").unwrap();
+        std::fs::set_permissions(&thread_uploads_dir, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::set_permissions(&thread_uploads_json, std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        std::fs::set_permissions(&thread_blobs_dir, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::set_permissions(&thread_blob_path, std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        std::fs::set_permissions(&drafts_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&drafts_uploads_dir, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::set_permissions(&drafts_uploads_json, std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        std::fs::set_permissions(&draft_blobs_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&draft_blob_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&parts_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&stale_part, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let reopened = AttachmentUploads::new(
+            dir.path().join("threads"),
+            service.assets.clone(),
+            Arc::new(|| 1000),
+        );
+        let _ = reopened.pending(&thread, &caller);
+
+        assert_eq!(mode_of(&thread_uploads_dir), 0o700);
+        assert_eq!(mode_of(&thread_uploads_json), 0o600);
+        assert_eq!(mode_of(&thread_blobs_dir), 0o700);
+        assert_eq!(mode_of(&thread_blob_path), 0o600);
+        assert_eq!(mode_of(&drafts_dir), 0o700);
+        assert_eq!(mode_of(&drafts_uploads_dir), 0o700);
+        assert_eq!(mode_of(&drafts_uploads_json), 0o600);
+        assert_eq!(mode_of(&draft_blobs_dir), 0o700);
+        assert_eq!(mode_of(&draft_blob_path), 0o600);
+        assert_eq!(mode_of(&parts_dir), 0o700);
+        assert_eq!(mode_of(&stale_part), 0o600);
     }
 }

@@ -365,18 +365,38 @@ fn normalize_origin(raw: &str) -> Option<String> {
 struct TicketRouteState {
     ui_token: Arc<str>,
     store: WsTicketStore,
+    guard: crate::http_guard::HttpGuard,
 }
 
-/// Build the Axum router serving `POST /auth/ws-ticket` and CORS preflight `OPTIONS /auth/ws-ticket`.
+/// Build the Axum router serving `POST /auth/ws-ticket` and CORS preflight `OPTIONS /auth/ws-ticket`
+/// using the default server [`crate::http_guard::HttpGuard`] origin allowlist (desktop renderer
+/// schemes plus debug dev origins).
 ///
 /// Requires `Authorization: Bearer <ui_token>` on `POST` verified in constant time (never accepts
 /// query-string tokens for minting). `OPTIONS` preflight does not require `Authorization` and
-/// returns `204 No Content` with explicit validated-origin CORS headers (never `*`). Every
-/// response sets `Cache-Control: no-store` and `Vary: Origin`.
+/// returns `204 No Content` with explicit allowlisted-origin CORS headers (never `*`, never
+/// reflecting non-allowlisted origins even when mounted standalone). Every response sets
+/// `Cache-Control: no-store` and `Vary: Origin`.
 pub fn router(ui_token: String, store: WsTicketStore) -> Router {
+    router_with_guard(
+        ui_token,
+        store,
+        crate::http_guard::HttpGuard::new(crate::http_guard::HttpGuardConfig::for_server(None)),
+    )
+}
+
+/// Build the Axum router serving `POST /auth/ws-ticket` and `OPTIONS /auth/ws-ticket` backed by an
+/// explicit [`crate::http_guard::HttpGuard`] origin allowlist (including bound-port loopback and
+/// custom dev/test origins).
+pub fn router_with_guard(
+    ui_token: String,
+    store: WsTicketStore,
+    guard: crate::http_guard::HttpGuard,
+) -> Router {
     let state = TicketRouteState {
         ui_token: Arc::from(ui_token),
         store,
+        guard,
     };
     Router::new()
         .route(
@@ -386,19 +406,31 @@ pub fn router(ui_token: String, store: WsTicketStore) -> Router {
         .with_state(state)
 }
 
-fn extract_valid_origin(headers: &HeaderMap) -> Result<Option<String>, ()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OriginRejection {
+    Invalid,
+    NotAllowed,
+}
+
+fn extract_allowed_origin(
+    guard: &crate::http_guard::HttpGuard,
+    headers: &HeaderMap,
+) -> Result<Option<String>, OriginRejection> {
     let mut origins = headers.get_all(ORIGIN).iter();
     let Some(raw_origin) = origins.next() else {
         return Ok(None);
     };
     if origins.next().is_some() {
-        return Err(());
+        return Err(OriginRejection::Invalid);
     }
     let canonical = raw_origin
         .to_str()
         .ok()
         .and_then(normalize_origin)
-        .ok_or(())?;
+        .ok_or(OriginRejection::Invalid)?;
+    if guard.allowed_origin_header(headers).is_none() {
+        return Err(OriginRejection::NotAllowed);
+    }
     Ok(Some(canonical))
 }
 
@@ -435,13 +467,26 @@ fn attach_cors_headers(
     }
 }
 
-async fn preflight_ws_ticket(headers: HeaderMap) -> Response {
-    let Ok(origin) = extract_valid_origin(&headers) else {
-        return no_store_json(
-            StatusCode::FORBIDDEN,
-            json!({ "error": "invalid_origin" }),
-            None,
-        );
+async fn preflight_ws_ticket(
+    State(state): State<TicketRouteState>,
+    headers: HeaderMap,
+) -> Response {
+    let origin = match extract_allowed_origin(&state.guard, &headers) {
+        Ok(origin) => origin,
+        Err(OriginRejection::Invalid) => {
+            return no_store_json(
+                StatusCode::FORBIDDEN,
+                json!({ "error": "invalid_origin" }),
+                None,
+            );
+        }
+        Err(OriginRejection::NotAllowed) => {
+            return no_store_json(
+                StatusCode::FORBIDDEN,
+                json!({ "error": "origin_not_allowed" }),
+                None,
+            );
+        }
     };
     let mut response = StatusCode::NO_CONTENT.into_response();
     attach_no_store_headers(response.headers_mut());
@@ -450,7 +495,7 @@ async fn preflight_ws_ticket(headers: HeaderMap) -> Response {
 }
 
 async fn mint_ws_ticket(State(state): State<TicketRouteState>, headers: HeaderMap) -> Response {
-    let origin_res = extract_valid_origin(&headers);
+    let origin_res = extract_allowed_origin(&state.guard, &headers);
     let valid_origin = origin_res.as_ref().ok().and_then(|o| o.as_deref());
 
     let presented = headers
@@ -472,12 +517,22 @@ async fn mint_ws_ticket(State(state): State<TicketRouteState>, headers: HeaderMa
         );
     }
 
-    let Ok(origin) = origin_res else {
-        return no_store_json(
-            StatusCode::UNAUTHORIZED,
-            json!({ "error": "invalid_origin" }),
-            None,
-        );
+    let origin = match origin_res {
+        Ok(origin) => origin,
+        Err(OriginRejection::Invalid) => {
+            return no_store_json(
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": "invalid_origin" }),
+                None,
+            );
+        }
+        Err(OriginRejection::NotAllowed) => {
+            return no_store_json(
+                StatusCode::FORBIDDEN,
+                json!({ "error": "origin_not_allowed" }),
+                None,
+            );
+        }
     };
 
     let mut principal = WsTicketPrincipal::ui();
@@ -980,9 +1035,10 @@ mod tests {
             true,
         ));
         let guarded_store = WsTicketStore::default();
-        let guarded_app = router(token.clone(), guarded_store.clone()).layer(
-            axum::middleware::from_fn_with_state(guard, crate::http_guard::middleware),
-        );
+        let guarded_app =
+            router_with_guard(token.clone(), guarded_store.clone(), guard.clone()).layer(
+                axum::middleware::from_fn_with_state(guard, crate::http_guard::middleware),
+            );
         let guarded_handle = tokio::spawn(async move {
             let _ = axum::serve(listener, guarded_app).await;
         });
@@ -1052,5 +1108,128 @@ mod tests {
         }
 
         guarded_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn standalone_ws_ticket_router_rejects_non_allowlisted_origin() {
+        let token = "standalone-origin-guard-token".to_owned();
+        let store = WsTicketStore::default();
+        let (addr, handle) = spawn_router(router(token.clone(), store.clone())).await;
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}{WS_TICKET_PATH}");
+
+        // 1. Standalone OPTIONS with non-allowlisted origin MUST return 403 and never reflect ACAO.
+        let evil_opt = client
+            .request(axum::http::Method::OPTIONS, &url)
+            .header(ORIGIN, "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(evil_opt.status(), StatusCode::FORBIDDEN);
+        assert!(
+            evil_opt
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "standalone OPTIONS must never reflect non-allowlisted Origin"
+        );
+
+        // 2. Standalone unauthenticated POST with non-allowlisted origin returns 401 and no ACAO.
+        let evil_unauth = client
+            .post(&url)
+            .header(ORIGIN, "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(evil_unauth.status(), StatusCode::UNAUTHORIZED);
+        assert!(
+            evil_unauth
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "standalone unauthenticated POST must never reflect non-allowlisted Origin"
+        );
+
+        // 3. Standalone authenticated POST with non-allowlisted origin rejects without ACAO or minting.
+        let evil_auth = client
+            .post(&url)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(ORIGIN, "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(evil_auth.status(), StatusCode::FORBIDDEN);
+        assert!(
+            evil_auth
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "standalone authenticated POST must never reflect non-allowlisted Origin"
+        );
+        assert_eq!(store.pending_count(), 0);
+
+        handle.abort();
+
+        // 4. Standalone router_with_guard enforces the explicit guard's allowlist (including bound
+        //    port loopback origin) while rejecting non-allowlisted origins without ACAO.
+        let mut cfg = crate::http_guard::HttpGuardConfig::base(Some(4321), false);
+        cfg.allow_origin("http://localhost:5999").unwrap();
+        let custom_guard = crate::http_guard::HttpGuard::new(cfg);
+        let custom_store = WsTicketStore::default();
+        let (custom_addr, custom_handle) = spawn_router(router_with_guard(
+            token.clone(),
+            custom_store.clone(),
+            custom_guard,
+        ))
+        .await;
+        let custom_url = format!("http://{custom_addr}{WS_TICKET_PATH}");
+
+        for allowed in ["http://127.0.0.1:4321", "http://localhost:5999"] {
+            let opt = client
+                .request(axum::http::Method::OPTIONS, &custom_url)
+                .header(ORIGIN, allowed)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(opt.status(), StatusCode::NO_CONTENT, "origin={allowed}");
+            assert_eq!(
+                opt.headers()
+                    .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                    .and_then(|v| v.to_str().ok()),
+                Some(allowed)
+            );
+            let post_ok = client
+                .post(&custom_url)
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(ORIGIN, allowed)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(post_ok.status(), StatusCode::OK, "origin={allowed}");
+            assert_eq!(
+                post_ok
+                    .headers()
+                    .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                    .and_then(|v| v.to_str().ok()),
+                Some(allowed)
+            );
+        }
+
+        // Dev origin 5733 is NOT allowlisted when include_default_dev_origins=false.
+        let blocked_dev = client
+            .request(axum::http::Method::OPTIONS, &custom_url)
+            .header(ORIGIN, "http://localhost:5733")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked_dev.status(), StatusCode::FORBIDDEN);
+        assert!(
+            blocked_dev
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+
+        custom_handle.abort();
     }
 }

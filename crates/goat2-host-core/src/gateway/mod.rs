@@ -91,14 +91,13 @@ pub fn production(
     Ok((router, db))
 }
 
-async fn register(
-    State(s): State<GatewayHttp>,
-    headers: HeaderMap,
-    Json(input): Json<RegisterWebhook>,
-) -> Response {
+async fn register(State(s): State<GatewayHttp>, headers: HeaderMap, body: Bytes) -> Response {
     if !authorized(&headers, &s.token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let Ok(input) = serde_json::from_slice::<RegisterWebhook>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     match webhooks::WebhookSecret::new(input.secret.into_bytes()).and_then(|secret| {
         s.webhooks
             .register_endpoint(webhooks::WebhookEndpoint::new(input.config, secret))
@@ -153,14 +152,13 @@ async fn ingress(
     }
 }
 
-async fn issue_share(
-    State(s): State<GatewayHttp>,
-    headers: HeaderMap,
-    Json(input): Json<GuestShareCreateInput>,
-) -> Response {
+async fn issue_share(State(s): State<GatewayHttp>, headers: HeaderMap, body: Bytes) -> Response {
     if !authorized(&headers, &s.token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let Ok(input) = serde_json::from_slice::<GuestShareCreateInput>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     if s.host.inner.store.card(&input.thread_id).is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -186,7 +184,27 @@ async fn revoke_share(
     }
 }
 
+fn attach_share_security_headers(mut response: Response) -> Response {
+    use axum::http::{HeaderValue, header};
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
 async fn read_share(State(s): State<GatewayHttp>, Path(token): Path<String>) -> Response {
+    attach_share_security_headers(read_share_inner(s, token))
+}
+
+fn read_share_inner(s: GatewayHttp, token: String) -> Response {
     let Ok(verified) = s.shares.verify_token(&token) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -591,6 +609,190 @@ mod tests {
         let recovery_tid = goat2_contracts::ThreadId::new(second_target);
         let inputs = host.inner.store.read_after(&recovery_tid, 0).unwrap().iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if input.client_request_id == second_id)).count();
         assert_eq!(inputs, 1);
+        server.abort();
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn gateway_share_security_headers_and_admin_auth_before_json_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = crate::core::Host::open(
+            crate::core::HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "test-token".into(),
+                dir.path().display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        let thread_id = ThreadId::new("thr-gateway-sec");
+        let engine: goat2_contracts::EngineConfig = serde_json::from_value(serde_json::json!({
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test"},
+            "runtimeMode": "full-access",
+            "cwd": dir.path().display().to_string(),
+        }))
+        .unwrap();
+        crate::core::commands::create_thread(
+            &host,
+            Some(thread_id.clone()),
+            crate::core::commands::NewThread {
+                kind: goat2_contracts::ThreadKind::User,
+                title: "Share Security".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                engine,
+                project_id: None,
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+
+        let (router, _gateway) = super::production(&host, "test-token".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Unauthenticated callers to register / issue_share must ALWAYS receive 401 BEFORE
+        //    JSON deserialization or Content-Type checks (no 400/415/422 oracle).
+        for path in ["/api/gateway/webhooks", "/api/gateway/shares"] {
+            let unauth_text_plain = client
+                .post(format!("{base}{path}"))
+                .header("content-type", "text/plain")
+                .body("{not valid json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                unauth_text_plain.status(),
+                reqwest::StatusCode::UNAUTHORIZED,
+                "unauth malformed text/plain POST {path} must return 401"
+            );
+
+            let unauth_bad_schema = client
+                .post(format!("{base}{path}"))
+                .header("content-type", "application/json")
+                .body("{}")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                unauth_bad_schema.status(),
+                reqwest::StatusCode::UNAUTHORIZED,
+                "unauth wrong-schema JSON POST {path} must return 401"
+            );
+
+            let wrong_token = client
+                .post(format!("{base}{path}"))
+                .bearer_auth("wrong-token")
+                .header("content-type", "text/plain")
+                .body("not-json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                wrong_token.status(),
+                reqwest::StatusCode::UNAUTHORIZED,
+                "wrong-token malformed POST {path} must return 401"
+            );
+
+            // Authenticated malformed JSON fails cleanly with 400.
+            let auth_malformed = client
+                .post(format!("{base}{path}"))
+                .bearer_auth("test-token")
+                .header("content-type", "application/json")
+                .body("{not valid json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                auth_malformed.status(),
+                reqwest::StatusCode::BAD_REQUEST,
+                "authenticated malformed POST {path} must return 400"
+            );
+        }
+
+        // 2. GET /s/{token} (both valid 200 and invalid 404) must attach no-store, no-cache,
+        //    no-referrer, and nosniff headers.
+        let share_resp = client
+            .post(format!("{base}/api/gateway/shares"))
+            .bearer_auth("test-token")
+            .json(&serde_json::json!({
+                "threadId": thread_id.as_str(),
+                "scope": "thread_read_only",
+                "ttlSeconds": 300
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(share_resp.status(), reqwest::StatusCode::OK);
+        let share: serde_json::Value = share_resp.json().await.unwrap();
+        let token = share["token"].as_str().unwrap();
+
+        let ok_share = client
+            .get(format!("{base}/s/{token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_share.status(), reqwest::StatusCode::OK);
+        let assert_share_headers = |resp: &reqwest::Response, label: &str| {
+            assert_eq!(
+                resp.headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store"),
+                "{label}: missing Cache-Control: no-store"
+            );
+            assert_eq!(
+                resp.headers().get("pragma").and_then(|v| v.to_str().ok()),
+                Some("no-cache"),
+                "{label}: missing Pragma: no-cache"
+            );
+            assert_eq!(
+                resp.headers()
+                    .get("referrer-policy")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-referrer"),
+                "{label}: missing Referrer-Policy: no-referrer"
+            );
+            assert_eq!(
+                resp.headers()
+                    .get("x-content-type-options")
+                    .and_then(|v| v.to_str().ok()),
+                Some("nosniff"),
+                "{label}: missing X-Content-Type-Options: nosniff"
+            );
+        };
+        assert_share_headers(&ok_share, "GET /s/{valid}");
+
+        let missing_share = client
+            .get(format!("{base}/s/invalid"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_share.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_share_headers(&missing_share, "GET /s/invalid");
+
         server.abort();
         host.shutdown().await;
     }

@@ -428,6 +428,7 @@ pub fn log_route_label(path: &str) -> &'static str {
     match path {
         "/health" => "/health",
         "/ws" => "/ws",
+        "/ws/remote-update" => "/ws/remote-update",
         "/mcp" => "/mcp",
         MCP_RUNTIME_CHALLENGE_PATH => MCP_RUNTIME_CHALLENGE_PATH,
         crate::auth::ws_ticket::WS_TICKET_PATH => crate::auth::ws_ticket::WS_TICKET_PATH,
@@ -663,6 +664,7 @@ fn is_mcp_path(path: &str) -> bool {
 
 fn is_ws_path(path: &str) -> bool {
     path == "/ws"
+        || path == "/ws/remote-update"
         || path == "/ws/speech"
         || path.starts_with("/ws/speech/")
         || path == "/api/device-hub/vendor/serve-sim/helper/ws"
@@ -1952,6 +1954,52 @@ mod tests {
         assert_eq!(
             log_route_label("/api/device-hub/vendor/serve-emu/secret"),
             "/api/device-hub/<redacted>"
+        );
+    }
+
+    #[test]
+    fn remote_update_ws_route_is_labeled_and_guarded_as_ws_path() {
+        assert!(is_ws_path("/ws/remote-update"));
+        assert_eq!(log_route_label("/ws/remote-update"), "/ws/remote-update");
+
+        let guard = HttpGuard::new(HttpGuardConfig::base(Some(4242), true));
+        let uri: Uri = "/ws/remote-update".parse().unwrap();
+
+        // Non-upgrade GET probe with Sec-Fetch-Site: none and no Origin must be rejected because
+        // /ws/remote-update is a WebSocket path.
+        let sfs_none = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "none")]);
+        assert_eq!(
+            guard.check_request(&Method::GET, &uri, &sfs_none),
+            Err(GuardRejection::FetchMetadataRejected)
+        );
+
+        let sfs_cross =
+            req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "cross-site")]);
+        assert_eq!(
+            guard.check_request(&Method::GET, &uri, &sfs_cross),
+            Err(GuardRejection::CrossSiteRejected)
+        );
+
+        let bad_origin = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("origin", "https://evil.example"),
+            ("sec-fetch-site", "cross-site"),
+            ("upgrade", "websocket"),
+        ]);
+        assert_eq!(
+            guard.check_request(&Method::GET, &uri, &bad_origin),
+            Err(GuardRejection::OriginNotAllowed)
+        );
+
+        let good_origin = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("origin", "goat2://app"),
+            ("sec-fetch-site", "cross-site"),
+            ("upgrade", "websocket"),
+        ]);
+        assert_eq!(
+            guard.check_request(&Method::GET, &uri, &good_origin),
+            Ok(())
         );
     }
 }
