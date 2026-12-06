@@ -271,6 +271,13 @@ async fn promoted_remote_close_case(covered: bool, answer_on_close: bool) {
         })
         .await;
         assert!(wake.is_ok(), "close-window answer woke caller");
+        crate::core::commands::ask(&pair.sender, &pair.bot.thread_id, |tx| {
+            crate::core::actor::Msg::CancelWatchWakes(Vec::new(), tx)
+        })
+        .await
+        .unwrap();
+        let count = pair.sender.inner.store.read_after(&pair.bot.thread_id, 0).unwrap().iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains("remote-run"))).count();
+        assert_eq!(count, 1);
     }
     {
         let calls = seen.lock().unwrap();
