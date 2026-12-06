@@ -1,6 +1,8 @@
 //! Integration tests for paired-phone browser live view (`subscribe_preview_frames` with
 //! `surface: "browser"`) gated behind `PhoneServices.mobile_live_view`.
 
+use goat2_host_testkit as _;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
