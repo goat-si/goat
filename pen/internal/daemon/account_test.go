@@ -1001,3 +1001,33 @@ func TestReplicatedUnbindClearsTokenBeforeRestart(t *testing.T) {
 		t.Fatal("after restart, a signed-out member of a two-member mesh was denied relay uplinks")
 	}
 }
+
+func TestAccountStatusDecodesNonSecretEarlyAccessWithoutLeakingJWT(t *testing.T) {
+	// Ultra entitlement with capBytes: 0 (unmetered) and no maxHosts derives ultra tier defaults (100 hosts).
+	ea := decodeEntitlementEarlyAccess("eyJhbGciOiJFZERTQSJ9.eyJ0aWVyIjoidWx0cmEiLCJyZWxheUFsbG93ZWQiOnRydWUsImNhcEJ5dGVzIjowLCJhbGxvd1Byb3h5Ijp0cnVlfQ.secret_sig_never_expose")
+	if ea == nil {
+		t.Fatal("expected decoded AccountEarlyAccess")
+	}
+	if ea.Tier != "ultra" || !ea.RelayAllowed || ea.Status != "earlyAccess" || ea.AllowProxy || ea.MonthlyCapBytes != 0 || ea.MaxHosts != 100 {
+		t.Fatalf("unexpected decoded ultra EarlyAccess: %+v", ea)
+	}
+	pro := decodeEntitlementEarlyAccess("eyJhbGciOiJFZERTQSJ9.eyJ0aWVyIjoicHJvIiwicmVsYXlBbGxvd2VkIjp0cnVlfQ.sig")
+	if pro == nil || pro.Tier != "pro" || pro.Status != "earlyAccess" || !pro.RelayAllowed || pro.MaxHosts != 15 || pro.MaxPhones != 5 || pro.MonthlyCapBytes != 1073741824000 || pro.AllowProxy {
+		t.Fatalf("unexpected decoded pro EarlyAccess: %+v", pro)
+	}
+	free := decodeEntitlementEarlyAccess("eyJhbGciOiJFZERTQSJ9.eyJ0aWVyIjoiZnJlZSIsInJlbGF5QWxsb3dlZCI6dHJ1ZX0.sig")
+	if free == nil || free.Tier != "free" || free.Status != "earlyAccess" || !free.RelayAllowed || free.MaxHosts != 3 || free.MaxPhones != 2 || free.MonthlyCapBytes != 214748364800 || free.AllowProxy {
+		t.Fatalf("unexpected decoded free EarlyAccess: %+v", free)
+	}
+	wl := decodeEntitlementEarlyAccess("eyJhbGciOiJFZERTQSJ9.eyJ0aWVyIjoid2FpdGxpc3QiLCJyZWxheUFsbG93ZWQiOmZhbHNlfQ.sig")
+	if wl == nil || wl.Status != "waitlist" || wl.Tier != "waitlist" || wl.RelayAllowed {
+		t.Fatalf("expected waitlist EarlyAccess, got %+v", wl)
+	}
+	raw, err := json.Marshal(ea)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(raw), "secret_sig_never_expose") || strings.Contains(string(raw), "eyJ") {
+		t.Fatalf("AccountEarlyAccess leaked raw JWT: %s", string(raw))
+	}
+}

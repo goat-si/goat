@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1049,6 +1050,20 @@ func (d *Daemon) SetLocalAccountState(st *LocalAccountState) {
 	d.reconcileAccountUplinks(prevTok != nextTok)
 }
 
+// AccountEarlyAccess carries non-secret tier and relay-quota metadata decoded from the local
+// entitlement JWT for AccountStatus callers. Raw JWT bytes are never returned.
+type AccountEarlyAccess struct {
+	Status          string `json:"status"`
+	RelayAllowed    bool   `json:"relayAllowed"`
+	Tier            string `json:"tier"`
+	HostsUsed       int    `json:"hostsUsed,omitempty"`
+	MaxHosts        int    `json:"maxHosts,omitempty"`
+	PhonesUsed      int    `json:"phonesUsed,omitempty"`
+	MaxPhones       int    `json:"maxPhones,omitempty"`
+	AllowProxy      bool   `json:"allowProxy"`
+	MonthlyCapBytes uint64 `json:"monthlyCapBytes,omitempty"`
+}
+
 // AccountStatus summarizes the daemon's current account binding and local account state.
 type AccountStatus struct {
 	Bound       bool                    `json:"bound"`
@@ -1060,6 +1075,106 @@ type AccountStatus struct {
 	Identities  []login.AccountIdentity `json:"account_identities,omitempty"`
 	PushDevices []string                `json:"pushDeviceIds,omitempty"`
 	Uplink      string                  `json:"uplink"`
+	EarlyAccess *AccountEarlyAccess     `json:"earlyAccess,omitempty"`
+}
+
+func decodeEntitlementEarlyAccess(rawJWT string) *AccountEarlyAccess {
+	tok := strings.TrimSpace(rawJWT)
+	if tok == "" {
+		return nil
+	}
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		return nil
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || len(payloadBytes) == 0 {
+		return nil
+	}
+	var claims struct {
+		Tier            string `json:"tier"`
+		RelayAllowed    *bool  `json:"relayAllowed"`
+		Status          string `json:"status"`
+		HostsUsed       int    `json:"hostsUsed"`
+		MaxHosts        int    `json:"maxHosts"`
+		PhonesUsed      int    `json:"phonesUsed"`
+		MaxPhones       int    `json:"maxPhones"`
+		CapBytes        uint64 `json:"capBytes"`
+		MonthlyCapBytes uint64 `json:"monthlyCapBytes"`
+	}
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return nil
+	}
+	if claims.Tier == "" && claims.RelayAllowed == nil && claims.CapBytes == 0 && claims.MonthlyCapBytes == 0 {
+		return nil
+	}
+	tier := strings.ToLower(strings.TrimSpace(claims.Tier))
+	relayAllowed := true
+	if claims.RelayAllowed != nil {
+		relayAllowed = *claims.RelayAllowed
+	} else if tier == "waitlist" {
+		relayAllowed = false
+	}
+	if tier == "" {
+		if relayAllowed {
+			tier = "free"
+		} else {
+			tier = "waitlist"
+		}
+	}
+	status := strings.TrimSpace(claims.Status)
+	if !relayAllowed || tier == "waitlist" {
+		status = "waitlist"
+		relayAllowed = false
+	} else if status == "" || status == "early_access" || status == "earlyAccess" {
+		status = "earlyAccess"
+	}
+	maxHosts := claims.MaxHosts
+	maxPhones := claims.MaxPhones
+	capBytes := claims.MonthlyCapBytes
+	if capBytes == 0 {
+		capBytes = claims.CapBytes
+	}
+	if relayAllowed {
+		switch tier {
+		case "ultra":
+			if maxHosts == 0 {
+				maxHosts = 100
+			}
+			// ultra is unmetered by default (capBytes == 0)
+		case "pro":
+			if maxHosts == 0 {
+				maxHosts = 15
+			}
+			if maxPhones == 0 {
+				maxPhones = 5
+			}
+			if capBytes == 0 {
+				capBytes = 1073741824000
+			}
+		case "free":
+			if maxHosts == 0 {
+				maxHosts = 3
+			}
+			if maxPhones == 0 {
+				maxPhones = 2
+			}
+			if capBytes == 0 {
+				capBytes = 214748364800
+			}
+		}
+	}
+	return &AccountEarlyAccess{
+		Status:          status,
+		RelayAllowed:    relayAllowed,
+		Tier:            tier,
+		HostsUsed:       claims.HostsUsed,
+		MaxHosts:        maxHosts,
+		PhonesUsed:      claims.PhonesUsed,
+		MaxPhones:       maxPhones,
+		AllowProxy:      false,
+		MonthlyCapBytes: capBytes,
+	}
 }
 
 // AccountStatus returns the daemon's current account status snapshot, resolving canonical
@@ -1110,6 +1225,9 @@ func (d *Daemon) AccountStatus() AccountStatus {
 			out.Provider = v.Account.Provider
 		}
 	}
+	if out.Bound || out.AccountID != "" {
+		out.EarlyAccess = decodeEntitlementEarlyAccess(d.entitlementToken())
+	}
 	return out
 }
 
@@ -1129,17 +1247,18 @@ func (d *Daemon) nodeName() string {
 
 // AccountLoginResult is the reply for control ops "account.login" and "account.login.complete".
 type AccountLoginResult struct {
-	Provider        string        `json:"provider"`
-	LoginURL        string        `json:"loginUrl"`
-	VerificationURI string        `json:"verificationUri,omitempty"`
-	UserCode        string        `json:"userCode,omitempty"`
-	DeviceCode      string        `json:"deviceCode,omitempty"`
-	Interval        int           `json:"interval,omitempty"`
-	ExpiresIn       int           `json:"expiresIn,omitempty"`
-	ExpiresAt       int64         `json:"expiresAt,omitempty"`
-	NativeRequired  bool          `json:"nativeRequired,omitempty"`
-	Message         string        `json:"message,omitempty"`
-	Account         AccountStatus `json:"account"`
+	Provider        string              `json:"provider"`
+	LoginURL        string              `json:"loginUrl"`
+	VerificationURI string              `json:"verificationUri,omitempty"`
+	UserCode        string              `json:"userCode,omitempty"`
+	DeviceCode      string              `json:"deviceCode,omitempty"`
+	Interval        int                 `json:"interval,omitempty"`
+	ExpiresIn       int                 `json:"expiresIn,omitempty"`
+	ExpiresAt       int64               `json:"expiresAt,omitempty"`
+	NativeRequired  bool                `json:"nativeRequired,omitempty"`
+	Message         string              `json:"message,omitempty"`
+	Account         AccountStatus       `json:"account"`
+	EarlyAccess     *AccountEarlyAccess `json:"earlyAccess,omitempty"`
 }
 
 // AccountLogin validates provider/loginUrl and initiates a real device flow for Google/GitHub, or
@@ -1238,6 +1357,9 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 	if st.Interval < 1 {
 		st.Interval = 2
 	}
+	if st.ExpiresIn <= 0 {
+		st.ExpiresIn = 600
+	}
 	prov := strings.ToLower(strings.TrimSpace(st.Provider))
 	if prov == "" {
 		prov = provider
@@ -1257,8 +1379,10 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 		ExpiresAt:       expiresAt,
 		Account:         d.AccountStatus(),
 	}
+	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(st.ExpiresIn)*time.Second)
+	defer cancel()
 	cl := login.New(loginURL)
-	tok, err := cl.Wait(ctx, d.id, st)
+	tok, err := cl.Wait(waitCtx, d.id, st)
 	if err != nil {
 		return res, err
 	}
@@ -1304,6 +1428,7 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 		d.SetLocalAccountState(localState)
 	}
 	res.Account = d.AccountStatus()
+	res.EarlyAccess = res.Account.EarlyAccess
 	return res, nil
 }
 

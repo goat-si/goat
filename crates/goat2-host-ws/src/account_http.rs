@@ -15,6 +15,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -260,6 +261,10 @@ struct LoginCompleteRequestBody {
     device_code: String,
     #[serde(default)]
     login_url: Option<String>,
+    #[serde(default)]
+    expires_in: Option<u64>,
+    #[serde(default)]
+    interval: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -273,6 +278,7 @@ struct RedeemRequestBody {
 #[derive(Clone)]
 struct AccountHttpState {
     client: Arc<dyn PenAccountClient>,
+    data_dir: Option<PathBuf>,
     env: AccountHttpEnv,
     ui_token: String,
     http_guard: HttpGuard,
@@ -282,8 +288,9 @@ struct AccountHttpState {
 /// Mount `/api/account/{status,login,login/complete,redeem,logout}` with Bearer `ui_token` auth
 /// and `http_guard` CORS/Origin enforcement.
 pub fn router(data_dir: PathBuf, ui_token: String, http_guard: HttpGuard) -> Router {
-    router_with_client(
-        Arc::new(SocketPenAccountClient::new(data_dir)),
+    router_with_client_and_data_dir(
+        Arc::new(SocketPenAccountClient::new(data_dir.clone())),
+        Some(data_dir),
         AccountHttpEnv::from_process_env(),
         ui_token,
         http_guard,
@@ -296,8 +303,19 @@ pub fn router_with_client(
     ui_token: String,
     http_guard: HttpGuard,
 ) -> Router {
+    router_with_client_and_data_dir(client, None, env, ui_token, http_guard)
+}
+
+fn router_with_client_and_data_dir(
+    client: Arc<dyn PenAccountClient>,
+    data_dir: Option<PathBuf>,
+    env: AccountHttpEnv,
+    ui_token: String,
+    http_guard: HttpGuard,
+) -> Router {
     let state = AccountHttpState {
         client,
+        data_dir,
         env,
         ui_token,
         http_guard,
@@ -517,6 +535,43 @@ fn sanitize_pen_error(raw: &str) -> String {
         .collect()
 }
 
+fn authenticated_non_waitlist_early_access() -> EarlyAccessPayload {
+    EarlyAccessPayload {
+        status: "earlyAccess".to_owned(),
+        relay_allowed: true,
+        tier: "free".to_owned(),
+        hosts_used: 0,
+        max_hosts: 3,
+        phones_used: 0,
+        max_phones: 2,
+        allow_proxy: false,
+        monthly_cap_bytes: 214_748_364_800,
+    }
+}
+
+/// Safely decode non-secret tier/quota claims from `<data_dir>/pen/entitlement.token`.
+/// Never returns or logs raw JWT bytes.
+fn read_entitlement_early_access(data_dir: Option<&std::path::Path>) -> Option<EarlyAccessPayload> {
+    let path = data_dir?.join("pen").join("entitlement.token");
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 16 * 1024 {
+        return None;
+    }
+    let mut parts = trimmed.split('.');
+    let _header = parts.next()?;
+    let payload_b64 = parts.next()?;
+    let _sig = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .ok()?;
+    let claims: Value = serde_json::from_slice(&decoded).ok()?;
+    extract_early_access(&claims)
+}
+
 fn extract_early_access(val: &Value) -> Option<EarlyAccessPayload> {
     let src = val.get("earlyAccess").unwrap_or(val);
     let has_any = src.get("relayAllowed").is_some()
@@ -529,19 +584,22 @@ fn extract_early_access(val: &Value) -> Option<EarlyAccessPayload> {
     if !has_any {
         return None;
     }
+    let explicit_tier = clean_str(src.get("tier"), 32).map(|t| t.to_ascii_lowercase());
     let relay_allowed = src
         .get("relayAllowed")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let raw_tier = clean_str(src.get("tier"), 32)
         .unwrap_or_else(|| {
-            if relay_allowed {
-                "early_access".to_owned()
-            } else {
-                "waitlist".to_owned()
-            }
-        })
-        .to_ascii_lowercase();
+            explicit_tier
+                .as_deref()
+                .is_some_and(|t| !t.is_empty() && t != "waitlist")
+        });
+    let raw_tier = explicit_tier.unwrap_or_else(|| {
+        if relay_allowed {
+            "free".to_owned()
+        } else {
+            "waitlist".to_owned()
+        }
+    });
     let status = if !relay_allowed || raw_tier == "waitlist" {
         "waitlist".to_owned()
     } else {
@@ -562,14 +620,44 @@ fn extract_early_access(val: &Value) -> Option<EarlyAccessPayload> {
             .unwrap_or(0)
     };
     let hosts_used = to_u32(src.get("hostsUsed").or_else(|| src.get("activeHosts")));
-    let max_hosts = to_u32(src.get("maxHosts"));
+    let mut max_hosts = to_u32(src.get("maxHosts"));
     let phones_used = to_u32(src.get("phonesUsed").or_else(|| src.get("activePhones")));
-    let max_phones = to_u32(src.get("maxPhones"));
-    let monthly_cap_bytes = src
+    let mut max_phones = to_u32(src.get("maxPhones"));
+    let mut monthly_cap_bytes = src
         .get("monthlyCapBytes")
         .or_else(|| src.get("capBytes"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    if relay_allowed {
+        match raw_tier.as_str() {
+            "ultra" if max_hosts == 0 => {
+                max_hosts = 100;
+            }
+            "pro" => {
+                if max_hosts == 0 {
+                    max_hosts = 15;
+                }
+                if max_phones == 0 {
+                    max_phones = 5;
+                }
+                if monthly_cap_bytes == 0 {
+                    monthly_cap_bytes = 1_073_741_824_000;
+                }
+            }
+            "free" => {
+                if max_hosts == 0 {
+                    max_hosts = 3;
+                }
+                if max_phones == 0 {
+                    max_phones = 2;
+                }
+                if monthly_cap_bytes == 0 {
+                    monthly_cap_bytes = 214_748_364_800;
+                }
+            }
+            _ => {}
+        }
+    }
 
     Some(EarlyAccessPayload {
         status,
@@ -684,7 +772,8 @@ fn build_status_payload(
                     .map(|(_, ea)| ea.clone())
             })
         })
-        .unwrap_or_default();
+        .or_else(|| read_entitlement_early_access(state.data_dir.as_deref()))
+        .unwrap_or_else(authenticated_non_waitlist_early_access);
 
     AccountStatusPayload {
         authenticated: true,
@@ -948,14 +1037,49 @@ async fn post_login_complete(
                             },
                             _ => state.env.resolved_default_login_url(),
                         };
+                        let expires_in = req
+                            .expires_in
+                            .filter(|&secs| secs > 0 && secs <= 3600)
+                            .unwrap_or(600);
+                        let interval = req
+                            .interval
+                            .filter(|&secs| secs > 0 && secs <= 30)
+                            .unwrap_or(2);
                         let pen_req = json!({
                             "op": "account.login.complete",
                             "provider": provider,
                             "deviceCode": device_code,
                             "loginUrl": login_url,
+                            "expiresIn": expires_in,
+                            "interval": interval,
                         });
                         match state.client.call(pen_req, PEN_LOGIN_COMPLETE_TIMEOUT).await {
-                            Err(err) => pen_error_response(err),
+                            Err(err) => {
+                                // If another poll/attempt already bound the account (e.g. code
+                                // already consumed or completion timed out after binding), recover
+                                // immediately by checking account.status before surfacing an error.
+                                if let Ok(status_val) = state
+                                    .client
+                                    .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+                                    .await
+                                {
+                                    let recovered = build_status_payload(
+                                        &state,
+                                        Some(&status_val),
+                                        Some(&login_url),
+                                    );
+                                    if recovered.authenticated {
+                                        let mut ok_resp = json_response(StatusCode::OK, recovered);
+                                        attach_origin_cors(
+                                            &state.http_guard,
+                                            &headers,
+                                            &mut ok_resp,
+                                        );
+                                        return ok_resp;
+                                    }
+                                }
+                                pen_error_response(err)
+                            }
                             Ok(val) => {
                                 let payload =
                                     build_status_payload(&state, Some(&val), Some(&login_url));
@@ -1414,5 +1538,225 @@ mod tests {
         assert!(logged_out["account"].is_null());
         assert!(logged_out["earlyAccess"].is_null());
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn login_complete_passes_expires_and_interval_and_does_not_falsely_waitlist() {
+        let captured_complete_req = Arc::new(Mutex::new(None::<Value>));
+        let captured_cb = captured_complete_req.clone();
+        let client = Arc::new(MockPenClient {
+            handler: Box::new(move |req| match req.get("op").and_then(Value::as_str) {
+                Some("account.login.complete") => {
+                    *captured_cb.lock().unwrap() = Some(req);
+                    Ok(json!({
+                        "provider": "google",
+                        "loginUrl": "https://auth.trygoat.ai",
+                        "account": {
+                            "bound": true,
+                            "accountId": "acct_ultra_1",
+                            "provider": "google",
+                            "account_identities": [{
+                                "provider": "google",
+                                "email": "jun@lidgeai.com",
+                                "displayName": "Jun"
+                            }]
+                        }
+                    }))
+                }
+                other => Err(PenAccountError::Refused(format!("unexpected op {other:?}"))),
+            }),
+        });
+        let (base, handle) = spawn_guarded_app(
+            client,
+            AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let http = http_client();
+
+        let resp = http
+            .post(format!("{base}/api/account/login/complete"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body(r#"{"provider":"google","deviceCode":"dev_abc"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["authenticated"], true);
+        assert_eq!(body["authGateRequired"], false);
+        assert_eq!(body["earlyAccess"]["relayAllowed"], true);
+        assert_ne!(body["earlyAccess"]["tier"], "waitlist");
+        assert_ne!(body["earlyAccess"]["status"], "waitlist");
+        assert_eq!(body["earlyAccess"]["allowProxy"], false);
+
+        let sent = captured_complete_req
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("captured pen request");
+        assert_eq!(sent["expiresIn"], 600);
+        assert_eq!(sent["interval"], 2);
+        assert_eq!(sent["deviceCode"], "dev_abc");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn login_complete_recovers_200_via_account_status_when_code_already_consumed() {
+        let client = Arc::new(MockPenClient {
+            handler: Box::new(move |req| match req.get("op").and_then(Value::as_str) {
+                Some("account.login.complete") => Err(PenAccountError::Refused(
+                    "device code already used or expired".to_owned(),
+                )),
+                Some("account.status") => Ok(json!({
+                    "bound": true,
+                    "accountId": "acct_already_signed_in",
+                    "provider": "google",
+                    "account_identities": [{
+                        "provider": "google",
+                        "email": "jun@lidgeai.com",
+                        "displayName": "Jun"
+                    }]
+                })),
+                other => Err(PenAccountError::Refused(format!("unexpected op {other:?}"))),
+            }),
+        });
+        let (base, handle) = spawn_guarded_app(
+            client,
+            AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let http = http_client();
+
+        let resp = http
+            .post(format!("{base}/api/account/login/complete"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body(
+                r#"{"provider":"google","deviceCode":"dev_consumed","expiresIn":300,"interval":3}"#,
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["authenticated"], true);
+        assert_eq!(body["authGateRequired"], false);
+        assert_eq!(body["account"]["accountId"], "acct_already_signed_in");
+        assert_eq!(body["earlyAccess"]["relayAllowed"], true);
+        assert_ne!(body["earlyAccess"]["tier"], "waitlist");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn explicit_waitlist_preserved_and_entitlement_claims_decoded_without_leaking_jwt() {
+        // 1. Explicit waitlist from Pen stays waitlist.
+        let waitlist_client = Arc::new(MockPenClient {
+            handler: Box::new(|_| {
+                Ok(json!({
+                    "bound": true,
+                    "accountId": "acct_waitlist",
+                    "earlyAccess": {
+                        "status": "waitlist",
+                        "relayAllowed": false,
+                        "tier": "waitlist"
+                    }
+                }))
+            }),
+        });
+        let (base_wl, handle_wl) = spawn_guarded_app(
+            waitlist_client,
+            AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let http = http_client();
+        let wl: Value = http
+            .get(format!("{base_wl}/api/account/status"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(wl["authenticated"], true);
+        assert_eq!(wl["earlyAccess"]["status"], "waitlist");
+        assert_eq!(wl["earlyAccess"]["tier"], "waitlist");
+        assert_eq!(wl["earlyAccess"]["relayAllowed"], false);
+        handle_wl.abort();
+
+        // 2. Non-secret claims decoded from <data_dir>/pen/entitlement.token without exposing JWT
+        //    (e.g., jun@lidgeai.com ultra entitlement with capBytes: 0 -> maxHosts: 100, unmetered).
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("pen")).unwrap();
+        let payload_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+            br#"{"accountId":"acct_c7c1db28c7e8800027425fdb","tier":"ultra","relayAllowed":true,"capBytes":0,"allowProxy":true}"#,
+        );
+        let fake_jwt = format!("eyJhbGciOiJFZERTQSJ9.{payload_b64}.secret_sig_never_leak");
+        std::fs::write(dir.path().join("pen").join("entitlement.token"), &fake_jwt).unwrap();
+
+        let ultra_client = Arc::new(MockPenClient {
+            handler: Box::new(|_| {
+                Ok(json!({
+                    "bound": true,
+                    "accountId": "acct_c7c1db28c7e8800027425fdb",
+                    "provider": "google",
+                    "account_identities": [{
+                        "provider": "google",
+                        "email": "jun@lidgeai.com",
+                        "displayName": "Jun"
+                    }]
+                }))
+            }),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr: SocketAddr = listener.local_addr().unwrap();
+        let guard = HttpGuard::for_server(addr.port());
+        let app = router_with_client_and_data_dir(
+            ultra_client,
+            Some(dir.path().to_path_buf()),
+            AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+            "tok".to_owned(),
+            guard.clone(),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            guard,
+            crate::http_guard::middleware,
+        ));
+        let handle_u = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let resp_text = http
+            .get(format!(
+                "http://127.0.0.1:{}/api/account/status",
+                addr.port()
+            ))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!resp_text.contains("secret_sig_never_leak"));
+        assert!(!resp_text.contains("eyJ"));
+        let ultra: Value = serde_json::from_str(&resp_text).unwrap();
+        assert_eq!(ultra["authenticated"], true);
+        assert_eq!(ultra["account"]["email"], "jun@lidgeai.com");
+        assert_eq!(ultra["earlyAccess"]["tier"], "ultra");
+        assert_eq!(ultra["earlyAccess"]["status"], "earlyAccess");
+        assert_eq!(ultra["earlyAccess"]["relayAllowed"], true);
+        assert_eq!(ultra["earlyAccess"]["maxHosts"], 100);
+        assert_eq!(ultra["earlyAccess"]["monthlyCapBytes"], 0);
+        assert_eq!(ultra["earlyAccess"]["allowProxy"], false);
+        handle_u.abort();
     }
 }
