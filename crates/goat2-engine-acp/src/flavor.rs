@@ -1033,6 +1033,44 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn grok_auth(&self) -> Option<Arc<crate::agents::grok_auth::GrokAuth>> {
         None
     }
+    /// Grok: resolve the CLI program to use when signing into a specific isolated auth slot
+    /// (honors `grokLegacyBinaryPath` when signing into Slot B even while Slot A is active).
+    fn grok_program_for_slot(
+        &self,
+        _slot: crate::agents::grok_slots::GrokAuthSlot,
+        _instance_id: &str,
+    ) -> Option<PathBuf> {
+        None
+    }
+    /// Grok: whether this instance runs under Private Inference / AWS Bedrock mode, where
+    /// external-vendor MCP servers must be rejected fail-closed.
+    fn is_private_inference(&self) -> bool {
+        false
+    }
+    /// Session-aware variant of [Self::is_private_inference] so callers that did not bind
+    /// `with_target` still resolve the session's `provider_instance_id` accurately.
+    fn is_private_inference_for(&self, _spec: &SessionSpec) -> bool {
+        self.is_private_inference()
+    }
+    /// Session-aware variant of [Self::finish_launch] that can fail closed (e.g. refusing a
+    /// symlinked isolated auth directory) and resolves `spec.engine.provider_instance_id`.
+    fn finish_launch_for(
+        &self,
+        _spec: &SessionSpec,
+        command: &mut LaunchCommand,
+    ) -> Result<(), EngineError> {
+        self.finish_launch(command);
+        Ok(())
+    }
+    /// Optional per-session staleness monitor checked by [goat2_engine_api::EngineSession::program_status].
+    /// Returning `ProgramStatus::Stale` recycles idle child processes cleanly while keeping
+    /// in-flight turns pinned to the slot/program they started on.
+    fn session_program_status_check(
+        &self,
+        _spec: &SessionSpec,
+    ) -> Option<Arc<dyn Fn() -> goat2_engine_api::ProgramStatus + Send + Sync>> {
+        None
+    }
     /// The profile folder whose account [Self::observed_account] describes (empty: none).
     fn account_profile(&self) -> PathBuf {
         PathBuf::new()

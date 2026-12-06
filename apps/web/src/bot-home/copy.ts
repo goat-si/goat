@@ -116,8 +116,6 @@ function buildBotHomeCopy(locale: WebLocale) {
     liveThinking: t("botHome.liveThinking", undefined, locale),
     liveWorking: t("botHome.liveWorking", undefined, locale),
     liveWrappingUp: t("botHome.liveWrappingUp", undefined, locale),
-    liveBackgroundWork: t("botHome.liveBackgroundWork", undefined, locale),
-    liveBackgroundWorkLabel: t("botHome.liveBackgroundWorkLabel", undefined, locale),
     showMore: t("botHome.showMore", undefined, locale),
     showLess: t("botHome.showLess", undefined, locale),
     readReceipt: t("botHome.readReceipt", undefined, locale),

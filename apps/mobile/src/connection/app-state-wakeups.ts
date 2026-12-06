@@ -3,11 +3,80 @@ import { MAX_ACTIVE_MOBILE_SOCKETS } from "./mobile-socket-governor";
 
 export { QUIET_RESUME_MS };
 export const MOBILE_LONG_BACKGROUND_AFTER_MS = 10_000;
+export const FOREGROUND_WAKE_WATCH_INTERVAL_MS = 2_000;
+export const FOREGROUND_CLOCK_JUMP_THRESHOLD_MS = 10_000;
 
 export type MobileApplicationActiveWakeup = Extract<
   Wakeups.ConnectionWakeup,
   "application-active-probe" | "application-active-long"
 >;
+
+/**
+ * Detects an OS sleep / Doze / lock-screen wall-clock jump while the app stayed foregrounded
+ * (or returned from `inactive` without passing through `background`).
+ */
+export function detectForegroundClockJump(
+  lastTickMs: number,
+  nowMs: number,
+  thresholdMs: number = FOREGROUND_CLOCK_JUMP_THRESHOLD_MS,
+): boolean {
+  return Number.isFinite(lastTickMs) && Number.isFinite(nowMs) && nowMs - lastTickMs >= thresholdMs;
+}
+
+export interface NetworkPathSample<T extends string = string> {
+  readonly isConnected?: boolean | undefined;
+  readonly type?: T | undefined;
+}
+
+/**
+ * Tracks network path changes including same-type reconnects across an offline drop
+ * (`WIFI -> offline -> WIFI`, `CELLULAR -> offline -> CELLULAR`) as well as cross-interface moves.
+ */
+export function createNetworkPathChangeTracker<T extends string = string>() {
+  let previous: T | undefined;
+  let sawOffline = false;
+  return {
+    seed(state: NetworkPathSample<T>): void {
+      if (previous !== undefined || sawOffline) return;
+      if (state.isConnected === false) {
+        sawOffline = true;
+        return;
+      }
+      if (state.isConnected === true && state.type !== undefined) {
+        previous = state.type;
+      }
+    },
+    record(state: NetworkPathSample<T>): boolean {
+      if (state.isConnected === false) {
+        sawOffline = true;
+        return false;
+      }
+      if (state.isConnected !== true) {
+        return false;
+      }
+      const type = state.type;
+      const changed = sawOffline || (previous !== undefined && type !== undefined && type !== previous);
+      sawOffline = false;
+      if (type !== undefined) {
+        previous = type;
+      }
+      return changed;
+    },
+  };
+}
+
+export type MobileAccountRoomNetworkState = "wifi" | "cellular" | "offline" | "background" | "foreground";
+
+export function mapNetworkStateToAccountRoomState(
+  state: NetworkPathSample,
+): MobileAccountRoomNetworkState | null {
+  if (state.isConnected === false) return "offline";
+  if (state.isConnected !== true) return null;
+  const normalized = typeof state.type === "string" ? state.type.toUpperCase() : "";
+  if (normalized === "WIFI") return "wifi";
+  if (normalized === "CELLULAR") return "cellular";
+  return "foreground";
+}
 
 /**
  * Foreground resume wakeup for mobile.

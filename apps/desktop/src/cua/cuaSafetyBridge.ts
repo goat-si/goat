@@ -48,6 +48,7 @@ export interface EscapeStopCapability {
   readonly escapeRegistered: boolean;
   readonly nativeTapAvailable: boolean;
   readonly reason: EscapeStopDiagnosticCode;
+  readonly accelerator?: string | null;
   readonly diagnostic: string | null;
 }
 
@@ -64,6 +65,8 @@ export interface CuaSafetyBridgeDeps {
   readonly log?: ((line: string) => void) | undefined;
   readonly setTimer?: ((callback: () => void, delayMs: number) => unknown) | undefined;
   readonly clearTimer?: ((handle: unknown) => void) | undefined;
+  /** Bounded timeout (ms) for localhost POST requests such as emergency-stop (default: 5000ms). */
+  readonly postTimeoutMs?: number | undefined;
 }
 
 export interface CuaSafetyBridge {
@@ -72,6 +75,7 @@ export interface CuaSafetyBridge {
   reconcileIdleState(): boolean;
   updateHost(target: CuaHostTarget | null): void;
   invalidateReadiness(): Promise<void>;
+  emergencyStop(reason?: string): Promise<boolean>;
   checkPermissionGrant(permission: "accessibility" | "screen-recording"): Promise<boolean>;
   snapshot(): {
     readonly activity: CuaActivityState;
@@ -86,9 +90,11 @@ export interface CuaSafetyBridge {
 const POWER_HOLD_KEY = "cua-active";
 const POWER_HOLD_OWNER = "cua-safety";
 const ESCAPE_ACCELERATOR = "Escape";
+const WINDOWS_PANIC_ACCELERATORS = ["CommandOrControl+Shift+Escape", "Control+Alt+."] as const;
 const EMERGENCY_STOP_REASON = "Stopped computer use (Esc)";
 const RECONNECT_BACKOFF_MS = [500, 1_000, 2_000, 5_000] as const;
 const MAX_LINE_BUFFER_CHARS = 65_536;
+const POST_TIMEOUT_MS = 5_000;
 const PERMISSION_CHECK_TIMEOUT_MS = 10_000;
 const UNAVAILABLE_PERMISSION_STATES = new Set([
   "helper_unreachable",
@@ -134,8 +140,9 @@ export function evaluateEscapeCapability(params: {
   readonly effectiveGuard: boolean;
   readonly escapeRegistered: boolean;
   readonly registrationFailed: boolean;
+  readonly registeredAccelerator?: string | null;
 }): EscapeStopCapability {
-  const { platform, env, activity, effectiveGuard, escapeRegistered, registrationFailed } = params;
+  const { platform, env, activity, effectiveGuard, escapeRegistered, registrationFailed, registeredAccelerator = null } = params;
   const wayland = isLinuxWaylandSession(platform, env);
 
   if (activity.escapeTapAvailable) {
@@ -144,18 +151,8 @@ export function evaluateEscapeCapability(params: {
       escapeRegistered: false,
       nativeTapAvailable: true,
       reason: effectiveGuard ? "native_tap" : "inactive",
+      accelerator: null,
       diagnostic: null,
-    };
-  }
-
-  if (platform === "win32") {
-    return {
-      globalEscapeSupported: false,
-      escapeRegistered: false,
-      nativeTapAvailable: false,
-      reason: "windows_global_escape_disabled",
-      diagnostic:
-        "Global Escape shortcut is disabled on Windows to avoid swallowing Escape in other apps; use the tray or GOAT Stop button.",
     };
   }
 
@@ -165,6 +162,7 @@ export function evaluateEscapeCapability(params: {
       escapeRegistered: false,
       nativeTapAvailable: false,
       reason: "wayland_global_escape_unsupported",
+      accelerator: null,
       diagnostic:
         "Global Escape shortcut is unavailable on Linux Wayland; use the tray or GOAT Stop button.",
     };
@@ -176,8 +174,11 @@ export function evaluateEscapeCapability(params: {
       escapeRegistered: false,
       nativeTapAvailable: false,
       reason: registrationFailed ? "global_shortcut_register_failed" : "inactive",
+      accelerator: null,
       diagnostic: registrationFailed
-        ? "Global Escape shortcut registration failed; use the tray or GOAT Stop button."
+        ? platform === "win32"
+          ? "Windows global panic shortcut registration failed; use the tray or GOAT Stop button."
+          : "Global Escape shortcut registration failed; use the tray or GOAT Stop button."
         : null,
     };
   }
@@ -188,6 +189,7 @@ export function evaluateEscapeCapability(params: {
       escapeRegistered: true,
       nativeTapAvailable: false,
       reason: "global_shortcut_active",
+      accelerator: registeredAccelerator ?? (platform === "win32" ? WINDOWS_PANIC_ACCELERATORS[0] : ESCAPE_ACCELERATOR),
       diagnostic: null,
     };
   }
@@ -197,7 +199,11 @@ export function evaluateEscapeCapability(params: {
     escapeRegistered: false,
     nativeTapAvailable: false,
     reason: "global_shortcut_register_failed",
-    diagnostic: "Global Escape shortcut registration failed; use the tray or GOAT Stop button.",
+    accelerator: null,
+    diagnostic:
+      platform === "win32"
+        ? "Windows global panic shortcut registration failed; use the tray or GOAT Stop button."
+        : "Global Escape shortcut registration failed; use the tray or GOAT Stop button.",
   };
 }
 
@@ -233,6 +239,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
   const setTimer = deps.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
   const clearTimer =
     deps.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  const postTimeoutMs = Math.max(1, deps.postTimeoutMs ?? POST_TIMEOUT_MS);
 
   const sessionLockGuard = makeSessionLockGuard();
   const guardHandlers = new Map<string, Set<() => void>>();
@@ -250,6 +257,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
   let host: CuaHostTarget | null = null;
   let activity: CuaActivityState = INACTIVE_STATE;
   let escapeRegistered = false;
+  let registeredAccelerator: string | null = null;
   let escapeRegistrationFailed = false;
   let lastLoggedEscapeReason: EscapeStopDiagnosticCode | null = null;
   let lastCapability: EscapeStopCapability = evaluateEscapeCapability({
@@ -273,19 +281,41 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     target: CuaHostTarget,
     path: string,
     body?: Record<string, unknown>,
-  ): Promise<void> => {
-    if (disposed) return;
+    timeoutMs: number = postTimeoutMs,
+  ): Promise<boolean> => {
+    if (disposed) return false;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const headers: Record<string, string> = { Authorization: `Bearer ${target.token}` };
-      const init: RequestInit = { method: "POST", headers };
+      const init: RequestInit = { method: "POST", headers, signal: controller.signal };
       if (body !== undefined) {
         headers["Content-Type"] = "application/json";
         init.body = JSON.stringify(body);
       }
-      const res = await fetchFn(`http://127.0.0.1:${target.port}${path}`, init);
-      if (!res.ok) log(`cua-safety: POST ${path} returned ${res.status}`);
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error(`POST ${path} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        timer.unref?.();
+      });
+      const fetchPromise = Promise.resolve().then(() =>
+        fetchFn(`http://127.0.0.1:${target.port}${path}`, init),
+      );
+      // Avoid unhandled rejection if timeout fires first and fetchFn rejects asynchronously on abort.
+      fetchPromise.catch(() => undefined);
+      const res = await Promise.race([fetchPromise, timeoutPromise]);
+      if (!res.ok) {
+        log(`cua-safety: POST ${path} returned ${res.status}`);
+        return false;
+      }
+      return true;
     } catch (error) {
       if (!disposed) log(`cua-safety: POST ${path} failed: ${String(error)}`);
+      return false;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   };
 
@@ -310,21 +340,30 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     lockSyncChain = lockSyncChain.then(run, run);
   };
 
+  const candidateAccelerators = (): ReadonlyArray<string> =>
+    platform === "win32" ? WINDOWS_PANIC_ACCELERATORS : [ESCAPE_ACCELERATOR];
+
   const unregisterEscape = (): void => {
-    let shouldUnregister = escapeRegistered;
-    if (!shouldUnregister) {
+    const targets = new Set<string>();
+    if (registeredAccelerator !== null) targets.add(registeredAccelerator);
+    for (const acc of candidateAccelerators()) {
       try {
-        shouldUnregister = deps.globalShortcut.isRegistered?.(ESCAPE_ACCELERATOR) === true;
+        if (deps.globalShortcut.isRegistered?.(acc) === true) targets.add(acc);
       } catch {
-        shouldUnregister = false;
+        // Ignore query error on shutdown.
       }
     }
+    if (escapeRegistered && targets.size === 0) {
+      targets.add(platform === "win32" ? WINDOWS_PANIC_ACCELERATORS[0] : ESCAPE_ACCELERATOR);
+    }
     escapeRegistered = false;
-    if (!shouldUnregister) return;
-    try {
-      deps.globalShortcut.unregister(ESCAPE_ACCELERATOR);
-    } catch (error) {
-      log(`cua-safety: failed to unregister ${ESCAPE_ACCELERATOR}: ${String(error)}`);
+    registeredAccelerator = null;
+    for (const acc of targets) {
+      try {
+        deps.globalShortcut.unregister(acc);
+      } catch (error) {
+        log(`cua-safety: failed to unregister ${acc}: ${String(error)}`);
+      }
     }
   };
 
@@ -336,6 +375,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       effectiveGuard,
       escapeRegistered,
       registrationFailed: escapeRegistrationFailed,
+      registeredAccelerator,
     });
     if (
       next.globalEscapeSupported === lastCapability.globalEscapeSupported &&
@@ -376,8 +416,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     }
   };
 
-  const canUseGlobalEscapeFallback = (): boolean =>
-    platform !== "win32" && !isLinuxWaylandSession(platform, env);
+  const canUseGlobalEscapeFallback = (): boolean => !isLinuxWaylandSession(platform, env);
 
   const registerEscape = (): void => {
     if (escapeRegistered || disposed) return;
@@ -385,17 +424,22 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       escapeRegistrationFailed = false;
       return;
     }
-    try {
-      escapeRegistered = deps.globalShortcut.register(ESCAPE_ACCELERATOR, onEscapePressed);
-      escapeRegistrationFailed = !escapeRegistered;
-      if (!escapeRegistered) {
-        log(`cua-safety: globalShortcut.register(${ESCAPE_ACCELERATOR}) returned false`);
+    for (const acc of candidateAccelerators()) {
+      try {
+        if (deps.globalShortcut.register(acc, onEscapePressed)) {
+          escapeRegistered = true;
+          registeredAccelerator = acc;
+          escapeRegistrationFailed = false;
+          return;
+        }
+        log(`cua-safety: globalShortcut.register(${acc}) returned false`);
+      } catch (error) {
+        log(`cua-safety: failed to register ${acc}: ${String(error)}`);
       }
-    } catch (error) {
-      escapeRegistered = false;
-      escapeRegistrationFailed = true;
-      log(`cua-safety: failed to register ${ESCAPE_ACCELERATOR}: ${String(error)}`);
     }
+    escapeRegistered = false;
+    registeredAccelerator = null;
+    escapeRegistrationFailed = true;
   };
 
   const syncGuards = (): void => {
@@ -640,8 +684,23 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       );
     },
 
-    invalidateReadiness(): Promise<void> {
-      return host === null ? Promise.resolve() : postTo(host, "/lifecycle/cua/invalidate-readiness");
+    async invalidateReadiness(): Promise<void> {
+      if (host !== null) await postTo(host, "/lifecycle/cua/invalidate-readiness");
+    },
+
+    /** B-F13: Direct HTTP emergency stop via /lifecycle/cua/emergency-stop (no redundant WS feed). */
+    async emergencyStop(reason = EMERGENCY_STOP_REASON): Promise<boolean> {
+      const target = host;
+      if (disposed || target === null) return false;
+      const ok = await postTo(target, "/lifecycle/cua/emergency-stop", { reason });
+      if (ok) {
+        unregisterEscape();
+        setActivity({ ...activity, active: false, emergencyStopped: true });
+        sessionLockGuard.setWatching(false);
+        deps.powerGuard.set(POWER_HOLD_KEY, null, POWER_HOLD_OWNER);
+        updateCapability(false);
+      }
+      return ok;
     },
 
     async checkPermissionGrant(permission: "accessibility" | "screen-recording"): Promise<boolean> {

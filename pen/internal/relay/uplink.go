@@ -53,6 +53,15 @@ type Uplink struct {
 
 	// MinBackoff and MaxBackoff bound the reconnect delay (0.5 s doubling to 30 s by default).
 	MinBackoff, MaxBackoff time.Duration
+	// ReplacedBackoff, when above zero, keeps Run going after a 4409 (a newer uplink for this nodeId took over): it
+	// waits ReplacedBackoff, doubling up to ReplacedMaxBackoff (each delay drawn from the upper half of its step), and
+	// dials again. A node whose uplink a stale socket or a brief overlap replaced so heals by itself, while two nodes
+	// that share an identity take turns at that calm pace instead of fighting at MinBackoff. The step goes back to
+	// ReplacedBackoff only after an uplink lasted 2*ReplacedMaxBackoff before it was replaced; Redial skips the wait.
+	// Zero keeps the strict behavior: Run returns ErrReplaced.
+	ReplacedBackoff, ReplacedMaxBackoff time.Duration
+	// OnReplaced, when set, is called after each 4409 that Run outlives, with the wait before the next dial.
+	OnReplaced func(retryIn time.Duration)
 	// PingInterval is the keepalive period (relay.PingInterval when zero).
 	PingInterval time.Duration
 
@@ -107,9 +116,10 @@ func (u *Uplink) logf(format string, args ...any) {
 	}
 }
 
-// Run keeps the uplink connected until ctx ends or the relay replaces it (ErrReplaced).
+// Run keeps the uplink connected until ctx ends or, when ReplacedBackoff is zero, the relay replaces it (ErrReplaced).
 func (u *Uplink) Run(ctx context.Context) error {
 	backoff := u.MinBackoff
+	var replacedStep time.Duration
 	for {
 		start := time.Now()
 		err := u.runOnce(ctx)
@@ -117,7 +127,20 @@ func (u *Uplink) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if errors.Is(err, ErrReplaced) {
-			return err
+			if u.ReplacedBackoff <= 0 {
+				return err
+			}
+			replacedStep = u.nextReplacedStep(replacedStep, time.Since(start))
+			delay := replacedStep/2 + time.Duration(rand.Int64N(int64(replacedStep/2)+1))
+			u.logf("uplink: replaced by another uplink for this node (4409); dialing again in %v", delay.Round(time.Millisecond))
+			if u.OnReplaced != nil {
+				u.OnReplaced(delay)
+			}
+			if !u.wait(ctx, delay) {
+				return ctx.Err()
+			}
+			backoff = u.MinBackoff
+			continue
 		}
 		select {
 		case <-u.kick:
@@ -144,6 +167,30 @@ func (u *Uplink) Run(ctx context.Context) error {
 		}
 		backoff = min(backoff*2, u.MaxBackoff)
 	}
+}
+
+// nextReplacedStep is the step after a 4409 that ended an uplink which ran for lasted: ReplacedBackoff first and after
+// an uplink that held for 2*ReplacedMaxBackoff, else the previous step doubled up to ReplacedMaxBackoff.
+func (u *Uplink) nextReplacedStep(prev, lasted time.Duration) time.Duration {
+	ceiling := max(u.ReplacedMaxBackoff, u.ReplacedBackoff)
+	if prev == 0 || lasted > 2*ceiling {
+		return u.ReplacedBackoff
+	}
+	return min(prev*2, ceiling)
+}
+
+// wait sleeps for d unless Redial cuts it short; false when ctx ended first.
+func (u *Uplink) wait(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-u.kick:
+		u.logf("uplink: redialing at once")
+	case <-t.C:
+	}
+	return true
 }
 
 // AnswerChallenge builds signPub || sig for the uplink challenge.

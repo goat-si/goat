@@ -205,7 +205,7 @@ it("derives all 5 live status states without leaking raw tool names", () => {
       activeBackgroundCount: 3,
       activityWait: null,
     }),
-  ).toEqual({ kind: "background", count: 3, label: "Working · 3" });
+  ).toEqual({ kind: "background", count: 3 });
 
   // Idle with nothing running.
   expect(
@@ -329,24 +329,6 @@ it("renders bare borderless bouncing dots + phase label and stops motion when re
   );
   expect(reduced.container.textContent).toBe("Wrapping up");
   expect(motion.repeatCalls).toBe(0);
-});
-
-it("renders a subtle clickable neutral Working · N chip when idle with background work", async () => {
-  const openWork = vi.fn();
-  const view = await draw(
-    <MobileBotLiveStatusFooter
-      status={{ kind: "background", count: 2, label: "Working · 2" }}
-      botName="GOAT Bot"
-      inView
-      onOpenWork={openWork}
-    />,
-  );
-  const chip = view.container.querySelector<HTMLButtonElement>("button");
-  expect(chip).not.toBeNull();
-  expect(chip?.textContent).toContain("Working · 2");
-  expect(chip?.getAttribute("data-class")).toContain("min-h-[44px]");
-  await act(async () => chip?.click());
-  expect(openWork).toHaveBeenCalledTimes(1);
 });
 
 it("P1-5: stops infinite BouncingDot animations when useAppActive() is false (app in background)", async () => {

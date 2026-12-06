@@ -23,6 +23,7 @@
 //! - [`bot_notes`]: Unified bot-notes storage with per-bot isolated BM25/FTS5 CJK search index.
 
 pub mod access;
+pub mod boilerplate;
 pub mod bot_notes;
 pub mod commands;
 pub mod context;

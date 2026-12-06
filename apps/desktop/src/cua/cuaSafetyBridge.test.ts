@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { DesktopPowerGuard } from "../app/DesktopPowerGuard.ts";
 import {
@@ -637,13 +638,16 @@ describe("cuaSafetyBridge", () => {
     const { guard } = makeFakePowerGuard();
     const ndjson = makeControllableNdjsonStream();
     const logs: string[] = [];
+    const posts: Array<{ url: string }> = [];
     const capabilities: Array<{ globalEscapeSupported: boolean; reason: string; diagnostic: string | null }> = [];
 
     const fakeFetch: typeof globalThis.fetch = async (input) => {
-      const url = new URL(typeof input === "string" ? input : input.toString());
+      const urlStr = typeof input === "string" ? input : input.toString();
+      const url = new URL(urlStr);
       if (url.pathname === "/lifecycle/cua/events") {
         return new Response(ndjson.stream, { status: 200 });
       }
+      posts.push({ url: urlStr });
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     };
 
@@ -671,7 +675,7 @@ describe("cuaSafetyBridge", () => {
     assert.equal(globalShortcut.registerCalls.length, 0);
     assert.equal(bridge.snapshot().escapeRegistered, false);
 
-    // Active on Windows without native tap -> MUST NOT register global Escape (prevents swallowing Escape across apps)
+    // Active on Windows without native tap -> registers non-conflicting panic shortcut (NEVER bare Escape)
     ndjson.pushState({
       active: true,
       emergencyStopped: false,
@@ -679,18 +683,38 @@ describe("cuaSafetyBridge", () => {
       escapeTapAvailable: false,
     });
     await flushMicrotasks();
-    assert.equal(globalShortcut.registerCalls.length, 0);
-    assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    assert.equal(globalShortcut.isRegistered?.("Escape"), false, "bare Escape must never be grabbed on Windows");
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), true);
     assert.equal(guard.activeMode(), "prevent-display-sleep");
     const snap = bridge.snapshot();
-    assert.equal(snap.escapeRegistered, false);
-    assert.equal(snap.globalEscapeSupported, false);
-    assert.equal(snap.escapeCapability.reason, "windows_global_escape_disabled");
-    assert.ok(snap.escapeCapability.diagnostic && snap.escapeCapability.diagnostic.length > 0);
-    assert.ok(capabilities.some((c) => c.globalEscapeSupported === false && c.reason === "windows_global_escape_disabled"));
-    assert.ok(logs.some((line) => line.includes("windows_global_escape_disabled") || line.includes("Windows")));
+    assert.equal(snap.escapeRegistered, true);
+    assert.equal(snap.globalEscapeSupported, true);
+    assert.equal(snap.escapeCapability.reason, "global_shortcut_active");
+    assert.equal(snap.escapeCapability.accelerator, "CommandOrControl+Shift+Escape");
 
-    // Native tap available on Windows -> globalEscapeSupported flips true without Electron globalShortcut
+    // Pressing Windows panic shortcut triggers /lifecycle/cua/emergency-stop and unregisters cleanly
+    globalShortcut.trigger("CommandOrControl+Shift+Escape");
+    await flushMicrotasks();
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), false);
+    assert.ok(posts.some((p) => p.url.endsWith("/lifecycle/cua/emergency-stop")));
+
+    // Primary shortcut conflict falls back to Control+Alt+.
+    const origRegister = globalShortcut.register;
+    globalShortcut.register = (acc: string, cb: () => void) => {
+      if (acc === "CommandOrControl+Shift+Escape") return false;
+      return origRegister(acc, cb);
+    };
+    ndjson.pushState({
+      active: true,
+      emergencyStopped: false,
+      sessionLocked: false,
+      escapeTapAvailable: false,
+    });
+    await flushMicrotasks();
+    assert.equal(globalShortcut.isRegistered?.("Control+Alt+."), true);
+    assert.equal(bridge.snapshot().escapeCapability.accelerator, "Control+Alt+.");
+
+    // Native tap available on Windows -> globalEscapeSupported flips true and unregisters Electron globalShortcut
     ndjson.pushState({
       active: true,
       emergencyStopped: false,
@@ -698,7 +722,7 @@ describe("cuaSafetyBridge", () => {
       escapeTapAvailable: true,
     });
     await flushMicrotasks();
-    assert.equal(globalShortcut.registerCalls.length, 0);
+    assert.equal(globalShortcut.isRegistered?.("Control+Alt+."), false);
     assert.equal(bridge.snapshot().globalEscapeSupported, true);
     assert.equal(bridge.snapshot().escapeCapability.reason, "native_tap");
 
@@ -860,6 +884,108 @@ describe("cuaSafetyBridge", () => {
       },
     ]);
 
+    bridge.dispose();
+  });
+
+  it("B-F13: emergencyStop routes tray stop via HTTP /lifecycle/cua/emergency-stop and main.ts no longer constructs ComputerUseHostFeed", async () => {
+    const powerMonitor = makeFakePowerMonitor();
+    const globalShortcut = makeFakeGlobalShortcut();
+    const { guard } = makeFakePowerGuard();
+    const ndjson = makeControllableNdjsonStream();
+    const posts: Array<{ path: string; auth: string | null; body: unknown }> = [];
+    let stopStatus = 200;
+
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      const headers = new Headers(init?.headers);
+      if (url.pathname === "/lifecycle/cua/events") {
+        return new Response(ndjson.stream, { status: 200 });
+      }
+      posts.push({
+        path: url.pathname,
+        auth: headers.get("authorization"),
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      return new Response(JSON.stringify({ ok: stopStatus < 300 }), { status: stopStatus });
+    };
+
+    const bridge = createCuaSafetyBridge({
+      powerMonitor,
+      globalShortcut,
+      powerGuard: guard,
+      fetch: fakeFetch,
+      platform: "darwin",
+    });
+
+    // No host -> returns false without throwing.
+    assert.equal(await bridge.emergencyStop("Stopped from desktop tray"), false);
+
+    bridge.updateHost({ port: 3873, token: "tok-tray" });
+    await flushMicrotasks();
+    posts.length = 0;
+
+    ndjson.pushState({ active: true, emergencyStopped: false, sessionLocked: false, escapeTapAvailable: false });
+    await flushMicrotasks();
+    assert.equal(bridge.snapshot().escapeRegistered, true);
+    assert.equal(guard.activeMode(), "prevent-display-sleep");
+
+    // 200 OK -> posts /lifecycle/cua/emergency-stop and clears local guards.
+    assert.equal(await bridge.emergencyStop("Stopped from desktop tray"), true);
+    assert.deepEqual(posts, [
+      {
+        path: "/lifecycle/cua/emergency-stop",
+        auth: "Bearer tok-tray",
+        body: { reason: "Stopped from desktop tray" },
+      },
+    ]);
+    assert.equal(bridge.snapshot().activity.emergencyStopped, true);
+    assert.equal(bridge.snapshot().escapeRegistered, false);
+    assert.equal(guard.activeMode(), null);
+
+    // Non-2xx returns false so caller can fall back cleanly.
+    stopStatus = 503;
+    assert.equal(await bridge.emergencyStop("Stopped from desktop tray"), false);
+
+    // Regression: main.ts must not instantiate redundant ComputerUseHostFeed WS.
+    const mainSource = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
+    assert.equal(mainSource.includes("new ComputerUseHostFeed"), false, "main.ts must not construct ComputerUseHostFeed");
+    assert.equal(mainSource.includes("cuaSafetyBridge.emergencyStop"), true, "main.ts must route tray stop via cuaSafetyBridge");
+
+    bridge.dispose();
+  });
+
+  it("W9 P2-4: emergencyStop aborts hung loopback HTTP POST within bounded timeout and returns false so WS fallback runs", async () => {
+    const ndjson = makeControllableNdjsonStream();
+    let capturedSignal: AbortSignal | null | undefined;
+    let sawAbort = false;
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      if (url.pathname === "/lifecycle/cua/events") return new Response(ndjson.stream, { status: 200 });
+      if (url.pathname === "/lifecycle/cua/emergency-stop") {
+        capturedSignal = init?.signal;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            sawAbort = true;
+            reject(new DOMException("The operation was aborted.", "AbortError"));
+          });
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+    const bridge = createCuaSafetyBridge({
+      powerMonitor: makeFakePowerMonitor(), globalShortcut: makeFakeGlobalShortcut(), powerGuard: makeFakePowerGuard().guard,
+      fetch: fakeFetch, platform: "darwin", postTimeoutMs: 25,
+    });
+    bridge.updateHost({ port: 3873, token: "tok-hang" });
+    await flushMicrotasks();
+    const result = await Promise.race([
+      bridge.emergencyStop("Stopped from desktop tray"),
+      new Promise<"HUNG">((resolve) => setTimeout(() => resolve("HUNG"), 250)),
+    ]);
+    assert.equal(result, false, "emergencyStop must abort hung POST and return false instead of blocking forever");
+    assert.ok(capturedSignal, "postTo must pass an AbortSignal to fetchFn");
+    assert.equal(capturedSignal.aborted, true, "AbortSignal must be aborted on timeout");
+    assert.equal(sawAbort, true, "fetchFn must observe abort signal");
     bridge.dispose();
   });
 });

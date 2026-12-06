@@ -83,11 +83,20 @@ async function draw(element: ReactNode) {
   return { container, unmount: () => act(async () => root.unmount()) };
 }
 
+it("opens settings on press without rendering a native model menu", async () => {
+  const open = vi.fn();
+  const view = await draw(<GoatBotModelPill menu={menu} {...({ onOpenSettings: open } as object)} />);
+  await act(() => view.container.querySelector<HTMLButtonElement>('button[aria-label="GOAT Bot model"]')?.click());
+  expect(open).toHaveBeenCalledOnce();
+  expect(view.container.querySelector('[data-box="ios-menu"], [data-box="android-menu"]')).toBeNull();
+  await view.unmount();
+});
+
 it("lets the model menu shrink so a long model name truncates and Send stays in the row", async () => {
   for (const os of ["android", "ios"] as const) {
     platform.OS = os;
     const view = await draw(<GoatBotModelPill menu={menu} />);
-    const wrapper = view.container.querySelector(`[data-box="${os}-menu"]`);
+    const wrapper = view.container.querySelector('[data-box="view"]');
     expect(wrapper, os).not.toBeNull();
     expect(JSON.parse(wrapper?.getAttribute("data-style") ?? "null"), os).toMatchObject({
       flexShrink: 1,
@@ -122,9 +131,12 @@ it("draws the provider's icon before the model's name, as a coding thread's mode
 
 it("draws a model that cannot change as a dimmed control with no menu", async () => {
   platform.OS = "ios";
-  const view = await draw(<GoatBotModelPill menu={{ ...menu, opens: false }} />);
+  const open = vi.fn();
+  const view = await draw(<GoatBotModelPill menu={{ ...menu, opens: false }} onOpenSettings={open} />);
   expect(view.container.querySelector('[data-box="ios-menu"]')).toBeNull();
   expect(view.container.querySelector<HTMLButtonElement>('button[aria-label="GOAT Bot model"]')?.disabled).toBe(true);
+  await act(() => view.container.querySelector<HTMLButtonElement>('button[aria-label="GOAT Bot model"]')?.click());
+  expect(open).not.toHaveBeenCalled();
   await view.unmount();
 });
 
@@ -138,7 +150,7 @@ it("hides the label in iconOnly mode only when a provider icon is present, never
   );
   expect(withProvider.container.querySelector('[data-provider="claudeAgent"]')).not.toBeNull();
   expect(withProvider.container.querySelector("[data-lines]")).toBeNull();
-  expect(withProvider.container.querySelector('[data-box="ios-menu"]')).not.toBeNull();
+  expect(withProvider.container.querySelector('[data-box="ios-menu"]')).toBeNull();
   await withProvider.unmount();
 
   const withoutProvider = await draw(<GoatBotModelPill menu={menu} iconOnly />);

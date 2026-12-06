@@ -1,10 +1,15 @@
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import type { BotProfile } from "@goat/contracts";
+import { COLORS, faceFromId, SHAPES } from "@goat2/bot-face/shapes";
 import { botProfileChanges, type BotProfileValues } from "@goat/client-runtime/state/channels";
 import { useRef, useState, type ReactNode } from "react";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { MobileBotColorField } from "./MobileBotColorField";
 import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
+import { MobileBotFacePreset, mobileBotShape, type MobileBotShape } from "./MobileBotFacePreset";
+import { GoatBotFaceAvatar } from "./GoatBotFace";
+import { goatBotAccent } from "@goat/client-runtime/goatBot";
+import { uuidv4 } from "../../lib/uuid";
 import {
   Modal,
   Pressable,
@@ -20,6 +25,7 @@ const INPUT = "rounded-lg border border-border-subtle px-3 py-2 text-base text-f
 /** Name, avatar and purpose of a GOAT Bot; `onSubmit` resolves to an error to show, or null. */
 export function MobileBotProfileSheet(props: {
   readonly mode: "edit" | "create";
+  readonly isMainBot?: boolean | undefined;
   readonly initial: BotProfileValues;
   readonly canSubmit: boolean;
   readonly onSubmit: (changes: Partial<BotProfileValues>) => Promise<string | null>;
@@ -39,15 +45,24 @@ export function MobileBotProfileSheet(props: {
 }) {
   const gt = useSafeGT();
   const [name, setName] = useState(props.draftName ?? props.initial.name);
-  const [avatar, setAvatar] = useState(props.initial.avatar ?? "");
+  const [defaultFace] = useState(() => faceFromId(uuidv4()));
+  const [avatar, setAvatar] = useState(props.initial.avatar ?? (props.mode === "create" ? defaultFace.shape : ""));
   const [purpose, setPurpose] = useState(props.initial.purpose);
   const [instructions, setInstructions] = useState(props.initial.instructions ?? "");
-  const [color, setColor] = useState<string | null>(props.initial.color ?? null);
+  const [color, setColor] = useState<string | null>(props.initial.color ?? (props.mode === "create" ? COLORS[defaultFace.color as keyof typeof COLORS].hex : null));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A new bot needs only a name and a look; what it is for and its model can come later.
   const [moreOpen, setMoreOpen] = useState(props.mode === "edit");
   const create = props.mode === "create";
+  // Only the role makes a main bot: a member may still carry an old literal "goat" avatar.
+  const mainBot = !create && props.isMainBot === true;
+  const selectedShape = mobileBotShape(avatar);
+  const shapeLabels: Record<MobileBotShape, string> = {
+    round: gt("Round"), squircle: gt("Squircle"), bean: gt("Bean"), pebble: gt("Pebble"),
+    hex: gt("Hex"), tri: gt("Triangle"), cloud: gt("Cloud"), flower: gt("Flower"),
+    drop: gt("Drop"), diamond: gt("Diamond"), shield: gt("Shield"), tall: gt("Tall"),
+  };
   const blankName = name.trim() === "";
   // A missing name is pointed out once the person leaves the field or saves, not while they start.
   const [nameChecked, setNameChecked] = useState(false);
@@ -73,7 +88,7 @@ export function MobileBotProfileSheet(props: {
     }
     const changes = botProfileChanges(props.mode, props.initial, {
       name,
-      avatar,
+      avatar: mainBot ? (props.initial.avatar ?? "") : avatar,
       purpose,
       ...(!create && props.instructionsEditable === true ? { instructions } : {}),
       // Without the swatches the form never carries a colour, so an older server gets no key.
@@ -136,6 +151,7 @@ export function MobileBotProfileSheet(props: {
               {unavailable}
             </Text>
           ) : null}
+          {error ? <Text accessibilityRole="alert" className="text-danger-foreground">{error}</Text> : null}
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-3 py-4">
             <Text className="text-foreground-muted">
               {props.mode === "create"
@@ -166,20 +182,35 @@ export function MobileBotProfileSheet(props: {
                 {gt("The bot needs a name.")}
               </Text>
             ) : null}
+            {!mainBot ? <>
             <Text className="text-foreground">{gt("Avatar")}</Text>
-            <TextInput
-              accessibilityLabel={gt("Avatar")}
-              value={avatar}
-              maxLength={16}
-              editable={!busy}
-              placeholder={gt("An emoji, or empty for the default face")}
-              placeholderTextColorClassName="accent-placeholder"
-              onChangeText={setAvatar}
-              className={INPUT}
-            />
+            <View className="items-center gap-2">
+              {selectedShape ? <MobileBotFacePreset shape={selectedShape} color={color} size={80} /> : (
+                <GoatBotFaceAvatar state="idle" size={80} emoji={avatar || Array.from(name.trim())[0]?.toLocaleUpperCase() || null}
+                  accent={goatBotAccent({ role: "member", ...(color ? { color } : {}) })} />
+              )}
+              <Pressable accessibilityRole="button" accessibilityLabel={gt("Shuffle")} disabled={busy} onPress={() => {
+                const face = faceFromId(uuidv4());
+                setAvatar(face.shape);
+                if (props.colorEditable) setColor(COLORS[face.color as keyof typeof COLORS].hex);
+              }} className="min-h-[44px] justify-center px-3">
+                <Text className="text-foreground">{gt("Shuffle")}</Text>
+              </Pressable>
+            </View>
+            <View className="flex-row flex-wrap justify-center gap-1">
+              {(Object.keys(SHAPES) as MobileBotShape[]).map((shape) => (
+                <Pressable key={shape} accessibilityRole="button" accessibilityLabel={shapeLabels[shape]}
+                  accessibilityState={{ selected: avatar === shape, disabled: busy }} disabled={busy}
+                  onPress={() => setAvatar(shape)}
+                  className={`h-12 w-12 items-center justify-center rounded-full border-2 ${avatar === shape ? "border-foreground" : "border-transparent"}`}>
+                  <MobileBotFacePreset shape={shape} color={color} size={40} />
+                </Pressable>
+              ))}
+            </View>
             {props.colorEditable === true ? (
               <MobileBotColorField value={color} onChange={setColor} disabled={busy} />
             ) : null}
+            </> : null}
             {create ? (
               <Pressable
                 accessibilityRole="button"
@@ -212,11 +243,6 @@ export function MobileBotProfileSheet(props: {
                 />
                 {props.children}
               </>
-            ) : null}
-            {error ? (
-              <Text accessibilityRole="alert" className="text-danger-foreground">
-                {error}
-              </Text>
             ) : null}
             {!create && props.tools !== undefined ? (
               <View className="gap-1">

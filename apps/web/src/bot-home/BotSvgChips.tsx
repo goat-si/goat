@@ -70,6 +70,15 @@ export function ArrowDownGlyph({ size = 14 }: GlyphProps) {
   );
 }
 
+/** Disclosure chevron (Show more / Show less); CSS turns it up while its toggle is expanded. */
+export function ChevronDownGlyph({ size = 12 }: GlyphProps) {
+  return (
+    <svg {...glyphProps("chevron-down", size)}>
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  );
+}
+
 export function TableGlyph({ size = 14 }: GlyphProps) {
   return (
     <svg {...glyphProps("table", size)}>

@@ -115,6 +115,24 @@ const research = {
   defaultModelSelection: null,
 } as unknown as Parameters<typeof useMobileGoatBotMemberModelMenu>[0];
 
+it("saves an explicit inherited model with effort and refuses stale offline writes", async () => {
+  state.supported = true;
+  state.permitted = true;
+  state.connected = true;
+  state.run.mockClear();
+  const menu = await menuOf();
+  expect(state.run).not.toHaveBeenCalled();
+  const selection = { instanceId: codex, model: "luna", options: [{ id: "reasoningEffort", value: "high" }] };
+  const save = (menu as unknown as { selectSelection: (s: unknown) => void }).selectSelection;
+  await act(async () => save(selection));
+  expect(state.run).toHaveBeenCalledWith({}, expect.anything(), { environmentId: "env", input: { botId: "research", defaultModelSelection: selection } });
+  state.run.mockClear();
+  state.connected = false;
+  await act(async () => save(selection));
+  expect(state.run).not.toHaveBeenCalled();
+  state.connected = true;
+});
+
 async function menuOf(): Promise<MobileGoatBotMemberModelMenu> {
   let menu: MobileGoatBotMemberModelMenu | null = null;
   function Probe(props: { readonly onRead: (value: typeof menu) => void }) {

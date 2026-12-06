@@ -115,7 +115,7 @@ export function ChildThreadApprovals(props: {
   return (
     <Animated.View style={heightStyle} className="overflow-hidden">
       <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{ flexShrink: 1 }}>
-        {onOpenWorker ? (
+        {onOpenWorker && workers.length > 0 ? (
           <ChildApprovalContext approvals={workers} onOpenWorker={onOpenWorker} />
         ) : null}
         {approvals.map((entry) => (

@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 253] = [
+pub const ROOTS: [&str; 254] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -114,6 +114,7 @@ pub const ROOTS: [&str; 253] = [
     "DecisionEscalateInput",
     "DecisionItem",
     "DecisionRequestInput",
+    "DeviceSettings",
     "DiffScope",
     "EngineDiagnosis",
     "Fold",
@@ -410,6 +411,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<DecisionEscalateInput>(&cfg)?;
         export::<DecisionItem>(&cfg)?;
         export::<DecisionRequestInput>(&cfg)?;
+        export::<DeviceSettings>(&cfg)?;
         export::<ProviderProbeResult>(&cfg)?;
         export::<ServerProviderEntry>(&cfg)?;
         export::<ClientFrame>(&cfg)?;
@@ -873,6 +875,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<DecisionEscalateInput>(&mut files, "DecisionEscalateInput");
     schema_file::<DecisionItem>(&mut files, "DecisionItem");
     schema_file::<DecisionRequestInput>(&mut files, "DecisionRequestInput");
+    schema_file::<DeviceSettings>(&mut files, "DeviceSettings");
     schema_file::<ProviderProbeResult>(&mut files, "ProviderProbeResult");
     schema_file::<ServerProviderEntry>(&mut files, "ServerProviderEntry");
     schema_file::<ClientFrame>(&mut files, "ClientFrame");
@@ -1274,6 +1277,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "project_search_contents_result",
         "project_entries_failure",
         "project_update_input",
+        "device_settings",
         "host_settings_file",
         "agent_cursor_snapshot",
         "diff_scope",

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import Animated, {
   cancelAnimation,
   Easing,
@@ -14,7 +14,8 @@ import Animated, {
 
 import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
-import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
+import { MobileBotActiveWorkPill } from "./MobileBotActiveWorkPill";
+import type { MobileBotActiveWork, MobileBotLiveStatus } from "./mobileBotLiveStatus";
 
 const DOT_DELAYS_MS = [0, 150, 300] as const;
 const REST_OPACITY = 0.5;
@@ -77,12 +78,18 @@ function BouncingDot(props: { readonly delayMs: number; readonly animate: boolea
  * Bare, borderless live phase indicator (`IMG_3222.png`) directly above the composer:
  * three soft muted staggered bouncing dots + calm phase label (`Thinking`, `Working`,
  * `Wrapping up`). Falls back to static calm dots under reduced motion or when out of view.
- * When idle with active background tasks, renders a subtle clickable neutral `"Working · N"` chip.
+ * Tasks GOAT Bot left running show as the Active Work pill beside it (alone when the bot is idle);
+ * nothing shows while the chat waits on the person (status null), so the ask speaks.
  */
 export function MobileBotLiveStatusFooter(props: {
   readonly status: MobileBotLiveStatus | null;
   readonly botName: string;
   readonly inView?: boolean;
+  /** The tasks GOAT Bot left running (session.activeWork). */
+  readonly activeWork?: ReadonlyArray<MobileBotActiveWork>;
+  /** Opens one running task (its worker thread, else its own screen). */
+  readonly onOpenActiveWork?: (item: MobileBotActiveWork) => void;
+  /** Opens the bot's Home, where all its work is listed. */
   readonly onOpenWork: () => void;
 }) {
   const appActive = useAppActive();
@@ -90,28 +97,23 @@ export function MobileBotLiveStatusFooter(props: {
   const label = useScaledTextRole("label");
   const status = props.status;
   if (status === null) return null;
+  const activeWork = props.activeWork ?? [];
+  const pill =
+    props.onOpenActiveWork !== undefined && activeWork.length > 0 ? (
+      <MobileBotActiveWorkPill
+        // A new pill when one task becomes several (or back), so a picker opened earlier never reopens by itself.
+        key={activeWork.length > 1 ? "many" : "one"}
+        items={activeWork}
+        inView={props.inView}
+        onOpen={props.onOpenActiveWork}
+        onOpenAll={props.onOpenWork}
+      />
+    ) : null;
 
-  if (status.kind === "background") {
-    return (
-      <Pressable
-        testID="goat-bot-background-status"
-        accessibilityRole="button"
-        accessibilityLabel={`${status.label}. Open work`}
-        onPress={props.onOpenWork}
-        className="min-h-[44px] self-start justify-center px-1 active:opacity-70"
-      >
-        <View className="flex-row items-center gap-2 rounded-full border border-border-subtle bg-subtle px-3 py-1">
-          <View className="size-[5px] rounded-full bg-foreground-muted" />
-          <Text className="text-foreground-muted" style={label} numberOfLines={1}>
-            {status.label}
-          </Text>
-        </View>
-      </Pressable>
-    );
-  }
+  if (status.kind === "background") return pill;
 
   const animate = appActive && !reducedMotion && props.inView !== false;
-  return (
+  const phase = (
     <View
       testID="goat-bot-live-status"
       accessible
@@ -132,6 +134,13 @@ export function MobileBotLiveStatusFooter(props: {
       <Text className="text-foreground-muted" style={label} numberOfLines={1}>
         {status.label}
       </Text>
+    </View>
+  );
+  if (pill === null) return phase;
+  return (
+    <View className="flex-row flex-wrap items-center gap-x-2">
+      {phase}
+      {pill}
     </View>
   );
 }

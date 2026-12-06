@@ -9,6 +9,7 @@ import type {
   CdpProjected,
 } from "../preview/automation/AutomationPort.ts";
 import type { ObservedElement } from "../preview/automation/Observation.ts";
+import { detectHtml5DragSource, dispatchHtml5DragEvents } from "./ScreenTabDrag.ts";
 import {
   serveFetchOp,
   serveFillCardOp,
@@ -762,6 +763,7 @@ export async function serveExtendedTabOp(input: {
         const first = waypoints[0];
         const last = waypoints[waypoints.length - 1];
         if (!first || !last) return refused("params_not_allowed");
+        const html5Drag = await detectHtml5DragSource(port, tabRef, first, request, deadline);
         const m0 = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseMoved", x: first.x, y: first.y }, stepRequestId(id, "m0"), steps);
         if ("kind" in m0) return m0;
         const p0 = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mousePressed", x: first.x, y: first.y, button: "left", clickCount: 1 }, stepRequestId(id, "p0"), steps);
@@ -771,6 +773,10 @@ export async function serveExtendedTabOp(input: {
           if (!wp) continue;
           const mid = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseMoved", x: wp.x, y: wp.y, buttons: 1 }, stepRequestId(id, `i${idx}`), steps);
           if ("kind" in mid) return mid;
+        }
+        if (html5Drag !== null) {
+          const h5 = await dispatchHtml5DragEvents(first, last, html5Drag, (method, params, s) => sendEffectStep(lease, method, params, stepRequestId(id, s), steps));
+          if (h5 !== null) return h5;
         }
         const rel = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseReleased", x: last.x, y: last.y, button: "left", clickCount: 1 }, id, steps);
         return "kind" in rel ? rel : receiptToOutcome(rel.receipt);

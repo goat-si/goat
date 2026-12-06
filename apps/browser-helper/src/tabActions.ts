@@ -1,5 +1,6 @@
 import {
   dispatchHumanInput,
+  executeLiveFrameCapture,
   isHumanTakeoverActive,
   releaseHumanControl,
   takeHumanControl,
@@ -7,11 +8,13 @@ import {
 import { isAllowedNavigationUrl } from "./egressPolicy.ts";
 import {
   buildReadPage,
+  createDynamicSecretRedactor,
   evaluateCondition,
   finalizeLogs,
   finalizeObservation,
   findByRoleSelector,
   lowerObservationLimits,
+  mergeDynamicSecrets,
   parseCondition,
   parseRoleSelector,
   parseTarget,
@@ -20,6 +23,7 @@ import {
   redactUrl,
   type AgentTabRef,
   type AgentTabSummary,
+  type DynamicSecretsSnapshot,
   type LogEntry,
   type Observation,
   type ObservedDialog,
@@ -30,15 +34,15 @@ import {
 } from "./observation.ts";
 import type { ModifierKey, PageDialogHandle, PageLike } from "./pageAdapter.ts";
 import { ScreenshotRedactionError } from "./screenshotRedaction.ts";
+import { detectHtml5DragSource, dispatchHtml5DragEvents, parsePointArray } from "./tabDrag.ts";
+import { executeTabFetch } from "./tabFetch.ts";
+import { originOfUrl, readMainFrameLoaderId, type TabGuardStore } from "./tabGuards.ts";
+import { executeTabSecretFill } from "./tabSecretFill.ts";
 import { stageUploadFiles, trackTabUploadStaging } from "./uploadSecurity.ts";
 
 export { isAllowedNavigationUrl };
 
 export const MAX_REPLY_VALUE_BYTES = 8 * 1024 * 1024 - 64 * 1024;
-const LIVE_FRAME_MIN_WIDTH = 16;
-const LIVE_FRAME_MAX_WIDTH = 960;
-const LIVE_FRAME_DEFAULT_QUALITY = 70;
-const LIVE_FRAME_MAX_BYTES = 256 * 1024;
 const MAX_KEY_CHARS = 64;
 const MAX_TEXT_CHARS = 65_536;
 
@@ -62,6 +66,9 @@ export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "dialog",
   "upload",
   "evaluate",
+  "fill_secret",
+  "fill_login",
+  "fill_card",
 ]);
 
 export const READ_OPS: ReadonlySet<string> = new Set([
@@ -78,6 +85,7 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "select_tab",
   "status",
   "read_page",
+  "fetch",
   "wait_for",
 ]);
 
@@ -97,6 +105,9 @@ export interface LiveTabHandle {
   readonly pendingDialog: PageDialogHandle | null;
   readonly logs: ReadonlyArray<LogEntry>;
   readonly droppedLogs: number;
+  readonly allowLoopbackEgress?: boolean;
+  readonly guards?: TabGuardStore;
+  bumpSurfaceGeneration?(): void;
   touch(): void;
   setNavState(phase: TabNavPhase, url?: string, title?: string): void;
   recordNavigation(url: string): void;
@@ -119,7 +130,13 @@ export function dispatchedOk(requestId: string, value?: unknown): ScreenTabOutco
 }
 
 export function fitsValueBudget(value: unknown): boolean {
-  return Buffer.byteLength(JSON.stringify(value), "utf8") <= MAX_REPLY_VALUE_BYTES;
+  try {
+    const serialized = JSON.stringify(value);
+    if (typeof serialized !== "string") return false;
+    return Buffer.byteLength(serialized, "utf8") <= MAX_REPLY_VALUE_BYTES;
+  } catch {
+    return false;
+  }
 }
 
 function parseModifiers(raw: unknown): ReadonlyArray<ModifierKey> | null {
@@ -142,19 +159,40 @@ function pendingDialogView(dialog: PageDialogHandle | null): ObservedDialog | un
   return { type: dialog.type, message: dialog.message };
 }
 
+async function readDynamicSecrets(tab: LiveTabHandle): Promise<DynamicSecretsSnapshot | null> {
+  const filled = tab.guards?.secretsForThread(tab.ref.threadId) ?? [];
+  let collected: DynamicSecretsSnapshot | null = null;
+  if (typeof tab.page.collectDynamicSecrets === "function") {
+    try {
+      collected = await tab.page.collectDynamicSecrets();
+    } catch {
+      collected = null;
+    }
+  }
+  if (filled.length === 0) return collected;
+  return {
+    cookies: collected?.cookies ?? [],
+    sensitiveValues: [...(collected?.sensitiveValues ?? []), ...filled],
+  };
+}
+
 async function observeTab(
   tab: LiveTabHandle,
   rawLimits?: { readonly elements?: number; readonly totalChars?: number },
 ): Promise<Observation> {
   const limits = lowerObservationLimits(rawLimits);
   const dialog = pendingDialogView(tab.pendingDialog);
-  const draft = await tab.page.collectObservationDraft({
-    ref: tab.ref,
-    surfaceGeneration: tab.surfaceGeneration,
-    maxElements: limits.maxElements,
-    ...(dialog ? { dialog } : {}),
-  });
-  return finalizeObservation(draft, limits);
+  const [draft, secrets] = await Promise.all([
+    tab.page.collectObservationDraft({
+      ref: tab.ref,
+      surfaceGeneration: tab.surfaceGeneration,
+      maxElements: limits.maxElements,
+      ...(dialog ? { dialog } : {}),
+    }),
+    readDynamicSecrets(tab),
+  ]);
+  const dynamicRedactor = secrets ? createDynamicSecretRedactor(secrets) : undefined;
+  return finalizeObservation(draft, limits, dynamicRedactor);
 }
 
 async function resolveTargetBackendId(
@@ -271,6 +309,41 @@ export async function executeTabOp(input: {
     return refused("user_in_control");
   }
 
+  // FA-P1-4: Enforce per-tab ownership, unknown-effect latch, and post-human fresh-observe guard.
+  const isMutating = EFFECTING_OPS.has(op);
+  if (isMutating && op !== "claim" && op !== "keep" && op !== "close") {
+    const blocked = tab.guards?.checkMutationAllowed(tab.ref.tabId, { allowDialogAnswer: op === "dialog" });
+    if (blocked !== null && blocked !== undefined) return refused(blocked);
+  }
+
+  const outcome = await dispatchTabOpCore(input, expired);
+  if (
+    isMutating &&
+    op !== "claim" &&
+    op !== "keep" &&
+    op !== "close" &&
+    op !== "dialog" &&
+    outcome.kind === "unknown"
+  ) {
+    tab.guards?.latchUnknownEffect(tab.ref.tabId, requestId, op, monotonicNow());
+  }
+  return outcome;
+}
+
+async function dispatchTabOpCore(
+  input: {
+    readonly tab: LiveTabHandle;
+    readonly op: string;
+    readonly requestId: string;
+    readonly request: Readonly<Record<string, unknown>>;
+    readonly deadline: number;
+    readonly monotonicNow: () => number;
+    readonly allowedUploadRoots?: ReadonlyArray<string>;
+    readonly allowLoopbackEgress?: boolean;
+  },
+  expired: () => boolean,
+): Promise<ScreenTabOutcome> {
+  const { tab, op, requestId, request, deadline, monotonicNow, allowedUploadRoots, allowLoopbackEgress } = input;
   switch (op) {
     case "navigate": {
       const url = request["url"];
@@ -278,11 +351,15 @@ export async function executeTabOp(input: {
         return refused("params_not_allowed");
       }
       if (expired()) return refused("expired");
+      const beforeUrl = tab.page.url();
+      const beforeLoaderId = await readMainFrameLoaderId(tab.page);
       tab.setNavState("loading");
       try {
         await tab.page.goto(url, remainingMs(deadline, monotonicNow));
         const finalUrl = tab.page.url() || url;
+        const afterLoaderId = await readMainFrameLoaderId(tab.page);
         const title = await tab.page.title().catch(() => "");
+        tab.guards?.onDocumentReplaced(tab.ref.tabId, { beforeUrl, afterUrl: finalUrl, beforeLoaderId, afterLoaderId });
         tab.recordNavigation(finalUrl);
         tab.setNavState("loaded", finalUrl, title);
         return dispatchedOk(requestId);
@@ -299,6 +376,7 @@ export async function executeTabOp(input: {
       if (direction === "forward" && !tab.canGoForward) return refused("no_history_entry");
       if (expired()) return refused("expired");
       const beforeUrl = tab.page.url();
+      const beforeLoaderId = await readMainFrameLoaderId(tab.page);
       tab.setNavState("loading");
       try {
         const moved =
@@ -306,8 +384,10 @@ export async function executeTabOp(input: {
             ? await tab.page.goBack(remainingMs(deadline, monotonicNow))
             : await tab.page.goForward(remainingMs(deadline, monotonicNow));
         const finalUrl = tab.page.url();
+        const afterLoaderId = await readMainFrameLoaderId(tab.page);
         const title = await tab.page.title().catch(() => "");
         if (moved || finalUrl !== beforeUrl) {
+          tab.guards?.onDocumentReplaced(tab.ref.tabId, { beforeUrl, afterUrl: finalUrl, beforeLoaderId, afterLoaderId });
           tab.stepHistory(direction, finalUrl);
           tab.setNavState("loaded", finalUrl, title);
           return dispatchedOk(requestId);
@@ -324,11 +404,14 @@ export async function executeTabOp(input: {
       const ignoreCache = request["ignoreCache"];
       if (ignoreCache !== undefined && typeof ignoreCache !== "boolean") return refused("params_not_allowed");
       if (expired()) return refused("expired");
+      const beforeLoaderId = await readMainFrameLoaderId(tab.page);
       tab.setNavState("loading");
       try {
         await tab.page.reload(remainingMs(deadline, monotonicNow));
         const finalUrl = tab.page.url();
+        const afterLoaderId = await readMainFrameLoaderId(tab.page);
         const title = await tab.page.title().catch(() => "");
+        tab.guards?.onDocumentReplaced(tab.ref.tabId, { beforeLoaderId, afterLoaderId, forceCrossDoc: true });
         tab.setNavState("loaded", finalUrl, title);
         return dispatchedOk(requestId);
       } catch {
@@ -338,6 +421,8 @@ export async function executeTabOp(input: {
     }
 
     case "claim": {
+      const transitioned = tab.guards?.claimByAgent(tab.ref.tabId) === true;
+      if (transitioned) tab.bumpSurfaceGeneration?.();
       return dispatchedOk(requestId, { claimed: true, controller: "agent" });
     }
 
@@ -353,6 +438,7 @@ export async function executeTabOp(input: {
 
     case "status": {
       const summary = await tab.getSummary();
+      tab.guards?.clearUnknownEffect(tab.ref.tabId);
       return { kind: "ok", value: summary };
     }
 
@@ -378,6 +464,7 @@ export async function executeTabOp(input: {
         };
       }
       const obs = await observeTab(tab, limitsArg);
+      tab.guards?.markObserved(tab.ref.tabId);
       if (!fitsValueBudget(obs)) return refused("unavailable");
       return { kind: "ok", value: obs, ...(obs.truncated ? { truncated: true } : {}) };
     }
@@ -388,6 +475,7 @@ export async function executeTabOp(input: {
         return refused("params_not_allowed");
       }
       const obs = await observeTab(tab, maxChars !== undefined ? { totalChars: maxChars + 16_384 } : undefined);
+      tab.guards?.markObserved(tab.ref.tabId);
       const page = buildReadPage(obs, maxChars);
       if (!fitsValueBudget(page)) return refused("unavailable");
       return { kind: "ok", value: page, ...(page.truncated ? { truncated: true } : {}) };
@@ -398,19 +486,26 @@ export async function executeTabOp(input: {
       if (since !== undefined && (typeof since !== "number" || !Number.isSafeInteger(since) || since < 0)) {
         return refused("params_not_allowed");
       }
+      const secrets = await readDynamicSecrets(tab);
+      const dynamicRedactor = secrets ? createDynamicSecretRedactor(secrets) : undefined;
       const finalized = finalizeLogs({
         ref: tab.ref,
         entries: tab.logs,
         dropped: tab.droppedLogs,
         since: since ?? 0,
+        ...(dynamicRedactor ? { dynamicRedactor } : {}),
       });
       if (!fitsValueBudget(finalized)) return refused("unavailable");
       return { kind: "ok", value: finalized, ...(finalized.truncated ? { truncated: true } : {}) };
     }
 
     case "screenshot": {
+      if (tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url()))) {
+        return refused("redaction_refused");
+      }
       try {
         const captured = await tab.page.screenshotPng(remainingMs(deadline, monotonicNow));
+        tab.guards?.clearUnknownEffect(tab.ref.tabId);
         const value = {
           mimeType: "image/png",
           base64: captured.png.toString("base64"),
@@ -427,67 +522,30 @@ export async function executeTabOp(input: {
       }
     }
 
-    case "live_frame": {
-      const maxWidth = request["maxWidth"];
-      const quality = request["quality"];
-      const allowHumanOwner = request["allowHumanOwner"];
-      if (
-        (maxWidth !== undefined &&
-          (typeof maxWidth !== "number" ||
-            !Number.isSafeInteger(maxWidth) ||
-            maxWidth < LIVE_FRAME_MIN_WIDTH ||
-            maxWidth > LIVE_FRAME_MAX_WIDTH)) ||
-        (quality !== undefined &&
-          (typeof quality !== "number" || !Number.isSafeInteger(quality) || quality < 1 || quality > 100)) ||
-        (allowHumanOwner !== undefined && typeof allowHumanOwner !== "boolean")
-      ) {
-        return refused("params_not_allowed");
-      }
-      if (typeof tab.page.screenshotLiveFrame !== "function") {
-        return refused("unsupported_op");
-      }
-      try {
-        // Wall-clock Unix epoch ms recorded before pixels are read (matches preview_frames.rs:63).
-        const capturedAt = Date.now();
-        const captured = await tab.page.screenshotLiveFrame(remainingMs(deadline, monotonicNow), {
-          maxWidth: typeof maxWidth === "number" ? maxWidth : LIVE_FRAME_MAX_WIDTH,
-          quality: typeof quality === "number" ? quality : LIVE_FRAME_DEFAULT_QUALITY,
-          maxBytes: LIVE_FRAME_MAX_BYTES,
-        });
-        if (
-          captured.jpeg.byteLength < 2 ||
-          captured.jpeg[0] !== 0xff ||
-          captured.jpeg[1] !== 0xd8
-        ) {
-          return refused("unavailable");
-        }
-        if (captured.jpeg.byteLength > LIVE_FRAME_MAX_BYTES) {
-          return refused("image_too_large");
-        }
-        const vp = tab.page.viewportSize();
-        const value = {
-          mimeType: "image/jpeg",
-          base64: captured.jpeg.toString("base64"),
-          width: captured.width,
-          height: captured.height,
-          viewportWidth: vp.width,
-          viewportHeight: vp.height,
-          capturedAt,
-        };
-        if (!fitsValueBudget(value)) return refused("image_too_large");
-        return { kind: "ok", value };
-      } catch (err) {
-        if (err instanceof ScreenshotRedactionError) {
-          return refused("redaction_refused");
-        }
-        return refused("unavailable");
-      }
-    }
+    case "live_frame":
+      return executeLiveFrameCapture({
+        page: tab.page,
+        request,
+        timeoutMs: remainingMs(deadline, monotonicNow),
+        isSecretFenced:
+          tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url())) === true,
+        fitsValueBudget,
+        isRedactionError: (err) => err instanceof ScreenshotRedactionError,
+      });
 
-    case "human_take_control":
-      return takeHumanControl(tab.page);
-    case "human_release_control":
-      return releaseHumanControl(tab.page);
+    case "human_take_control": {
+      const res = takeHumanControl(tab.page);
+      if (res.kind === "ok") tab.guards?.onHumanTakeControl(tab.ref.tabId);
+      return res;
+    }
+    case "human_release_control": {
+      const res = await releaseHumanControl(tab.page);
+      if (res.kind === "ok") {
+        tab.guards?.onHumanReleaseControl(tab.ref.tabId);
+        tab.bumpSurfaceGeneration?.();
+      }
+      return res;
+    }
     case "human_input":
       return dispatchHumanInput(tab.page, request["event"], remainingMs(deadline, monotonicNow));
 
@@ -645,18 +703,46 @@ export async function executeTabOp(input: {
     }
 
     case "drag": {
-      const from = parseTarget(request["from"]);
-      const to = parseTarget(request["to"]);
-      if (!from || !to) return refused("params_not_allowed");
+      const explicitPath = request["path"] === undefined ? undefined : parsePointArray(request["path"]);
+      if (request["path"] !== undefined && !explicitPath) return refused("params_not_allowed");
+      const from = explicitPath ? undefined : parseTarget(request["from"]);
+      const to = explicitPath ? undefined : parseTarget(request["to"]);
+      if (!explicitPath && (!from || !to)) return refused("params_not_allowed");
       const state: EffectState = { effectStarted: false };
-      const start = await resolveTargetPoint(tab, from, state, expired);
-      if ("kind" in start) return start;
-      const end = await resolveTargetPoint(tab, to, state, expired);
-      if ("kind" in end) return end;
+      let first: { readonly x: number; readonly y: number };
+      let last: { readonly x: number; readonly y: number };
+      if (explicitPath) {
+        const p0 = explicitPath[0];
+        const pLast = explicitPath[explicitPath.length - 1];
+        if (!p0 || !pLast) return refused("params_not_allowed");
+        first = p0;
+        last = pLast;
+      } else {
+        if (!from || !to) return refused("params_not_allowed");
+        const start = await resolveTargetPoint(tab, from, state, expired);
+        if ("kind" in start) return start;
+        const end = await resolveTargetPoint(tab, to, state, expired);
+        if ("kind" in end) return end;
+        first = start;
+        last = end;
+      }
+      if (expired()) return failEffect(state, "expired");
+      const html5Drag = await detectHtml5DragSource(tab.page, first, request);
       if (expired()) return failEffect(state, "expired");
       state.effectStarted = true;
       try {
-        await tab.page.mouseDrag(start, end);
+        if (explicitPath && explicitPath.length > 2) {
+          for (let idx = 0; idx < explicitPath.length - 1; idx += 1) {
+            const segFrom = explicitPath[idx];
+            const segTo = explicitPath[idx + 1];
+            if (segFrom && segTo) await tab.page.mouseDrag(segFrom, segTo);
+          }
+        } else {
+          await tab.page.mouseDrag(first, last);
+        }
+        if (html5Drag !== null) {
+          await dispatchHtml5DragEvents(tab.page, first, last, html5Drag);
+        }
         return dispatchedOk(requestId);
       } catch {
         return { kind: "unknown", reason: "lost_channel" };
@@ -781,11 +867,30 @@ export async function executeTabOp(input: {
         return refused("params_not_allowed");
       }
       if (expired()) return refused("expired");
+      const loaderId = await readMainFrameLoaderId(tab.page);
+      const currentOrigin = originOfUrl(tab.page.url());
+      if (tab.guards?.isSecretFenced(tab.ref.tabId, loaderId, currentOrigin)) return refused("redaction_refused");
+      const preSecrets = await readDynamicSecrets(tab);
+      if (expired()) return refused("expired");
+      const evalOrigin = originOfUrl(tab.page.url());
+      if (tab.guards?.isSecretFenced(tab.ref.tabId, loaderId, evalOrigin)) return refused("redaction_refused");
+      tab.guards?.recordEvaluate(tab.ref.tabId, evalOrigin, loaderId);
       const evalRes = await tab.page.evaluateExpression(expression, remainingMs(deadline, monotonicNow));
       if (!evalRes.ok) {
         return { kind: "unknown", reason: "lost_channel" };
       }
-      const value = { result: redactUnknownValue(evalRes.value ?? null) };
+      const postOrigin = originOfUrl(tab.page.url());
+      const postLoaderId = postOrigin !== evalOrigin ? await readMainFrameLoaderId(tab.page) : loaderId;
+      if (postOrigin !== evalOrigin) {
+        tab.guards?.recordEvaluate(tab.ref.tabId, postOrigin, postLoaderId);
+      }
+      if (tab.guards?.isSecretFenced(tab.ref.tabId, postLoaderId, postOrigin)) {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+      const postSecrets = await readDynamicSecrets(tab);
+      const mergedSecrets = mergeDynamicSecrets([preSecrets, postSecrets]);
+      const dynamicRedactor = createDynamicSecretRedactor(mergedSecrets);
+      const value = { result: redactUnknownValue(evalRes.value ?? null, 0, dynamicRedactor) };
       if (!fitsValueBudget(value)) {
         return { kind: "unknown", reason: "lost_channel" };
       }
@@ -845,6 +950,37 @@ export async function executeTabOp(input: {
         staged.cleanup();
         return { kind: "unknown", reason: "lost_channel" };
       }
+    }
+
+    case "fetch": {
+      return executeTabFetch(
+        {
+          page: tab.page,
+          allowLoopbackEgress: tab.allowLoopbackEgress ?? true,
+          remainingMs: () => Math.max(0, deadline - monotonicNow()),
+          fitsValueBudget,
+          extraSecrets: tab.guards?.secretsForThread(tab.ref.threadId) ?? [],
+        },
+        request,
+      );
+    }
+
+    case "fill_secret":
+    case "fill_login":
+    case "fill_card": {
+      if (!tab.guards) return refused("unavailable");
+      return executeTabSecretFill(
+        {
+          tabId: tab.ref.tabId,
+          threadKey: tab.ref.threadId,
+          page: tab.page,
+          guards: tab.guards,
+          requestId,
+          remainingMs: () => Math.max(0, deadline - monotonicNow()),
+        },
+        op,
+        request,
+      );
     }
 
     default:

@@ -18,16 +18,30 @@ fn quick_start_covers_hands_free_and_android_accessibility() {
             version: "1".into(),
             booted: true,
             physical,
+            transport: None,
+            paused: None,
+            allow_control: None,
+            locked: None,
+            wait_auth: None,
         };
         let text =
             agent_device_quick_start(&device, &["--session".into(), "s".into()], "agent-device");
-        for expected in ["Tier 1", "Tier 2", "Tier 3", "decision.request", "CAPTCHA"] {
+        for expected in [
+            "Tier 1",
+            "Tier 2",
+            "Tier 3",
+            "decision.request",
+            "CAPTCHA",
+            "opt-in",
+            "blocked_bundle",
+        ] {
             assert!(text.contains(expected), "missing {expected}: {text}");
         }
         if platform == DevicePlatform::Android {
             for expected in [
                 "Korean",
                 "Unicode",
+                "readback",
                 "clipboard",
                 "snapshot -i",
                 "uiautomator",
@@ -38,6 +52,27 @@ fn quick_start_covers_hands_free_and_android_accessibility() {
                 "adb reboot",
             ] {
                 assert!(text.contains(expected), "missing {expected}: {text}");
+            }
+            if physical {
+                assert!(
+                    text.contains("--test-ime"),
+                    "physical Android quick start must mention --test-ime: {text}"
+                );
+            }
+        } else {
+            for expected in ["Korean", "Unicode", "readback", "snapshot -i"] {
+                assert!(
+                    text.contains(expected),
+                    "iOS quick start missing {expected}: {text}"
+                );
+            }
+            if physical {
+                for expected in ["PasteboardCmdV", "ax_press", "axIncludeFrames"] {
+                    assert!(
+                        text.contains(expected),
+                        "physical iOS quick start missing {expected}: {text}"
+                    );
+                }
             }
         }
     }

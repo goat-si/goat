@@ -371,7 +371,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 33] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 36] = [
     // Agent-writable keys match control/settings.rs.
     SettingSchemaSpec {
         key: "computerUseEnabled",
@@ -673,6 +673,37 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 33] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("Local semantic memory embeddings toggle is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "tailscaleProxyRouting",
+        value_type: "boolean",
+        description: "Whether Tailscale tailnet hosts (100.64.0.0/10, *.ts.net) are permitted for the optional secondary CLI proxy.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Tailscale proxy routing is person-only via the local Fleet/Settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "cliProxyEnabled",
+        value_type: "boolean",
+        description: "Whether the optional secondary CLI proxy is enabled on this host (strictly isolated from OpenCodex).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "Secondary CLI proxy settings are person-only via the local Fleet/Settings UI.",
+        ),
+    },
+    SettingSchemaSpec {
+        key: "cliProxyEndpoint",
+        value_type: "string|null",
+        description: "Optional loopback or Tailscale endpoint URL for the secondary CLI proxy.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "Secondary CLI proxy endpoint is person-only via the local Fleet/Settings UI.",
+        ),
     },
 ];
 

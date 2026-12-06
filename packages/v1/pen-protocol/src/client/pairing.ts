@@ -363,20 +363,37 @@ export function decodePairQr(
   return { nodeId, serverNoisePub, secret, expiresAt, relays, direct };
 }
 
-/** I = base64url(SHA-256("pen/1 service invite" || S)[0..12]). */
-export function serviceInviteId(secret: Uint8Array): string {
-  return toBase64Url(sha256(asciiEncode("pen/1 service invite"), secret).subarray(0, 12));
+/** I = base64url(SHA-256(`${proto}/1 invite` || S)[0..12]). */
+export function joinInviteId(secret: Uint8Array, proto = "pen"): string {
+  return toBase64Url(sha256(asciiEncode(proto + "/1 invite"), secret).subarray(0, 12));
 }
 
-/** psk = HKDF-SHA256(S, salt empty, info "pen/1 service psk" || nodeId || serverNoisePub || N, 32). */
+/** psk = HKDF-SHA256(S, salt empty, info `${proto}/1 join psk` || nodeId || serverNoisePub, 32). */
+export function joinPsk(
+  secret: Uint8Array,
+  nodeId: string,
+  serverNoisePub: Uint8Array,
+  proto = "pen",
+): Uint8Array {
+  const info = concatBytes(asciiEncode(proto + "/1 join psk" + nodeId), serverNoisePub);
+  return hkdfSha256(secret, new Uint8Array(0), info, 32);
+}
+
+/** I = base64url(SHA-256(`${proto}/1 service invite` || S)[0..12]). */
+export function serviceInviteId(secret: Uint8Array, proto = "pen"): string {
+  return toBase64Url(sha256(asciiEncode(proto + "/1 service invite"), secret).subarray(0, 12));
+}
+
+/** psk = HKDF-SHA256(S, salt empty, info `${proto}/1 service psk` || nodeId || serverNoisePub || N, 32). */
 export function servicePsk(
   secret: Uint8Array,
   nodeId: string,
   serverNoisePub: Uint8Array,
   name: string,
+  proto = "pen",
 ): Uint8Array {
   const info = concatBytes(
-    asciiEncode("pen/1 service psk" + nodeId),
+    asciiEncode(proto + "/1 service psk" + nodeId),
     serverNoisePub,
     asciiEncode(name),
   );

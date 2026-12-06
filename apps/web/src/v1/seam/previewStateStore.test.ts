@@ -138,4 +138,29 @@ describe("Browser tab registry", () => {
     expect(snapshot.canGoBack).toBe(true);
     expect(store.goat2PreviewSnapshot("thread-1", { ...tab, url: null }, null, undefined).navStatus).toEqual({ _tag: "Idle" });
   });
+
+  it("persists and rehydrates explicit runtimeTabId across reloads and rejects non-string runtimeTabId (FA-P1-3)", async () => {
+    const first = await loadStore();
+    const explicitRuntimeId = JSON.stringify(["node-abc", "thread-1", null, "agent-tab"]);
+    first.openGoat2BrowserTab(ref, "agent-tab", "https://agent.example.test/", explicitRuntimeId);
+
+    const saved = JSON.parse(storage.getItem(first.GOAT2_BROWSER_TABS_STORAGE_KEY)!);
+    const threadKey = Object.keys(saved.state.byThreadKey)[0]!;
+    expect(saved.state.byThreadKey[threadKey].tabs["agent-tab"]?.runtimeTabId).toBe(explicitRuntimeId);
+
+    // Inject malformed runtimeTabId alongside valid tab -> malformed entry is rejected on rehydrate.
+    saved.state.byThreadKey[threadKey].tabs.bad = {
+      tabId: "bad",
+      url: "https://bad.test/",
+      title: null,
+      favicon: null,
+      runtimeTabId: 42,
+    };
+    storage.setItem(first.GOAT2_BROWSER_TABS_STORAGE_KEY, JSON.stringify(saved));
+
+    const second = await loadStore();
+    const restored = second.readGoat2ThreadBrowser(ref);
+    expect(restored.tabs["agent-tab"]?.runtimeTabId).toBe(explicitRuntimeId);
+    expect(restored.tabs.bad).toBeUndefined();
+  });
 });

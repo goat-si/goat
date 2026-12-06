@@ -330,6 +330,9 @@ pub struct MemorySnapshotChunkData {
     pub vector: MemoryVersionVector,
 }
 
+/// Hard upper bound on total conflict files a remote peer may materialize in `conflicts/`.
+const MAX_REMOTE_CONFLICT_FILES: usize = 256;
+
 /// Authoritative Markdown-first memory store and multi-device sync engine.
 pub struct MemoryStore {
     root: PathBuf,
@@ -2769,14 +2772,24 @@ impl MemoryStore {
             }
 
             // Contiguous op: apply now, then drain any newly contiguous inbox ops for `op.origin`.
-            let conflicts = self.apply_single_contiguous_op(op, ts_ms, &mut mutations)?;
-            outcome.applied_ops = outcome.applied_ops.saturating_add(1);
+            let (conflicts, rejected) =
+                self.apply_single_contiguous_op(op, ts_ms, &mut mutations)?;
+            if rejected {
+                outcome.dropped_ops = outcome.dropped_ops.saturating_add(1);
+            } else {
+                outcome.applied_ops = outcome.applied_ops.saturating_add(1);
+            }
             outcome.conflicts_created = outcome.conflicts_created.saturating_add(conflicts);
 
             let mut next_seq = op.seq.saturating_add(1);
             while let Some(buffered) = self.sync_db.pop_ready_inbox_op(&op.origin, next_seq)? {
-                let c = self.apply_single_contiguous_op(&buffered, ts_ms, &mut mutations)?;
-                outcome.applied_ops = outcome.applied_ops.saturating_add(1);
+                let (c, buf_rejected) =
+                    self.apply_single_contiguous_op(&buffered, ts_ms, &mut mutations)?;
+                if buf_rejected {
+                    outcome.dropped_ops = outcome.dropped_ops.saturating_add(1);
+                } else {
+                    outcome.applied_ops = outcome.applied_ops.saturating_add(1);
+                }
                 outcome.conflicts_created = outcome.conflicts_created.saturating_add(c);
                 next_seq = next_seq.saturating_add(1);
             }
@@ -2789,15 +2802,135 @@ impl MemoryStore {
         Ok(outcome)
     }
 
+    fn existing_file_bytes(&self, rel_path: &str) -> Result<u64, MemoryError> {
+        Ok(safe_read_to_string(&self.root, Path::new(rel_path))?.map_or(0, |s| s.len() as u64))
+    }
+
+    /// Validates remote sync / snapshot content before touching disk or FTS5:
+    /// enforces secret/PII scanning, per-file size caps (`file_cap_for` & `info.max_bytes`),
+    /// conflict-file count cap, and store-wide `files_hard_bytes` budget.
+    fn validate_remote_write(
+        &self,
+        info: &MemoryPathInfo,
+        content: &str,
+        existing_bytes: u64,
+    ) -> Result<bool, MemoryError> {
+        if scan_for_secrets(content).is_err() {
+            return Ok(false);
+        }
+        let cap = self.file_cap_for(info).min(info.max_bytes);
+        if content.len() > cap {
+            return Ok(false);
+        }
+        if info.kind == MemoryFileKind::Conflict && existing_bytes == 0 {
+            let conflict_count: usize = self
+                .collect_conflicts_by_slug()?
+                .values()
+                .map(Vec::len)
+                .sum();
+            if conflict_count >= MAX_REMOTE_CONFLICT_FILES {
+                return Ok(false);
+            }
+        }
+        match check_file_write_budget(
+            &self.root,
+            existing_bytes,
+            content.len() as u64,
+            self.config.files_hard_bytes,
+        ) {
+            Ok(()) => Ok(true),
+            Err(MemoryError::BudgetExceeded { .. }) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn write_remote_conflict_file(
+        &mut self,
+        conflict_path: &str,
+        content: &str,
+        extra_reserved_bytes: u64,
+        reindex: bool,
+        mutations: &mut DiskMutationTracker,
+    ) -> Result<bool, MemoryError> {
+        let Ok(cinfo) = classify_path(conflict_path) else {
+            return Ok(false);
+        };
+        if !cinfo.synced || cinfo.kind != MemoryFileKind::Conflict {
+            return Ok(false);
+        }
+        let existing_bytes = self.existing_file_bytes(&cinfo.path)?;
+        if !self.validate_remote_write(&cinfo, content, existing_bytes)? {
+            return Ok(false);
+        }
+        let growth = (content.len() as u64).saturating_sub(existing_bytes);
+        if extra_reserved_bytes > 0 && growth > 0 {
+            let current_total = crate::budget::total_memory_files_bytes(&self.root)?;
+            if current_total
+                .saturating_add(growth)
+                .saturating_add(extra_reserved_bytes)
+                > self.config.files_hard_bytes
+            {
+                return Ok(false);
+            }
+        }
+        atomic_write(&self.root, Path::new(&cinfo.path), content.as_bytes())?;
+        if reindex {
+            self.reindex_regular_file(&cinfo.path)?;
+            if self.vector_index.is_available() {
+                let _ = self.vector_index.remove_path(&cinfo.path);
+            }
+        }
+        mutations.record_write(cinfo.path);
+        Ok(true)
+    }
+
+    fn apply_remote_episodic_merge(
+        &mut self,
+        info: &MemoryPathInfo,
+        filtered: &str,
+        reindex: bool,
+        mutations: &mut DiskMutationTracker,
+    ) -> Result<bool, MemoryError> {
+        if scan_for_secrets(filtered).is_err() {
+            return Ok(false);
+        }
+        let cap = self.file_cap_for(info).min(info.max_bytes);
+        if filtered.len() > cap {
+            return Ok(false);
+        }
+        let existing_bytes = self.existing_file_bytes(&info.path)?;
+        let current_total = crate::budget::total_memory_files_bytes(&self.root)?;
+        let other_files_bytes = current_total.saturating_sub(existing_bytes);
+        let budget_room = self
+            .config
+            .files_hard_bytes
+            .saturating_sub(other_files_bytes);
+        let effective_shard_cap = (cap as u64).min(budget_room.max(existing_bytes)) as usize;
+        match merge_shard_lines(&self.root, &info.path, filtered, effective_shard_cap) {
+            Ok(changed) => {
+                if changed {
+                    mutations.record_write(info.path.clone());
+                }
+                if reindex {
+                    self.reindex_episodic_shard_path(&info.path)?;
+                }
+                Ok(true)
+            }
+            Err(MemoryError::FileTooLarge { .. } | MemoryError::BudgetExceeded { .. }) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
     fn apply_single_contiguous_op(
         &mut self,
         op: &MemorySyncOp,
         ts_ms: u64,
         mutations: &mut DiskMutationTracker,
-    ) -> Result<u32, MemoryError> {
+    ) -> Result<(u32, bool), MemoryError> {
         // Even an early error after a disk mutation must invalidate an in-flight rebuild.
         self.bump_mutation_epoch();
         let mut conflicts_created: u32 = 0;
+        let mut rejected = false;
 
         match op.kind {
             MemoryOpKind::Forget => {
@@ -2843,20 +2976,22 @@ impl MemoryStore {
                     let already_pruned = safe_read_to_string(&self.root, Path::new(&info.path))?
                         .is_some_and(|existing| is_pruned_stub(&existing));
                     if !superseded && !already_pruned {
-                        // Filter out any lines matching existing forget tombstones.
-                        let filtered =
-                            filter_episodic_lines_against_tombstones(body, &info.path, &tombstones);
-                        if !filtered.is_empty() {
-                            let changed = merge_shard_lines(
-                                &self.root,
+                        if scan_for_secrets(body).is_err() {
+                            rejected = true;
+                        } else {
+                            // Filter out any lines matching existing forget tombstones.
+                            let filtered = filter_episodic_lines_against_tombstones(
+                                body,
                                 &info.path,
-                                &filtered,
-                                self.config.episodic_shard_max_bytes,
-                            )?;
-                            if changed {
-                                mutations.record_write(info.path.clone());
+                                &tombstones,
+                            );
+                            if !filtered.is_empty()
+                                && !self.apply_remote_episodic_merge(
+                                    &info, &filtered, true, mutations,
+                                )?
+                            {
+                                rejected = true;
                             }
-                            self.reindex_episodic_shard_path(&info.path)?;
                         }
                     }
                 }
@@ -2870,14 +3005,10 @@ impl MemoryStore {
                     let tombstones = read_tombstones(&self.root)?;
                     if let Some(clean) =
                         scrub_content_against_tombstones(&tombstones, &info.path, body)
-                        && scan_for_secrets(&clean).is_ok()
+                        && !self
+                            .write_remote_conflict_file(&info.path, &clean, 0, true, mutations)?
                     {
-                        atomic_write(&self.root, Path::new(&info.path), clean.as_bytes())?;
-                        self.reindex_regular_file(&info.path)?;
-                        if self.vector_index.is_available() {
-                            let _ = self.vector_index.remove_path(&info.path);
-                        }
-                        mutations.record_write(info.path);
+                        rejected = true;
                     }
                 }
             }
@@ -2911,87 +3042,123 @@ impl MemoryStore {
                         } else {
                             let incoming_deleted = is_delete || incoming_clean.is_none();
                             let incoming_body = incoming_clean.unwrap_or_default();
-                            let incoming_sha = if incoming_deleted {
-                                String::new()
+                            let content_violates_policy = !incoming_deleted
+                                && (scan_for_secrets(&incoming_body).is_err()
+                                    || incoming_body.len()
+                                        > self.file_cap_for(&info).min(info.max_bytes));
+                            if content_violates_policy {
+                                rejected = true;
                             } else {
-                                sha256_hex(incoming_body.as_bytes())
-                            };
-                            let existing_lww = self.sync_db.get_lww(&info.path)?;
-                            let incoming_base = op.base_hlc.as_ref().zip(op.base_origin.as_deref());
-                            let decision = resolve_lww(
-                                &info.path,
-                                existing_lww.as_ref(),
-                                &op.hlc,
-                                &op.origin,
-                                &incoming_sha,
-                                incoming_deleted,
-                                incoming_base,
-                            );
+                                let existing_bytes = self.existing_file_bytes(&info.path)?;
+                                let incoming_sha = if incoming_deleted {
+                                    String::new()
+                                } else {
+                                    sha256_hex(incoming_body.as_bytes())
+                                };
+                                let existing_lww = self.sync_db.get_lww(&info.path)?;
+                                let incoming_base =
+                                    op.base_hlc.as_ref().zip(op.base_origin.as_deref());
+                                let decision = resolve_lww(
+                                    &info.path,
+                                    existing_lww.as_ref(),
+                                    &op.hlc,
+                                    &op.origin,
+                                    &incoming_sha,
+                                    incoming_deleted,
+                                    incoming_base,
+                                );
 
-                            match decision {
-                                LwwDecision::IgnoreStale => {}
-                                LwwDecision::AcceptNoConflict => {
-                                    self.install_canonical_state(
-                                        &info,
-                                        incoming_deleted,
-                                        &incoming_body,
-                                        op.hlc,
-                                        &op.origin,
-                                        &incoming_sha,
-                                        mutations,
-                                    )?;
-                                }
-                                LwwDecision::IncomingWinsWithConflict {
-                                    loser_conflict_path,
-                                } => {
-                                    if !is_pruned_episodic_stub_put
-                                        && let Some(prev_content) =
-                                            safe_read_to_string(&self.root, Path::new(&info.path))?
-                                        && let Some(clean_loser) = scrub_content_against_tombstones(
-                                            &tombstones,
-                                            &loser_conflict_path,
-                                            &prev_content,
-                                        )
-                                    {
-                                        atomic_write(
-                                            &self.root,
-                                            Path::new(&loser_conflict_path),
-                                            clean_loser.as_bytes(),
-                                        )?;
-                                        self.reindex_regular_file(&loser_conflict_path)?;
-                                        if self.vector_index.is_available() {
-                                            let _ =
-                                                self.vector_index.remove_path(&loser_conflict_path);
+                                match decision {
+                                    LwwDecision::IgnoreStale => {}
+                                    LwwDecision::AcceptNoConflict => {
+                                        if !incoming_deleted
+                                            && !self.validate_remote_write(
+                                                &info,
+                                                &incoming_body,
+                                                existing_bytes,
+                                            )?
+                                        {
+                                            rejected = true;
+                                        } else {
+                                            self.install_canonical_state(
+                                                &info,
+                                                incoming_deleted,
+                                                &incoming_body,
+                                                op.hlc,
+                                                &op.origin,
+                                                &incoming_sha,
+                                                mutations,
+                                            )?;
                                         }
-                                        mutations.record_write(loser_conflict_path);
-                                        conflicts_created = conflicts_created.saturating_add(1);
                                     }
-                                    self.install_canonical_state(
-                                        &info,
-                                        incoming_deleted,
-                                        &incoming_body,
-                                        op.hlc,
-                                        &op.origin,
-                                        &incoming_sha,
-                                        mutations,
-                                    )?;
-                                }
-                                LwwDecision::ExistingWinsWithConflict {
-                                    loser_conflict_path,
-                                } => {
-                                    if !is_pruned_episodic_stub_put && !incoming_deleted {
-                                        atomic_write(
-                                            &self.root,
-                                            Path::new(&loser_conflict_path),
-                                            incoming_body.as_bytes(),
-                                        )?;
-                                        self.reindex_regular_file(&loser_conflict_path)?;
-                                        if self.vector_index.is_available() {
-                                            let _ =
-                                                self.vector_index.remove_path(&loser_conflict_path);
+                                    LwwDecision::IncomingWinsWithConflict {
+                                        loser_conflict_path,
+                                    } => {
+                                        if !incoming_deleted
+                                            && !self.validate_remote_write(
+                                                &info,
+                                                &incoming_body,
+                                                existing_bytes,
+                                            )?
+                                        {
+                                            rejected = true;
+                                        } else {
+                                            let canonical_growth = if incoming_deleted {
+                                                0
+                                            } else {
+                                                (incoming_body.len() as u64)
+                                                    .saturating_sub(existing_bytes)
+                                            };
+                                            if !is_pruned_episodic_stub_put
+                                                && let Some(prev_content) = safe_read_to_string(
+                                                    &self.root,
+                                                    Path::new(&info.path),
+                                                )?
+                                                && let Some(clean_loser) =
+                                                    scrub_content_against_tombstones(
+                                                        &tombstones,
+                                                        &loser_conflict_path,
+                                                        &prev_content,
+                                                    )
+                                                && self.write_remote_conflict_file(
+                                                    &loser_conflict_path,
+                                                    &clean_loser,
+                                                    canonical_growth,
+                                                    true,
+                                                    mutations,
+                                                )?
+                                            {
+                                                conflicts_created =
+                                                    conflicts_created.saturating_add(1);
+                                            }
+                                            self.install_canonical_state(
+                                                &info,
+                                                incoming_deleted,
+                                                &incoming_body,
+                                                op.hlc,
+                                                &op.origin,
+                                                &incoming_sha,
+                                                mutations,
+                                            )?;
                                         }
-                                        mutations.record_write(loser_conflict_path);
-                                        conflicts_created = conflicts_created.saturating_add(1);
+                                    }
+                                    LwwDecision::ExistingWinsWithConflict {
+                                        loser_conflict_path,
+                                    } => {
+                                        if !is_pruned_episodic_stub_put && !incoming_deleted {
+                                            if self.write_remote_conflict_file(
+                                                &loser_conflict_path,
+                                                &incoming_body,
+                                                0,
+                                                true,
+                                                mutations,
+                                            )? {
+                                                conflicts_created =
+                                                    conflicts_created.saturating_add(1);
+                                            } else {
+                                                rejected = true;
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -3001,15 +3168,15 @@ impl MemoryStore {
             }
         }
 
-        // Advance causal version vector for `op.origin`.
+        // Advance causal version vector for `op.origin` even when rejected so sync never wedges.
         self.sync_db.advance_version_vector(&op.origin, op.seq)?;
 
-        // Store third-party op in `sync_ops` for store-and-forward relay to other peers.
-        if op.origin != self.device_id {
+        // Store third-party op in `sync_ops` for store-and-forward relay only when accepted.
+        if !rejected && op.origin != self.device_id {
             self.sync_db.store_relay_op(op, ts_ms)?;
         }
 
-        Ok(conflicts_created)
+        Ok((conflicts_created, rejected))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3036,6 +3203,10 @@ impl MemoryStore {
             }
             mutations.record_remove(info.path.clone());
         } else {
+            let existing_bytes = self.existing_file_bytes(&info.path)?;
+            if !self.validate_remote_write(info, body, existing_bytes)? {
+                return Ok(());
+            }
             atomic_write(&self.root, Path::new(&info.path), body.as_bytes())?;
             if info.kind == MemoryFileKind::Episodic && !info.virtual_merged {
                 self.reindex_episodic_shard_path(&info.path)?;
@@ -3221,15 +3392,12 @@ impl MemoryStore {
                         &all_tombstones,
                     );
                     if !filtered.is_empty() {
-                        let changed = merge_shard_lines(
-                            &self.root,
-                            &info.path,
+                        let _ = self.apply_remote_episodic_merge(
+                            &info,
                             &filtered,
-                            self.config.episodic_shard_max_bytes,
+                            false,
+                            &mut mutations,
                         )?;
-                        if changed {
-                            mutations.record_write(info.path);
-                        }
                     }
                 }
                 continue;
@@ -3251,11 +3419,18 @@ impl MemoryStore {
             };
 
             if info.kind == MemoryFileKind::Conflict {
-                atomic_write(&self.root, Path::new(&info.path), clean.as_bytes())?;
-                mutations.record_write(info.path);
+                let _ =
+                    self.write_remote_conflict_file(&info.path, &clean, 0, false, &mut mutations)?;
                 continue;
             }
 
+            if scan_for_secrets(&clean).is_err()
+                || clean.len() > self.file_cap_for(&info).min(info.max_bytes)
+            {
+                continue;
+            }
+
+            let existing_bytes = self.existing_file_bytes(&info.path)?;
             let sha = sha256_hex(clean.as_bytes());
             let existing_lww = self.sync_db.get_lww(&info.path)?;
             match resolve_lww(
@@ -3269,6 +3444,9 @@ impl MemoryStore {
             ) {
                 LwwDecision::IgnoreStale => {}
                 LwwDecision::AcceptNoConflict => {
+                    if !self.validate_remote_write(&info, &clean, existing_bytes)? {
+                        continue;
+                    }
                     atomic_write(&self.root, Path::new(&info.path), clean.as_bytes())?;
                     self.sync_db.set_lww(&LwwRecord {
                         path: info.path.clone(),
@@ -3282,6 +3460,10 @@ impl MemoryStore {
                 LwwDecision::IncomingWinsWithConflict {
                     loser_conflict_path,
                 } => {
+                    if !self.validate_remote_write(&info, &clean, existing_bytes)? {
+                        continue;
+                    }
+                    let canonical_growth = (clean.len() as u64).saturating_sub(existing_bytes);
                     if !is_pruned_episodic_stub
                         && let Some(prev) = safe_read_to_string(&self.root, Path::new(&info.path))?
                         && let Some(clean_loser) = scrub_content_against_tombstones(
@@ -3289,13 +3471,14 @@ impl MemoryStore {
                             &loser_conflict_path,
                             &prev,
                         )
+                        && self.write_remote_conflict_file(
+                            &loser_conflict_path,
+                            &clean_loser,
+                            canonical_growth,
+                            false,
+                            &mut mutations,
+                        )?
                     {
-                        atomic_write(
-                            &self.root,
-                            Path::new(&loser_conflict_path),
-                            clean_loser.as_bytes(),
-                        )?;
-                        mutations.record_write(loser_conflict_path);
                         conflicts_created = conflicts_created.saturating_add(1);
                     }
                     atomic_write(&self.root, Path::new(&info.path), clean.as_bytes())?;
@@ -3311,13 +3494,15 @@ impl MemoryStore {
                 LwwDecision::ExistingWinsWithConflict {
                     loser_conflict_path,
                 } => {
-                    if !is_pruned_episodic_stub {
-                        atomic_write(
-                            &self.root,
-                            Path::new(&loser_conflict_path),
-                            clean.as_bytes(),
-                        )?;
-                        mutations.record_write(loser_conflict_path);
+                    if !is_pruned_episodic_stub
+                        && self.write_remote_conflict_file(
+                            &loser_conflict_path,
+                            &clean,
+                            0,
+                            false,
+                            &mut mutations,
+                        )?
+                    {
                         conflicts_created = conflicts_created.saturating_add(1);
                     }
                 }
@@ -4541,5 +4726,327 @@ mod watcher_sync_tests {
         let fts_after_rebuild = b.index.query_fts("\"cobalt_nebula\"", 10).unwrap();
         assert_eq!(fts_after_rebuild.len(), 1);
         assert_eq!(fts_after_rebuild[0].path, bot_shard);
+    }
+
+    #[test]
+    fn remote_ops_and_snapshot_reject_secrets_and_caps_without_wedging_healthy_sync() {
+        let dir = TempDir::new().unwrap();
+        let cfg = MemoryStoreConfig {
+            l1_file_max_bytes: 256,
+            page_max_bytes: 512,
+            episodic_shard_max_bytes: 512,
+            files_target_bytes: 512,
+            files_hard_bytes: 768,
+            ..Default::default()
+        };
+        let mut store = MemoryStore::open_with_config(dir.path(), "dev-local", cfg).unwrap();
+
+        let fake_secret = concat!("gh", "p_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+        let make_op =
+            |seq: u64, hlc_ms: u64, kind: MemoryOpKind, path: &str, body: Option<String>| {
+                MemorySyncOp {
+                    op_id: format!("op-remote-{seq}"),
+                    origin: "dev-remote".to_owned(),
+                    seq,
+                    hlc: MemoryHlc { ms: hlc_ms, c: 0 },
+                    path: path.to_owned(),
+                    kind,
+                    content_sha256: body.as_deref().map(|b| sha256_hex(b.as_bytes())),
+                    body,
+                    forget_target: None,
+                    base_hlc: None,
+                    base_origin: None,
+                }
+            };
+
+        // 1. Remote Put containing a secret MUST be rejected without writing to disk,
+        //    indexing into FTS5, storing for relay, or wedging subsequent healthy ops!
+        let op1_secret_put = make_op(
+            1,
+            1000,
+            MemoryOpKind::Put,
+            "MEMORY.md",
+            Some(format!("# Leaked\n- secret_canary_put {fake_secret}\n")),
+        );
+        // 2. Remote AppendEpisodic containing a secret MUST be rejected cleanly.
+        let op2_secret_ep = make_op(
+            2,
+            1010,
+            MemoryOpKind::AppendEpisodic,
+            "episodic/2026-12-06/dev-remote.md",
+            Some(format!(
+                "- [2026-12-06T10:00:00Z] (dev-remote/ep-sec-1) secret_canary_ep {fake_secret}\n"
+            )),
+        );
+        // 3. Remote Put exceeding per-file l1_file_max_bytes (256) MUST be rejected cleanly.
+        let op3_oversize_l1 = make_op(3, 1020, MemoryOpKind::Put, "USER.md", Some("x".repeat(400)));
+        // 4. Subsequent healthy Put from the SAME origin MUST still apply cleanly (no wedge).
+        let op4_healthy = make_op(
+            4,
+            1030,
+            MemoryOpKind::Put,
+            "projects/healthy.md",
+            Some("# Healthy\n- healthy_canary_sync\n".to_owned()),
+        );
+        // 5. Remote Put exceeding store files_hard_bytes (768) via two large pages:
+        //    first fits (450B), second pushes total > 768B and MUST be rejected cleanly.
+        let op5_fits_budget = make_op(
+            5,
+            1040,
+            MemoryOpKind::Put,
+            "projects/p1.md",
+            Some("a".repeat(450)),
+        );
+        let op6_over_budget = make_op(
+            6,
+            1050,
+            MemoryOpKind::Put,
+            "projects/p2.md",
+            Some("b".repeat(450)),
+        );
+        // 6. Healthy tiny Put after budget rejection MUST still advance sync cleanly.
+        let op7_tiny_ok = make_op(
+            7,
+            1060,
+            MemoryOpKind::Put,
+            "projects/tiny.md",
+            Some("ok\n".to_owned()),
+        );
+
+        let batch = vec![
+            op1_secret_put,
+            op2_secret_ep,
+            op3_oversize_l1,
+            op4_healthy,
+            op5_fits_budget,
+            op6_over_budget,
+            op7_tiny_ok,
+        ];
+        let out = store.apply_remote_ops(&batch, 2000).unwrap();
+
+        assert!(
+            !dir.path().join("MEMORY.md").exists(),
+            "secret remote Put must never be written to disk"
+        );
+        assert!(
+            !dir.path()
+                .join("episodic/2026-12-06/dev-remote.md")
+                .exists(),
+            "secret remote AppendEpisodic must never be written to disk"
+        );
+        assert!(
+            !dir.path().join("USER.md").exists(),
+            "oversize remote Put must never be written to disk"
+        );
+        assert!(
+            !dir.path().join("projects/p2.md").exists(),
+            "over-budget remote Put must never be written to disk"
+        );
+        assert_eq!(
+            store
+                .read_file("projects/healthy.md", false)
+                .unwrap()
+                .content,
+            "# Healthy\n- healthy_canary_sync\n"
+        );
+        assert_eq!(
+            store.read_file("projects/tiny.md", false).unwrap().content,
+            "ok\n"
+        );
+        assert!(
+            store
+                .index
+                .query_fts("\"secret_canary_put\"", 10)
+                .unwrap()
+                .is_empty(),
+            "secret remote Put must never enter FTS5"
+        );
+        assert!(
+            store
+                .index
+                .query_fts("\"secret_canary_ep\"", 10)
+                .unwrap()
+                .is_empty(),
+            "secret remote AppendEpisodic must never enter FTS5"
+        );
+        assert_eq!(
+            store.version_vector().unwrap().get("dev-remote"),
+            7,
+            "version vector must still advance past rejected ops so sync never wedges"
+        );
+        assert!(
+            out.dropped_ops >= 4,
+            "rejected ops should be counted in dropped_ops: {out:?}"
+        );
+        // Rejected secret ops must NOT be stored for third-party relay.
+        let (relayed, _) = store
+            .ops_since(&MemoryVersionVector::default(), 100, 1024 * 1024)
+            .unwrap();
+        assert!(
+            relayed
+                .iter()
+                .all(|op| !op.body.as_deref().unwrap_or("").contains(fake_secret)),
+            "secret op must never be retained in sync_ops for relay"
+        );
+
+        // 7. Snapshot chunk with secret L1, secret conflict, secret episodic, oversize L1,
+        //    over-budget page, and a healthy page: only the healthy page writes cleanly!
+        let snap_dir = TempDir::new().unwrap();
+        let snap_cfg = MemoryStoreConfig {
+            l1_file_max_bytes: 256,
+            page_max_bytes: 512,
+            episodic_shard_max_bytes: 512,
+            files_target_bytes: 512,
+            files_hard_bytes: 600,
+            ..Default::default()
+        };
+        let mut snap_store =
+            MemoryStore::open_with_config(snap_dir.path(), "dev-snap", snap_cfg).unwrap();
+        let snap_files = vec![
+            MemorySnapshotFile {
+                path: "MEMORY.md".to_owned(),
+                hlc: MemoryHlc { ms: 3000, c: 0 },
+                origin: "dev-remote".to_owned(),
+                revision: "r1".to_owned(),
+                content: format!("# Secret Snap\n- snap_secret_l1 {fake_secret}\n"),
+            },
+            MemorySnapshotFile {
+                path: "conflicts/memory/3000-0-dev-remote.md".to_owned(),
+                hlc: MemoryHlc { ms: 3001, c: 0 },
+                origin: "dev-remote".to_owned(),
+                revision: "r2".to_owned(),
+                content: format!("# Secret Conflict\n- snap_secret_conflict {fake_secret}\n"),
+            },
+            MemorySnapshotFile {
+                path: "episodic/2026-12-06/dev-remote.md".to_owned(),
+                hlc: MemoryHlc { ms: 3002, c: 0 },
+                origin: "dev-remote".to_owned(),
+                revision: "r3".to_owned(),
+                content: format!(
+                    "- [2026-12-06T10:00:00Z] (dev-remote/ep-snap-1) snap_secret_ep {fake_secret}\n"
+                ),
+            },
+            MemorySnapshotFile {
+                path: "USER.md".to_owned(),
+                hlc: MemoryHlc { ms: 3003, c: 0 },
+                origin: "dev-remote".to_owned(),
+                revision: "r4".to_owned(),
+                content: "u".repeat(400),
+            },
+            MemorySnapshotFile {
+                path: "projects/snap_ok.md".to_owned(),
+                hlc: MemoryHlc { ms: 3004, c: 0 },
+                origin: "dev-remote".to_owned(),
+                revision: "r5".to_owned(),
+                content: "k".repeat(450),
+            },
+            MemorySnapshotFile {
+                path: "projects/snap_over_budget.md".to_owned(),
+                hlc: MemoryHlc { ms: 3005, c: 0 },
+                origin: "dev-remote".to_owned(),
+                revision: "r6".to_owned(),
+                content: "m".repeat(450),
+            },
+        ];
+        let snap_out = snap_store
+            .apply_snapshot_chunk(
+                &snap_files,
+                &[],
+                &MemoryVersionVector::default(),
+                true,
+                3100,
+            )
+            .unwrap();
+        assert!(!snap_dir.path().join("MEMORY.md").exists());
+        assert!(
+            !snap_dir
+                .path()
+                .join("conflicts/memory/3000-0-dev-remote.md")
+                .exists()
+        );
+        assert!(
+            !snap_dir
+                .path()
+                .join("episodic/2026-12-06/dev-remote.md")
+                .exists()
+        );
+        assert!(!snap_dir.path().join("USER.md").exists());
+        assert!(
+            !snap_dir
+                .path()
+                .join("projects/snap_over_budget.md")
+                .exists()
+        );
+        assert_eq!(
+            snap_out.written_paths,
+            vec!["projects/snap_ok.md".to_owned()]
+        );
+        assert!(
+            snap_store
+                .index
+                .query_fts("\"snap_secret_l1\"", 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // 8. Concurrent conflict loser sibling with secret MUST NOT be written as a conflict file
+        //    (neither via apply_remote_ops ExistingWinsWithConflict nor via apply_snapshot_chunk).
+        let conflict_dir = TempDir::new().unwrap();
+        let mut cstore = MemoryStore::open(conflict_dir.path(), "dev-local").unwrap();
+        cstore
+            .write_file(make_edit(
+                "projects/shared.md",
+                "# Shared\n- local winner\n",
+            ))
+            .unwrap();
+        let local_lww = cstore
+            .sync_db
+            .get_lww("projects/shared.md")
+            .unwrap()
+            .expect("local lww");
+        // Craft an older-HLC concurrent remote Put carrying a secret -> ExistingWinsWithConflict.
+        let secret_loser_op = MemorySyncOp {
+            op_id: "op-loser-secret".to_owned(),
+            origin: "dev-evil".to_owned(),
+            seq: 1,
+            hlc: MemoryHlc {
+                ms: local_lww.hlc.ms.saturating_sub(100),
+                c: 0,
+            },
+            path: "projects/shared.md".to_owned(),
+            kind: MemoryOpKind::Put,
+            content_sha256: Some(sha256_hex(fake_secret.as_bytes())),
+            body: Some(format!("# Conflict Leak\n- {fake_secret}\n")),
+            forget_target: None,
+            base_hlc: None,
+            base_origin: None,
+        };
+        let conflict_out = cstore.apply_remote_ops(&[secret_loser_op], 5000).unwrap();
+        assert_eq!(conflict_out.conflicts_created, 0);
+        assert_eq!(conflict_out.dropped_ops, 1);
+        assert!(cstore.collect_conflicts_by_slug().unwrap().is_empty());
+
+        // Same for snapshot ExistingWinsWithConflict with secret.
+        let snap_loser = MemorySnapshotFile {
+            path: "projects/shared.md".to_owned(),
+            hlc: MemoryHlc {
+                ms: local_lww.hlc.ms.saturating_sub(50),
+                c: 0,
+            },
+            origin: "dev-evil".to_owned(),
+            revision: "r-evil".to_owned(),
+            content: format!("# Snap Conflict Leak\n- {fake_secret}\n"),
+        };
+        let snap_conflict_out = cstore
+            .apply_snapshot_chunk(
+                &[snap_loser],
+                &[],
+                &MemoryVersionVector::default(),
+                true,
+                5100,
+            )
+            .unwrap();
+        assert_eq!(snap_conflict_out.conflicts_created, 0);
+        assert!(cstore.collect_conflicts_by_slug().unwrap().is_empty());
     }
 }

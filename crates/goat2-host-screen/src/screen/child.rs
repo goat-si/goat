@@ -681,6 +681,20 @@ pub struct ScreenChild {
     site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
 }
 
+/// Per-run secret-vault policy enforced structurally at the host screen-cell dispatch boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SecretVaultPolicy {
+    /// Normal authenticated agent turns: allow host-managed secret requests when configured.
+    #[default]
+    Allowed,
+    /// Direct CLI REPL sessions: refuse all secret-vault autofill calls regardless of global
+    /// `SecretRequests` state or guest property obfuscation.
+    Disabled {
+        /// Hands-free delegation guidance returned in `error.nextStep`.
+        next_step: &'static str,
+    },
+}
+
 pub struct CellRequest<'a> {
     pub run_id: &'a str,
     pub turn_id: &'a str,
@@ -1392,6 +1406,37 @@ impl ScreenChild {
         tab_port: Option<std::sync::Arc<dyn super::relay::TabPort>>,
         cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
         secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
+        bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
+        landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
+        images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
+        actions: std::sync::Arc<std::sync::Mutex<super::supervisor::CellActions>>,
+    ) -> Result<ChildRunOutput, ChildError> {
+        self.run_with_engine_and_secret_policy(
+            request,
+            thread,
+            engine,
+            tab_port,
+            cursor_phases,
+            secret_requests,
+            SecretVaultPolicy::Allowed,
+            bindings,
+            landed,
+            images,
+            actions,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn run_with_engine_and_secret_policy(
+        &mut self,
+        request: CellRequest<'_>,
+        thread: &str,
+        engine: Option<std::sync::Arc<dyn super::app_port::AppEngine>>,
+        tab_port: Option<std::sync::Arc<dyn super::relay::TabPort>>,
+        cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
+        secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
+        secret_policy: SecretVaultPolicy,
         bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
         landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
         images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
@@ -2138,6 +2183,44 @@ impl ScreenChild {
                                                 "effectStarted": false,
                                                 "nothingSent": true
                                             }
+                                        }),
+                                    )
+                                    .await?;
+                                    continue;
+                                }
+
+                                // Structural zero-vault enforcement for direct CLI REPL runs:
+                                // refuse every secret-vault/credential-autofill method at dispatch
+                                // regardless of global `secret_requests` state or JS obfuscation.
+                                if let SecretVaultPolicy::Disabled { next_step } = secret_policy
+                                    && matches!(
+                                        method_name,
+                                        "tab_fill_secret"
+                                            | "tab_fill_login"
+                                            | "tab_fill_card"
+                                            | "tab_fill_one_time_code"
+                                    )
+                                {
+                                    let err_obj = json!({
+                                        "code": "secret_vault_unavailable",
+                                        "message": "Secret-vault and credential-autofill APIs are unavailable in direct CLI REPL sessions.",
+                                        "effectStarted": false,
+                                        "nothingSent": true,
+                                        "nextStep": next_step,
+                                    });
+                                    record_screen_call(
+                                        &actions,
+                                        &frame,
+                                        &json!({"error": err_obj}),
+                                        call_started,
+                                    );
+                                    send_frame(
+                                        input,
+                                        &json!({
+                                            "t": "reply",
+                                            "cellId": cell_id,
+                                            "callId": frame["callId"],
+                                            "error": err_obj,
                                         }),
                                     )
                                     .await?;

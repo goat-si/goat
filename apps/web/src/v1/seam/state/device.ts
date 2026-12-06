@@ -19,6 +19,7 @@ import type {
   DeviceShutdownInput,
   EnvironmentId,
 } from "@goat/contracts";
+import type { DeviceSettings } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -45,7 +46,7 @@ export interface DeviceEraseInput {
   readonly deviceId: DeviceId;
 }
 
-export interface DeviceConfigureRequest extends DeviceConfigureInput {
+export interface DeviceConfigureRequest extends DeviceConfigureInput, Partial<DeviceSettings> {
   readonly enableDeviceSupport?: boolean;
   readonly enableAgentDeviceAccess?: boolean;
   readonly projectAgentAccess?: Readonly<Record<string, boolean | null>>;
@@ -53,6 +54,12 @@ export interface DeviceConfigureRequest extends DeviceConfigureInput {
 
 const EMPTY_PROJECT_OVERRIDES: Readonly<Record<string, boolean>> = Object.freeze({});
 const NOOP_UNSUB = () => () => {};
+
+/** Read the opt-in sensitive-app blocking flag carried on `DeviceServiceState` (defaults to false). */
+export function readBlockSensitiveApps(state: DeviceServiceState): boolean {
+  const raw = (state as { readonly blockSensitiveApps?: unknown }).blockSensitiveApps;
+  return raw === true;
+}
 
 /** Read the host-persisted per-project agent access override map carried on `DeviceServiceState`. */
 export function readProjectAgentAccess(
@@ -383,6 +390,7 @@ export async function deviceList(
     body: {
       ...(input.inspectOnly !== undefined ? { inspectOnly: input.inspectOnly } : {}),
       ...(input.retryHostId !== undefined ? { retryHostId: input.retryHostId } : {}),
+      ...(input.updateTool !== undefined ? { updateTool: input.updateTool } : {}),
     },
   });
   if (environmentId !== undefined) storeForEnvironment(environmentId).applyState(state);
@@ -406,6 +414,9 @@ export async function deviceConfigure(
         : {}),
       ...(input.projectAgentAccess !== undefined
         ? { projectAgentAccess: input.projectAgentAccess }
+        : {}),
+      ...(input.blockSensitiveApps !== undefined
+        ? { blockSensitiveApps: input.blockSensitiveApps }
         : {}),
     },
   });

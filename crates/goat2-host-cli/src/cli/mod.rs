@@ -83,6 +83,9 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
     let parsed = match args::parse(argv) {
         Ok(parsed) => parsed,
         Err(err) => {
+            if err.exit_code == Some(domains::repl_cmd::EXIT_REPL_USAGE_OR_HOST) {
+                return domains::repl_cmd::format_parse_error(&err.code, &err.message, err.json);
+            }
             let outcome = CliOutcome::error(err.code, err.message);
             return output::format_outcome(&outcome, None, err.json);
         }
@@ -110,6 +113,13 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         };
     }
 
+    if matches!(
+        parsed.command,
+        args::CliCommand::Repl(args::ReplCommand::Guide)
+    ) {
+        return domains::repl_cmd::execute_guide(parsed.json);
+    }
+
     let data_dir = match crate::config::resolve_data_dir(parsed.data_dir) {
         Ok(dir) => dir,
         Err(err) => {
@@ -120,6 +130,10 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
 
     if let args::CliCommand::Auth(auth_cmd) = &parsed.command {
         return domains::auth_cmd::execute_output(&data_dir, auth_cmd, parsed.json);
+    }
+
+    if let args::CliCommand::Repl(repl_cmd) = &parsed.command {
+        return domains::repl_cmd::execute_output(&data_dir, repl_cmd, parsed.json).await;
     }
 
     let outcome = match &parsed.command {

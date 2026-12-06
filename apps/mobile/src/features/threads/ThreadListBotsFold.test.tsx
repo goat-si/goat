@@ -52,6 +52,13 @@ vi.mock("../../state/threads", async () => {
   };
 });
 
+vi.mock("../goat-bot/GoatBotFace", () => ({
+  GoatBotFace: () => <span data-face="main" />,
+  GoatBotFaceAvatar: (props: { emoji?: string }) => <span data-face="member">{props.emoji}</span>,
+}));
+const roster = vi.hoisted(() => ({ bots: [] as Array<Record<string, unknown>> }));
+vi.mock("../goat-bot/useMobileBotRoster", () => ({ useMobileBotRoster: () => ({ listedBots: roster.bots }) }));
+
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { environmentThreadShells } from "../../state/threads";
 import { ThreadListBotsFold } from "./ThreadListBotsFold";
@@ -103,6 +110,7 @@ beforeEach(() => {
   root = createRoot(container);
   registry = AtomRegistry.make();
   onSelectThread.mockReset();
+  roster.bots = [];
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -129,6 +137,56 @@ const rows = () =>
 const rowLabels = () => rows().map((row) => row.getAttribute("aria-label"));
 
 describe("ThreadListBotsFold", () => {
+  it("caps the running dots at eight", () => {
+    render(Array.from({ length: 10 }, (_, index) => thread(`dot-${index}`, "coding")));
+    expect(header()?.querySelectorAll(".bg-status-online")).toHaveLength(8);
+  });
+  it("shows the dispatching member face and name, with a borderless header", () => {
+    roster.bots = [
+      { botId: "main", role: "main", name: "Chief", environmentId, sessionThreadId: "thr_main" },
+      { botId: "member", role: "member", name: "Mina", avatar: "🐐", environmentId, sessionThreadId: "thr_member" },
+    ];
+    const work = thread("a", "coding", { machine: "Mini" });
+    render([{ ...work, source: { ...work.source, botId: "member" } }, thread("b", "coding")]);
+    expect(header()?.parentElement?.className).not.toMatch(/border|rounded/);
+    act(() => header()?.click());
+    expect(container.querySelector('[data-face="member"]')?.textContent).toBe("🐐");
+    expect(container.querySelector('[data-face="main"]')).not.toBeNull();
+    expect(container.textContent).toContain("Mina · Mini");
+    expect(container.textContent).toContain("Chief");
+    expect(rowLabels()).toEqual(["Title a, Mina, on Mini, running", "Title b, Chief, running"]);
+  });
+
+  it("removes archived work immediately during its hold", () => {
+    vi.useFakeTimers();
+    try {
+      const coding = thread("a", "coding");
+      render([coding]);
+      publish([{ ...coding, source: { ...coding.source, activeRunId: null } }]);
+      expect(header()).not.toBeNull();
+      publish([{ ...coding, archivedAt: "2026-12-06T00:00:00.000Z" }]);
+      expect(header()).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+  it("keeps an expanded thread through a short run interruption", () => {
+    vi.useFakeTimers();
+    try {
+      render([thread("a", "coding")]);
+      act(() => header()?.click());
+      publish([thread("a", "coding", { running: false })]);
+      expect(header()?.getAttribute("aria-expanded")).toBe("true");
+      // The held row still counts: the header does not drop to zero between two turns.
+      expect(header()?.getAttribute("aria-label")).toBe("Bots, 1 running");
+      expect(header()?.querySelectorAll(".bg-status-online")).toHaveLength(1);
+      expect(rowLabels()).toEqual(["Title a, GOAT, running"]);
+      act(() => vi.advanceTimersByTime(2000));
+      publish([thread("a", "coding")]);
+      expect(header()?.getAttribute("aria-expanded")).toBe("true");
+      act(() => vi.advanceTimersByTime(600));
+      expect(rowLabels()).toEqual(["Title a, GOAT, running"]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("renders nothing while no bot coding thread runs", () => {
     render([thread("general", "general"), thread("plain", undefined), thread("done", "coding", { running: false })]);
     expect(container.innerHTML).toBe("");
@@ -144,7 +202,7 @@ describe("ThreadListBotsFold", () => {
 
     act(() => header()?.click());
     expect(header()?.getAttribute("aria-expanded")).toBe("true");
-    expect(rowLabels()).toEqual(["Title a, running", "Title b, running"]);
+    expect(rowLabels()).toEqual(["Title a, GOAT, running", "Title b, GOAT, running"]);
     expect(onSelectThread).not.toHaveBeenCalled();
 
     act(() => header()?.click());
@@ -165,7 +223,7 @@ describe("ThreadListBotsFold", () => {
   it("names the machine of a remote coding thread to screen readers", () => {
     render([thread("same-a", "coding", { machine: "Mac Studio" }), thread("same-b", "coding")]);
     act(() => header()?.click());
-    expect(rowLabels()).toEqual(["Title same-a, on Mac Studio, running", "Title same-b, running"]);
+    expect(rowLabels()).toEqual(["Title same-a, GOAT, on Mac Studio, running", "Title same-b, GOAT, running"]);
     expect(container.textContent).toContain("Mac Studio");
   });
 
@@ -178,28 +236,35 @@ describe("ThreadListBotsFold", () => {
     expect(onSelectThread).toHaveBeenCalledWith(coding);
   });
 
-  it("drops a thread when its run ends without touching the thread already opened", () => {
+  it("drops a thread after the hold without touching the thread already opened", () => {
+    vi.useFakeTimers();
     render([thread("a", "coding"), thread("b", "coding")]);
     act(() => header()?.click());
     act(() => rows()[0]?.click());
     expect(onSelectThread).toHaveBeenCalledTimes(1);
 
     publish([thread("a", "coding", { running: false }), thread("b", "coding")]);
+    act(() => vi.advanceTimersByTime(2500));
     expect(container.textContent).toContain("Bots · 1 running");
-    expect(rowLabels()).toEqual(["Title b, running"]);
+    expect(rowLabels()).toEqual(["Title b, GOAT, running"]);
 
     publish([thread("a", "coding", { running: false }), thread("b", "coding", { running: false })]);
+    act(() => vi.advanceTimersByTime(2500));
     expect(container.innerHTML).toBe("");
+    vi.useRealTimers();
     // Completion only changes the fold; it never opens, closes or reselects a thread.
     expect(onSelectThread).toHaveBeenCalledTimes(1);
   });
 
   it("starts collapsed again when bots run after the fold emptied", () => {
+    vi.useFakeTimers();
     render([thread("a", "coding")]);
     act(() => header()?.click());
     publish([thread("a", "coding", { running: false })]);
+    act(() => vi.advanceTimersByTime(2500));
     publish([thread("c", "coding")]);
     expect(header()?.getAttribute("aria-expanded")).toBe("false");
+    vi.useRealTimers();
   });
 
   it("keeps its last rows and stops reading shells while Threads is hidden", () => {

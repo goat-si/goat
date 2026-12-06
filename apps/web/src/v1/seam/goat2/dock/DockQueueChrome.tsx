@@ -68,15 +68,32 @@ export function buildUnifiedDockQueue(dock: Goat2DockRequests): ReadonlyArray<Do
   ];
 }
 
-export function openDefaultComputerUseSettings(): void {
+export function openDefaultComputerUseSettings(
+  missingPermissions?: string | null,
+  onNavigateSettings?: () => void,
+): void {
   const desktop = typeof window !== "undefined" ? window.goat2Desktop : undefined;
-  if (typeof desktop?.openPermissionGuide === "function") {
-    void desktop.openPermissionGuide("accessibility");
-    return;
+  const rawPlatform = (
+    desktop?.platform ??
+    (typeof navigator !== "undefined" ? navigator.platform : "")
+  ).toLowerCase();
+  const isMac = rawPlatform === "darwin" || rawPlatform.includes("mac");
+  if (isMac) {
+    const lower = (missingPermissions ?? "").toLowerCase();
+    const pane: "accessibility" | "screen-recording" =
+      lower.includes("screen") && !lower.includes("access")
+        ? "screen-recording"
+        : "accessibility";
+    if (typeof desktop?.openPermissionGuide === "function") {
+      void desktop.openPermissionGuide(pane);
+      return;
+    }
+    if (typeof desktop?.openSystemSettings === "function") {
+      void desktop.openSystemSettings(pane);
+      return;
+    }
   }
-  if (typeof desktop?.openSystemSettings === "function") {
-    void desktop.openSystemSettings("accessibility");
-  }
+  onNavigateSettings?.();
 }
 
 type Translate = (key: WebTranslationKey, vars?: Readonly<Record<string, string | number>>) => string;

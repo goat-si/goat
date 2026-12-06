@@ -832,6 +832,30 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("thread.replies_inbox");
         SurfaceResult::ok(json!({}))
     }
+    async fn mailbox_register(
+        &self,
+        _: &api::Caller,
+        _: api::MailboxRegisterArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("mailbox.register");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn mailbox_send(&self, _: &api::Caller, _: api::MailboxSendArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("mailbox.send");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn mailbox_read(&self, _: &api::Caller, _: api::MailboxReadArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("mailbox.read");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn mailbox_wait(&self, _: &api::Caller, _: api::MailboxWaitArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("mailbox.wait");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn mailbox_close(&self, _: &api::Caller, _: api::MailboxCloseArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("mailbox.close");
+        SurfaceResult::ok(json!({}))
+    }
     async fn authorize_thread_interrupt(
         &self,
         caller: &api::Caller,
@@ -1021,6 +1045,18 @@ impl McpHost for Fake {
     }
     async fn bot_notes_read(&self, _: &api::Caller, _: api::BotNotesReadArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("bot.notes_read");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn bot_wait_until(&self, _: &api::Caller, _: api::BotWaitUntilArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.wait_until");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn bot_list_waits(&self, _: &api::Caller, _: api::BotListWaitsArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.list_waits");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn bot_cancel_wait(&self, _: &api::Caller, _: api::BotCancelWaitArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.cancel_wait");
         SurfaceResult::ok(json!({}))
     }
     async fn bot_proposals(&self, _: &api::Caller, _: api::BotProposalsArgs) -> SurfaceResult {
@@ -1827,6 +1863,13 @@ fn registry_examples_decode() {
                 "thread.replies_inbox" => {
                     serde_json::from_value::<api::ThreadRepliesInboxArgs>(a).map(|_| ())
                 }
+                "mailbox.register" => {
+                    serde_json::from_value::<api::MailboxRegisterArgs>(a).map(|_| ())
+                }
+                "mailbox.send" => serde_json::from_value::<api::MailboxSendArgs>(a).map(|_| ()),
+                "mailbox.read" => serde_json::from_value::<api::MailboxReadArgs>(a).map(|_| ()),
+                "mailbox.wait" => serde_json::from_value::<api::MailboxWaitArgs>(a).map(|_| ()),
+                "mailbox.close" => serde_json::from_value::<api::MailboxCloseArgs>(a).map(|_| ()),
                 "thread.stop" => serde_json::from_value::<api::ThreadStopArgs>(a).map(|_| ()),
                 "thread.interrupt" => {
                     serde_json::from_value::<api::ThreadInterruptArgs>(a).map(|_| ())
@@ -1912,6 +1955,11 @@ fn registry_examples_decode() {
                     serde_json::from_value::<goat2_contracts::DecisionEscalateInput>(a).map(|_| ())
                 }
                 "bot.notes_read" => serde_json::from_value::<api::BotNotesReadArgs>(a).map(|_| ()),
+                "bot.wait_until" => serde_json::from_value::<api::BotWaitUntilArgs>(a).map(|_| ()),
+                "bot.list_waits" => serde_json::from_value::<api::BotListWaitsArgs>(a).map(|_| ()),
+                "bot.cancel_wait" => {
+                    serde_json::from_value::<api::BotCancelWaitArgs>(a).map(|_| ())
+                }
                 "bot.propose" => serde_json::from_value::<api::BotProposeArgs>(a).map(|_| ()),
                 "bot.proposals" => serde_json::from_value::<api::BotProposalsArgs>(a).map(|_| ()),
                 "bot.notes_change" => {
@@ -2376,7 +2424,16 @@ fn registry_schema_fields_match_structs() {
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
             "origin.report" => fields::<api::OriginReportArgs>(e),
             // The second example sets the reply wait fields, which are omitted when absent.
-            "thread.send" => fields_of::<api::ThreadSendArgs>(e, e["examples"][1]["args"].clone()),
+            "thread.send" => fields_of::<api::ThreadSendArgs>(
+                e,
+                json!({
+                    "threadId": "<threadId>",
+                    "text": "What did the last test run show?",
+                    "waitForReply": true,
+                    "waitTimeoutMs": 30000,
+                    "replyTo": "ext:tok1:0123456789abcdef"
+                }),
+            ),
             "worktree.list" => fields::<api::WorktreeListArgs>(e),
             "thread.send_attachments" => fields::<api::ThreadSendAttachmentsArgs>(e),
             "attachment.prepare_upload" => fields::<api::AttachmentPrepareUploadArgs>(e),
@@ -2421,6 +2478,29 @@ fn registry_schema_fields_match_structs() {
             "thread.turn_diff" => fields::<api::ThreadTurnDiffArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.replies_inbox" => fields::<api::ThreadRepliesInboxArgs>(e),
+            "mailbox.register" => fields::<api::MailboxRegisterArgs>(e),
+            "mailbox.send" => fields_of::<api::MailboxSendArgs>(
+                e,
+                json!({
+                    "peerId": "ext:tok1:0123456789abcdef",
+                    "text": "Done",
+                    "kind": "reply",
+                    "inReplyToInputId": "in_1",
+                    "clientRequestId": "reply-1"
+                }),
+            ),
+            "mailbox.read" => fields::<api::MailboxReadArgs>(e),
+            "mailbox.wait" => fields_of::<api::MailboxWaitArgs>(
+                e,
+                json!({
+                    "peerId": "ext:tok1:0123456789abcdef",
+                    "mailboxToken": "tok",
+                    "afterSeq": 3,
+                    "timeoutMs": 20000,
+                    "limit": 20
+                }),
+            ),
+            "mailbox.close" => fields::<api::MailboxCloseArgs>(e),
             "thread.wait" => fields_of::<api::ThreadWaitArgs>(
                 e,
                 json!({"threadId": "<threadId>", "timeoutMs": 60000, "host": "peer-a",
@@ -2502,6 +2582,9 @@ fn registry_schema_fields_match_structs() {
                 assert_eq!(actual, expected, "handoff.create");
             }
             "bot.notes_read" => fields::<api::BotNotesReadArgs>(e),
+            "bot.wait_until" => fields::<api::BotWaitUntilArgs>(e),
+            "bot.list_waits" => fields::<api::BotListWaitsArgs>(e),
+            "bot.cancel_wait" => fields::<api::BotCancelWaitArgs>(e),
             "bot.propose" => fields::<api::BotProposeArgs>(e),
             "bot.notes_change" => fields::<api::BotNotesChangeArgs>(e),
             "memory.search" => fields::<api::MemorySearchArgs>(e),
@@ -2838,6 +2921,11 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "thread.list"
                 | "thread.wait"
                 | "thread.replies_inbox"
+                | "mailbox.register"
+                | "mailbox.send"
+                | "mailbox.read"
+                | "mailbox.wait"
+                | "mailbox.close"
                 | "thread.stop"
                 | "thread.interrupt"
                 | "thread.resend"
@@ -2845,6 +2933,9 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "user.send"
                 | "request.ask"
                 | "bot.notes_read"
+                | "bot.wait_until"
+                | "bot.list_waits"
+                | "bot.cancel_wait"
                 | "bot.notes_change"
                 | "host.status"
                 | "host.diagnostics"
@@ -4649,6 +4740,9 @@ async fn control_plane_paths_are_discoverable_via_describe() {
             vec![
                 "bot.propose",
                 "bot.proposals",
+                "bot.wait_until",
+                "bot.list_waits",
+                "bot.cancel_wait",
                 "bot.notes_read",
                 "bot.notes_change",
                 "bot.list",
@@ -5986,5 +6080,181 @@ async fn a_gated_handler_runs_inside_its_brain_deadline() {
     assert_eq!(
         *host.terminal_saw_deadline.lock().unwrap(),
         [Some(deadline), None]
+    );
+}
+
+#[tokio::test]
+async fn external_mailbox_policy_and_http_guards_405_403_401() {
+    let host = Arc::new(Fake::default());
+    let svc = Service::for_test(host.clone());
+    let breaker = circuit_breaker::McpCircuitBreaker::default();
+
+    // 1. Outside client calling `mailbox.send` is ALWAYS refused with `thread_credential_required`.
+    let outside_full = crate::auth::ClientTokenGrant {
+        token_id: "tok_full".to_owned(),
+        label: "Full".to_owned(),
+        mode: crate::auth::ClientTokenMode::FullAccess,
+        scopes: vec![
+            crate::auth::SCOPE_ORCHESTRATION_READ.to_owned(),
+            crate::auth::SCOPE_ORCHESTRATION_OPERATE.to_owned(),
+        ],
+    };
+    let ext_grant = api::McpGrant::outside_client(outside_full.clone());
+    let send_refused = crate::auth::ACTIVE_OUTSIDE_CLIENT
+        .scope(
+            Some(outside_full.clone()),
+            svc.call(
+                &breaker,
+                ext_grant.clone(),
+                "mailbox.send",
+                json!({
+                    "peerId": "ext:tok_full:0123456789abcdef",
+                    "text": "should be rejected"
+                }),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(&send_refused, SurfaceResult::Error { error } if error.reason == "thread_credential_required"),
+        "outside client mailbox.send must fail closed with thread_credential_required: {send_refused:?}"
+    );
+
+    // 2. Read-only outside client is refused for `mailbox.register` / `mailbox.close`, allowed for `mailbox.read` / `mailbox.wait`.
+    let outside_ro = crate::auth::ClientTokenGrant {
+        token_id: "tok_ro".to_owned(),
+        label: "ReadOnly".to_owned(),
+        mode: crate::auth::ClientTokenMode::ReadOnly,
+        scopes: vec![crate::auth::SCOPE_ORCHESTRATION_READ.to_owned()],
+    };
+    let ro_grant = api::McpGrant::outside_client(outside_ro.clone());
+    for write_op in ["mailbox.register", "mailbox.close"] {
+        let args = if write_op == "mailbox.register" {
+            json!({})
+        } else {
+            json!({"peerId": "ext:tok_ro:0123456789abcdef", "mailboxToken": "secret"})
+        };
+        let res = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(
+                Some(outside_ro.clone()),
+                svc.call(&breaker, ro_grant.clone(), write_op, args),
+            )
+            .await;
+        assert!(
+            matches!(&res, SurfaceResult::Error { error } if error.reason == "capability_denied"),
+            "read-only outside client {write_op} must fail closed: {res:?}"
+        );
+    }
+    let ro_read = crate::auth::ACTIVE_OUTSIDE_CLIENT
+        .scope(
+            Some(outside_ro.clone()),
+            svc.call(
+                &breaker,
+                ro_grant.clone(),
+                "mailbox.read",
+                json!({"peerId": "ext:tok_ro:0123456789abcdef", "mailboxToken": "secret"}),
+            ),
+        )
+        .await;
+    assert!(matches!(ro_read, SurfaceResult::Ok { .. }), "{ro_read:?}");
+
+    // 3. Real HTTP /mcp transport guards: missing Bearer -> 401, bad Origin -> 403, GET /mcp -> 405!
+    let app = router_with_challenge_store(
+        host.clone(),
+        Arc::new(crate::http_guard::McpChallengeStore::new()),
+        false,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}/mcp");
+
+    let r_unauth = client
+        .post(&base)
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let r_bad_origin = client
+        .post(&base)
+        .header("authorization", "Bearer good")
+        .header("origin", "https://evil.example")
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_bad_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let r_get_405 = client
+        .get(&base)
+        .header("authorization", "Bearer good")
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_get_405.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
+
+    srv.abort();
+}
+
+#[test]
+fn bot_wait_condition_schema_matches_all_seven_argument_variants() {
+    let entry = goat2_host_mcp_catalog::registry()
+        .iter()
+        .find(|e| e["path"] == "bot.wait_until")
+        .unwrap();
+    let schema = jsonschema::validator_for(&entry["inputSchema"]).unwrap();
+    for condition in [
+        json!({"kind":"url_contains","url":"https://example.com/","text":"ready"}),
+        json!({"kind":"url_missing","url":"https://example.com/","text":"ready"}),
+        json!({"kind":"file_exists","path":"/tmp/ready"}),
+        json!({"kind":"file_missing","path":"/tmp/ready"}),
+        json!({"kind":"file_changed","path":"/tmp/ready"}),
+        json!({"kind":"process_gone","pid":42}),
+        json!({"kind":"thread_idle","threadId":"thread-1"}),
+    ] {
+        let value = json!({"condition":condition});
+        assert!(schema.is_valid(&value), "{value}");
+        assert!(serde_json::from_value::<api::BotWaitUntilArgs>(value).is_ok());
+    }
+    assert!(
+        !schema.is_valid(&json!({"condition":{"kind":"file_exists","path":"/tmp/x","extra":true}}))
+    );
+    assert!(!schema.is_valid(&json!({"condition":{"kind":"process_gone","pid":4294967296u64}})));
+    assert!(
+        !schema
+            .is_valid(&json!({"condition":{"kind":"file_exists","path":"/tmp/x"},"ttlSeconds":59}))
+    );
+}
+
+#[tokio::test]
+async fn bot_wait_keys_are_reconciled_by_the_wait_store_not_router_receipts() {
+    let (url, host) = serve().await;
+    let args =
+        json!({"condition":{"kind":"file_exists","path":"/tmp/ready"},"clientRequestId":"same"});
+    for _ in 0..2 {
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"bot.wait_until", "args":args.clone()}),
+        )
+        .await;
+        assert_eq!(result["status"], "ok", "{result}");
+    }
+    assert_eq!(
+        host.routes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&&path| path == "bot.wait_until")
+            .count(),
+        2
     );
 }

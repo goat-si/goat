@@ -26,6 +26,7 @@ import { useEffect } from "react";
 import { Text, View } from "react-native";
 
 import { useNowMinuteMs } from "../../lib/clock";
+import { useSafeGT } from "../../i18n/safeGT";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentServerConfig, useThreadShell } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
@@ -82,11 +83,12 @@ export function MobileBotStatusCard(props: {
   readonly quietWhenReady?: boolean;
 }) {
   const { member } = props;
+  const gt = useSafeGT();
   const home = useMobileGoatBotHomeSettings();
   // A machine that takes no Home claims (a GOAT 2 host) is the home itself, never "being chosen".
   const diagnosedHome = goatBotDiagnosticsHome(
     home,
-    pickMobileGoatBotHomeEnvironment(home.environments, home.botRef),
+    pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId),
     home.environments,
   );
   const homeId = goatBotDiagnosticsHomeId(diagnosedHome);
@@ -218,6 +220,15 @@ export function MobileBotStatusCard(props: {
                 />
               ),
             )}
+            {line.key === "home" && home.failoverTarget ? (
+              <MobileBotActionChip
+                testID="bot-status-switch-computer"
+                label={gt("Switch to {name}", { name: home.failoverTarget.label })}
+                onPress={() => {
+                  if (home.failoverTarget) home.switchBotComputer(home.failoverTarget.environmentId);
+                }}
+              />
+            ) : null}
           </View>
         </View>
       ))}

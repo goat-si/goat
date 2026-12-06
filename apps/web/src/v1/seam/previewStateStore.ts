@@ -1,6 +1,6 @@
 // Per-thread built-in browser tab registry and live desktop state store.
-// Persists tab metadata (tabId, url, title, favicon, profileId) in localStorage while keeping
-// live desktop overlays, viewport settings, and session runtimeTabId overrides in memory.
+// Persists tab metadata (tabId, url, title, favicon, profileId, runtimeTabId) in localStorage while
+// keeping live desktop overlays and viewport settings in memory.
 import { scopedThreadKey } from "@goat/client-runtime/environment";
 import type {
   DesktopPreviewColorScheme,
@@ -44,9 +44,9 @@ export interface Goat2BrowserTab {
   /** Chosen browser profile partition id for this tab; absent uses the default browser profile. */
   readonly profileId?: string;
   /**
-   * Session-only runtime tab id used by the desktop preview manager when it differs from the local panel's
+   * Explicit runtime tab id used by the desktop preview manager when it differs from the local panel's
    * default key (e.g. an agent tab request whose host threadKey carried a node_id environment).
-   * Never persisted to localStorage.
+   * Preserved across reloads so right panel, webviews, and preview cards keep consistent identity.
    */
   readonly runtimeTabId?: string;
 }
@@ -72,7 +72,7 @@ export const useGoat2BrowserTabsStore = create<Goat2BrowserTabsState>()(
     name: GOAT2_BROWSER_TABS_STORAGE_KEY,
     version: 1,
     storage: createJSONStorage(() => localStorage),
-    // Persist tab list metadata only; live desktop state, viewports, and session runtimeTabId stay in memory.
+    // Persist tab list metadata (including explicit runtimeTabId) while keeping live desktop state and viewports in memory.
     partialize: (state) => ({
       byThreadKey: Object.fromEntries(
         Object.entries(state.byThreadKey)
@@ -81,10 +81,7 @@ export const useGoat2BrowserTabsStore = create<Goat2BrowserTabsState>()(
             key,
             {
               tabs: Object.fromEntries(
-                Object.entries(thread.tabs).map(([tabId, { runtimeTabId: _runtimeTabId, ...persistedTab }]) => [
-                  tabId,
-                  persistedTab,
-                ]),
+                Object.entries(thread.tabs).map(([tabId, persistedTab]) => [tabId, persistedTab]),
               ),
             },
           ]),
@@ -114,7 +111,8 @@ function isStoredTab(tabId: string, tab: unknown): tab is Goat2BrowserTab {
     (entry.url === null || typeof entry.url === "string") &&
     (entry.title === null || typeof entry.title === "string") &&
     (entry.favicon === null || (typeof entry.favicon === "object" && entry.favicon !== undefined)) &&
-    (entry.profileId === undefined || typeof entry.profileId === "string")
+    (entry.profileId === undefined || typeof entry.profileId === "string") &&
+    (entry.runtimeTabId === undefined || typeof entry.runtimeTabId === "string")
   );
 }
 

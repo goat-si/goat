@@ -772,6 +772,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
   /** Bot threads: what the lines a thread_reset dropped showed about delivered results (host/botNotifyDedup.ts). */
   botResultSeed?: import("../../../host/botNotifyDedup.ts").BotResultWatermarkSeed | undefined;
+  /** A live-html visual's follow-up button (goat-viz `followUp`): the surface sends its prompt as the next message. */
+  onVisualFollowUp?: ((request: { readonly prompt: string; readonly title?: string | undefined }) => void) | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;
@@ -1015,7 +1017,9 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly restoringBranch: boolean;
   readonly onOpenThread: (threadId: string) => void;
   readonly onStopBackgroundWork: () => Promise<void>;
-  readonly onSendGoalCommand: (text: string, failureMessage: string) => Promise<void>;
+  readonly goalControlPending?: boolean;
+  readonly onGoalControl?: (action: import("@goat2/contracts-rs").GoalControlAction, failureMessage: string) => Promise<void>;
+  readonly onSendGoalCommand?: (text: string, failureMessage: string) => Promise<void>;
   readonly onRestoreBranch: (branch: string) => void;
   /** The host gave up on the model (card.providerWait exhausted): send the run's messages again (retry_thread). */
   readonly onRetryProviderWait?: (runId: string) => void;
@@ -1414,6 +1418,12 @@ export declare function setGoat2InboxSource(source: {
     readonly items: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
     readonly caughtUp: boolean;
   }>>;
+  readonly inbox?: {
+    readonly loaded: boolean;
+    readonly items: ReadonlyArray<import("@goat2/contracts-rs").DecisionItem>;
+    readonly unreadable?: import("@goat2/contracts-rs").InboxUnreadable;
+    readonly unavailable?: string | null;
+  } | null;
 } | null): void;
 /** A resolve_request body the inbox sends (the composer dock's bodies). */
 export type V1InboxResolve = { readonly threadId: string; readonly requestId: string } & (
@@ -1584,8 +1594,8 @@ export declare const previewAnnotations: {
   readonly summary: (message: string) => string;
 };
 
-/** Fleet: the header, Table | Analysis tabs, FleetGraph and the Machines table, over the host's fleet feed. */
-export type V1FleetTab = "table" | "analysis";
+/** Fleet: the header, Table | Devices | Routing | Analysis tabs, FleetGraph and the Machines table, over the host's fleet feed. */
+export type V1FleetTab = "table" | "devices" | "routing" | "analysis";
 export declare const V1FleetScreen: ComponentType<{
   readonly snapshot: import("@goat2/contracts-rs").FleetSnapshot | null;
   readonly unavailable: string | null;
@@ -1609,8 +1619,16 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onOpenControlPlaneDetails?: (() => void) | undefined;
   /** The host's security alerts (identity alerts), drawn above the graph and under the Analysis header. */
   readonly alerts?: ReactNode;
-  /** Drawn beside the Table | Analysis tabs (Add a machine). */
+  /** Drawn beside the tabs (Add a machine). */
   readonly headerAction?: ReactNode;
+  /** Compact full-width hairline Control Band beneath the Fleet header. */
+  readonly controlBand?: ReactNode;
+  /** Devices tab panel content (Physical iOS/Android + Paired Mobile Devices). */
+  readonly devicesPanel?: ReactNode;
+  /** Routing tab panel content (Tailscale Proxy Routing + Runtime Tiers). */
+  readonly routingPanel?: ReactNode;
+  /** Compact non-table bottom strip beneath FleetMachinesTable. */
+  readonly tableFooter?: ReactNode;
 }>;
 /** The Machines sidebar beside Fleet: search, Overview, This machine, Your machines, Machine settings…. */
 /** v1's QR renderer (components/ui/qr-code.tsx, vendored Nayuki encoder): Settings › Machines' Pair a device. */
@@ -1622,6 +1640,8 @@ export declare const V1FleetSidebar: ComponentType<{
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (machineId: string | null) => void;
   readonly onOpenSettings: () => void;
+  readonly onOpenDevices?: (() => void) | undefined;
+  readonly devicesActive?: boolean | undefined;
 }>;
 
 /** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + the local CLI usage ledger (the only source of token/cost totals; cards only name the GOAT threads behind CLI sessions). */
@@ -1725,7 +1745,7 @@ export type ThreadComputerUseDockState =
   | "approval"
   | "permission_needed"
   | "human_paused";
-export type EmergencyStopSource = "keyboard" | "host";
+export type EmergencyStopSource = "keyboard";
 
 export interface ComputerUseStatusPillProps {
   readonly status: ComputerUseSessionStatus;
@@ -1736,15 +1756,6 @@ export interface ComputerUseStatusPillProps {
   readonly onResume?: () => void;
   readonly onStop?: () => void;
   readonly onOpenSettings?: () => void;
-  readonly locale?: CuaLocale;
-  readonly className?: string;
-}
-
-export interface ComputerUseEscStopNoticeProps {
-  readonly onResume: () => void;
-  readonly onDismiss?: () => void;
-  readonly resuming?: boolean;
-  readonly targetSummary?: string | null;
   readonly locale?: CuaLocale;
   readonly className?: string;
 }
@@ -1802,7 +1813,6 @@ export declare function hasActiveComputerUseStrip(input: {
   readonly dockState?: ThreadComputerUseDockState;
 }): boolean;
 export declare const ComputerUseStatusPill: ComponentType<ComputerUseStatusPillProps>;
-export declare const ComputerUseEscStopNotice: ComponentType<ComputerUseEscStopNoticeProps>;
 export declare const ComputerUseApprovalReceipt: ComponentType<ComputerUseApprovalReceiptProps>;
 export declare const ComputerUseEscStopHistoryLine: ComponentType<ComputerUseEscStopHistoryLineProps>;
 export declare function useEscEmergencyStop(options: UseEscEmergencyStopOptions): void;

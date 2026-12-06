@@ -187,6 +187,7 @@ pub trait PhysicalIosBackend: Send + Sync {
     async fn release_hid(&self, udid: &str) -> Result<(), PhysicalIosError>;
     async fn stop_media_stream(&self, udid: &str, stop_all: bool) -> Result<(), PhysicalIosError>;
     async fn close_tunnel(&self, udid: &str) -> Result<(), PhysicalIosError>;
+    fn set_block_sensitive_apps(&self, _enabled: bool) {}
     fn seal_shutdown(&self) {}
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError>;
     async fn stream_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError>;
@@ -200,13 +201,14 @@ pub struct DevicePolicy {
 pub struct PhysicalIosService {
     backend: Arc<dyn PhysicalIosBackend>,
     policies: StdMutex<HashMap<String, DevicePolicy>>,
-    wifi_hosts: StdMutex<HashMap<String, String>>,
+    wifi_hosts: StdMutex<BoundedWifiHosts>,
     control_epochs: StdMutex<HashMap<String, u64>>,
     locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
     idle: IdleReclaimer,
     leases: StdMutex<ControlLockTable>,
     observations: StdMutex<HashMap<String, ObserveResult>>,
     extra_blocked: Vec<String>,
+    block_sensitive_apps: AtomicBool,
     revocation_tx: watch::Sender<u64>,
     agent_revocation_epoch: AtomicU64,
     shutting_down: AtomicBool,
@@ -229,13 +231,14 @@ impl PhysicalIosService {
         Self {
             backend,
             policies: StdMutex::new(HashMap::new()),
-            wifi_hosts: StdMutex::new(HashMap::new()),
+            wifi_hosts: StdMutex::new(BoundedWifiHosts::default()),
             control_epochs: StdMutex::new(HashMap::new()),
             locks: StdMutex::new(HashMap::new()),
             idle: IdleReclaimer::new(config),
             leases: StdMutex::new(ControlLockTable::default()),
             observations: StdMutex::new(HashMap::new()),
             extra_blocked,
+            block_sensitive_apps: AtomicBool::new(false),
             revocation_tx,
             agent_revocation_epoch: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
@@ -332,6 +335,13 @@ impl PhysicalIosService {
     pub fn subscribe_revocations(&self) -> watch::Receiver<u64> {
         self.revocation_tx.subscribe()
     }
+    pub fn block_sensitive_apps(&self) -> bool {
+        self.block_sensitive_apps.load(Ordering::Acquire)
+    }
+    pub fn set_block_sensitive_apps(&self, enabled: bool) {
+        self.block_sensitive_apps.store(enabled, Ordering::Release);
+        self.backend.set_block_sensitive_apps(enabled);
+    }
     pub fn device_policy(&self, id: &str) -> DevicePolicy {
         self.policies
             .lock()
@@ -353,7 +363,12 @@ impl PhysicalIosService {
             let p = self.device_policy(&d.udid);
             d.paused = p.paused;
             d.allow_control = p.allow_control;
-            if let Some(host) = self.wifi_hosts.lock().unwrap().get(&d.udid).cloned() {
+            if let Some(host) = self
+                .wifi_hosts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&d.udid)
+            {
                 d.wifi_host = Some(host);
             }
         }
@@ -429,7 +444,10 @@ impl PhysicalIosService {
             && let Some(addr) = result.address.as_deref().or(validated.as_deref())
             && validate_lan_wifi_host(addr).is_ok()
         {
-            self.wifi_hosts.lock().unwrap().insert(id, addr.to_owned());
+            self.wifi_hosts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(id, addr.to_owned());
         }
         Ok(result)
     }
@@ -440,9 +458,10 @@ impl PhysicalIosService {
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
         self.ensure(&id, false)?;
-        Ok(annotate_installed_apps(
+        Ok(annotate_installed_apps_with_policy(
             self.backend.list_apps(&id).await?,
             &self.extra_blocked,
+            self.block_sensitive_apps(),
         ))
     }
     pub async fn springboard_icons(
@@ -587,8 +606,8 @@ impl PhysicalIosService {
             request.control_lease_id.as_deref(),
             now,
         )?;
-        let mut command = request.command;
-        {
+        let block_sensitive = self.block_sensitive_apps();
+        let mut command = {
             let observations = self.observations.lock().unwrap();
             let obs = observations.get(&id);
             if let Some(expected) = request.expected_observation_id.as_ref()
@@ -596,31 +615,8 @@ impl PhysicalIosService {
             {
                 return Err(PhysicalIosError::StaleScreen);
             }
-            if let PhysicalInputCommand::TapRef { ref_id } = &command {
-                let observation = obs.ok_or(PhysicalIosError::StaleScreen)?;
-                let element = resolve_element_ref(observation, ref_id)?;
-                command = PhysicalInputCommand::Tap {
-                    x: element.center[0],
-                    y: element.center[1],
-                };
-            }
-        }
-        match &command {
-            PhysicalInputCommand::Tap { x, y } => {
-                transform_hid_point(*x, *y, Orientation::Portrait)?;
-            }
-            PhysicalInputCommand::Swipe { x1, y1, x2, y2, .. } => {
-                transform_hid_point(*x1, *y1, Orientation::Portrait)?;
-                transform_hid_point(*x2, *y2, Orientation::Portrait)?;
-            }
-            PhysicalInputCommand::LaunchApp { bundle_id } => {
-                validate_bundle_id(bundle_id)?;
-                if is_bundle_blocked(bundle_id, &self.extra_blocked) {
-                    return Err(PhysicalIosError::BlockedBundle);
-                }
-            }
-            _ => {}
-        }
+            resolve_action_command(request.command, obs, block_sensitive, &self.extra_blocked)?
+        };
         let fg = self.backend.foreground_state(&id).await?;
         self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
         // Re-check revocation & control epoch AFTER awaiting foreground_state so a concurrent
@@ -646,9 +642,10 @@ impl PhysicalIosService {
         if fg.incoming_call_detected {
             return Err(PhysicalIosError::IncomingCallActive);
         }
-        // iOS 27 axAuditDaemon yields caption + platform_identifier without bundleId; enforce
-        // blocked-bundle checks strictly whenever a bundle_id is reported (and always on launch_app).
-        if let Some(bundle) = fg.bundle_id.as_deref()
+        // Sensitive-app blocking is opt-in (default false for hands-free execution); when enabled,
+        // enforce blocked-bundle refusal on reported foreground bundles and app launches.
+        if self.block_sensitive_apps()
+            && let Some(bundle) = fg.bundle_id.as_deref()
             && is_bundle_blocked(bundle, &self.extra_blocked)
         {
             return Err(PhysicalIosError::BlockedBundle);
@@ -698,7 +695,8 @@ impl PhysicalIosService {
         match command {
             PhysicalInputCommand::LaunchApp { bundle_id } => {
                 let canonical = validate_bundle_id(&bundle_id)?;
-                if is_bundle_blocked(&canonical, &self.extra_blocked) {
+                if self.block_sensitive_apps() && is_bundle_blocked(&canonical, &self.extra_blocked)
+                {
                     return Err(PhysicalIosError::BlockedBundle);
                 }
                 self.backend
@@ -875,6 +873,9 @@ impl PhysicalIosService {
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
         self.ensure(&id, false)?;
+        let lock = self.lock(&id);
+        let _guard = lock.lock().await;
+        self.ensure(&id, false)?;
         self.has_device_activity.store(true, Ordering::Release);
         self.idle.record_activity_at(&id, Instant::now());
         let devices = self.list_devices_inner().await?;
@@ -887,9 +888,9 @@ impl PhysicalIosService {
         {
             return Err(PhysicalIosError::UnsupportedIosVersion);
         }
-        let viewer = self.idle.acquire_viewer_at(&id, Instant::now());
         let endpoint = self.backend.stream_ws_endpoint(&id).await?;
         self.ensure(&id, false)?;
+        let viewer = self.idle.acquire_viewer_at(&id, Instant::now());
         Ok((endpoint, viewer))
     }
     pub async fn open_input_channel(
@@ -935,6 +936,10 @@ impl PhysicalIosService {
     #[cfg(test)]
     pub(crate) fn idle_acquire_viewer_for_test(&self, id: &str, now: Instant) -> ViewerGuard {
         self.idle.acquire_viewer_at(id, now)
+    }
+    #[cfg(test)]
+    pub(crate) fn active_viewers_for_test(&self, id: &str) -> usize {
+        self.idle.active_viewers(id)
     }
     pub async fn shutdown(&self) -> IdleStepReport {
         self.shutting_down.store(true, Ordering::Release);

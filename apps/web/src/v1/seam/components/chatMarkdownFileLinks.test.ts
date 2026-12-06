@@ -15,6 +15,7 @@ import { setGoat2FilesClient } from "../goat2/files/hostFiles.ts";
 import { projectEnvironment } from "../state/projects.ts";
 import {
   findChatFileLinkMatch,
+  resolveCrossProjectLocalMediaCwd,
   type ChatFileLinkEntrySearcher,
 } from "./chatMarkdownFileLinks.ts";
 
@@ -281,5 +282,58 @@ describe("projectEnvironment.searchEntries + findChatFileLinkMatch", () => {
       }),
     ).toBeNull();
     expect(workspaceSearchEntries).not.toHaveBeenCalled();
+  });
+
+  it("BD-217: resolveCrossProjectLocalMediaCwd validates containment, rejects traversal, and gates to local-exec same-environment projects", () => {
+    const OTHER_ENV = EnvironmentId.make("remote-ssh");
+    const projects = [
+      { environmentId: ENV_ID, workspaceRoot: "/workspace-a" },
+      { environmentId: ENV_ID, workspaceRoot: "/workspace-b" },
+      { environmentId: OTHER_ENV, workspaceRoot: "/workspace-remote" },
+    ];
+
+    // Valid local cross-project file under local-exec resolves to matching project root.
+    expect(
+      resolveCrossProjectLocalMediaCwd({
+        resolvedFilePath: "/workspace-b/captures/shot.png",
+        cwd: "/workspace-a",
+        mode: "local-exec",
+        environmentId: ENV_ID,
+        projects,
+      }),
+    ).toBe("/workspace-b");
+
+    // Path traversal escaping /workspace-b MUST be rejected (never matches /workspace-b).
+    expect(
+      resolveCrossProjectLocalMediaCwd({
+        resolvedFilePath: "/workspace-b/../../etc/passwd",
+        cwd: "/workspace-a",
+        mode: "local-exec",
+        environmentId: ENV_ID,
+        projects,
+      }),
+    ).toBe("/workspace-a");
+
+    // Non-local-exec (remote) mode MUST NOT scan local registered projects.
+    expect(
+      resolveCrossProjectLocalMediaCwd({
+        resolvedFilePath: "/workspace-b/captures/shot.png",
+        cwd: "/workspace-a",
+        mode: "remote",
+        environmentId: ENV_ID,
+        projects,
+      }),
+    ).toBe("/workspace-a");
+
+    // Projects on another environment MUST NOT match.
+    expect(
+      resolveCrossProjectLocalMediaCwd({
+        resolvedFilePath: "/workspace-remote/captures/shot.png",
+        cwd: "/workspace-a",
+        mode: "local-exec",
+        environmentId: ENV_ID,
+        projects,
+      }),
+    ).toBe("/workspace-a");
   });
 });

@@ -14,6 +14,7 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
 import { useOptionalHostClient } from "../../../../host/HostProvider";
+import { deriveThread } from "../../../../host/store";
 import {
   resolveComputerUseCursorSettings,
   type HostSettingsWithCursor,
@@ -23,7 +24,7 @@ import { HostedBrowserWebview } from "../../../browser/HostedBrowserWebview";
 import { forgetHibernatedTabDefaults } from "../../../browser/desktopTabLifetime";
 import { forgetWebviewDocumentScroll } from "../../../browser/webviewScrollRestore";
 import { readActiveBrowserRecordingTabIds, useActiveBrowserRecordingTabIds } from "../../../browser/browserRecording";
-import { useBrowserDefaults } from "../../../browser/browserDefaults";
+import { getBrowserDefaults, useBrowserDefaults } from "../../../browser/browserDefaults";
 import { useBrowserSurfaceStore } from "../../../browser/browserSurfaceStore";
 import { type Goat2AgentTabRequest, previewBridge } from "../../../components/preview/previewBridge";
 import { createCaptureActivity, projectDesktopState } from "../../../components/preview/usePreviewBridge";
@@ -47,14 +48,26 @@ import { watchEnvironmentDevices } from "../device/agentOpenedDevices";
 import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
 import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCursorStore";
-import { type HoldReason, noteBrowserOwner, notePersonInput, releasePersonHolds, useTabHold } from "./personHold";
+import {
+  clearDesktopExplicitHumanTakeover,
+  explicitTakeoverTabIdsForThread,
+  type HoldReason,
+  noteBrowserOwner,
+  noteExplicitBrowserTakeover,
+  notePersonInput,
+  releasePersonHolds,
+  usePersonHeldBrowserTabs,
+  useTabHold,
+} from "./personHold";
 import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, DEFAULT_BROWSER_WARM_SOFT_CAP, selectWarmBrowserTabIds } from "./browserWarmSet";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
+import { usePreviewSessionStack } from "../preview-sessions/previewSessionStackStore";
 import { closeWithoutReopenRecord, rememberClosedBrowserTabs } from "../rightPanel/reopenClosedTab";
 import { useClosedViewStore } from "../../../closedViewStore";
 import { getResolvedKeybindings, subscribeResolvedKeybindings } from "../keybindingsStore";
 import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
+import { BrowserPermissionDock } from "./BrowserPermissionDock";
 
 export { goat2RuntimeTabId } from "./browserRuntimeTabId";
 
@@ -92,6 +105,12 @@ function markShown(runtimeTabIds: ReadonlyArray<string>): void {
 }
 
 function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
+  const { explicitTakeovers } = usePersonHeldBrowserTabs.getState();
+  for (const tabId of runtimeTabIds) {
+    if (tabId in explicitTakeovers) {
+      void clearDesktopExplicitHumanTakeover(tabId);
+    }
+  }
   // A closed tab's person hold ends whether or not this window showed it (a hold can come from another window, personHold.ts).
   releasePersonHolds(runtimeTabIds);
   for (const tabId of runtimeTabIds) {
@@ -197,6 +216,10 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
   openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId);
   if (!existing) setGoat2BrowserTabViewport(panelRef, request.tabId, { _tag: "freeform", width: 1280, height: 800 });
   agentOwnedTabs.add(runtimeTabId);
+  const stackState = usePreviewSessionStack.getState();
+  if (!getBrowserDefaults().autoShowFloatingPreview && stackState.shown[rawRef.threadId] === undefined) {
+    stackState.setShown(rawRef.threadId, false);
+  }
   useAgentBrowserSessions.getState().open({
     environmentId: rawRef.environmentId,
     threadId: rawRef.threadId,
@@ -293,7 +316,36 @@ function useBrowserHostLifetime(): void {
   // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, host card-finish cleanup, and host agent_cursor/settings subscriptions
   useEffect(() => {
     let previousCards = (client?.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
+    const openHandoffsByThread = new Map<string, boolean>();
+    const syncHandoffCompletion = () => {
+      if (!client) return;
+      const threads = client.getSnapshot().state?.threads;
+      if (!threads) return;
+      const seenThreads = new Set<string>();
+      for (const [tid, threadView] of Object.entries(threads)) {
+        seenThreads.add(tid);
+        const hasOpenHandoff = deriveThread(threadView).openRequests.some((req) => req.kind === "handoff");
+        if (openHandoffsByThread.get(tid) === true && !hasOpenHandoff) {
+          for (const tabId of explicitTakeoverTabIdsForThread(tid)) {
+            noteExplicitBrowserTakeover(tid, tabId, false);
+            void clearDesktopExplicitHumanTakeover(tabId);
+          }
+        }
+        openHandoffsByThread.set(tid, hasOpenHandoff);
+      }
+      // B-P1-7: Release any explicit browser takeover latch for threads evicted/unsubscribed from host state.
+      for (const trackedTid of [...openHandoffsByThread.keys()]) {
+        if (seenThreads.has(trackedTid)) continue;
+        openHandoffsByThread.delete(trackedTid);
+        for (const tabId of explicitTakeoverTabIdsForThread(trackedTid)) {
+          noteExplicitBrowserTakeover(trackedTid, tabId, false);
+          void clearDesktopExplicitHumanTakeover(tabId);
+        }
+      }
+    };
+    syncHandoffCompletion();
     const unsubscribeCards = client?.subscribe(() => {
+      syncHandoffCompletion();
       const after = (client.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
       if (after === previousCards) return;
       const before = previousCards;
@@ -374,7 +426,13 @@ function useBrowserHostLifetime(): void {
         if (after === before) continue;
         if (after === undefined) {
           const closedThreadRef = parseScopedThreadKey(threadKey);
-          if (closedThreadRef) clearThreadAgentCursors(closedThreadRef.threadId);
+          if (closedThreadRef) {
+            clearThreadAgentCursors(closedThreadRef.threadId);
+            for (const tabId of explicitTakeoverTabIdsForThread(closedThreadRef.threadId)) {
+              noteExplicitBrowserTakeover(closedThreadRef.threadId, tabId, false);
+              void clearDesktopExplicitHumanTakeover(tabId);
+            }
+          }
         }
         const kept = new Set(
           (after?.surfaces ?? []).flatMap((surface) =>
@@ -522,6 +580,7 @@ function Goat2BrowserHostContent() {
   if (!previewBridge) return null;
   return (
     <div className="contents" data-electron-browser-host data-goat2-browser-host>
+        <BrowserPermissionDock />
         {tabs.filter(({ runtimeTabId }) => !hibernated.has(runtimeTabId)).map(({ threadRef, tab, runtimeTabId, viewport, zoomFactor, audioMuted, colorScheme }) => {
           const requestVersion = requests.get(runtimeTabId)?.version ?? 0;
           const canHibernate = () => {

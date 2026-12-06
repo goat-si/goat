@@ -233,6 +233,7 @@ pub struct DeviceService {
     physical_ios_factory: PhysicalIosFactory,
     physical_ios_injected: bool,
     allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool,
+    block_sensitive_apps: std::sync::atomic::AtomicBool,
     data_dir: PathBuf,
     ui_token: String,
     host: Arc<dyn DeviceHost>,
@@ -362,6 +363,7 @@ impl DeviceService {
             booted_by: None,
             onboarding_completed: config.onboarding_completed,
             agent_access_enabled: config.enable_agent_device_access,
+            block_sensitive_apps: config.block_sensitive_apps,
             project_agent_access: (!config.project_agent_access.is_empty())
                 .then(|| config.project_agent_access.clone()),
             hub_base_path: DEVICE_HUB_ROUTE_PREFIX.to_owned(),
@@ -370,6 +372,7 @@ impl DeviceService {
         let (events_tx, _) = broadcast::channel(128);
         let (media_stop_tx, _) = watch::channel(false);
         let (media_revocations, _) = watch::channel(0u64);
+        let initial_block_sensitive_apps = config.block_sensitive_apps;
         let inner = Arc::new(StdMutex::new(DeviceServiceInner {
             config,
             state,
@@ -388,6 +391,7 @@ impl DeviceService {
             physical_ios_factory,
             physical_ios_injected,
             allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool::new(false),
+            block_sensitive_apps: std::sync::atomic::AtomicBool::new(initial_block_sensitive_apps),
             host,
             agent_proxy,
             data_dir,
@@ -714,6 +718,25 @@ impl DeviceService {
         guard.config.enable_device_support && !guard.shutting_down
     }
 
+    pub fn block_sensitive_apps(&self) -> bool {
+        self.block_sensitive_apps
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn set_block_sensitive_apps(&self, enabled: bool) {
+        self.block_sensitive_apps
+            .store(enabled, std::sync::atomic::Ordering::Release);
+        let phys = self
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .physical_ios
+            .clone();
+        if let Some(phys) = phys {
+            phys.set_block_sensitive_apps(enabled);
+        }
+    }
+
     pub(crate) fn resolve_physical_ios(
         &self,
     ) -> Result<Arc<crate::physical_ios::PhysicalIosService>, crate::physical_ios::PhysicalIosError>
@@ -728,8 +751,84 @@ impl DeviceService {
             return Ok(svc.clone());
         }
         let svc = (self.physical_ios_factory)()?;
+        svc.set_block_sensitive_apps(self.block_sensitive_apps());
         guard.physical_ios = Some(svc.clone());
         Ok(svc)
+    }
+
+    fn map_physical_ios_error(
+        op: &'static str,
+        host: &str,
+        device_id: &str,
+        err: crate::physical_ios::PhysicalIosError,
+    ) -> DeviceError {
+        use crate::physical_ios::PhysicalIosError;
+        match err {
+            PhysicalIosError::NotFound => DeviceError::not_found(host, device_id),
+            PhysicalIosError::DevicePaused
+            | PhysicalIosError::ControlDisabled
+            | PhysicalIosError::BlockedBundle
+            | PhysicalIosError::Forbidden
+            | PhysicalIosError::OperatorOnly
+            | PhysicalIosError::Unauthorized => {
+                DeviceError::permission_denied(err.code(), err.public_message())
+            }
+            PhysicalIosError::SidecarUnavailable(_) => {
+                DeviceError::host_unavailable(host, err.public_message())
+            }
+            PhysicalIosError::Timeout => {
+                DeviceError::operation_failed(op, err.code(), err.public_message(), true)
+            }
+            _ => DeviceError::operation_failed(op, err.code(), err.public_message(), false),
+        }
+    }
+
+    async fn lookup_physical_ios_device(
+        &self,
+        op: &'static str,
+        host: &str,
+        device_id: &str,
+    ) -> Result<Option<(Arc<crate::physical_ios::PhysicalIosService>, DeviceSummary)>, DeviceError>
+    {
+        if !self.is_enabled_and_active() {
+            return Ok(None);
+        }
+        let (cached, has_phys) = {
+            let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let dev = guard
+                .physical_ios_devices
+                .iter()
+                .find(|d| d.host_id == host && d.id.eq_ignore_ascii_case(device_id))
+                .cloned();
+            (dev, guard.physical_ios.is_some())
+        };
+        if let Some(dev) = cached {
+            let phys = self
+                .resolve_physical_ios()
+                .map_err(|e| Self::map_physical_ios_error(op, host, device_id, e))?;
+            return Ok(Some((phys, dev)));
+        }
+        if !has_phys && !self.should_poll_physical_ios_on_list().await {
+            return Ok(None);
+        }
+        let Ok(phys) = self.resolve_physical_ios() else {
+            return Ok(None);
+        };
+        if let Ok(devices) = phys.list_devices().await {
+            self.record_physical_ios_devices(&phys, &devices);
+            let matched = {
+                let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                guard
+                    .physical_ios_devices
+                    .iter()
+                    .find(|d| d.host_id == host && d.id.eq_ignore_ascii_case(device_id))
+                    .cloned()
+            };
+            if let Some(dev) = matched {
+                return Ok(Some((phys, dev)));
+            }
+        }
+        Ok(None)
     }
 
     pub fn issue_physical_ios_agent_token(
@@ -819,6 +918,17 @@ impl DeviceService {
                 version: d.ios_version.clone(),
                 booted: true,
                 physical: true,
+                transport: Some(
+                    match d.transport {
+                        crate::physical_ios::TransportKind::Usb => "usb",
+                        crate::physical_ios::TransportKind::Wifi => "wifi",
+                    }
+                    .to_owned(),
+                ),
+                paused: Some(d.paused),
+                allow_control: Some(d.allow_control),
+                locked: Some(d.locked),
+                wait_auth: None,
             })
             .collect();
         let prev = guard.state.clone();
@@ -1181,6 +1291,9 @@ impl DeviceService {
             if let Some(v) = input.onboarding_completed {
                 next_cfg.onboarding_completed = v;
             }
+            if let Some(v) = input.block_sensitive_apps {
+                next_cfg.block_sensitive_apps = v;
+            }
             if let Some(overrides) = input.project_agent_access {
                 for (pid, val) in overrides {
                     match val {
@@ -1245,6 +1358,8 @@ impl DeviceService {
             let enabled = next_cfg.enable_device_support;
             let agent = next_cfg.enable_agent_device_access;
             let onboarded = next_cfg.onboarding_completed;
+            let block_sensitive = next_cfg.block_sensitive_apps;
+            self.set_block_sensitive_apps(block_sensitive);
             let project_overrides = (!next_cfg.project_agent_access.is_empty())
                 .then(|| next_cfg.project_agent_access.clone());
             self.publish(!enabled, |state, _| {
@@ -1262,6 +1377,7 @@ impl DeviceService {
                     next.booting_devices = Some(Vec::new());
                 }
                 next.agent_access_enabled = agent;
+                next.block_sensitive_apps = block_sensitive;
                 next.project_agent_access = project_overrides.clone();
                 next.onboarding_completed = onboarded;
                 next
@@ -1274,11 +1390,57 @@ impl DeviceService {
         self.list(false, None).await
     }
 
+    async fn register_session(
+        &self,
+        host: &str,
+        session: DeviceSession,
+    ) -> Result<DeviceSession, DeviceError> {
+        let target =
+            AgentSessionTarget::new(&session.thread_id, &session.host_id, &session.device_id);
+        self.agent_releaser
+            .exclusive(&target, || async {
+                let _lifecycle = self.lifecycle_lock.lock().await;
+                if !self.is_enabled() {
+                    return Err(DeviceError::host_unavailable(
+                        host,
+                        "Device support was turned off while the device was opening.",
+                    ));
+                }
+                self.publish(false, |cur, _| {
+                    let mut next = cur.clone();
+                    next.sessions.retain(|s| {
+                        !(s.thread_id == session.thread_id
+                            && s.host_id == session.host_id
+                            && s.device_id == session.device_id)
+                    });
+                    next.sessions.push(session.clone());
+                    next
+                });
+                Ok(())
+            })
+            .await?;
+        Ok(session)
+    }
+
     pub async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError> {
         let _hub_lease = self.acquire_hub_lease().await;
         let _agent_lease = self.acquire_agent_lease().await;
         let host = Self::ensure_local_host_id(input.host_id.as_deref())?;
         operations::validate_udid(&input.device_id)?;
+        if input.platform == DevicePlatform::Ios
+            && let Some((_phys, device)) = self
+                .lookup_physical_ios_device("open", host, &input.device_id)
+                .await?
+        {
+            let session = DeviceSession {
+                thread_id: input.thread_id,
+                host_id: host.to_owned(),
+                device_id: device.id,
+                platform: device.platform,
+                opened_at: crate::util::now_rfc3339(),
+            };
+            return self.register_session(host, session).await;
+        }
         let avail = self.host.platform_availability(input.platform);
         if !avail.available {
             return Err(DeviceError::platform_unavailable(
@@ -1365,31 +1527,7 @@ impl DeviceService {
             platform: device.platform,
             opened_at: crate::util::now_rfc3339(),
         };
-        let target =
-            AgentSessionTarget::new(&session.thread_id, &session.host_id, &session.device_id);
-        self.agent_releaser
-            .exclusive(&target, || async {
-                let _lifecycle = self.lifecycle_lock.lock().await;
-                if !self.is_enabled() {
-                    return Err(DeviceError::host_unavailable(
-                        host,
-                        "Device support was turned off while the device was opening.",
-                    ));
-                }
-                self.publish(false, |cur, _| {
-                    let mut next = cur.clone();
-                    next.sessions.retain(|s| {
-                        !(s.thread_id == session.thread_id
-                            && s.host_id == session.host_id
-                            && s.device_id == session.device_id)
-                    });
-                    next.sessions.push(session.clone());
-                    next
-                });
-                Ok(())
-            })
-            .await?;
-        Ok(session)
+        self.register_session(host, session).await
     }
 
     pub async fn close(&self, input: DeviceCloseInput) -> Result<(), DeviceError> {
@@ -1621,6 +1759,18 @@ impl DeviceService {
         device_id: &str,
     ) -> Result<DeviceScreenshot, DeviceError> {
         let _hub_lease = self.acquire_hub_lease().await;
+        let host = Self::ensure_local_host_id(host_id)?;
+        operations::validate_udid(device_id)?;
+        if let Some((phys, device)) = self
+            .lookup_physical_ios_device("screenshot", host, device_id)
+            .await?
+        {
+            let png = phys
+                .screenshot_png(&device.id)
+                .await
+                .map_err(|e| Self::map_physical_ios_error("screenshot", host, &device.id, e))?;
+            return operations::screenshot_from_png_bytes(&png);
+        }
         let (ready, device) = self.resolve_device(host_id, device_id).await?;
         operations::screenshot(self.host.http(), &ready.origin, &device).await
     }
@@ -1696,6 +1846,11 @@ impl DeviceService {
                 version: String::new(),
                 booted: true,
                 physical: false,
+                transport: None,
+                paused: None,
+                allow_control: None,
+                locked: None,
+                wait_auth: None,
             });
         let quick_start = agent_device_quick_start(&device, &target_args, &command);
         Ok(AgentDeviceTargetInfo {
@@ -1707,6 +1862,64 @@ impl DeviceService {
 
     pub async fn release_thread(&self, thread_id: &str) {
         self.release_thread_if(thread_id, || true).await;
+    }
+
+    /// Immediately pauses and revokes all active physical phone automation sessions (iOS & Android)
+    /// when a host-wide Computer Use Emergency Stop fires.
+    pub async fn emergency_stop_physical_sessions(&self) -> Vec<String> {
+        let (phys, ios_udids, halted_threads) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let had_tokens = !guard.physical_ios_agent_tokens.is_empty();
+            guard.physical_ios_agent_tokens.clear();
+            let physical_ids: std::collections::HashSet<(String, String)> = guard
+                .state
+                .devices
+                .iter()
+                .filter(|d| d.physical)
+                .map(|d| (d.host_id.clone(), d.id.clone()))
+                .collect();
+            let mut threads: Vec<String> = guard
+                .state
+                .sessions
+                .iter()
+                .filter(|s| physical_ids.contains(&(s.host_id.clone(), s.device_id.clone())))
+                .map(|s| s.thread_id.clone())
+                .collect();
+            threads.sort();
+            threads.dedup();
+            let udids: Vec<String> = guard
+                .physical_ios_devices
+                .iter()
+                .map(|d| d.id.clone())
+                .collect();
+            for d in &mut guard.physical_ios_devices {
+                d.paused = Some(true);
+            }
+            for d in &mut guard.state.devices {
+                if d.physical {
+                    d.paused = Some(true);
+                }
+            }
+            let phys = if had_tokens || !udids.is_empty() || guard.physical_ios.is_some() {
+                guard.physical_ios.clone()
+            } else {
+                None
+            };
+            if !udids.is_empty() || !threads.is_empty() {
+                guard.state.revision += 1;
+                let _ = self.events_tx.send(guard.state.clone());
+            }
+            (phys, udids, threads)
+        };
+        if let Some(phys) = phys {
+            phys.revoke_agent_sessions_and_fence().await;
+            for udid in &ios_udids {
+                let _ = phys.pause(udid).await;
+            }
+        }
+        self.agent_proxy.clear_all();
+        self.host.stop_agent().await;
+        halted_threads
     }
 
     /// Release all device sessions owned by `thread_id`, re-checking `still_applies` under

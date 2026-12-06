@@ -36,12 +36,20 @@ function placeMachine(cards: Cards, place: TurnThreadPlace): MachineRef | "ambig
     const machine = cards[key]?.machine;
     if (machine && !byNode.has(machine.nodeId)) byNode.set(machine.nodeId, machine);
   }
-  if (place.nodeId !== null) return byNode.get(place.nodeId) ?? { nodeId: place.nodeId, name: place.host ?? place.nodeId };
+  const wanted = place.host?.trim().toLowerCase() ?? null;
+  const named = wanted === null ? [] : [...byNode.values()].filter((machine) => machine.name.trim().toLowerCase() === wanted);
+  if (place.nodeId !== null) {
+    const exactNode = byNode.get(place.nodeId);
+    if (exactNode) return exactNode;
+    // A launch names its peer by Pen 2 node id; cards may hold that machine under another id. The host label then
+    // names it, if exactly one machine has that name (field P0, 2026-12-06).
+    if (named.length === 1) return named[0]!;
+    if (named.length > 1) return "ambiguous";
+    return { nodeId: place.nodeId, name: place.host ?? place.nodeId };
+  }
   if (place.host === null) return null;
   const exact = byNode.get(place.host);
   if (exact) return exact;
-  const wanted = place.host.trim().toLowerCase();
-  const named = [...byNode.values()].filter((machine) => machine.name.trim().toLowerCase() === wanted);
   return named.length === 1 ? named[0]! : named.length > 1 ? "ambiguous" : null;
 }
 

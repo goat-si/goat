@@ -87,7 +87,15 @@ export async function captureFavicon(input: {
     if (captureSignal.aborted) {
       return input.signal.aborted ? { kind: "none" } : { kind: "timed-out" };
     }
-    const session = input.webContents.session;
+    if (typeof input.webContents.isDestroyed === "function" && input.webContents.isDestroyed()) {
+      return { kind: "none" };
+    }
+    let session: Electron.Session;
+    try {
+      session = input.webContents.session;
+    } catch {
+      return { kind: "none" };
+    }
     const candidateOrigin = safeHttpOrigin(candidate);
     // Same-origin fetches carry cookies; a URL alone cannot identify their credentials.
     const cacheable = session.isPersistent?.() === true &&

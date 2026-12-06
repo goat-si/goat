@@ -15,11 +15,6 @@ import {
   openSystemSettings,
 } from "./permissions/systemSettings.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
-import {
-  activateDesktopApp,
-  ComputerUseHostFeed,
-  type ComputerUseHostTarget,
-} from "./cua/ComputerUseHostFeed.ts";
 // GOAT 2 Electron shell (docs/structure/10_processes.md): main owns windows only. It attaches to this
 // machine's running goat2-host (host.json, one server per machine: PRD /lifecycle) or starts one as
 // a separate process group, restarts it on crash, and ends it with its whole group on quit when the
@@ -131,6 +126,7 @@ import {
   installBrowserPermissions,
   type BrowserPermissionResponseDecision,
 } from "./preview/BrowserPermissions.ts";
+import { createBrowserPromptBridge } from "./preview/BrowserPromptBridge.ts";
 import { applyGlobalBrowserUserAgent, installBrowserClientHints } from "./preview/BrowserClientHints.ts";
 import { createBrowserSessionManager } from "./preview/BrowserSession.ts";
 import { createBrowserDownloadManager } from "./preview/Downloads.ts";
@@ -141,6 +137,9 @@ import {
   PREVIEW_PERMISSION_REQUEST_CHANNEL,
   PREVIEW_PERMISSION_RESPOND_CHANNEL,
   PREVIEW_PERMISSION_SETTLED_CHANNEL,
+  PREVIEW_PROMPT_READY_CHANNEL,
+  PREVIEW_PROMPT_REQUEST_CHANNEL,
+  PREVIEW_PROMPT_SETTLED_CHANNEL,
 } from "./preview/channels.ts";
 import { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.ts";
 import {
@@ -148,7 +147,7 @@ import {
   LOCAL_PREVIEW_CUSTOM_SCHEME,
 } from "./preview/LocalPreviewProtocol.ts";
 import { createPreviewManager } from "./preview/Manager.ts";
-import { createScreenRelay, type RelaySocket, type ScreenRelayTarget } from "./screen/ScreenRelay.ts";
+import { connectRelayWebSocket, createScreenRelay, type ScreenRelayTarget } from "./screen/ScreenRelay.ts";
 import { installGuestContextMenu } from "./window/guestContextMenu.ts";
 import {
   inspectorAllowed,
@@ -303,6 +302,39 @@ const previewManager = createPreviewManager(
   },
   {
     backgroundThrottling,
+    onGuestPromptReset: (webContentsId) => promptBridge.cancelForWebContents(webContentsId),
+    onPersonDialog: ({ webContentsId, tabId, dialog: info, answer }) => {
+      if (info.type === "prompt") {
+        // B-P0-2: Route user-owned window.prompt() to the renderer input dialog bridge;
+        // fails closed ({ accept: false }) when cancelled or when no renderer prompt listener is active.
+        void promptBridge
+          .requestPrompt({
+            webContentsId,
+            ...(tabId !== undefined ? { tabId } : {}),
+            origin: info.origin,
+            message: info.message,
+            defaultPromptText: info.defaultPromptText,
+          })
+          .then((res) => answer(res.accepted ? { accept: true, promptText: res.value ?? "" } : { accept: false }))
+          .catch(() => answer({ accept: false }));
+        return;
+      }
+      const win = mainWindow();
+      const parent = win && !win.isDestroyed() ? win : undefined;
+      const isConfirm = info.type === "confirm" || info.type === "beforeunload";
+      const buttons = isConfirm ? [desktopText("ok"), desktopText("cancel")] : [desktopText("ok")];
+      const opts = {
+        type: (isConfirm ? "question" : "info") as "question" | "info",
+        buttons,
+        defaultId: 0,
+        cancelId: isConfirm ? 1 : 0,
+        message: info.origin || desktopText("hudBrowser"),
+        ...(info.message ? { detail: info.message } : {}),
+      };
+      void (parent ? dialog.showMessageBox(parent, opts) : dialog.showMessageBox(opts))
+        .then((res) => answer({ accept: res.response === 0, promptText: info.defaultPromptText }))
+        .catch(() => answer({ accept: false }));
+    },
     // Screenshots: <userData>/browser-artifacts.
     artifacts: {
       directory: join(app.getPath("userData"), "browser-artifacts"),
@@ -326,30 +358,10 @@ const screenRelay = createScreenRelay({
   guide: { showPermissionGuide, closePermissionGuide },
   permissionGuideAvailable: packagedGuideAvailable(process.platform, app.isPackaged),
   automation: previewManager.automation,
-  connect: (url) => new WebSocket(url) as unknown as RelaySocket,
+  connect: connectRelayWebSocket,
   machine: hostname(),
   log,
 });
-const cuaHostFeed = new ComputerUseHostFeed({
-  connect: (url) => new WebSocket(url) as unknown as RelaySocket,
-  onState: () => {},
-  focusTargetApp: (appName) =>
-    activateDesktopApp(appName, { platform: process.platform, env: process.env, log }),
-  focusBrowserTab: (target) => {
-    if (target.threadId) {
-      pickTrayAction({ kind: "open-thread", threadId: target.threadId });
-    } else {
-      activateTrayWindow();
-    }
-  },
-  log,
-});
-
-function cuaHostTarget(state: HostState): ComputerUseHostTarget | null {
-  const wsUrl = state.announce?.wsUrl;
-  if (!hostReady(state) || !wsUrl || !state.token) return null;
-  return { wsUrl, token: state.token };
-}
 /** The relay credential read for one server start (host.json is read once per start, not per state change). */
 let relayCredential: { readonly start: string; readonly credential: string | null } | null = null;
 /**
@@ -507,7 +519,6 @@ const supervisor = new HostSupervisor({
         ? { port: state.announce?.port ?? HOST_PORT, token: state.token }
         : null,
     );
-    cuaHostFeed.updateTarget(cuaHostTarget(state));
     runningWorkAdapterRef?.notifyHostStateChange();
   },
 });
@@ -663,7 +674,6 @@ const trayPicks = createTrayPicks<TrayAction, TrayRenderer>(IPC_CHANNELS.TRAY_AC
       ...fallbackMenu,
       computerUse: decorateTrayComputerUse(fallbackMenu.computerUse ?? null),
     });
-    cuaHostFeed.updateTrayHint(fallbackMenu.computerUse ?? null);
     return;
   }
   const decorated = decorateTrayComputerUse(lastActiveTrayComputerUse);
@@ -673,7 +683,6 @@ const trayPicks = createTrayPicks<TrayAction, TrayRenderer>(IPC_CHANNELS.TRAY_AC
     recentThreads: [],
     ...(decorated ? { computerUse: decorated } : {}),
   });
-  cuaHostFeed.updateTrayHint(lastActiveTrayComputerUse);
 });
 const trayRenderers = new WeakMap<Electron.WebContents, { isDestroyed(): boolean; send(channel: string, action: TrayAction): void }>();
 let desktopTray: ReturnType<typeof installDesktopTray> | undefined;
@@ -730,12 +739,18 @@ ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
     ...menu,
     computerUse: decorateTrayComputerUse(menu.computerUse ?? null),
   });
-  cuaHostFeed.updateTrayHint(menu.computerUse ?? null);
 });
 
 async function stopAllComputerUseFromMain(): Promise<StopComputerUseOutcome> {
-  const target = resolveHostEmergencyStopTarget(supervisor.state, () => readHostRecord(DATA_DIR));
-  const outcome = await stopComputerUseOnHost({ target, log });
+  // B-F13: Route tray emergency stop through cuaSafetyBridge HTTP (/lifecycle/cua/emergency-stop)
+  // first; fall back to direct host WS stop only if the bridge has no attached host.
+  const bridgeStopped = await cuaSafetyBridge.emergencyStop("Stopped from desktop tray");
+  const outcome: StopComputerUseOutcome = bridgeStopped
+    ? { ok: true }
+    : await stopComputerUseOnHost({
+        target: resolveHostEmergencyStopTarget(supervisor.state, () => readHostRecord(DATA_DIR)),
+        log,
+      });
   if (outcome.ok) {
     lastActiveTrayComputerUse = null;
     if (liveAppWindows().length === 0) {
@@ -1196,9 +1211,38 @@ const permissionDock = createBrowserPermissionDockBridge({
     }
   },
 });
-// Safe default save policy (`mode: "dialog"`): keeps Electron's native Save dialog for guest downloads
-// instead of silently writing untrusted page files into ~/Downloads, while enforcing concurrency & rate limits.
-const browserDownloads = createBrowserDownloadManager({ log });
+const promptReadyContents = new Set<Electron.WebContents>();
+const livePromptContents = (): Electron.WebContents[] => {
+  const live: Electron.WebContents[] = [];
+  for (const contents of promptReadyContents) {
+    if (contents.isDestroyed()) {
+      promptReadyContents.delete(contents);
+      continue;
+    }
+    if (isAppUrl(contents.getURL())) live.push(contents);
+  }
+  return live;
+};
+const promptBridge = createBrowserPromptBridge({
+  hasPromptListener: () => livePromptContents().length > 0,
+  onRequest: (request) => {
+    for (const contents of livePromptContents()) {
+      contents.send(PREVIEW_PROMPT_REQUEST_CHANNEL, request);
+    }
+  },
+  onSettled: (event) => {
+    for (const contents of livePromptContents()) {
+      contents.send(PREVIEW_PROMPT_SETTLED_CHANNEL, event);
+    }
+  },
+});
+// BD-205: Person-owned tabs keep Electron's native Save dialog; agent/background tabs save headlessly
+// to a sanitized unique path without deadlocking on an OS Save sheet.
+const browserDownloads = createBrowserDownloadManager({
+  log,
+  isAgentOrBackground: (wc) => previewManager.isAgentOrBackgroundWebContents(wc.id),
+  getDownloadsDir: () => app.getPath("downloads"),
+});
 const browserSessions = createBrowserSessionManager<Electron.Session>({
   fromPartition: (partition) => session.fromPartition(partition),
   platform: process.platform,
@@ -1243,6 +1287,7 @@ installPreviewIpc({
   manager: previewManager,
   sessions: browserSessions,
   downloads: browserDownloads,
+  prompts: promptBridge,
   isTrustedAppFrame: trustedInvoke,
   log,
 });
@@ -1267,6 +1312,20 @@ ipcMain.on(PREVIEW_PERMISSION_DOCK_READY_CHANNEL, (event, payload: unknown) => {
     permissionDockReadyContents.add(event.sender);
   } else if (permissionDockReadyContents.delete(event.sender) && livePermissionDockContents().length === 0) {
     permissionDock.cancelPending();
+  }
+});
+ipcMain.on(PREVIEW_PROMPT_READY_CHANNEL, (event, payload: unknown) => {
+  if (!trustedInvoke(event)) return;
+  const active =
+    typeof payload === "object" &&
+    payload !== null &&
+    !Array.isArray(payload) &&
+    (payload as Record<string, unknown>)["active"] === true;
+  trackRendererLifecycle(event.sender);
+  if (active) {
+    promptReadyContents.add(event.sender);
+  } else if (promptReadyContents.delete(event.sender) && livePromptContents().length === 0) {
+    promptBridge.cancelPending("no-listener");
   }
 });
 const VALID_PERMISSION_RESPONSE_DECISIONS: ReadonlySet<string> = new Set([
@@ -1362,6 +1421,9 @@ function trackRendererLifecycle(contents: Electron.WebContents): void {
     openFileReadyContents.delete(contents);
     if (permissionDockReadyContents.delete(contents) && livePermissionDockContents().length === 0) {
       permissionDock.cancelPending();
+    }
+    if (promptReadyContents.delete(contents) && livePromptContents().length === 0) {
+      promptBridge.cancelPending("no-listener");
     }
     powerGuard.releaseOwner(ownerId);
   };
@@ -1628,9 +1690,8 @@ if (!app.requestSingleInstanceLock()) {
           if (liveAppWindows().length > 0) {
             pickTrayAction({ kind: 'stop-all-computer-use' });
           } else {
-            void cuaHostFeed.stopAll('Stopped from desktop tray').then((ok) => {
-              if (ok) {
-                lastActiveTrayComputerUse = null;
+            void stopAllComputerUseFromMain().then((outcome) => {
+              if (outcome.ok) {
                 desktopTray?.updateComputerUse(null);
               } else {
                 pickTrayAction({ kind: 'stop-all-computer-use' });
@@ -1795,7 +1856,6 @@ app.on("will-quit", (event) => {
   browserDownloads.dispose();
   macSnapShotIpc.dispose();
   localPreviewProtocol.revokeAll();
-  cuaHostFeed.stop();
   if (previewClosedForQuit) {
     desktopUpdaterBackend.dispose();
     return;

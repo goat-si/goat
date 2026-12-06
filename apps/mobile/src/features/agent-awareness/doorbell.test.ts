@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { decodeDoorbell, doorbellFromNotification, doorbellTapRoute } from "./doorbell";
+
+const known = (ids: ReadonlyArray<string>) => (id: string) => ids.includes(id);
+
+describe("decodeDoorbell", () => {
+  it("reads a v1 bot_reply doorbell with optional ids", () => {
+    expect(
+      decodeDoorbell({ v: 1, kind: "bot_reply", eventId: "ev-1", threadId: "t-1", botId: "main", environmentId: "env-1" }),
+    ).toEqual({ v: 1, kind: "bot_reply", eventId: "ev-1", threadId: "t-1", botId: "main", environmentId: "env-1" });
+  });
+
+  it("reads an opaque needs_you doorbell with only an event id", () => {
+    expect(decodeDoorbell({ v: 1, kind: "needs_you", eventId: "ev-2" })).toEqual({ v: 1, kind: "needs_you", eventId: "ev-2" });
+  });
+
+  it("accepts the version as a string, as FCM data messages deliver every value as a string", () => {
+    expect(decodeDoorbell({ v: "1", kind: "needs_you", eventId: "ev-3" })?.kind).toBe("needs_you");
+  });
+
+  it("rejects other versions, kinds, missing event ids and non-objects", () => {
+    expect(decodeDoorbell({ v: 2, kind: "bot_reply", eventId: "e" })).toBeNull();
+    expect(decodeDoorbell({ v: 1, kind: "finished", eventId: "e" })).toBeNull();
+    expect(decodeDoorbell({ v: 1, kind: "bot_reply" })).toBeNull();
+    expect(decodeDoorbell({ v: 1, kind: "bot_reply", eventId: "" })).toBeNull();
+    expect(decodeDoorbell(null)).toBeNull();
+    expect(decodeDoorbell("doorbell")).toBeNull();
+  });
+
+  it("drops malformed optional ids instead of rejecting the doorbell", () => {
+    expect(decodeDoorbell({ v: 1, kind: "bot_reply", eventId: "e", threadId: 7, environmentId: "" })).toEqual({
+      v: 1,
+      kind: "bot_reply",
+      eventId: "e",
+    });
+  });
+
+  it("drops ids with lone surrogates, which cannot be URI-encoded, and rejects such an event id", () => {
+    expect(decodeDoorbell({ v: 1, kind: "bot_reply", eventId: "e", threadId: "a\uD800", environmentId: "\uDC00" })).toEqual({
+      v: 1,
+      kind: "bot_reply",
+      eventId: "e",
+    });
+    expect(decodeDoorbell({ v: 1, kind: "bot_reply", eventId: "\uD800" })).toBeNull();
+  });
+
+  it("reads the doorbell from a notification or a notification response", () => {
+    const notification = { request: { identifier: "n", content: { data: { v: 1, kind: "needs_you", eventId: "e" } } } };
+    expect(doorbellFromNotification(notification)?.kind).toBe("needs_you");
+    expect(doorbellFromNotification({ notification })?.kind).toBe("needs_you");
+    expect(doorbellFromNotification({ request: { content: { data: { kind: "goat-bot-attention" } } } })).toBeNull();
+  });
+});
+
+describe("doorbellTapRoute", () => {
+  it("opens the bot's thread when its environment is paired on this phone", () => {
+    expect(
+      doorbellTapRoute(
+        { v: 1, kind: "bot_reply", eventId: "e", environmentId: "env 1", threadId: "t/1" },
+        { isKnownEnvironment: known(["env 1"]) },
+      ),
+    ).toBe("/threads/env%201/t%2F1");
+  });
+
+  it("falls back to Bot Home when a bot reply cannot be resolved locally", () => {
+    const options = { isKnownEnvironment: known(["env-1"]) };
+    expect(doorbellTapRoute({ v: 1, kind: "bot_reply", eventId: "e" }, options)).toBe("/bot");
+    expect(doorbellTapRoute({ v: 1, kind: "bot_reply", eventId: "e", threadId: "t" }, options)).toBe("/bot");
+    expect(doorbellTapRoute({ v: 1, kind: "bot_reply", eventId: "e", environmentId: "env-1" }, options)).toBe("/bot");
+    expect(
+      doorbellTapRoute({ v: 1, kind: "bot_reply", eventId: "e", environmentId: "other", threadId: "t" }, options),
+    ).toBe("/bot");
+  });
+
+  it("opens Needs You for every needs_you doorbell, resolved or opaque", () => {
+    const options = { isKnownEnvironment: known(["env-1"]) };
+    expect(doorbellTapRoute({ v: 1, kind: "needs_you", eventId: "e" }, options)).toBe("/decisions");
+    expect(
+      doorbellTapRoute({ v: 1, kind: "needs_you", eventId: "e", environmentId: "env-1", threadId: "t" }, options),
+    ).toBe("/decisions");
+  });
+});

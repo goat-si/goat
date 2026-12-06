@@ -9,6 +9,7 @@ import type { CommandResult, TurnItem } from "../../../../host/wire.ts";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { resetKeptRequestDocksForTests } from "./keptDocks.ts";
 import type { Goat2OpenRequest } from "./requests.ts";
+import { openDefaultComputerUseSettings } from "./DockQueueChrome.tsx";
 import { useV1RequestDock, type Goat2ResolveRequest, type V1RequestDock } from "./useRequestDock.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -242,6 +243,84 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
       requestId: "ho-remote-1",
       machine: remoteMachine,
     });
+  });
+
+  it("surfaces real host errors from handoffTakeOver without swallowing (X-P0-1)", async () => {
+    const handoffTakeOver = vi.fn<HostClient["handoffTakeOver"]>().mockResolvedValue({
+      ok: false,
+      error: { code: "request_not_found", message: "Handoff request already closed" },
+    } as CommandResult);
+    const fakeClient = {
+      handoffTakeOver,
+      setDocumentHidden: () => {},
+      getSnapshot: () => ({ state: { cards: {} } }),
+    } as unknown as HostClient;
+
+    const handoffReq: Goat2OpenRequest = {
+      requestId: "ho-err-1",
+      runId: "r1",
+      itemId: null,
+      kind: "handoff",
+      summary: "Sign in",
+      handoff: {
+        target: { kind: "browser", tabId: "tab-1" },
+        title: "Sign in",
+        location: "Browser",
+      },
+      at: T,
+    };
+
+    const { state, container: host } = mountDock({
+      openRequests: [handoffReq],
+      client: fakeClient,
+    });
+    const takeOverBtn = host.querySelector<HTMLButtonElement>("[data-handoff-take-over]");
+    expect(takeOverBtn).not.toBeNull();
+    await act(async () => {
+      takeOverBtn?.click();
+    });
+    expect(state.dock?.error).toBe("Handoff request already closed");
+    expect(host.textContent).toContain("Handoff request already closed");
+  });
+
+  it("opens platform-aware Computer Use settings without calling macOS Accessibility on Windows/Linux (C-P2)", () => {
+    const openPermissionGuide = vi.fn().mockResolvedValue(true);
+    const openSystemSettings = vi.fn().mockResolvedValue(true);
+    const navigateFallback = vi.fn();
+
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: { platform: "win32", openPermissionGuide, openSystemSettings },
+    });
+    openDefaultComputerUseSettings("Accessibility", navigateFallback);
+    expect(openPermissionGuide).not.toHaveBeenCalled();
+    expect(openSystemSettings).not.toHaveBeenCalled();
+    expect(navigateFallback).toHaveBeenCalledTimes(1);
+
+    navigateFallback.mockClear();
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: { platform: "linux", openPermissionGuide, openSystemSettings },
+    });
+    openDefaultComputerUseSettings(null, navigateFallback);
+    expect(openPermissionGuide).not.toHaveBeenCalled();
+    expect(openSystemSettings).not.toHaveBeenCalled();
+    expect(navigateFallback).toHaveBeenCalledTimes(1);
+
+    navigateFallback.mockClear();
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: { platform: "darwin", openPermissionGuide, openSystemSettings },
+    });
+    openDefaultComputerUseSettings("Screen Recording", navigateFallback);
+    expect(openPermissionGuide).toHaveBeenCalledWith("screen-recording");
+    expect(navigateFallback).not.toHaveBeenCalled();
+
+    openPermissionGuide.mockClear();
+    openDefaultComputerUseSettings("Accessibility, Screen Recording", navigateFallback);
+    expect(openPermissionGuide).toHaveBeenCalledWith("accessibility");
+
+    Reflect.deleteProperty(window, "goat2Desktop");
   });
 
   it("releases composer ownership on Not now for question, secret, and signin without mutating or submitting hidden requests", async () => {

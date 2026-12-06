@@ -99,10 +99,45 @@ pub fn looks_like_image_hostname(name: &str) -> bool {
     })
 }
 
+/// Safe, bounded reason describing why [TailscaleRead::state] has its current value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TailscaleStatusReason {
+    Running,
+    NotInstalled,
+    NotRunning,
+    NotLoggedIn,
+    Timeout,
+}
+
+impl TailscaleStatusReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::NotInstalled => "not_installed",
+            Self::NotRunning => "not_running",
+            Self::NotLoggedIn => "not_logged_in",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// True when `ip` lies inside Tailscale's CGNAT allocation (`100.64.0.0/10`, i.e. `100.64.0.0`–`100.127.255.255`).
+pub fn is_tailscale_cgnat_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    (u32::from(ip) & 0xffc0_0000) == 0x6440_0000
+}
+
 /// What "tailscale status --json" says about this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TailscaleRead {
     pub state: TailscaleState,
+    /// Safe machine-readable reason (`running | not_installed | not_running | not_logged_in | timeout`).
+    pub status_reason: TailscaleStatusReason,
+    /// This machine's Tailscale CGNAT IPv4 (`100.64.0.0/10`) when running.
+    pub self_ipv4: Option<String>,
+    /// This machine's trimmed MagicDNS hostname (without trailing dot) when running.
+    pub magic_dns: Option<String>,
+    /// Whether Tailscale HTTPS / Serve certs are advertised for this node when running.
+    pub https_serve_enabled: bool,
     /// The signed-in Tailscale user's display name (the anonymous owner-name suggestion).
     pub user_display_name: Option<String>,
     /// The other tailnet devices' host names.
@@ -127,6 +162,23 @@ impl TailscaleRead {
     pub fn missing() -> Self {
         Self {
             state: TailscaleState::Missing,
+            status_reason: TailscaleStatusReason::NotInstalled,
+            self_ipv4: None,
+            magic_dns: None,
+            https_serve_enabled: false,
+            user_display_name: None,
+            peer_host_names: Vec::new(),
+            peers: Vec::new(),
+        }
+    }
+
+    pub fn timeout() -> Self {
+        Self {
+            state: TailscaleState::Stopped,
+            status_reason: TailscaleStatusReason::Timeout,
+            self_ipv4: None,
+            magic_dns: None,
+            https_serve_enabled: false,
             user_display_name: None,
             peer_host_names: Vec::new(),
             peers: Vec::new(),
@@ -140,12 +192,65 @@ pub fn parse_tailscale_status(raw: &str) -> TailscaleRead {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
         return TailscaleRead {
             state: TailscaleState::Stopped,
+            status_reason: TailscaleStatusReason::NotRunning,
+            self_ipv4: None,
+            magic_dns: None,
+            https_serve_enabled: false,
             user_display_name: None,
             peer_host_names: Vec::new(),
             peers: Vec::new(),
         };
     };
-    let running = v.get("BackendState").and_then(|s| s.as_str()) == Some("Running");
+    let backend_state = v.get("BackendState").and_then(|s| s.as_str()).unwrap_or("");
+    let running = backend_state == "Running";
+    let status_reason = match backend_state {
+        "Running" => TailscaleStatusReason::Running,
+        "NeedsLogin" | "NeedsMachineAuth" | "NoState" => TailscaleStatusReason::NotLoggedIn,
+        _ => TailscaleStatusReason::NotRunning,
+    };
+    let self_obj = v.get("Self");
+    let self_ipv4 = self_obj
+        .and_then(|s| s.get("TailscaleIPs"))
+        .and_then(|ips| ips.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|ip| ip.as_str()?.trim().parse::<std::net::Ipv4Addr>().ok())
+        .find(|ip| is_tailscale_cgnat_ipv4(*ip))
+        .map(|ip| ip.to_string());
+    let magic_dns = self_obj
+        .and_then(|s| s.get("DNSName"))
+        .and_then(|d| d.as_str())
+        .map(|d| d.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|d| {
+            !d.is_empty()
+                && d.len() <= 253
+                && !d.chars().any(|c| c.is_control() || c.is_whitespace())
+        });
+    let has_cert_domains = v
+        .get("CertDomains")
+        .and_then(|c| c.as_array())
+        .is_some_and(|arr| {
+            arr.iter()
+                .any(|item| item.as_str().is_some_and(|s| !s.trim().is_empty()))
+        });
+    let has_https_cap = self_obj
+        .and_then(|s| s.get("CapMap"))
+        .and_then(|m| m.as_object())
+        .is_some_and(|map| {
+            map.contains_key("https") || map.contains_key("https://tailscale.com/cap/https")
+        })
+        || self_obj
+            .and_then(|s| s.get("Capabilities"))
+            .and_then(|c| c.as_array())
+            .is_some_and(|arr| {
+                arr.iter().any(|item| {
+                    matches!(
+                        item.as_str(),
+                        Some("https" | "https://tailscale.com/cap/https")
+                    )
+                })
+            });
+    let https_serve_enabled = running && (has_cert_domains || has_https_cap);
     let user_display_name = v
         .get("Self")
         .and_then(|s| s.get("UserID"))
@@ -204,6 +309,10 @@ pub fn parse_tailscale_status(raw: &str) -> TailscaleRead {
         } else {
             TailscaleState::Stopped
         },
+        status_reason,
+        self_ipv4: if running { self_ipv4 } else { None },
+        magic_dns: if running { magic_dns } else { None },
+        https_serve_enabled,
         user_display_name: if running { user_display_name } else { None },
         peer_host_names: if running { peer_host_names } else { Vec::new() },
         peers: if running { peers } else { Vec::new() },
@@ -275,16 +384,24 @@ pub fn read_tailscale_from(programs: &[String], limit: Duration) -> TailscaleRea
         let Some(out) = bounded_stdout(child, limit) else {
             continue;
         };
+        if out.timed_out {
+            return TailscaleRead::timeout();
+        }
         // A stopped tailscaled still answers with JSON (BackendState "Stopped"); no answer at all reads as stopped.
-        return parse_tailscale_status(&String::from_utf8_lossy(&out));
+        return parse_tailscale_status(&String::from_utf8_lossy(&out.bytes));
     }
     TailscaleRead::missing()
+}
+
+struct BoundedStdout {
+    bytes: Vec<u8>,
+    timed_out: bool,
 }
 
 /// The stdout of a child spawned with a piped stdout, bounded: the child is killed at "limit" from now, and its
 /// output is awaited only a little past that, so a descendant that kept the stdout pipe open cannot hold the caller.
 /// None when the child has no stdout pipe (it is killed and reaped).
-fn bounded_stdout(mut child: std::process::Child, limit: Duration) -> Option<Vec<u8>> {
+fn bounded_stdout(mut child: std::process::Child, limit: Duration) -> Option<BoundedStdout> {
     // Read stdout on its own thread so a large status cannot fill the pipe while we wait.
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
@@ -299,11 +416,13 @@ fn bounded_stdout(mut child: std::process::Child, limit: Duration) -> Option<Vec
         let _ = sent.send(buf);
     });
     let deadline = Instant::now() + limit;
+    let mut timed_out = false;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => {
+                timed_out = true;
                 let _ = child.kill();
                 let _ = child.wait();
                 break;
@@ -312,7 +431,10 @@ fn bounded_stdout(mut child: std::process::Child, limit: Duration) -> Option<Vec
     }
     // A descendant holding the pipe keeps the reader thread alive; it is left to end on its own.
     let wait = deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(500);
-    Some(output.recv_timeout(wait).unwrap_or_default())
+    Some(BoundedStdout {
+        bytes: output.recv_timeout(wait).unwrap_or_default(),
+        timed_out,
+    })
 }
 
 /// The OS account's full name (the passwd GECOS field's first part), when it is set. Unix only.
@@ -570,5 +692,72 @@ mod tests {
             Duration::from_millis(100),
         );
         assert_eq!(absent.state, TailscaleState::Missing);
+        assert_eq!(absent.status_reason, TailscaleStatusReason::NotInstalled);
+    }
+
+    #[test]
+    fn tailscale_status_extracts_cgnat_ipv4_magic_dns_https_and_reasons() {
+        let running = parse_tailscale_status(
+            r#"{
+                "BackendState": "Running",
+                "CertDomains": ["mac-studio.tail1234.ts.net"],
+                "Self": {
+                    "HostName": "mac-studio",
+                    "DNSName": "Mac-Studio.tail1234.ts.net.",
+                    "TailscaleIPs": ["192.168.1.5", "100.63.99.9", "100.128.0.1", "100.88.12.34", "fd7a:115c:a1e0::1"]
+                }
+            }"#,
+        );
+        assert_eq!(running.state, TailscaleState::Running);
+        assert_eq!(running.status_reason, TailscaleStatusReason::Running);
+        assert_eq!(running.self_ipv4.as_deref(), Some("100.88.12.34"));
+        assert_eq!(
+            running.magic_dns.as_deref(),
+            Some("mac-studio.tail1234.ts.net")
+        );
+        assert!(running.https_serve_enabled);
+
+        let non_cgnat = parse_tailscale_status(
+            r#"{
+                "BackendState": "Running",
+                "Self": {
+                    "DNSName": "box.tail1.ts.net.",
+                    "TailscaleIPs": ["100.63.255.255", "100.128.0.0", "10.0.0.1"]
+                }
+            }"#,
+        );
+        assert_eq!(non_cgnat.self_ipv4, None);
+        assert!(!non_cgnat.https_serve_enabled);
+
+        let needs_login = parse_tailscale_status(
+            r#"{"BackendState":"NeedsLogin","Self":{"TailscaleIPs":["100.64.0.1"],"DNSName":"a.ts.net."}}"#,
+        );
+        assert_eq!(needs_login.state, TailscaleState::Stopped);
+        assert_eq!(
+            needs_login.status_reason,
+            TailscaleStatusReason::NotLoggedIn
+        );
+        assert_eq!(needs_login.self_ipv4, None);
+        assert_eq!(needs_login.magic_dns, None);
+        assert!(!needs_login.https_serve_enabled);
+
+        let stopped = parse_tailscale_status(r#"{"BackendState":"Stopped"}"#);
+        assert_eq!(stopped.status_reason, TailscaleStatusReason::NotRunning);
+
+        let timed_out = TailscaleRead::timeout();
+        assert_eq!(timed_out.state, TailscaleState::Stopped);
+        assert_eq!(timed_out.status_reason, TailscaleStatusReason::Timeout);
+        assert_eq!(timed_out.status_reason.as_str(), "timeout");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_tailscale_from_reports_timeout_when_child_hangs() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("tailscale");
+        write_script(&fake, "#!/bin/sh\nsleep 10\n");
+        let read = read_tailscale_from(&[fake.display().to_string()], Duration::from_millis(120));
+        assert_eq!(read.state, TailscaleState::Stopped);
+        assert_eq!(read.status_reason, TailscaleStatusReason::Timeout);
     }
 }

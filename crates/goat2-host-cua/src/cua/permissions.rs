@@ -699,6 +699,82 @@ pub fn read_bundle_id(app: &std::path::Path) -> Option<String> {
     plist_value(app, "CFBundleIdentifier")
 }
 
+/// CFBundleDisplayName (falling back to CFBundleName) of an app bundle (`DF-703`).
+/// Uses macOS `plutil` (strictly requiring a string JSON value, handling both binary and XML
+/// plists) and falls back to strict XML `Info.plist` parsing so cross-platform tests work
+/// deterministically.
+pub fn read_bundle_display_name(app: &std::path::Path) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(name) = plist_string_value(app, "CFBundleDisplayName")
+            .or_else(|| plist_string_value(app, "CFBundleName"))
+        {
+            return Some(name);
+        }
+    }
+    let plist_path = app.join("Contents").join("Info.plist");
+    let xml = std::fs::read_to_string(plist_path).ok()?;
+    parse_plist_xml_string(&xml, "CFBundleDisplayName")
+        .or_else(|| parse_plist_xml_string(&xml, "CFBundleName"))
+}
+
+fn parse_plist_xml_string(xml: &str, key: &str) -> Option<String> {
+    let needle = format!("<key>{key}</key>");
+    let start = xml.find(&needle)? + needle.len();
+    let rest = &xml[start..];
+    // Require the immediately adjacent value element to be `<string>...</string>` so empty
+    // `<string/>` or non-string values (`<true/>`, `<dict>`, etc.) never bleed into sibling keys.
+    let after_open = rest.trim_start().strip_prefix("<string>")?;
+    let str_close = after_open.find("</string>")?;
+    let value = after_open[..str_close].trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// Converts a bundle `CFBundleDisplayName` into a safe single-component `<DisplayName>.app`
+/// directory name, rejecting path separators, parent traversal, hidden dotfiles, or control chars.
+pub fn sanitize_helper_app_dir_name(display_name: &str) -> Option<String> {
+    let trimmed = display_name.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('.')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
+    let has_app_ext = trimmed
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("app"));
+    if has_app_ext {
+        let stem = &trimmed[..trimmed.len() - 4];
+        if stem.trim().is_empty() {
+            return None;
+        }
+        Some(trimmed.to_owned())
+    } else {
+        Some(format!("{trimmed}.app"))
+    }
+}
+
+/// One strictly-typed string value of an app bundle's Info.plist (`plutil -extract <key> json`),
+/// rejecting non-string values such as booleans, numbers, arrays, or dicts.
+#[cfg(target_os = "macos")]
+fn plist_string_value(app: &std::path::Path, key: &str) -> Option<String> {
+    let out = run_bounded(
+        std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", key, "json", "-o", "-"])
+            .arg(app.join("Contents").join("Info.plist")),
+        TOOL_TIMEOUT,
+    )?;
+    if !out.status.success() {
+        return None;
+    }
+    let parsed: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let value = parsed.as_str()?.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
 /// One string value of an app bundle's Info.plist (plutil, bounded by [TOOL_TIMEOUT]).
 #[cfg(target_os = "macos")]
 fn plist_value(app: &std::path::Path, key: &str) -> Option<String> {
@@ -1487,6 +1563,115 @@ pub fn not_ready_error_for_os(missing: &[Permission], app_name: &str, os: &str) 
         "nextStep": next_step_for_os(missing, app_name, os),
     }));
     error
+}
+
+/// `computer_use_permission_missing` enriched with the single authoritative helper bundle path,
+/// exact `CFBundleDisplayName`, and per-session `showPermissionGuide` flag (`DF-703`).
+pub fn not_ready_error_for_bundle(
+    missing: &[Permission],
+    app_name: &str,
+    bundle_path: Option<&std::path::Path>,
+    show_permission_guide: bool,
+) -> SurfaceError {
+    let mut error = not_ready_error_for_os(missing, app_name, std::env::consts::OS);
+    let bundle_path_str = bundle_path.map(|p| p.display().to_string());
+    let mut next = next_step_for_os(missing, app_name, std::env::consts::OS);
+    if let Some(ref path) = bundle_path_str {
+        next = format!("{next} Bundle path: {path}.");
+    }
+    error.details = Some(json!({
+        "missing": missing.iter().map(|p| p.id()).collect::<Vec<_>>(),
+        "displayName": app_name,
+        "bundlePath": bundle_path_str,
+        "settingsPanes": missing.iter().map(|p| p.settings_pane()).collect::<Vec<_>>(),
+        "showPermissionGuide": show_permission_guide,
+        "nextStep": next,
+    }));
+    error
+}
+
+/// Structured Screen Recording permission guide payload emitted by [ScreenRecordingGuideGate]
+/// (`DF-703`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenRecordingGuideDetails {
+    pub display_name: String,
+    pub bundle_path: Option<String>,
+    pub settings_pane: &'static str,
+    pub next_step: String,
+    /// True only on the first denied check in a session so repeated CUA calls never re-trigger
+    /// macOS TCC prompt loops.
+    pub show_permission_guide: bool,
+}
+
+/// Per-session 1x Screen Recording permission guide gate (`DF-703`).
+///
+/// When `CGPreflightScreenCaptureAccess() == false`, callers evaluate this gate so the UI shows
+/// the permission guide card (naming the exact `CFBundleDisplayName` and single bundle path) at
+/// most once per session instead of triggering endless OS TCC prompt loops on every CUA action.
+#[derive(Debug, Default)]
+pub struct ScreenRecordingGuideGate {
+    shown_sessions: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+impl ScreenRecordingGuideGate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn evaluate(
+        &self,
+        session_id: &str,
+        screen_recording_granted: bool,
+        display_name: &str,
+        bundle_path: Option<&std::path::Path>,
+    ) -> Option<ScreenRecordingGuideDetails> {
+        let mut shown = self
+            .shown_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if screen_recording_granted {
+            shown.remove(session_id);
+            return None;
+        }
+        let first_in_session = shown.insert(session_id.to_owned());
+        let bundle_path_str = bundle_path.map(|p| p.display().to_string());
+        let mut next = next_step_for_os(&[Permission::ScreenRecording], display_name, "macos");
+        if let Some(ref path) = bundle_path_str {
+            next = format!("{next} Bundle path: {path}.");
+        }
+        Some(ScreenRecordingGuideDetails {
+            display_name: display_name.to_owned(),
+            bundle_path: bundle_path_str,
+            settings_pane: Permission::ScreenRecording.settings_pane(),
+            next_step: next,
+            show_permission_guide: first_in_session,
+        })
+    }
+
+    pub fn reset_session(&self, session_id: &str) {
+        let mut shown = self
+            .shown_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        shown.remove(session_id);
+    }
+
+    pub fn to_surface_error(
+        &self,
+        session_id: &str,
+        display_name: &str,
+        bundle_path: Option<&std::path::Path>,
+    ) -> SurfaceError {
+        let details = self
+            .evaluate(session_id, false, display_name, bundle_path)
+            .expect("denied evaluation always returns guide details");
+        not_ready_error_for_bundle(
+            &[Permission::ScreenRecording],
+            &details.display_name,
+            bundle_path,
+            details.show_permission_guide,
+        )
+    }
 }
 
 /// What a person does, in order. macOS applies a new Screen Recording grant only after the app
@@ -4119,5 +4304,168 @@ TeamIdentifier=not set\n";
             let err = not_ready_error_for_os(&[Permission::ScreenRecording], "GOAT 2", os);
             assert!(!err.message.contains("macOS"), "{os}: {}", err.message);
         }
+    }
+
+    #[test]
+    fn bundle_display_name_and_sanitization_derive_channel_app_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 Computer Use (Nightly).app");
+        std::fs::create_dir_all(app.join("Contents")).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleDisplayName</key>
+  <string>GOAT 2 Computer Use (Nightly)</string>
+  <key>CFBundleName</key>
+  <string>Fallback Name</string>
+</dict></plist>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_bundle_display_name(&app).as_deref(),
+            Some("GOAT 2 Computer Use (Nightly)")
+        );
+        assert_eq!(
+            sanitize_helper_app_dir_name("GOAT 2 Computer Use (Nightly)").as_deref(),
+            Some("GOAT 2 Computer Use (Nightly).app")
+        );
+        assert_eq!(
+            sanitize_helper_app_dir_name("GOAT 2 Computer Use.app").as_deref(),
+            Some("GOAT 2 Computer Use.app")
+        );
+        assert_eq!(sanitize_helper_app_dir_name("../evil"), None);
+        assert_eq!(sanitize_helper_app_dir_name("a/b"), None);
+        assert_eq!(sanitize_helper_app_dir_name("   "), None);
+    }
+
+    #[test]
+    fn parse_plist_xml_string_never_bleeds_across_empty_or_non_string_values() {
+        let empty_display = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleDisplayName</key>
+  <string/>
+  <key>CFBundleName</key>
+  <string>Fallback</string>
+</dict></plist>"#;
+        assert_eq!(
+            parse_plist_xml_string(empty_display, "CFBundleDisplayName"),
+            None,
+            "self-closing <string/> must not bleed into the next sibling key's <string>"
+        );
+        assert_eq!(
+            parse_plist_xml_string(empty_display, "CFBundleName").as_deref(),
+            Some("Fallback")
+        );
+
+        let non_string_display = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleDisplayName</key>
+  <true/>
+  <key>CFBundleIdentifier</key>
+  <string>si.goat.goat2.computer-use</string>
+</dict></plist>"#;
+        assert_eq!(
+            parse_plist_xml_string(non_string_display, "CFBundleDisplayName"),
+            None,
+            "non-string value must not bleed into a sibling key's <string>"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Fallback.app");
+        std::fs::create_dir_all(app.join("Contents")).unwrap();
+        std::fs::write(app.join("Contents/Info.plist"), empty_display).unwrap();
+        assert_eq!(read_bundle_display_name(&app).as_deref(), Some("Fallback"));
+
+        let app_bad = dir.path().join("Bad.app");
+        std::fs::create_dir_all(app_bad.join("Contents")).unwrap();
+        std::fs::write(app_bad.join("Contents/Info.plist"), non_string_display).unwrap();
+        assert_eq!(read_bundle_display_name(&app_bad), None);
+    }
+
+    #[test]
+    fn screen_recording_guide_gate_emits_once_per_session_with_exact_display_name_and_bundle_path()
+    {
+        let gate = ScreenRecordingGuideGate::new();
+        let bundle = std::path::Path::new(
+            "/Applications/GOAT 2 (Nightly).app/Contents/Helpers/GOAT 2 Computer Use (Nightly).app",
+        );
+
+        let first = gate
+            .evaluate(
+                "sess-1",
+                false,
+                "GOAT 2 Computer Use (Nightly)",
+                Some(bundle),
+            )
+            .expect("first denied call returns guide details");
+        assert!(first.show_permission_guide);
+        assert_eq!(first.display_name, "GOAT 2 Computer Use (Nightly)");
+        assert_eq!(
+            first.bundle_path.as_deref(),
+            Some(
+                "/Applications/GOAT 2 (Nightly).app/Contents/Helpers/GOAT 2 Computer Use (Nightly).app"
+            )
+        );
+        assert_eq!(first.settings_pane, "Screen & System Audio Recording");
+        assert!(first.next_step.contains("GOAT 2 Computer Use (Nightly)"));
+        assert!(
+            first
+                .next_step
+                .contains("Contents/Helpers/GOAT 2 Computer Use (Nightly).app")
+        );
+
+        // Repeated calls in the same session suppress the guide flag to prevent TCC prompt loops.
+        let second = gate
+            .evaluate(
+                "sess-1",
+                false,
+                "GOAT 2 Computer Use (Nightly)",
+                Some(bundle),
+            )
+            .expect("subsequent denied call still returns details");
+        assert!(!second.show_permission_guide);
+        assert_eq!(second.display_name, first.display_name);
+
+        // An independent session still shows the guide once.
+        let err = gate.to_surface_error("sess-2", "GOAT 2 Computer Use (Nightly)", Some(bundle));
+        let details = err.details.expect("error details");
+        assert_eq!(details["showPermissionGuide"], json!(true));
+        assert_eq!(
+            details["displayName"],
+            json!("GOAT 2 Computer Use (Nightly)")
+        );
+        assert_eq!(
+            details["bundlePath"],
+            json!(
+                "/Applications/GOAT 2 (Nightly).app/Contents/Helpers/GOAT 2 Computer Use (Nightly).app"
+            )
+        );
+        let err_repeat =
+            gate.to_surface_error("sess-2", "GOAT 2 Computer Use (Nightly)", Some(bundle));
+        assert_eq!(
+            err_repeat.details.unwrap()["showPermissionGuide"],
+            json!(false)
+        );
+
+        // Granting permission clears the session gate so a future revocation can guide once again.
+        assert!(
+            gate.evaluate(
+                "sess-1",
+                true,
+                "GOAT 2 Computer Use (Nightly)",
+                Some(bundle)
+            )
+            .is_none()
+        );
+        let after_revoke = gate
+            .evaluate(
+                "sess-1",
+                false,
+                "GOAT 2 Computer Use (Nightly)",
+                Some(bundle),
+            )
+            .unwrap();
+        assert!(after_revoke.show_permission_guide);
     }
 }

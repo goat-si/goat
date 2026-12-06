@@ -35,6 +35,7 @@ import { readComputerUsePermissions } from "../../../../host/computerUsePermissi
 import { isHelperUnreachable } from "../../../../host/computerUseViewModel.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT, webT } from "../../../../i18n/index.ts";
+import { useNavigate } from "../../npm/tanstack-react-router";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
 import { composerPlaceholder } from "../../../composerPlaceholder.ts";
 import { keptDocks, type DockDrafts } from "./keptDocks.ts";
@@ -161,6 +162,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const [kept] = useState(() => (keepKey === null ? undefined : keptDocks.get(keepKey)));
   const loadedKey = useRef(keepKey);
   const hostClient = useOptionalHostClient();
+  const navigate = useNavigate();
   const t = useWebT();
   const suspended = input.suspended === true;
   const dock = dockRequests(input.openRequests, input.requestItems, { decisionFreeText: input.decisionFreeText === true });
@@ -545,24 +547,27 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   };
 
   const takeOverHandoff = async () => {
+    const fallback = t("dock.error.handoffTakeOverFailed");
     if (!userInput || !handoffEntry || disabled || !threadId || !hostClient) {
-      throw new Error(t("dock.error.handoffTakeOverFailed"));
+      setError(fallback);
+      throw new Error(fallback);
     }
-    const result =
-      typeof hostClient.handoffTakeOver === "function"
-        ? await hostClient.handoffTakeOver({
-            threadId,
-            requestId: userInput.requestId,
-            ...machinePatch,
-          })
-        : await hostClient.command({
-            type: "handoff_take_over",
-            threadId,
-            requestId: userInput.requestId,
-            ...machinePatch,
-          });
-    if (!result.ok) {
-      throw new Error(result.error?.message || t("dock.error.handoffTakeOverFailed"));
+    setError(null);
+    const payload = { threadId, requestId: userInput.requestId, ...machinePatch };
+    try {
+      const result =
+        typeof hostClient.handoffTakeOver === "function"
+          ? await hostClient.handoffTakeOver(payload)
+          : await hostClient.command({ type: "handoff_take_over", ...payload });
+      if (!result.ok) {
+        const msg = result.error?.message?.trim() || fallback;
+        setError(msg);
+        throw new Error(msg);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error && err.message.trim() ? err.message : fallback;
+      setError(msg);
+      throw err instanceof Error ? err : new Error(msg);
     }
   };
 
@@ -665,7 +670,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
           responding={responding.includes(entry.item.requestId) || checkingPermissions}
           onOpenSettings={() => {
             if (input.onOpenComputerUseSettings) input.onOpenComputerUseSettings();
-            else openDefaultComputerUseSettings();
+            else openDefaultComputerUseSettings(entry.item.missingPermissions, () => void navigate({ to: "/settings/computer-use" }));
           }}
           onCheckAgain={() => void handleCheckAgain(entry.item.requestId)}
           onNotNow={() => onDismiss(entry.item.requestId)}

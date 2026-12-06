@@ -43,7 +43,8 @@ vi.mock("react-native-reanimated", () => {
 });
 vi.mock("react-native-svg", () => ({
   default: ({ children }: { children?: ReactNode }) => <svg data-face>{children}</svg>,
-  Path: () => null,
+  Path: ({ d }: { d?: string }) => <path d={d} />,
+  Rect: () => null,
 }));
 vi.mock("uniwind", () => ({
   withUniwind: (component: unknown) => component,
@@ -57,7 +58,17 @@ vi.mock("./useMobileGoatBotFace", () => ({
 }));
 
 import { GoatBotFaceAvatar } from "./GoatBotFace";
+import { SHAPES } from "@goat2/bot-face/shapes";
 import { mobileGoatBotMemberPicture } from "./mobileGoatBotMembers";
+
+it("draws the bean preset as its own SVG shape", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(<GoatBotFaceAvatar state="idle" size={40} emoji="bean" />));
+  expect([...container.querySelectorAll("path")].some((path) => path.getAttribute("d") === SHAPES.bean.body)).toBe(true);
+  expect(container.querySelector("[data-picture]")).toBeNull();
+  await act(async () => root.unmount());
+});
 
 async function avatar(emoji: string | null, size: number) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

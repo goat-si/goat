@@ -1,0 +1,309 @@
+[
+  {
+    "path": "mailbox.register",
+    "name": "goat_mailbox_register",
+    "summary": "Register an external MCP session mailbox",
+    "description": "Outside MCP clients: register a capability-bound durable mailbox for this session and receive peerId + mailboxToken for bidirectional replies from GOAT threads.",
+    "guide": "Call once per external conversation or subagent sharing an MCP bearer token. Pass the returned peerId as replyTo on thread.send so target GOAT threads can reply back via mailbox.send and have their final answers mirrored here. Keep mailboxToken secret and pass both peerId and mailboxToken to mailbox.read, mailbox.wait, and mailbox.close. Caps: 64 active mailboxes per token, 512 global.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Registers a session mailbox scoped strictly to the calling external MCP token.",
+    "idempotencyReason": "Creates a distinct peerId and mailboxToken per registered external session.",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Register external mailbox",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "sessionHint": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "ttlSec": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 604800
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Register a session mailbox for an Antigravity conversation",
+        "args": {
+          "label": "coordinator",
+          "sessionHint": "agy:35fc36eb",
+          "ttlSec": 86400
+        }
+      }
+    ],
+    "parameters": {
+      "label": "Optional display label shown in target thread provenance (up to 64 chars).",
+      "sessionHint": "Optional client correlation hint (up to 128 chars).",
+      "ttlSec": "Lifetime in seconds, 60 to 604800 (default 86400)."
+    }
+  },
+  {
+    "path": "mailbox.send",
+    "name": "goat_mailbox_send",
+    "summary": "Reply to an external MCP session mailbox",
+    "description": "GOAT threads only: send a progress update, reply, question, or error to an external MCP peerId that granted this thread reply permission via thread.send { replyTo }.",
+    "guide": "Only callable by a GOAT thread that received a replyTo grant for peerId (or a local coordinator whose child holds the grant). Use clientRequestId for idempotent retries; reusing clientRequestId with a different payload returns idempotency_mismatch. Messages persist in SQLite across host restarts (up to 200 messages / 1 MiB per mailbox).",
+    "effect": "write",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "hostRoutable": false,
+    "idempotency": "key",
+    "reconcile": "mailbox.read",
+    "annotations": {
+      "title": "Reply to external mailbox",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "peerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "progress",
+            "reply",
+            "question",
+            "error"
+          ]
+        },
+        "inReplyToInputId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "peerId",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Send a reply back to the calling external session",
+        "args": {
+          "peerId": "ext:tok1:0123456789abcdef",
+          "text": "CI is green and ready for rollout.",
+          "kind": "reply",
+          "clientRequestId": "reply-1"
+        }
+      }
+    ],
+    "parameters": {
+      "peerId": "Target external mailbox peerId from the thread provenance banner.",
+      "text": "Message text, 1 to 65536 bytes.",
+      "kind": "progress, reply (default), question, or error.",
+      "inReplyToInputId": "Optional triggering inputId.",
+      "clientRequestId": "Optional idempotency key (up to 128 chars)."
+    }
+  },
+  {
+    "path": "mailbox.read",
+    "name": "goat_mailbox_read",
+    "summary": "Read queued messages from an external mailbox",
+    "description": "Outside MCP clients: non-destructively read messages delivered to your registered session mailbox after a monotonic seq cursor.",
+    "guide": "Pass peerId and the mailboxToken from mailbox.register. Pass nextAfterSeq as afterSeq on subsequent reads. missed: true indicates messages before oldestRetainedSeq were evicted by the 200-message or 1 MiB cap. Pages are packed to stay under MCP result byte budgets; check hasMore to continue draining.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Read external mailbox",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "peerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "mailboxToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "afterSeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "required": [
+        "peerId",
+        "mailboxToken"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read unread messages after seq 0",
+        "args": {
+          "peerId": "ext:tok1:0123456789abcdef",
+          "mailboxToken": "<mailboxToken>",
+          "afterSeq": 0,
+          "limit": 20
+        }
+      }
+    ],
+    "parameters": {
+      "peerId": "Your registered mailbox peerId.",
+      "mailboxToken": "Capability secret returned by mailbox.register.",
+      "afterSeq": "Return messages with seq > afterSeq (default 0).",
+      "limit": "Maximum messages to return, 1 to 50 (default 20)."
+    }
+  },
+  {
+    "path": "mailbox.wait",
+    "name": "goat_mailbox_wait",
+    "summary": "Wait for new messages in an external mailbox",
+    "description": "Outside MCP clients: wait up to timeoutMs (max 25000 ms) for new messages after afterSeq in your registered session mailbox.",
+    "guide": "At most 1 concurrent mailbox.wait is allowed per peerId (a second returns waiter_conflict) and 64 globally. Returns immediately with status: delivered if unread messages already exist, or status: timeout when timeoutMs elapses.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Wait on external mailbox",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "peerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "mailboxToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "afterSeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 25000
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "required": [
+        "peerId",
+        "mailboxToken"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Wait up to 20s for a reply",
+        "args": {
+          "peerId": "ext:tok1:0123456789abcdef",
+          "mailboxToken": "<mailboxToken>",
+          "afterSeq": 3,
+          "timeoutMs": 20000
+        }
+      }
+    ],
+    "parameters": {
+      "peerId": "Your registered mailbox peerId.",
+      "mailboxToken": "Capability secret returned by mailbox.register.",
+      "afterSeq": "Return messages with seq > afterSeq (default 0).",
+      "timeoutMs": "Wait budget in milliseconds, 1 to 25000 (default 20000).",
+      "limit": "Maximum messages to return, 1 to 50 (default 20)."
+    }
+  },
+  {
+    "path": "mailbox.close",
+    "name": "goat_mailbox_close",
+    "summary": "Close and delete an external mailbox",
+    "description": "Outside MCP clients: revoke and delete your registered session mailbox, queued messages, and reply grants immediately.",
+    "guide": "Call when an external conversation or subagent finishes to free its mailbox slot immediately and wake any active mailbox.wait.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Revokes only the calling external MCP client's own mailbox.",
+    "idempotencyReason": "Deleting an already-closed mailbox is idempotent by state.",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Close external mailbox",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "peerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "mailboxToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "peerId",
+        "mailboxToken"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Close a finished session mailbox",
+        "args": {
+          "peerId": "ext:tok1:0123456789abcdef",
+          "mailboxToken": "<mailboxToken>"
+        }
+      }
+    ],
+    "parameters": {
+      "peerId": "Your registered mailbox peerId.",
+      "mailboxToken": "Capability secret returned by mailbox.register."
+    }
+  }
+]

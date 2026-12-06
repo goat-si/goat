@@ -1,4 +1,5 @@
 //! Per-thread child ownership, capacity and cancellation.
+pub use super::child::SecretVaultPolicy;
 use super::child::{CellRequest, ChildError, ScreenChild};
 use serde_json::Value;
 use std::{
@@ -1690,8 +1691,18 @@ impl Supervisor {
 
     pub async fn run(
         &self,
+        ticket: Ticket,
+        request: CellRequest<'_>,
+    ) -> Result<CellResult, SupervisorError> {
+        self.run_with_secret_policy(ticket, request, SecretVaultPolicy::Allowed)
+            .await
+    }
+
+    pub async fn run_with_secret_policy(
+        &self,
         mut ticket: Ticket,
         request: CellRequest<'_>,
+        secret_policy: SecretVaultPolicy,
     ) -> Result<CellResult, SupervisorError> {
         let (permit, waited) = match &mut ticket.slot {
             Slot::Ready(permit) => (permit.take().expect("ticket used once"), false),
@@ -1769,10 +1780,13 @@ impl Supervisor {
         child.child().set_site_notes(self.site_notes.clone());
         let reset = request.reset;
         let cell_id = request.cell_id.to_owned();
-        let secret_requests = self.secret_requests.lock().unwrap().clone();
+        let secret_requests = match secret_policy {
+            SecretVaultPolicy::Allowed => self.secret_requests.lock().unwrap().clone(),
+            SecretVaultPolicy::Disabled { .. } => None,
+        };
         let result = tokio::select! { biased;
             _ = ticket.cancel.changed() => { child.kill().await; return Err(SupervisorError::Stopped); },
-            result = child.child().run_with_engine_and_secrets(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
+            result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
         let (frame, needs_human, unknown_outcome, poisoned) = match result {
             Ok(outcome) => {

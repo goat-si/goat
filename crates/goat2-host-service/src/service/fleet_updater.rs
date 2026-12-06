@@ -839,7 +839,7 @@ impl FleetUpdater {
         let mut hub_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> = Vec::new();
         let mut child_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> = Vec::new();
         for item in resolved_servers {
-            if hub_hosts.is_empty() || hub_hosts.contains(&item.1.host) {
+            if hub_hosts.contains(&item.1.host) || (hub_hosts.is_empty() && item.1.is_local) {
                 hub_servers.push(item);
             } else {
                 child_servers.push(item);
@@ -871,51 +871,13 @@ impl FleetUpdater {
         let mut allowed_child_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> =
             Vec::new();
         for (idx, entry, target) in child_servers {
-            let mut block_reason = hub_server_failure.clone();
-            if block_reason.is_none()
-                && let Some(child_target) = entry
-                    .available_version
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-            {
-                let mut sorted_hubs: Vec<&String> = hub_hosts.iter().collect();
-                sorted_hubs.sort();
-                'hub_check: for hub_host in sorted_hubs {
-                    let hub_entries: Vec<&FleetServerUpdateEntry> = snapshot
-                        .check_result
-                        .app_and_servers
-                        .iter()
-                        .filter(|s| &s.host == hub_host)
-                        .collect();
-                    if hub_entries.is_empty() {
-                        block_reason = Some(format!(
-                            "Hub `{hub_host}` server status is unavailable; update Hub to {child_target} first"
-                        ));
-                        break;
-                    }
-                    for hub_entry in hub_entries {
-                        let effective_ver = updated_hub_versions
-                            .get(&hub_entry.id)
-                            .and_then(|v| v.as_deref())
-                            .or(hub_entry.current_version.as_deref());
-                        let hub_ready = effective_ver.is_some_and(|v| {
-                            goat2_fleet::auto_update::version_at_least(v, child_target)
-                        });
-                        if !hub_ready {
-                            block_reason = Some(format!(
-                                "Hub `{}` ({}) is on {} and must reach {} before updating child `{}`",
-                                hub_entry.host,
-                                server_kind_target_name(hub_entry.kind),
-                                effective_ver.unwrap_or("unknown"),
-                                child_target,
-                                entry.host
-                            ));
-                            break 'hub_check;
-                        }
-                    }
-                }
-            }
+            let block_reason = child_server_hub_block_reason(
+                &entry,
+                &hub_hosts,
+                hub_server_failure.as_deref(),
+                &snapshot.check_result.app_and_servers,
+                &updated_hub_versions,
+            );
 
             if let Some(reason) = block_reason {
                 server_results.push((
@@ -1694,9 +1656,72 @@ fn normalize_version_tag(raw: &str) -> Option<&str> {
     Some(trimmed.strip_prefix('v').unwrap_or(trimmed))
 }
 
+fn child_server_hub_block_reason(
+    entry: &FleetServerUpdateEntry,
+    hub_hosts: &HashSet<String>,
+    hub_server_failure: Option<&str>,
+    app_and_servers: &[FleetServerUpdateEntry],
+    updated_hub_versions: &HashMap<String, Option<String>>,
+) -> Option<String> {
+    if let Some(failure) = hub_server_failure {
+        return Some(failure.to_owned());
+    }
+    if hub_hosts.is_empty() {
+        return Some(format!(
+            "Hub server status is unavailable; cannot update remote child `{}` before Hub",
+            entry.host
+        ));
+    }
+    let Some(child_target) = entry
+        .available_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    else {
+        return Some("child target version unknown; cannot verify Hub-first ordering".to_owned());
+    };
+    let mut sorted_hubs: Vec<&String> = hub_hosts.iter().collect();
+    sorted_hubs.sort();
+    for hub_host in sorted_hubs {
+        let hub_entries: Vec<&FleetServerUpdateEntry> = app_and_servers
+            .iter()
+            .filter(|s| &s.host == hub_host)
+            .collect();
+        if hub_entries.is_empty() {
+            return Some(format!(
+                "Hub `{hub_host}` server status is unavailable; update Hub to {child_target} first"
+            ));
+        }
+        for hub_entry in hub_entries {
+            let effective_ver = updated_hub_versions
+                .get(&hub_entry.id)
+                .and_then(|v| v.as_deref())
+                .or(hub_entry.current_version.as_deref());
+            let hub_ready = effective_ver
+                .is_some_and(|v| goat2_fleet::auto_update::version_at_least(v, child_target));
+            if !hub_ready {
+                return Some(format!(
+                    "Hub `{}` ({}) is on {} and must reach {} before updating child `{}`",
+                    hub_entry.host,
+                    server_kind_target_name(hub_entry.kind),
+                    effective_ver.unwrap_or("unknown"),
+                    child_target,
+                    entry.host
+                ));
+            }
+        }
+    }
+    None
+}
+
 fn check_server_entry_actionable(entry: &FleetServerUpdateEntry) -> Option<FleetApplyItemResult> {
+    let available = entry
+        .available_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
     if !entry.selectable {
-        if entry.available_version.is_some()
+        if available.is_some()
             && !entry.update_available
             && entry.reason.as_deref() == Some("up_to_date")
         {
@@ -1717,7 +1742,7 @@ fn check_server_entry_actionable(entry: &FleetServerUpdateEntry) -> Option<Fleet
                 .unwrap_or_else(|| "update target is not selectable".to_string()),
         ));
     }
-    if entry.available_version.is_none() {
+    if available.is_none() {
         return Some(failed_server_result(
             entry,
             "latest server release version is unknown; cannot apply update".to_string(),
@@ -3431,11 +3456,16 @@ impl FleetBackend for LiveFleetBackend {
         target: &FleetTarget,
         entry: &FleetServerUpdateEntry,
     ) -> Result<ApplyStepOutcome, String> {
-        if entry.available_version.is_none() {
+        let Some(version_arg) = entry
+            .available_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
             return Err(
                 "latest server release version is unknown; cannot apply update".to_string(),
             );
-        }
+        };
         if !entry.update_available {
             return Ok(ApplyStepOutcome {
                 status: FleetApplyItemStatus::AlreadyCurrent,
@@ -3453,12 +3483,6 @@ impl FleetBackend for LiveFleetBackend {
             return Err("release base URL is not configured".to_string());
         };
         crate::update::validate_release_base_url(base_url)?;
-
-        let version_arg = entry
-            .available_version
-            .as_deref()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or("latest");
 
         let apply_timeout = Duration::from_secs(120);
         if target.is_local {
@@ -5996,6 +6020,209 @@ mod tests {
         assert_eq!(fail_res.skipped, 1);
         assert_eq!(fail_res.servers[1].status, FleetApplyItemStatus::Skipped);
         assert_eq!(fail_backend.trace(), vec!["server:local:server"]);
+    }
+
+    #[tokio::test]
+    async fn fleet_apply_empty_hub_hosts_fails_closed_for_remote_child() {
+        // Local Hub probe fails so snapshot has only remote child server and hub_hosts is empty.
+        // Remote child MUST NOT be promoted to hub_servers or updated without Hub confirmation.
+        let behaviors = vec![
+            MockTargetBehavior {
+                target: mk_target("local", "local", "mbp-hub", true, &[]),
+                servers: Err("local hub probe timed out".into()),
+                runtimes: Err("local hub probe timed out".into()),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "goat2-v0.1.0-nightly.20261205.3",
+                    "goat2-v0.1.0-nightly.20261205.6",
+                )]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ];
+        let backend = Arc::new(MockFleetBackend::new(behaviors));
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        let res = updater.apply(vec!["cc-01:server".into()], vec![]).await;
+        assert_eq!(res.servers.len(), 1);
+        assert_eq!(res.succeeded, 0, "remote child must not update without Hub");
+        assert_eq!(res.skipped, 1);
+        assert_eq!(res.servers[0].status, FleetApplyItemStatus::Skipped);
+        let err = res.servers[0].error.as_deref().unwrap_or("");
+        assert!(
+            err.contains("Hub") && err.contains("unavailable"),
+            "expected fail-closed Hub unavailable reason, got: {err}"
+        );
+        assert!(
+            backend.trace().is_empty(),
+            "remote child apply must not execute when Hub status is unavailable: {:?}",
+            backend.trace()
+        );
+    }
+
+    #[tokio::test]
+    async fn fleet_apply_blank_or_none_child_available_version_fails_closed() {
+        // 1. Outdated Hub + selectable remote child with whitespace-only available_version.
+        let blank_behaviors = vec![
+            MockTargetBehavior {
+                target: mk_target("local", "local", "mbp-hub", true, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "goat2-v0.1.0-nightly.20261205.3",
+                    "goat2-v0.1.0-nightly.20261205.6",
+                )]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+                servers: Ok(vec![ServerProbeSnapshot {
+                    kind: FleetServerKind::HostServer,
+                    platform: "linux-x64".into(),
+                    current_version: Some("goat2-v0.1.0-nightly.20261205.3".into()),
+                    available_version: Some("   ".into()),
+                    selectable: true,
+                    reason: None,
+                }]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ];
+        let blank_backend = Arc::new(MockFleetBackend::new(blank_behaviors));
+        let blank_updater = FleetUpdater::new(Arc::clone(&blank_backend) as Arc<dyn FleetBackend>);
+        let blank_res = blank_updater
+            .apply(vec!["cc-01:server".into()], vec![])
+            .await;
+        assert_eq!(blank_res.servers.len(), 1);
+        assert_eq!(
+            blank_res.succeeded, 0,
+            "blank available_version child must fail closed: {:?}",
+            blank_res.servers[0]
+        );
+        assert!(
+            matches!(
+                blank_res.servers[0].status,
+                FleetApplyItemStatus::Skipped | FleetApplyItemStatus::Failed
+            ),
+            "{:?}",
+            blank_res.servers[0]
+        );
+        assert!(
+            blank_backend.trace().is_empty(),
+            "blank available_version child must not execute: {:?}",
+            blank_backend.trace()
+        );
+
+        // 2. Outdated Hub + selectable remote child with None available_version.
+        let none_behaviors = vec![
+            MockTargetBehavior {
+                target: mk_target("local", "local", "mbp-hub", true, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "goat2-v0.1.0-nightly.20261205.3",
+                    "goat2-v0.1.0-nightly.20261205.6",
+                )]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+                servers: Ok(vec![ServerProbeSnapshot {
+                    kind: FleetServerKind::HostServer,
+                    platform: "linux-x64".into(),
+                    current_version: Some("goat2-v0.1.0-nightly.20261205.3".into()),
+                    available_version: None,
+                    selectable: true,
+                    reason: None,
+                }]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ];
+        let none_backend = Arc::new(MockFleetBackend::new(none_behaviors));
+        let none_updater = FleetUpdater::new(Arc::clone(&none_backend) as Arc<dyn FleetBackend>);
+        let none_res = none_updater
+            .apply(vec!["cc-01:server".into()], vec![])
+            .await;
+        assert_eq!(none_res.succeeded, 0);
+        assert!(none_backend.trace().is_empty());
+
+        // 3. Direct child-barrier check: blank and None child target versions fail closed even if
+        //    reached directly with a known up-to-date Hub host.
+        let hub_hosts: HashSet<String> = ["local".to_owned()].into_iter().collect();
+        let hub_entries = vec![FleetServerUpdateEntry {
+            id: "local:server".into(),
+            host: "local".into(),
+            machine_label: "mbp-hub".into(),
+            platform: "darwin-arm64".into(),
+            is_local: true,
+            kind: FleetServerKind::HostServer,
+            current_version: Some("goat2-v0.1.0-nightly.20261205.6".into()),
+            available_version: Some("goat2-v0.1.0-nightly.20261205.6".into()),
+            update_available: false,
+            selectable: false,
+            reason: Some("up_to_date".into()),
+        }];
+        let updated_hub_versions = HashMap::new();
+        for avail in [None, Some("".to_owned()), Some("   \t ".to_owned())] {
+            let child_entry = FleetServerUpdateEntry {
+                id: "cc-01:server".into(),
+                host: "goat2-pen-cc-01".into(),
+                machine_label: "cc-01".into(),
+                platform: "linux-x64".into(),
+                is_local: false,
+                kind: FleetServerKind::HostServer,
+                current_version: Some("goat2-v0.1.0-nightly.20261205.3".into()),
+                available_version: avail.clone(),
+                update_available: false,
+                selectable: true,
+                reason: None,
+            };
+            let reason = child_server_hub_block_reason(
+                &child_entry,
+                &hub_hosts,
+                None,
+                &hub_entries,
+                &updated_hub_versions,
+            );
+            assert_eq!(
+                reason.as_deref(),
+                Some("child target version unknown; cannot verify Hub-first ordering"),
+                "expected fail-closed barrier for available_version={avail:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fleet_apply_local_only_standalone_server_succeeds_without_hub_block() {
+        let behaviors = vec![MockTargetBehavior {
+            target: mk_target("local", "local", "Local Box", true, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261205.3",
+                "goat2-v0.1.0-nightly.20261205.6",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        }];
+        let backend = Arc::new(MockFleetBackend::new(behaviors));
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        let res = updater.apply(vec!["local:server".into()], vec![]).await;
+        assert_eq!(res.succeeded, 1);
+        assert_eq!(res.failed, 0);
+        assert_eq!(res.skipped, 0);
+        assert_eq!(res.servers[0].status, FleetApplyItemStatus::Updated);
+        assert_eq!(backend.trace(), vec!["server:local:server"]);
     }
 }
 

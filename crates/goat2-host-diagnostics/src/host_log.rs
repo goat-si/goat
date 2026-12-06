@@ -11,6 +11,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -27,6 +28,10 @@ pub const HOST_LOG_MAX_BYTES: u64 = 20 * 1024 * 1024;
 pub const HOST_LOG_MAX_FILES: usize = 6;
 /// Default number of structured entries retained in memory for diagnostic snapshots.
 pub const DEFAULT_RING_CAPACITY: usize = 512;
+/// Initial cooldown before retrying to reopen `host.jsonl` after a transient I/O or rotation error.
+const DEFAULT_REOPEN_BACKOFF_BASE: Duration = Duration::from_secs(1);
+/// Maximum exponential backoff interval between reopen retries.
+const DEFAULT_REOPEN_BACKOFF_MAX: Duration = Duration::from_secs(30);
 
 static GLOBAL_HOST_LOG: OnceLock<(PathBuf, HostLogWriter)> = OnceLock::new();
 
@@ -101,15 +106,37 @@ struct FileState {
     handle: Option<(File, u64)>,
     total_written: u64,
     dropped_on_error: u64,
+    last_reopen_attempt: Option<Instant>,
+    reopen_failures: u32,
 }
+
+#[cfg(test)]
+type BeforeRotateHook = Arc<dyn Fn(bool) + Send + Sync>;
 
 struct Inner {
     path: PathBuf,
     max_bytes: u64,
     max_files: usize,
     ring_capacity: usize,
+    reopen_backoff_base: Duration,
+    reopen_backoff_max: Duration,
     ring: Mutex<VecDeque<HostLogEntry>>,
     file: Mutex<FileState>,
+    #[cfg(test)]
+    before_rotate: Mutex<Option<BeforeRotateHook>>,
+}
+
+impl Inner {
+    fn reopen_backoff(&self, failures: u32) -> Duration {
+        if failures == 0 {
+            return Duration::ZERO;
+        }
+        let shift = failures.saturating_sub(1).min(16);
+        let factor = 1u32 << shift;
+        self.reopen_backoff_base
+            .saturating_mul(factor)
+            .min(self.reopen_backoff_max)
+    }
 }
 
 /// Thread-safe, clonable writer for `<data_dir>/logs/host.jsonl` and its recent-entry ring.
@@ -144,24 +171,70 @@ impl HostLogWriter {
         ring_capacity: usize,
     ) -> io::Result<Self> {
         let dir = data_dir.join("logs");
-        fs::create_dir_all(&dir)?;
         let path = dir.join("host.jsonl");
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        let len = file.metadata()?.len();
+        let (file, len) = open_host_log_file(&path)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
                 max_bytes,
                 max_files: max_files.max(1),
                 ring_capacity,
+                reopen_backoff_base: DEFAULT_REOPEN_BACKOFF_BASE,
+                reopen_backoff_max: DEFAULT_REOPEN_BACKOFF_MAX,
                 ring: Mutex::new(VecDeque::with_capacity(ring_capacity.min(1024))),
                 file: Mutex::new(FileState {
                     handle: Some((file, len)),
                     total_written: 0,
                     dropped_on_error: 0,
+                    last_reopen_attempt: None,
+                    reopen_failures: 0,
                 }),
+                #[cfg(test)]
+                before_rotate: Mutex::new(None),
             }),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_with_rotation_and_backoff(
+        data_dir: &Path,
+        max_bytes: u64,
+        max_files: usize,
+        ring_capacity: usize,
+        reopen_backoff_base: Duration,
+        reopen_backoff_max: Duration,
+    ) -> io::Result<Self> {
+        let dir = data_dir.join("logs");
+        let path = dir.join("host.jsonl");
+        let (file, len) = open_host_log_file(&path)?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                path,
+                max_bytes,
+                max_files: max_files.max(1),
+                ring_capacity,
+                reopen_backoff_base,
+                reopen_backoff_max,
+                ring: Mutex::new(VecDeque::with_capacity(ring_capacity.min(1024))),
+                file: Mutex::new(FileState {
+                    handle: Some((file, len)),
+                    total_written: 0,
+                    dropped_on_error: 0,
+                    last_reopen_attempt: None,
+                    reopen_failures: 0,
+                }),
+                before_rotate: Mutex::new(None),
+            }),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_before_rotate_hook(&self, hook: Option<BeforeRotateHook>) {
+        *self
+            .inner
+            .before_rotate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = hook;
     }
 
     /// Register the process-wide `HostLogWriter` installed by `main` for `data_dir` so
@@ -251,44 +324,80 @@ impl HostLogWriter {
         let add = line.len() as u64;
 
         let mut state = self.inner.file.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((_, current_len)) = state.handle.as_ref() else {
-            state.dropped_on_error = state.dropped_on_error.saturating_add(1);
-            return;
-        };
-
         if add > self.inner.max_bytes {
             state.dropped_on_error = state.dropped_on_error.saturating_add(1);
             return;
         }
 
+        // Recover cleanly from transient disk/rotation errors with bounded exponential backoff
+        // instead of permanently disabling disk logging when `state.handle` becomes `None`.
+        if state.handle.is_none() {
+            let now = Instant::now();
+            if let Some(last) = state.last_reopen_attempt {
+                let delay = self.inner.reopen_backoff(state.reopen_failures);
+                if now.saturating_duration_since(last) < delay {
+                    state.dropped_on_error = state.dropped_on_error.saturating_add(1);
+                    return;
+                }
+            }
+            state.last_reopen_attempt = Some(now);
+            match open_host_log_file(&self.inner.path) {
+                Ok((file, len)) => {
+                    state.handle = Some((file, len));
+                }
+                Err(_) => {
+                    state.reopen_failures = state.reopen_failures.saturating_add(1);
+                    state.dropped_on_error = state.dropped_on_error.saturating_add(1);
+                    return;
+                }
+            }
+        }
+
+        let current_len = state.handle.as_ref().map_or(0, |(_, len)| *len);
+        let needs_rotation = current_len.saturating_add(add) > self.inner.max_bytes;
+        if needs_rotation {
+            // Drop the open file handle BEFORE renaming or removing `host.jsonl` during rotation
+            // so Windows never hits `STATUS_DELETE_PENDING` / sharing violations on reopen.
+            state.handle = None;
+            #[cfg(test)]
+            if let Some(hook) = self
+                .inner
+                .before_rotate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .cloned()
+            {
+                hook(state.handle.is_some());
+            }
+        }
+
         match rotate_host_logs(
             &self.inner.path,
-            *current_len,
+            current_len,
             add,
             self.inner.max_bytes,
             self.inner.max_files,
         ) {
             Err(_) => {
                 state.handle = None;
+                state.last_reopen_attempt = Some(Instant::now());
+                state.reopen_failures = state.reopen_failures.saturating_add(1);
                 state.dropped_on_error = state.dropped_on_error.saturating_add(1);
                 return;
             }
-            Ok(true) => {
-                match OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.inner.path)
-                {
-                    Ok(fresh) => {
-                        state.handle = Some((fresh, 0));
-                    }
-                    Err(_) => {
-                        state.handle = None;
-                        state.dropped_on_error = state.dropped_on_error.saturating_add(1);
-                        return;
-                    }
+            Ok(true) => match open_host_log_file(&self.inner.path) {
+                Ok((fresh, len)) => {
+                    state.handle = Some((fresh, len));
                 }
-            }
+                Err(_) => {
+                    state.handle = None;
+                    state.last_reopen_attempt = Some(Instant::now());
+                    state.reopen_failures = state.reopen_failures.saturating_add(1);
+                    state.dropped_on_error = state.dropped_on_error.saturating_add(1);
+                    return;
+                }
+            },
             Ok(false) => {}
         }
 
@@ -305,7 +414,12 @@ impl HostLogWriter {
 
         if write_ok {
             state.total_written = state.total_written.saturating_add(1);
+            state.reopen_failures = 0;
+            state.last_reopen_attempt = None;
         } else {
+            state.handle = None;
+            state.last_reopen_attempt = Some(Instant::now());
+            state.reopen_failures = state.reopen_failures.saturating_add(1);
             state.dropped_on_error = state.dropped_on_error.saturating_add(1);
         }
     }
@@ -488,6 +602,15 @@ impl Visit for EventFieldVisitor {
 
 fn canonical_data_dir(data_dir: &Path) -> PathBuf {
     fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf())
+}
+
+fn open_host_log_file(path: &Path) -> io::Result<(File, u64)> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = OpenOptions::new().create(true).append(true).open(path)?;
+    let len = file.metadata()?.len();
+    Ok((file, len))
 }
 
 /// Ensure `path` (currently `current_len` bytes) has room for `add` bytes under a `max_bytes`

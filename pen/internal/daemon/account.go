@@ -1155,6 +1155,20 @@ func (d *Daemon) AccountLoginComplete(ctx context.Context, provider, loginURL st
 	return d.accountLogin(ctx, provider, loginURL, true)
 }
 
+func resolveLoginURL(override, saved string) string {
+	for _, candidate := range []string{
+		override,
+		saved,
+		os.Getenv(state.Env("LOGIN")),
+		login.DefaultURL,
+	} {
+		if u := strings.TrimRight(strings.TrimSpace(candidate), "/"); u != "" {
+			return u
+		}
+	}
+	return ""
+}
+
 // AccountRedeemEarlyAccessCode redeems a GOAT-XXXX-XXXX early-access invite code via the login
 // service. When the service returns a fresh signed relay entitlement JWT, it is persisted and
 // applied to relay uplinks immediately (without exposing the raw token in the reply).
@@ -1166,13 +1180,7 @@ func (d *Daemon) AccountRedeemEarlyAccessCode(ctx context.Context, code, loginUR
 	if !login.ValidEarlyAccessCode(normalized) {
 		return login.EarlyAccessStatus{}, login.ErrInvalidEarlyAccessCode
 	}
-	loginURL = strings.TrimRight(strings.TrimSpace(loginURL), "/")
-	if loginURL == "" {
-		loginURL = strings.TrimRight(strings.TrimSpace(d.AccountStatus().LoginURL), "/")
-	}
-	if loginURL == "" {
-		loginURL = strings.TrimRight(strings.TrimSpace(login.DefaultURL), "/")
-	}
+	loginURL = resolveLoginURL(loginURL, d.AccountStatus().LoginURL)
 	if loginURL == "" {
 		return login.EarlyAccessStatus{}, errors.New(login.NoServiceYet)
 	}
@@ -1214,13 +1222,15 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 	if !login.ValidProvider(provider) {
 		return AccountLoginResult{}, fmt.Errorf("unsupported account provider %q", provider)
 	}
-	loginURL = strings.TrimRight(strings.TrimSpace(loginURL), "/")
-	if loginURL == "" {
-		loginURL = strings.TrimRight(strings.TrimSpace(login.DefaultURL), "/")
-	}
+	loginURL = resolveLoginURL(loginURL, d.AccountStatus().LoginURL)
 	if loginURL == "" {
 		return AccountLoginResult{}, errors.New(login.NoServiceYet)
 	}
+	validatedURL, err := validPushGatewayURL(loginURL)
+	if err != nil {
+		return AccountLoginResult{}, fmt.Errorf("daemon: invalid login url: %w", err)
+	}
+	loginURL = validatedURL
 	st.DeviceCode = strings.TrimSpace(st.DeviceCode)
 	if st.DeviceCode == "" {
 		return AccountLoginResult{}, errors.New("deviceCode is required to complete device login")
@@ -1308,13 +1318,15 @@ func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wa
 	if !login.ValidProvider(provider) {
 		return AccountLoginResult{}, fmt.Errorf("unsupported account provider %q", provider)
 	}
-	loginURL = strings.TrimRight(strings.TrimSpace(loginURL), "/")
-	if loginURL == "" {
-		loginURL = strings.TrimRight(strings.TrimSpace(login.DefaultURL), "/")
-	}
+	loginURL = resolveLoginURL(loginURL, "")
 	if loginURL == "" {
 		return AccountLoginResult{}, errors.New(login.NoServiceYet)
 	}
+	validatedURL, err := validPushGatewayURL(loginURL)
+	if err != nil {
+		return AccountLoginResult{}, fmt.Errorf("daemon: invalid login url: %w", err)
+	}
+	loginURL = validatedURL
 	if provider == login.ProviderApple {
 		return AccountLoginResult{
 			Provider:       login.ProviderApple,

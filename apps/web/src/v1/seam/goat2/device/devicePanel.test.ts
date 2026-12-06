@@ -272,6 +272,32 @@ describe("Device HTTP/SSE seam client and V1DeviceTab", () => {
     });
   });
 
+  it("preserves updateTool on /api/device/list requests and round-trips state cleanly (C-F07)", async () => {
+    const bodies: Array<Record<string, unknown> | undefined> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/device/list")) {
+        const parsed = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+        bodies.push(parsed);
+        return jsonResponse(sampleState({ revision: bodies.length + 10 }));
+      }
+      return jsonResponse(sampleState());
+    }) as typeof fetch;
+
+    const hubState = await deviceList({ updateTool: "hub" }, ENV_ID);
+    const agentState = await deviceList(
+      { inspectOnly: true, retryHostId: HOST_ID, updateTool: "agent" },
+      ENV_ID,
+    );
+
+    expect(bodies).toEqual([
+      { updateTool: "hub" },
+      { inspectOnly: true, retryHostId: HOST_ID, updateTool: "agent" },
+    ]);
+    expect(hubState.revision).toBe(11);
+    expect(agentState.revision).toBe(12);
+  });
+
   it("loads initial state, subscribes to SSE with wsTicket, and updates on pushed revisions", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

@@ -239,7 +239,7 @@ export function getThreadListV2OrderedSection(input: {
   const threads = input.threads.filter((thread) => {
     if (
       thread.archivedAt !== null ||
-      thread.lineage.relationshipToParent === "subagent" ||
+      (thread.lineage.relationshipToParent === "subagent" && thread.source.botWorkKind !== "coding") ||
       isSideChatThread(thread) ||
       input.hiddenBotThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true ||
       input.excludedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true
@@ -421,7 +421,7 @@ export function buildThreadListV2Items(input: {
   const listedThreads = input.threads.filter(
     (thread) =>
       thread.archivedAt === null &&
-      thread.lineage.relationshipToParent !== "subagent" &&
+      (thread.lineage.relationshipToParent !== "subagent" || thread.source.botWorkKind === "coding") &&
       !isSideChatThread(thread) &&
       hiddenBotThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true &&
       (input.environmentId === null || threadMachineKey(thread) === input.environmentId) &&

@@ -45,6 +45,31 @@ const DEFAULT_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
   { decision: "decline", label: "Decline" },
 ];
 
+const SINGLE_CALL_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
+  { decision: "accept", label: "Allow once" },
+  { decision: "decline", label: "Decline" },
+];
+
+const SIGNIN_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
+  { decision: "accept", label: "Continue" },
+  { decision: "cancel", label: "Cancel" },
+];
+
+const CUA_RESUME_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
+  { decision: "accept", label: "Resume" },
+  { decision: "decline", label: "Keep paused" },
+];
+
+const CUA_PERMISSION_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
+  { decision: "accept", label: "Check again" },
+  { decision: "cancel", label: "Not now" },
+];
+
+const CUA_HUMAN_PAUSE_PATTERN =
+  /paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard/i;
+const CUA_PERMISSION_TEXT_PATTERN =
+  /accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|wayland[_\s-]*portal|desktop\s+portal|at[\s_-]*spi|toolkit-accessibility|uac[_\s-]*secure[_\s-]*desktop|secure\s+desktop|session[\s_-]*0|uia[_\s-]*helper|ui\s+automation/i;
+
 const APPROVAL_TITLE: Record<ProviderRequestKind, string> = {
   command: "Run a command",
   "file-read": "Read a file",
@@ -53,11 +78,72 @@ const APPROVAL_TITLE: Record<ProviderRequestKind, string> = {
   permission: "App permission",
 };
 
+interface ApprovalPresentation {
+  readonly badge: string;
+  readonly title: string;
+  readonly symbol: "exclamationmark.shield" | "desktopcomputer" | "pause" | "person.crop.circle";
+  readonly fallbackOptions: ReadonlyArray<ProviderApprovalOption>;
+}
+
+function resolveApprovalPresentation(approval: PendingApproval): ApprovalPresentation {
+  const appName = approval.appName?.trim() ?? "";
+  const isCuaId = String(approval.requestId).startsWith("cua_");
+  const combined = `${appName} ${approval.detail ?? ""} ${approval.reason ?? ""}`;
+
+  if (appName === "Sign in") {
+    return {
+      badge: "Sign-in required",
+      title: "Sign in",
+      symbol: "person.crop.circle",
+      fallbackOptions: SIGNIN_APPROVAL_OPTIONS,
+    };
+  }
+  if (appName === "Computer use paused" || (isCuaId && CUA_HUMAN_PAUSE_PATTERN.test(combined))) {
+    return {
+      badge: "Computer use paused",
+      title: "Resume computer use",
+      symbol: "pause",
+      fallbackOptions: CUA_RESUME_APPROVAL_OPTIONS,
+    };
+  }
+  if (
+    appName === "Computer use permission" ||
+    (isCuaId && CUA_PERMISSION_TEXT_PATTERN.test(combined))
+  ) {
+    return {
+      badge: "Computer use permission",
+      title: "Permission required",
+      symbol: "desktopcomputer",
+      fallbackOptions: CUA_PERMISSION_APPROVAL_OPTIONS,
+    };
+  }
+  if (appName.startsWith("Computer use") || isCuaId) {
+    const target = appName.startsWith("Computer use:")
+      ? appName.slice("Computer use:".length).trim()
+      : appName;
+    return {
+      badge: "Computer use approval",
+      title: target.length > 0 ? target : "Computer use",
+      symbol: "desktopcomputer",
+      fallbackOptions: SINGLE_CALL_APPROVAL_OPTIONS,
+    };
+  }
+  return {
+    badge: "Approval needed",
+    title: appName.length > 0 ? appName : APPROVAL_TITLE[approval.requestKind],
+    symbol: "exclamationmark.shield",
+    fallbackOptions: DEFAULT_APPROVAL_OPTIONS,
+  };
+}
+
 type MeasuredPart = "header" | "actions" | "card";
 
 export function PendingApprovalCard(props: PendingApprovalCardProps) {
+  const presentation = resolveApprovalPresentation(props.approval);
   const options: ReadonlyArray<ProviderApprovalOption> =
-    props.approval.options ?? DEFAULT_APPROVAL_OPTIONS;
+    props.approval.options && props.approval.options.length > 0
+      ? props.approval.options
+      : presentation.fallbackOptions;
   const warning = options.find((option) => option.warning)?.warning;
   const canRespond = props.approval.responseCapability === "live";
   const isResponding = props.respondingApprovalId === props.approval.requestId;
@@ -78,7 +164,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
     <View className="gap-3" onLayout={measure("header")}>
       <View className="flex-row items-center gap-1.5">
         <SymbolView
-          name="exclamationmark.shield"
+          name={presentation.symbol}
           size={13}
           tintColorClassName="accent-warning-foreground"
           type="monochrome"
@@ -87,12 +173,10 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
           accessibilityRole="header"
           className="font-goat-medium text-xs text-warning-foreground"
         >
-          Approval needed
+          {presentation.badge}
         </Text>
       </View>
-      <Text className="font-goat-bold text-lg text-foreground">
-        {props.approval.appName ?? APPROVAL_TITLE[props.approval.requestKind]}
-      </Text>
+      <Text className="font-goat-bold text-lg text-foreground">{presentation.title}</Text>
     </View>
   );
   const detail = props.approval.detail ? approvalTextParts(props.approval.detail) : null;

@@ -537,7 +537,7 @@ pub fn instance_launch(
     }
 }
 
-/// One live question or approval from `can_use_tool`, keyed by the CLI's request id.
+/// One live question, approval, or MCP elicitation from the CLI, keyed by request id.
 #[derive(Debug, Clone)]
 enum Pending {
     Approval {
@@ -549,6 +549,13 @@ enum Pending {
     Question {
         tool_use_id: String,
         input: Value,
+    },
+    Elicitation {
+        mode: String,
+        schema: Value,
+    },
+    ElicitationForm {
+        schema: Value,
     },
 }
 
@@ -3580,13 +3587,8 @@ impl Inner {
                     &format!("SDK MCP server not found: {name}"),
                 ));
             }
-            // The SDK declines an elicitation it has no handler for.
-            "elicitation" => {
-                self.write(&protocol::control_success(
-                    request_id,
-                    json!({"action": "decline"}),
-                ));
-            }
+            // Bridge MCP elicitations into the standard interactive request flow (matching ACP).
+            "elicitation" => self.on_elicitation(request_id, request),
             other => {
                 self.write(&protocol::control_error(
                     request_id,
@@ -3594,6 +3596,118 @@ impl Inner {
                 ));
             }
         }
+    }
+
+    fn on_elicitation(&self, request_id: &str, request: &Value) {
+        let mode = protocol::str_field(request, "mode").unwrap_or_else(|| "form".to_owned());
+        let server_name = protocol::str_field(request, "mcp_server_name")
+            .or_else(|| protocol::str_field(request, "server_name"))
+            .or_else(|| protocol::str_field(request, "serverName"))
+            .unwrap_or_else(|| "MCP server".to_owned());
+        let message = protocol::str_field(request, "message")
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| format!("{server_name} requested confirmation."));
+        let url = protocol::str_field(request, "url").filter(|u| !u.trim().is_empty());
+        let schema = request
+            .get("requested_schema")
+            .or_else(|| request.get("requestedSchema"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+
+        let Ok(mut guard) = self.state.lock() else {
+            return;
+        };
+        let state = &mut *guard;
+        let Some(now_turn) = state.turn.as_ref().map(|t| t.id.clone()) else {
+            drop(guard);
+            self.write(&protocol::control_success(
+                request_id,
+                json!({"action": "cancel"}),
+            ));
+            return;
+        };
+        self.report_turn_started(state);
+        let native_id = format!("mcp-elicitation:{request_id}");
+
+        let form_questions = if mode == "form" {
+            elicitation_form_questions(&schema, &message)
+        } else {
+            Vec::new()
+        };
+        if !form_questions.is_empty() {
+            let summary = items::truncate(&message, 200);
+            let item = self.item(
+                state,
+                &now_turn,
+                &native_id,
+                Some(&native_id),
+                TurnItemStatus::Waiting,
+                TurnItemBody::UserInputRequest {
+                    restart_message_eligible: Some(false),
+                    request_id: RequestId::from(request_id),
+                    questions: form_questions,
+                },
+            );
+            state
+                .pending
+                .insert(request_id.to_owned(), Pending::ElicitationForm { schema });
+            self.emit(EngineEvent::RequestOpened {
+                turn_id: now_turn,
+                key: request_id.to_owned(),
+                item_id: Some(ItemId::from(native_id.as_str())),
+                kind: RequestKind::Question,
+                summary,
+                item: Some(Box::new(item)),
+            });
+            return;
+        }
+
+        let prompt = match url {
+            Some(ref u) if mode == "url" => format!("{message}\n{u}"),
+            _ => message.clone(),
+        };
+        let options = vec![
+            goat2_contracts::ApprovalOption {
+                decision: goat2_contracts::ApprovalDecision::Cancel,
+                label: "Cancel".into(),
+                warning: None,
+            },
+            goat2_contracts::ApprovalOption {
+                decision: goat2_contracts::ApprovalDecision::Decline,
+                label: "Decline".into(),
+                warning: None,
+            },
+            goat2_contracts::ApprovalOption {
+                decision: goat2_contracts::ApprovalDecision::Accept,
+                label: "Approve".into(),
+                warning: None,
+            },
+        ];
+        let item = self.item(
+            state,
+            &now_turn,
+            &native_id,
+            Some(&native_id),
+            TurnItemStatus::Waiting,
+            TurnItemBody::ApprovalRequest {
+                request_id: RequestId::from(request_id),
+                request_kind: goat2_contracts::ProviderRequestKind::McpElicitation,
+                prompt: Some(prompt.clone()),
+                reason: Some(server_name),
+                options: Some(options),
+            },
+        );
+        state
+            .pending
+            .insert(request_id.to_owned(), Pending::Elicitation { mode, schema });
+        self.emit(EngineEvent::RequestOpened {
+            turn_id: now_turn,
+            key: request_id.to_owned(),
+            item_id: Some(ItemId::from(native_id.as_str())),
+            kind: RequestKind::Approval,
+            summary: items::truncate(&prompt, 200),
+            item: Some(Box::new(item)),
+        });
     }
 
     fn deny(&self, request_id: &str, tool_use_id: &str, message: &str, interrupt: bool) {
@@ -4762,6 +4876,26 @@ impl EngineSession for ClaudeSession {
                     "message": "User cancelled tool execution.",
                     "toolUseID": tool_use_id,
                 }),
+            },
+            Pending::Elicitation { mode, schema } => match answer.outcome {
+                RequestOutcome::Accept
+                | RequestOutcome::AcceptForSession
+                | RequestOutcome::AcceptAlways => {
+                    if mode == "url" {
+                        json!({"action": "accept"})
+                    } else {
+                        json!({"action": "accept", "content": elicitation_default_content(&schema)})
+                    }
+                }
+                // Explicit Cancel on decline/cancel/timeout (aligned with ACP).
+                _ => json!({"action": "cancel"}),
+            },
+            Pending::ElicitationForm { schema } => match (&answer.outcome, &answer.answers) {
+                (RequestOutcome::Answered, Some(answers)) => json!({
+                    "action": "accept",
+                    "content": elicitation_answers_to_content(&schema, answers),
+                }),
+                _ => json!({"action": "cancel"}),
             },
         };
         match inner
@@ -6407,7 +6541,7 @@ mod tool_redaction_tests {
         );
     }
 
-    fn setup_can_use_tool_inner(
+    pub(super) fn setup_can_use_tool_inner(
         mode: PermissionMode,
     ) -> (
         Inner,
@@ -6433,7 +6567,7 @@ mod tool_redaction_tests {
         out
     }
 
-    fn drain_events(rx: &mut mpsc::UnboundedReceiver<EngineEvent>) -> Vec<EngineEvent> {
+    pub(super) fn drain_events(rx: &mut mpsc::UnboundedReceiver<EngineEvent>) -> Vec<EngineEvent> {
         let mut out = Vec::new();
         while let Ok(ev) = rx.try_recv() {
             out.push(ev);
@@ -7201,4 +7335,269 @@ for line in sys.stdin:
             "{serialized}"
         );
     }
+
+    #[tokio::test]
+    async fn claude_mcp_elicitation_bridges_interactively_and_cancels_on_decline() {
+        use goat2_engine_api::EngineSession as _;
+        let (inner, mut events_rx, mut writer_rx) =
+            tool_redaction_tests::setup_can_use_tool_inner(PermissionMode::Default);
+        let session = ClaudeSession {
+            inner: Arc::new(inner),
+        };
+        let written = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let written_bg = Arc::clone(&written);
+        let drain_task = tokio::spawn(async move {
+            while let Some(out) = writer_rx.recv().await {
+                written_bg
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&out.line).expect("valid json frame"));
+                if let Some(ack) = out.ack {
+                    let _ = ack.send(Ok(()));
+                }
+            }
+        });
+
+        // 1. URL elicitation opens as Approval request (NOT auto-declined!).
+        session.inner.on_control_request(
+            "elicit-url-1",
+            &json!({
+                "subtype": "elicitation",
+                "mode": "url",
+                "mcp_server_name": "github",
+                "message": "Authorize GitHub access",
+                "url": "https://github.com/login/oauth/authorize"
+            }),
+        );
+        let evs = tool_redaction_tests::drain_events(&mut events_rx);
+        assert!(
+            evs.iter().any(|ev| matches!(
+                ev,
+                EngineEvent::RequestOpened { key, kind, .. }
+                    if key == "elicit-url-1" && *kind == RequestKind::Approval
+            )),
+            "expected RequestOpened Approval for URL elicitation, got {evs:?}"
+        );
+        tokio::task::yield_now().await;
+        assert!(
+            written.lock().unwrap().is_empty(),
+            "elicitation must wait for user instead of auto-declining"
+        );
+        session
+            .answer_request(
+                "elicit-url-1",
+                RequestAnswer {
+                    outcome: RequestOutcome::Decline,
+                    text: None,
+                    answers: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            written.lock().unwrap()[0]["response"]["response"]["action"],
+            json!("cancel")
+        );
+
+        // 2. Form elicitation opens as Question and encodes typed content on Answered.
+        session.inner.on_control_request(
+            "elicit-form-2",
+            &json!({
+                "subtype": "elicitation",
+                "mode": "form",
+                "mcp_server_name": "deploy",
+                "message": "Choose target environment",
+                "requested_schema": {
+                    "type": "object",
+                    "properties": {
+                        "env": { "type": "string", "title": "Environment", "enum": ["staging", "prod"] },
+                        "dryRun": { "type": "boolean", "title": "Dry run" }
+                    },
+                    "required": ["env"]
+                }
+            }),
+        );
+        let evs2 = tool_redaction_tests::drain_events(&mut events_rx);
+        assert!(
+            evs2.iter().any(|ev| matches!(
+                ev,
+                EngineEvent::RequestOpened { key, kind, .. }
+                    if key == "elicit-form-2" && *kind == RequestKind::Question
+            )),
+            "expected RequestOpened Question for form elicitation, got {evs2:?}"
+        );
+        let mut answers = serde_json::Map::new();
+        answers.insert("env".into(), json!("staging"));
+        answers.insert("dryRun".into(), json!("true"));
+        session
+            .answer_request(
+                "elicit-form-2",
+                RequestAnswer {
+                    outcome: RequestOutcome::Answered,
+                    text: None,
+                    answers: Some(answers),
+                },
+            )
+            .await
+            .unwrap();
+        let frame2 = written.lock().unwrap()[1].clone();
+        assert_eq!(frame2["response"]["response"]["action"], json!("accept"));
+        assert_eq!(
+            frame2["response"]["response"]["content"],
+            json!({"env": "staging", "dryRun": true})
+        );
+        drop(session);
+        let _ = drain_task.await;
+    }
+}
+
+fn elicitation_form_questions(
+    schema: &Value,
+    fallback_message: &str,
+) -> Vec<goat2_contracts::UserInputQuestion> {
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    if props.is_empty() {
+        return Vec::new();
+    }
+    let required: std::collections::HashSet<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    props
+        .iter()
+        .map(|(key, field)| {
+            let header = field
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(key.as_str())
+                .to_owned();
+            let question = field
+                .get("description")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if props.len() == 1 {
+                        fallback_message.to_owned()
+                    } else {
+                        header.clone()
+                    }
+                });
+            let mut options = Vec::new();
+            if let Some(one_of) = field.get("oneOf").and_then(Value::as_array) {
+                for entry in one_of {
+                    if let Some(val) = entry.get("const").and_then(Value::as_str) {
+                        let label = entry
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(val)
+                            .to_owned();
+                        options.push(goat2_contracts::UserInputOption {
+                            label: label.clone(),
+                            description: label,
+                            value: Some(val.to_owned()),
+                            preview: None,
+                        });
+                    }
+                }
+            } else if let Some(enums) = field.get("enum").and_then(Value::as_array) {
+                let enum_names = field.get("enumNames").and_then(Value::as_array);
+                for (idx, val) in enums.iter().enumerate() {
+                    if let Some(v) = val.as_str() {
+                        let label = enum_names
+                            .and_then(|n| n.get(idx))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(v)
+                            .to_owned();
+                        options.push(goat2_contracts::UserInputOption {
+                            label: label.clone(),
+                            description: label,
+                            value: Some(v.to_owned()),
+                            preview: None,
+                        });
+                    }
+                }
+            } else if field.get("type").and_then(Value::as_str) == Some("boolean") {
+                for (val, label) in [("true", "Yes"), ("false", "No")] {
+                    options.push(goat2_contracts::UserInputOption {
+                        label: label.to_owned(),
+                        description: label.to_owned(),
+                        value: Some(val.to_owned()),
+                        preview: None,
+                    });
+                }
+            }
+            let allow_custom_answer = options.is_empty();
+            let initial_answer = field.get("default").and_then(|v| match v {
+                Value::String(s) => Some(s.clone()),
+                Value::Bool(b) => Some(b.to_string()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            });
+            goat2_contracts::UserInputQuestion {
+                id: key.clone(),
+                header,
+                question,
+                options,
+                multi_select: Some(false),
+                allow_custom_answer: Some(allow_custom_answer),
+                initial_answer,
+                required: Some(required.contains(key.as_str())),
+            }
+        })
+        .collect()
+}
+
+fn elicitation_default_content(schema: &Value) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+        for (key, field) in props {
+            if let Some(def) = field.get("default").filter(|v| !v.is_null()) {
+                out.insert(key.clone(), def.clone());
+            }
+        }
+    }
+    out
+}
+
+fn elicitation_answers_to_content(
+    schema: &Value,
+    answers: &serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
+    let mut out = elicitation_default_content(schema);
+    let props = schema.get("properties").and_then(Value::as_object);
+    for (key, val) in answers {
+        let field_type = props
+            .and_then(|p| p.get(key))
+            .and_then(|f| f.get("type"))
+            .and_then(Value::as_str);
+        let coerced = match (field_type, val) {
+            (Some("boolean"), Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+                "true" | "yes" | "1" => Value::Bool(true),
+                "false" | "no" | "0" => Value::Bool(false),
+                _ => val.clone(),
+            },
+            (Some("integer"), Value::String(s)) => s
+                .trim()
+                .parse::<i64>()
+                .map(Value::from)
+                .unwrap_or_else(|_| val.clone()),
+            (Some("number"), Value::String(s)) => s
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map(Value::Number)
+                .unwrap_or_else(|| val.clone()),
+            _ => val.clone(),
+        };
+        out.insert(key.clone(), coerced);
+    }
+    out
 }

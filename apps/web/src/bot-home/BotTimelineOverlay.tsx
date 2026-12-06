@@ -12,6 +12,7 @@ import {
   ArrowDownGlyph,
   BotActionChip,
   CheckGlyph,
+  ChevronDownGlyph,
   CloseGlyph,
   CopyGlyph,
   ReplyGlyph,
@@ -443,14 +444,16 @@ function SlotContent({
   if (!answer) return null;
   if (slot.kind === "fold") {
     const expanded = isExpandedFold(`${polish.threadId ?? ""}:${answer.key}`, answer.text, foldOverrides, findQuery);
+    // A quiet ghost toggle tucked on the bubble's bottom edge, over its fade (botChatPolish.css), never a boxed chip.
     return (
       <BotActionChip
-        variant="outline"
+        className="bot-fold-toggle"
         data-bot-fold-toggle=""
         aria-expanded={expanded}
         onClick={() => onToggleFold(answer.key, !expanded)}
       >
         <span>{expanded ? copy.showLess : copy.showMore}</span>
+        <span className="bot-chip-icon bot-fold-chevron"><ChevronDownGlyph size={12} /></span>
       </BotActionChip>
     );
   }

@@ -1213,7 +1213,9 @@ fn play_script(
             {
                 let _ = writeln!(file, "{answer}");
             }
-            agent.update(session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("{method}: {answer}\n")}}));
+            if step.get("silent") != Some(&Value::Bool(true)) {
+                agent.update(session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("{method}: {answer}\n")}}));
+            }
         } else if let Some(method) = step.get("requestAsync").and_then(Value::as_str) {
             let (agent, session) = (Arc::clone(agent), session.to_owned());
             let (method, params) = (

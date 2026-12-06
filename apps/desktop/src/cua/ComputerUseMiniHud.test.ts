@@ -971,7 +971,7 @@ it("desktop startup ignores a stored enabled Mini-HUD preference and never const
     // These checks cover the production entry point rather than the unused, separately tested class.
     assert.doesNotMatch(source, /new\s+ComputerUseMiniHud\s*\(/);
     assert.doesNotMatch(source, /readMiniHudEnabledPref\s*\(/);
-    assert.match(source, /onState:\s*\(\)\s*=>\s*\{\}/);
+    assert.doesNotMatch(source, /new\s+ComputerUseHostFeed\s*\(/);
     assert.match(source, /CUA_MINI_HUD_GET_ENABLED,\s*\(\)\s*=>\s*false/);
     assert.match(source, /CUA_MINI_HUD_SET_ENABLED,\s*\(\)\s*=>\s*false/);
   } finally { rmSync(dir, { recursive: true, force: true }); }

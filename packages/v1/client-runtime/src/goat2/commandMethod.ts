@@ -34,6 +34,8 @@ import type {
   ComposerContextRecord as Goat2ComposerContextRecord,
   EngineDriver,
   ForkWorktreeOptions,
+  GoalControlAction,
+  GoalControlResult,
   InputModeKnown,
   JsonValue,
   LogLine,
@@ -1860,6 +1862,49 @@ export function stopGoat2HeldTurn(
             ),
             cause: error,
           }),
+      ),
+    );
+}
+
+export const GOAT2_GOAL_CONTROL_METHOD = "goat2.goalControl" as const;
+
+export interface Goat2GoalControlInput {
+  readonly threadId: string;
+  readonly action: GoalControlAction;
+}
+
+/**
+ * Direct non-chat 1-click Codex goal control (Resume / Pause / Clear), sending the `goal_control`
+ * ClientFrame without injecting chat messages or synthetic assistant turns.
+ */
+export function controlGoat2Goal(
+  wire: Wire,
+  input: Goat2GoalControlInput,
+): Effect.Effect<GoalControlResult, Error> {
+  const target = wireThread(input.threadId, wire);
+  return wire
+    .command({
+      type: "goal_control",
+      threadId: target.threadId,
+      action: input.action,
+      ...(target.machine ? { machine: target.machine } : {}),
+    })
+    .pipe(
+      Effect.map(
+        (value): GoalControlResult =>
+          value?.goalControl ?? {
+            cleared: input.action === "clear",
+          },
+      ),
+      Effect.mapError(
+        (error) =>
+          new Error(
+            wireErrorMessage(
+              error,
+              "Goal control outcome unknown",
+              "GOAT 2 wire closed while updating thread goal",
+            ),
+          ),
       ),
     );
 }

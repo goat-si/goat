@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -32,8 +33,15 @@ const (
 	accountRoomMaxPayload      = 64 << 10
 	accountRoomMinBackoff      = 250 * time.Millisecond
 	accountRoomMaxBackoff      = 15 * time.Second
-	accountRoomPingEvery       = 25 * time.Second
 	accountRoomAuthTimeout     = 10 * time.Second
+	accountRoomMaxEarlyFrames  = 64
+	accountRoomMaxEarlyBytes   = 512 << 10
+	accountRoomMaxPresence     = 512
+)
+
+var (
+	accountRoomPingEvery   = 25 * time.Second
+	accountRoomPongTimeout = 5 * time.Second
 )
 
 // Network state constants accepted by AccountRoomSub.UpdateNetworkState.
@@ -673,6 +681,7 @@ func (s *AccountRoomSub) runOnce() error {
 		return fmt.Errorf("mobile: account room ping: %w", err)
 	}
 	var earlyFrames [][]byte
+	earlyBytes := 0
 	for {
 		mtyp, data, err := ws.Read(dctx)
 		if err != nil {
@@ -683,6 +692,11 @@ func (s *AccountRoomSub) runOnce() error {
 			break
 		}
 		if mtyp == websocket.MessageBinary {
+			if len(earlyFrames) >= accountRoomMaxEarlyFrames || earlyBytes+len(data) > accountRoomMaxEarlyBytes {
+				dcancel()
+				return errors.New("mobile: account room early frame buffer limit exceeded")
+			}
+			earlyBytes += len(data)
 			earlyFrames = append(earlyFrames, data)
 		}
 	}
@@ -698,21 +712,41 @@ func (s *AccountRoomSub) runOnce() error {
 		}
 	}
 
-	// Keepalive pinger.
+	// Keepalive pinger with pong liveness deadline so half-open dead sockets fail closed.
+	pingEvery := accountRoomPingEvery
+	pongTimeout := accountRoomPongTimeout
+	pongCh := make(chan struct{}, 1)
+	var pongTimedOut atomic.Bool
 	pingDone := make(chan struct{})
 	go func() {
 		defer close(pingDone)
-		t := time.NewTicker(accountRoomPingEvery)
+		t := time.NewTicker(pingEvery)
 		defer t.Stop()
 		for {
 			select {
 			case <-connCtx.Done():
 				return
 			case <-t.C:
-				wctx, wcancel := context.WithTimeout(connCtx, 5*time.Second)
+				select {
+				case <-pongCh:
+				default:
+				}
+				wctx, wcancel := context.WithTimeout(connCtx, pongTimeout)
 				err := ws.Write(wctx, websocket.MessageText, []byte("ping"))
 				wcancel()
 				if err != nil {
+					connCancel()
+					return
+				}
+				pt := time.NewTimer(pongTimeout)
+				select {
+				case <-connCtx.Done():
+					pt.Stop()
+					return
+				case <-pongCh:
+					pt.Stop()
+				case <-pt.C:
+					pongTimedOut.Store(true)
 					connCancel()
 					return
 				}
@@ -727,15 +761,54 @@ func (s *AccountRoomSub) runOnce() error {
 	for {
 		mtyp, data, err := ws.Read(connCtx)
 		if err != nil {
+			if pongTimedOut.Load() {
+				return errors.New("mobile: account room pong timeout")
+			}
 			return err
 		}
 		if mtyp == websocket.MessageText {
+			if string(data) == "pong" {
+				select {
+				case pongCh <- struct{}{}:
+				default:
+				}
+			}
 			continue
 		}
 		if err := s.handleEncryptedFrame(data); err != nil {
 			s.emitError(err)
 		}
 	}
+}
+
+func insertBoundedPresence(dst map[string]NodePresence, n NodePresence, limit int) {
+	if n.NodeID == "" || limit <= 0 {
+		return
+	}
+	if cur, ok := dst[n.NodeID]; ok {
+		if cur.LastSeenMs > n.LastSeenMs {
+			return
+		}
+		dst[n.NodeID] = n
+		return
+	}
+	if len(dst) >= limit {
+		var oldestID string
+		var oldestSeen int64
+		first := true
+		for id, cur := range dst {
+			if first || cur.LastSeenMs < oldestSeen || (cur.LastSeenMs == oldestSeen && id < oldestID) {
+				first = false
+				oldestID = id
+				oldestSeen = cur.LastSeenMs
+			}
+		}
+		if first || n.LastSeenMs < oldestSeen || (n.LastSeenMs == oldestSeen && n.NodeID <= oldestID) {
+			return
+		}
+		delete(dst, oldestID)
+	}
+	dst[n.NodeID] = n
 }
 
 func (s *AccountRoomSub) handleEncryptedFrame(data []byte) error {
@@ -762,23 +835,23 @@ func (s *AccountRoomSub) handleEncryptedFrame(data []byte) error {
 		s.mu.Unlock()
 		return nil
 	}
-	mergeNode := func(n NodePresence) {
-		if n.NodeID == "" {
-			return
-		}
-		if cur, ok := s.presence[n.NodeID]; ok && cur.LastSeenMs > n.LastSeenMs {
-			return
-		}
-		s.presence[n.NodeID] = n
-	}
 	switch msg.Type {
 	case "snapshot":
+		next := make(map[string]NodePresence, min(len(msg.Nodes), accountRoomMaxPresence))
 		for _, n := range msg.Nodes {
-			mergeNode(n)
+			if n.NodeID == "" {
+				continue
+			}
+			// Keep fresher local presence for nodes still present in the snapshot.
+			if cur, ok := s.presence[n.NodeID]; ok && cur.LastSeenMs > n.LastSeenMs {
+				n = cur
+			}
+			insertBoundedPresence(next, n, accountRoomMaxPresence)
 		}
+		s.presence = next
 	case "delta", "":
 		for _, n := range msg.Nodes {
-			mergeNode(n)
+			insertBoundedPresence(s.presence, n, accountRoomMaxPresence)
 		}
 	default:
 		s.mu.Unlock()

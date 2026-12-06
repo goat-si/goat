@@ -9,10 +9,10 @@
 // is none and v1 counts waiting threads (decisionInbox.ts:383-405). GOAT 2 has no approval handoffs: pendingHandoffsAtom
 // is empty. A thread the bridge does not watch (past its limit) has nothing pending here, so it never shows as loading.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { DecisionFeed, EnvironmentId, Handoff, ProviderRequestKind, ScopedThreadRef } from "@goat/contracts";
+import type { DecisionFeed, EnvironmentId, Handoff, ScopedThreadRef } from "@goat/contracts";
 import { createDecisionInboxAtoms } from "../../packages/client-runtime/src/state/decisionInbox";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import type { PendingThreadRequests, ThreadPendingApproval } from "@goat/client-runtime/state/thread-requests";
+import type { PendingThreadRequests } from "@goat/client-runtime/state/thread-requests";
 import type { EnvironmentThreadStatus } from "@goat/client-runtime/state/threads";
 import type { EnvironmentCatalogState } from "../packages/client-runtime/src/state/connections.ts";
 import type { EnvironmentPresentation } from "../packages/client-runtime/src/connection/presentation.ts";
@@ -23,8 +23,8 @@ import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environm
 import { cardShell } from "../goat2/sidebar/cardShell";
 import { cardNeedsYouCount } from "../../../requests/needsYouCount.ts";
 import { threadKey } from "../../../host/threadIdentity.ts";
-import { inboxSourceAtom, type Goat2InboxThread } from "../goat2/inbox/source";
-import { goat2InboxFeed, inboxDockRequests } from "../goat2/inbox/feed";
+import { inboxSourceAtom } from "../goat2/inbox/source";
+import { goat2InboxFeed, inboxHasHostThread, inboxPendingRequestsForThread } from "../goat2/inbox/feed";
 
 const entry: ConnectionCatalogEntry = {
   target: { _tag: "PrimaryConnectionTarget", label: GOAT2_ENVIRONMENT_LABEL },
@@ -68,50 +68,13 @@ const threadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> 
   return shells;
 });
 
-// One v1 request list per loaded thread object, so an unchanged thread keeps its list (and v1's items keep theirs).
-const pendingByThread = new WeakMap<Goat2InboxThread, PendingThreadRequests>();
 const pendingFamily = Atom.family((threadId: string) =>
-  Atom.make((get): PendingThreadRequests | null => {
-    const thread = get(inboxSourceAtom).threads[threadId];
-    if (!thread) return null;
-    let pending = pendingByThread.get(thread);
-    if (!pending) {
-      const dock = inboxDockRequests(thread);
-      const summaryById = new Map(thread.open.map((r) => [r.requestId, r.summary] as const));
-      const cuaApprovals: ThreadPendingApproval[] = [
-        ...dock.computerUsePermissions.map((request) => ({
-          requestId: request.requestId,
-          requestKind: "permission" as ProviderRequestKind,
-          createdAt: request.createdAt,
-          detail: summaryById.get(request.requestId) ?? request.missingPermissions ?? request.detail ?? "",
-          ...(request.detail ? { reason: request.detail } : {}),
-          options: [],
-          responseCapability: "live" as const,
-          supportsFeedback: false,
-        })),
-        ...dock.computerUseResumes.map((request) => ({
-          requestId: request.requestId,
-          requestKind: "permission" as ProviderRequestKind,
-          createdAt: request.createdAt,
-          detail: request.summary || summaryById.get(request.requestId) || "",
-          ...(request.detail ? { reason: request.detail } : {}),
-          options: [],
-          responseCapability: "live" as const,
-          supportsFeedback: false,
-        })),
-      ];
-      pending = {
-        approvals: [...cuaApprovals, ...dock.approvals],
-        userInputs: dock.userInputs,
-      };
-      pendingByThread.set(thread, pending);
-    }
-    return pending;
-  }),
+  Atom.make((get): PendingThreadRequests | null => inboxPendingRequestsForThread(get(inboxSourceAtom), threadId)),
 );
 const statusFamily = Atom.family((threadId: string) =>
   Atom.make((get): EnvironmentThreadStatus => {
     const source = get(inboxSourceAtom);
+    if (inboxHasHostThread(source, threadId)) return "live";
     if (!source.cards[threadId]) return "deleted";
     const thread = source.threads[threadId];
     if (thread) return thread.caughtUp ? "live" : "synchronizing";

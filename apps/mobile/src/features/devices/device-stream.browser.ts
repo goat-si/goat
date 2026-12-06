@@ -50,7 +50,13 @@ export function start(configuration: DeviceStreamConfiguration) {
   frame.setAttribute("role", "application");
   frame.setAttribute(
     "aria-label",
-    platform === "ios" ? "iOS Simulator screen" : "Android Emulator screen",
+    platform === "ios"
+      ? configuration.physical
+        ? "iPhone screen"
+        : "iOS Simulator screen"
+      : configuration.physical
+        ? "Android device screen"
+        : "Android Emulator screen",
   );
   frame.tabIndex = 0;
   Object.assign(frame.style, {

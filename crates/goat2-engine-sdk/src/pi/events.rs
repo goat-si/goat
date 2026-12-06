@@ -98,6 +98,49 @@ fn secret_prefix_holdback(text: &str, secrets: &[String]) -> usize {
 fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key)?.as_str()
 }
+
+const PI_FILE_CHANGE_PATCH_MAX_BYTES: usize = 64 * 1024;
+
+fn build_pi_new_file_patch(
+    file_path: &str,
+    content: &str,
+) -> (Option<u32>, Option<u32>, Option<String>, Option<bool>) {
+    let clean = file_path.trim_start_matches('/');
+    let clean = if clean.is_empty() { "file" } else { clean };
+    let trailing_nl = content.ends_with('\n');
+    let body = content.strip_suffix('\n').unwrap_or(content);
+    let lines: Vec<&str> = if content.is_empty() {
+        Vec::new()
+    } else {
+        body.split('\n').collect()
+    };
+    let additions = u32::try_from(lines.len()).ok();
+    if content.len() > PI_FILE_CHANGE_PATCH_MAX_BYTES * 2 {
+        return (additions, Some(0), None, Some(true));
+    }
+    let mut out = vec![
+        format!("diff --git a/{clean} b/{clean}"),
+        "new file mode 100644".to_owned(),
+        "--- /dev/null".to_owned(),
+        format!("+++ b/{clean}"),
+    ];
+    if !lines.is_empty() {
+        out.push(format!("@@ -0,0 +1,{} @@", lines.len()));
+        for line in &lines {
+            out.push(format!("+{line}"));
+        }
+        if !trailing_nl {
+            out.push("\\ No newline at end of file".to_owned());
+        }
+    }
+    let patch = out.join("\n");
+    if patch.len() > PI_FILE_CHANGE_PATCH_MAX_BYTES {
+        (additions, Some(0), None, Some(true))
+    } else {
+        (additions, Some(0), Some(patch), None)
+    }
+}
+
 fn content(v: &Value) -> String {
     if let Some(text) = v.as_str() {
         return text.to_owned();
@@ -669,18 +712,30 @@ impl Translator {
                 } else if (name == "edit" || name == "write")
                     && (s(&args, "path").or_else(|| s(&args, "file_path"))).is_some()
                 {
+                    let file_name = s(&args, "path")
+                        .or_else(|| s(&args, "file_path"))
+                        .unwrap_or("")
+                        .to_owned();
+                    let diff_str = s(&result["details"], "patch")
+                        .or_else(|| s(&result["details"], "diff"))
+                        .map(str::to_owned)
+                        .or_else(|| (error && !text.trim().is_empty()).then_some(text));
+                    let (additions, deletions, patch, patch_omitted) = if name == "write"
+                        && !error
+                        && diff_str.is_none()
+                        && let Some(content) = s(&args, "content")
+                    {
+                        build_pi_new_file_patch(&file_name, content)
+                    } else {
+                        (None, None, None, None)
+                    };
                     TurnItemBody::FileChange {
-                        file_name: s(&args, "path")
-                            .or_else(|| s(&args, "file_path"))
-                            .unwrap_or("")
-                            .into(),
-                        additions: None,
-                        deletions: None,
-                        diff_str: s(&result["details"], "patch")
-                            .map(str::to_owned)
-                            .or_else(|| (error && !text.trim().is_empty()).then_some(text)),
-                        patch: None,
-                        patch_omitted: None,
+                        file_name,
+                        additions,
+                        deletions,
+                        diff_str,
+                        patch,
+                        patch_omitted,
                         changes: None,
                     }
                 } else {
@@ -2034,5 +2089,97 @@ mod no_raw_text_tests {
             assert!(!serialized.contains("code"));
             assert!(!serialized.contains("invocationToken"));
         }
+    }
+
+    #[test]
+    fn pi_edit_diff_and_write_content_emit_live_inline_diffs() {
+        let mut t = Translator::new(ThreadId::from("test"), "session".into(), "pi", "pi".into());
+        // 1. Pi edit returning details.diff (native Pi field)
+        let _ = t.translate(
+            &json!({
+                "type": "tool_execution_start",
+                "toolCallId": "call-edit",
+                "toolName": "edit",
+                "args": { "path": "src/lib.rs" }
+            }),
+            "turn-1",
+        );
+        let edit_events = t.translate(
+            &json!({
+                "type": "tool_execution_end",
+                "toolCallId": "call-edit",
+                "toolName": "edit",
+                "isError": false,
+                "result": {
+                    "content": [{ "type": "text", "text": "Updated src/lib.rs" }],
+                    "details": { "diff": "@@ -1 +1 @@\n-old\n+new\n" }
+                }
+            }),
+            "turn-1",
+        );
+        let edit_item = edit_events
+            .iter()
+            .find_map(|e| match e {
+                EngineEvent::ItemCompleted { item, .. } => Some(item),
+                _ => None,
+            })
+            .expect("edit ItemCompleted");
+        assert!(
+            matches!(
+                &edit_item.body,
+                TurnItemBody::FileChange {
+                    diff_str: Some(d),
+                    ..
+                } if d == "@@ -1 +1 @@\n-old\n+new\n"
+            ),
+            "Pi edit details.diff must populate diff_str: {:?}",
+            edit_item.body
+        );
+
+        // 2. Pi write creating a new file with args.content synthesizes a unified patch
+        let _ = t.translate(
+            &json!({
+                "type": "tool_execution_start",
+                "toolCallId": "call-write",
+                "toolName": "write",
+                "args": { "path": "notes/new.md", "content": "# Hello\nWorld\n" }
+            }),
+            "turn-1",
+        );
+        let write_events = t.translate(
+            &json!({
+                "type": "tool_execution_end",
+                "toolCallId": "call-write",
+                "toolName": "write",
+                "isError": false,
+                "result": {
+                    "content": [{ "type": "text", "text": "Wrote notes/new.md" }],
+                    "details": {}
+                }
+            }),
+            "turn-1",
+        );
+        let write_item = write_events
+            .iter()
+            .find_map(|e| match e {
+                EngineEvent::ItemCompleted { item, .. } => Some(item),
+                _ => None,
+            })
+            .expect("write ItemCompleted");
+        assert!(
+            matches!(
+                &write_item.body,
+                TurnItemBody::FileChange {
+                    additions: Some(2),
+                    deletions: Some(0),
+                    patch: Some(p),
+                    patch_omitted: None,
+                    ..
+                } if p.contains("diff --git a/notes/new.md b/notes/new.md")
+                    && p.contains("+# Hello\n+World")
+            ),
+            "Pi write must synthesize unified patch: {:?}",
+            write_item.body
+        );
     }
 }

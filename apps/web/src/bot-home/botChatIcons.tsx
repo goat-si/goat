@@ -2,6 +2,7 @@
 export {
   ArrowDownGlyph,
   CheckGlyph,
+  ChevronDownGlyph,
   CloseGlyph,
   CodeTaskGlyph,
   CopyGlyph,

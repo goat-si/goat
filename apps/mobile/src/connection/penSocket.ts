@@ -40,14 +40,32 @@ export interface PenSocketOptions {
 let nextRequest = 0;
 const requestPrefix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 const GOVERNOR_TOUCH_THROTTLE_MS = 1_000;
+export const MAX_UNGOVERNED_PEN_SOCKET_NODES = 256;
 const ungovernedNodeBackoffs = new Map<string, ReconnectBackoffController>();
 const ungovernedOverCapUntilByNode = new Map<string, number>();
+
+function setBoundedMapEntry<V>(map: Map<string, V>, key: string, value: V, limit: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= limit) {
+    const oldest = map.keys().next();
+    if (!oldest.done) {
+      map.delete(oldest.value);
+    }
+  }
+  map.set(key, value);
+}
 
 function recordUngovernedOverCap(nodeId: string, nowMs: number): number {
   const until = nowMs + PEN_OVER_CAP_BACKOFF_MS;
   const existing = ungovernedOverCapUntilByNode.get(nodeId) ?? 0;
   const nextUntil = Math.max(existing, until);
-  ungovernedOverCapUntilByNode.set(nodeId, nextUntil);
+  if (!ungovernedOverCapUntilByNode.has(nodeId) && ungovernedOverCapUntilByNode.size >= MAX_UNGOVERNED_PEN_SOCKET_NODES) {
+    for (const [key, exp] of ungovernedOverCapUntilByNode) {
+      if (exp <= nowMs) ungovernedOverCapUntilByNode.delete(key);
+    }
+  }
+  setBoundedMapEntry(ungovernedOverCapUntilByNode, nodeId, nextUntil, MAX_UNGOVERNED_PEN_SOCKET_NODES);
   return nextUntil;
 }
 
@@ -65,9 +83,26 @@ function getUngovernedBackoff(nodeId: string): ReconnectBackoffController {
   let controller = ungovernedNodeBackoffs.get(nodeId);
   if (controller === undefined) {
     controller = createReconnectBackoff();
-    ungovernedNodeBackoffs.set(nodeId, controller);
   }
+  setBoundedMapEntry(ungovernedNodeBackoffs, nodeId, controller, MAX_UNGOVERNED_PEN_SOCKET_NODES);
   return controller;
+}
+
+/** Evicts module-level ungoverned backoff and over-cap tracking for an unpaired or removed node. */
+export function forgetPenSocketNodeState(nodeId: string): void {
+  ungovernedNodeBackoffs.delete(nodeId);
+  ungovernedOverCapUntilByNode.delete(nodeId);
+}
+
+/** Diagnostic count of tracked ungoverned PenSocket node entries (bounded by MAX_UNGOVERNED_PEN_SOCKET_NODES). */
+export function getUngovernedPenSocketNodeCount(): {
+  readonly backoffs: number;
+  readonly overCap: number;
+} {
+  return {
+    backoffs: ungovernedNodeBackoffs.size,
+    overCap: ungovernedOverCapUntilByNode.size,
+  };
 }
 
 export function getPenSocketBackoff(
@@ -357,9 +392,16 @@ export class PenSocket implements Socket.WebSocketLike {
   }
 
   private dispatch(type: EventType, event: Socket.WebSocketEvent): void {
-    for (const entry of this.listeners.get(type) ?? []) {
-      if (entry.once) this.listeners.get(type)?.delete(entry);
-      entry.listener(event);
+    const entries = this.listeners.get(type);
+    if (!entries || entries.size === 0) return;
+    for (const entry of [...entries]) {
+      if (!entries.has(entry)) continue;
+      if (entry.once) entries.delete(entry);
+      try {
+        entry.listener(event);
+      } catch (error) {
+        console.error(`PenSocket ${type} listener failed`, error);
+      }
     }
   }
 }

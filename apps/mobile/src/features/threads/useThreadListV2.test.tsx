@@ -14,6 +14,7 @@ vi.mock("../../state/threads", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
     environmentThreadShells: {
+      quietThreadShellsAtom: Atom.make([]).pipe(Atom.keepAlive),
       goatBotObservationThreadKeysAtom: Atom.make(new Set<string>() as ReadonlySet<string>).pipe(
         Atom.keepAlive,
       ),
@@ -152,11 +153,37 @@ async function renderList(searchQuery = "") {
   return {
     read,
     showBotThreads,
+    publishShells: (shells: ReadonlyArray<EnvironmentThreadShell>) => act(() => registry.set(
+      environmentThreadShells.quietThreadShellsAtom as Atom.Writable<ReadonlyArray<EnvironmentThreadShell>>, shells)),
     [Symbol.asyncDispose]: () => act(async () => root.unmount()),
   };
 }
 
 describe("mobile thread list with GOAT Bot threads", () => {
+  it("excludes a folded coding thread until its hold expires", async () => {
+    vi.useFakeTimers();
+    try {
+      await using list = await renderList();
+      const coding = threads.find((entry) => entry.id === "coding")!;
+      const running = { ...coding, source: { ...coding.source, botWorkKind: "coding", activeRunId: "run" as never } };
+      list.publishShells([running]);
+      expect(list.read().ids).not.toContain("coding");
+      list.publishShells([{ ...running, source: { ...running.source, activeRunId: null } }]);
+      expect(list.read().ids).not.toContain("coding");
+      act(() => vi.advanceTimersByTime(2500));
+      expect(list.read().ids).toContain("coding");
+    } finally { vi.useRealTimers(); }
+  });
+  it("leaves a folded coding thread to the fold even while this device shows GOAT Bot threads", async () => {
+    await using list = await renderList();
+    await list.showBotThreads(true);
+    expect(list.read().ids).toContain("mine");
+    // A bot's coding thread the list would otherwise show at top level.
+    const mine = threads.find((entry) => entry.id === "mine")!;
+    const running = { ...mine, source: { ...mine.source, botWorkKind: "coding", activeRunId: "run" as never } };
+    list.publishShells([running]);
+    expect(list.read().ids).not.toContain("mine");
+  });
   it("lists no GOAT Bot observation threads, in any shelf, and keeps work the bot launched", async () => {
     await using list = await renderList();
     expect(list.read()).toEqual({

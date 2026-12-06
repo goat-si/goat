@@ -183,7 +183,10 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
     log: (line) => logs.push(line),
   };
   const artifacts = makeArtifactPort();
-  const manager = createPreviewManager(port, { artifacts });
+  const manager = createPreviewManager(port, {
+    artifacts,
+    egress: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
+  });
   const offAgent = manager.subscribeAgentTabRequests((request) => {
     const rt = runtimeTabIdFor(request.threadKey, request.tabId)!;
     if (request.action === "open") {

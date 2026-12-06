@@ -47,6 +47,16 @@ fn availability(entry: &Value, caller: &api::Caller, proposals_enabled: bool) ->
     {
         return json!({"now": false, "reason": "Bot proposals are disabled on this host."});
     }
+    if let Some(remote) = crate::auth::active_remote_mcp() {
+        let path = entry["path"].as_str().unwrap_or("");
+        return match super::check_remote_external_mcp_policy(&remote, path, entry, None) {
+            Ok(()) => json!({"now": true}),
+            Err(err) => json!({
+                "now": false,
+                "reason": err.message.as_str()
+            }),
+        };
+    }
     if let Some(client) = crate::core::mcp_ops::outside_client_for_caller(caller) {
         let path = entry["path"].as_str().unwrap_or("");
         return match super::check_outside_client_policy(&client, path, entry, None) {

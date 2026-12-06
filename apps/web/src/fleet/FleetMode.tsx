@@ -11,10 +11,14 @@ import { IdentityAlertList, SECURITY_RED, commandMessage, identityAlerts, useMac
 import { useClient, useMachineInterest, useMachineOpenState } from "../host/HostProvider.tsx";
 import { useMemo, useState } from "react";
 
+import { SETTINGS_ACCOUNT_PATH } from "../settings/AccountSettingsPage.tsx";
 import { SETTINGS_MACHINES_PATH } from "../settings/MachinesSettingsPage.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { Button } from "../providers/ui.tsx";
 import { useAddMachine } from "./useAddMachine.tsx";
+import { FleetControlBand } from "./FleetControlBand.tsx";
+import { FleetDevicesTab } from "./FleetDevicesTab.tsx";
+import { TailscaleProxyRoutingSection } from "./TailscaleProxyRoutingSection.tsx";
 
 export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore["set"]; readonly top: ReactNode; readonly rail: ReactNode; readonly sidebarOpen?: boolean; readonly wrapSidebar?: (content: ReactNode) => ReactNode; readonly onDismissOverlay?: (() => void) | undefined }) {
   const { ui, setUi, onDismissOverlay } = props;
@@ -112,14 +116,69 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
   };
   const selectMachine = (machineId: string | null) => {
     setSelected(machineId);
+    if (ui.fleetTab === "devices" || ui.fleetTab === "routing") {
+      setUi({ fleetTab: "table" });
+    }
+    onDismissOverlay?.();
+  };
+  const openDevicesTab = () => {
+    setUi({ fleetTab: "devices" });
     onDismissOverlay?.();
   };
   const rawSidebar = effectiveSidebarOpen
     ? <V1Boundary data-fleet-sidebar="" style={{ display: "flex", height: "100%", width: "100%", minWidth: 0 }}>
-      <V1FleetSidebar snapshot={feed.snapshot} live={feed.live} unavailable={feed.unavailable} selectedMachineId={selected} onSelectMachine={selectMachine} onOpenSettings={() => openSettings()} />
+      <V1FleetSidebar
+        snapshot={feed.snapshot}
+        live={feed.live}
+        unavailable={feed.unavailable}
+        selectedMachineId={selected}
+        onSelectMachine={selectMachine}
+        onOpenSettings={() => openSettings()}
+        onOpenDevices={openDevicesTab}
+        devicesActive={ui.fleetTab === "devices"}
+      />
     </V1Boundary>
     : null;
   const sidebar = rawSidebar && props.wrapSidebar ? props.wrapSidebar(rawSidebar) : rawSidebar;
+  const tableFooter = (
+    <div
+      data-fleet-devices-footer=""
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        flexWrap: "wrap",
+        gap: 10,
+        padding: "10px 14px",
+        borderRadius: 10,
+        border: "1px solid var(--goat2-border, #ECECEC)",
+        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+      }}
+    >
+      <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
+        {webT("fleet.devices.tableFooterSummary")}
+      </span>
+      <button
+        type="button"
+        data-fleet-manage-devices=""
+        onClick={openDevicesTab}
+        style={{
+          background: "none",
+          border: "none",
+          padding: "4px 6px",
+          minHeight: 28,
+          color: "var(--goat2-ink, #0D0D0D)",
+          fontFamily: '"SF Pro", system-ui, sans-serif',
+          fontSize: 12,
+          fontWeight: 500,
+          textDecoration: "underline",
+          cursor: "pointer",
+        }}
+      >
+        {webT("fleet.devices.manageInDevices")}
+      </button>
+    </div>
+  );
   return (
     <P.Frame top={props.top} rail={props.rail} sidebar={sidebar}
       main={<V1Boundary data-fleet-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}>
@@ -133,6 +192,15 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
           onRetryControlPlane={fleetControl.onRetryControlPlane}
           onOpenControlPlaneDetails={() => openSettings()}
           alerts={alertsNode}
+          controlBand={
+            <FleetControlBand
+              onOpenAccount={() => setUi({ mode: "settings", settingsPath: SETTINGS_ACCOUNT_PATH, settingsSearch: {} })}
+              onOpenRouting={() => setUi({ fleetTab: "routing" })}
+            />
+          }
+          devicesPanel={<FleetDevicesTab />}
+          routingPanel={<TailscaleProxyRoutingSection />}
+          tableFooter={tableFooter}
           headerAction={addMachine.available ? <span data-fleet-add-machine=""><Button onClick={addMachine.open}>{webT("fleet.add.open")}</Button></span> : null} />
         {addMachine.dialog}
       </V1Boundary>} />

@@ -37,6 +37,7 @@ use goat2_host_ports::mcp::{docs, environment};
 pub mod extra_dispatch;
 pub(crate) use goat2_host_ports::mcp::outbound;
 pub mod part5_ops;
+pub mod private_inference_guard;
 pub(crate) use goat2_host_ports::mcp::workspace_path;
 use goat2_host_ports::mcp::{remote_dispatch, schedule};
 
@@ -138,6 +139,11 @@ fn resolve_call_args(args: &Value) -> Result<(String, Value), String> {
 use goat2_host_ports::mcp::failure_classes;
 pub(crate) use goat2_host_ports::mcp::key_domains;
 mod operations;
+pub mod remote_mcp_policy;
+pub use remote_mcp_policy::{
+    REMOTE_MCP_ALLOWED_METHODS, REMOTE_MCP_MAX_REQUEST_BYTES, REMOTE_MCP_MAX_RESPONSE_BYTES,
+    RemoteMcpDispatcher, check_remote_external_mcp_policy, is_local_only_control_plane,
+};
 // The shared MCP model lives in goat2-host-ports (Wave 2 W2-ports); goat2-host keeps the `keys` shim
 // with its host test.
 use goat2_host_ports::mcp::keys;
@@ -304,6 +310,7 @@ pub(crate) fn check_outside_client_policy(
         path,
         "origin.report"
             | "thread.report_result"
+            | "mailbox.send"
             | "task.create"
             | "task.read"
             | "task.cancel"
@@ -333,6 +340,9 @@ pub(crate) fn check_outside_client_policy(
             | "html.list"
             | "html.render"
             | "bot.notes_read"
+            | "bot.wait_until"
+            | "bot.list_waits"
+            | "bot.cancel_wait"
             | "bot.notes_change"
             | "bot.propose"
             | "bot.proposals"
@@ -447,12 +457,14 @@ pub(crate) fn check_outside_client_policy(
     // 5. Explicitly allowed outside-client tools: enforce read-only cap and scope requirements.
     let required_scope = match path {
         "thread.send" | "thread.launch" | "thread.interrupt" | "thread.organize"
-        | "thread.resend" => SCOPE_ORCHESTRATION_OPERATE,
+        | "thread.resend" | "mailbox.register" | "mailbox.close" => SCOPE_ORCHESTRATION_OPERATE,
         "thread.list"
         | "thread.read"
         | "thread.status"
         | "thread.wait"
         | "thread.replies_inbox"
+        | "mailbox.read"
+        | "mailbox.wait"
         | "thread.search"
         | "thread.turn_diff"
         | "project.list"
@@ -1378,6 +1390,40 @@ async fn run_handler(
             host.thread_replies_inbox(caller, decode!(args, e, api::ThreadRepliesInboxArgs))
                 .await
         }
+        "mailbox.register" => {
+            host.mailbox_register(caller, decode!(args, e, api::MailboxRegisterArgs))
+                .await
+        }
+        "mailbox.send" => {
+            host.mailbox_send(caller, decode!(args, e, api::MailboxSendArgs))
+                .await
+        }
+        "mailbox.read" => {
+            host.mailbox_read(caller, decode!(args, e, api::MailboxReadArgs))
+                .await
+        }
+        "mailbox.wait" => {
+            let a = decode!(args, e, api::MailboxWaitArgs);
+            if a.timeout_ms.is_some_and(|n| n == 0 || n > 25_000) {
+                return invalid(e, "timeoutMs must be between 1 and 25000".into());
+            }
+            let wait_ms = a.timeout_ms.unwrap_or(20_000);
+            let guard =
+                std::time::Duration::from_millis(wait_ms) + std::time::Duration::from_secs(10);
+            match tokio::time::timeout(guard, host.mailbox_wait(caller, a)).await {
+                Ok(result) => result,
+                Err(_) => SurfaceResult::err(
+                    ErrorCode::Timeout,
+                    "wait_timeout",
+                    "Mailbox wait exceeded its time limit",
+                    true,
+                ),
+            }
+        }
+        "mailbox.close" => {
+            host.mailbox_close(caller, decode!(args, e, api::MailboxCloseArgs))
+                .await
+        }
         "thread.wait" => {
             let a = decode!(args, e, api::ThreadWaitArgs);
             if a.timeout_ms.is_some_and(|n| n > 60000) {
@@ -1461,6 +1507,18 @@ async fn run_handler(
         }
         "bot.notes_read" => {
             host.bot_notes_read(caller, decode!(args, e, api::BotNotesReadArgs))
+                .await
+        }
+        "bot.wait_until" => {
+            host.bot_wait_until(caller, decode!(args, e, api::BotWaitUntilArgs))
+                .await
+        }
+        "bot.list_waits" => {
+            host.bot_list_waits(caller, decode!(args, e, api::BotListWaitsArgs))
+                .await
+        }
+        "bot.cancel_wait" => {
+            host.bot_cancel_wait(caller, decode!(args, e, api::BotCancelWaitArgs))
                 .await
         }
         "bot.propose" => {
@@ -1756,7 +1814,16 @@ impl Service {
             );
         };
         let path = e["path"].as_str().unwrap_or("");
-        let resolved_caller = if let Some(client) = grant.client.as_ref() {
+        let resolved_caller = if let Some(remote) = crate::auth::active_remote_mcp() {
+            let caller = match self.host.caller(&grant).await {
+                Ok(c) => c,
+                Err(err) => return err.into(),
+            };
+            if let Err(err) = check_remote_external_mcp_policy(&remote, path, e, Some(&args)) {
+                return err.into();
+            }
+            Some(caller)
+        } else if let Some(client) = grant.client.as_ref() {
             let caller = match self.host.caller(&grant).await {
                 Ok(c) => c,
                 Err(err) => return err.into(),
@@ -1943,6 +2010,21 @@ impl Service {
             }
             "thread.replies_inbox" => {
                 serde_json::from_value::<api::ThreadRepliesInboxArgs>(args.clone()).map(|_| ())
+            }
+            "mailbox.register" => {
+                serde_json::from_value::<api::MailboxRegisterArgs>(args.clone()).map(|_| ())
+            }
+            "mailbox.send" => {
+                serde_json::from_value::<api::MailboxSendArgs>(args.clone()).map(|_| ())
+            }
+            "mailbox.read" => {
+                serde_json::from_value::<api::MailboxReadArgs>(args.clone()).map(|_| ())
+            }
+            "mailbox.wait" => {
+                serde_json::from_value::<api::MailboxWaitArgs>(args.clone()).map(|_| ())
+            }
+            "mailbox.close" => {
+                serde_json::from_value::<api::MailboxCloseArgs>(args.clone()).map(|_| ())
             }
             "thread.stop" => {
                 serde_json::from_value::<api::ThreadStopArgs>(args.clone()).map(|_| ())
@@ -3213,7 +3295,10 @@ impl Service {
         {
             return result;
         }
-        if e["idempotency"] == "key"
+        // A wait's key lives with its active row, and becomes reusable after it fires or is
+        // cancelled. Generic MCP receipts outlive that row and would replay a stale wait.
+        if path != "bot.wait_until"
+            && e["idempotency"] == "key"
             && let Some(id) = args.get("clientRequestId").and_then(Value::as_str)
         {
             // S3: every answer to a keyed send, a replayed one included, passes the reply inbox (a
@@ -4394,6 +4479,8 @@ mod core_signature_tests {
             "pull_request.link",
             "html.render",
             "bot.notes_change",
+            "bot.wait_until",
+            "bot.cancel_wait",
             "ssh.thread_launch",
             "ssh.host_add",
             "ssh.host_forget",

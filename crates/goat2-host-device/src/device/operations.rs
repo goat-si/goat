@@ -315,6 +315,11 @@ pub async fn list_devices_with_avds(
             version: d.version.clone(),
             booted: d.booted,
             physical: d.physical,
+            transport: None,
+            paused: None,
+            allow_control: None,
+            locked: None,
+            wait_auth: None,
         })
         .collect();
 
@@ -381,6 +386,11 @@ pub async fn list_devices_with_avds(
                             version: "Android".into(),
                             booted: false,
                             physical: false,
+                            transport: None,
+                            paused: None,
+                            allow_control: None,
+                            locked: None,
+                            wait_auth: None,
                         });
                     }
                 }
@@ -778,7 +788,11 @@ where
         }
         Err(err) => return Err(err),
     };
-    let png = extract_png(&raw_bytes).ok_or_else(|| {
+    screenshot_from_png_bytes(&raw_bytes)
+}
+
+pub(crate) fn screenshot_from_png_bytes(raw_bytes: &[u8]) -> Result<DeviceScreenshot, DeviceError> {
+    let png = extract_png(raw_bytes).ok_or_else(|| {
         DeviceError::operation_failed(
             "screenshot",
             "hub_rejected",

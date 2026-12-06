@@ -1034,26 +1034,21 @@ impl WebhookIngressGateway {
             digest.update(req.webhook_id.as_bytes());
             digest.update(signed_key.as_bytes());
             digest.update(expires_at_ms.to_be_bytes());
+            let raw_path = match lookup_header_ci(&req.headers, "x-goat-internal-path") {
+                HeaderLookup::Single(value) => value.to_owned(),
+                HeaderLookup::Missing | HeaderLookup::Duplicate => String::new(),
+            };
+            let raw_query = match lookup_header_ci(&req.headers, "x-goat-internal-query") {
+                HeaderLookup::Single(value) => value,
+                HeaderLookup::Missing | HeaderLookup::Duplicate => "",
+            };
             let delivery = PendingWebhook {
                 delivery_id: format!("whdel-{:x}", digest.finalize()),
                 webhook_id: req.webhook_id.clone(),
                 body: req.body.clone(),
-                headers: req
-                    .headers
-                    .iter()
-                    .filter(|(k, _)| !k.starts_with("x-goat-internal-"))
-                    .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
-                    .collect(),
-                path: req
-                    .headers
-                    .get("x-goat-internal-path")
-                    .cloned()
-                    .unwrap_or_default(),
-                query: req
-                    .headers
-                    .get("x-goat-internal-query")
-                    .cloned()
-                    .unwrap_or_default(),
+                headers: scrub_webhook_headers(&req.headers, Some(&sig_header)),
+                path: raw_path,
+                query: scrub_webhook_query(raw_query),
                 received_at_ms: now_ms,
             };
             if !store
@@ -1425,6 +1420,82 @@ fn signed_replay_key(
     hasher.update(body);
     let digest = hasher.finalize();
     format!("sha256:{}", encode_hex_lower(&digest))
+}
+
+/// Placeholder written for redacted webhook credential headers and query parameters.
+pub const REDACTED_WEBHOOK_CREDENTIAL: &str = "[redacted]";
+
+/// Return whether a webhook header or query parameter name may carry a credential or signature.
+pub fn is_webhook_credential_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "authorization",
+        "cookie",
+        "token",
+        "secret",
+        "signature",
+        "key",
+        "password",
+        "auth",
+        "credential",
+        "hmac",
+        "jwt",
+        "assertion",
+        "x-goat-relay-",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Normalize webhook headers for durable storage or template rendering, stripping internal
+/// `x-goat-internal-*` headers and redacting any credential or configured signature header values.
+pub fn scrub_webhook_headers(
+    headers: &BTreeMap<String, String>,
+    signature_header: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut scrubbed = BTreeMap::new();
+    for (key, value) in headers {
+        let lower = key.to_ascii_lowercase();
+        if lower.starts_with("x-goat-internal-") {
+            continue;
+        }
+        let redacted = is_webhook_credential_name(&lower)
+            || signature_header.is_some_and(|sig| lower.eq_ignore_ascii_case(sig));
+        scrubbed.insert(
+            lower,
+            if redacted {
+                REDACTED_WEBHOOK_CREDENTIAL.to_owned()
+            } else {
+                value.clone()
+            },
+        );
+    }
+    scrubbed
+}
+
+/// Redact credential query parameter values while preserving parameter names and non-secret values.
+pub fn scrub_webhook_query(query: &str) -> String {
+    if query.is_empty() {
+        return String::new();
+    }
+    query
+        .split('&')
+        .map(|part| {
+            let Some((name, _)) = part.split_once('=') else {
+                return part.to_owned();
+            };
+            let decoded = url::form_urlencoded::parse(name.as_bytes())
+                .next()
+                .map(|(k, _)| k.into_owned())
+                .unwrap_or_else(|| name.to_owned());
+            if is_webhook_credential_name(&decoded) || is_webhook_credential_name(name) {
+                format!("{name}={REDACTED_WEBHOOK_CREDENTIAL}")
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 fn encode_hex_lower(bytes: &[u8]) -> String {

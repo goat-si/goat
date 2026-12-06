@@ -4,14 +4,15 @@
 //! v1 rules kept: repository selectors the host inherited (`GIT_DIR` and friends) are unset so git
 //! finds the repository from the working folder (:160-176); `LANGUAGE=C` so failures read in English
 //! (:263-266); the server config `safe.bareRepository=explicit`, `maintenance.auto=false`,
-//! `gc.auto=0` goes in through `GIT_CONFIG_COUNT` (:145-157); 30 s default timeout, 1,000,000 byte
-//! default output cap with truncate or error behaviour (:65-66, :270-274); at most 8 git processes
-//! at once (:67). The process is killed when its future is dropped or times out.
+//! `gc.auto=0`, `core.hooksPath=/dev/null` (`NUL` on Windows), and `core.fsmonitor=false` goes in
+//! through `GIT_CONFIG_COUNT` (:145-157); 30 s default timeout, 1,000,000 byte default output cap
+//! with truncate or error behaviour (:65-66, :270-274); at most 8 git processes at once (:67). The
+//! process group is killed when its future is dropped or times out.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -36,12 +37,34 @@ const REPOSITORY_SELECTORS: [&str; 7] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
-/// v1 `VcsProcess.ts:145-149` (`SERVER_GIT_CONFIG`).
-const SERVER_GIT_CONFIG: [(&str, &str); 3] = [
+/// Maximum stderr bytes retained from a git invocation.
+const MAX_STDERR_BYTES: usize = 64 * 1024;
+/// Maximum time to wait for `stderr` EOF after git has exited (guards against leaked grandchild FDs).
+const STDERR_DRAIN_GRACE: Duration = Duration::from_millis(500);
+
+/// Disables repository-local git hooks (`git-config(1)` `core.hooksPath`).
+#[cfg(windows)]
+const HOOKS_DISABLED: &str = "NUL";
+#[cfg(not(windows))]
+const HOOKS_DISABLED: &str = "/dev/null";
+
+/// v1 `VcsProcess.ts:145-149` (`SERVER_GIT_CONFIG`), plus hook/fsmonitor hardening so
+/// repository-controlled `.git/hooks/` and `core.fsmonitor` cannot execute code as `goat2-host`.
+const SERVER_GIT_CONFIG: [(&str, &str); 5] = [
     ("safe.bareRepository", "explicit"),
     ("maintenance.auto", "false"),
     ("gc.auto", "0"),
+    ("core.hooksPath", HOOKS_DISABLED),
+    ("core.fsmonitor", "false"),
 ];
+
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 fn permits() -> &'static Semaphore {
     static PERMITS: OnceLock<Semaphore> = OnceLock::new();
@@ -258,6 +281,11 @@ impl Git {
             "GIT_CONFIG_COUNT",
             (inherited + SERVER_GIT_CONFIG.len()).to_string(),
         );
+        #[cfg(unix)]
+        {
+            // Own process group so timeout/truncation/cancellation reaps helper descendants too.
+            cmd.process_group(0);
+        }
         #[cfg(windows)]
         {
             // CREATE_NO_WINDOW: no console window per git call.
@@ -265,19 +293,33 @@ impl Git {
         }
         goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
         let mut child = cmd.spawn().map_err(GitError::Spawn)?;
+        let mut group = goat2_engine_api::GroupGuard::new(child.id());
         let stdin = child.stdin.take();
         let mut stdout = child.stdout.take().expect("piped stdout");
         let mut stderr = child.stderr.take().expect("piped stderr");
         let input = self.stdin.clone();
         let max_output = self.max_output;
-        // stderr drains on its own task: once a truncated stdout read kills git it reaches EOF.
-        let stderr_task = tokio::spawn(async move {
-            let mut err = Vec::new();
-            let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut err).await;
-            // Keep draining past the cap so git never blocks on a full stderr pipe.
-            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-            err
-        });
+        let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let stderr_buf_writer = Arc::clone(&stderr_buf);
+        // stderr drains on its own task so git never blocks on a full stderr pipe. Bounded after
+        // child exit and aborted on drop so a leaked grandchild FD never wedges semaphore permits.
+        let mut stderr_task = AbortOnDrop(tokio::spawn(async move {
+            let mut buf = [0u8; 8 * 1024];
+            loop {
+                match stderr.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let mut collected = stderr_buf_writer
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if collected.len() < MAX_STDERR_BYTES {
+                            let room = MAX_STDERR_BYTES - collected.len();
+                            collected.extend_from_slice(&buf[..n.min(room)]);
+                        }
+                    }
+                }
+            }
+        }));
         let scanning = on_chunk.is_some();
         let work = async move {
             let feed = async move {
@@ -315,15 +357,15 @@ impl Git {
         let (stdout, truncated) = match tokio::time::timeout(self.timeout, work).await {
             Ok(result) => result?,
             Err(_) => {
+                group.kill_now();
                 let _ = child.kill().await;
-                stderr_task.abort();
                 return Err(GitError::Timeout { command });
             }
         };
         if truncated {
+            group.kill_now();
             let _ = child.kill().await;
             if self.overflow == Overflow::Error {
-                stderr_task.abort();
                 return Err(GitError::OutputTooLarge {
                     command,
                     limit: self.max_output,
@@ -331,14 +373,30 @@ impl Git {
             }
         }
         let status = match tokio::time::timeout(self.timeout, child.wait()).await {
-            Ok(status) => status?,
+            Ok(status) => {
+                let status = status?;
+                group.disarm();
+                status
+            }
             Err(_) => {
+                group.kill_now();
                 let _ = child.kill().await;
-                stderr_task.abort();
                 return Err(GitError::Timeout { command });
             }
         };
-        let stderr = stderr_task.await.unwrap_or_default();
+        let stderr_grace = STDERR_DRAIN_GRACE.min(self.timeout);
+        if tokio::time::timeout(stderr_grace, &mut stderr_task.0)
+            .await
+            .is_err()
+        {
+            stderr_task.0.abort();
+        }
+        let stderr = {
+            let mut collected = stderr_buf
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *collected)
+        };
         let stderr = String::from_utf8_lossy(&stderr).into_owned();
         // A truncated read killed git: its exit status says nothing about the command.
         let code = if truncated {
@@ -385,5 +443,220 @@ impl Git {
             stderr,
             truncated,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_git_config_contains_hook_and_fsmonitor_hardening() {
+        assert!(
+            SERVER_GIT_CONFIG.contains(&("core.hooksPath", HOOKS_DISABLED)),
+            "SERVER_GIT_CONFIG must disable core.hooksPath"
+        );
+        assert!(
+            SERVER_GIT_CONFIG.contains(&("core.fsmonitor", "false")),
+            "SERVER_GIT_CONFIG must disable core.fsmonitor"
+        );
+    }
+
+    #[cfg(unix)]
+    struct PidCleanupGuard(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for PidCleanupGuard {
+        fn drop(&mut self) {
+            if let Ok(raw) = std::fs::read_to_string(&self.0) {
+                let pid = raw.trim();
+                if !pid.is_empty() {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-9", pid])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn write_executable_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn init_repo(repo: &Path) {
+        let run = |args: &[&str]| {
+            let out = goat2_host_testkit::git()
+                .args([
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "init.defaultBranch=main",
+                ])
+                .args(args)
+                .current_dir(repo)
+                .output()
+                .expect("git runs");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init", "-q"]);
+        std::fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
+        run(&["add", "tracked.txt"]);
+        run(&["commit", "-q", "-m", "initial"]);
+    }
+
+    /// Wave 8 P0-1: repo-local `.git/hooks/reference-transaction` and `[core] fsmonitor` must
+    /// never execute when checkpoint git commands run (`update-ref`, `ls-files --deleted -z`).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn server_git_config_disables_hooks_and_fsmonitor() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+
+        let hook_marker = dir.path().join("hook-rce.marker");
+        let fsmonitor_marker = dir.path().join("fsmonitor-rce.marker");
+
+        // Install a repo-local reference-transaction hook that would fire on `git update-ref`.
+        write_executable_script(
+            &repo.join(".git/hooks/reference-transaction"),
+            &format!(
+                "#!/bin/sh\nprintf 'hook-executed\\n' > '{}'\n",
+                hook_marker.display()
+            ),
+        );
+
+        // Install a repo-configured `core.fsmonitor` script that would fire on `git ls-files`.
+        let fsmonitor_script = repo.join(".git/evil-fsmonitor.sh");
+        write_executable_script(
+            &fsmonitor_script,
+            &format!(
+                "#!/bin/sh\nprintf 'fsmonitor-executed\\n' > '{}'\nprintf '\\0'\n",
+                fsmonitor_marker.display()
+            ),
+        );
+        let cfg_status = goat2_host_testkit::git()
+            .args([
+                "config",
+                "core.fsmonitor",
+                fsmonitor_script.to_str().unwrap(),
+            ])
+            .current_dir(&repo)
+            .status()
+            .expect("git config core.fsmonitor");
+        assert!(cfg_status.success());
+
+        let head = Git::new(&repo, ["rev-parse", "HEAD"]).run().await.unwrap();
+        let head_sha = head.line();
+        assert!(!head_sha.is_empty());
+
+        Git::new(&repo, ["update-ref", "refs/goat/test-rce", &head_sha])
+            .run()
+            .await
+            .unwrap();
+        Git::new(&repo, ["ls-files", "--deleted", "-z"])
+            .run()
+            .await
+            .unwrap();
+
+        let hook_fired = hook_marker.exists();
+        let fsmonitor_fired = fsmonitor_marker.exists();
+        assert!(
+            !hook_fired && !fsmonitor_fired,
+            "repo-local git code execution occurred (hook_fired={hook_fired}, fsmonitor_fired={fsmonitor_fired})"
+        );
+    }
+
+    /// Wave 8 P2-5: a leaked grandchild holding stderr open after git exits must not wedge
+    /// `stderr_task.await` indefinitely while holding a git semaphore permit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn leaked_grandchild_stderr_fd_does_not_hang_after_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let _cleanup = PidCleanupGuard(pid_file.clone());
+
+        let alias = format!(
+            "alias.leak=!sh -c 'printf before-leak >&2; sleep 10 >/dev/null 2>&2 & echo $! > \"{}\"; exit 0'",
+            pid_file.display()
+        );
+        let run = Git::new(dir.path(), ["-c", &alias, "leak"])
+            .timeout(Duration::from_secs(3))
+            .run();
+
+        let out = tokio::time::timeout(Duration::from_secs(2), run)
+            .await
+            .expect("Git::run must not hang waiting on a grandchild holding stderr open")
+            .expect("git alias exited cleanly");
+
+        assert_eq!(out.code, 0);
+        assert!(
+            out.stderr.contains("before-leak"),
+            "expected stderr written before exit to be preserved, got: {:?}",
+            out.stderr
+        );
+    }
+
+    /// Wave 8 P2-5: timing out a git command kills its entire process group so grandchildren do
+    /// not survive or keep pipes wedged.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_kills_child_process_group_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("timeout-grandchild.pid");
+        let _cleanup = PidCleanupGuard(pid_file.clone());
+
+        let alias = format!(
+            "alias.hang=!sh -c 'sleep 30 >&2 & echo $! > \"{}\"; wait'",
+            pid_file.display()
+        );
+        let err = Git::new(dir.path(), ["-c", &alias, "hang"])
+            .timeout(Duration::from_millis(250))
+            .run()
+            .await
+            .expect_err("hanging command must time out");
+        assert!(err.is_timeout(), "expected Timeout error, got {err:?}");
+
+        // Wait briefly for the kernel to tear down the killed process group.
+        let pid = std::fs::read_to_string(&pid_file)
+            .expect("grandchild pid recorded")
+            .trim()
+            .to_owned();
+        assert!(!pid.is_empty());
+        let mut alive = true;
+        for _ in 0..20 {
+            let status = std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("kill -0 runs");
+            if !status.success() {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            !alive,
+            "grandchild process {pid} survived after git command timeout"
+        );
     }
 }

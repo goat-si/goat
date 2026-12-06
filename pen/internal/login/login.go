@@ -17,10 +17,9 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/strictjson"
 )
 
-// DefaultURL is the production login service. Pen 2 has none yet (GOAT 2 Part 10, goat-cloud): it is
-// empty so login never sends a Pen 2 mesh to GOAT v1's pen-login (owner 2026-11-29); GOAT2_PEN_LOGIN
-// or --login-url names one.
-const DefaultURL = ""
+// DefaultURL is the production GOAT 2 login service (goat-cloud). GOAT2_PEN_LOGIN or --login-url
+// overrides it for staging or local test harnesses.
+const DefaultURL = "https://auth.trygoat.ai"
 
 // NoServiceYet is what login says while no login service is named.
 const NoServiceYet = "No Pen 2 login service yet (Part 10)"

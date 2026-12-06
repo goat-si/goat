@@ -124,6 +124,10 @@ pub struct ThreadSendArgs {
     /// With `waitForReply`: how long to wait, at most 60 000 ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_timeout_ms: Option<u64>,
+    /// Outside-client-only external mailbox peer id (`ext:<tokenId>:<id>`) registered via
+    /// `mailbox.register` so the target GOAT thread can reply back asynchronously.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
 }
 
 /// `thread.send` `mode`: one of the known [goat2_contracts::InputMode] values. The error names no
@@ -691,6 +695,67 @@ pub struct BotNotesReadArgs {
     /// Words to match older notes against (the newest notes always show).
     #[serde(default)]
     pub query: Option<String>,
+}
+
+/// A condition watched by `bot.wait_until`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum WaitCondition {
+    UrlContains { url: String, text: String },
+    UrlMissing { url: String, text: String },
+    FileExists { path: String },
+    FileMissing { path: String },
+    FileChanged { path: String },
+    ProcessGone { pid: u32 },
+    ThreadIdle { thread_id: ThreadId },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotWaitUntilArgs {
+    pub condition: WaitCondition,
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotListWaitsArgs {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotCancelWaitArgs {
+    pub wait_id: String,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+#[cfg(test)]
+mod wait_args_tests {
+    use super::*;
+
+    #[test]
+    fn wait_arguments_use_tagged_conditions_and_reject_unknown_fields() {
+        let args: BotWaitUntilArgs = serde_json::from_str(
+            r#"{"condition":{"kind":"thread_idle","threadId":"thread-1"},"ttlSeconds":60}"#,
+        )
+        .unwrap();
+        assert_eq!(args.ttl_seconds, Some(60));
+        assert!(matches!(args.condition, WaitCondition::ThreadIdle { .. }));
+        assert!(serde_json::from_str::<BotListWaitsArgs>(r#"{"extra":true}"#).is_err());
+        assert!(
+            serde_json::from_str::<BotCancelWaitArgs>(r#"{"waitId":"x","extra":true}"#).is_err()
+        );
+    }
 }
 
 /// `bot.propose` / `goat_bot_propose`.
