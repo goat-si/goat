@@ -7,12 +7,12 @@
 # * Ready PRs touching pen/** run Pen critical; login paths run Login critical; activated checks must succeed at PR Fast Gate.
 # * Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only Repo Hygiene + Detect changed areas)
 #   until marked Ready for review (`ready_for_review`) or explicitly opted in via maintainer PR labels (`ci:run`,
-#   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen`, `ci:login`, `ci:mesh`, `ci:full`).
+#   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:render`, `ci:mobile`, `ci:pen`, `ci:login`, `ci:mesh`, `ci:full`).
 # * Contributor fork PRs NEVER run on self-hosted `lidge` runners (`ubuntu-latest` only); `warm-hosted-rust-cache`
 #   refreshes the hosted `shared-key: fast-check` cache on goat2 pushes touching Rust manifests/lockfile so fork PRs
 #   restore warm dependencies instead of compiling 48 crates cold.
 # * PRs batch-squash into goat2; the full suite (Rust lint and 6 test shards, Pen, Web & Desktop, Web browser, Mobile)
-#   runs only on manual workflow_dispatch with lane=full (or one narrower lane / lane=rust-crates + crates=<csv>).
+#   runs on manual workflow_dispatch with lane=full (or narrower lanes); ci:render also opts PRs into Web browser.
 #   A release needs a green lane=full run on its exact SHA: scripts/goat2-release.ts REQUIRED_CI_JOBS and
 #   goat2-release.yml prepare require those exact job names, which PR/push runs never emit. Routine: docs/RELEASE.md
 #   "Full CI before a release" (scripts/ci-full.sh <sha>).
@@ -32,10 +32,10 @@ on:
   workflow_dispatch:
     inputs:
       lane:
-        description: "full (every job; what a release needs), rust, web, mobile, pen, login, mesh, fast, rust-crates, or warm-hosted-cache"
+        description: "full (every job; what a release needs), rust, web, render, mobile, pen, login, mesh, fast, rust-crates, or warm-hosted-cache"
         type: choice
         default: full
-        options: [full, rust, web, mobile, pen, login, mesh, fast, rust-crates, warm-hosted-cache]
+        options: [full, rust, web, render, mobile, pen, login, mesh, fast, rust-crates, warm-hosted-cache]
       crates:
         description: "Optional comma-separated Rust crates for lane=rust-crates (or lane=fast), e.g. goat2-host-ws,goat2-contracts (ignored for lane=full)"
         type: string
@@ -375,8 +375,8 @@ jobs:
   # 2026-12-04). A job of its own beside Web & Desktop, so it adds no wall time there.
   web-browser:
     name: Web browser
-    # Full suite only (see the CI policy at the top).
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'web') }}
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'web' || inputs.lane == 'render')) || (github.event_name == 'pull_request' && needs.changes.outputs.pr_render == 'true')) }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
@@ -423,19 +423,40 @@ jobs:
         run: pnpm exec playwright install --only-shell chromium
 
       - name: Test web in Chromium
-        run: pnpm --filter @goat2/web test:browser
+        run: |
+          set -o pipefail
+          pnpm --filter @goat2/web test:browser 2>&1 | tee browser-test.log
 
       # Frame-rate gates, alone: beside the browser project's parallel tabs a 100-row scroll fell below its fps floor.
       - name: Test web frame-rate gates in Chromium
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pnpm --filter @goat2/web test:browser-perf
+        run: |
+          set -o pipefail
+          pnpm --filter @goat2/web test:browser-perf 2>&1 | tee browser-perf-test.log
 
-      - name: Upload failure screenshots
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
+      - name: Summarize browser tests
+        if: ${{ always() }}
+        run: |
+          {
+            echo '### Web browser tests'
+            echo 'Vitest projects: browser and browser-perf. Reported spec files:'
+            echo '```'
+            grep -hE 'src/[^ ]+\.browser\.test\.[^ ]+' browser-test.log browser-perf-test.log 2>/dev/null || echo 'No spec results reported.'
+            echo '```'
+            echo 'Artifact: web-browser-renders (when logs or attachments exist).'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload browser attachments and reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: web-browser-failure-screenshots
-          path: apps/web/.vitest/attachments/
+          name: web-browser-renders
+          path: |
+            apps/web/.vitest/attachments/
+            apps/web/e2e/.results/
+            apps/web/playwright-report/
+            browser-test.log
+            browser-perf-test.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -519,6 +540,9 @@ jobs:
 
       - name: Test PR gate policy
         run: bash scripts/test-ci-pr-gate.sh
+
+      - name: Test PR evidence upload
+        run: bash scripts/test-pr-evidence-upload.sh
 
       - name: Check integration testkit links
         run: |
@@ -620,6 +644,7 @@ jobs:
       pr_rust_test: ${{ steps.detect.outputs.pr_rust_test }}
       pr_rust_clippy: ${{ steps.detect.outputs.pr_rust_clippy }}
       pr_web: ${{ steps.detect.outputs.pr_web }}
+      pr_render: ${{ steps.detect.outputs.pr_render }}
       pr_mobile: ${{ steps.detect.outputs.pr_mobile }}
       pr_pen: ${{ steps.detect.outputs.pr_pen }}
       pen_changed: ${{ steps.detect.outputs.pen_changed }}
@@ -644,6 +669,7 @@ jobs:
           HAS_CI_RUST_FULL: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:rust-full') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_RUST_TEST: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:rust-test') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_WEB: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:web') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+          HAS_CI_RENDER: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:render') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_MOBILE: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_PEN: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:pen') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_LOGIN: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:login') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
@@ -667,6 +693,7 @@ jobs:
               echo "pr_rust_test=$HAS_CI_RUST_TEST"
               echo "pr_rust_clippy=$HAS_CI_RUST_FULL"
               echo "pr_web=$HAS_CI_WEB"
+              echo "pr_render=$HAS_CI_RENDER"
               echo "pr_mobile=$HAS_CI_MOBILE"
               echo "pr_pen=$pr_pen"
               echo "pen_changed=$pen_changed"
@@ -1374,7 +1401,7 @@ jobs:
   # Activated jobs must succeed; inactive jobs may be skipped.
   ci-pr-gate:
     name: PR Fast Gate
-    needs: [hygiene, changes, fast-typescript, fast-rust, pr-rust-test, pr-rust-clippy, pr-web, pr-mobile, pr-pen, pr-login, pr-mesh]
+    needs: [hygiene, changes, fast-typescript, fast-rust, pr-rust-test, pr-rust-clippy, pr-web, web-browser, pr-mobile, pr-pen, pr-login, pr-mesh]
     if: ${{ always() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1391,6 +1418,7 @@ jobs:
           A_PR_RUST_TEST: ${{ needs.changes.outputs.pr_rust_test }}
           A_PR_RUST_CLIPPY: ${{ needs.changes.outputs.pr_rust_clippy }}
           A_PR_WEB: ${{ needs.changes.outputs.pr_web }}
+          A_PR_RENDER: ${{ needs.changes.outputs.pr_render }}
           A_PR_MOBILE: ${{ needs.changes.outputs.pr_mobile }}
           A_PR_PEN: ${{ needs.changes.outputs.pr_pen }}
           A_PR_LOGIN: ${{ needs.changes.outputs.pr_login }}
@@ -1402,6 +1430,7 @@ jobs:
           R_PR_RUST_TEST: ${{ needs.pr-rust-test.result }}
           R_PR_RUST_CLIPPY: ${{ needs.pr-rust-clippy.result }}
           R_PR_WEB: ${{ needs.pr-web.result }}
+          R_PR_RENDER: ${{ needs.web-browser.result }}
           R_PR_MOBILE: ${{ needs.pr-mobile.result }}
           R_PR_PEN: ${{ needs.pr-pen.result }}
           R_PR_LOGIN: ${{ needs.pr-login.result }}
