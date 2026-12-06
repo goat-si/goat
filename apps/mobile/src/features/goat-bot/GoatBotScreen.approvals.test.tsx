@@ -12,6 +12,8 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { act } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
+
 import {
   render,
   screenSession,

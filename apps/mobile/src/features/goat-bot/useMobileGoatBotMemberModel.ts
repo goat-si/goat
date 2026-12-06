@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { botManageFailure, deriveGoatBotModelSettings } from "@goat/client-runtime/goatBot";
 import { runAtomCommand, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { BotProfile, EnvironmentId } from "@goat/contracts";
+import type { BotProfile, EnvironmentId, ModelSelection } from "@goat/contracts";
 import { Atom } from "effect/reactivity";
 import { useState } from "react";
 import { Alert } from "react-native";
@@ -69,9 +69,29 @@ export function useMobileGoatBotMemberModelMenu(
     hostProviderEnablement: config.environment?.capabilities?.hostProviderEnablement === true,
   });
   const canChange = editable && !saving;
+  const saveSelection = (next: ModelSelection | null) => {
+    if (!canChange) return;
+    if (!goatBotComputerConnectedNow(member.environmentId)) {
+      Alert.alert(`Couldn't change ${member.name}'s model`, `${member.name}'s computer isn't connected.`);
+      return;
+    }
+    setSaving(true);
+    void runAtomCommand(appAtomRegistry, channelEnvironment.updateBot, {
+      environmentId: member.environmentId,
+      input: { botId: member.botId, defaultModelSelection: next },
+    }).then((result) => {
+      setSaving(false);
+      if (result._tag === "Failure")
+        Alert.alert(`Couldn't change ${member.name}'s model`, botManageFailure(squashAtomCommandFailure(result)));
+    });
+  };
   return {
     ...goatBotMemberModelMenu(state, member, mainName),
+    environmentId: member.environmentId,
+    selection: member.defaultModelSelection,
     canChange,
+    saving,
+    selectSelection: saveSelection,
     // The menu opens even when it cannot change anything, so it says why.
     title: editable
       ? `${member.name}'s model`
@@ -82,26 +102,7 @@ export function useMobileGoatBotMemberModelMenu(
           : `Update GOAT on ${member.name}'s computer to change its model`,
     select: (id: string) => {
       const next = goatBotMemberModelChoice(state, member.defaultModelSelection, id);
-      if (next === undefined || !canChange) return;
-      if (!goatBotComputerConnectedNow(member.environmentId)) {
-        Alert.alert(
-          `Couldn't change ${member.name}'s model`,
-          `${member.name}'s computer isn't connected.`,
-        );
-        return;
-      }
-      setSaving(true);
-      void runAtomCommand(appAtomRegistry, channelEnvironment.updateBot, {
-        environmentId: member.environmentId,
-        input: { botId: member.botId, defaultModelSelection: next },
-      }).then((result) => {
-        setSaving(false);
-        if (result._tag === "Failure")
-          Alert.alert(
-            `Couldn't change ${member.name}'s model`,
-            botManageFailure(squashAtomCommandFailure(result)),
-          );
-      });
+      if (next !== undefined) saveSelection(next);
     },
   };
 }

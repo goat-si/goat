@@ -4,6 +4,8 @@ import type { BotProfile } from "@goat/contracts";
 import type { GoatBotRow } from "@goat/client-runtime/goatBot";
 import { expect, it, vi } from "vite-plus/test";
 
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
+
 import {
   bot,
   composer,

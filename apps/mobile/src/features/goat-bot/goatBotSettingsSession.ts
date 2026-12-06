@@ -1,0 +1,35 @@
+import type { EnvironmentId, ModelSelection, RuntimeMode } from "@goat/contracts";
+
+import { groupByProvider, type ModelOption } from "../../lib/modelOptions";
+import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
+import type { ExistingThreadSettingsRouteSession } from "../threads/ThreadSettingsSheet";
+
+export function createGoatBotSettingsSession(input: {
+  readonly ownerId: string;
+  readonly environmentId: EnvironmentId;
+  readonly selection: ModelSelection;
+  readonly options: ReadonlyArray<ModelOption>;
+  readonly runtimeMode: RuntimeMode | null;
+  readonly prompt: string;
+  readonly onPromptChange: (prompt: string) => void;
+  readonly select: (selection: ModelSelection) => void;
+  readonly inheritedModelChoice?: { readonly label: string; readonly selected: boolean; readonly select: () => void } | undefined;
+}): ExistingThreadSettingsRouteSession {
+  const current = input.options.find((option) => option.selection.instanceId === input.selection.instanceId && option.selection.model === input.selection.model);
+  return {
+    ownerId: input.ownerId,
+    environmentId: input.environmentId,
+    projectId: null,
+    cwd: null,
+    providerInstanceId: input.selection.instanceId,
+    providerGroups: groupByProvider(input.options),
+    selectedModel: input.selection,
+    prompt: input.prompt,
+    onPromptChange: input.onPromptChange,
+    onSelectModel: (option) => input.select(option.selection),
+    inheritedModelChoice: input.inheritedModelChoice,
+    optionDescriptors: resolveProviderOptionDescriptors({ capabilities: current?.capabilities, selections: input.selection.options }),
+    onUpdateOptionSelections: (options) => input.select({ ...input.selection, options }),
+    runtimeMode: input.runtimeMode,
+  };
+}

@@ -21,6 +21,8 @@ import * as Schema from "effect/Schema";
 import { act, type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
+
 import { chatFiles, list, render, screenSession, threadReads } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 // Loads the thread-state stand-in, so its fixture atoms exist before any reader asks.

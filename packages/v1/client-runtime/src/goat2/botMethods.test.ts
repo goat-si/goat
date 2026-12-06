@@ -78,6 +78,60 @@ const BOT_CARD: ThreadCard = {
 };
 
 describe("GOAT 2 bot frames and channel bot methods", () => {
+  it("inherits the main bot model when creating without a model", async () => {
+    const result = await run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({
+        subscriptions: { subscribe_cards: [
+          { type: "bot_changed", bot: MEMBER_BOT },
+          { type: "bot_changed", bot: MAIN_BOT },
+          { type: "cards_caught_up", cursor: { epoch: "1", cardSeq: 1 } },
+        ] },
+        command: () => ({ type: "command_result", ok: true, value: { bot: MEMBER_BOT } }),
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      const created = yield* createGoat2Bot(wire, {
+        clientRequestId: "inherit", name: "Ops", avatar: null, purpose: "", defaultModelSelection: null,
+      });
+      return { created, sent: host.sent };
+    })));
+    expect(result.created.bot.botId).toBe(MEMBER_BOT.botId);
+    expect(result.sent).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "create_bot", modelSelection: MAIN_BOT.defaultModelSelection }),
+    ]));
+  });
+
+  it("rejects creation without a model when no bots exist", async () => {
+    const result = await run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({ subscriptions: { subscribe_cards: [
+        { type: "cards_caught_up", cursor: { epoch: "1", cardSeq: 1 } },
+      ] } });
+      const wire = yield* makeGoat2Wire(host.socket);
+      return yield* Effect.flip(createGoat2Bot(wire, {
+        clientRequestId: "empty", name: "Ops", avatar: null, purpose: "", defaultModelSelection: null,
+      }));
+    })));
+    expect(result.reason).toBe("invalid_input");
+  });
+
+  it("uses a member model if the snapshot has no main bot", async () => {
+    const sent = await run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({
+        subscriptions: { subscribe_cards: [
+          { type: "bot_changed", bot: MEMBER_BOT },
+          { type: "cards_caught_up", cursor: { epoch: "1", cardSeq: 1 } },
+        ] },
+        command: () => ({ type: "command_result", ok: true, value: { bot: MEMBER_BOT } }),
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* createGoat2Bot(wire, {
+        clientRequestId: "member", name: "Ops", avatar: null, purpose: "", defaultModelSelection: null,
+      });
+      return host.sent;
+    })));
+    expect(sent).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "create_bot", modelSelection: MEMBER_BOT.defaultModelSelection }),
+    ]));
+  });
   it("tracks bot_changed / bot_removed on subscribe_cards and exposes roster, status, and task-change stream", async () => {
     const result = await run(
       Effect.scoped(

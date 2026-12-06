@@ -110,6 +110,7 @@ import {
 } from "./GoatBotAnsweringChip";
 import { GoatBotDeferredSwitch } from "./GoatBotDeferredSwitch";
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
+import { useGoatBotSettingsSheet } from "./useGoatBotSettingsSheet";
 import { GoatBotReplyCards } from "./GoatBotReplyCards";
 import { GoatBotHtmlRenderRow } from "./GoatBotHtmlRender";
 import { MobileBotLiveStatusFooter } from "./MobileBotLiveStatusFooter";
@@ -414,7 +415,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const title = goatBotName(member ?? props.main ?? null);
   const editing = useMobileBotEditing(member, mainName);
   const copy = availabilityCopy(mainName, title);
-  const botEmoji = member ? mobileGoatBotMemberPicture(member) : props.main?.avatar;
+  const botEmoji = member ? (member.avatar ?? mobileGoatBotMemberPicture(member)) : props.main?.avatar;
   // A member bot's color says who speaks: its faces and the avatar beside its updates. The person's
   // messages, Send and picked answers stay in the theme's neutrals in every chat.
   // Kept while the role and colour stay the same, so the list redraws its rows only when they change.
@@ -759,6 +760,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       ? hasDraft && intake === 0
       : text.trim().length > 0 && !answerBlockedByFiles);
   const modelMenu = goatBotModelPillMenu(memberModelMenu, mainModelMenu, member !== null);
+  const openModelSettings = useGoatBotSettingsSheet({
+    menu: modelMenu,
+    ownerId: `goat-bot:${session.historyEnvironmentId ?? ""}:${member?.botId ?? "main"}`,
+    editorRef: inputRef,
+    prompt: text,
+    onPromptChange: setText,
+    runtimeMode: session.chatShell?.runtimeMode ?? null,
+  });
   const chatTasks = useMemo(
     () =>
       taskId === undefined && homeListsTasks
@@ -1106,6 +1115,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           canSend={canSubmit}
           onSend={send}
           modelMenu={modelMenu}
+          onOpenModelSettings={openModelSettings}
           voice={
             props.visible && session.sendEnvironmentId !== null && session.sendThreadId !== null
               ? {

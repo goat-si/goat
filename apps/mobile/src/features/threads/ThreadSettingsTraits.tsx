@@ -145,7 +145,7 @@ export function ThreadSettingsTraits(props: { readonly onOpenModelPicker: () => 
   };
   const runtimeLabel =
     session.runtimeModeChoices.find((choice) => choice.mode === session.runtimeMode)?.label ??
-    session.runtimeMode;
+    session.runtimeMode ?? "";
   // Build/Plan only while the Plan switch is on and the host says this provider enforces Plan; a Plan thread on a
   // provider that lost it (or a thread this phone cannot switch) shows its mode read-only.
   const showInteractionMode =
@@ -262,21 +262,28 @@ export function ThreadSettingsTraits(props: { readonly onOpenModelPicker: () => 
             <Text className="text-sm text-foreground-muted">Plan</Text>
           </View>
         ) : null}
-        <OptionRow
-          isLast
-          label="Runtime"
-          value={runtimeLabel}
-          choices={session.runtimeModeChoices.map((choice) => ({
-            id: choice.mode,
-            label: choice.label,
-            description: choice.description,
-          }))}
-          selectedId={session.runtimeMode}
-          onSelect={(id) => {
-            const choice = session.runtimeModeChoices.find((entry) => entry.mode === id);
-            if (choice) session.onUpdateRuntimeMode(choice.mode);
-          }}
-        />
+        {session.runtimeMode === null ? null : session.onUpdateRuntimeMode ? (
+          <OptionRow
+            isLast
+            label="Runtime"
+            value={runtimeLabel}
+            choices={session.runtimeModeChoices.map((choice) => ({
+              id: choice.mode,
+              label: choice.label,
+              description: choice.description,
+            }))}
+            selectedId={session.runtimeMode}
+            onSelect={(id) => {
+              const choice = session.runtimeModeChoices.find((entry) => entry.mode === id);
+              if (choice) session.onUpdateRuntimeMode?.(choice.mode);
+            }}
+          />
+        ) : (
+          <View accessibilityState={{ disabled: true }} className="min-h-11 flex-row items-center justify-between bg-grouped-card px-4 py-2">
+            <Text className="text-sm font-goat-medium text-foreground">Runtime</Text>
+            <Text className="text-sm text-foreground-muted">{runtimeLabel}</Text>
+          </View>
+        )}
       </View>
     </View>
   );

@@ -11,6 +11,7 @@ import {
   MAIN_BOT_ID,
   type BotProfile,
   type EnvironmentId,
+  type ModelSelection,
   type ServerSettingsPatch,
 } from "@goat/contracts";
 import { Atom } from "effect/reactivity";
@@ -150,11 +151,21 @@ export function useMobileGoatBotModelMenu() {
   const rawMenu = goatBotModelMenu(model.state, goatBotName(main));
   return {
     ...rawMenu,
+    environmentId,
+    selection: model.state.selection,
     // `update_bot` cannot clear defaultModelSelection back to null, so omit Automatic on that path.
     items: model.supportsBotModelUpdate
       ? rawMenu.items.filter((item) => item.id !== "automatic")
       : rawMenu.items,
     disabled: !model.modelAllowed,
+    saving: model.saving,
+    selectSelection: (selection: ModelSelection) => {
+      if (!model.modelAllowed) return;
+      void model.save({ goatBotModelSelection: selection }).then((saved) => {
+        if (!saved)
+          Alert.alert(`Couldn't change ${goatBotName(main)}'s model`, "Try again in a moment.");
+      });
+    },
     select: (id: string) => {
       const patch = goatBotModelMenuPatch(model.state, id);
       if (patch === null || !model.modelAllowed) return;

@@ -370,6 +370,8 @@ vi.mock("../../state/query", () => ({
   },
 }));
 
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
+
 import { GoatBotScreen } from "./GoatBotScreen";
 
 const at = "2026-11-11T02:00:00.000Z";

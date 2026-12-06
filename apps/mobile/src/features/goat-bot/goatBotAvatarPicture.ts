@@ -1,28 +1,16 @@
 import { goatBotAvatarEmoji } from "@goat/client-runtime/goatBot";
+import { SHAPES } from "@goat2/bot-face/shapes";
 
 /**
  * GOAT 2 keeps a face's shape where v1 kept an emoji, and the v1 bot profile hands that shape over
- * as the avatar: the host makes the main bot with "goat" and other bots with "circle". Those names
- * are no picture: the bot keeps its drawn face, a member its initial. Any other text a person chose,
- * a lowercase word included, stays the picture. The names are packages/bot-face/src/shapes.ts's
- * SHAPES and the host's own defaults (crates/goat2-host-core/src/bot/registry.rs).
+ * as the avatar. Preset names are drawn by the face renderer; legacy host defaults use the goat
+ * face. Other text a person chose, a lowercase word included, stays the picture.
  */
 const FACE_SHAPE_NAMES: ReadonlySet<string> = new Set([
   "goat",
   "circle",
   "square",
-  "round",
-  "squircle",
-  "bean",
-  "pebble",
-  "hex",
-  "tri",
-  "cloud",
-  "flower",
-  "drop",
-  "diamond",
-  "shield",
-  "tall",
+  ...Object.keys(SHAPES),
 ]);
 
 /** The bot's chosen picture (an emoji, an initial), or null when it shows its drawn face. */

@@ -410,6 +410,17 @@ function ThreadSettingsCatalogList(props: { readonly onPicked: () => void }) {
       }
       ListHeaderComponent={
         <>
+          {session.inheritedModelChoice && !session.searchQuery && !session.providerFilter && !session.favoritesOnly ? (
+            <Pressable
+              accessibilityRole="radio"
+              accessibilityState={{ selected: session.inheritedModelChoice.selected }}
+              accessibilityLabel={session.inheritedModelChoice.label}
+              className="mx-4 my-2 min-h-11 justify-center rounded-xl bg-grouped-card px-4"
+              onPress={() => { session.inheritedModelChoice?.select(); props.onPicked(); }}
+            >
+              <Text className="text-sm text-foreground">{session.inheritedModelChoice.label}</Text>
+            </Pressable>
+          ) : null}
           {Platform.OS === "android" ? (
             <View className="px-4 pb-2 pt-3">
               <View

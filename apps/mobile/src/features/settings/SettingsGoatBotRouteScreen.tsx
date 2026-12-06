@@ -319,6 +319,7 @@ function GoatBotProfileSection({
         {editing !== null ? (
           <MobileBotProfileSheet
             mode="edit"
+            isMainBot={editing.role === "main"}
             initial={editing}
             tools={capabilities?.goatBotTools === true ? (editing.tools ?? null) : undefined}
             instructionsEditable={capabilities?.goatBotInstructions === true}

@@ -2,6 +2,8 @@ import "./goatBotScreenTestHarness";
 import { act } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
+
 import { bot, render, screenSession, setupComposer } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 

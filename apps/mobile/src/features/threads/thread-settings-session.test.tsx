@@ -132,6 +132,17 @@ async function mountSession(
 }
 
 describe("ThreadSettingsSessionProvider", () => {
+  it("lets an inherited model be pinned explicitly by choosing its model row", async () => {
+    const onSelectModel = vi.fn();
+    await using mounted = await mountSession({
+      selectedModel: opus.selection,
+      inheritedModelChoice: { label: "Same as GOAT Bot", selected: true, select: vi.fn() },
+      onSelectModel,
+    });
+    expect(mounted.session().isApplied(opus)).toBe(false);
+    await act(async () => { expect(mounted.session().selectModel(opus)).toBe(true); });
+    expect(onSelectModel).toHaveBeenCalledWith(opus);
+  });
   it("applies a model picked from the composer with its remembered options", async () => {
     const onSelectModel = vi.fn();
     const remembered = [{ id: "effort", value: "high" }];

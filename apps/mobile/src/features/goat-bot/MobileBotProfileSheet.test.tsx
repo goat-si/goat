@@ -3,10 +3,18 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("./GoatBotFace", () => ({ GoatBotFaceAvatar: ({ emoji }: { emoji: string | null }) => <span>{emoji}</span> }));
+const uuid = vi.hoisted(() => ({ next: 0 }));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => `face-test-${++uuid.next}` }));
+vi.mock("./MobileBotFacePreset", async () => {
+  const { SHAPES } = await import("@goat2/bot-face/shapes");
+  return { MobileBotFacePreset: ({ shape, color }: { shape: string; color?: string }) => <i data-shape={shape} data-color={color} />,
+    mobileBotShape: (value: string) => Object.hasOwn(SHAPES, value) ? value : null };
+});
 vi.mock("react-native", () => ({
   Modal: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({ children }: { children?: ReactNode }) => <div data-scroll>{children}</div>,
   Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => (
     <span role={accessibilityRole}>{children}</span>
   ),
@@ -40,7 +48,7 @@ vi.mock("react-native", () => ({
     onPress?: () => void;
     disabled?: boolean;
     accessibilityLabel?: string;
-    accessibilityState?: { expanded?: boolean; checked?: boolean };
+    accessibilityState?: { expanded?: boolean; checked?: boolean; selected?: boolean };
     accessibilityRole?: string;
   }) => (
     <button
@@ -49,6 +57,7 @@ vi.mock("react-native", () => ({
       aria-label={accessibilityLabel}
       aria-expanded={accessibilityState?.expanded}
       aria-checked={accessibilityState?.checked}
+      aria-selected={accessibilityState?.selected}
       role={accessibilityRole}
     >
       {children}
@@ -57,6 +66,80 @@ vi.mock("react-native", () => ({
 }));
 
 import { MobileBotProfileSheet } from "./MobileBotProfileSheet";
+import { SafeGTContext } from "../../i18n/safeGT";
+
+it("does not offer a face picker for the main bot or send an avatar when renaming", async () => {
+  const onSubmit = vi.fn(async (_changes: object) => null);
+  await mount(onSubmit, true, "edit", undefined, { isMainBot: true });
+  expect(container.querySelector('button[aria-label="Shuffle"]')).toBeNull();
+  expect(container.querySelector('[data-shape]')).toBeNull();
+  await type("Name", "Coordinator");
+  await act(async () => save().click());
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ name: "Coordinator" });
+});
+
+// Review R2: a member whose old avatar is the literal "goat" is still a member; only the role makes a main bot.
+it("keeps the face picker for a member whose avatar is the word goat", async () => {
+  const onSubmit = vi.fn(async (_changes: object) => null);
+  await mount(onSubmit, true, "edit", undefined, { avatar: "goat" });
+  expect(container.querySelector('button[aria-label="Shuffle"]')).not.toBeNull();
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Bean"]')!.click());
+  await act(async () => save().click());
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ avatar: "bean" });
+});
+
+it("shows an existing emoji and keeps it when editing, until a preset is chosen", async () => {
+  const onSubmit = vi.fn(async (_changes: object) => null);
+  await mount(onSubmit);
+  expect(container.textContent).toContain("🐐");
+  expect(container.querySelector('button[aria-selected="true"]')).toBeNull();
+  await type("Name", "Scout");
+  await act(async () => save().click());
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ name: "Scout" });
+  await act(async () => root?.unmount());
+  root = undefined;
+  container.remove();
+  onSubmit.mockClear();
+  await mount(onSubmit);
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Bean"]')!.click());
+  await act(async () => save().click());
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ avatar: "bean" });
+});
+
+it("uses translated labels for every face preset", async () => {
+  await mount(async () => null, true, "create", undefined, { translate: (s) => `translated:${s}` });
+  expect(container.querySelector('button[aria-label="translated:Squircle"]')).not.toBeNull();
+  expect(container.querySelector('button[aria-label="squircle"]')).toBeNull();
+});
+
+it("offers face presets and submits a selected shape and colour", async () => {
+  const onSubmit = vi.fn(async (_changes: object) => null);
+  await mount(onSubmit, true, "create", undefined, { colorEditable: true });
+  expect(container.querySelector('input[aria-label="Avatar"]')).toBeNull();
+  expect(container.querySelector('button[aria-label="Shuffle"]')).not.toBeNull();
+  const bean = container.querySelector<HTMLButtonElement>('button[aria-label="Bean"]');
+  expect(bean).not.toBeNull();
+  await act(async () => bean!.click());
+  expect(bean?.getAttribute("aria-selected")).toBe("true");
+  expect(container.querySelector('[data-shape="bean"]')).not.toBeNull();
+  await act(async () => swatch("Glacier")!.click());
+  expect(container.querySelector('[data-shape="bean"]')?.getAttribute("data-color")).toBe("#3E9DA0");
+  await type("Name", "Scout");
+  await act(async () => create().click());
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ avatar: "bean", color: "#3E9DA0" }));
+});
+
+it("shuffles the preview and submits the shuffled preset", async () => {
+  const onSubmit = vi.fn(async (_changes: object) => null);
+  await mount(onSubmit, true, "create", undefined, { colorEditable: true });
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Shuffle"]')!.click());
+  const selected = container.querySelector<HTMLButtonElement>('button[aria-selected="true"]')!;
+  const shape = selected.querySelector('[data-shape]')?.getAttribute("data-shape");
+  expect(shape).toBeTruthy();
+  await type("Name", "Scout");
+  await act(async () => create().click());
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ avatar: shape, color: expect.any(String) }));
+});
 
 const initial = { name: "GOAT Bot", avatar: "🐐", purpose: "" };
 let root: Root | undefined;
@@ -76,6 +159,9 @@ async function mount(
     readonly colorEditable?: boolean;
     readonly color?: string | null;
     readonly draftName?: string;
+    readonly isMainBot?: boolean;
+    readonly avatar?: string;
+    readonly translate?: (s: string) => string;
   } = {},
 ) {
   const onClose = vi.fn();
@@ -84,21 +170,22 @@ async function mount(
   root = createRoot(container);
   await act(async () =>
     root?.render(
-      <MobileBotProfileSheet
+      <SafeGTContext.Provider value={more.translate ?? ((s) => s)}><MobileBotProfileSheet
         mode={mode}
         initial={
           mode === "create"
             ? { name: "", avatar: null, purpose: "" }
-            : { ...initial, ...(more.color === undefined ? {} : { color: more.color }) }
+            : { ...initial, ...(more.isMainBot ? { avatar: null } : {}), ...(more.avatar === undefined ? {} : { avatar: more.avatar }), ...(more.color === undefined ? {} : { color: more.color }) }
         }
         canSubmit={canSubmit}
         colorEditable={more.colorEditable}
         draftName={more.draftName}
+        isMainBot={more.isMainBot}
         onSubmit={onSubmit}
         onClose={onClose}
       >
         {children}
-      </MobileBotProfileSheet>,
+      </MobileBotProfileSheet></SafeGTContext.Provider>,
     ),
   );
   return { onClose };
@@ -123,12 +210,12 @@ it("saves only the changed fields and closes, and a blank name is pointed out on
   await act(async () => field("Name").dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
   expect(container.textContent).toContain("The bot needs a name.");
   await type("Name", "Jarvis ");
-  await type("Avatar", "");
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Bean"]')!.click());
   await type("Purpose", "Watch the deploys.");
   await act(async () => save().click());
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
     name: "Jarvis",
-    avatar: null,
+    avatar: "bean",
     purpose: "Watch the deploys.",
   });
   expect(onClose).toHaveBeenCalled();
@@ -148,7 +235,7 @@ it("opens a new bot without an error and points out the missing name only when C
   await type("Name", "Scout");
   expect(container.textContent).not.toContain("The bot needs a name.");
   await act(async () => create().click());
-  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ name: "Scout", avatar: null, purpose: "" });
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "Scout", avatar: expect.any(String), purpose: "" }));
 });
 
 it("points out a new bot's name the person typed and then cleared, once they leave the field", async () => {
@@ -167,7 +254,7 @@ it("points out a new bot's name the person typed and then cleared, once they lea
 it("asks a new bot only for a name and a look; its purpose and model wait under More", async () => {
   await mount(async () => null, true, "create", <p>model picker</p>);
   expect(field("Name")).not.toBeNull();
-  expect(field("Avatar")).not.toBeNull();
+  expect(container.querySelector('button[aria-label="Shuffle"]')).not.toBeNull();
   expect(field("Purpose")).toBeNull();
   expect(container.textContent).not.toContain("model picker");
   const more = container.querySelector<HTMLButtonElement>('button[aria-label="More"]')!;
@@ -185,6 +272,7 @@ it("keeps the sheet open with the reason when the save is refused", async () => 
   expect(container.querySelector('[role="alert"]')?.textContent).toBe(
     "This request is not allowed.",
   );
+  expect(container.querySelector('[role="alert"]')?.closest('[data-scroll]')).toBeNull();
   expect(field("Name").value).toBe("Jarvis");
   expect(onClose).not.toHaveBeenCalled();
 });
@@ -231,24 +319,23 @@ const swatch = (name: string) =>
 it("offers a new bot's colour where the server stores one, and sends the chosen one", async () => {
   const onSubmit = vi.fn(async (_changes: object) => null);
   await mount(onSubmit, true, "create", undefined, { colorEditable: true });
-  expect(swatch("Neutral")?.getAttribute("aria-checked")).toBe("true");
-  await act(async () => swatch("Teal")?.click());
-  expect(swatch("Teal")?.getAttribute("aria-checked")).toBe("true");
+  await act(async () => swatch("Glacier")?.click());
+  expect(swatch("Glacier")?.getAttribute("aria-checked")).toBe("true");
   expect(swatch("Neutral")?.getAttribute("aria-checked")).toBe("false");
   await type("Name", "Scout");
   await act(async () => create().click());
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
     name: "Scout",
-    avatar: null,
+    avatar: expect.any(String),
     purpose: "",
-    color: "#0F766E",
+    color: "#3E9DA0",
   });
 });
 
 it("changes or clears an existing bot's colour on Edit, and offers none to an older server", async () => {
   const onSubmit = vi.fn(async (_changes: object) => null);
-  await mount(onSubmit, true, "edit", undefined, { colorEditable: true, color: "#2563eb" });
-  expect(swatch("Blue")?.getAttribute("aria-checked")).toBe("true");
+  await mount(onSubmit, true, "edit", undefined, { colorEditable: true, color: "#1b4ed8" });
+  expect(swatch("Goat")?.getAttribute("aria-checked")).toBe("true");
   await act(async () => swatch("Neutral")?.click());
   await act(async () => save().click());
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ color: null });
@@ -261,7 +348,7 @@ it("changes or clears an existing bot's colour on Edit, and offers none to an ol
   expect(swatch("Neutral")).toBeNull();
   await type("Name", "Scout");
   await act(async () => create().click());
-  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ name: "Scout", avatar: null, purpose: "" });
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "Scout", avatar: expect.any(String), purpose: "" }));
 });
 
 it("starts Edit from a name typed elsewhere and saves it, alone or with other changes", async () => {

@@ -35,6 +35,7 @@ export function MobileBotEditSheet(props: {
   return (
     <MobileBotProfileSheet
       mode="edit"
+      isMainBot={bot.role === "main"}
       initial={bot}
       draftName={props.draftName}
       canSubmit={manage.canEdit}

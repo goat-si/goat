@@ -1,11 +1,13 @@
-import { GOAT_BOT_COLORS, goatBotAccent, sameBotColor } from "@goat/client-runtime/goatBot";
+import { goatBotAccent, sameBotColor } from "@goat/client-runtime/goatBot";
+import { COLORS } from "@goat2/bot-face/shapes";
 import { Pressable, Text, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { useSafeGT } from "../../i18n/safeGT";
 
 const OPTIONS: ReadonlyArray<{ readonly name: string; readonly value: string | null }> = [
   { name: "Neutral", value: null },
-  ...GOAT_BOT_COLORS.map(({ name, value }) => ({ name, value })),
+  ...Object.values(COLORS).map(({ label, hex }) => ({ name: label, value: hex })),
 ];
 
 /**
@@ -17,12 +19,18 @@ export function MobileBotColorField(props: {
   readonly onChange: (value: string | null) => void;
   readonly disabled?: boolean;
 }) {
+  const gt = useSafeGT();
+  const labels: Record<string, string> = {
+    Neutral: gt("Neutral"), Zinc: gt("Zinc"), Slate: gt("Slate"), Stone: gt("Stone"),
+    Clay: gt("Clay"), Ember: gt("Ember"), Wheat: gt("Wheat"), Moss: gt("Moss"),
+    Glacier: gt("Glacier"), Goat: gt("Goat"), Dusk: gt("Dusk"), Heather: gt("Heather"),
+  };
   return (
     <View className="gap-2">
-      <Text className="text-foreground">Color</Text>
+      <Text className="text-foreground">{gt("Color")}</Text>
       <View
         accessibilityRole="radiogroup"
-        accessibilityLabel="Bot color"
+        accessibilityLabel={gt("Bot color")}
         className="flex-row flex-wrap gap-1"
       >
         {OPTIONS.map((option) => {
@@ -33,7 +41,7 @@ export function MobileBotColorField(props: {
             <Pressable
               key={option.name}
               accessibilityRole="radio"
-              accessibilityLabel={option.name}
+              accessibilityLabel={labels[option.name] ?? option.name}
               accessibilityState={{ checked, disabled: props.disabled === true }}
               disabled={props.disabled}
               onPress={() => props.onChange(option.value)}

@@ -21,6 +21,12 @@ const homeOverride = vi.hoisted(() => ({ value: null as null | Record<string, un
 
 // S5c-C2: Backup models reads the session's goat2 methods; MobileBackupModelsSection.test covers it.
 vi.mock("./MobileBackupModelsSection", () => ({ MobileBackupModelsSection: () => null }));
+vi.mock("../goat-bot/GoatBotFace", () => ({ GoatBotFaceAvatar: () => null }));
+// The bot sheet's face presets draw with react-native-svg, which needs the real react-native.
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
+// A new bot's random starting face comes from expo-crypto, which needs Expo's runtime.
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "00000000-0000-4000-8000-000000000000" }));
 vi.mock("react-native", () => ({
   Alert: { alert: alertSpy },
   Platform: { OS: "ios" },

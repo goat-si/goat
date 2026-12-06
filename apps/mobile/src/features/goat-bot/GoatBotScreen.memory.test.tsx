@@ -5,6 +5,8 @@ vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: (
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
+
 import type { GoatBotRow } from "@goat/client-runtime/goatBot";
 import {
   createNativeMemoryHarness,

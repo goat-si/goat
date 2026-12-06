@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-const state = vi.hoisted(() => ({ supported: false as boolean | undefined, mode: "default" as "default" | "plan", select: vi.fn(), planOn: false }));
+const state = vi.hoisted(() => ({ supported: false as boolean | undefined, mode: "default" as "default" | "plan", select: vi.fn(), planOn: false, runtimeWritable: true }));
 vi.mock("@goat/client-runtime/goat2/plan-mode-switch", () => ({
   get GOAT2_PLAN_MODE_ENABLED() {
     return state.planOn;
@@ -19,16 +19,17 @@ vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../components/ui/ThemedSwitch", () => ({ ThemedSwitch: () => null }));
 vi.mock("../../components/ui/Menu", async () => {
   const { createElement } = await import("react");
-  return { Menu: ({ title, actions, onPressAction, children }: { title: string; actions: { id: string; title: string }[]; onPressAction: (event: { nativeEvent: { event: string } }) => void; children: React.ReactNode }) => createElement("div", null, children, title === "Mode" ? actions.map((action) => createElement("button", { key: action.id, onClick: () => onPressAction({ nativeEvent: { event: action.id } }) }, action.title)) : null) };
+  return { Menu: ({ title, actions, onPressAction, children }: { title: string; actions: { id: string; title: string }[]; onPressAction: (event: { nativeEvent: { event: string } }) => void; children: React.ReactNode }) => createElement("div", { "data-menu": title }, children, title === "Mode" ? actions.map((action) => createElement("button", { key: action.id, onClick: () => onPressAction({ nativeEvent: { event: action.id } }) }, action.title)) : null) };
 });
 vi.mock("../../state/server", () => ({ environmentServerConfigsAtom: {} }));
 vi.mock("./ChatGptSharingStatus", () => ({ ChatGptSharingStatus: () => null }));
 vi.mock("./ReasoningStepSlider", () => ({ ReasoningStepSlider: () => null }));
-vi.mock("./thread-settings-session", () => ({ useThreadSettingsSession: () => ({ environmentId: "machine", providerInstanceId: "codex", descriptors: [], promptTraits: {}, appliedModel: null, appliedModelSelection: null, reportedModelSelection: null, runtimeMode: "full-access", runtimeModeChoices: [], interactionMode: state.mode, onUpdateInteractionMode: state.select, onUpdateRuntimeMode: vi.fn() }) }));
+vi.mock("./thread-settings-session", () => ({ useThreadSettingsSession: () => ({ environmentId: "machine", providerInstanceId: "codex", descriptors: [], promptTraits: {}, appliedModel: null, appliedModelSelection: null, reportedModelSelection: null, runtimeMode: "full-access", runtimeModeChoices: [], interactionMode: state.mode, onUpdateInteractionMode: state.select, onUpdateRuntimeMode: state.runtimeWritable ? vi.fn() : undefined }) }));
 import { ThreadSettingsTraits } from "./ThreadSettingsTraits";
 
 afterEach(() => {
   state.planOn = false;
+  state.runtimeWritable = true;
   state.select.mockReset();
   vi.unstubAllGlobals();
 });
@@ -40,6 +41,14 @@ async function render() {
   await act(() => root.render(<ThreadSettingsTraits onOpenModelPicker={() => {}} />));
   return { container, root };
 }
+
+it("shows runtime without a menu when it is read-only", async () => {
+  state.runtimeWritable = false;
+  const view = await render();
+  expect(view.container.textContent).toContain("Runtime");
+  expect(view.container.querySelector('[data-menu="Runtime"]')).toBeNull();
+  await act(() => view.root.unmount());
+});
 
 // Owner 2026-12-05: Plan mode is off. The thread settings sheet shows no Mode row, for any provider or thread.
 it("shows no Mode row while Plan mode is off, even for a supported engine or a thread saved in Plan", async () => {
