@@ -35,14 +35,17 @@ import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics
 import { uuidv4 } from "../../lib/uuid";
 import { deviceEnvironment, useDeviceHubAccess } from "../../state/device";
 import { useEnvironmentQuery } from "../../state/query";
+import { usePreparedConnection } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { DeviceStreamWebView, type DeviceStreamRef } from "./DeviceStreamWebView";
+import { PhysicalIosDevicePreview } from "./PhysicalIosDevicePreview";
 import {
   selectedThreadDevicePreview,
   threadDevicePreviews,
   type ThreadDevicePreview,
 } from "./threadDevicePreviews";
+import * as Option from "effect/Option";
 import { createShakeDetector } from "./shakeDetector";
 
 const OVERLAY_ENTERING = FadeIn.duration(160).reduceMotion(ReduceMotion.System);
@@ -203,7 +206,7 @@ export function DevicePreviewScreen({
         setStreamAttempt((attempt) => attempt + 1);
       },
     },
-    ...(preview?.session.platform === "android"
+    ...(preview?.capabilities.canBack
       ? [
           {
             id: "back",
@@ -221,7 +224,7 @@ export function DevicePreviewScreen({
       disabled: !inputConnected,
       onPress: () => streamRef.current?.appSwitcher(),
     },
-    ...(preview?.session.platform === "ios"
+    ...(preview?.capabilities.canRotate
       ? [
           {
             id: "rotate",
@@ -232,13 +235,17 @@ export function DevicePreviewScreen({
           },
         ]
       : []),
-    {
-      id: "shutdown",
-      title: shuttingDown ? gt("Shutting down…") : gt("Shut down device"),
-      icon: "power",
-      disabled: !preview || shuttingDown,
-      onPress: () => void shutDownDevice(),
-    },
+    ...(preview?.capabilities.canShutdown
+      ? [
+          {
+            id: "shutdown",
+            title: shuttingDown ? gt("Shutting down…") : gt("Shut down device"),
+            icon: "power",
+            disabled: !preview || shuttingDown,
+            onPress: () => void shutDownDevice(),
+          },
+        ]
+      : []),
   ];
   const pressHome = () => streamRef.current?.home();
   const menuItems: AppBarMenuItem[] = [
@@ -407,14 +414,38 @@ function OpenDevicePreview({
   const { session } = preview;
   const { themeVariables } = useAppearancePreferences();
   const [viewer] = useState(uuidv4);
+  const prepared = usePreparedConnection(environmentId);
   const { access, error, refresh } = useDeviceHubAccess(environmentId, session.hostId, viewer);
   const onUnauthorized = async () => refresh();
+  if (preview.capabilities.isPhysicalIos) {
+    const httpBase =
+      access?.httpBase ?? (Option.isSome(prepared) ? prepared.value.httpBaseUrl : null);
+    const authToken =
+      Option.isSome(prepared) && prepared.value.httpAuthorization?._tag === "Bearer"
+        ? prepared.value.httpAuthorization.token
+        : null;
+    if (httpBase && /^https?:\/\//iu.test(httpBase)) {
+      return (
+        <PhysicalIosDevicePreview
+          ref={streamRef}
+          httpBase={httpBase}
+          deviceId={session.deviceId}
+          authToken={authToken}
+          query={access?.query}
+          credentials={access?.credentials ?? authToken === null}
+          background={themeVariables["--color-sheet-solid"]}
+          onInputConnected={onInputConnected}
+        />
+      );
+    }
+  }
   return access ? (
     <DeviceStreamWebView
       ref={streamRef}
       access={access}
       platform={session.platform}
       deviceId={session.deviceId}
+      physical={preview.physical}
       colors={{
         background: themeVariables["--color-sheet-solid"],
         foreground: themeVariables["--color-foreground"],

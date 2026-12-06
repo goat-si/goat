@@ -60,6 +60,7 @@ import { registerGoat2BotMethods } from "./botMethods.ts";
 import { registerGoat2BotChannelMethods } from "./botChannelMethods.ts";
 import { registerGoat2BotModelPolicyMethods } from "./botModelPolicyMethods.ts";
 import { readGoat2ComputerUseHistory } from "./computerUseHistoryMethod.ts";
+import { bindGoat2DeviceHttpContext, registerGoat2DeviceMethods } from "./deviceMethods.ts";
 import { registerGoat2GitMethods } from "./gitMethods.ts";
 import { beginGitTextGeneration, clearGitTextGeneration, setGitTextGeneration } from "./gitTextGeneration.ts";
 import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
@@ -753,6 +754,7 @@ export const goat2Methods: Record<
   registerGoat2Methods(),
   registerGoat2MachineMethods(),
   registerGoat2ComputerUseMethods(),
+  registerGoat2DeviceMethods(),
   registerGoat2LiveViewMethods(),
   registerGoat2SkillsMethods(),
   registerGoat2MemoryLibraryMethods(),
@@ -799,6 +801,10 @@ export const makeGoat2RpcSession = (
       ...(newId ? { newId } : {}),
       ...(options.silenceTimeoutMs === undefined ? {} : { silenceTimeoutMs: options.silenceTimeoutMs }),
       hostNodeId: target.nodeId,
+    });
+    bindGoat2DeviceHttpContext(wire, {
+      httpBaseUrl: connection.httpBaseUrl,
+      httpAuthorization: connection.httpAuthorization,
     });
     const penSocket = socket as Goat2PenSocketLike;
     const mapError = (error: { code?: number; reason?: string; message?: string }) => {
