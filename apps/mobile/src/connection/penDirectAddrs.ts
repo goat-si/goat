@@ -1,6 +1,7 @@
 import { secureStore } from "../persistence/namespaced-secure-store";
 import { MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX, type PenMachine } from "./penMachines";
 import { nodeItems, type SecureItems } from "./penSecureItems";
+import { forgetPenSocketNodeState } from "./penSocket";
 
 /** The part of the Pen native module that holds the direct addresses each paired node told this phone. */
 export interface PenDirectAddrsNative {
@@ -28,7 +29,10 @@ export async function forgetPenDirectAddrsForEnvironment(
   }
   if (nodeIds.length === 0) return;
   const native = await loadNative();
-  for (const nodeId of nodeIds) await native.forgetDirectAddrs(nodeId);
+  for (const nodeId of nodeIds) {
+    forgetPenSocketNodeState(nodeId);
+    await native.forgetDirectAddrs(nodeId);
+  }
 }
 
 /** Drops every node's direct addresses (clearing all of the phone's caches). */

@@ -26,7 +26,14 @@ import { authClientMetadata } from "../lib/authClientMetadata";
 import * as Runtime from "../lib/runtime";
 import * as MobileStorage from "../persistence/mobile-storage";
 import { appAtomRegistry } from "../state/atom-registry";
-import { mobileApplicationActiveWakeup } from "./app-state-wakeups";
+import {
+  FOREGROUND_WAKE_WATCH_INTERVAL_MS,
+  type MobileAccountRoomNetworkState,
+  createNetworkPathChangeTracker,
+  detectForegroundClockJump,
+  mapNetworkStateToAccountRoomState,
+  mobileApplicationActiveWakeup,
+} from "./app-state-wakeups";
 import {
   MOBILE_HYBRID_SOCKET_CAP_ENABLED,
   mobileSocketGovernor,
@@ -35,7 +42,7 @@ import { flushGoat2CursorPersistenceSync } from "./cursor-persistence";
 import type { MobileSocketGovernor } from "./mobile-socket-governor";
 import * as ConnectionStorage from "./storage";
 import { layerEnvironmentOwnedDataCleanup } from "./environment-owned-data-cleanup";
-import { resetPenHttpAfterResume } from "./penHttpTunnel";
+import { evictNativePenTunnelSessions, resetPenHttpAfterResume } from "./penHttpTunnel";
 
 export interface MobilePenSocketTarget {
   readonly nodeId: string;
@@ -140,15 +147,31 @@ const layerConnectivity = Connectivity.layer({
   ),
 });
 
-/** Wake connections on network path changes; online/offline misses Wi-Fi-to-cellular moves. */
+let accountRoomStateSyncQueue: Promise<void> = Promise.resolve();
+
+function syncActiveAccountRoomsNetworkState(state: MobileAccountRoomNetworkState): void {
+  accountRoomStateSyncQueue = accountRoomStateSyncQueue
+    .then(() => import("@goat/mobile-pen-native"))
+    .then((Pen) =>
+      typeof Pen.updateActiveAccountRoomsNetworkState === "function"
+        ? Pen.updateActiveAccountRoomsNetworkState(state)
+        : undefined,
+    )
+    .catch(() => undefined);
+}
+
+/** Wake connections on network path changes, including offline -> same-type reconnects (e.g. WIFI -> offline -> WIFI). */
 const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       let active = true;
-      let previous: Network.NetworkStateType | undefined;
+      const tracker = createNetworkPathChangeTracker<Network.NetworkStateType>();
       const record = (state: Network.NetworkState) => {
-        const type = state.isConnected === true ? state.type : undefined;
-        if (previous !== undefined && type !== undefined && type !== previous) {
+        const roomState = mapNetworkStateToAccountRoomState(state);
+        if (roomState !== null) {
+          syncActiveAccountRoomsNetworkState(roomState);
+        }
+        if (tracker.record(state)) {
           resetPenSocketBackoffOnNetworkChange();
           // Tunnel streams opened on the old path are dead on the new one.
           resetPenHttpAfterResume({ startedBeforeMs: Date.now() });
@@ -157,13 +180,12 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
           }
           Queue.offerUnsafe(queue, "network-changed");
         }
-        previous = type ?? previous;
       };
       // Seed the current type: the listener reports only changes and would miss the first move.
       void Network.getNetworkStateAsync()
         .then((state) => {
-          if (active && previous === undefined && state.isConnected === true) {
-            previous = state.type;
+          if (active) {
+            tracker.seed(state);
           }
         })
         .catch(() => undefined);
@@ -179,7 +201,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   ).pipe(Effect.asVoid),
 );
 
-const layerWakeups = Wakeups.layer({
+export const layerWakeups = Wakeups.layer({
   changes: Stream.mergeAll(
     [
       Stream.callback<"application-active-probe" | "application-active-long">((queue) =>
@@ -187,35 +209,99 @@ const layerWakeups = Wakeups.layer({
           Effect.sync(() => {
             setMobileFleetHidden(AppState.currentState !== "active");
             let backgroundedAtMs = AppState.currentState === "background" ? Date.now() : null;
+            let inactiveAtMs = AppState.currentState === "inactive" ? Date.now() : null;
             let foregroundHandoff = isForegroundHandoffActive();
-            return AppState.addEventListener("change", (state) => {
+            let wakeWatchTimer: ReturnType<typeof setInterval> | null = null;
+            let lastActiveTickMs = Date.now();
+
+            const stopWakeWatch = () => {
+              if (wakeWatchTimer !== null) {
+                clearInterval(wakeWatchTimer);
+                wakeWatchTimer = null;
+              }
+            };
+
+            const startWakeWatch = () => {
+              stopWakeWatch();
+              lastActiveTickMs = Date.now();
+              wakeWatchTimer = setInterval(() => {
+                const nowMs = Date.now();
+                const previousTickMs = lastActiveTickMs;
+                lastActiveTickMs = nowMs;
+                if (detectForegroundClockJump(previousTickMs, nowMs) && !isForegroundHandoffActive()) {
+                  resetPenSocketBackoffOnNetworkChange();
+                  resetPenHttpAfterResume({ startedBeforeMs: previousTickMs });
+                  syncActiveAccountRoomsNetworkState("foreground");
+                  Queue.offerUnsafe(queue, "application-active-long");
+                }
+              }, FOREGROUND_WAKE_WATCH_INTERVAL_MS);
+            };
+
+            if (AppState.currentState === "active") {
+              startWakeWatch();
+            }
+
+            const subscription = AppState.addEventListener("change", (state) => {
               setMobileFleetHidden(state !== "active");
               if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
                 mobileSocketGovernor.onAppStateChange(state === "active" ? "active" : "background");
               }
               if (state !== "active") {
+                stopWakeWatch();
                 flushGoat2CursorPersistenceSync();
               }
               if (state === "background") {
                 backgroundedAtMs = Date.now();
+                inactiveAtMs = null;
                 foregroundHandoff = isForegroundHandoffActive();
+                syncActiveAccountRoomsNetworkState("background");
+                return;
+              }
+              if (state === "inactive") {
+                if (inactiveAtMs === null) {
+                  inactiveAtMs = Date.now();
+                }
                 return;
               }
               if (state === "active") {
-                const wakeup = mobileApplicationActiveWakeup(
-                  backgroundedAtMs,
-                  Date.now(),
-                  foregroundHandoff || isForegroundHandoffActive(),
-                );
+                const nowMs = Date.now();
+                syncActiveAccountRoomsNetworkState("foreground");
+                const handoff = foregroundHandoff || isForegroundHandoffActive();
+                const wakeup = mobileApplicationActiveWakeup(backgroundedAtMs, nowMs, handoff);
                 if (wakeup === "application-active-long" && backgroundedAtMs !== null) {
                   // Streams open across a long suspension are usually dead; retry them now.
                   resetPenHttpAfterResume({ startedBeforeMs: backgroundedAtMs });
+                  Queue.offerUnsafe(queue, wakeup);
+                } else if (wakeup === "application-active-probe") {
+                  if (!handoff) {
+                    // Retire idle pooled tunnels cleanly after short sleep without cancelling active transfers.
+                    evictNativePenTunnelSessions();
+                  }
+                  Queue.offerUnsafe(queue, wakeup);
+                } else if (
+                  backgroundedAtMs === null &&
+                  inactiveAtMs !== null &&
+                  !handoff &&
+                  detectForegroundClockJump(inactiveAtMs, nowMs)
+                ) {
+                  // Screen-lock / Doze suspension that returned inactive -> active without emitting background.
+                  resetPenSocketBackoffOnNetworkChange();
+                  resetPenHttpAfterResume({ startedBeforeMs: inactiveAtMs });
+                  Queue.offerUnsafe(queue, "application-active-long");
                 }
-                if (wakeup !== null) Queue.offerUnsafe(queue, wakeup);
                 backgroundedAtMs = null;
+                inactiveAtMs = null;
                 foregroundHandoff = false;
+                startWakeWatch();
               }
             });
+
+            return {
+              remove: () => {
+                stopWakeWatch();
+                subscription.remove();
+              },
+            };
           }),
           (subscription) => Effect.sync(() => subscription.remove()),
         ).pipe(Effect.asVoid),

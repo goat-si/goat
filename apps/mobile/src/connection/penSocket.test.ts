@@ -11,8 +11,11 @@ import { RECONNECT_HEALTHY_RESET_MS } from "@goat/client-runtime/connection";
 import { createMobileSocketGovernor } from "./mobile-socket-governor";
 import {
   PenSocket,
+  MAX_UNGOVERNED_PEN_SOCKET_NODES,
+  forgetPenSocketNodeState,
   getPenSocketBackoff,
   getPenSocketReconnectDelayMs,
+  getUngovernedPenSocketNodeCount,
   resetPenSocketBackoffOnNetworkChange,
 } from "./penSocket";
 
@@ -619,5 +622,51 @@ describe("PenSocket resume race", () => {
     expect(governor.getActiveSocketCount()).toBe(1);
     racer.close(1000, "");
     await vi.waitFor(() => expect(governor.getActiveSocketCount()).toBe(0));
+  });
+
+  it("snapshots listeners during dispatch and isolates exceptions so cleanup listeners still run", async () => {
+    const t = setup();
+    await t.started;
+    t.dial.resolve("socket");
+    await t.opened;
+
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const secondClose = vi.fn();
+    const addedDuringDispatch = vi.fn();
+    t.socket.addEventListener("close", () => {
+      t.socket.addEventListener("close", addedDuringDispatch);
+      throw new Error("boom in early close listener");
+    });
+    t.socket.addEventListener("close", secondClose);
+
+    expect(() =>
+      t.closes[0]!({ socketId: "socket", code: 1006, reason: "lost", clean: false }),
+    ).not.toThrow();
+    expect(secondClose).toHaveBeenCalledOnce();
+    expect(addedDuringDispatch).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
+  it("bounds module-level ungoverned node maps to MAX_UNGOVERNED_PEN_SOCKET_NODES and forgets unpaired nodes", async () => {
+    const prefix = "bounded-node-test-";
+    const total = MAX_UNGOVERNED_PEN_SOCKET_NODES + 40;
+    for (let i = 0; i < total; i += 1) {
+      getPenSocketBackoff(`${prefix}${i}`);
+    }
+    expect(getUngovernedPenSocketNodeCount().backoffs).toBeLessThanOrEqual(
+      MAX_UNGOVERNED_PEN_SOCKET_NODES,
+    );
+
+    const trackedNode = `${prefix}${total - 1}`;
+    const backoffBefore = getPenSocketBackoff(trackedNode);
+    backoffBefore.onDisconnected(1000);
+    backoffBefore.nextDelayMs();
+    expect(backoffBefore.getAttempt()).toBeGreaterThan(0);
+
+    forgetPenSocketNodeState(trackedNode);
+    const backoffAfter = getPenSocketBackoff(trackedNode);
+    expect(backoffAfter).not.toBe(backoffBefore);
+    expect(backoffAfter.getAttempt()).toBe(0);
+    forgetPenSocketNodeState(trackedNode);
   });
 });

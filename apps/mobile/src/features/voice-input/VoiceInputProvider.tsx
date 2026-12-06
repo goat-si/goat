@@ -63,6 +63,51 @@ import {
 
 const INITIAL_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
 const VOICE_METERING_INTERVAL_MS = 80;
+
+export async function readBoundedVoiceAudioBytes(
+  uri: string,
+  signal: AbortSignal,
+  openFile: (fileUri: string) => {
+    readonly size: number | null;
+    readonly bytes: () => Promise<Uint8Array>;
+  } = (fileUri) => new File(fileUri),
+): Promise<Uint8Array> {
+  throwIfVoiceTranscriptionAborted(signal);
+  const file = openFile(uri);
+  if (file.size === null || file.size > VOICE_TRANSCRIPTION_MAX_AUDIO_BYTES) {
+    throw new VoiceTranscriptionError(
+      "transcription-failed",
+      "The voice recording is too large or unavailable.",
+    );
+  }
+  const bytes = await file.bytes();
+  throwIfVoiceTranscriptionAborted(signal);
+  return bytes;
+}
+
+export async function configureVoiceRecordingAudioSession(
+  audioTokenRef: { current: ReturnType<typeof acquireAudioSession> | null },
+  deps: {
+    readonly acquire?: typeof acquireAudioSession;
+    readonly activate?: typeof activateAudioSession;
+    readonly release?: typeof releaseAudioSession;
+  } = {},
+): Promise<void> {
+  const acquire = deps.acquire ?? acquireAudioSession;
+  const activate = deps.activate ?? activateAudioSession;
+  const release = deps.release ?? releaseAudioSession;
+  const token = acquire("recording");
+  audioTokenRef.current = token;
+  try {
+    await activate(token);
+  } catch (error) {
+    if (audioTokenRef.current === token) {
+      audioTokenRef.current = null;
+    }
+    await release(token).catch(() => {});
+    throw error;
+  }
+}
 // The native constructor expects platform-flattened options, as built by useAudioRecorder.
 const VOICE_RECORDING_OPTIONS = {
   extension: RecordingPresets.HIGH_QUALITY.extension,
@@ -186,16 +231,7 @@ function useVoiceInputRuntime() {
             canSend,
             resolveContext: () =>
               registry.get(voiceRequestContextsAtom).get(grant.environmentId) ?? null,
-            readAudio: async (uri, signal) => {
-              throwIfVoiceTranscriptionAborted(signal);
-              const file = new File(uri);
-              if (file.size === null || file.size > VOICE_TRANSCRIPTION_MAX_AUDIO_BYTES)
-                throw new VoiceTranscriptionError(
-                  "transcription-failed",
-                  "The voice recording is too large or unavailable.",
-                );
-              return file.bytes();
-            },
+            readAudio: (uri, signal) => readBoundedVoiceAudioBytes(uri, signal),
             upload: async (context, audio, signal, canSendAudio) =>
               (await transcribeMobileLocalModel(context, audio, signal, canSendAudio)).text,
           });
@@ -211,12 +247,7 @@ function useVoiceInputRuntime() {
                 threadId: target.threadId,
                 resolveContext: () =>
                   registry.get(voiceRequestContextsAtom).get(environmentId) ?? null,
-                readAudioBytes: async (uri, signal) => {
-                  throwIfVoiceTranscriptionAborted(signal);
-                  const bytes = await new File(uri).bytes();
-                  throwIfVoiceTranscriptionAborted(signal);
-                  return bytes;
-                },
+                readAudioBytes: (uri, signal) => readBoundedVoiceAudioBytes(uri, signal),
               })
             : null;
         return getVoiceTranscriber(remote);
@@ -225,16 +256,7 @@ function useVoiceInputRuntime() {
         const permission = await requestRecordingPermissionsAsync();
         return { granted: permission.granted, canAskAgain: permission.canAskAgain };
       },
-      configureRecording: async () => {
-        const token = acquireAudioSession("recording");
-        audioToken.current = token;
-        try {
-          await activateAudioSession(token);
-        } catch (error) {
-          await releaseAudioSession(token).catch(() => {});
-          throw error;
-        }
-      },
+      configureRecording: () => configureVoiceRecordingAudioSession(audioToken),
       releaseRecording: async () => {
         if (audioToken.current) await releaseAudioSession(audioToken.current);
         audioToken.current = null;

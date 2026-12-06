@@ -133,6 +133,7 @@ import {
   unregisterMediaProxyRoute,
   unregisterPushDevice,
   updateAccountRoomNetworkState,
+  updateActiveAccountRoomsNetworkState,
   upload,
 } from "./index";
 const KEY32 = "A".repeat(43);
@@ -569,6 +570,11 @@ describe("Pen native wrapper", () => {
     await updateAccountRoomNetworkState(roomId, "cellular");
     expect(mock.updateAccountRoomNetworkState).toHaveBeenCalledWith(roomId, "cellular");
 
+    mock.updateAccountRoomNetworkState.mockClear();
+    await updateActiveAccountRoomsNetworkState("wifi");
+    expect(mock.updateAccountRoomNetworkState).toHaveBeenCalledWith(roomId, "wifi");
+    await expect(updateActiveAccountRoomsNetworkState("satellite" as never)).rejects.toThrow(TypeError);
+
     await expect(accountRoomSnapshot(roomId)).resolves.toEqual({
       accountId: "acct_1",
       nodes: [{ nodeId: "n1", online: true, lastSeenMs: 123 }],
@@ -576,6 +582,9 @@ describe("Pen native wrapper", () => {
 
     await stopAccountRoom(roomId);
     expect(mock.stopAccountRoom).toHaveBeenCalledWith(roomId);
+    mock.updateAccountRoomNetworkState.mockClear();
+    await updateActiveAccountRoomsNetworkState("foreground");
+    expect(mock.updateAccountRoomNetworkState).not.toHaveBeenCalled();
     s1.remove(); s2.remove(); s3.remove();
 
     // Late native events after stopAccountRoom must be dropped and never leak into pending buffers.

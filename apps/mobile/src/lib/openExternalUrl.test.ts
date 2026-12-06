@@ -1,7 +1,12 @@
 import { Linking } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { tryOpenExternalUrl, tryOpenWebLink } from "./openExternalUrl";
+import {
+  isAllowedInternalAppUrl,
+  tryOpenExternalUrl,
+  tryOpenInternalAppUrl,
+  tryOpenWebLink,
+} from "./openExternalUrl";
 
 vi.mock("react-native", () => ({
   Linking: { openURL: vi.fn() },
@@ -121,5 +126,51 @@ describe("tryOpenWebLink", () => {
       await expect(tryOpenWebLink(url, "pull-request")).resolves.toBe(false);
     }
     expect(openURL).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("tryOpenInternalAppUrl", () => {
+  it("opens first-party goat2 app routes while rejecting external, opaque, and unsafe URLs", async () => {
+    openURL.mockResolvedValue(undefined);
+    const allowed = [
+      "goat2://settings/usage?tab=limits",
+      "goat2-dev://settings/usage?tab=limits",
+      "goat2-preview://threads/env-1/t-1",
+    ];
+    for (const url of allowed) {
+      expect(isAllowedInternalAppUrl(url)).toBe(true);
+      await expect(tryOpenInternalAppUrl(url)).resolves.toBe(true);
+      expect(openURL).toHaveBeenLastCalledWith(url);
+    }
+    expect(openURL).toHaveBeenCalledTimes(allowed.length);
+
+    openURL.mockClear();
+    const blocked = [
+      "",
+      "goat2://",
+      "goat2:///",
+      "goat2:settings/usage",
+      "goat2://expo-development-client/?url=http://127.0.0.1:8081",
+      "goat2://expo-sharing/file",
+      "goat2://user:pass@settings/usage",
+      "goat2://settings/../secret",
+      "goat2://settings/usage\r\nX-Inject: 1",
+      " https://example.com",
+      "https://example.com/settings/usage",
+      "http://127.0.0.1:8080/settings",
+      "intent://scan/#Intent;scheme=zxing;end",
+      "javascript:alert(1)",
+      "evil://settings/usage",
+      "mailto:user@example.com",
+    ];
+    for (const url of blocked) {
+      expect(isAllowedInternalAppUrl(url)).toBe(false);
+      await expect(tryOpenInternalAppUrl(url)).resolves.toBe(false);
+    }
+    expect(openURL).not.toHaveBeenCalled();
+
+    // tryOpenExternalUrl remains strictly fail-closed for goat2:// URLs.
+    await expect(tryOpenExternalUrl("goat2://settings/usage?tab=limits")).resolves.toBe(false);
+    expect(openURL).not.toHaveBeenCalled();
   });
 });
