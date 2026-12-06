@@ -62,6 +62,19 @@ struct ReplControlState {
     http_guard: HttpGuard,
 }
 
+/// RAII guard guaranteeing `Host::finish_cursor_run` runs when a REPL request completes, errors,
+/// panics, or is cancelled mid-flight (HTTP client disconnect dropping the handler future).
+struct ReplCursorRunGuard {
+    host: Host,
+    run_id: String,
+}
+
+impl Drop for ReplCursorRunGuard {
+    fn drop(&mut self) {
+        self.host.finish_cursor_run(&self.run_id);
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReplRunRequest {
@@ -361,6 +374,10 @@ async fn post_run(
     let landed_calls = ticket.landed_calls();
     let cell_actions = ticket.actions();
     let run_id = format!("repl-run-{}", uuid::Uuid::new_v4().simple());
+    let cursor_run_guard = ReplCursorRunGuard {
+        host: state.host.clone(),
+        run_id: run_id.clone(),
+    };
     let turn_id = format!("repl-turn-{}", uuid::Uuid::new_v4().simple());
     let cell_id = format!("cell-{}", uuid::Uuid::new_v4().simple());
     let limits = json!({ "cellWallMs": timeout_ms });
@@ -394,6 +411,7 @@ async fn post_run(
             },
         )
         .await;
+    drop(cursor_run_guard);
 
     let (frame, context_reset) = match outcome {
         Ok(res) => (res.frame, res.context_reset),
@@ -971,6 +989,122 @@ mod tests {
         assert!(
             !malformed_text.contains(fake_secret),
             "error_response must redact secrets: {malformed_text}"
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn repl_route_redacts_secrets_in_json_object_keys() {
+        let (base, token, _host, _dir, handle) = spawn_test_server().await;
+        let client = http_client();
+
+        let synth_secret = format!("{}{}{}", "sk-", "proj-", "z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4");
+        let code = format!(
+            "const k = '{synth_secret}'; return {{ [k]: 1, nested: {{ [k]: k }}, okKey: 'safe' }};"
+        );
+        let res = client
+            .post(format!("{base}{REPL_RUN_PATH}"))
+            .header("authorization", format!("Bearer {token}"))
+            .json(&json!({
+                "code": code,
+                "sessionId": "key-redact-sess",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let text = res.text().await.unwrap();
+        assert!(
+            !text.contains(&synth_secret),
+            "secret in JSON object key must be redacted from REPL output: {text}"
+        );
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["ok"], true, "{body}");
+        assert_eq!(body["result"]["okKey"], "safe");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn repl_route_finishes_cursor_run_on_success_error_and_dropped_request() {
+        let (base, token, host, _dir, handle) = spawn_test_server().await;
+        let client = http_client();
+
+        assert!(host.cursor_phases().native_overlay_enabled());
+
+        // 1. Normal completion restores native_overlay_enabled to true.
+        let res_ok = client
+            .post(format!("{base}{REPL_RUN_PATH}"))
+            .header("authorization", format!("Bearer {token}"))
+            .json(&json!({
+                "code": "await screen.cursor.setEnabled(false); return await screen.cursor.state();",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_ok.status(), StatusCode::OK);
+        let body_ok: Value = res_ok.json().await.unwrap();
+        assert_eq!(body_ok["ok"], true, "{body_ok}");
+        assert_eq!(body_ok["result"]["enabled"], false, "{body_ok}");
+        assert!(
+            host.cursor_phases().native_overlay_enabled(),
+            "native_overlay_enabled must be restored after successful REPL run"
+        );
+
+        // 2. Thrown error restores native_overlay_enabled to true.
+        let res_err = client
+            .post(format!("{base}{REPL_RUN_PATH}"))
+            .header("authorization", format!("Bearer {token}"))
+            .json(&json!({
+                "code": "await screen.cursor.setEnabled(false); throw new Error('cursor boom');",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_err.status(), StatusCode::OK);
+        let body_err: Value = res_err.json().await.unwrap();
+        assert_eq!(body_err["ok"], false, "{body_err}");
+        assert!(
+            host.cursor_phases().native_overlay_enabled(),
+            "native_overlay_enabled must be restored after errored REPL run"
+        );
+
+        // 3. Dropped / cancelled in-flight request future restores native_overlay_enabled via RAII Drop.
+        let guard = HttpGuard::new(HttpGuardConfig::for_server(None));
+        let mut req_headers = HeaderMap::new();
+        req_headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        req_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        let req_body = Body::from(
+            serde_json::to_vec(&json!({
+                "code": "await screen.cursor.setEnabled(false); await sleep(10000); return 1;",
+            }))
+            .unwrap(),
+        );
+        let req_state = ReplControlState {
+            host: host.clone(),
+            http_guard: guard,
+        };
+        let inflight = tokio::spawn(async move {
+            let _ = post_run(State(req_state), req_headers, req_body).await;
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while host.cursor_phases().native_overlay_enabled() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("in-flight REPL cell did not disable cursor overlay");
+
+        inflight.abort();
+        let _ = inflight.await;
+        assert!(
+            host.cursor_phases().native_overlay_enabled(),
+            "native_overlay_enabled must be restored when REPL request future is dropped"
         );
         handle.abort();
     }
