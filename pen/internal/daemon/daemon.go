@@ -29,8 +29,10 @@ import (
 type Options struct {
 	// CodeJoinTTL bounds a pending code join; zero uses ten minutes.
 	CodeJoinTTL time.Duration
-	Store       *state.Store
-	Logf        func(format string, args ...any)
+	// CodeJoinHelloTimeout bounds the wait for a code joiner's initial hello frame; zero uses five seconds.
+	CodeJoinHelloTimeout time.Duration
+	Store                *state.Store
+	Logf                 func(format string, args ...any)
 	// HostKeyGlob finds the local sshd public keys; "none" disables host key records.
 	HostKeyGlob string
 	// KnownHosts is the known_hosts file written from the view; "none" disables it.
@@ -236,7 +238,11 @@ type Daemon struct {
 	boundCreated func(id string)
 	// pushFunc, when set, replaces d.push inside pushWithin (tests).
 	pushFunc func(context.Context, mesh.Member, time.Duration) string
-	lastView *mesh.View
+	// allowLoopbackCodeJoin permits loopback join.code targets in package daemon tests only.
+	allowLoopbackCodeJoin bool
+	// codeJoinDial, when set by package daemon tests, replaces the TCP dialer used for /v1/node discovery.
+	codeJoinDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	lastView     *mesh.View
 	// saveErr is the last mesh save's error (nil once a save succeeds), shown by goat2-pen ls.
 	saveErr error
 	// hostKeysErr names the sshd key files the last host key check could not read, shown by goat2-pen ls.

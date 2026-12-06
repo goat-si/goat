@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"sort"
 	"sync"
 	"time"
@@ -21,6 +22,20 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
+const (
+	// maxCodeJoinReady caps concurrent UI-visible (hello-completed) code join requests.
+	maxCodeJoinReady = 4
+	// maxCodeJoinPreHello caps concurrent pre-hello handshakes globally in a pool separate from ready slots so
+	// silent unauthenticated callers cannot starve UI-visible join requests.
+	maxCodeJoinPreHello = 4
+	// maxCodeJoinPreHelloPerSource caps concurrent pre-hello handshakes from one source IP / IPv6 /64.
+	maxCodeJoinPreHelloPerSource = 1
+	// defaultCodeJoinHelloTimeout bounds how long a code joiner may stay silent before sending its initial "hello".
+	defaultCodeJoinHelloTimeout = 5 * time.Second
+)
+
+var codeJoinCGNAT = netip.MustParsePrefix("100.64.0.0/10")
+
 type codeJoinRequest struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -29,14 +44,53 @@ type codeJoinRequest struct {
 	ExpiresAt   int64  `json:"expiresAt"`
 	Confirmed   bool   `json:"confirmed"`
 	noise, sign string
+	source      string
+	seq         uint64
+	conn        relay.Conn
 	accepted    bool
 	ready       bool
 	answer      chan bool
 }
 type codeJoinBook struct {
 	mu       sync.Mutex
+	nextSeq  uint64
 	pending  map[string]*codeJoinRequest
 	watchers map[chan []byte]struct{}
+}
+
+func peerKeyOf(c relay.Conn) string {
+	if p, ok := c.(interface{ PeerKey() string }); ok {
+		return p.PeerKey()
+	}
+	return ""
+}
+
+// validateCodeJoinAddress restricts outbound code-join targets fail-closed to private LAN (RFC 1918, ULA fc00::/7)
+// and Tailscale CGNAT (100.64.0.0/10) literal ip:port endpoints. Loopback, unspecified, link-local / cloud metadata,
+// multicast, IPv4-mapped IPv6, zoned IPv6, port 0, hostnames, and public routed IPs are rejected.
+// allowLoopback is strictly for package-internal unit tests.
+func validateCodeJoinAddress(raw string, allowLoopback bool) (string, error) {
+	ap, err := netip.ParseAddrPort(raw)
+	if err != nil || ap.Port() == 0 {
+		return "", errors.New("address must be an IP address and port")
+	}
+	addr := ap.Addr()
+	if addr.Zone() != "" || addr.Is4In6() {
+		return "", errors.New("address must be on a private LAN or Tailscale network")
+	}
+	if addr.IsLoopback() {
+		if allowLoopback {
+			return ap.String(), nil
+		}
+		return "", errors.New("address must be on a private LAN or Tailscale network")
+	}
+	if addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsInterfaceLocalMulticast() {
+		return "", errors.New("address must be on a private LAN or Tailscale network")
+	}
+	if !addr.IsPrivate() && !codeJoinCGNAT.Contains(addr) {
+		return "", errors.New("address must be on a private LAN or Tailscale network")
+	}
+	return ap.String(), nil
 }
 
 func (b *codeJoinBook) line() []byte {
@@ -80,32 +134,90 @@ func (d *Daemon) reserveCodeJoin(remote []byte, name string, c relay.Conn) (*cod
 			return nil, errNotAdmitted
 		}
 	}
-	b := &d.codeJoins
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, r := range b.pending {
-		if r.noise == key {
-			return nil, errNotAdmitted
-		}
-	}
-	if len(b.pending) >= 4 {
-		return nil, &relay.CloseError{Code: wire.CodeCaps}
-	}
 	raw := make([]byte, 12)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
 	}
-	r := &codeJoinRequest{ID: ident.B64.EncodeToString(raw), Name: name, noise: key, Fingerprint: ident.Fingerprint(remote), answer: make(chan bool, 1)}
+	source := peerKeyOf(c)
+	var victims []*codeJoinRequest
+	b := &d.codeJoins
+	b.mu.Lock()
+	readyCount := 0
+	preHelloCount := 0
+	sameSourceCount := 0
+	var oldestSameSource *codeJoinRequest
+	var oldestPreHello *codeJoinRequest
+	for _, r := range b.pending {
+		if r.noise == key {
+			b.mu.Unlock()
+			return nil, errNotAdmitted
+		}
+		if r.ready {
+			readyCount++
+			continue
+		}
+		preHelloCount++
+		if oldestPreHello == nil || r.seq < oldestPreHello.seq {
+			oldestPreHello = r
+		}
+		if source != "" && r.source == source {
+			sameSourceCount++
+			if oldestSameSource == nil || r.seq < oldestSameSource.seq {
+				oldestSameSource = r
+			}
+		}
+	}
+	if readyCount >= maxCodeJoinReady {
+		b.mu.Unlock()
+		return nil, &relay.CloseError{Code: wire.CodeCaps}
+	}
+	if source != "" && sameSourceCount >= maxCodeJoinPreHelloPerSource && oldestSameSource != nil {
+		delete(b.pending, oldestSameSource.ID)
+		victims = append(victims, oldestSameSource)
+		preHelloCount--
+		if oldestPreHello == oldestSameSource {
+			oldestPreHello = nil
+			for _, r := range b.pending {
+				if !r.ready && (oldestPreHello == nil || r.seq < oldestPreHello.seq) {
+					oldestPreHello = r
+				}
+			}
+		}
+	}
+	if preHelloCount >= maxCodeJoinPreHello && oldestPreHello != nil {
+		delete(b.pending, oldestPreHello.ID)
+		victims = append(victims, oldestPreHello)
+	}
+	b.nextSeq++
+	r := &codeJoinRequest{
+		ID:          ident.B64.EncodeToString(raw),
+		Name:        name,
+		noise:       key,
+		source:      source,
+		seq:         b.nextSeq,
+		conn:        c,
+		Fingerprint: ident.Fingerprint(remote),
+		answer:      make(chan bool, 1),
+	}
 	if b.pending == nil {
 		b.pending = make(map[string]*codeJoinRequest)
 	}
 	b.pending[r.ID] = r
+	b.mu.Unlock()
+	for _, victim := range victims {
+		if victim.conn != nil {
+			victim.conn.Close(wire.CodeCaps)
+		}
+	}
 	return r, nil
 }
 func (d *Daemon) removeCodeJoin(r *codeJoinRequest) {
 	b := &d.codeJoins
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.pending[r.ID] != r {
+		return
+	}
 	delete(b.pending, r.ID)
 	if r.ready {
 		b.publish()
@@ -205,6 +317,17 @@ func (d *Daemon) serveCodeJoin(ctx context.Context, sec *session.Secure, r *code
 	readCtx, stopRead := context.WithCancel(ctx)
 	defer stopRead()
 	incoming, readDone := codeRead(readCtx, lines)
+	helloTimeout := d.opt.CodeJoinHelloTimeout
+	if helloTimeout <= 0 {
+		helloTimeout = defaultCodeJoinHelloTimeout
+	}
+	var helloTimer *time.Timer
+	var helloCh <-chan time.Time
+	if helloTimeout < ttl {
+		helloTimer = time.NewTimer(helloTimeout)
+		defer helloTimer.Stop()
+		helloCh = helloTimer.C
+	}
 	var first codeMessage
 	select {
 	case first = <-incoming:
@@ -212,6 +335,12 @@ func (d *Daemon) serveCodeJoin(ctx context.Context, sec *session.Secure, r *code
 		lines.Write(mesh.Msg{T: "refused", Reason: "expired"})
 		sec.Close(wire.CodeNotAdmitted)
 		return
+	case <-helloCh:
+		sec.Close(wire.CodeTimeout)
+		return
+	}
+	if helloTimer != nil {
+		helloTimer.Stop()
 	}
 	if first.err != nil {
 		return
@@ -223,6 +352,23 @@ func (d *Daemon) serveCodeJoin(ctx context.Context, sec *session.Secure, r *code
 	}
 	b := &d.codeJoins
 	b.mu.Lock()
+	if b.pending[r.ID] != r {
+		b.mu.Unlock()
+		sec.Close(wire.CodeCaps)
+		return
+	}
+	readyCount := 0
+	for _, other := range b.pending {
+		if other.ready {
+			readyCount++
+		}
+	}
+	if readyCount >= maxCodeJoinReady {
+		delete(b.pending, r.ID)
+		b.mu.Unlock()
+		sec.Close(wire.CodeCaps)
+		return
+	}
 	r.sign = first.msg.SignPub
 	r.Code = session.PairCode(session.PairSAS(sec.HandshakeHash))
 	r.ExpiresAt = expiresAt
@@ -358,15 +504,26 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 		fail(errors.New("invalid name"))
 		return
 	}
-	host, port, err := net.SplitHostPort(req.Address)
-	if err != nil || net.ParseIP(host) == nil || port == "" {
-		fail(errors.New("address must be an IP address and port"))
+	target, err := validateCodeJoinAddress(req.Address, d.allowLoopbackCodeJoin)
+	if err != nil {
+		fail(err)
 		return
 	}
-	transport := &http.Transport{Proxy: nil}
+	dialCtx := d.codeJoinDial
+	if dialCtx == nil {
+		baseDialer := &net.Dialer{Timeout: 5 * time.Second}
+		dialCtx = func(dctx context.Context, network, address string) (net.Conn, error) {
+			checked, err := validateCodeJoinAddress(address, d.allowLoopbackCodeJoin)
+			if err != nil {
+				return nil, err
+			}
+			return baseDialer.DialContext(dctx, network, checked)
+		}
+	}
+	transport := &http.Transport{Proxy: nil, DialContext: dialCtx}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+req.Address+"/v1/node", nil)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+target+"/v1/node", nil)
 	if err != nil {
 		fail(err)
 		return
@@ -391,7 +548,7 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 		fail(errors.New("invalid node discovery key"))
 		return
 	}
-	conn, err := relay.DialDirect(ctx, "ws://"+req.Address, node.Node)
+	conn, err := relay.DialDirect(ctx, "ws://"+target, node.Node)
 	if err != nil {
 		fail(err)
 		return
@@ -411,6 +568,8 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 	reply(map[string]string{"t": "code", "code": session.PairCode(session.PairSAS(sec.HandshakeHash)), "node": node.Node})
 	readCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Unblock the control-socket reader goroutine if controlJoinCode exits before the client writes or closes.
+	defer c.SetReadDeadline(time.Now())
 	incoming, _ := codeRead(readCtx, lines)
 	answer := make(chan string, 1)
 	go func() {
