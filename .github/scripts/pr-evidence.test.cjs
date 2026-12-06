@@ -4,12 +4,33 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const e = require("./pr-evidence.cjs");
 
-test("UI paths exclude only test and snapshot paths", () => {
+test("UI paths exclude tests, snapshots and non-UI Go code", () => {
   for (const root of ["apps/web", "apps/desktop", "apps/mobile", "packages/bot-face", "packages/provider-icons", "packages/agent-cursor"]) {
     assert.equal(e.uiPathsChanged([`${root}/src/App.tsx`]), true);
     for (const file of ["src/App.test.tsx", "e2e/home.spec.ts", "src/__snapshots__/App.snap", "snapshots/a.png"]) assert.equal(e.uiPathsChanged([`${root}/${file}`]), false);
   }
   assert.equal(e.uiPathsChanged(["apps/web-other/a.ts", "crates/a.rs"]), false);
+});
+test("native Go bridge changes do not require screenshots, but UI changes do", () => {
+  const paths = [
+    "apps/mobile/modules/goat-pen/go/direct.go",
+    "apps/mobile/modules/goat-pen/go/direct_test.go",
+    "docs/design/devlog/2026-12-07-mobile-relay-fallback.md",
+    "pen/internal/daemon/clients.go", "pen/internal/daemon/directaddrs.go",
+    "pen/internal/daemon/phoneslots.go", "pen/internal/daemon/roam_test.go",
+    "pen/internal/directaddrs/directaddrs.go", "pen/internal/directaddrs/directaddrs_test.go",
+    "pen/internal/relays/relays.go", "pen/internal/relays/relays_test.go",
+    "pen/mobile/direct_addrs.go", "pen/mobile/direct_addrs_test.go", "pen/mobile/mobile.go",
+    "pen/protocol/CONTRACT.md",
+  ];
+  const input = {paths, count: paths.length, headMatches: true, body: "", labels: [], comments: [], author: "author"};
+  assert.equal(e.assess(input), null);
+  assert.equal(e.uiPathsChanged(["apps/web/server/main.go"]), false);
+  assert.equal(e.uiPathsChanged(["apps/mobile/modules/goat-pen/go/go.mod"]), false);
+  for (const path of ["apps/mobile/src/App.tsx", "apps/mobile/modules/goat-review-diff/ios/GoatReviewDiffView.swift", "apps/mobile/modules/goat-review-diff/android/GoatReviewDiffView.kt", "apps/mobile/assets/icon.png", "apps/mobile/src/style.css", "apps/mobile/modules/other/gopher/view.tsx"]) {
+    assert.equal(e.uiPathsChanged([path]), true, path);
+    assert.equal(e.assess({...input, paths: [...paths, path], count: paths.length + 1}), "missing_screenshot", path);
+  }
 });
 test("file list fails closed on missing counts, truncation and head mismatch", () => {
   for (const count of [undefined, -1, 1.1, 3]) assert.equal(e.isChangedFileListTruncated(count, 2), true);

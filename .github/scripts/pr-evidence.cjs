@@ -10,6 +10,7 @@ const OVERRIDE = /\b(?:no|not|doesn'?t|does not|never|without)\b[^.!?\n]{0,40}?\
 function uiPathsChanged(paths) {
   return paths.some(path => UI_ROOTS.some(root => path.startsWith(root)) &&
     !/(?:^|\/)(?:e2e|__snapshots__|snapshots)\//.test(path) &&
+    !/\.go$/.test(path) && !/^apps\/mobile\/modules\/[^/]+\/go\//.test(path) &&
     !/\.test\.[cm]?[jt]sx?$/.test(path) && !/\.snap$/.test(path));
 }
 function isChangedFileListTruncated(count, length, headMatches = true) {
