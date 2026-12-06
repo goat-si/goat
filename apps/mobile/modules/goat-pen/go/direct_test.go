@@ -59,7 +59,7 @@ func TestNodeWithDirectHintsRacesTheRelaysTheNodeToldThePhoneFirst(t *testing.T)
 	nid, pub := strings.Repeat("c", 26), node.NoisePub()
 	path := filepath.Join(t.TempDir(), "direct.json")
 	file, _ := json.Marshal(map[string]any{"v": 1, "nodes": []map[string]any{{
-		"node": nid, "key": pub, "addrs": []string{}, "at": time.Now().UnixMilli(),
+		"node": nid, "key": pub, "addrs": []string{}, "at": time.Now().UnixMilli(), "relaysAt": time.Now().UnixMilli(),
 		"relays": []string{"https://goat2-pen-relay.pos090001.workers.dev", "https://158-180-76-7.sslip.io"},
 	}}})
 	if err := os.WriteFile(path, file, 0o600); err != nil {

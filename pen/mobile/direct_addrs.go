@@ -108,6 +108,9 @@ type directEntry struct {
 	Addrs  []string `json:"addrs"`
 	Relays []string `json:"relays,omitempty"`
 	At     int64    `json:"at"`
+	// RelaysAt is when the node last told Relays (ms): relays expire 7 days after it, whatever later answers without
+	// relays did to At (contract "Relay refresh").
+	RelaysAt int64 `json:"relaysAt,omitempty"`
 }
 
 type directFile struct {
@@ -148,15 +151,16 @@ func (c *DirectAddrCache) load() {
 
 // validEntry keeps a stored entry only when every field is well formed and it is neither expired nor from the future.
 func validEntry(e directEntry, now time.Time) (directEntry, bool) {
-	e.Relays = relays.Allowed(e.Relays)
+	if e.Relays = relays.Allowed(e.Relays); !fresh(e.RelaysAt, now) {
+		e.Relays, e.RelaysAt = nil, 0
+	}
 	if !ident.ValidNodeID(e.Node) || len(e.Addrs) == 0 && len(e.Relays) == 0 || len(e.Addrs) > maxDirectCandidates {
 		return e, false
 	}
 	if _, err := ident.DecodeKey(e.Key); err != nil {
 		return e, false
 	}
-	at := time.UnixMilli(e.At)
-	if now.Sub(at) >= directCacheTTL || at.After(now.Add(time.Minute)) {
+	if !fresh(e.At, now) {
 		return e, false
 	}
 	for _, a := range e.Addrs {
@@ -165,6 +169,12 @@ func validEntry(e directEntry, now time.Time) (directEntry, bool) {
 		}
 	}
 	return e, true
+}
+
+// fresh reports a cache time (ms) that is neither expired (directCacheTTL) nor from the future.
+func fresh(ms int64, now time.Time) bool {
+	at := time.UnixMilli(ms)
+	return ms != 0 && now.Sub(at) < directCacheTTL && !at.After(now.Add(time.Minute))
 }
 
 // RelayHints returns the authenticated, allowlisted relay hints for this node and key.
@@ -230,7 +240,12 @@ func (c *DirectAddrCache) evictLocked() bool {
 	changed := false
 	now := c.now()
 	for k, e := range c.entries {
-		if now.Sub(time.UnixMilli(e.At)) >= directCacheTTL {
+		if len(e.Relays) > 0 && now.Sub(time.UnixMilli(e.RelaysAt)) >= directCacheTTL {
+			e.Relays, e.RelaysAt = nil, 0
+			c.entries[k] = e
+			changed = true
+		}
+		if now.Sub(time.UnixMilli(e.At)) >= directCacheTTL || len(e.Addrs) == 0 && len(e.Relays) == 0 {
 			delete(c.entries, k)
 			changed = true
 		}
@@ -396,10 +411,13 @@ func (c *DirectAddrCache) askLater(epoch int64, id *Identity, node *Node, key st
 			// No answer (an older node, a refusal, no path): the phone stays on what it has.
 			return
 		}
-		offered = relays.Allowed(offered)
-		if len(offered) == 0 {
+		now := c.now()
+		relaysAt := now.UnixMilli()
+		if offered = relays.Allowed(offered); len(offered) == 0 {
+			// No relays in this answer: keep what the node told earlier, with its own age.
+			relaysAt = 0
 			if old, ok := c.entries[node.nodeID]; ok && old.Key == key {
-				offered = old.Relays
+				offered, relaysAt = old.Relays, old.RelaysAt
 			}
 		}
 		if len(addrs) == 0 && len(offered) == 0 {
@@ -412,7 +430,8 @@ func (c *DirectAddrCache) askLater(epoch int64, id *Identity, node *Node, key st
 		if len(addrs) > maxDirectCandidates {
 			addrs = addrs[:maxDirectCandidates]
 		}
-		c.entries[node.nodeID] = directEntry{Node: node.nodeID, Key: key, Addrs: addrs, Relays: offered, At: c.now().UnixMilli()}
+		c.entries[node.nodeID] = directEntry{Node: node.nodeID, Key: key, Addrs: addrs, Relays: offered, At: now.UnixMilli(),
+			RelaysAt: relaysAt}
 		c.evictLocked()
 		c.saveLocked()
 	}()

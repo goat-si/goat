@@ -234,6 +234,42 @@ func TestFetchedRelaysPersistAndJoinNextDial(t *testing.T) {
 	}
 }
 
+// Relays the node told the phone keep their own 7-day lifetime: later answers without relays keep the addresses fresh
+// but never make the relays younger (review of #4127).
+func TestRelaysANodeStoppedSendingExpireAfterSevenDays(t *testing.T) {
+	phone, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, pub := cacheNode(t, "10.0.0.7:47021")
+	cache := NewDirectAddrCache(filepath.Join(t.TempDir(), "direct.json"))
+	start := time.Now()
+	cache.now = func() time.Time { return start }
+	cache.fetchAnswer = func(*Identity, *Node, int) ([]string, []string, error) {
+		return []string{"ws://10.0.0.7:47021"}, []string{"https://pen-relay.pos090001.workers.dev"}, nil
+	}
+	cache.Observe(phone, node, "relay", 0)
+	cache.wait()
+	cache.fetchAnswer = func(*Identity, *Node, int) ([]string, []string, error) {
+		return []string{"ws://10.0.0.7:47021"}, nil, nil
+	}
+	for day := 1; day <= 8; day++ {
+		at := start.Add(time.Duration(day)*24*time.Hour + time.Minute)
+		cache.now = func() time.Time { return at }
+		cache.Observe(phone, node, "relay", 0)
+		cache.wait()
+	}
+	if got := cache.RelayHints(node.nodeID, pub); got != "" {
+		t.Fatalf("relays told 8 days ago still hinted: %q", got)
+	}
+	if got := cache.Hints(node.nodeID, pub); got == "" {
+		t.Fatal("the fresh addresses were dropped with the stale relays")
+	}
+	if got := NewDirectAddrCache(cache.path).RelayHints(node.nodeID, pub); got != "" {
+		t.Fatalf("reloaded stale relays: %q", got)
+	}
+}
+
 // (1) A Mac host whose mDNS cannot reach the LAN: the phone's first connection goes over the relay, the node tells the
 // phone its direct candidates on that authenticated session's node, and the second connection is direct.
 func TestAPhonePairedToANodeWithoutMDNSDialsDirectlyOnTheSecondConnection(t *testing.T) {
