@@ -1,6 +1,7 @@
 // Adapted from GOAT 1 PreviewSessionStack / AgentScreenCard @ aff016ec4486.
 import { type ReactElement, type ReactNode, useContext, useEffect, useState } from "react";
 import {
+  ExternalLinkIcon,
   GlobeIcon,
   MaximizeIcon,
   MinimizeIcon,
@@ -8,6 +9,7 @@ import {
   MousePointerClickIcon,
   PinIcon,
   RotateCcwIcon,
+  SmartphoneIcon,
   SquareIcon,
   XIcon,
 } from "../../../components/solar/index.tsx";
@@ -40,6 +42,14 @@ import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrow
 import { useDocumentVisible } from "./livePictureSource.ts";
 import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
 import { useLocalMachineName } from "../browser/localMachineName.ts";
+import { devicePhysicalResume, useDeviceState } from "../../state/device.ts";
+import {
+  DEVICE_CARD_EXPANDED_WIDTH,
+  DEVICE_CARD_WIDTH_PX,
+  DeviceCardShield,
+  DeviceSessionInfoButton,
+  deviceSessionsToPreviewCards,
+} from "./DevicePreviewCard.tsx";
 
 export interface PreviewCard {
   readonly id: string;
@@ -47,11 +57,16 @@ export interface PreviewCard {
   readonly target: string;
   readonly thread: string;
   readonly status: "working" | "waiting" | "paused" | "stopped";
-  readonly kind: "desktop" | "browser" | "unresolved";
+  readonly kind: "desktop" | "browser" | "device" | "unresolved";
   readonly image?: string;
   readonly imageRef?: ScreenCellImageRef;
   readonly bundleId?: string;
   readonly tabId?: string;
+  /** Device session identity for portrait phone cards (`kind === "device"`). */
+  readonly deviceId?: string;
+  readonly deviceHostId?: string;
+  readonly devicePlatform?: "ios" | "android";
+  readonly devicePhysical?: boolean;
   /** The run whose screen_run call shows this target; an app card draws only that run's cursor. */
   readonly runId?: string;
   /** What the agent said it needs from a person while waiting on a handoff request. */
@@ -80,6 +95,7 @@ function CardHeaderIcon({ card }: { readonly card: PreviewCard }) {
   const minted = useAssetUrlState(GOAT2_ENVIRONMENT_ID, resource);
   const iconUrl = minted._tag === "Success" ? minted.url : null;
   if (card.kind === "browser") return <GlobeIcon className="size-4" />;
+  if (card.kind === "device") return <SmartphoneIcon className="size-4" />;
   if (iconUrl) {
     return (
       <span
@@ -243,7 +259,7 @@ interface CardsProps {
  * unknown ownership, so it fails closed while a person holds any browser tab of its thread (personHold.ts).
  * A window that could not know who held what (personHold.ts) says so in the mask.
  */
-function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscopedCursor }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean; readonly allowUnscopedCursor: boolean }) {
+function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscopedCursor, onDeviceShieldClick }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean; readonly allowUnscopedCursor: boolean; readonly onDeviceShieldClick?: (() => void) | undefined }) {
   const t = useWebT();
   const browser = card.kind === "browser";
   const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
@@ -257,6 +273,9 @@ function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscope
   }
   if (hosted && card.status !== "stopped") {
     return <NativeBrowserPicture hosted={hosted} live={visible} layoutVersion={`${layoutVersion}|${large ? "large" : "card"}`} controls={controls} fallback={picture} />;
+  }
+  if (card.kind === "device" && onDeviceShieldClick) {
+    return <>{picture}<DeviceCardShield onShieldClick={onDeviceShieldClick} />{controls({ overWebview: false })}</>;
   }
   return <>{picture}{controls({ overWebview: false })}</>;
 }
@@ -337,6 +356,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
     >
       {visible.map((card) => {
         const target = card.kind === "unresolved" ? t("previewSessions.unresolvedTarget") : card.target;
+        const isDevice = card.kind === "device";
         const large = expanded === card.id;
         const isPinned = isCardPinned(card.id);
         const runtimeTabId = card.kind === "browser" ? runtimeTabIdForCard(card) : null;
@@ -346,13 +366,15 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
           runtimeTabId !== null &&
           Boolean(explicitTakeovers[runtimeTabId]);
         const desktopStopped = stopped && card.kind === "desktop";
-        const status = desktopStopped || browserTakenOver ? "paused" : card.status;
+        const devicePaused = isDevice && card.status === "paused";
+        const status = desktopStopped || browserTakenOver || devicePaused ? "paused" : card.status;
         const statusLabel = t(desktopStopped || browserTakenOver ? "previewSessions.inControl" : `previewSessions.${status}`);
         const infoOpen = openInfoCardId === card.id;
         const activeDesktopForThread = cards.filter(
           (other) => other.kind === "desktop" && other.threadId === card.threadId && other.status !== "stopped",
         ).length;
-        const showResume = desktopStopped || browserTakenOver;
+        const showResume = desktopStopped || browserTakenOver || devicePaused;
+        const showOpenDevice = isDevice && !showResume && card.status !== "stopped";
         const showTakeOver =
           !showResume && card.status !== "stopped" && (card.kind === "desktop" || card.kind === "browser");
         const controls = () => (
@@ -387,6 +409,15 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
                 thread={card.thread}
                 onOpenChange={(open) => setOpenInfoCardId((prev) => (open ? card.id : prev === card.id ? null : prev))}
               />
+            ) : isDevice ? (
+              <DeviceSessionInfoButton
+                platform={card.devicePlatform}
+                physical={card.devicePhysical}
+                device={machineName}
+                isRemote={card.deviceHostId !== undefined && card.deviceHostId !== "local"}
+                thread={card.thread}
+                onOpenChange={(open) => setOpenInfoCardId((prev) => (open ? card.id : prev === card.id ? null : prev))}
+              />
             ) : null}
             {card.status !== "stopped" ? (
               <CardTooltip label={t("previewSessions.stopEsc")}>
@@ -409,6 +440,16 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
               >
                 <RotateCcwIcon aria-hidden="true" className="size-3 shrink-0" />
                 <span>{t("previewSessions.resume")}</span>
+              </button>
+            ) : showOpenDevice ? (
+              <button
+                className={`${FROSTED_PILL} bottom-2 left-2`}
+                type="button"
+                aria-label={t("previewSessions.openDevice")}
+                onClick={() => onTakeOver(card)}
+              >
+                <ExternalLinkIcon aria-hidden="true" className="size-3 shrink-0" />
+                <span>{t("previewSessions.openDevice")}</span>
               </button>
             ) : showTakeOver ? (
               <button
@@ -438,6 +479,8 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
           <article
             key={card.id}
             tabIndex={-1}
+            data-card-kind={card.kind}
+            data-card-orientation={isDevice ? "portrait" : "landscape"}
             data-expanded={large}
             data-size={large ? "large" : "card"}
             data-stack-interactive=""
@@ -452,15 +495,23 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
                 setExpanded(null);
                 return;
               }
-              // Host-wide desktop emergency stop always takes priority over per-card browser Escape.
-              if (card.kind === "browser" && card.status !== "stopped" && !hasActiveDesktop) {
+              // Host-wide desktop emergency stop always takes priority over per-card browser/device Escape.
+              if ((card.kind === "browser" || card.kind === "device") && card.status !== "stopped" && !hasActiveDesktop) {
                 event.preventDefault();
                 event.stopPropagation();
                 onStop(card);
               }
             }}
             className="group/card pointer-events-auto shrink-0 overflow-hidden rounded-xl border bg-popover/95 p-0 text-popover-foreground shadow-md backdrop-blur-sm"
-            style={{ width: large ? "min(480px, 75vw)" : 240 }}
+            style={{
+              width: isDevice
+                ? large
+                  ? DEVICE_CARD_EXPANDED_WIDTH
+                  : DEVICE_CARD_WIDTH_PX
+                : large
+                  ? "min(480px, 75vw)"
+                  : 240,
+            }}
           >
             <div className="relative flex h-[30px] items-center gap-1.5 border-b border-border/70 px-2.5">
               <span
@@ -517,7 +568,11 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
                 {card.handoffReason}
               </p>
             ) : null}
-            <div className="relative aspect-[16/10] w-full overflow-hidden bg-muted/50">
+            <div
+              className={`relative w-full overflow-hidden bg-muted/50 ${
+                isDevice ? "aspect-[9/16]" : "aspect-[16/10]"
+              }`}
+            >
               <CardPicture
                 card={card}
                 stopped={stopped || card.status === "stopped"}
@@ -525,6 +580,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
                 controls={controls}
                 agentCursor={card.kind === "desktop" && card.threadId !== undefined}
                 allowUnscopedCursor={activeDesktopForThread <= 1}
+                onDeviceShieldClick={isDevice ? () => onTakeOver(card) : undefined}
               />
             </div>
           </article>
@@ -540,6 +596,7 @@ const EMPTY_PINNED: Readonly<Record<string, PreviewCard>> = {};
 export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (threadId: string) => void; readonly threadId?: string }) {
   const t = useWebT();
   const { cards, desktopActive: hostDesktopActive, stopped, client } = useComputerUseSessions();
+  const { state: deviceState } = useDeviceState(GOAT2_ENVIRONMENT_ID);
   const ref = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
   const panelOpen = useRightPanelStore((state) => ref ? selectThreadRightPanelState(state.byThreadKey, ref).isOpen : false);
   const shown = usePreviewSessionStack((state) => isPreviewStackShown(state, threadId));
@@ -602,6 +659,19 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       }
       return;
     }
+    if (card.kind === "device") {
+      const targetThreadId = card.threadId || threadId;
+      if (targetThreadId && card.deviceId) {
+        const cardRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(targetThreadId));
+        useRightPanelStore.getState().openDevice(cardRef, {
+          hostId: card.deviceHostId ?? "local",
+          deviceId: card.deviceId,
+          platform: card.devicePlatform ?? "ios",
+          name: card.target,
+        });
+      }
+      return;
+    }
     if (!client || card.kind !== "desktop") return;
     const threadView = card.threadId ? client.getSnapshot().state.threads[card.threadId] : undefined;
     const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff");
@@ -649,6 +719,14 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       }
       return;
     }
+    if (card?.kind === "device") {
+      if (card.devicePhysical && card.deviceId) {
+        void Promise.resolve(
+          devicePhysicalResume({ udid: card.deviceId }, GOAT2_ENVIRONMENT_ID),
+        ).catch(reportResumeError);
+      }
+      return;
+    }
     const targetThreadId = card?.threadId ?? threadId;
     if (targetThreadId) {
       for (const tabId of explicitTakeoverTabIdsForThread(targetThreadId)) {
@@ -659,8 +737,16 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
     if (!client) return;
     void Promise.resolve(client.resumeComputerUse()).catch(reportResumeError);
   };
-  const desktopActive = hostDesktopActive ?? (!stopped && cards.some((card) => card.kind === "desktop" && card.status !== "stopped"));
-  const selectedCards = threadId ? cards.filter((card) => card.threadId === threadId) : cards;
+  const deviceCards = deviceSessionsToPreviewCards({
+    state: deviceState,
+    threadTitleById: (id) => client?.getSnapshot().state.cards[id]?.title ?? t("inbox.untitledThread"),
+  });
+  const combinedCards = [
+    ...cards,
+    ...deviceCards.filter((dc) => !cards.some((existing) => existing.id === dc.id)),
+  ];
+  const desktopActive = hostDesktopActive ?? (!stopped && combinedCards.some((card) => card.kind === "desktop" && card.status !== "stopped"));
+  const selectedCards = threadId ? combinedCards.filter((card) => card.threadId === threadId) : combinedCards;
   const dockedHidden = panelOpen || !shown;
   return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={dockedHidden} allowNarrow={allowNarrow}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} dockedHidden={dockedHidden} stopped={stopped} onStop={stopCard} onTakeOver={takeOver} onResume={resumeSession} /></PreviewSessionStackSurface>;
 }

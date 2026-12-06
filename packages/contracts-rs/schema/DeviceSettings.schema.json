@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Policy settings for mobile and physical device automation (`Settings -> Devices`).\n\nApps are allowed by default once agent control is enabled so hands-free workflows work\nuninterrupted; blocking sensitive banking, wallet, and password apps is strictly opt-in\n(`block_sensitive_apps == false` by default).",
+  "properties": {
+    "blockSensitiveApps": {
+      "default": false,
+      "description": "Opt-in guard that blocks sensitive banking, wallet, and password apps during device\nautomation. Defaults to `false` so apps are allowed by default unless opted in.",
+      "type": "boolean"
+    }
+  },
+  "title": "DeviceSettings",
+  "type": "object"
+}

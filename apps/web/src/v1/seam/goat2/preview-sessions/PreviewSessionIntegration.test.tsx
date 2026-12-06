@@ -17,11 +17,12 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
 import { reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../browser/personHold.ts";
 import { toastManager } from "../../../components/ui/toast";
+import { resetDeviceStateStoreForTests } from "../../state/device.ts";
 
 vi.mock("../../assets/assetUrls.ts", () => ({ useAssetUrls: (_env: unknown, resources: unknown[]) => resources.map(() => "https://example.test/screen.png"), useAssetUrlState: () => ({ _tag: "Failure" }) }));
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let unmount: (() => void) | undefined;
-afterEach(() => { unmount?.(); unmount = undefined; vi.restoreAllMocks(); });
+afterEach(() => { unmount?.(); unmount = undefined; resetDeviceStateStoreForTests(); vi.restoreAllMocks(); });
 
 it("shows an agent-opened browser card without opening the panel, and removes it on close", async () => {
   const state = emptyState();
@@ -516,4 +517,161 @@ it("BR-PAUSE-02: browser Take over sets sticky takeover, flips to Resume, and Re
     requestId: "ho-1",
     outcome: "accept",
   });
+});
+
+it("resumes a paused physical device card via devicePhysicalResume without calling desktop resumeComputerUse, and keeps working phones active during desktop stop", async () => {
+  const prevFetch = globalThis.fetch;
+  const prevHost = window.goat2Host;
+  window.goat2Host = { wsUrl: "ws://127.0.0.1:49201/ws", token: "bearer" };
+  const resumeRequests: string[] = [];
+  let failResume = false;
+  const deviceStatePayload = {
+    hosts: [],
+    hostStatus: "ready",
+    hostStatuses: {},
+    devices: [
+      {
+        hostId: "local",
+        id: "00008130-PAUSED",
+        platform: "ios",
+        name: "Paused iPhone",
+        version: "iOS 27.0",
+        booted: true,
+        physical: true,
+        paused: true,
+      },
+      {
+        hostId: "local",
+        id: "00008130-WORKING",
+        platform: "ios",
+        name: "Working iPhone",
+        version: "iOS 27.0",
+        booted: true,
+        physical: true,
+        paused: false,
+      },
+    ],
+    sessions: [
+      {
+        threadId: "t-phone",
+        hostId: "local",
+        deviceId: "00008130-PAUSED",
+        platform: "ios",
+        openedAt: "2026-12-06T00:00:00Z",
+      },
+      {
+        threadId: "t-phone",
+        hostId: "local",
+        deviceId: "00008130-WORKING",
+        platform: "ios",
+        openedAt: "2026-12-06T00:00:01Z",
+      },
+    ],
+    onboardingCompleted: true,
+    agentAccessEnabled: true,
+    hubBasePath: "/api/device-hub",
+    revision: 1,
+  };
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/api/device/state")) {
+      return Response.json(deviceStatePayload);
+    }
+    if (url.includes("/api/device/physical-ios/") && url.endsWith("/resume") && init?.method === "POST") {
+      resumeRequests.push(url);
+      if (failResume) {
+        return new Response(JSON.stringify({ message: "Device bridge disconnected" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return Response.json({ ok: true });
+    }
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+
+  const toastSpy = vi.spyOn(toastManager, "add").mockImplementation(() => "toast-id");
+  const resumeComputerUse = vi.fn().mockResolvedValue({ ok: true });
+  const state = emptyState();
+  state.cards["t-phone"] = {
+    ...thread_card__example,
+    id: "t-phone",
+    title: "Mobile checkout",
+    activeRunId: "run-phone",
+    status: "running",
+    archivedAt: null,
+    fenced: null,
+    machine: null,
+  } as never;
+  const snapshot = { state, connection: "open", computerUseState: { emergencyStopped: true } };
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    watchThread: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+    command: vi.fn().mockResolvedValue({ ok: true }),
+    stopComputerUse: vi.fn().mockResolvedValue({ ok: true }),
+    resumeComputerUse,
+  };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  unmount = () => {
+    act(() => root.unmount());
+    container.remove();
+    globalThis.fetch = prevFetch;
+    window.goat2Host = prevHost;
+  };
+
+  await act(async () =>
+    root.render(
+      <HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+        <PreviewSessionStack threadId="t-phone" onOpenThread={() => {}} />
+      </HostProvider>,
+    ),
+  );
+
+  const pausedCard = await vi.waitFor(() => {
+    const found = container.querySelector<HTMLElement>('article[aria-label="Paused iPhone: Paused"]');
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  // Working phone is NOT conflated into paused even while desktop CUA emergencyStopped === true.
+  const workingCard = container.querySelector<HTMLElement>('article[aria-label="Working iPhone: Working"]');
+  expect(workingCard).not.toBeNull();
+  expect(workingCard?.querySelector('[aria-label="Open"]')).not.toBeNull();
+  expect(workingCard?.querySelector('[aria-label="Resume"]')).toBeNull();
+
+  // Clicking Resume on the paused physical phone calls devicePhysicalResume, NOT desktop resumeComputerUse.
+  const resumeBtn = pausedCard.querySelector<HTMLButtonElement>('[aria-label="Resume"]');
+  expect(resumeBtn).not.toBeNull();
+  await act(async () => {
+    resumeBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await vi.waitFor(() => {
+    expect(resumeRequests).toHaveLength(1);
+    expect(resumeRequests[0]).toContain("/api/device/physical-ios/00008130-PAUSED/resume");
+  });
+  expect(resumeComputerUse).not.toHaveBeenCalled();
+
+  // Surfacing physical device resume failure via toastManager (never silently swallowed).
+  failResume = true;
+  await act(async () => {
+    resumeBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await vi.waitFor(() => {
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "error",
+        description: expect.stringContaining("Device bridge disconnected"),
+      }),
+    );
+  });
+  expect(resumeComputerUse).not.toHaveBeenCalled();
 });

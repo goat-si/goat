@@ -50,6 +50,20 @@ pub enum SourceControlWritingStyle {
     Custom,
 }
 
+/// Policy settings for mobile and physical device automation (`Settings -> Devices`).
+///
+/// Apps are allowed by default once agent control is enabled so hands-free workflows work
+/// uninterrupted; blocking sensitive banking, wallet, and password apps is strictly opt-in
+/// (`block_sensitive_apps == false` by default).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSettings {
+    /// Opt-in guard that blocks sensitive banking, wallet, and password apps during device
+    /// automation. Defaults to `false` so apps are allowed by default unless opted in.
+    #[serde(default)]
+    pub block_sensitive_apps: bool,
+}
+
 /// Settings the host applies. Each field has a default, so a file written by an older build reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -574,5 +588,23 @@ mod tests {
         assert!(json.contains("\"cliProxyEndpoint\":\"http://127.0.0.1:8317\""));
         let back: HostSettingsFile = serde_json::from_str(&json).expect("round-trip settings");
         assert_eq!(back, file);
+    }
+
+    #[test]
+    fn device_settings_block_sensitive_apps_defaults_false() {
+        assert!(!DeviceSettings::default().block_sensitive_apps);
+        let decoded: DeviceSettings = serde_json::from_str("{}").expect("empty object decodes");
+        assert!(!decoded.block_sensitive_apps);
+    }
+
+    #[test]
+    fn device_settings_block_sensitive_apps_round_trips_camel_case() {
+        let opted_in = DeviceSettings {
+            block_sensitive_apps: true,
+        };
+        let encoded = serde_json::to_string(&opted_in).expect("serialize");
+        assert_eq!(encoded, r#"{"blockSensitiveApps":true}"#);
+        let decoded: DeviceSettings = serde_json::from_str(&encoded).expect("deserialize");
+        assert_eq!(decoded, opted_in);
     }
 }

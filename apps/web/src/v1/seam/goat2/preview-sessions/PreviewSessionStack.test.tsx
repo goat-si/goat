@@ -8,6 +8,7 @@ vi.mock("../browser/localMachineName", () => ({ useLocalMachineName: () => local
 
 import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
 import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
+import { DEVICE_CARD_EXPANDED_WIDTH, DEVICE_CARD_WIDTH_PX, deviceSessionsToPreviewCards } from "./DevicePreviewCard.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { useEscEmergencyStop } from "../cua/ComputerUseEscStopNotice.tsx";
 
@@ -354,4 +355,167 @@ it("isolates pinned cards per thread in previewSessionStackStore and restores pe
   await act(async () => {
     usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {}, pinned: {}, narrow: false });
   });
+});
+
+it("renders portrait phone mini-popup cards (156px, 9:16), forwards wheel scroll via non-passive shield, and wires Stop/Open/Resume", async () => {
+  const deviceCard: PreviewCard = {
+    id: "device-ios-1",
+    threadId: "t-phone",
+    target: "iPhone 18 Pro",
+    thread: "Mobile checkout",
+    status: "working",
+    kind: "device",
+    deviceId: "00008130-IOS",
+    deviceHostId: "local",
+    devicePlatform: "ios",
+    devicePhysical: true,
+    image: "https://example.test/phone-frame.png",
+  };
+  const onStop = vi.fn();
+  const onTakeOver = vi.fn();
+  const onResume = vi.fn();
+
+  document.body.append(container);
+  try {
+    await act(async () =>
+      root.render(
+        <PreviewSessionCards
+          cards={[deviceCard]}
+          stopped={false}
+          onStop={onStop}
+          onTakeOver={onTakeOver}
+          onResume={onResume}
+        />,
+      ),
+    );
+
+    const article = container.querySelector<HTMLElement>('article[data-card-kind="device"]')!;
+    expect(article).not.toBeNull();
+    expect(article.getAttribute("data-card-orientation")).toBe("portrait");
+    expect(article.style.width).toBe(`${DEVICE_CARD_WIDTH_PX}px`);
+    expect(article.querySelector('[data-card-app-icon="device"]')).not.toBeNull();
+    expect(article.querySelector("img")?.getAttribute("src")).toBe("https://example.test/phone-frame.png");
+    expect(article.innerHTML).toContain("aspect-[9/16]");
+
+    // Non-passive wheel shield prevents default and forwards deltas to the stack scroll container.
+    const scroller = container.querySelector<HTMLElement>("[data-agent-cards-scroll]")!;
+    const scrollBySpy = vi.fn();
+    scroller.scrollBy = scrollBySpy;
+    const shield = article.querySelector<HTMLElement>("[data-device-card-shield]")!;
+    expect(shield).not.toBeNull();
+    const wheel = new WheelEvent("wheel", { deltaX: 4, deltaY: 32, bubbles: true, cancelable: true });
+    act(() => {
+      shield.dispatchEvent(wheel);
+    });
+    expect(wheel.defaultPrevented).toBe(true);
+    expect(scrollBySpy).toHaveBeenCalledWith({ left: 4, top: 32 });
+
+    // Clicking the shield focuses/opens the device surface.
+    await act(async () => shield.click());
+    expect(onTakeOver).toHaveBeenCalledWith(deviceCard);
+
+    // Open & Stop corner controls work independently; Expand grows cleanly to portrait expanded width.
+    onTakeOver.mockClear();
+    await act(async () => article.querySelector<HTMLButtonElement>('[aria-label="Open"]')?.click());
+    expect(onTakeOver).toHaveBeenCalledWith(deviceCard);
+    await act(async () => article.querySelector<HTMLButtonElement>('[aria-label="Stop"]')?.click());
+    expect(onStop).toHaveBeenCalledWith(deviceCard);
+    await act(async () => article.querySelector<HTMLButtonElement>('[aria-label="Expand"]')?.click());
+    expect(article.getAttribute("data-expanded")).toBe("true");
+    expect(article.style.width).toBe(DEVICE_CARD_EXPANDED_WIDTH);
+
+    // Desktop CUA emergency stop does not conflate into device pause; working device stays Working with Open.
+    await act(async () =>
+      root.render(
+        <PreviewSessionCards
+          cards={[deviceCard]}
+          stopped={true}
+          onStop={onStop}
+          onTakeOver={onTakeOver}
+          onResume={onResume}
+        />,
+      ),
+    );
+    const workingDuringDesktopStop = container.querySelector<HTMLElement>('article[data-card-kind="device"]')!;
+    expect(workingDuringDesktopStop.getAttribute("aria-label")).toBe("iPhone 18 Pro: Working");
+    expect(workingDuringDesktopStop.querySelector('[aria-label="Open"]')).not.toBeNull();
+    expect(workingDuringDesktopStop.querySelector('[aria-label="Resume"]')).toBeNull();
+
+    // Remote device card forwards isRemote to DeviceSessionInfoButton (corner indicator dot).
+    await act(async () =>
+      root.render(
+        <PreviewSessionCards
+          cards={[{ ...deviceCard, deviceHostId: "mac-studio" }]}
+          stopped={false}
+          onStop={onStop}
+          onTakeOver={onTakeOver}
+          onResume={onResume}
+        />,
+      ),
+    );
+    const remoteInfoBtn = container.querySelector<HTMLButtonElement>('[data-card-session-info="device"]')!;
+    expect(remoteInfoBtn).not.toBeNull();
+    expect(remoteInfoBtn.querySelector("[data-browser-engine-remote-dot]")).not.toBeNull();
+
+    // Paused device card offers Resume instead of Open.
+    await act(async () =>
+      root.render(
+        <PreviewSessionCards
+          cards={[{ ...deviceCard, status: "paused" }]}
+          stopped={false}
+          onStop={onStop}
+          onTakeOver={onTakeOver}
+          onResume={onResume}
+        />,
+      ),
+    );
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Resume"]')?.click());
+    expect(onResume).toHaveBeenCalledTimes(1);
+
+    // DeviceSession -> PreviewCard mapper preserves platform, physical flag, and device-owned pause state.
+    const mapped = deviceSessionsToPreviewCards({
+      threadTitleById: () => "Mobile checkout",
+      state: {
+        hosts: [],
+        hostStatus: "ready",
+        hostStatuses: {},
+        devices: [
+          {
+            hostId: "local",
+            id: "00008130-IOS",
+            platform: "ios",
+            name: "Jun iPhone",
+            version: "iOS 27.0",
+            booted: true,
+            physical: true,
+          },
+        ],
+        sessions: [
+          {
+            threadId: "t-phone" as never,
+            hostId: "local" as never,
+            deviceId: "00008130-IOS" as never,
+            platform: "ios",
+            openedAt: "2026-12-06T00:00:00Z",
+          },
+        ],
+        onboardingCompleted: true,
+        agentAccessEnabled: true,
+        hubBasePath: "/api/device-hub",
+        revision: 1,
+      },
+    });
+    expect(mapped).toHaveLength(1);
+    expect(mapped[0]).toMatchObject({
+      kind: "device",
+      target: "Jun iPhone",
+      thread: "Mobile checkout",
+      deviceId: "00008130-IOS",
+      devicePlatform: "ios",
+      devicePhysical: true,
+      status: "working",
+    });
+  } finally {
+    container.remove();
+  }
 });
