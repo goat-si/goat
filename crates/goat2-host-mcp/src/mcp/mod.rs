@@ -19,6 +19,7 @@ use rmcp::{
     },
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{Mutex, watch};
 
@@ -64,6 +65,17 @@ const CALL_ARG_KEYS: &[&str] = &[
     "args",
     "arguments",
     "input",
+];
+
+// Forge PR reads contain contributor text and check output; terminal reads contain process
+// output; workspace reads/searches contain repository content that may come from outside parties.
+const UNTRUSTED_OUTPUT_PATHS: &[&str] = &[
+    "pull_request.read",
+    "pull_request.activity",
+    "pull_request.checks",
+    "terminal.read",
+    "workspace.read",
+    "workspace.search",
 ];
 
 fn is_meta_path(path: &str) -> bool {
@@ -3815,6 +3827,20 @@ impl ServerHandler for CircuitGuardedService {
                 token,
             });
         let path = entry(req.name.as_ref()).and_then(|e| e["path"].as_str());
+        let framing_target = if path == Some("surface.call") {
+            resolve_call_args(&args).ok().and_then(|(p, a)| {
+                entry(&p)
+                    .and_then(|e| e["path"].as_str())
+                    .map(|canonical| (canonical.to_owned(), a))
+            })
+        } else {
+            path.map(|p| (p.to_owned(), args.clone()))
+        };
+        let tier = grant
+            .model_id
+            .as_deref()
+            .map(goat2_host_ports::untrusted::classify_model_trust_tier)
+            .unwrap_or(goat2_host_ports::untrusted::ModelTrustTier::LowerCapability);
         let is_turn_diff = path == Some("thread.turn_diff")
             || (path == Some("surface.call")
                 && resolve_call_args(&args).is_ok_and(|(path, _)| {
@@ -3923,7 +3949,30 @@ impl ServerHandler for CircuitGuardedService {
         if is_host_status {
             outbound::compact_host_status(&mut result, max_bytes);
         }
-        Ok(tool_result_with_policy(result, max_bytes, is_write)?.into())
+        let frame = result.is_ok()
+            && framing_target
+                .as_ref()
+                .is_some_and(|(p, _)| UNTRUSTED_OUTPUT_PATHS.contains(&p.as_str()));
+        let mut output = tool_result_with_policy(result, max_bytes, is_write)?;
+        if frame {
+            let (target, args) = framing_target.expect("checked framing target");
+            let mut hash = Sha256::new();
+            hash.update(target.as_bytes());
+            hash.update([0]);
+            hash.update(args.to_string().as_bytes());
+            let call_id = format!("{:x}", hash.finalize());
+            for content in &mut output.content {
+                if let rmcp::model::ContentBlock::Text(text) = content {
+                    text.text = goat2_host_ports::untrusted::frame_untrusted_tool_output(
+                        &call_id,
+                        &target,
+                        &[goat2_host_ports::untrusted::UntrustedPart::Json(&text.text)],
+                        tier,
+                    );
+                }
+            }
+        }
+        Ok(output.into())
     }
 }
 

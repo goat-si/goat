@@ -550,6 +550,7 @@ impl McpHost for Fake {
                     thread_id: ThreadId::from(token),
                     process_generation: 1,
                     host_generation: 1,
+                    model_id: None,
                     screen_capable: token != "untrusted",
                     driver_kind,
                     provider_instance_id: (token == "antigravity")
@@ -1330,6 +1331,13 @@ async fn call(url: &str, token: &str, name: &str, args: Value) -> Value {
     .await;
     let result = &r["result"];
     let text = result["content"][0]["text"].as_str().unwrap();
+    if text.starts_with("<untrusted_tool_output_") {
+        let value = result["structuredContent"].clone();
+        assert_eq!(value["status"], "ok", "{result}");
+        assert!(text.contains("</untrusted_tool_output_"), "{text}");
+        assert_eq!(result["isError"], false);
+        return value;
+    }
     let value: Value = serde_json::from_str(text).unwrap();
     if text.len() <= super::STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES {
         assert_eq!(result["structuredContent"], value);
@@ -1341,6 +1349,27 @@ async fn call(url: &str, token: &str, name: &str, args: Value) -> Value {
     }
     assert_eq!(result["isError"], value["status"] == "error");
     value
+}
+
+#[tokio::test]
+async fn external_read_text_is_framed_but_receipts_and_structured_values_are_not() {
+    let (url, _) = serve().await;
+    let request =
+        json!({"name":"goat_call", "arguments":{"path":"workspace.read", "args":{"path":"a"}}});
+    let one = rpc(&url, "good", "tools/call", request.clone()).await;
+    let two = rpc(&url, "good", "tools/call", request).await;
+    let result = &one["result"];
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("<untrusted_tool_output_"), "{text}");
+    assert!(text.contains("[SECURITY NOTICE:"));
+    assert_eq!(result["structuredContent"]["status"], "ok");
+    assert_eq!(
+        result["content"][0]["text"],
+        two["result"]["content"][0]["text"]
+    );
+    let receipt = rpc(&url, "good", "tools/call", json!({"name":"goat_call", "arguments":{"path":"thread.status", "args":{"threadId":"child"}}})).await;
+    let text = receipt["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!text.starts_with("<untrusted_tool_output_"), "{text}");
 }
 #[tokio::test]
 async fn thread_turn_diff_direct_and_call_use_driver_budget() {

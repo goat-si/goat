@@ -387,6 +387,7 @@ mod tests {
             thread_id: ThreadId::new(thread),
             process_generation: pgen,
             host_generation: 1,
+            model_id: None,
             screen_capable: true,
             driver_kind: driver.map(str::to_owned),
             provider_instance_id: driver.map(str::to_owned),
