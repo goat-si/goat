@@ -198,6 +198,42 @@ func dialWithCache(t *testing.T, c *DirectAddrCache, phone *Identity, nodeID, no
 	return s, node
 }
 
+func TestFetchedRelaysPersistAndJoinNextDial(t *testing.T) {
+	phone, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, pub := cacheNode(t, "10.0.0.7:47021")
+	cache := NewDirectAddrCache(filepath.Join(t.TempDir(), "direct.json"))
+	cache.fetchAnswer = func(*Identity, *Node, int) ([]string, []string, error) {
+		return []string{"ws://10.0.0.7:47021"}, []string{"https://pen-relay.pos090001.workers.dev"}, nil
+	}
+	cache.Observe(phone, node, "relay", 0)
+	cache.wait()
+	again := NewDirectAddrCache(cache.path)
+	got := again.RelayHints(node.nodeID, pub)
+	if got != "https://pen-relay.pos090001.workers.dev" {
+		t.Fatalf("reloaded relays = %q", got)
+	}
+	next, err := NodeFromHints(node.nodeID, pub, "", got+"\nhttps://goat2-pen-relay.pos090001.workers.dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, paths := next.paths()
+	if len(paths) != 2 || paths[0] != got {
+		t.Fatalf("next dial relays = %v", paths)
+	}
+	cache.now = func() time.Time { return time.Now().Add(time.Minute) }
+	cache.fetchAnswer = func(*Identity, *Node, int) ([]string, []string, error) {
+		return nil, []string{"https://evil.example"}, nil
+	}
+	cache.Observe(phone, node, "relay", 0)
+	cache.wait()
+	if got := NewDirectAddrCache(cache.path).RelayHints(node.nodeID, pub); got != "https://pen-relay.pos090001.workers.dev" {
+		t.Fatalf("invalid answer cleared relays: %q", got)
+	}
+}
+
 // (1) A Mac host whose mDNS cannot reach the LAN: the phone's first connection goes over the relay, the node tells the
 // phone its direct candidates on that authenticated session's node, and the second connection is direct.
 func TestAPhonePairedToANodeWithoutMDNSDialsDirectlyOnTheSecondConnection(t *testing.T) {

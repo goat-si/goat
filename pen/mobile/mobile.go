@@ -291,6 +291,13 @@ func (n *Node) DirectAddrs() string {
 	return strings.Join(n.direct, "\n")
 }
 
+// Relays returns the relay URLs a dial to the node races, one per line, in race order.
+func (n *Node) Relays() string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return strings.Join(n.relays, "\n")
+}
+
 func (n *Node) paths() (direct, relayURLs []string) {
 	n.mu.RLock()
 	if len(n.direct) > 0 {

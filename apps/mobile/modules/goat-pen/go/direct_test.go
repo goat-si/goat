@@ -48,3 +48,44 @@ func TestNodeWithDirectHintsMergesTheCacheAndForgetDropsIt(t *testing.T) {
 		t.Fatalf("the cache file outlived its last entry: %v", err)
 	}
 }
+
+// A host that moved relays told this phone its current ones (contract "Relay refresh", v1.11): the next dial target
+// races them first, keeps the pairing QR's relays after them, and names each relay once.
+func TestNodeWithDirectHintsRacesTheRelaysTheNodeToldThePhoneFirst(t *testing.T) {
+	node, err := mobile.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nid, pub := strings.Repeat("c", 26), node.NoisePub()
+	path := filepath.Join(t.TempDir(), "direct.json")
+	file, _ := json.Marshal(map[string]any{"v": 1, "nodes": []map[string]any{{
+		"node": nid, "key": pub, "addrs": []string{}, "at": time.Now().UnixMilli(),
+		"relays": []string{"https://goat2-pen-relay.pos090001.workers.dev", "https://158-180-76-7.sslip.io"},
+	}}})
+	if err := os.WriteFile(path, file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	SetDirectAddrCacheFile(path)
+	t.Cleanup(func() { SetDirectAddrCacheFile("") })
+
+	n, err := NodeWithDirectHints(nid, pub, "", "https://pen-relay.pos090001.workers.dev\nhttps://158-180-76-7.sslip.io/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "https://goat2-pen-relay.pos090001.workers.dev\nhttps://158-180-76-7.sslip.io\nhttps://pen-relay.pos090001.workers.dev"
+	if got := n.Relays(); got != want {
+		t.Fatalf("Relays() = %q, want %q", got, want)
+	}
+	// Another key under the same node id (a re-paired machine) gets none of them.
+	other, err := mobile.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err = NodeWithDirectHints(nid, other.NoisePub(), "", "https://pen-relay.pos090001.workers.dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := n.Relays(); got != "https://pen-relay.pos090001.workers.dev" {
+		t.Fatalf("another key's Relays() = %q", got)
+	}
+}

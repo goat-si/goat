@@ -22,8 +22,9 @@ const MaxRecord = 1024
 
 // answer is the record's JSON line. A receiver ignores unknown members.
 type answer struct {
-	V     int      `json:"v"`
-	Addrs []string `json:"addrs"`
+	V      int      `json:"v"`
+	Addrs  []string `json:"addrs"`
+	Relays []string `json:"relays,omitempty"`
 }
 
 // incoming is answer as read: addrs must be present and an array (a missing or null list is malformed, not empty).
@@ -44,6 +45,11 @@ func ValidAddr(s string) bool {
 
 // Encode renders the answer record: one JSON line with every address canonical, at most MaxAddrs of them.
 func Encode(addrs []string) ([]byte, error) {
+	return EncodeWithRelays(addrs, nil)
+}
+
+// EncodeWithRelays drops trailing relays until the entire line fits older receivers' bound.
+func EncodeWithRelays(addrs, relays []string) ([]byte, error) {
 	if len(addrs) > MaxAddrs {
 		return nil, fmt.Errorf("directaddrs: %d addresses, at most %d", len(addrs), MaxAddrs)
 	}
@@ -55,15 +61,39 @@ func Encode(addrs []string) ([]byte, error) {
 	if addrs == nil {
 		addrs = []string{}
 	}
-	b, err := json.Marshal(answer{V: 1, Addrs: addrs})
+	b, err := json.Marshal(answer{V: 1, Addrs: addrs, Relays: relays})
 	if err != nil {
 		return nil, err
+	}
+	for len(b)+1 > MaxRecord && len(relays) > 0 {
+		relays = relays[:len(relays)-1]
+		b, err = json.Marshal(answer{V: 1, Addrs: addrs, Relays: relays})
+		if err != nil {
+			return nil, err
+		}
 	}
 	b = append(b, '\n')
 	if len(b) > MaxRecord {
 		return nil, errors.New("directaddrs: answer over the record bound")
 	}
 	return b, nil
+}
+
+// DecodeWithRelays accepts old answers and ignores malformed optional relay members.
+func DecodeWithRelays(rec []byte) ([]string, []string, error) {
+	addrs, err := Decode(rec)
+	if err != nil {
+		return nil, nil, err
+	}
+	var a struct {
+		Relays json.RawMessage `json:"relays"`
+	}
+	_ = json.Unmarshal(rec, &a)
+	var relays []string
+	if json.Unmarshal(a.Relays, &relays) != nil {
+		relays = nil
+	}
+	return addrs, relays, nil
 }
 
 // Decode reads an answer record. It refuses a record over MaxRecord, anything but one JSON line ending in LF, v other

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/goat-si/goat/apps/pen/internal/state"
+	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
 //go:embed release.txt
@@ -26,6 +27,36 @@ func List() []string {
 		return Parse(dev)
 	}
 	return Parse(release)
+}
+
+// Allowed returns the offered relays that are on this build's list (List), each once, in offered order and spelled as
+// the list spells them (the pairing QR's form, so a phone compares them with its saved relays as plain text). An
+// offered relay matches a listed one with the same origin when it is written as that origin or its https form, with at
+// most a trailing slash; anything else (a path, a query, another port) is dropped.
+func Allowed(offered []string) []string {
+	listed := map[string]string{}
+	for _, s := range List() {
+		if origin, err := wire.RelayOrigin(s); err == nil {
+			listed[origin] = s
+		}
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range offered {
+		origin, err := wire.RelayOrigin(s)
+		if err != nil {
+			continue
+		}
+		https := "https://" + strings.TrimPrefix(origin, "wss://")
+		if t := strings.TrimSuffix(s, "/"); t != origin && t != https {
+			continue
+		}
+		if l, ok := listed[origin]; ok && !seen[origin] {
+			seen[origin] = true
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // Parse reads a relay list file: one URL per line, blank lines and # comments skipped.

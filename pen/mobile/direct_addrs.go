@@ -13,6 +13,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/directaddrs"
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
+	"github.com/goat-si/goat/apps/pen/internal/relays"
 	"github.com/goat-si/goat/apps/pen/internal/session"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
@@ -43,6 +44,11 @@ func FetchDirectAddrs(id *Identity, node *Node, timeoutMs int) (string, error) {
 }
 
 func fetchDirectAddrs(id *Identity, node *Node, timeoutMs int) ([]string, error) {
+	addrs, _, err := fetchDirectAnswer(id, node, timeoutMs)
+	return addrs, err
+}
+
+func fetchDirectAnswer(id *Identity, node *Node, timeoutMs int) ([]string, []string, error) {
 	if timeoutMs <= 0 {
 		timeoutMs = directFetchTimeoutMs
 	}
@@ -50,16 +56,16 @@ func fetchDirectAddrs(id *Identity, node *Node, timeoutMs int) ([]string, error)
 	defer cancel()
 	sec, _, err := openSecure(ctx, id, node, session.KindSession, nil, session.Payload{V: 1, Stream: directaddrs.Stream})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer sec.Close(wire.CodeNormal)
 	rec, err := sec.Recv(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	got, err := directaddrs.Decode(rec)
+	got, offered, err := directaddrs.DecodeWithRelays(rec)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := []string{}
 	seen := map[string]bool{}
@@ -71,7 +77,7 @@ func fetchDirectAddrs(id *Identity, node *Node, timeoutMs int) ([]string, error)
 		seen[canon] = true
 		out = append(out, canon)
 	}
-	return out, nil
+	return out, relays.Allowed(offered), nil
 }
 
 // DirectAddrCache keeps, per paired node, the direct candidates the node itself told this phone (FetchDirectAddrs),
@@ -85,7 +91,8 @@ type DirectAddrCache struct {
 	path string
 	now  func() time.Time
 	// fetch asks a node (fetchDirectAddrs; tests replace it).
-	fetch func(*Identity, *Node, int) ([]string, error)
+	fetch       func(*Identity, *Node, int) ([]string, error)
+	fetchAnswer func(*Identity, *Node, int) ([]string, []string, error)
 
 	mu       sync.Mutex
 	entries  map[string]directEntry
@@ -96,10 +103,11 @@ type DirectAddrCache struct {
 }
 
 type directEntry struct {
-	Node  string   `json:"node"`
-	Key   string   `json:"key"`
-	Addrs []string `json:"addrs"`
-	At    int64    `json:"at"`
+	Node   string   `json:"node"`
+	Key    string   `json:"key"`
+	Addrs  []string `json:"addrs"`
+	Relays []string `json:"relays,omitempty"`
+	At     int64    `json:"at"`
 }
 
 type directFile struct {
@@ -111,7 +119,7 @@ type directFile struct {
 // removed when the cache becomes empty) and starts from what the file holds; a file that cannot be read starts it
 // empty, since every entry is only a hint. With an empty path it lives in memory only.
 func NewDirectAddrCache(path string) *DirectAddrCache {
-	c := &DirectAddrCache{path: path, now: time.Now, fetch: fetchDirectAddrs, entries: map[string]directEntry{},
+	c := &DirectAddrCache{path: path, now: time.Now, fetchAnswer: fetchDirectAnswer, entries: map[string]directEntry{},
 		inflight: map[string]bool{}, lastAsk: map[string]time.Time{}}
 	c.load()
 	return c
@@ -140,7 +148,8 @@ func (c *DirectAddrCache) load() {
 
 // validEntry keeps a stored entry only when every field is well formed and it is neither expired nor from the future.
 func validEntry(e directEntry, now time.Time) (directEntry, bool) {
-	if !ident.ValidNodeID(e.Node) || len(e.Addrs) == 0 || len(e.Addrs) > maxDirectCandidates {
+	e.Relays = relays.Allowed(e.Relays)
+	if !ident.ValidNodeID(e.Node) || len(e.Addrs) == 0 && len(e.Relays) == 0 || len(e.Addrs) > maxDirectCandidates {
 		return e, false
 	}
 	if _, err := ident.DecodeKey(e.Key); err != nil {
@@ -156,6 +165,35 @@ func validEntry(e directEntry, now time.Time) (directEntry, bool) {
 		}
 	}
 	return e, true
+}
+
+// RelayHints returns the authenticated, allowlisted relay hints for this node and key.
+func (c *DirectAddrCache) RelayHints(nodeID, noisePub string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.evictLocked() {
+		c.saveLocked()
+	}
+	e, ok := c.entries[nodeID]
+	if !ok || e.Key != noisePub {
+		return ""
+	}
+	return strings.Join(e.Relays, "\n")
+}
+
+// DialRelays is the relay list for a dial to the node: the relays the node itself told this phone (RelayHints, contract
+// "Relay refresh") first, then saved (newline-separated, the pairing QR's), each once (a trailing slash ignored), so a
+// host that moved relays is raced on its current one from the start.
+func (c *DirectAddrCache) DialRelays(nodeID, noisePub, saved string) string {
+	var out []string
+	seen := map[string]bool{}
+	for _, u := range append(parseLines(c.RelayHints(nodeID, noisePub)), parseLines(saved)...) {
+		if k := strings.TrimRight(u, "/"); !seen[k] {
+			seen[k] = true
+			out = append(out, u)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // saveLocked writes the entries to the file (best effort: a cache that cannot be written still works in memory).
@@ -317,7 +355,12 @@ func (c *DirectAddrCache) dropRaced(epoch int64, nodeID string, raced []string) 
 	}
 	for _, a := range e.Addrs {
 		if slices.Contains(raced, a) {
-			delete(c.entries, nodeID)
+			e.Addrs = nil
+			if len(e.Relays) == 0 {
+				delete(c.entries, nodeID)
+			} else {
+				c.entries[nodeID] = e
+			}
 			c.saveLocked()
 			return true
 		}
@@ -339,7 +382,13 @@ func (c *DirectAddrCache) askLater(epoch int64, id *Identity, node *Node, key st
 	c.mu.Unlock()
 	go func() {
 		defer c.wg.Done()
-		addrs, err := c.fetch(id, node, directFetchTimeoutMs)
+		var addrs, offered []string
+		var err error
+		if c.fetch != nil {
+			addrs, err = c.fetch(id, node, directFetchTimeoutMs)
+		} else {
+			addrs, offered, err = c.fetchAnswer(id, node, directFetchTimeoutMs)
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		delete(c.inflight, node.nodeID)
@@ -347,7 +396,13 @@ func (c *DirectAddrCache) askLater(epoch int64, id *Identity, node *Node, key st
 			// No answer (an older node, a refusal, no path): the phone stays on what it has.
 			return
 		}
-		if len(addrs) == 0 {
+		offered = relays.Allowed(offered)
+		if len(offered) == 0 {
+			if old, ok := c.entries[node.nodeID]; ok && old.Key == key {
+				offered = old.Relays
+			}
+		}
+		if len(addrs) == 0 && len(offered) == 0 {
 			if _, ok := c.entries[node.nodeID]; ok {
 				delete(c.entries, node.nodeID)
 				c.saveLocked()
@@ -357,7 +412,7 @@ func (c *DirectAddrCache) askLater(epoch int64, id *Identity, node *Node, key st
 		if len(addrs) > maxDirectCandidates {
 			addrs = addrs[:maxDirectCandidates]
 		}
-		c.entries[node.nodeID] = directEntry{Node: node.nodeID, Key: key, Addrs: addrs, At: c.now().UnixMilli()}
+		c.entries[node.nodeID] = directEntry{Node: node.nodeID, Key: key, Addrs: addrs, Relays: offered, At: c.now().UnixMilli()}
 		c.evictLocked()
 		c.saveLocked()
 	}()

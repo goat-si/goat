@@ -56,3 +56,31 @@ func TestAnAnswerRoundTripsAndBadOnesAreRefusedWhole(t *testing.T) {
 		t.Fatal("Encode took an address without a port")
 	}
 }
+
+func TestRelayAnswersStayCompatibleAndBounded(t *testing.T) {
+	addrs := []string{"10.0.0.2:47021"}
+	relays := []string{"https://a.example", "https://b.example"}
+	b, err := EncodeWithRelays(addrs, relays)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, got, err := DecodeWithRelays(b)
+	if err != nil || strings.Join(got, ",") != strings.Join(relays, ",") {
+		t.Fatalf("relays = %v, %v", got, err)
+	}
+	old, _ := Encode(addrs)
+	_, got, err = DecodeWithRelays(old)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("old answer = %v, %v", got, err)
+	}
+	for i := 0; i < 100; i++ {
+		relays = append(relays, fmt.Sprintf("https://relay-%03d.example", i))
+	}
+	b, err = EncodeWithRelays(addrs, relays)
+	if err != nil || len(b) > MaxRecord {
+		t.Fatalf("record length %d: %v", len(b), err)
+	}
+	if _, err := Decode(b); err != nil {
+		t.Fatalf("old decoder: %v", err)
+	}
+}
