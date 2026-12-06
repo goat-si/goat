@@ -32,7 +32,8 @@ pub enum PromiseCheck {
 
 static SHIELD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?ms)```.*?```|`[^`\n]*`|^\s*>[^\n]*").unwrap());
-static SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?;]\s+|\n|[。！？]").unwrap());
+static SPLIT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)[.!?;]\s+|\n|[。！？]|\bbut\b|하지만|그런데").unwrap());
 static OFFER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"할까요|드릴까요|볼까요|원하시면|원하면|필요하시면|말씀해 주시면").unwrap()
 });
@@ -91,6 +92,32 @@ pub fn check_unbacked_async_promise(reply_text: &str, open: OpenObligations) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unrelated_negation_does_not_shield_a_later_promise() {
+        for text in [
+            "I don't have an update yet, but I'll ping you once it finishes.",
+            "아직 모릅니다. 하지만 완료되면 알려드릴게요",
+        ] {
+            assert!(
+                matches!(
+                    check_unbacked_async_promise(text, OpenObligations::default()),
+                    PromiseCheck::UnbackedPromise { .. }
+                ),
+                "{text}"
+            );
+        }
+        for text in [
+            "I won't be able to ping you once it finishes",
+            "I can't monitor it in the background",
+        ] {
+            assert_eq!(
+                check_unbacked_async_promise(text, OpenObligations::default()),
+                PromiseCheck::Clean,
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn detects_promises_and_shields_other_text() {
