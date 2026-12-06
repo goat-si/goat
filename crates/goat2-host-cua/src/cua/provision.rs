@@ -3,9 +3,13 @@
 //! Deterministic resolution order ([provision_driver]):
 //! 1. Bundled `cua-driver(.exe)` beside `host_exe`: regular non-symlink file, every required
 //!    platform companion present as a regular non-symlink file, and `--version` matching
-//!    [super::pin::DRIVER_VERSION]. Packaged builds whose bundled driver is missing or corrupt
-//!    fail closed ([ProvisionError::PackagedDriverUnavailable]) and never execute unverified
-//!    `PATH` binaries.
+//!    [super::pin::DRIVER_VERSION]. Packaged builds whose platform bundles `cua-driver` (Windows /
+//!    macOS) fail closed ([ProvisionError::PackagedDriverUnavailable]) if missing or corrupt and
+//!    never execute unverified `PATH` binaries. Packaged Linux releases intentionally omit the
+//!    bundled driver while the Linux ABI floor stays at glibc 2.28; if a bundled Linux driver is
+//!    present it is still verified fail-closed, and if absent packaged Linux falls through to the
+//!    pinned SHA-256 verified cache (step 2) and opt-in atomic HTTPS auto-install (step 3) without
+//!    ever consulting unverified `GOAT2_CUA_DRIVER` / `PATH` overrides.
 //! 2. Verified cache `<data_dir>/cua-driver/<DRIVER_VERSION>/<platform>/`: private non-symlink
 //!    directory whose `.verified-manifest.json` matches the pinned [super::pin::Archive] SHA-256
 //!    and every required file's current SHA-256, plus `--version` matching [super::pin::DRIVER_VERSION].
@@ -1835,9 +1839,25 @@ async fn atomic_install_with_archive(
     })
 }
 
+/// Returns whether packaged release archives for `platform` bundle `cua-driver` beside `host_exe`.
+///
+/// Matches `CUA_DRIVER_BUNDLE_PLATFORMS` in `scripts/release/server-archive-layout.ts` and
+/// `.github/workflows/goat2-release.yml`: Linux packaged releases omit the bundled `cua-driver`
+/// binary to preserve the glibc 2.28 ABI floor, so packaged Linux hosts resolve the pinned driver
+/// through the SHA-256 verified cache and opt-in `GOAT2_CUA_AUTO_INSTALL=1` flow instead of
+/// unconditionally failing closed with `PackagedDriverUnavailable`.
+pub const fn platform_bundles_driver_in_package(platform: TargetPlatform) -> bool {
+    !matches!(
+        platform,
+        TargetPlatform::LinuxArm64 | TargetPlatform::LinuxX86_64
+    )
+}
+
 /// Resolves or provisions a verified `cua-driver` executable following the deterministic order:
-/// (a) bundled beside `host_exe` (packaged builds fail closed if missing/corrupt; Linux binaries
-///     inside ephemeral `/tmp/.mount_*` AppImage mounts materialize into the stable cache);
+/// (a) bundled beside `host_exe` (packaged builds whose platform bundles `cua-driver` fail closed
+///     if missing/corrupt; packaged Linux builds still verify fail-closed when a bundled driver
+///     entry exists, and fall through to step (b)/(c) when omitted from the package; Linux
+///     binaries inside ephemeral `/tmp/.mount_*` AppImage mounts materialize into the stable cache);
 /// (b) verified cache `<data_dir>/cua-driver/<DRIVER_VERSION>/<platform>/`;
 /// (c) opt-in atomic HTTPS auto-install from [pin::Archive] (self-healing corrupt caches).
 pub async fn provision_driver(
@@ -1850,32 +1870,39 @@ pub async fn provision_driver(
     {
         let bundled_exe = bin_dir.join(request.platform.driver_file_name());
         if request.packaged {
-            if !is_regular_non_symlink_file(&bundled_exe) {
-                return Err(ProvisionError::PackagedDriverUnavailable(format!(
-                    "expected regular bundled {} beside {}; reinstall a complete GOAT 2 build",
-                    request.platform.driver_file_name(),
-                    host_exe.display()
-                )));
+            let bundled_entry_present = std::fs::symlink_metadata(&bundled_exe).is_ok();
+            if !bundled_entry_present && !platform_bundles_driver_in_package(request.platform) {
+                // Packaged Linux releases intentionally omit `cua-driver` to keep the server core
+                // archive within the glibc 2.28 ABI floor; continue to the pinned SHA-256 verified
+                // cache and opt-in atomic HTTPS installer below (never falling back to PATH / env).
+            } else {
+                if !is_regular_non_symlink_file(&bundled_exe) {
+                    return Err(ProvisionError::PackagedDriverUnavailable(format!(
+                        "expected regular bundled {} beside {}; reinstall a complete GOAT 2 build",
+                        request.platform.driver_file_name(),
+                        host_exe.display()
+                    )));
+                }
+                let verified = verify_driver_directory(bin_dir, request.platform, ops)
+                    .await
+                    .map_err(|e| ProvisionError::PackagedDriverUnavailable(e.to_string()))?;
+                if request.platform.is_linux() && is_ephemeral_appimage_mount(bin_dir) {
+                    return materialize_bundled_to_cache(
+                        bin_dir,
+                        request.data_dir,
+                        request.platform,
+                        ops,
+                    )
+                    .await
+                    .map_err(|e| ProvisionError::PackagedDriverUnavailable(e.to_string()));
+                }
+                return Ok(ProvisionedDriver {
+                    executable: verified,
+                    root_dir: bin_dir.to_path_buf(),
+                    source: ProvisionSource::Bundled,
+                    platform: request.platform,
+                });
             }
-            let verified = verify_driver_directory(bin_dir, request.platform, ops)
-                .await
-                .map_err(|e| ProvisionError::PackagedDriverUnavailable(e.to_string()))?;
-            if request.platform.is_linux() && is_ephemeral_appimage_mount(bin_dir) {
-                return materialize_bundled_to_cache(
-                    bin_dir,
-                    request.data_dir,
-                    request.platform,
-                    ops,
-                )
-                .await
-                .map_err(|e| ProvisionError::PackagedDriverUnavailable(e.to_string()));
-            }
-            return Ok(ProvisionedDriver {
-                executable: verified,
-                root_dir: bin_dir.to_path_buf(),
-                source: ProvisionSource::Bundled,
-                platform: request.platform,
-            });
         } else if is_regular_non_symlink_file(&bundled_exe)
             && let Ok(verified) = verify_driver_directory(bin_dir, request.platform, ops).await
         {
@@ -1895,7 +1922,7 @@ pub async fn provision_driver(
                 platform: request.platform,
             });
         }
-    } else if request.packaged {
+    } else if request.packaged && platform_bundles_driver_in_package(request.platform) {
         return Err(ProvisionError::PackagedDriverUnavailable(
             "could not determine host executable directory".into(),
         ));
@@ -2620,5 +2647,107 @@ mod tests {
             || u64::MAX - 10_000,
         ));
         assert!(!preboot.exists());
+    }
+
+    #[tokio::test]
+    async fn packaged_linux_without_bundled_driver_uses_verified_cache_and_opt_in_auto_install() {
+        assert!(!platform_bundles_driver_in_package(
+            TargetPlatform::LinuxX86_64
+        ));
+        assert!(!platform_bundles_driver_in_package(
+            TargetPlatform::LinuxArm64
+        ));
+        assert!(platform_bundles_driver_in_package(
+            TargetPlatform::WindowsX86_64
+        ));
+        assert!(platform_bundles_driver_in_package(
+            TargetPlatform::WindowsArm64
+        ));
+        assert!(platform_bundles_driver_in_package(
+            TargetPlatform::DarwinUniversal
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("app/resources/bin");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let host_exe = bin_dir.join("goat2-host");
+        std::fs::write(&host_exe, b"host").unwrap();
+        assert!(is_packaged_host(&host_exe));
+
+        // 1. Packaged Linux without bundled driver and without cache returns actionable
+        //    NotProvisioned (instead of dead-end PackagedDriverUnavailable) when auto_install=false.
+        let ops = MockProvisionOps::new(b"not-valid-archive".to_vec());
+        let req = ProvisionRequest {
+            data_dir: &data_dir,
+            host_exe: Some(&host_exe),
+            platform: TargetPlatform::LinuxX86_64,
+            packaged: true,
+            auto_install: false,
+        };
+        let err = provision_driver(&req, &ops).await.unwrap_err();
+        assert!(
+            matches!(&err, ProvisionError::NotProvisioned(msg) if msg.contains(AUTO_INSTALL_ENV)),
+            "expected actionable NotProvisioned for packaged Linux without cache, got {err:?}"
+        );
+        assert_eq!(ops.download_calls.load(Ordering::SeqCst), 0);
+
+        // 2. With auto_install=true, packaged Linux reaches the pinned SHA-256 HTTPS installer
+        //    (and rejects mismatched digests before extraction).
+        let auto_req = ProvisionRequest {
+            auto_install: true,
+            ..req
+        };
+        let err = provision_driver(&auto_req, &ops).await.unwrap_err();
+        assert!(
+            matches!(err, ProvisionError::Sha256Mismatch { .. }),
+            "expected SHA-256 verification on packaged Linux auto-install, got {err:?}"
+        );
+        assert_eq!(ops.download_calls.load(Ordering::SeqCst), 1);
+
+        // 3. Once the pinned SHA-256 verified cache is populated, packaged Linux resolves it
+        //    cleanly without network activity.
+        let cache = cache_dir_for(&data_dir, TargetPlatform::LinuxX86_64);
+        std::fs::create_dir_all(&cache).unwrap();
+        seed_required_files(&cache, TargetPlatform::LinuxX86_64);
+        write_valid_manifest(&cache, TargetPlatform::LinuxX86_64);
+
+        let resolved = provision_driver(&req, &ops).await.unwrap();
+        assert_eq!(resolved.source, ProvisionSource::VerifiedCache);
+        assert_eq!(resolved.executable, cache.join("cua-driver"));
+        assert_eq!(ops.download_calls.load(Ordering::SeqCst), 1);
+
+        // 4. If a corrupt bundled Linux driver IS present beside host_exe (missing companions),
+        //    packaged Linux still fails closed with PackagedDriverUnavailable.
+        std::fs::write(bin_dir.join("cua-driver"), b"incomplete-bundle").unwrap();
+        let err = provision_driver(&req, &ops).await.unwrap_err();
+        assert!(
+            matches!(err, ProvisionError::PackagedDriverUnavailable(_)),
+            "corrupt bundled Linux driver must still fail closed: {err:?}"
+        );
+
+        // 5. Packaged Windows without bundled driver STILL fails closed even if a verified cache
+        //    exists and auto_install=true.
+        let win_bin = dir.path().join("win/resources/bin");
+        std::fs::create_dir_all(&win_bin).unwrap();
+        let win_host = win_bin.join("goat2-host.exe");
+        std::fs::write(&win_host, b"win-host").unwrap();
+        let win_cache = cache_dir_for(&data_dir, TargetPlatform::WindowsX86_64);
+        std::fs::create_dir_all(&win_cache).unwrap();
+        seed_required_files(&win_cache, TargetPlatform::WindowsX86_64);
+        write_valid_manifest(&win_cache, TargetPlatform::WindowsX86_64);
+
+        let win_req = ProvisionRequest {
+            data_dir: &data_dir,
+            host_exe: Some(&win_host),
+            platform: TargetPlatform::WindowsX86_64,
+            packaged: true,
+            auto_install: true,
+        };
+        let err = provision_driver(&win_req, &ops).await.unwrap_err();
+        assert!(
+            matches!(err, ProvisionError::PackagedDriverUnavailable(_)),
+            "packaged Windows must fail closed when bundled driver is missing: {err:?}"
+        );
     }
 }

@@ -16,12 +16,16 @@
 //! No new macOS privacy prompts are ever raised here: the helper's `frames` method uses
 //! `CGPreflightScreenCaptureAccess()` only (`Frames.swift:131`).
 
+mod driver_source;
 mod fake_source;
 mod helper_source;
 mod hub;
+mod jpeg_encode;
+mod png_to_jpeg;
 #[cfg(test)]
 mod tests;
 
+pub use driver_source::DriverFrameSource;
 pub use fake_source::{FakeE2eControlProvider, FakeE2eFrameSource};
 pub use helper_source::{HelperFrameSource, parse_helper_frame_event};
 pub use hub::{LiveFramesHub, LiveStateSignal, PreviewFrameSubscription};

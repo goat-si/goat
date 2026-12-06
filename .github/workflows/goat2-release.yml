@@ -821,8 +821,10 @@ jobs:
             --platform "$PLATFORM" --arch "$ARCH" \
             --out "$RUNNER_TEMP/server-runtime" --cache-dir "$RUNNER_TEMP/server-runtime-downloads"
 
-      # Linux skips the bundle until a glibc 2.28 cua-driver-rs build exists (CUA_DRIVER_BUNDLE_PLATFORMS in
-      # scripts/release/server-archive-layout.ts); the packager then stages no CUA files for Linux.
+      # Linux omits the bundled cua-driver from the server core archive to keep the glibc 2.28 ABI
+      # floor (CUA_DRIVER_BUNDLE_PLATFORMS in scripts/release/server-archive-layout.ts); packaged
+      # Linux hosts resolve the pinned driver via the SHA-256 verified cache and opt-in
+      # GOAT2_CUA_AUTO_INSTALL=1 atomic HTTPS provisioning in goat2-host-cua::cua::provision.
       - name: Fetch pinned cua-driver
         if: matrix.platform == 'windows'
         env:
