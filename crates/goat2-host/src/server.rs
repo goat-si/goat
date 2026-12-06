@@ -633,7 +633,7 @@ async fn start_inner(
             goat2_host_core::core::presence::system_probe(),
         );
         if host.set_doorbell(doorbell).is_err() {
-            return Err("push doorbell already installed".into());
+            return Err(String::from("push doorbell already installed").into());
         }
     }
     if real_engine {
