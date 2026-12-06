@@ -3,6 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,8 +36,17 @@ use super::{
 
 /// Upper bound on ticker sleep duration so injected clocks or external wakeups never stall long.
 const MAX_TICK_SLEEP: Duration = Duration::from_secs(5);
+/// Initial backoff delay when the ticker encounters a store error or an empty claim on a due task.
+const TICK_ERROR_BACKOFF_INITIAL: Duration = Duration::from_millis(250);
 /// Interval between periodic non-blocking SQLite vacuum + WAL checkpoint passes.
 const STORE_MAINTENANCE_INTERVAL_MS: i64 = 5 * 60 * 1000;
+
+fn next_tick_backoff(current: Option<Duration>) -> Duration {
+    match current {
+        None => TICK_ERROR_BACKOFF_INITIAL.min(MAX_TICK_SLEEP),
+        Some(prev) => prev.saturating_mul(2).min(MAX_TICK_SLEEP),
+    }
+}
 
 /// In-flight scheduled task firing tracked for recursive-create prevention and manual coalescing.
 #[derive(Debug, Clone)]
@@ -57,6 +68,8 @@ pub struct ScheduledTaskService {
     running: Arc<AtomicBool>,
     active_runs: Arc<Mutex<HashMap<String, ActiveScheduledRun>>>,
     scheduled_descendants: Arc<Mutex<HashSet<ThreadId>>>,
+    #[cfg(test)]
+    tick_claim_attempts: Arc<AtomicU64>,
 }
 
 impl ScheduledTaskService {
@@ -74,6 +87,8 @@ impl ScheduledTaskService {
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
+            #[cfg(test)]
+            tick_claim_attempts: Arc::new(AtomicU64::new(0)),
         }))
     }
 
@@ -89,6 +104,8 @@ impl ScheduledTaskService {
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
+            #[cfg(test)]
+            tick_claim_attempts: Arc::new(AtomicU64::new(0)),
         }))
     }
 
@@ -107,6 +124,16 @@ impl ScheduledTaskService {
     pub(crate) fn acquire_dispatch_guard_for_test(&self, task_id: &str) -> DispatchGuard {
         DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, task_id)
             .expect("dispatch guard should be available in test")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tick_claim_attempts_for_test(&self) -> u64 {
+        self.tick_claim_attempts.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_tick_claim_attempts_for_test(&self) {
+        self.tick_claim_attempts.store(0, Ordering::SeqCst);
     }
 
     /// Mark a child or launched thread spawned during a scheduled task run so it cannot bypass
@@ -1222,6 +1249,7 @@ nothing_to_do: None,
 
     async fn ticker_loop(self: Arc<Self>, host: Host) {
         let mut last_maintenance_ms = self.now_ms();
+        let mut error_backoff: Option<Duration> = None;
         loop {
             if host.is_shutting_down() {
                 let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
@@ -1244,12 +1272,20 @@ nothing_to_do: None,
 
             let earliest = {
                 let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-                match store.earliest_next_run_ms() {
-                    Ok(v) => v,
-                    Err(err) => {
-                        tracing::warn!(%err, "scheduled tasks ticker failed to query earliest next_run_at_ms");
-                        None
+                store.earliest_next_run_ms()
+            };
+
+            let earliest = match earliest {
+                Ok(v) => v,
+                Err(err) => {
+                    tracing::warn!(%err, "scheduled tasks ticker failed to query earliest next_run_at_ms");
+                    let backoff = next_tick_backoff(error_backoff);
+                    error_backoff = Some(backoff);
+                    tokio::select! {
+                        _ = notified => {}
+                        _ = tokio::time::sleep(backoff) => {}
                     }
+                    continue;
                 }
             };
 
@@ -1257,33 +1293,56 @@ nothing_to_do: None,
             if let Some(next_ms) = earliest
                 && next_ms <= now_ms
             {
-                let claimed = {
+                #[cfg(test)]
+                self.tick_claim_attempts.fetch_add(1, Ordering::SeqCst);
+                let claim_result = {
                     let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-                    match store.claim_due_tasks(now_ms) {
-                        Ok(tasks) => tasks,
-                        Err(err) => {
-                            tracing::warn!(%err, "scheduled tasks ticker failed to claim due tasks");
-                            Vec::new()
-                        }
-                    }
+                    store.claim_due_tasks(now_ms)
                 };
 
-                for task in claimed {
-                    if host.is_shutting_down() {
-                        return;
-                    }
-                    let svc = Arc::clone(&self);
-                    let dispatch_host = host.clone();
-                    let dispatch_handle = tokio::spawn(async move {
-                        if let Err(err) = svc.dispatch_task(&dispatch_host, task, now_ms).await {
-                            tracing::warn!(%err, "scheduled task dispatch failed");
+                match claim_result {
+                    Ok(claimed) if !claimed.is_empty() => {
+                        error_backoff = None;
+                        for task in claimed {
+                            if host.is_shutting_down() {
+                                return;
+                            }
+                            let svc = Arc::clone(&self);
+                            let dispatch_host = host.clone();
+                            let dispatch_handle = tokio::spawn(async move {
+                                if let Err(err) =
+                                    svc.dispatch_task(&dispatch_host, task, now_ms).await
+                                {
+                                    tracing::warn!(%err, "scheduled task dispatch failed");
+                                }
+                            });
+                            host.track(&dispatch_handle);
                         }
-                    });
-                    host.track(&dispatch_handle);
+                        continue;
+                    }
+                    Ok(_) => {
+                        let backoff = next_tick_backoff(error_backoff);
+                        error_backoff = Some(backoff);
+                        tokio::select! {
+                            _ = notified => {}
+                            _ = tokio::time::sleep(backoff) => {}
+                        }
+                        continue;
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "scheduled tasks ticker failed to claim due tasks");
+                        let backoff = next_tick_backoff(error_backoff);
+                        error_backoff = Some(backoff);
+                        tokio::select! {
+                            _ = notified => {}
+                            _ = tokio::time::sleep(backoff) => {}
+                        }
+                        continue;
+                    }
                 }
-                continue;
             }
 
+            error_backoff = None;
             let sleep_dur = match earliest {
                 Some(next_ms) => {
                     let delta_ms = next_ms.saturating_sub(now_ms).max(1) as u64;
@@ -2313,5 +2372,29 @@ impl Drop for DispatchGuard {
             guard.remove(&self.task_id);
         }
         self.done.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use super::*;
+
+    #[test]
+    fn next_tick_backoff_doubles_and_caps_at_max_tick_sleep() {
+        let mut backoff = None;
+        let expected = [
+            Duration::from_millis(250),
+            Duration::from_millis(500),
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+            Duration::from_secs(4),
+            MAX_TICK_SLEEP,
+            MAX_TICK_SLEEP,
+        ];
+        for want in expected {
+            let next = next_tick_backoff(backoff);
+            assert_eq!(next, want);
+            backoff = Some(next);
+        }
     }
 }
