@@ -2,6 +2,7 @@
 //! testkit's pre-main git isolation (`isolate_git_config`) is part of that test binary: a Rust test binary
 //! links only the crates its source names. Without it, product code under test in that binary runs git with
 //! the user's global config (signing, hooks), which is how .git_signing_key_tmp* files piled up in /tmp.
+//! Keep the PR hygiene mirror in scripts/check-testkit-links.mjs in sync with this source of truth.
 
 use std::path::{Path, PathBuf};
 
