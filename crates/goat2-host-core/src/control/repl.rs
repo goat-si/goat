@@ -109,6 +109,7 @@ fn attach_cors_and_headers(guard: &HttpGuard, headers: &HeaderMap, response: &mu
     }
 }
 
+#[allow(clippy::too_many_arguments)] // Internal JSON error builder taking HTTP context + response fields.
 fn error_response(
     state: &ReplControlState,
     headers: &HeaderMap,
