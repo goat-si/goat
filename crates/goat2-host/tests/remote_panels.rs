@@ -390,6 +390,9 @@ async fn host_status_advertises_remote_panels_capability() {
     })
     .await;
     assert_eq!(frame["remotePanels"], true, "{frame}");
+    assert_eq!(frame["remoteThreadWorkspace"], true, "{frame}");
+    assert_eq!(frame["remoteRemoveWorktree"], true, "{frame}");
+    assert_eq!(frame["remoteMergeAndReceipts"], true, "{frame}");
     // backlog P1.md:318: this host keeps checkpoint revert markers (TurnCheckpoint.reverted).
     assert_eq!(frame["checkpointRevertMarkers"], true, "{frame}");
     // Lane goat2_decision_free_text: this host takes a typed answer to a durable decision.
@@ -959,11 +962,93 @@ async fn remote_workspace_rebind_cannot_escape_thread_workspace() {
     })
     .await;
     assert_eq!(reply["ok"], false, "{reply}");
-    assert_eq!(reply["error"]["code"], "unavailable", "{reply}");
-    assert_eq!(reply["error"]["reason"], "remote_unsupported", "{reply}");
+    assert_eq!(reply["error"]["code"], "permission_denied", "{reply}");
+    assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"remote-move-retry", "clientRequestId":"remote-move", "threadId":tid.as_str(), "machine":remote_machine(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}})).await;
+    let retry = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-move-retry"
+    })
+    .await;
+    assert_eq!(retry["ok"], false, "{retry}");
+    assert_eq!(retry["error"]["reason"], "not_allowed", "{retry}");
     let after = mesh.b.host.store().card(&tid).unwrap();
     assert_eq!(after.workspace, before.workspace);
     assert_eq!(after.resolved_cwd(), before.resolved_cwd());
+    send_json(&mut ws, json!({"type":"handoff_worktree", "reqId":"remote-handoff", "clientRequestId":"remote-handoff", "threadId":tid.as_str(), "machine":remote_machine(), "branch":"restricted-handoff", "baseRef":"main", "startFromOrigin":false})).await;
+    let handoff = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-handoff"
+    })
+    .await;
+    assert_eq!(handoff["ok"], false, "{handoff}");
+    assert_eq!(handoff["error"]["reason"], "not_allowed", "{handoff}");
+    let after_handoff = mesh.b.host.store().card(&tid).unwrap();
+    assert_eq!(after_handoff.workspace, before.workspace);
+    assert_eq!(after_handoff.resolved_cwd(), before.resolved_cwd());
+    // A missing managed worktree still uses the recorded project root for restore. A subdirectory
+    // root must not authorize Git operations on its parent repository.
+    let restore_root = restricted.join("restore-source");
+    std::fs::create_dir(&restore_root).unwrap();
+    let restore_tid = start_thread_in(&mesh.b.host, &restore_root).await;
+    let missing = mesh.b._dir.path().join("worktrees").join("missing-scoped");
+    let workspace: ThreadWorkspace = serde_json::from_value(json!({
+        "mode":"worktree", "root":restore_root, "worktreePath":missing,
+        "branch":"feature", "baseRef":"main", "managed":true, "preparation":"ready"
+    }))
+    .unwrap();
+    mesh.b
+        .host
+        .append(
+            &restore_tid,
+            vec![goat2_host::worktree::wiring::workspace_changed(
+                workspace.clone(),
+            )],
+        )
+        .unwrap();
+    for mode in ["restore", "fresh"] {
+        send_json(&mut ws, json!({"type":"restore_thread_workspace", "reqId":mode, "clientRequestId":mode, "threadId":restore_tid.as_str(), "machine":remote_machine(), "mode":mode})).await;
+        let refusal = read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == mode
+        })
+        .await;
+        assert_eq!(refusal["error"]["reason"], "not_allowed", "{refusal}");
+        assert!(!missing.exists());
+        assert_eq!(
+            mesh.b.host.store().card(&restore_tid).unwrap().workspace,
+            Some(workspace.clone())
+        );
+    }
+    // A previously successful receipt cannot bypass a later, narrower workspace boundary.
+    let cached_tid = start_thread_in(&mesh.b.host, repo.path()).await;
+    let change = json!({"type":"change_thread_workspace", "reqId":"cache-first", "clientRequestId":"cache-key", "threadId":cached_tid.as_str(), "machine":remote_machine(), "workspaceStrategy":{"type":"root"}});
+    send_json(&mut ws, change.clone()).await;
+    let first = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "cache-first"
+    })
+    .await;
+    assert_eq!(first["ok"], true, "{first}");
+    let scoped: ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":restricted, "worktreePath":null, "branch":null, "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    mesh.b
+        .host
+        .append(
+            &cached_tid,
+            vec![goat2_host::worktree::wiring::workspace_changed(
+                scoped.clone(),
+            )],
+        )
+        .unwrap();
+    let mut retry = change;
+    retry["reqId"] = json!("cache-retry");
+    send_json(&mut ws, retry).await;
+    let cached = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "cache-retry"
+    })
+    .await;
+    assert_eq!(cached["ok"], false, "{cached}");
+    assert_eq!(cached["error"]["reason"], "not_allowed", "{cached}");
+    assert_eq!(
+        mesh.b.host.store().card(&cached_tid).unwrap().workspace,
+        Some(scoped)
+    );
     send_json(&mut ws, json!({"type":"workspace_read_file", "reqId":"escape-after", "clientRequestId":"escape-after", "threadId":tid.as_str(), "machine":remote_machine(), "cwd":sibling, "relativePath":"README"})).await;
     let escaped = read_until(&mut ws, |v| {
         v["type"] == "command_result" && v["reqId"] == "escape-after"

@@ -3,6 +3,56 @@
     "WorktreeMcpSetupScriptStatusKnown": {
       "oneOf": [
         {
+          "description": "A completed setup script; the output is redacted and bounded like a preparation log.",
+          "properties": {
+            "exitCode": {
+              "format": "int32",
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "type": "integer"
+            },
+            "outputTail": {
+              "description": "At most 6000 UTF-16 units, 40 lines and 300 UTF-16 units per line; JSON Schema counts Unicode code points.",
+              "maxLength": 6000,
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "completed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "scriptName",
+            "exitCode",
+            "outputTail"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "started-in-background",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "scriptName"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "detail": {
               "type": "string"
@@ -116,7 +166,9 @@
               "started",
               "no-script",
               "skipped",
-              "failed"
+              "failed",
+              "completed",
+              "started-in-background"
             ]
           },
           "type": "string"

@@ -604,6 +604,7 @@ fn remember(
                 .and_then(Value::as_str),
             Some(
                 "get_turn_item"
+                    | "memory_turn_receipt"
                     | "create_asset_url"
                     | "browse_directory"
                     | "list_bot_notes"
@@ -801,11 +802,20 @@ async fn change_thread_workspace(
     restrict_workspace: bool,
 ) -> Executed {
     use goat2_contracts::{ThreadEnvMode, ThreadWorkspace, WorkspaceStrategy, WorktreePreparation};
+    let _change = crate::worktree::wiring::WorkspaceChangeGuard::acquire(host, thread_id)
+        .ok_or_else(|| {
+            Refused::passing(
+                Reason::ThreadRunning,
+                "Another workspace change is in progress",
+            )
+        })?;
     let card = host
         .inner
         .store
         .card(thread_id)
         .ok_or_else(|| Refused::passing(Reason::ThreadNotFound, "no such thread"))?;
+    crate::mcp::remote_dispatch::check_peer_workspace_binding(&card)
+        .map_err(|error| Refused::from(*error))?;
     if card.archived_at.is_some() {
         return Err(Refused::passing(Reason::NotAllowed, "thread is archived"));
     }
@@ -1726,6 +1736,35 @@ fn box_handle_merge_back_inner<'a>(
     if let Some(err) = reject_unrouted_remote_settings(host, &frame) {
         return Box::pin(std::future::ready(Err(err)));
     }
+    if matches!(
+        frame,
+        Command::MergeBack { .. } | Command::MemoryTurnReceipt { .. }
+    ) && goat2_host_peer::thread_commands::thread_command_machine(&frame).is_some()
+    {
+        return Box::pin(route_merge_receipts(
+            host,
+            frame,
+            caller_run,
+            conn_id,
+            conn_alive,
+            restrict_workspace,
+        ));
+    }
+    // Workspace operations belong to the target host, including their read reservations,
+    // idempotency receipts and phone authorization. Never consult a colliding local thread.
+    if caller_run.is_none()
+        && matches!(
+            frame,
+            Command::GetThreadWorkspaceStatus { .. }
+                | Command::RestoreThreadWorkspace { .. }
+                | Command::ChangeThreadWorkspace { .. }
+                | Command::HandoffWorktree { .. }
+                | Command::RemoveWorktree { .. }
+        )
+        && is_remote_control(host, &frame)
+    {
+        return Box::pin(forward_thread_command(host, frame, restrict_workspace));
+    }
     Box::pin(handle_merge_back_inner(
         host,
         frame,
@@ -1734,6 +1773,44 @@ fn box_handle_merge_back_inner<'a>(
         conn_alive,
         restrict_workspace,
     ))
+}
+
+#[inline(never)]
+async fn route_merge_receipts(
+    host: &Host,
+    mut frame: Command,
+    caller_run: Option<CallerRun>,
+    conn_id: u64,
+    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+    restrict_workspace: bool,
+) -> CommandReply {
+    let machine = goat2_host_peer::thread_commands::thread_command_machine(&frame)
+        .expect("machine checked before routing")
+        .0
+        .clone();
+    if crate::mcp::remote_dispatch::local_device_id(host)
+        .await
+        .as_deref()
+        == Some(machine.node_id.as_str())
+    {
+        goat2_host_peer::thread_commands::clear_thread_command_machine(&mut frame);
+        return box_handle_merge_back_inner(
+            host,
+            frame,
+            caller_run,
+            conn_id,
+            conn_alive,
+            restrict_workspace,
+        )
+        .await;
+    }
+    if caller_run.is_some() {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "a run cannot control a thread on another machine",
+        ));
+    }
+    Box::pin(forward_thread_command(host, frame, false)).await
 }
 
 #[inline(never)]
@@ -1770,6 +1847,12 @@ fn is_reserved_read_command(frame: &Command) -> bool {
 
 pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     handle_for_connection(host, 0, None, frame, false).await
+}
+
+/// Apply phone workspace authorization on the owner before looking up command receipts.
+pub(crate) async fn handle_remote_phone_workspace(host: &Host, frame: Command) -> CommandReply {
+    authorize_phone_workspace_change(host, &frame).await?;
+    handle_for_connection(host, 0, None, frame, true).await
 }
 
 pub(crate) async fn handle_for_connection(
@@ -1940,16 +2023,29 @@ fn is_remote_control(host: &Host, frame: &Command) -> bool {
 }
 
 /// Forwards a person's command to the machine it names (see [is_remote_control]).
+async fn forward_thread_command(host: &Host, frame: Command, from_phone: bool) -> CommandReply {
+    if frame.client_request_id().is_none_or(str::is_empty) {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        ));
+    }
+    remote_control_command(host, frame, from_phone)
+        .await
+        .map_err(|refusal| refusal.error)
+}
+
 async fn remote_control_command(
     host: &Host,
     frame: Command,
+    from_phone: bool,
 ) -> Result<crate::api::CommandValue, Refused> {
     let Some(machine) = goat2_host_peer::thread_commands::thread_command_machine(&frame)
         .map(|(machine, _)| machine.clone())
     else {
         return Err(command_error(Reason::InvalidRequest, "not a remote command").into());
     };
-    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame)
+    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame, from_phone)
         .await
         .map_err(Refused::passing_error)
 }
@@ -1992,7 +2088,7 @@ async fn remote_side_chat_fork(
             "clientRequestId is empty",
         )));
     }
-    Ok(Box::pin(remote_control_command(host, frame))
+    Ok(Box::pin(remote_control_command(host, frame, false))
         .await
         .map_err(|refused| refused.error))
 }
@@ -2015,9 +2111,94 @@ async fn remote_secret_answer(host: &Host, frame: Command, from_run: bool) -> Co
             "clientRequestId is empty",
         ));
     }
-    Box::pin(remote_control_command(host, frame))
+    Box::pin(remote_control_command(host, frame, false))
         .await
         .map_err(|refused| refused.error)
+}
+
+// Keep the merge-back admission future out of the common command handler's stack frame.
+#[inline(never)]
+fn box_merge_back_admission<'a>(
+    host: &'a Host,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+    key: String,
+    command_label: &'static str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(async move {
+        let guard = host.inner.command_lock.lock(command_label).await;
+        let (mut receiver, deduped) = {
+            // Lock order: sessions (the shutdown fence) -> REFRESH_ADMISSION -> dedupe ->
+            // in_flight. These are synchronous locks and none is held across an await.
+            let _sessions = host.inner.sessions.lock().expect("sessions");
+            if host.is_shutting_down() {
+                return Err(command_error(Reason::NotAvailable, "host is shutting down"));
+            }
+            let args = dedupe_args(&frame);
+            let admission = fork_admission(host, &key, &args, true);
+            match admission {
+                RefreshAdmission::Reply(reply) => return *reply,
+                RefreshAdmission::Wait(receiver) => (receiver, true),
+                RefreshAdmission::Run(answered) => {
+                    let receiver = answered.subscribe();
+                    let owned_host = host.clone();
+                    let task = tokio::spawn(async move {
+                        let mut finish = FinishInFlight {
+                            host: &owned_host,
+                            key: &key,
+                            answered: Some(answered),
+                            persist_unknown_on_drop: false,
+                            unknown_on_drop: true,
+                        };
+                        #[cfg(test)]
+                        if !pause_test_merge(&owned_host, &key).await {
+                            return;
+                        }
+                        let executed = merge_back(&owned_host, frame, caller_run).await;
+                        let _guard = owned_host.inner.command_lock.lock(command_label).await;
+                        // The durable receipt, including its expiry and uncertain states, is the
+                        // authority for every completed retry. Keep only the key for conflicts.
+                        let preserve = owned_host
+                            .inner
+                            .dedupe
+                            .lock()
+                            .expect("dedupe")
+                            .contains_key(&key)
+                            && executed.as_ref().err().is_some_and(|e| {
+                                matches!(
+                                    e.error.reason.as_str(),
+                                    "idempotency_conflict" | "unknown_outcome"
+                                )
+                            });
+                        let reply = if preserve {
+                            executed.map_err(|e| e.error)
+                        } else {
+                            remember(&owned_host, key.clone(), args, executed, false, true)
+                        };
+                        finish.answer(reply);
+                    });
+                    let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
+                    tasks.retain(|task| !task.is_finished());
+                    tasks.push(task);
+                    (receiver, false)
+                }
+            }
+        };
+        drop(guard);
+        let reply = match receiver.wait_for(Option::is_some).await {
+            Ok(reply) => reply.clone().expect("checked"),
+            Err(_) => Err(command_error(
+                Reason::UnknownOutcome,
+                "merge-back command stopped",
+            )),
+        };
+        reply.map(|mut value| {
+            if deduped {
+                value.deduped = Some(true);
+            }
+            value
+        })
+    })
 }
 
 async fn handle_merge_back_inner(
@@ -2182,78 +2363,7 @@ async fn handle_merge_back_inner(
         Err(frame) => frame,
     };
     if matches!(frame, Command::MergeBack { .. }) {
-        let guard = host.inner.command_lock.lock(command_label).await;
-        let (mut receiver, deduped) = {
-            // Lock order: sessions (the shutdown fence) -> REFRESH_ADMISSION -> dedupe ->
-            // in_flight. These are synchronous locks and none is held across an await.
-            let _sessions = host.inner.sessions.lock().expect("sessions");
-            if host.is_shutting_down() {
-                return Err(command_error(Reason::NotAvailable, "host is shutting down"));
-            }
-            let args = dedupe_args(&frame);
-            let admission = fork_admission(host, &key, &args, true);
-            match admission {
-                RefreshAdmission::Reply(reply) => return *reply,
-                RefreshAdmission::Wait(receiver) => (receiver, true),
-                RefreshAdmission::Run(answered) => {
-                    let receiver = answered.subscribe();
-                    let owned_host = host.clone();
-                    let task = tokio::spawn(async move {
-                        let mut finish = FinishInFlight {
-                            host: &owned_host,
-                            key: &key,
-                            answered: Some(answered),
-                            persist_unknown_on_drop: false,
-                            unknown_on_drop: true,
-                        };
-                        #[cfg(test)]
-                        if !pause_test_merge(&owned_host, &key).await {
-                            return;
-                        }
-                        let executed = merge_back(&owned_host, frame, caller_run).await;
-                        let _guard = owned_host.inner.command_lock.lock(command_label).await;
-                        // The durable receipt, including its expiry and uncertain states, is the
-                        // authority for every completed retry. Keep only the key for conflicts.
-                        let preserve = owned_host
-                            .inner
-                            .dedupe
-                            .lock()
-                            .expect("dedupe")
-                            .contains_key(&key)
-                            && executed.as_ref().err().is_some_and(|e| {
-                                matches!(
-                                    e.error.reason.as_str(),
-                                    "idempotency_conflict" | "unknown_outcome"
-                                )
-                            });
-                        let reply = if preserve {
-                            executed.map_err(|e| e.error)
-                        } else {
-                            remember(&owned_host, key.clone(), args, executed, false, true)
-                        };
-                        finish.answer(reply);
-                    });
-                    let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
-                    tasks.retain(|task| !task.is_finished());
-                    tasks.push(task);
-                    (receiver, false)
-                }
-            }
-        };
-        drop(guard);
-        let reply = match receiver.wait_for(Option::is_some).await {
-            Ok(reply) => reply.clone().expect("checked"),
-            Err(_) => Err(command_error(
-                Reason::UnknownOutcome,
-                "merge-back command stopped",
-            )),
-        };
-        return reply.map(|mut value| {
-            if deduped {
-                value.deduped = Some(true);
-            }
-            value
-        });
+        return box_merge_back_admission(host, frame, caller_run, key, command_label).await;
     }
     // refresh_providers has its own path: never the command lock (see refresh_command).
     if matches!(frame, Command::RefreshProviders { .. }) {
@@ -2302,6 +2412,7 @@ async fn handle_merge_back_inner(
     // global command lock while memory work runs. Detached execution keeps the reservation
     // alive when a client disconnects or times out during a spawn_blocking operation.
     if execute_part(&frame) == 11 {
+        let fresh_read = matches!(frame, Command::MemoryTurnReceipt { .. });
         let admission = {
             let _sessions = host.inner.sessions.lock().expect("sessions");
             if host.is_shutting_down() {
@@ -2326,7 +2437,7 @@ async fn handle_merge_back_inner(
                         let executed = Box::pin(execute_11(&owned_host, frame)).await;
                         let _guard = owned_host.inner.command_lock.lock(command_label).await;
                         let reply =
-                            remember(&owned_host, key.clone(), args, executed, false, false);
+                            remember(&owned_host, key.clone(), args, executed, false, fresh_read);
                         finish.answer(reply);
                     });
                     let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
@@ -2901,6 +3012,7 @@ async fn handle_merge_back_inner(
             // git, a snapshot and a folder move (P5-W): never under the command lock.
             | Command::RemoveWorktree { .. }
             | Command::RestoreThreadWorkspace { .. }
+            | Command::HandoffWorktree { .. }
             | Command::ChangeThreadWorkspace { .. }
             | Command::RevertCheckpoint { .. }
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
@@ -3042,7 +3154,7 @@ async fn handle_merge_back_inner(
         pause_test_memory(&key).await;
     }
     let executed = if remote_control && caller_run.is_none() {
-        Box::pin(remote_control_command(host, frame)).await
+        Box::pin(remote_control_command(host, frame, false)).await
     } else {
         match caller_run {
             Some(caller) if matches!(frame, Command::SendInput { .. }) => {
@@ -6325,92 +6437,8 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         }
         // C5-39 remove_worktree (P5-W, worktree/remove_host.rs): keyed. Refusals made before the
         // folder moved pass (a same-key retry runs again); an outcome after it is unknown and kept.
-        Command::RemoveWorktree {
-            client_request_id,
-            path,
-            thread_id,
-            force,
-            delete_branch,
-            delete_unsaved_branch,
-            ..
-        } => {
-            use crate::worktree::remove_host::{
-                RemoveRefusal, RemoveRequest, host_remove_worktree_keyed,
-            };
-            let args = serde_json::json!([
-                path.as_ref().map(|p| p.as_str()),
-                thread_id.as_ref().map(|t| t.as_str()),
-                force,
-                delete_branch,
-                delete_unsaved_branch
-            ])
-            .to_string();
-            use goat2_contracts::AgentSurfaceErrorCode as Code;
-            let request = RemoveRequest {
-                path: path.map(|p| std::path::PathBuf::from(p.as_str())),
-                thread_id: thread_id.map(|t| t.as_str().to_string()),
-                force: force.unwrap_or(false),
-                delete_branch: delete_branch.unwrap_or(false),
-                delete_unsaved_branch: delete_unsaved_branch.unwrap_or(false),
-                cleanup: false,
-                pending: None,
-            };
-            let refuse = |code: Code, reason: &str, message: String| Refused {
-                error: CommandError {
-                    code,
-                    reason: reason.to_string(),
-                    message,
-                    retryable: false,
-                    details: None,
-                },
-                passing: true,
-                reconcile_fork: false,
-            };
-            // Receipts (replay, pending before the move, outcome after) live in remove_host.rs.
-            match Box::pin(host_remove_worktree_keyed(
-                host,
-                &client_request_id,
-                &args,
-                &request,
-            ))
-            .await
-            {
-                Ok(removal) => Ok(CommandValue {
-                    worktree_removal: Some(Box::new(removal)),
-                    ..CommandValue::default()
-                }),
-                Err(RemoveRefusal::Conflict(m)) => {
-                    Err(command_error(Reason::IdempotencyConflict, m).into())
-                }
-                Err(RemoveRefusal::Busy(m)) => Err(refuse(Code::FailedPrecondition, "busy", m)),
-                Err(RemoveRefusal::MainCheckout(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "main_checkout", m))
-                }
-                Err(RemoveRefusal::ProjectFolder(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "project_folder", m))
-                }
-                Err(RemoveRefusal::UnsavedWork(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "unsaved_work", m))
-                }
-                Err(RemoveRefusal::InUse(m)) => Err(refuse(Code::Conflict, "in_use", m)),
-                Err(RemoveRefusal::NotAWorktree(m)) => {
-                    Err(refuse(Code::NotFound, "not_a_worktree", m))
-                }
-                Err(RemoveRefusal::Unavailable(m)) => {
-                    Err(Refused::passing(Reason::NotAvailable, m))
-                }
-                // A GOAT 2 reason (v1 branchBlocker's default-branch refusal), passing.
-                Err(RemoveRefusal::DefaultBranch(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "default_branch", m))
-                }
-                Err(RemoveRefusal::Unknown(m)) => {
-                    Err(command_error(Reason::UnknownOutcome, m).into())
-                }
-                // Only an MCP call of the Pool's main bot carries a brain deadline.
-                Err(RemoveRefusal::BrainFenced(m)) => {
-                    Err(refuse(Code::FailedPrecondition, "brain_fenced", m))
-                }
-            }
+        frame @ Command::RemoveWorktree { .. } => {
+            Box::pin(remove_worktree_command(host, frame, None)).await
         }
         // C5-36: a URL to PUT one attachment's bytes to (assets/uploads.rs). The thread's upload
         // record keeps the answer, so the same key replays it after a restart or once the command
@@ -6566,6 +6594,112 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             })
         }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+pub(crate) async fn remove_peer_thread_worktree(
+    host: &Host,
+    frame: Command,
+    key: &str,
+) -> CommandReply {
+    Box::pin(remove_worktree_command(host, frame, Some(key)))
+        .await
+        .map_err(|refusal| refusal.error)
+}
+
+async fn remove_worktree_command(host: &Host, frame: Command, peer_key: Option<&str>) -> Executed {
+    let Command::RemoveWorktree {
+        client_request_id,
+        path,
+        thread_id,
+        force,
+        delete_branch,
+        delete_unsaved_branch,
+        ..
+    } = frame
+    else {
+        return Err(command_error(Reason::InvalidRequest, "Expected remove_worktree").into());
+    };
+    use crate::worktree::remove_host::{
+        RemoveRefusal, RemoveRequest, host_remove_worktree_keyed, host_remove_worktree_peer_keyed,
+    };
+    let args = serde_json::json!([
+        path.as_ref().map(|p| p.as_str()),
+        thread_id.as_ref().map(|t| t.as_str()),
+        force,
+        delete_branch,
+        delete_unsaved_branch
+    ])
+    .to_string();
+    use goat2_contracts::AgentSurfaceErrorCode as Code;
+    let request = RemoveRequest {
+        path: path.map(|p| std::path::PathBuf::from(p.as_str())),
+        thread_id: thread_id.map(|t| t.as_str().to_string()),
+        force: force.unwrap_or(false),
+        delete_branch: delete_branch.unwrap_or(false),
+        delete_unsaved_branch: delete_unsaved_branch.unwrap_or(false),
+        cleanup: false,
+        pending: None,
+    };
+    let refuse = |code: Code, reason: &str, message: String| Refused {
+        error: CommandError {
+            code,
+            reason: reason.to_string(),
+            message,
+            retryable: false,
+            details: None,
+        },
+        passing: true,
+        reconcile_fork: false,
+    };
+    // Receipts (replay, pending before the move, outcome after) live in remove_host.rs.
+    let removed = match peer_key {
+        Some(key) => Box::pin(host_remove_worktree_peer_keyed(host, key, &args, &request)).await,
+        None => {
+            Box::pin(host_remove_worktree_keyed(
+                host,
+                &client_request_id,
+                &args,
+                &request,
+            ))
+            .await
+        }
+    };
+    match removed {
+        Ok(removal) => Ok(CommandValue {
+            worktree_removal: Some(Box::new(removal)),
+            ..CommandValue::default()
+        }),
+        Err(e @ RemoveRefusal::RemoteBranchDeletionUnsupported) => Err(refuse(
+            Code::FailedPrecondition,
+            "remote_branch_delete_unsupported",
+            e.message().to_owned(),
+        )),
+        Err(RemoveRefusal::Conflict(m)) => {
+            Err(command_error(Reason::IdempotencyConflict, m).into())
+        }
+        Err(RemoveRefusal::Busy(m)) => Err(refuse(Code::FailedPrecondition, "busy", m)),
+        Err(RemoveRefusal::MainCheckout(m)) => {
+            Err(refuse(Code::FailedPrecondition, "main_checkout", m))
+        }
+        Err(RemoveRefusal::ProjectFolder(m)) => {
+            Err(refuse(Code::FailedPrecondition, "project_folder", m))
+        }
+        Err(RemoveRefusal::UnsavedWork(m)) => {
+            Err(refuse(Code::FailedPrecondition, "unsaved_work", m))
+        }
+        Err(RemoveRefusal::InUse(m)) => Err(refuse(Code::Conflict, "in_use", m)),
+        Err(RemoveRefusal::NotAWorktree(m)) => Err(refuse(Code::NotFound, "not_a_worktree", m)),
+        Err(RemoveRefusal::Unavailable(m)) => Err(Refused::passing(Reason::NotAvailable, m)),
+        // A GOAT 2 reason (v1 branchBlocker's default-branch refusal), passing.
+        Err(RemoveRefusal::DefaultBranch(m)) => {
+            Err(refuse(Code::FailedPrecondition, "default_branch", m))
+        }
+        Err(RemoveRefusal::Unknown(m)) => Err(command_error(Reason::UnknownOutcome, m).into()),
+        // Only an MCP call of the Pool's main bot carries a brain deadline.
+        Err(RemoveRefusal::BrainFenced(m)) => {
+            Err(refuse(Code::FailedPrecondition, "brain_fenced", m))
+        }
     }
 }
 
@@ -7774,10 +7908,11 @@ async fn execute_8(
             )
             .await
         }
-        Command::HandoffWorktree { .. } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "this command is not available in this host build yet",
-        )),
+        frame @ Command::HandoffWorktree { .. } => {
+            crate::mcp::part5_ops::box_person_worktree_handoff(host, frame)
+                .await
+                .map_err(Refused::passing_error)
+        }
         // C5-15 project commands for the UI (lane P5-P), over the projects module on a blocking thread.
         Command::CreateProject { .. }
         | Command::UpdateProject { .. }
@@ -10568,7 +10703,12 @@ impl WsHost for Host {
         command: Command,
     ) -> CommandReply {
         let trace = crate::send_trace::current();
-        let result = match authorize_phone_workspace_change(self, &command).await {
+        let authorization = if is_remote_control(self, &command) {
+            Ok(())
+        } else {
+            authorize_phone_workspace_change(self, &command).await
+        };
+        let result = match authorization {
             Ok(()) => handle_for_connection(self, conn_id, Some(conn_alive), command, true).await,
             Err(error) => Err(error),
         };

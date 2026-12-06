@@ -1027,6 +1027,435 @@ async fn remote_thread_commands_run_on_the_owner() {
     mesh.close().await;
 }
 
+#[tokio::test]
+async fn workspace_controls_reach_the_thread_owner() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    let status = mesh.b.host.command(serde_json::from_value(json!({
+        "type":"get_thread_workspace_status","reqId":"owner-status","clientRequestId":"owner-status","threadId":id
+    })).unwrap()).await.unwrap();
+    send(&mut ws, json!({"type":"get_thread_workspace_status","reqId":"remote-status","clientRequestId":"remote-status","threadId":id,"machine":remote()})).await;
+    let remote_status = command_result(&mut ws, "remote-status").await;
+    assert_eq!(remote_status["ok"], true, "{remote_status}");
+    assert_eq!(
+        remote_status["value"]["threadWorkspaceStatus"],
+        serde_json::to_value(status.thread_workspace_status.unwrap()).unwrap()
+    );
+    for (req, extra) in [
+        ("restore_thread_workspace", json!({"mode":"restore"})),
+        ("handoff_worktree", json!({"branch":"topic"})),
+    ] {
+        let mut frame =
+            json!({"type":req,"reqId":req,"clientRequestId":req,"threadId":id,"machine":remote()});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut local_frame = frame.clone();
+        local_frame.as_object_mut().unwrap().remove("machine");
+        local_frame["clientRequestId"] = json!(format!("owner-{req}"));
+        let owner_error = mesh
+            .b
+            .host
+            .command(serde_json::from_value(local_frame).unwrap())
+            .await
+            .unwrap_err();
+        send(&mut ws, frame).await;
+        let answer = command_result(&mut ws, req).await;
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert_eq!(answer["error"]["reason"], owner_error.reason, "{answer}");
+    }
+    drop(ws);
+    mesh.close().await;
+}
+
+#[test]
+fn remote_workspace_controls_preserve_phone_scopes() {
+    use goat2_host::ws::phone::phone_frame_allowed_for_scopes;
+    for (kind, extra, scope) in [
+        (
+            "get_thread_workspace_status",
+            json!({}),
+            "orchestration:read",
+        ),
+        (
+            "restore_thread_workspace",
+            json!({"mode":"fresh"}),
+            "orchestration:operate",
+        ),
+        (
+            "change_thread_workspace",
+            json!({"workspaceStrategy":{"type":"root"}}),
+            "source-control:write",
+        ),
+        (
+            "handoff_worktree",
+            json!({"branch":"topic"}),
+            "orchestration:operate",
+        ),
+    ] {
+        let mut value = json!({"type":kind,"reqId":"r","clientRequestId":"c","threadId":"t","machine":remote()});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let frame: ClientFrame = serde_json::from_value(value).unwrap();
+        assert!(!phone_frame_allowed_for_scopes(&frame, &["unrelated"]));
+        assert!(phone_frame_allowed_for_scopes(&frame, &[scope]));
+    }
+}
+
+#[tokio::test]
+async fn remote_remove_worktree_requires_trust_and_removes_only_owned_checkout() {
+    let mesh = Mesh::new().await;
+    let repo = mesh.b._dir.path().join("workspace-repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = goat2_host_testkit::git()
+            .args([
+                "-c",
+                "user.name=GOAT Test",
+                "-c",
+                "user.email=test@goat.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("README"), "test\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "initial"]);
+    let project = mesh.b.host.command(serde_json::from_value(json!({"type":"create_project","reqId":"project","clientRequestId":"project","title":"repo","workspaceRoot":repo})).unwrap()).await.unwrap().project_created.unwrap().project.id;
+    let id = mesh.b.host.command(serde_json::from_value(json!({"type":"start_thread","reqId":"ws-start","clientRequestId":"ws-start","kind":"user","title":"Workspace owner","cwd":repo,"projectId":project,"modelSelection":{"instanceId":"codex","model":"test-model"},"runtimeMode":"full-access"})).unwrap()).await.unwrap().thread_id.unwrap();
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"handoff_worktree","reqId":"handoff-rm","clientRequestId":"handoff-rm","threadId":id,"machine":remote(),"branch":"feature/remove","baseRef":"main","startFromOrigin":false})).await;
+    let handoff = command_result(&mut ws, "handoff-rm").await;
+    assert_eq!(handoff["ok"], true, "{handoff}");
+    let path = std::path::PathBuf::from(
+        handoff["value"]["worktreeHandoff"]["worktreePath"]
+            .as_str()
+            .unwrap(),
+    );
+    let lookalike = mesh.b._dir.path().join("unmanaged-lookalike");
+    git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "lookalike",
+        lookalike.to_str().unwrap(),
+        "main",
+    ]);
+    for (req, role) in [("worker-rm", PeerRole::Worker)] {
+        mesh.access.set_member_role("node-a", role);
+        send(&mut ws, json!({"type":"remove_worktree","reqId":req,"clientRequestId":req,"threadId":id,"machine":remote()})).await;
+        let denied = command_result(&mut ws, req).await;
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert_eq!(denied["error"]["reason"], "not_allowed", "{denied}");
+        assert!(path.is_dir());
+    }
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+    mesh.access
+        .set_members(["node-b".to_string()].into_iter().collect());
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"no-access-rm","clientRequestId":"no-access-rm","threadId":id,"machine":remote()})).await;
+    let denied = command_result(&mut ws, "no-access-rm").await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert!(path.is_dir());
+    mesh.access.set_members(
+        ["node-a".to_string(), "node-b".to_string()]
+            .into_iter()
+            .collect(),
+    );
+    let other = mesh.b.host.command(serde_json::from_value(json!({"type":"start_thread","reqId":"outside-start","clientRequestId":"outside-start","kind":"user","title":"Outside","cwd":repo,"projectId":project,"modelSelection":{"instanceId":"codex","model":"test-model"},"runtimeMode":"full-access"})).unwrap()).await.unwrap().thread_id.unwrap();
+    mesh.b.host.command(serde_json::from_value(json!({"type":"change_thread_workspace","reqId":"outside-change","clientRequestId":"outside-change","threadId":other,"workspaceStrategy":{"type":"existing_worktree","worktreePath":lookalike,"branch":"lookalike"}})).unwrap()).await.unwrap();
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"outside-rm","clientRequestId":"outside-rm","threadId":other,"machine":remote()})).await;
+    let outside = command_result(&mut ws, "outside-rm").await;
+    assert_eq!(outside["ok"], false, "{outside}");
+    assert_eq!(outside["error"]["reason"], "not_a_worktree", "{outside}");
+    assert!(lookalike.is_dir());
+    // Branch deletion is local-only. The owner rejects both options before removing
+    // even a clean, GOAT-owned checkout for a fully trusted peer.
+    for option in ["deleteBranch", "deleteUnsavedBranch"] {
+        let frame = json!({"type":"remove_worktree","reqId":option,"clientRequestId":option,
+            "threadId":id,"machine":remote(), (option):true});
+        send(&mut ws, frame).await;
+        let answer = command_result(&mut ws, option).await;
+        assert_eq!(answer["error"]["code"], "failed_precondition", "{answer}");
+        assert_eq!(
+            answer["error"]["reason"], "remote_branch_delete_unsupported",
+            "{answer}"
+        );
+        assert!(path.join("README").is_file());
+        git(&["show-ref", "--verify", "refs/heads/feature/remove"]);
+    }
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"trusted-rm","clientRequestId":"trusted-rm","threadId":id,"machine":remote()})).await;
+    let removed = command_result(&mut ws, "trusted-rm").await;
+    assert_eq!(removed["ok"], true, "{removed}");
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"replay-ok","clientRequestId":"trusted-rm","threadId":id,"machine":remote()})).await;
+    let replay_ok = command_result(&mut ws, "replay-ok").await;
+    assert_eq!(replay_ok["ok"], true, "{replay_ok}");
+    assert_eq!(
+        replay_ok["value"]["worktreeRemoval"],
+        removed["value"]["worktreeRemoval"]
+    );
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"replay-conflict","clientRequestId":"trusted-rm","threadId":id,"force":true,"machine":remote()})).await;
+    let conflict = command_result(&mut ws, "replay-conflict").await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_conflict",
+        "{conflict}"
+    );
+    // A receipt is not an authorization bypass after trust is revoked.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, json!({"type":"remove_worktree","reqId":"replay-denied","clientRequestId":"trusted-rm","threadId":id,"machine":remote()})).await;
+    let replay = command_result(&mut ws, "replay-denied").await;
+    assert_eq!(replay["error"]["reason"], "not_allowed", "{replay}");
+    assert!(!path.exists(), "managed checkout must be removed on owner");
+    assert!(lookalike.is_dir(), "unmanaged checkout must remain");
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn workspace_controls_apply_and_replay_on_the_owner() {
+    let mesh = Mesh::new().await;
+    let repo = mesh.b._dir.path().join("workspace-repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = goat2_host_testkit::git()
+            .args([
+                "-c",
+                "user.name=GOAT Test",
+                "-c",
+                "user.email=test@goat.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("README"), "test\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "initial"]);
+    let project = mesh.b.host.command(serde_json::from_value(json!({"type":"create_project","reqId":"project","clientRequestId":"project","title":"repo","workspaceRoot":repo})).unwrap()).await.unwrap().project_created.unwrap().project.id;
+    let id = mesh.b.host.command(serde_json::from_value(json!({"type":"start_thread","reqId":"ws-start","clientRequestId":"ws-start","kind":"user","title":"Workspace owner","cwd":repo,"projectId":project,"modelSelection":{"instanceId":"codex","model":"test-model"},"runtimeMode":"full-access"})).unwrap()).await.unwrap().thread_id.unwrap();
+    mesh.a
+        .host
+        .store()
+        .create(
+            &id,
+            goat2_contracts::ThreadCreated {
+                title: "Colliding local thread".into(),
+                kind: ThreadKind::User,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                project_id: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                engine: goat2_contracts::EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "test-model".into(),
+                        options: None,
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                    cwd: "/tmp".into(),
+                },
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+    let local_before = serde_json::to_value(mesh.a.host.store().card(&id).unwrap()).unwrap();
+    let mut ws = mesh.connect().await;
+    let status_frame = json!({"type":"get_thread_workspace_status","reqId":"status","clientRequestId":"status-key","threadId":id,"machine":remote()});
+    // A local owner's reservation under the same raw key cannot claim this peer's receipt.
+    let local_reservation: ClientFrame = serde_json::from_value(json!({"type":"get_thread_workspace_status","reqId":"local-reservation","clientRequestId":"handoff-key","threadId":id})).unwrap();
+    mesh.b.host.command(local_reservation).await.unwrap();
+    send(&mut ws, status_frame.clone()).await;
+    let before = command_result(&mut ws, "status").await;
+    assert_eq!(
+        before["value"]["threadWorkspaceStatus"]["state"], "none",
+        "{before}"
+    );
+    let handoff = json!({"type":"handoff_worktree","reqId":"handoff","clientRequestId":"handoff-key","threadId":id,"machine":remote(),"branch":"feature/remote","baseRef":"main","startFromOrigin":false});
+    send(&mut ws, handoff.clone()).await;
+    let first = command_result(&mut ws, "handoff").await;
+    assert_eq!(first["ok"], true, "{first}");
+    let path = first["value"]["worktreeHandoff"]["worktreePath"]
+        .as_str()
+        .unwrap();
+    assert!(std::path::Path::new(path).is_dir());
+    let records = goat2_host::worktree::managed_record::load(mesh.b._dir.path()).unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|record| goat2_host::worktree::managed_record::owns(
+                record,
+                std::path::Path::new(path)
+            ))
+    );
+    send(&mut ws, handoff).await;
+    let replay = command_result(&mut ws, "handoff").await;
+    assert_eq!(
+        replay["value"]["worktreeHandoff"],
+        first["value"]["worktreeHandoff"]
+    );
+    send(&mut ws, status_frame.clone()).await;
+    let present = command_result(&mut ws, "status").await;
+    assert_eq!(
+        present["value"]["threadWorkspaceStatus"]["state"], "present",
+        "{present}"
+    );
+    git(&["worktree", "remove", path]);
+    send(&mut ws, status_frame.clone()).await;
+    let missing = command_result(&mut ws, "status").await;
+    assert_eq!(
+        missing["value"]["threadWorkspaceStatus"]["state"], "missing",
+        "{missing}"
+    );
+    send(&mut ws, json!({"type":"restore_thread_workspace","reqId":"restore","clientRequestId":"restore-key","threadId":id,"machine":remote(),"mode":"fresh"})).await;
+    let restored = command_result(&mut ws, "restore").await;
+    assert_eq!(restored["ok"], true, "{restored}");
+    let stale = json!({"type":"change_thread_workspace","reqId":"stale","clientRequestId":"stale-key","threadId":id,"machine":remote(),"workspaceStrategy":{"type":"root"},"expectedWorktreePath":"/not-the-owner-path"});
+    let owner_before_stale = serde_json::to_value(mesh.b.host.store().card(&id).unwrap()).unwrap();
+    let mut local_stale = stale.clone();
+    local_stale.as_object_mut().unwrap().remove("machine");
+    local_stale["clientRequestId"] = json!("owner-stale-key");
+    let owner_error = mesh
+        .b
+        .host
+        .command(serde_json::from_value(local_stale).unwrap())
+        .await
+        .unwrap_err();
+    send(&mut ws, stale).await;
+    let refusal = command_result(&mut ws, "stale").await;
+    assert_eq!(refusal["error"]["reason"], owner_error.reason, "{refusal}");
+    assert!(
+        refusal["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("workspace changed"),
+        "{refusal}"
+    );
+    assert_eq!(
+        serde_json::to_value(mesh.b.host.store().card(&id).unwrap()).unwrap(),
+        owner_before_stale
+    );
+    let phone_frame: ClientFrame = serde_json::from_value(json!({"type":"change_thread_workspace","reqId":"phone","clientRequestId":"phone-key","threadId":id,"machine":remote(),"workspaceStrategy":{"type":"worktree","baseRef":"main","branch":"phone-branch"}})).unwrap();
+    let phone_error = WsHost::command_from_phone_connection(
+        &mesh.a.host,
+        1,
+        Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        phone_frame,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(phone_error.reason, "invalid_request");
+    send(&mut ws, json!({"type":"change_thread_workspace","reqId":"change","clientRequestId":"change-key","threadId":id,"machine":remote(),"workspaceStrategy":{"type":"root"}})).await;
+    let changed = command_result(&mut ws, "change").await;
+    assert_eq!(changed["ok"], true, "{changed}");
+    let outside = mesh.b._dir.path().join("outside-worktree");
+    let owner_change: ClientFrame = serde_json::from_value(json!({"type":"change_thread_workspace","reqId":"local-change","clientRequestId":"cached-key","threadId":id,"workspaceStrategy":{"type":"root"}})).unwrap();
+    mesh.b.host.command(owner_change).await.unwrap();
+    git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "phone-check",
+        outside.to_str().unwrap(),
+        "main",
+    ]);
+    let cached = json!({"type":"change_thread_workspace","reqId":"cached","clientRequestId":"cached-key","threadId":id,"machine":remote(),"workspaceStrategy":{"type":"existing_worktree","worktreePath":outside,"branch":"phone-check"}});
+    send(&mut ws, cached.clone()).await;
+    let cached_result = command_result(&mut ws, "cached").await;
+    assert_eq!(cached_result["ok"], true, "{cached_result}");
+    send(&mut ws, json!({"type":"change_thread_workspace","reqId":"back","clientRequestId":"back-key","threadId":id,"machine":remote(),"workspaceStrategy":{"type":"root"}})).await;
+    let back = command_result(&mut ws, "back").await;
+    assert_eq!(back["ok"], true, "{back}");
+    let phone_cached: ClientFrame = serde_json::from_value(cached).unwrap();
+    let denied = WsHost::command_from_phone_connection(
+        &mesh.a.host,
+        1,
+        Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        phone_cached,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(denied.reason, "not_allowed");
+    mesh.access.set_members(
+        [
+            "node-a".to_string(),
+            "node-b".to_string(),
+            "node-c".to_string(),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let peer_c = Peer {
+        node_id: "node-c".into(),
+        name: "C".into(),
+    };
+    // C's incoming requests run in their own task, as B's real peer connection does.
+    let call_as_c = |request| {
+        let host = mesh.b.host.clone();
+        let access = Arc::clone(&mesh.access);
+        let peer = peer_c.clone();
+        tokio::spawn(async move {
+            WsHost::handle_peer_rpc_with_access(&host, &peer, request, &access).await
+        })
+    };
+    let forged: PeerRpcRequest = serde_json::from_value(json!({"reqId":"forged","body":{"op":"ui_thread_control","fromPhone":true,"frame":{"type":"rename_thread","reqId":"f","clientRequestId":"f","threadId":id,"title":"forged"}}})).unwrap();
+    let refused = call_as_c(forged).await.unwrap();
+    assert!(!refused.ok);
+    assert_eq!(refused.error.unwrap().reason, "invalid_request");
+    let request = || {
+        PeerRpcRequest {
+        req_id: "peer-c".into(),
+        body: serde_json::from_value(json!({"op":"ui_thread_control", "frame":{"type":"change_thread_workspace","reqId":"c","clientRequestId":"cached-key","threadId":id,"workspaceStrategy":{"type":"root"}}})).unwrap(),
+        brain_fence: None,
+    }
+    };
+    let answer = call_as_c(request()).await.unwrap();
+    let first_c: CommandReply = serde_json::from_value(answer.value.unwrap()).unwrap();
+    assert!(first_c.is_ok(), "{first_c:?}");
+    let answer = call_as_c(request()).await.unwrap();
+    let retry_c: CommandReply = serde_json::from_value(answer.value.unwrap()).unwrap();
+    assert_eq!(retry_c.unwrap().deduped, Some(true));
+    assert_eq!(
+        serde_json::to_value(mesh.a.host.store().card(&id).unwrap()).unwrap(),
+        local_before
+    );
+    assert!(mesh.b.host.store().card(&id).is_some());
+    drop(ws);
+    mesh.close().await;
+}
+
 fn runtime_mode(host: &Host, id: &ThreadId) -> Value {
     serde_json::to_value(host.store().card(id).unwrap()).unwrap()["engine"]["runtimeMode"].clone()
 }
@@ -2460,22 +2889,27 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    struct OlderOwner(Arc<AtomicUsize>);
+    struct OlderOwner(Arc<AtomicUsize>, bool);
     #[async_trait]
     impl PeerDialer for OlderOwner {
         async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
             let (client, server) = tokio::io::duplex(1 << 16);
             let frames = self.0.clone();
+            let base_control = self.1;
             tokio::spawn(async move {
                 let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
                 let hello = HostFrame::MeshHello {
                     hello: MeshHello {
                         protocol_version: 1,
                         min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                        ],
+                        capabilities: if base_control {
+                            vec![
+                                MESH_CAP_REMOTE_DISPATCH.into(),
+                                MESH_CAP_UI_THREAD_CONTROL.into(),
+                            ]
+                        } else {
+                            vec![MESH_CAP_REMOTE_DISPATCH.into()]
+                        },
                         host_version: "test".into(),
                     },
                     machine: serde_json::from_value(json!({"nodeId":"device-b","name":"B"}))
@@ -2502,7 +2936,7 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     let frames = Arc::new(AtomicUsize::new(0));
     mesh.a
         .host
-        .set_peer_dialer(Arc::new(OlderOwner(frames.clone())));
+        .set_peer_dialer(Arc::new(OlderOwner(frames.clone(), true)));
     let mut ws = mesh.connect().await;
     send(&mut ws, json!({"type":"rename_thread","reqId":"rename","clientRequestId":"rename-key","threadId":"t-remote","machine":remote(),"title":"x"})).await;
     let refused = command_result(&mut ws, "rename").await;
@@ -2510,6 +2944,33 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    for (req, extra) in [
+        ("get_thread_workspace_status", json!({})),
+        ("restore_thread_workspace", json!({"mode":"restore"})),
+        (
+            "change_thread_workspace",
+            json!({"workspaceStrategy":{"type":"root"}}),
+        ),
+        ("handoff_worktree", json!({"branch":"topic"})),
+        ("remove_worktree", json!({})),
+    ] {
+        let mut frame = json!({"type":req,"reqId":req,"clientRequestId":req,"threadId":"t-remote","machine":remote()});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        send(&mut ws, frame).await;
+        let refused = command_result(&mut ws, req).await;
+        assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Update GOAT 2 on"),
+            "{refused}"
+        );
+        assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    }
     // Nor its live preview (ui_remote_panels.preview/1 is missing).
     send(&mut ws, json!({"type":"subscribe_preview_frames","subId":"pf","threadId":"t-remote","machine":remote()})).await;
     let refused = loop {
@@ -2550,6 +3011,36 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    mesh.a
+        .host
+        .set_peer_dialer(Arc::new(OlderOwner(frames.clone(), false)));
+    send(&mut ws, json!({"type":"get_thread_workspace_status","reqId":"no-base","clientRequestId":"no-base","threadId":"t-remote","machine":remote()})).await;
+    let refused = command_result(&mut ws, "no-base").await;
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Update GOAT 2 on"),
+        "{refused}"
+    );
+    assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    for (req, extra) in [
+        ("merge_back", json!({"targetThreadId":"t-origin"})),
+        ("memory_turn_receipt", json!({"turnId":"run-old"})),
+    ] {
+        let mut frame = json!({"type":req,"reqId":req,"clientRequestId":req,"threadId":"t-remote","machine":remote()});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        send(&mut ws, frame).await;
+        let refused = tokio::time::timeout(Duration::from_secs(15), command_result(&mut ws, req))
+            .await
+            .expect("older peer result deadline");
+        assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+        assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing sent to old peer");
+    }
     drop(ws);
     mesh.close().await;
 }
@@ -2596,6 +3087,134 @@ async fn finished_thread(owner: &TestHost) -> ThreadId {
     })
     .await;
     id
+}
+
+#[tokio::test]
+async fn s3_remote_merge_back_targets_owner_with_colliding_local_ids() {
+    let mesh = Mesh::new().await;
+    let origin = finished_thread(&mesh.b).await;
+    let fork = mesh.b.host.command(serde_json::from_value(json!({
+        "type":"fork_thread", "reqId":"s3-fork", "clientRequestId":"s3-fork", "threadId":origin
+    })).unwrap()).await.unwrap().thread_id.unwrap();
+    mesh.b.host.command(serde_json::from_value(json!({
+        "type":"send_input", "reqId":"s3-input", "clientRequestId":"s3-input", "threadId":fork,
+        "text":"work in the fork", "mode":"followup"
+    })).unwrap()).await.unwrap();
+    until("fork turn ended", || {
+        mesh.b.fake.finish_turn(&fork, "fork answer").then_some(())
+    })
+    .await;
+    until("fork idle", || {
+        (mesh.b.host.store().card(&fork)?.status == goat2_contracts::ThreadStatus::Idle)
+            .then_some(())
+    })
+    .await;
+    for id in [&origin, &fork] {
+        let lines = mesh.b.host.store().read_after(id, 0).unwrap();
+        let LogEvent::ThreadCreated(created) = &lines[0].event else {
+            panic!("missing creation")
+        };
+        mesh.a.host.store().create(id, *created.clone()).unwrap();
+    }
+    let before_a = mesh.a.host.store().read_after(&origin, 0).unwrap().len();
+    let mut ws = mesh.connect().await;
+    send(
+        &mut ws,
+        json!({"type":"merge_back", "reqId":"s3-merge", "clientRequestId":"s3-merge",
+        "threadId":fork, "targetThreadId":origin, "machine":remote()}),
+    )
+    .await;
+    let result = tokio::time::timeout(Duration::from_secs(15), command_result(&mut ws, "s3-merge"))
+        .await
+        .expect("remote merge result deadline");
+    assert_eq!(result["ok"], true, "{result}");
+    let owner_log = mesh.b.host.store().read_after(&origin, 0).unwrap();
+    assert!(owner_log.iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.kind == Some(goat2_contracts::InputKind::MergeBack))));
+    assert_eq!(
+        mesh.a.host.store().read_after(&origin, 0).unwrap().len(),
+        before_a
+    );
+    send(
+        &mut ws,
+        json!({"type":"merge_back", "reqId":"s3-replay", "clientRequestId":"s3-merge",
+        "threadId":fork, "targetThreadId":origin, "machine":remote()}),
+    )
+    .await;
+    let replay = command_result(&mut ws, "s3-replay").await;
+    assert_eq!(replay["ok"], true, "{replay}");
+    assert_eq!(replay["value"]["inputId"], result["value"]["inputId"]);
+    assert_eq!(replay["value"]["deduped"], true);
+    send(
+        &mut ws,
+        json!({"type":"merge_back", "reqId":"s3-bad-target", "clientRequestId":"s3-bad-target",
+        "threadId":fork, "targetThreadId":"missing-target", "machine":remote()}),
+    )
+    .await;
+    let bad = command_result(&mut ws, "s3-bad-target").await;
+    assert_eq!(bad["ok"], false, "{bad}");
+    send(
+        &mut ws,
+        json!({"type":"merge_back", "reqId":"s3-bad-lineage", "clientRequestId":"s3-bad-lineage",
+        "threadId":fork, "targetThreadId":fork, "machine":remote()}),
+    )
+    .await;
+    let bad = command_result(&mut ws, "s3-bad-lineage").await;
+    assert_eq!(bad["error"]["reason"], "not_allowed", "{bad}");
+    send(
+        &mut ws,
+        json!({"type":"merge_back", "reqId":"s3-bad-run", "clientRequestId":"s3-bad-run",
+        "threadId":fork, "targetThreadId":origin, "runId":"missing-run", "machine":remote()}),
+    )
+    .await;
+    let bad = command_result(&mut ws, "s3-bad-run").await;
+    assert_eq!(bad["ok"], false, "{bad}");
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn s3_remote_memory_receipt_reads_fresh_owner_not_sender() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let a = WsHost::memory(&mesh.a.host).unwrap();
+    let b = WsHost::memory(&mesh.b.host).unwrap();
+    a.receipts()
+        .record_provided(&id, Some("s3-turn"), &["sender-only".into()], None);
+    b.receipts()
+        .record_provided(&id, Some("s3-turn"), &["owner-first".into()], None);
+    let mut ws = mesh.connect().await;
+    for (req, marker) in [
+        ("s3-receipt-1", "owner-first"),
+        ("s3-receipt-2", "owner-second"),
+    ] {
+        if req == "s3-receipt-2" {
+            b.receipts()
+                .record_provided(&id, Some("s3-turn"), &["owner-second".into()], None);
+        }
+        send(
+            &mut ws,
+            json!({"type":"memory_turn_receipt", "reqId":req, "clientRequestId":"s3-receipt-key",
+            "threadId":id, "turnId":"s3-turn", "machine":remote()}),
+        )
+        .await;
+        let result = tokio::time::timeout(Duration::from_secs(15), command_result(&mut ws, req))
+            .await
+            .expect("remote receipt result deadline");
+        assert_eq!(result["ok"], true, "{result}");
+        let owner = serde_json::to_value(b.turn_receipt(&id, "s3-turn").unwrap()).unwrap();
+        assert_eq!(result["value"]["memoryTurnReceipt"], owner);
+        assert!(owner.to_string().contains(marker));
+        assert!(!result.to_string().contains("sender-only"));
+    }
+    send(&mut ws, json!({"type":"memory_turn_receipt", "reqId":"s3-receipt-conflict", "clientRequestId":"s3-receipt-key",
+        "threadId":id, "turnId":"different-turn", "machine":remote()})).await;
+    let conflict = command_result(&mut ws, "s3-receipt-conflict").await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_conflict",
+        "{conflict}"
+    );
+    drop(ws);
+    mesh.close().await;
 }
 
 /// ui_thread_control.side_chat_fork/1 (owner report 2026-12-05: /side and Fork did nothing on a thread of

@@ -528,6 +528,9 @@ export class HostClient {
   private remoteSideChatForkSupported: boolean | null = null;
   /** The host forwards reorder_pinned_thread and stop_held_turn for another machine's thread (host_status remoteMoreThreadCommands). */
   private remoteMoreThreadCommandsSupported: boolean | null = null;
+  private remoteThreadWorkspaceSupported: boolean | null = null;
+  private remoteMergeAndReceiptsSupported: boolean | null = null;
+  private remoteRemoveWorktreeSupported: boolean | null = null;
   /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
   private checkpointRevertMarkersSupported: boolean | null = null;
   /** The host relays a remote thread's live preview frames from its machine (host_status remotePreview). */
@@ -707,6 +710,9 @@ export class HostClient {
       this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
       this.remoteSideChatForkSupported = event === "status" ? typed?.remoteSideChatFork === true : null;
       this.remoteMoreThreadCommandsSupported = event === "status" ? typed?.remoteMoreThreadCommands === true : null;
+      this.remoteThreadWorkspaceSupported = event === "status" ? typed?.remoteThreadWorkspace === true : null;
+      this.remoteMergeAndReceiptsSupported = event === "status" ? typed?.remoteMergeAndReceipts === true : null;
+      this.remoteRemoveWorktreeSupported = event === "status" ? typed?.remoteRemoveWorktree === true : null;
       this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
       this.remotePreviewSupported = event === "status" ? typed?.remotePreview === true : null;
       // A remote card's preview that waited for this host's status starts once the host relays it.
@@ -2016,6 +2022,29 @@ export class HostClient {
     if (remoteSettingsBlock) {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: remoteSettingsBlock });
     }
+    if (body.type === "merge_back") {
+      const source = this.resolveThreadTarget(body.threadId, body.machine);
+      const sourceKey = threadKeyParts(body.threadId);
+      const targetKey = threadKeyParts(body.targetThreadId);
+      if ((sourceKey && sourceKey.nodeId !== source.machine?.nodeId) ||
+          (targetKey && targetKey.nodeId !== source.machine?.nodeId)) {
+        return Promise.resolve({ type: "command_result", reqId, ok: false, error: {
+          code: "failed_precondition", reason: "cross_machine_merge", retryable: false,
+          message: "Merge-back requires the fork and its origin to be on the same machine.",
+        } });
+      }
+      // A raw targetThreadId is relative to the fork owner. The owner checks its lineage.
+      body = { ...body, ...source, targetThreadId: targetKey?.threadId ?? body.targetThreadId };
+    } else if (body.type === "memory_turn_receipt") {
+      const source = threadKeyParts(body.threadId);
+      if (source && body.machine && source.nodeId !== body.machine.nodeId) {
+        return Promise.resolve({ type: "command_result", reqId, ok: false, error: {
+          code: "failed_precondition", reason: "conflicting_machine", retryable: false,
+          message: "The memory receipt must be read from its thread’s machine.",
+        } });
+      }
+      body = { ...body, ...this.resolveThreadTarget(body.threadId, body.machine) };
+    }
     const remoteBlock = this.remoteThreadOpBlock(body);
     if (remoteBlock) {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: remoteBlock });
@@ -2028,7 +2057,7 @@ export class HostClient {
     const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread" ||
       body.type === "git_run_action" || body.type === "remove_worktree" || body.type === "delete_thread";
     // This read also goes through the generic command path in the thread details panel.
-    const readOnly = options?.readOnly === true || body.type === "list_computer_use_apps";
+    const readOnly = options?.readOnly === true || body.type === "list_computer_use_apps" || body.type === "memory_turn_receipt";
     const effectiveTimeoutMs =
       options?.timeoutMs !== undefined && this.commandTimeoutMs === HostClient.DEFAULT_COMMAND_TIMEOUT_MS
         ? options.timeoutMs
@@ -2412,7 +2441,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported };
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported, remotePreview: this.remotePreviewSupported, remoteSideChatFork: this.remoteSideChatForkSupported, remoteMoreThreadCommands: this.remoteMoreThreadCommandsSupported, remoteThreadWorkspace: this.remoteThreadWorkspaceSupported, remoteRemoveWorktree: this.remoteRemoveWorktreeSupported, remoteMergeAndReceipts: this.remoteMergeAndReceiptsSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).
@@ -2913,7 +2942,7 @@ export class HostClient {
     return this.trackedMutation({ type: "delete_thread", threadId, ...(machine ? { machine } : {}) });
   }
 
-  removeWorktree(target: { path: string; threadId?: never } | { threadId: string; path?: never }, opts: Pick<CommandBody<"remove_worktree">, "force" | "deleteBranch" | "deleteUnsavedBranch"> = {}): Promise<CommandResult> {
+  removeWorktree(target: { path: string; threadId?: never; machine?: never } | { threadId: string; path?: never; machine?: MachineRef }, opts: Pick<CommandBody<"remove_worktree">, "force" | "deleteBranch" | "deleteUnsavedBranch"> = {}): Promise<CommandResult> {
     return this.trackedMutation({ type: "remove_worktree", ...target, ...opts });
   }
 

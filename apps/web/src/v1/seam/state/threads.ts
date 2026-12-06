@@ -116,7 +116,7 @@ export const threadEnvironment: {
             const workspaceStrategy = metadata.worktreePath === null
               ? { type: "root" as const, branch: metadata.branch }
               : { type: "existing_worktree" as const, worktreePath: metadata.worktreePath, branch: metadata.branch };
-            const result = await client.command({ type: "change_thread_workspace", threadId: metadata.threadId,
+            const result = await client.command({ type: "change_thread_workspace", threadId: card.id,
               workspaceStrategy, expectedWorktreePath: card.workspace?.worktreePath ?? null, expectedBranch: card.workspace?.branch ?? null,
               ...(card.machine ? { machine: card.machine } : {}) });
             return result.ok ? AsyncResult.success(undefined)

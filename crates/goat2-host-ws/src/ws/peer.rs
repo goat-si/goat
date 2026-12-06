@@ -2371,6 +2371,18 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                             .access
                             .peer_may(&peer.node_id, capability)
                         {
+                            // A worker still admitted to this RPC stream can receive a definite
+                            // refusal. Dropping the stream makes the sender report unknown_outcome.
+                            if let crate::mcp::remote_dispatch::PeerRpcBody::UiThreadControl { frame, .. } = &req.body
+                                && goat2_host_peer::thread_commands::requires_manage_threads(frame)
+                                && app.access.peer_may(&peer.node_id, PeerCapability::RemoteDispatch)
+                            {
+                                let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
+                                    "not_allowed", goat2_host_peer::thread_commands::MANAGE_THREADS_DENIED, false);
+                                let Ok(encoded) = serde_json::to_string(&denied) else { break };
+                                if out_tx.try_send(encoded).is_err() { break; }
+                                continue;
+                            }
                             tracing::info!(
                                 node = %peer.node_id,
                                 "peer lost remote_dispatch access before frame dispatch: closing rpc stream"

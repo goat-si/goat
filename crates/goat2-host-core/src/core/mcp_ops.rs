@@ -3647,6 +3647,11 @@ impl McpHost for Host {
             }
             Err(e) => {
                 let (code, reason, message) = match e {
+                    e @ RemoveRefusal::RemoteBranchDeletionUnsupported => (
+                        ErrorCode::FailedPrecondition,
+                        "remote_branch_delete_unsupported",
+                        e.message().to_owned(),
+                    ),
                     RemoveRefusal::Busy(m) => (ErrorCode::FailedPrecondition, "busy", m),
                     RemoveRefusal::MainCheckout(m) => {
                         (ErrorCode::FailedPrecondition, "main_checkout", m)
@@ -7608,6 +7613,7 @@ impl McpHost for Host {
             }
         };
         let command = crate::api::Command::MergeBack {
+            machine: None,
             req_id: "mcp".into(),
             client_request_id: mcp_command_key(
                 caller,

@@ -295,6 +295,21 @@ fn present_request_hash<'de, D: serde::Deserializer<'de>>(
     Ok(Some(value))
 }
 
+fn serialize_workspace_handoff_id<S: serde::Serializer>(
+    value: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if let Some(value) = value
+        && (value.len() != 64
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    {
+        return Err(serde::ser::Error::custom("invalid workspace handoff id"));
+    }
+    value.serialize(serializer)
+}
+
 /// `thread.changed`: only the fields that changed are present.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -388,6 +403,16 @@ pub struct ThreadChanged {
     #[ts(optional)]
     #[schemars(with = "Option<crate::ThreadWorkspace>")]
     pub workspace: Option<Option<crate::ThreadWorkspace>>,
+    /// Durable correlation for the handoff that wrote this workspace, absent on ordinary changes.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_request_hash",
+        serialize_with = "serialize_workspace_handoff_id"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub workspace_handoff_id: Option<String>,
     #[serde(
         default,
         deserialize_with = "crate::serde_util::present_nullable",

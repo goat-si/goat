@@ -26,7 +26,25 @@ pub enum ThreadCommandKind {
     SideChatFork,
     /// reorder_pinned_thread, stop_held_turn: `ui_thread_control.more_commands/1`.
     MoreCommand,
+    /// Workspace status, restore, change and worktree handoff.
+    Workspace,
+    /// Managed worktree removal requires owner trust.
+    RemoveWorktree,
+    /// Person merge and fresh memory receipt reads.
+    MergeReceipts,
 }
+
+/// Person controls that also require ManageThreads on the owner, before receipt lookup.
+pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::DeleteThread { .. }
+            | ClientFrame::ArchiveThread { .. }
+            | ClientFrame::RemoveWorktree { .. }
+    )
+}
+
+pub const MANAGE_THREADS_DENIED: &str = "Peer is not permitted to manage threads on this machine";
 
 macro_rules! forwarded {
     ($frame:expr, $bind:ident => $body:expr, $none:expr) => {
@@ -62,6 +80,9 @@ macro_rules! forwarded {
             | ClientFrame::ArchiveThread { machine: $bind, .. } => {
                 $body(ThreadCommandKind::DeleteArchive)
             }
+            ClientFrame::RemoveWorktree { machine: $bind, .. } => {
+                $body(ThreadCommandKind::RemoveWorktree)
+            }
             ClientFrame::AnswerSecretRequest { machine: $bind, .. } => {
                 $body(ThreadCommandKind::SecretAnswer)
             }
@@ -78,6 +99,16 @@ macro_rules! forwarded {
             ClientFrame::ReorderPinnedThread { machine: $bind, .. }
             | ClientFrame::StopHeldTurn { machine: $bind, .. } => {
                 $body(ThreadCommandKind::MoreCommand)
+            }
+            ClientFrame::GetThreadWorkspaceStatus { machine: $bind, .. }
+            | ClientFrame::RestoreThreadWorkspace { machine: $bind, .. }
+            | ClientFrame::ChangeThreadWorkspace { machine: $bind, .. }
+            | ClientFrame::HandoffWorktree { machine: $bind, .. } => {
+                $body(ThreadCommandKind::Workspace)
+            }
+            ClientFrame::MergeBack { machine: $bind, .. }
+            | ClientFrame::MemoryTurnReceipt { machine: $bind, .. } => {
+                $body(ThreadCommandKind::MergeReceipts)
             }
             _ => $none,
         }
@@ -155,6 +186,30 @@ mod tests {
                 serde_json::json!({"type": "stop_held_turn", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "nativeTurnId": "turn-1"}),
                 ThreadCommandKind::MoreCommand,
             ),
+            (
+                serde_json::json!({"type":"get_thread_workspace_status","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine}),
+                ThreadCommandKind::Workspace,
+            ),
+            (
+                serde_json::json!({"type":"restore_thread_workspace","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"mode":"restore"}),
+                ThreadCommandKind::Workspace,
+            ),
+            (
+                serde_json::json!({"type":"change_thread_workspace","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"workspaceStrategy":{"type":"root"}}),
+                ThreadCommandKind::Workspace,
+            ),
+            (
+                serde_json::json!({"type":"handoff_worktree","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"branch":"topic"}),
+                ThreadCommandKind::Workspace,
+            ),
+            (
+                serde_json::json!({"type":"merge_back","reqId":"r","clientRequestId":"c","threadId":"t","targetThreadId":"u","machine":machine}),
+                ThreadCommandKind::MergeReceipts,
+            ),
+            (
+                serde_json::json!({"type":"memory_turn_receipt","reqId":"r","clientRequestId":"c","threadId":"t","turnId":"turn","machine":machine}),
+                ThreadCommandKind::MergeReceipts,
+            ),
         ] {
             let mut f = frame(json);
             let (m, k) = thread_command_machine(&f).expect("forwarded");
@@ -170,10 +225,6 @@ mod tests {
             serde_json::json!({"type": "rename_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "title": "x"}),
         );
         assert!(thread_command_machine(&local).is_none());
-        let mut other = frame(
-            serde_json::json!({"type": "merge_back", "reqId": "r", "clientRequestId": "c", "threadId": "t", "targetThreadId": "u"}),
-        );
-        assert_eq!(clear_thread_command_machine(&mut other), None);
         // A start on another machine without sideChatOf is a launch (UiStartThread), never a thread command.
         let launch = frame(
             serde_json::json!({"type": "start_thread", "reqId": "r", "clientRequestId": "c", "kind": "user", "machine": {"nodeId": "mbp-hub", "name": "x"}}),

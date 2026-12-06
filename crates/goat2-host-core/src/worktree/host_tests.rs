@@ -1087,6 +1087,215 @@ mod inventory_fix_tests {
 mod removal_tests {
     use super::*;
 
+    #[cfg(unix)]
+    async fn peer_rejects_branch_flag(delete_branch: bool, delete_unsaved_branch: bool) {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{
+                Receipt, RemoveRefusal, RemoveRequest, find_receipt,
+                host_remove_worktree_peer_keyed, record_receipt,
+            },
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "peer-no-branch-deletion").await;
+        seed_adoption_cards(
+            &f,
+            &[("peer-no-branch-thread", &wt, "peer-no-branch-deletion")],
+        );
+        let host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        managed_record::insert(&f.data, &wt, &f.root, "peer-no-branch-thread").unwrap();
+        let records = std::fs::read(f.data.join("worktrees/managed.json")).unwrap();
+        let head = sh(&wt, &["rev-parse", "HEAD"]);
+        let branch = sh(&f.root, &["rev-parse", "peer-no-branch-deletion"]);
+        let request = RemoveRequest {
+            thread_id: Some("peer-no-branch-thread".into()),
+            delete_branch,
+            delete_unsaved_branch,
+            ..Default::default()
+        };
+        assert!(matches!(
+            host_remove_worktree_peer_keyed(&host, "branch-refused", "args", &request).await,
+            Err(RemoveRefusal::RemoteBranchDeletionUnsupported)
+        ));
+        assert!(wt.exists());
+        assert_eq!(sh(&wt, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            sh(&f.root, &["rev-parse", "peer-no-branch-deletion"]),
+            branch
+        );
+        assert_eq!(
+            std::fs::read(f.data.join("worktrees/managed.json")).unwrap(),
+            records
+        );
+        assert!(find_receipt(&f.data, "branch-refused").unwrap().is_none());
+        record_receipt(
+            &f.data,
+            Receipt {
+                key: "existing".into(),
+                args: "different".into(),
+                at_ms: crate::worktree::snapshot::now_ms(),
+                removal: None,
+                unknown: Some("pending".into()),
+            },
+        )
+        .unwrap();
+        let receipts = std::fs::read(f.data.join("worktree-removals.json")).unwrap();
+        assert!(matches!(
+            host_remove_worktree_peer_keyed(&host, "existing", "args", &request).await,
+            Err(RemoveRefusal::RemoteBranchDeletionUnsupported)
+        ));
+        assert_eq!(
+            std::fs::read(f.data.join("worktree-removals.json")).unwrap(),
+            receipts
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn peer_rejects_delete_branch_flag() {
+        peer_rejects_branch_flag(true, false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn peer_rejects_delete_unsaved_branch_flag() {
+        peer_rejects_branch_flag(false, true).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn removal_refuses_dirty_after_probe() {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{RemoveRequest, host_remove_worktree_peer_keyed, test_hooks},
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "late-dirty").await;
+        seed_adoption_cards(&f, &[("late-dirty-thread", &wt, "late-dirty")]);
+        let host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        managed_record::insert(&f.data, &wt, &f.root, "late-dirty-thread").unwrap();
+        let path = wt.clone();
+        test_hooks::install(
+            &wt,
+            "after_probe",
+            Box::new(move || std::fs::write(path.join("new-file"), b"unsaved").unwrap()),
+        );
+        let request = RemoveRequest {
+            thread_id: Some("late-dirty-thread".into()),
+            ..Default::default()
+        };
+        assert!(
+            host_remove_worktree_peer_keyed(&host, "late-dirty-key", "args", &request)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(wt.join("new-file")).unwrap(), b"unsaved");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn peer_removal_concurrent_same_key_replays_and_conflicts() {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{RemoveRefusal, RemoveRequest, host_remove_worktree_peer_keyed},
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "peer-replay").await;
+        seed_adoption_cards(&f, &[("peer-replay-thread", &wt, "peer-replay")]);
+        let host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        managed_record::insert(&f.data, &wt, &f.root, "peer-replay-thread").unwrap();
+        let request = RemoveRequest {
+            thread_id: Some("peer-replay-thread".into()),
+            ..Default::default()
+        };
+        let (first, second, different) = tokio::join!(
+            host_remove_worktree_peer_keyed(&host, "peer-replay-key", "same", &request),
+            host_remove_worktree_peer_keyed(&host, "peer-replay-key", "same", &request),
+            host_remove_worktree_peer_keyed(&host, "peer-replay-key", "different", &request),
+        );
+        let first = first.unwrap();
+        let second = second.unwrap();
+        assert_eq!(
+            serde_json::to_value(first).unwrap(),
+            serde_json::to_value(second).unwrap()
+        );
+        assert!(matches!(different, Err(RemoveRefusal::Conflict(_))));
+        assert!(!wt.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn peer_removal_refuses_missing_corrupt_and_replaced_records_without_receipt() {
+        use crate::worktree::{
+            managed_record,
+            remove_host::{RemoveRequest, find_receipt, host_remove_worktree_peer_keyed},
+        };
+        let f = fixture().await;
+        let wt = worktree(&f, "peer-original").await;
+        seed_adoption_cards(&f, &[("peer-thread", &wt, "peer-original")]);
+        let host = empty_host(&f).await;
+        wait_for_adoption(&f.data).await;
+        managed_record::retire(&f.data, &wt).unwrap();
+        let request = RemoveRequest {
+            thread_id: Some("peer-thread".into()),
+            ..Default::default()
+        };
+        assert!(
+            host_remove_worktree_peer_keyed(&host, "missing", "args", &request)
+                .await
+                .is_err()
+        );
+        assert!(wt.exists());
+        assert!(find_receipt(&f.data, "missing").unwrap().is_none());
+        managed_record::insert(&f.data, &wt, &f.root, "peer-thread").unwrap();
+        let guard = crate::worktree::wiring::WorkspaceChangeGuard::acquire(
+            &host,
+            &goat2_contracts::ThreadId::from("peer-thread"),
+        )
+        .unwrap();
+        assert!(
+            host_remove_worktree_peer_keyed(&host, "binding", "args", &request)
+                .await
+                .is_err()
+        );
+        assert!(wt.exists());
+        assert!(find_receipt(&f.data, "binding").unwrap().is_none());
+        drop(guard);
+        let record_file = f.data.join("worktrees/managed.json");
+        let valid = std::fs::read(&record_file).unwrap();
+        std::fs::write(&record_file, b"invalid").unwrap();
+        assert!(
+            host_remove_worktree_peer_keyed(&host, "corrupt", "args", &request)
+                .await
+                .is_err()
+        );
+        assert!(wt.exists());
+        assert!(find_receipt(&f.data, "corrupt").unwrap().is_none());
+        std::fs::write(&record_file, valid).unwrap();
+        sh(&f.root, &["worktree", "remove", wt.to_str().unwrap()]);
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "peer-replacement",
+                wt.to_str().unwrap(),
+                "main",
+            ],
+        );
+        assert!(
+            host_remove_worktree_peer_keyed(&host, "replaced", "args", &request)
+                .await
+                .is_err()
+        );
+        assert!(wt.exists());
+        assert!(find_receipt(&f.data, "replaced").unwrap().is_none());
+    }
+
     fn seed_adoption_cards(f: &Fixture, cards: &[(&str, &Path, &str)]) {
         use crate::store::{LaneAStore, ThreadStore};
         use goat2_contracts::{

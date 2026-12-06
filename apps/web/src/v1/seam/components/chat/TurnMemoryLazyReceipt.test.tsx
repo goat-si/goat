@@ -7,7 +7,8 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import type { CommandBody, CommandResult } from "../../../../host/wire.ts";
 import type { TimelineRow } from "../../../components/chat/timelineRowContext";
 import { TimelineThreadContext } from "../../goat2/timeline/threadContext.ts";
-import { createTurnMemoryViewScheduler, TurnMemoryViewContext, UserMessageTurnMemory } from "./TurnMemoryDetails.tsx";
+import { createTurnMemoryViewScheduler, timelineMemoryKey, TurnMemoryViewContext, UserMessageTurnMemory } from "./TurnMemoryDetails.tsx";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import { selectTimelineMemoryKeys } from "./turnMemoryVisibility.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -62,6 +63,22 @@ function harness() {
 async function flush() { await act(async () => {}); }
 
 describe("lazy turn memory receipts", () => {
+  it("keeps the remote machine for a projected source even when a local thread has the same id", () => {
+    const projected = { ...row("run"), showMemoryWork: true, projectedItem: { sourceThreadId: "same", sourceItemId: "item", item: { threadId: "same" } } } as unknown as TimelineRow;
+    const machineKey = threadKey("same", { nodeId: "remote" });
+    expect(timelineMemoryKey(projected, { } as HostClient, machineKey)).toEqual({ threadId: machineKey, turnId: "run" });
+  });
+  it("renders the matching receipt for a projected remote row", async () => {
+    const h = harness();
+    const machineKey = threadKey("same", { nodeId: "remote" });
+    const projected = { ...row("run"), showMemoryWork: true, projectedItem: { sourceThreadId: "same", sourceItemId: "item", item: { threadId: "same" } } } as unknown as ReturnType<typeof row>;
+    h.begin(machineKey); h.render(machineKey, [projected]); h.visible(machineKey, ["run"]);
+    await flush();
+    expect(h.command).toHaveBeenCalledWith(expect.objectContaining({ type: "memory_turn_receipt", threadId: machineKey, turnId: "run" }));
+    expect(h.container.textContent).toContain("Recalled 1 memory");
+    act(() => h.container.querySelector<HTMLElement>('[data-turn-memory="recalled"] [role=button]')?.click());
+    expect(h.container.textContent).toContain("Remote memory");
+  });
   it("renders a receipt for a mounted visible turn without a memory tool log", async () => {
     const h = harness(); h.begin("visible"); h.render("visible", [row("run")]);
     await flush(); expect(h.command).not.toHaveBeenCalled();

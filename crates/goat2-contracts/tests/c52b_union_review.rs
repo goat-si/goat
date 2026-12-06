@@ -101,3 +101,61 @@ fn known_variants_round_trip_and_reject_invalid_payloads() {
         json!({"action":"pin","threadId":"abc"})
     );
 }
+
+#[test]
+fn new_setup_statuses_are_known_bounded_and_old_readers_keep_them() {
+    let schema = schemars::schema_for!(WorktreeMcpSetupScriptStatus);
+    let validator = jsonschema::validator_for(&serde_json::to_value(schema).unwrap()).unwrap();
+    for value in [
+        json!({"status":"completed","scriptName":"setup","exitCode":0,"outputTail":"ok\n"}),
+        json!({"status":"started-in-background","scriptName":"setup"}),
+    ] {
+        assert!(validator.is_valid(&value), "{value}");
+        let decoded: WorktreeMcpSetupScriptStatus = serde_json::from_value(value.clone()).unwrap();
+        assert!(matches!(decoded, WorktreeMcpSetupScriptStatus::Known(_)));
+        assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+        // A previous version treats these as unknown and preserves all fields.
+        #[derive(serde::Deserialize, serde::Serialize)]
+        struct OldUnknown {
+            status: String,
+            #[serde(flatten)]
+            fields: std::collections::BTreeMap<String, Value>,
+        }
+        let old: OldUnknown = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(old).unwrap(), value);
+    }
+    for value in [
+        json!({"status":"completed","scriptName":"setup","exitCode":0}),
+        json!({"status":"completed","scriptName":"setup","exitCode":null,"outputTail":""}),
+        json!({"status":"started-in-background"}),
+        json!({"status":"completed","scriptName":"setup","exitCode":2147483648_i64,"outputTail":""}),
+        json!({"status":"completed","scriptName":"setup","exitCode":0,"outputTail":"x".repeat(6001)}),
+    ] {
+        assert!(!validator.is_valid(&value), "{value}");
+        assert!(serde_json::from_value::<WorktreeMcpSetupScriptStatus>(value).is_err());
+    }
+    for tail in ["😀".repeat(151), vec!["x"; 41].join("\n")] {
+        let value =
+            json!({"status":"completed","scriptName":"setup","exitCode":0,"outputTail":tail});
+        assert!(serde_json::from_value::<WorktreeMcpSetupScriptStatus>(value).is_err());
+    }
+    let valid_tail = vec!["x".repeat(299); 20].join("\n");
+    assert_eq!(valid_tail.len(), 5999);
+    let valid =
+        json!({"status":"completed","scriptName":"setup","exitCode":-1,"outputTail":valid_tail});
+    assert!(validator.is_valid(&valid));
+    assert!(serde_json::from_value::<WorktreeMcpSetupScriptStatus>(valid).is_ok());
+    let invalid =
+        WorktreeMcpSetupScriptStatus::Known(WorktreeMcpSetupScriptStatusKnown::Completed {
+            script_name: serde_json::from_value(json!("setup")).unwrap(),
+            exit_code: 0,
+            output_tail: "x".repeat(301),
+        });
+    assert!(serde_json::to_value(invalid).is_err());
+    for tag in ["completed", "started-in-background"] {
+        assert!(
+            serde_json::from_value::<WorktreeMcpSetupScriptStatusUnknown>(json!({"status":tag}))
+                .is_err()
+        );
+    }
+}

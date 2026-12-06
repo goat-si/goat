@@ -6,6 +6,8 @@
 pub use goat2_host_worktree::*;
 
 pub mod cleanup_run;
+pub mod handoff_person;
+pub(crate) mod handoff_receipt;
 pub mod inventory;
 pub mod managed_record;
 pub mod remove_host;

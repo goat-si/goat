@@ -235,6 +235,27 @@ function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | n
 
 const MACHINE = { nodeId: "macmini-node", name: "macmini" };
 
+it.each([
+  [{ status: "failed", detail: "Setup could not start" }, "Setup could not start"],
+  [{ status: "completed", scriptName: "setup", exitCode: 17, outputTail: "compiler failed" }, "compiler failed"],
+])("keeps the handoff setup failure after the workspace card changes", async (setupScript, detail) => {
+  const workspace = { mode: "root", root: "/tmp/demo", worktreePath: null, branch: "main", baseRef: null, managed: false, preparation: null } as NonNullable<ThreadCard["workspace"]>;
+  const card = startedCard({ workspace });
+  const { host, transport, renderCard } = mountThreadColumn({ card });
+  const input = host.querySelector<HTMLInputElement>("input");
+  if (!input) throw new Error("missing handoff branch input");
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "topic"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+  await act(async () => { input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  const request = transport.sent.find(frame => frame.type === "handoff_worktree");
+  if (!request || request.type !== "handoff_worktree") throw new Error("missing handoff request");
+  renderCard({ ...card, workspace: { ...workspace, mode: "worktree", worktreePath: "/tmp/demo/topic", branch: "topic", managed: true } });
+  await act(async () => { transport.emit({ type: "command_result", reqId: request.reqId, ok: true, value: { worktreeHandoff: { worktreePath: "/tmp/demo/topic", branch: "topic", baseRef: "main", startedFromOrigin: false, setupScript, continuation: { status: "not-requested" }, note: null } } } as unknown as HostFrame); await Promise.resolve(); });
+  expect(host.textContent).toContain("Worktree created");
+  expect(host.textContent).toContain("setup");
+  expect(host.textContent).toContain(detail);
+  if (setupScript.status === "completed") expect(host.textContent).toContain("17");
+});
+
 it("a remote thread's resend hold shows Resend and Drop, and Drop is answered on its machine", async () => {
   const card = startedCard({ id: "desk-b", title: "Desk B", machine: MACHINE, status: "idle",
     needsYou: { kind: "resend", summary: "The engine could not start. Retry or drop?" } } as Partial<ThreadCard>);

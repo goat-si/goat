@@ -21683,6 +21683,11 @@
               "type": "null"
             }
           ]
+        },
+        "workspaceHandoffId": {
+          "description": "Durable correlation for the handoff that wrote this workspace, absent on ordinary changes.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -25346,6 +25351,56 @@
     "WorktreeMcpSetupScriptStatusKnown": {
       "oneOf": [
         {
+          "description": "A completed setup script; the output is redacted and bounded like a preparation log.",
+          "properties": {
+            "exitCode": {
+              "format": "int32",
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "type": "integer"
+            },
+            "outputTail": {
+              "description": "At most 6000 UTF-16 units, 40 lines and 300 UTF-16 units per line; JSON Schema counts Unicode code points.",
+              "maxLength": 6000,
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "completed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "scriptName",
+            "exitCode",
+            "outputTail"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "started-in-background",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "scriptName"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "detail": {
               "type": "string"
@@ -25459,7 +25514,9 @@
               "started",
               "no-script",
               "skipped",
-              "failed"
+              "failed",
+              "completed",
+              "started-in-background"
             ]
           },
           "type": "string"
@@ -26094,6 +26151,10 @@
           "description": "This host forwards `mark_read` naming another machine to that machine (a host before this\nfield ignores `machine` and would mark a same-id local thread). Omitted when false.",
           "type": "boolean"
         },
+        "remoteMergeAndReceipts": {
+          "description": "This host forwards merge back and memory receipt requests to the thread owner.",
+          "type": "boolean"
+        },
         "remoteMoreThreadCommands": {
           "description": "This host forwards `reorder_pinned_thread` and `stop_held_turn` naming another machine to\nthat machine (a host before this field refuses the `machine` field). Omitted when false.",
           "type": "boolean"
@@ -26104,6 +26165,10 @@
         },
         "remotePreview": {
           "description": "This host relays the live preview frames of a thread on another machine\n(`subscribe_preview_frames` with `machine`). Clients send `machine` on it only when\nthis is true. Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteRemoveWorktree": {
+          "description": "This host forwards thread-targeted worktree removal to its owning machine.",
           "type": "boolean"
         },
         "remoteSecretAnswers": {
@@ -26128,6 +26193,10 @@
         },
         "remoteThreadContext": {
           "description": "True when this host resolves remote `@thread` composer context records\n(`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when\nfalse, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "remoteThreadWorkspace": {
+          "description": "This host forwards workspace status, restore, change and handoff to the thread's machine.\nOmitted when false; older hosts refuse the machine field.",
           "type": "boolean"
         },
         "screenRelay": {

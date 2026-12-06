@@ -12216,6 +12216,7 @@ mod preparation_fence_tests {
             .send(Msg::Prepared(
                 1,
                 Ok(Prepared {
+                    started_from_origin: false,
                     workspace: old_workspace,
                 }),
             ))
@@ -12269,7 +12270,13 @@ mod preparation_fence_tests {
         begin_attempt(&actor, workspace).await;
         stop(&actor).await;
         actor
-            .send(Msg::Prepared(1, Ok(Prepared { workspace: ready })))
+            .send(Msg::Prepared(
+                1,
+                Ok(Prepared {
+                    workspace: ready,
+                    started_from_origin: false,
+                }),
+            ))
             .unwrap();
         let (done_tx, done_rx) = oneshot::channel();
         actor

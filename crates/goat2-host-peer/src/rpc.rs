@@ -95,6 +95,8 @@ pub enum PeerRpcBody {
     UiThreadControl {
         #[serde(deserialize_with = "deserialize_ui_thread_control")]
         frame: goat2_contracts::ClientFrame,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_phone: bool,
     },
     UiThreadPanel {
         #[serde(deserialize_with = "crate::ws::remote_panel::deserialize_ui_thread_panel")]
@@ -440,6 +442,48 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "workspaceStrategy",
         ],
         Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("merge_back") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "targetThreadId",
+            "runId",
+        ],
+        Some("memory_turn_receipt") => &["type", "reqId", "clientRequestId", "threadId", "turnId"],
+        Some("get_thread_workspace_status") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("restore_thread_workspace") => {
+            &["type", "reqId", "clientRequestId", "threadId", "mode"]
+        }
+        Some("change_thread_workspace") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "workspaceStrategy",
+            "expectedWorktreePath",
+            "expectedBranch",
+        ],
+        Some("handoff_worktree") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "branch",
+            "baseRef",
+            "startFromOrigin",
+            "runSetupScript",
+            "continuationPrompt",
+        ],
+        Some("remove_worktree") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "force",
+            "deleteBranch",
+            "deleteUnsavedBranch",
+        ],
         Some("mark_read") => &["type", "reqId", "clientRequestId", "threadId", "seq"],
         Some("delete_thread") => &["type", "reqId", "clientRequestId", "threadId"],
         Some("archive_thread") => &["type", "reqId", "clientRequestId", "threadId", "archived"],
@@ -568,6 +612,11 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(D::Error::custom("unknown UI command field"));
+    }
+    if object.get("type").and_then(Value::as_str) == Some("remove_worktree")
+        && !object.get("threadId").is_some_and(Value::is_string)
+    {
+        return Err(D::Error::custom("remove_worktree requires threadId"));
     }
     if object.get("type").and_then(Value::as_str) == Some("start_thread")
         && (object.get("kind").and_then(Value::as_str) != Some("user")
@@ -1062,6 +1111,72 @@ mod tests {
     }
 
     #[test]
+    fn workspace_controls_accept_only_their_closed_owner_fields() {
+        for frame in [
+            json!({"type":"get_thread_workspace_status", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
+            json!({"type":"restore_thread_workspace", "reqId":"r", "clientRequestId":"c", "threadId":"t", "mode":"restore"}),
+            json!({"type":"change_thread_workspace", "reqId":"r", "clientRequestId":"c", "threadId":"t", "workspaceStrategy":{"type":"root"}}),
+            json!({"type":"handoff_worktree", "reqId":"r", "clientRequestId":"c", "threadId":"t", "branch":"topic"}),
+        ] {
+            let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":frame}});
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok(),
+                "{valid}"
+            );
+            for field in ["machine", "unexpected"] {
+                let mut invalid = valid.clone();
+                invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
+                assert!(
+                    serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
+                    "{field} on {valid}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn remote_remove_worktree_accepts_only_thread_target() {
+        assert_eq!(
+            crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOVE_WORKTREE),
+            cfg!(unix)
+        );
+        let request = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"remove_worktree","reqId":"r","clientRequestId":"c","threadId":"t","force":true}}});
+        let parsed: PeerRpcRequest = serde_json::from_value(request.clone()).unwrap();
+        let wire = serde_json::to_value(parsed).unwrap();
+        assert!(
+            serde_json::from_value::<PeerRpcRequest>(wire.clone()).is_ok(),
+            "{wire}"
+        );
+        for (key, value) in [
+            ("path", json!("/outside")),
+            ("machine", json!({"nodeId":"x","name":"X"})),
+            ("surprise", json!(true)),
+        ] {
+            let mut forged = request.clone();
+            forged["body"]["frame"][key] = value;
+            assert!(serde_json::from_value::<PeerRpcRequest>(forged).is_err());
+        }
+        let mut missing = request;
+        missing["body"]["frame"]
+            .as_object_mut()
+            .unwrap()
+            .remove("threadId");
+        assert!(serde_json::from_value::<PeerRpcRequest>(missing).is_err());
+    }
+
+    #[test]
+    fn phone_origin_is_optional_closed_peer_metadata() {
+        let mut request = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"get_thread_workspace_status","reqId":"r","clientRequestId":"c","threadId":"t"}}});
+        let old: PeerRpcRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(old).unwrap(), request);
+        request["body"]["fromPhone"] = json!(true);
+        let phone: PeerRpcRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(phone).unwrap(), request);
+        request["body"]["unexpected"] = json!(true);
+        assert!(serde_json::from_value::<PeerRpcRequest>(request).is_err());
+    }
+
+    #[test]
     fn ui_thread_commands_are_accepted_for_this_host_s_own_thread_only() {
         // ui_thread_control.commands/1: the sending host cleared `machine`; each type keeps its own fields.
         for frame in [
@@ -1091,14 +1206,21 @@ mod tests {
                 );
             }
         }
-        // Still closed: merge back is not forwarded by this surface (delete and archive are, under
-        // ui_thread_control.delete_archive/1; a secret answer under ui_thread_control.secret_answers/1;
-        // side chat starts and forks under ui_thread_control.side_chat_fork/1).
-        let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": "merge_back", "reqId":"r", "clientRequestId":"c", "threadId":"t", "targetThreadId":"u"}}});
-        assert!(
-            serde_json::from_value::<PeerRpcRequest>(frame).is_err(),
-            "merge_back"
-        );
+        for frame in [
+            json!({"type":"merge_back","reqId":"r","clientRequestId":"c","threadId":"t","targetThreadId":"u","runId":"run"}),
+            json!({"type":"memory_turn_receipt","reqId":"r","clientRequestId":"c","threadId":"t","turnId":"run"}),
+        ] {
+            let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":frame}});
+            assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
+            for field in ["machine", "caller", "unexpected"] {
+                let mut invalid = valid.clone();
+                invalid["body"]["frame"][field] = json!("injected");
+                assert!(
+                    serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
+                    "{field}"
+                );
+            }
+        }
     }
 
     #[test]

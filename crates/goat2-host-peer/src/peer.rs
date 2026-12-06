@@ -72,6 +72,10 @@ pub const MESH_CAP_UI_SIDE_CHAT_FORK: &str = "ui_thread_control.side_chat_fork/1
 /// Peer accepts a person's `reorder_pinned_thread` and `stop_held_turn` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_MORE_THREAD_COMMANDS: &str = "ui_thread_control.more_commands/1";
+/// Peer accepts workspace status, restore, change, and handoff over thread control.
+pub const MESH_CAP_UI_THREAD_WORKSPACE: &str = "ui_thread_control.workspace/1";
+pub const MESH_CAP_UI_REMOVE_WORKTREE: &str = "ui_thread_control.remove_worktree/1";
+pub const MESH_CAP_UI_MERGE_RECEIPTS: &str = "ui_thread_control.merge_receipts/1";
 /// Peer mints asset URLs for its own threads' files for a person on another machine
 /// (`ui_asset_open`) and serves their bytes by chunks (`ui_asset_read`).
 pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
@@ -138,7 +142,7 @@ pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
 /// brain lease of the sending machine. Older peers decode the request with `deny_unknown_fields`,
 /// so the Pool's main bot dispatches a write only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE: &str = "remote_dispatch.brain_fence/1";
-pub const MESH_CAPABILITIES: [&str; 44] = [
+pub const MESH_CAPABILITIES: [&str; 46 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -166,6 +170,11 @@ pub const MESH_CAPABILITIES: [&str; 44] = [
     MESH_CAP_UI_SECRET_ANSWERS,
     MESH_CAP_UI_SIDE_CHAT_FORK,
     MESH_CAP_UI_MORE_THREAD_COMMANDS,
+    MESH_CAP_UI_THREAD_WORKSPACE,
+    MESH_CAP_UI_MERGE_RECEIPTS,
+    // The owner currently verifies managed-record device/inode identity only on Unix.
+    #[cfg(unix)]
+    MESH_CAP_UI_REMOVE_WORKTREE,
     MESH_CAP_UI_ASSETS,
     MESH_CAP_UI_REMOTE_SKILLS,
     MESH_CAP_UI_REMOTE_PREVIEW,

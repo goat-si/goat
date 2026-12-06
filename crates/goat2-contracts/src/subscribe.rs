@@ -708,7 +708,7 @@ pub enum ClientFrame {
         deserialize_with = "closed_remove_worktree",
         serialize_with = "write_remove_worktree"
     )]
-    #[schemars(extend("additionalProperties" = false, "oneOf" = [{"required":["path"],"not":{"required":["threadId"]}}, {"required":["threadId"],"not":{"required":["path"]}}]))]
+    #[schemars(extend("additionalProperties" = false, "oneOf" = [{"required":["path"],"not":{"anyOf":[{"required":["threadId"]},{"required":["machine"]}]}}, {"required":["threadId"],"not":{"required":["path"]}}]))]
     RemoveWorktree {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -727,6 +727,11 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
+        /// The thread's machine (host status `remoteRemoveWorktree`); only valid with threadId.
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         #[ts(optional)]
         #[schemars(with = "bool")]
@@ -751,6 +756,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one (host status `remoteThreadWorkspace`).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Refusals: busy and snapshot_conflict -> conflict; not_a_worktree_thread -> failed_precondition; project_unavailable and thread_not_found -> not_found; git_failed, setup_failed, verify_failed -> internal or unavailable.
     #[serde(deserialize_with = "closed_restore_thread_workspace")]
@@ -763,6 +777,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one (host status `remoteThreadWorkspace`).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         mode: crate::storage_cleanup::WorkspaceRestoreMode,
     },
     /// Revert a thread's workspace to a recorded turn checkpoint, or undo the previous revert
@@ -4263,6 +4286,15 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "String", length(min = 1, max = 256))]
         run_id: Option<RunId>,
+        /// Route to the thread owner when remoteMergeAndReceipts is advertised.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Create a thread, optionally with its first input.
     StartThread {
@@ -5288,6 +5320,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one (host status `remoteThreadWorkspace`).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         branch: crate::GitRefName,
         #[serde(
             default,
@@ -5695,6 +5736,8 @@ pub enum ClientFrame {
         expected_run_id: Option<String>,
     },
     /// Read one turn's structured memory receipt.
+    #[serde(deserialize_with = "closed_memory_turn_receipt")]
+    #[schemars(extend("additionalProperties" = false))]
     MemoryTurnReceipt {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -5705,6 +5748,15 @@ pub enum ClientFrame {
         thread_id: crate::ThreadId,
         #[schemars(length(min = 1, max = 256))]
         turn_id: String,
+        /// Route to the thread owner when remoteMergeAndReceipts is advertised.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Approve and commit the staged `MEMORY.md` dreaming proposal.
     MemoryApprovePendingL1 {
@@ -8621,6 +8673,19 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_more_thread_commands: bool,
+        /// This host forwards workspace status, restore, change and handoff to the thread's machine.
+        /// Omitted when false; older hosts refuse the machine field.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_thread_workspace: bool,
+        /// This host forwards thread-targeted worktree removal to its owning machine.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_remove_worktree: bool,
+        /// This host forwards merge back and memory receipt requests to the thread owner.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_merge_and_receipts: bool,
         /// True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
         /// false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
         /// which before they ask. Absent from a host before this field (it soft-deletes by default).
@@ -10212,11 +10277,12 @@ closed_frame!(closed_respond_worktree_cleanup_preview, (String, String, crate::s
     preview_id: crate::storage_cleanup::CleanupPreviewId,
     response: crate::storage_cleanup::CleanupPreviewResponse
 }, |r: Raw| (r.req_id, r.client_request_id, r.preview_id, r.response));
-closed_frame!(closed_get_thread_workspace_status, (String, String, ThreadId), {
+closed_frame!(closed_get_thread_workspace_status, (String, String, ThreadId, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-    thread_id: ThreadId
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+    thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine));
 closed_frame!(closed_list_worktrees, (String, String, Option<crate::ProjectText>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -10476,12 +10542,13 @@ fn write_remove_worktree<S: serde::Serializer>(
     client_request_id: &String,
     path: &Option<crate::ProjectText>,
     thread_id: &Option<ThreadId>,
+    machine: &Option<crate::MachineRef>,
     force: &Option<bool>,
     delete_branch: &Option<bool>,
     delete_unsaved_branch: &Option<bool>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    if path.is_some() == thread_id.is_some() {
+    if path.is_some() == thread_id.is_some() || (machine.is_some() && thread_id.is_none()) {
         return Err(serde::ser::Error::custom("invalid client frame"));
     }
     #[derive(Serialize)]
@@ -10497,6 +10564,8 @@ fn write_remove_worktree<S: serde::Serializer>(
         #[serde(skip_serializing_if = "Option::is_none")]
         thread_id: &'a Option<ThreadId>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        machine: &'a Option<crate::MachineRef>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         force: &'a Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         delete_branch: &'a Option<bool>,
@@ -10508,6 +10577,7 @@ fn write_remove_worktree<S: serde::Serializer>(
         client_request_id,
         path,
         thread_id,
+        machine,
         force,
         delete_branch,
         delete_unsaved_branch,
@@ -10524,6 +10594,7 @@ fn closed_remove_worktree<'de, D: serde::Deserializer<'de>>(
         String,
         Option<crate::ProjectText>,
         Option<ThreadId>,
+        Option<crate::MachineRef>,
         Option<bool>,
         Option<bool>,
         Option<bool>,
@@ -10544,6 +10615,8 @@ fn closed_remove_worktree<'de, D: serde::Deserializer<'de>>(
         path: Option<crate::ProjectText>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         force: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
@@ -10552,7 +10625,7 @@ fn closed_remove_worktree<'de, D: serde::Deserializer<'de>>(
         delete_unsaved_branch: Option<bool>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
-    if r.path.is_some() == r.thread_id.is_some() {
+    if r.path.is_some() == r.thread_id.is_some() || (r.machine.is_some() && r.thread_id.is_none()) {
         return Err(serde::de::Error::custom("invalid client frame"));
     }
     Ok((
@@ -10560,17 +10633,19 @@ fn closed_remove_worktree<'de, D: serde::Deserializer<'de>>(
         r.client_request_id,
         r.path,
         r.thread_id,
+        r.machine,
         r.force,
         r.delete_branch,
         r.delete_unsaved_branch,
     ))
 }
-closed_frame!(closed_restore_thread_workspace, (String, String, ThreadId, crate::storage_cleanup::WorkspaceRestoreMode), {
+closed_frame!(closed_restore_thread_workspace, (String, String, ThreadId, Option<crate::MachineRef>, crate::storage_cleanup::WorkspaceRestoreMode), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     mode: crate::storage_cleanup::WorkspaceRestoreMode
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.mode));
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.mode));
 closed_frame!(closed_revert_checkpoint, (String, String, ThreadId, Option<crate::MachineRef>, Option<u32>, bool, Option<bool>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -10673,13 +10748,21 @@ closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<ThreadId>, O
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] worktree: Option<ForkWorktreeOptions>,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.parent, r.run_id, r.title, r.worktree, r.machine));
-closed_frame!(closed_merge_back, (String, String, ThreadId, ThreadId, Option<RunId>), {
+closed_frame!(closed_merge_back, (String, String, ThreadId, ThreadId, Option<RunId>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "merge_thread_id")] thread_id: ThreadId,
     #[serde(deserialize_with = "merge_thread_id")] target_thread_id: ThreadId,
-    #[serde(default, deserialize_with = "merge_run_id")] run_id: Option<RunId>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.target_thread_id, r.run_id));
+    #[serde(default, deserialize_with = "merge_run_id")] run_id: Option<RunId>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.target_thread_id, r.run_id, r.machine));
+closed_frame!(closed_memory_turn_receipt, (String, String, ThreadId, String, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId,
+    #[serde(deserialize_with = "client_frame_id")] turn_id: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.turn_id, r.machine));
 closed_frame!(closed_open_project_folder, (String, String, crate::ProjectText), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, workspace_root: crate::ProjectText
 }, |r: Raw| (r.req_id, r.client_request_id, r.workspace_root));
@@ -10861,13 +10944,13 @@ closed_frame!(closed_change_thread_workspace, (String, String, ThreadId, Option<
     #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] expected_worktree_path: Option<Option<crate::AbsoluteWorktreePath>>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] expected_branch: Option<Option<crate::GitRefName>>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.workspace_strategy, r.expected_worktree_path, r.expected_branch));
-closed_frame!(closed_handoff_worktree, (String, String, ThreadId, crate::GitRefName, Option<crate::GitRefName>, Option<bool>, Option<bool>, Option<crate::ContinuationPrompt>), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, branch: crate::GitRefName,
+closed_frame!(closed_handoff_worktree, (String, String, ThreadId, Option<crate::MachineRef>, crate::GitRefName, Option<crate::GitRefName>, Option<bool>, Option<bool>, Option<crate::ContinuationPrompt>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>, branch: crate::GitRefName,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] base_ref: Option<crate::GitRefName>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] start_from_origin: Option<bool>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] run_setup_script: Option<bool>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] continuation_prompt: Option<crate::ContinuationPrompt>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.branch, r.base_ref, r.start_from_origin, r.run_setup_script, r.continuation_prompt));
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.branch, r.base_ref, r.start_from_origin, r.run_setup_script, r.continuation_prompt));
 closed_frame!(closed_settle_thread, (String, String, ThreadId, Option<crate::MachineRef>, Option<RunId>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]

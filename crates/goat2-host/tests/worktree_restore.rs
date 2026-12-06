@@ -220,6 +220,7 @@ async fn get_status(
 ) -> goat2_contracts::storage_cleanup::ThreadWorkspaceStatus {
     let key = format!("status-{}", uuid::Uuid::new_v4().simple());
     host.command(ClientFrame::GetThreadWorkspaceStatus {
+        machine: None,
         req_id: key.clone(),
         client_request_id: key,
         thread_id: thread_id.clone(),
@@ -238,12 +239,246 @@ async fn restore_cmd(
     mode: WorkspaceRestoreMode,
 ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
     host.command(ClientFrame::RestoreThreadWorkspace {
+        machine: None,
         req_id: format!("req-{}", uuid::Uuid::new_v4().simple()),
         client_request_id: key.to_string(),
         thread_id: thread_id.clone(),
         mode,
     })
     .await
+}
+
+#[tokio::test]
+async fn person_handoff_creates_a_managed_worktree_and_replays() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open_host(dir.path()).await;
+    let (repo, _) = make_repo_with_origin(dir.path());
+    let command = "echo setup-ok; echo ran >> .setup-runs";
+    std::fs::write(
+        repo.join("goat.json"),
+        serde_json::json!({"scripts": [{
+            "name":"Prepare", "command":command, "runOnWorktreeCreate":true, "async":false
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    git(&repo, &["add", "goat.json"]);
+    git(&repo, &["commit", "-qm", "configure handoff setup"]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+    let script = goat2_host::worktree::setup_script::ProjectScriptSpec {
+        id: "Prepare".into(),
+        name: "Prepare".into(),
+        command: command.into(),
+        run_on_worktree_create: true,
+        run_async: Some(false),
+    };
+    goat2_host::worktree::setup_script::approve_project_setup_script(
+        &t.data, &repo, &repo, &script,
+    )
+    .unwrap();
+    let project_id = register_project(&t.host, &repo).await;
+    let start: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "start_thread", "reqId": "start-handoff", "clientRequestId": "start-handoff",
+        "kind": "user", "title": "Handoff", "cwd": repo.to_string_lossy(),
+        "projectId": project_id, "modelSelection": test_model(), "runtimeMode": "full-access"
+    }))
+    .unwrap();
+    let id = t.host.command(start).await.unwrap().thread_id.unwrap();
+    // The handoff decoder accepts a longer prompt than send_input. Refuse it
+    // before touching Git so the same thread can still be handed off.
+    let oversized = serde_json::from_value(serde_json::json!({
+        "type": "handoff_worktree", "reqId": "long", "clientRequestId": "long",
+        "threadId": id, "branch": "oversized", "continuationPrompt": "x".repeat(65537)
+    }))
+    .unwrap();
+    assert_eq!(
+        t.host.command(oversized).await.unwrap_err().reason,
+        "payload_too_large"
+    );
+    assert!(git(&repo, &["branch", "--list", "oversized"]).is_empty());
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "handoff_worktree", "reqId": "handoff", "clientRequestId": "handoff",
+        "threadId": id, "branch": "feature/handoff", "baseRef": "main", "startFromOrigin": true,
+        "continuationPrompt": "continue in the worktree"
+    }))
+    .unwrap();
+    let first = t
+        .host
+        .command(frame.clone())
+        .await
+        .unwrap()
+        .worktree_handoff
+        .unwrap();
+    let second = t
+        .host
+        .command(frame.clone())
+        .await
+        .unwrap()
+        .worktree_handoff
+        .unwrap();
+    assert_eq!(first, second);
+    let path = PathBuf::from(first.worktree_path.as_str());
+    assert!(first.started_from_origin);
+    assert_eq!(
+        std::fs::read_to_string(path.join(".setup-runs")).unwrap(),
+        "ran\n"
+    );
+    let setup = serde_json::to_value(&first.setup_script).unwrap();
+    assert_eq!(setup["status"], "completed");
+    assert_eq!(setup["exitCode"], 0);
+    assert!(setup["outputTail"].as_str().unwrap().contains("setup-ok"));
+    assert!(path.is_dir());
+    assert_eq!(git(&path, &["branch", "--show-current"]), "feature/handoff");
+    let records = goat2_host::worktree::managed_record::load(dir.path()).unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|record| goat2_host::worktree::managed_record::owns(record, &path))
+    );
+    t.host.shutdown().await;
+    drop(t);
+    let reopened = open_host(dir.path()).await;
+    let replay = reopened
+        .host
+        .command(frame)
+        .await
+        .unwrap()
+        .worktree_handoff
+        .unwrap();
+    assert_eq!(first, replay);
+    assert_eq!(
+        std::fs::read_to_string(path.join(".setup-runs")).unwrap(),
+        "ran\n"
+    );
+    assert_eq!(reopened.host.store().read_after(&id, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "continue in the worktree")).count(), 1);
+    reopened.host.shutdown().await;
+}
+
+async fn person_handoff_recovers_after_interruption(point: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open_host(dir.path()).await;
+    let (repo, _) = make_repo_with_origin(dir.path());
+    let command = "echo ran >> .setup-runs";
+    std::fs::write(
+        repo.join("goat.json"),
+        serde_json::json!({"scripts": [{
+            "name": "Prepare", "command": command, "runOnWorktreeCreate": true, "async": false
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    git(&repo, &["add", "goat.json"]);
+    git(&repo, &["commit", "-qm", "configure handoff setup"]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+    let script = goat2_host::worktree::setup_script::ProjectScriptSpec {
+        id: "Prepare".into(),
+        name: "Prepare".into(),
+        command: command.into(),
+        run_on_worktree_create: true,
+        run_async: Some(false),
+    };
+    goat2_host::worktree::setup_script::approve_project_setup_script(
+        &t.data, &repo, &repo, &script,
+    )
+    .unwrap();
+    let project_id = register_project(&t.host, &repo).await;
+    let start: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "start_thread", "reqId": "start-recovery", "clientRequestId": "start-recovery",
+        "kind": "user", "title": "Recovery", "cwd": repo.to_string_lossy(),
+        "projectId": project_id, "modelSelection": test_model(), "runtimeMode": "full-access"
+    }))
+    .unwrap();
+    let id = t.host.command(start).await.unwrap().thread_id.unwrap();
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "handoff_worktree", "reqId": "recover", "clientRequestId": "recover",
+        "threadId": id, "branch": "feature/recovery", "baseRef": "main", "startFromOrigin": true,
+        "continuationPrompt": "continue exactly once"
+    }))
+    .unwrap();
+    goat2_host::worktree::handoff_person::test_hooks::interrupt_once(&t.data, point);
+    let interrupted = t.host.command(frame.clone()).await.unwrap_err();
+    assert_eq!(interrupted.reason, "unknown_outcome");
+    let before = t.host.store().read_after(&id, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "continue exactly once")).count();
+    assert_eq!(before, usize::from(point == "after_send"));
+    let workspace = t.host.store().card(&id).unwrap().workspace.unwrap();
+    assert!(workspace.managed);
+    let path = PathBuf::from(workspace.worktree_path.unwrap());
+    t.host.shutdown().await;
+    drop(t);
+
+    let reopened = open_host(dir.path()).await;
+    let result = reopened
+        .host
+        .command(frame.clone())
+        .await
+        .unwrap()
+        .worktree_handoff
+        .unwrap();
+    if point == "after_setup" {
+        let setup = serde_json::to_value(&result.setup_script).unwrap();
+        assert_eq!(setup["status"], "failed", "{setup}");
+    }
+    assert_eq!(result.worktree_path.as_str(), path.to_string_lossy());
+    let replay = reopened
+        .host
+        .command(frame)
+        .await
+        .unwrap()
+        .worktree_handoff
+        .unwrap();
+    assert_eq!(result, replay);
+    let changed: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "handoff_worktree", "reqId": "recover-changed", "clientRequestId": "recover",
+        "threadId": id, "branch": "feature/recovery", "baseRef": "main", "startFromOrigin": true,
+        "continuationPrompt": "different continuation"
+    }))
+    .unwrap();
+    assert_eq!(
+        reopened.host.command(changed).await.unwrap_err().reason,
+        "idempotency_conflict"
+    );
+    let inputs = reopened.host.store().read_after(&id, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "continue exactly once")).count();
+    assert_eq!(inputs, 1);
+    let records = goat2_host::worktree::managed_record::load(dir.path()).unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| goat2_host::worktree::managed_record::owns(record, &path))
+            .count(),
+        1
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join(".setup-runs")).unwrap(),
+        "ran\n"
+    );
+    assert_eq!(
+        reopened
+            .host
+            .store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .worktree_path
+            .as_deref(),
+        Some(path.to_str().unwrap())
+    );
+    reopened.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn person_handoff_recovers_after_bind_before_send() {
+    person_handoff_recovers_after_interruption("after_bind").await;
+}
+
+#[tokio::test]
+async fn person_handoff_does_not_repeat_setup_with_an_uncertain_outcome() {
+    person_handoff_recovers_after_interruption("after_setup").await;
+}
+
+#[tokio::test]
+async fn person_handoff_recovers_after_send_before_receipt() {
+    person_handoff_recovers_after_interruption("after_send").await;
 }
 
 #[tokio::test]

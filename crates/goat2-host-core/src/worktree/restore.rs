@@ -2179,6 +2179,80 @@ pub async fn get_thread_workspace_status(
     }
 }
 
+/// A missing worktree cannot be canonicalized; validate the project root that restore will use.
+pub(crate) async fn validate_peer_restore_workspace(
+    host: &crate::core::Host,
+    card: &goat2_contracts::ThreadCard,
+) -> Result<PathBuf, goat2_contracts::CommandError> {
+    let loaded = load_thread(host, &card.id).map_err(|error| {
+        use goat2_contracts::AgentSurfaceErrorCode as Code;
+        let code = match error.kind {
+            RestoreErrorKind::ThreadNotFound | RestoreErrorKind::ProjectUnavailable => {
+                Code::NotFound
+            }
+            RestoreErrorKind::NotAWorktreeThread | RestoreErrorKind::RestartRequired => {
+                Code::FailedPrecondition
+            }
+            RestoreErrorKind::Busy | RestoreErrorKind::SnapshotConflict => Code::Conflict,
+            RestoreErrorKind::GitFailed
+            | RestoreErrorKind::SetupFailed
+            | RestoreErrorKind::VerifyFailed => Code::Internal,
+            RestoreErrorKind::Unavailable => Code::Unavailable,
+        };
+        goat2_contracts::CommandError {
+            code,
+            reason: error.wire_reason().to_owned(),
+            message: error.message,
+            retryable: false,
+            details: None,
+        }
+    })?;
+    if loaded.card.workspace != card.workspace
+        || loaded.card.project_id != card.project_id
+        || loaded.card.resolved_cwd() != card.resolved_cwd()
+    {
+        return Err(crate::api::command_error(
+            crate::api::Reason::NotAllowed,
+            "Thread workspace changed during peer authorization",
+        ));
+    }
+    let root = PathBuf::from(&card.workspace.as_ref().expect("loaded workspace").root);
+    let project = loaded.project_root;
+    let approved_project = project.clone();
+    let canonical = goat2_host_worktree::fs_gate::probe(root.clone(), move || {
+        let root = std::fs::canonicalize(root)?;
+        let project = std::fs::canonicalize(project)?;
+        Ok::<_, std::io::Error>((root, project))
+    })
+    .await
+    .map_err(goat2_host_ports::ws::remote_panel::validate::fs_gate_error)?
+    .map_err(|_| {
+        crate::api::command_error(
+            crate::api::Reason::NotAllowed,
+            "Cannot verify the thread's project workspace",
+        )
+    })?;
+    if canonical.0 != canonical.1 {
+        return Err(crate::api::command_error(
+            crate::api::Reason::NotAllowed,
+            "Project root is outside the thread workspace",
+        ));
+    }
+    let cwd = canonical
+        .0
+        .to_str()
+        .ok_or_else(|| {
+            crate::api::command_error(crate::api::Reason::NotAllowed, "Invalid workspace path")
+        })?
+        .to_owned();
+    let ws = goat2_host_ports::ws::remote_panel::validate::ValidatedWorkspace {
+        canonical_root: canonical.0,
+        canonical_cwd: cwd,
+    };
+    crate::ws::remote_panel::validate_peer_git_repo_boundary(&ws).await?;
+    Ok(approved_project)
+}
+
 /// `Command::RestoreThreadWorkspace` (v1 `ThreadWorkspaceService.restore`).
 pub async fn restore_thread_workspace(
     host: &crate::core::Host,
@@ -2282,6 +2356,10 @@ async fn restore_in_place(
     // Before the thread is checked: a stop, delete or settle from here on refuses a tracked setup.
     let since = host.inner.project_scripts.script_epochs(thread_id);
     let loaded = load_thread(host, thread_id)?;
+    crate::mcp::remote_dispatch::check_peer_workspace_binding(&loaded.card)
+        .map_err(|e| RestoreError::passing(RestoreErrorKind::Busy, e.message))?;
+    crate::mcp::remote_dispatch::check_peer_restore_project(&loaded.project_root)
+        .map_err(|e| RestoreError::passing(RestoreErrorKind::Busy, e.message))?;
     if !loaded.project_root.is_dir() {
         return Err(RestoreError::passing(
             RestoreErrorKind::ProjectUnavailable,
@@ -2344,6 +2422,8 @@ async fn restore_in_place(
             "thread not found",
         ));
     };
+    crate::mcp::remote_dispatch::check_peer_workspace_binding(&current)
+        .map_err(|e| RestoreError::passing(RestoreErrorKind::Busy, e.message))?;
     if (!for_start && card_is_busy(host, &current))
         || current
             .workspace
@@ -2903,6 +2983,10 @@ async fn start_fresh(
     // Before the thread is checked: a stop, delete or settle from here on refuses a tracked setup.
     let since = host.inner.project_scripts.script_epochs(thread_id);
     let loaded = load_thread(host, thread_id)?;
+    crate::mcp::remote_dispatch::check_peer_workspace_binding(&loaded.card)
+        .map_err(|e| RestoreError::passing(RestoreErrorKind::Busy, e.message))?;
+    crate::mcp::remote_dispatch::check_peer_restore_project(&loaded.project_root)
+        .map_err(|e| RestoreError::passing(RestoreErrorKind::Busy, e.message))?;
     if !loaded.project_root.is_dir() {
         return Err(RestoreError::passing(
             RestoreErrorKind::ProjectUnavailable,
@@ -2935,6 +3019,8 @@ async fn start_fresh(
             "thread not found",
         ));
     };
+    crate::mcp::remote_dispatch::check_peer_workspace_binding(&shell)
+        .map_err(|e| RestoreError::passing(RestoreErrorKind::Busy, e.message))?;
     let expected_raw_path = loaded.raw_worktree_path.clone();
     let expected_branch = loaded.branch.clone();
     if card_is_busy(host, &shell)

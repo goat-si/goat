@@ -31,7 +31,6 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "git_create_branch",
     "git_checkout_branch",
     "git_prepare_pull_request_thread",
-    "change_thread_workspace",
     "git_init",
     "publish_repository",
     "git_delete_branch",
@@ -157,7 +156,6 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::LiveViewTakeControl { thread_id, .. }
         | ClientFrame::LiveViewReleaseControl { thread_id, .. }
         | ClientFrame::LiveViewInput { thread_id, .. } => Some(thread_id),
-        ClientFrame::ChangeThreadWorkspace { thread_id, .. } => Some(thread_id),
         _ => None,
     }
 }
@@ -192,7 +190,6 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }
         | ClientFrame::GitPreparePullRequestThread { machine, .. }
-        | ClientFrame::ChangeThreadWorkspace { machine, .. }
         | ClientFrame::GitInit { machine, .. }
         | ClientFrame::PublishRepository { machine, .. }
         | ClientFrame::GitDeleteBranch { machine, .. }

@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { MACHINE_SCOPED_BUT_REFUSED, REMOTE_THREAD_OPS, remoteThreadOp } from "@goat2/contracts-rs";
+import { threadKey } from "./threadIdentity.ts";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
@@ -137,6 +138,67 @@ describe("HostClient remote thread guard", () => {
       ...extra,
     } as unknown as HostFrame);
   }
+
+  it("routes merge and receipt to one owner and rejects a different scoped target before send", async () => {
+    const { transport, client } = connected();
+    const owner = { nodeId: "mbp-hub", name: "MacBook" };
+    const source = threadKey("t-remote", owner);
+    const target = threadKey("origin", owner);
+    const merge = { type: "merge_back", threadId: source, targetThreadId: target, runId: "completed" } as const;
+    const receipt = { type: "memory_turn_receipt", threadId: source, turnId: "completed" } as const;
+    for (const body of [merge, receipt]) {
+      expect((await client.command(body)).error?.message).toContain("Update GOAT 2");
+    }
+    expect(transport.sent.filter(f => f.type === "merge_back" || f.type === "memory_turn_receipt")).toHaveLength(0);
+    hostStatus(transport, { remoteMergeAndReceipts: true });
+    for (const bad of [
+      { ...merge, targetThreadId: threadKey("origin", { nodeId: "other" }) },
+      { ...merge, threadId: "t-local" },
+    ]) {
+      expect((await client.command(bad)).error?.reason).toBe("cross_machine_merge");
+    }
+    void client.command(merge);
+    void client.command(receipt);
+    expect(transport.sent.filter(f => f.type === "merge_back" || f.type === "memory_turn_receipt")).toMatchObject([
+      { type: "merge_back", threadId: "t-remote", targetThreadId: "origin", runId: "completed", machine: { nodeId: "mbp-hub" } },
+      { type: "memory_turn_receipt", threadId: "t-remote", turnId: "completed", machine: { nodeId: "mbp-hub" } },
+    ]);
+    client.close();
+  });
+
+  it("gates remote worktree removal and sends only the owner thread and requested flags", async () => {
+    const { transport, client } = connected();
+    const refused = await client.command({ type: "remove_worktree", threadId: "t-remote", force: true });
+    expect(refused).toMatchObject({ ok: false, error: { message: expect.stringContaining("Update GOAT 2") } });
+    expect(transport.sent.filter(f => f.type === "remove_worktree")).toHaveLength(0);
+    hostStatus(transport, { remoteRemoveWorktree: true });
+    void client.command({ type: "remove_worktree", threadId: "t-remote", force: true, deleteBranch: true, deleteUnsavedBranch: false });
+    expect(transport.sent.filter(f => f.type === "remove_worktree")).toMatchObject([{ threadId: "t-remote", machine: { nodeId: "mbp-hub" }, force: true, deleteBranch: true, deleteUnsavedBranch: false }]);
+    client.close();
+  });
+
+  it("gates workspace actions on remoteThreadWorkspace and scopes them to the owner", async () => {
+    const { transport, client } = connected();
+    const frames = [
+      { type: "get_thread_workspace_status", threadId: "t-remote" },
+      { type: "restore_thread_workspace", threadId: "t-remote", mode: "restore" },
+      { type: "change_thread_workspace", threadId: "t-remote", workspaceStrategy: { type: "root" } },
+      { type: "handoff_worktree", threadId: "t-remote", branch: "feature" },
+    ] as const;
+    const refused = frames.map(frame => client.command(frame));
+    expect(transport.sent.filter(f => frames.some(frame => frame.type === f.type))).toHaveLength(0);
+    for (const pending of refused) {
+      const result = await pending;
+      expect(result).toMatchObject({ ok: false, error: { reason: "remote_unsupported", message: expect.stringContaining("Update GOAT 2 on the connected host") } });
+    }
+    expect(transport.sent.filter(f => frames.some(frame => frame.type === f.type))).toHaveLength(0);
+    hostStatus(transport, { remoteThreadWorkspace: true });
+    for (const frame of frames) void client.command(frame);
+    expect(transport.sent.filter(f => frames.some(frame => frame.type === f.type))).toMatchObject(
+      frames.map(frame => ({ type: frame.type, threadId: "t-remote", machine: { nodeId: "mbp-hub" } })),
+    );
+    client.close();
+  });
 
   it("sends archive and delete of a thread on another machine to that machine, once the host forwards them", async () => {
     const { transport, client } = connected();

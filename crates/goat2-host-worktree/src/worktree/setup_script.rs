@@ -157,13 +157,27 @@ pub fn resolve_project_setup_with_source(
     project_root: &Path,
     worktree: &Path,
 ) -> std::io::Result<Option<(ProjectScriptSpec, bool)>> {
+    match select_project_setup(data_dir, project_root, worktree) {
+        Err(e) if repository_action_is_disabled(&e) => Ok(None),
+        result => result,
+    }
+}
+
+pub(super) fn select_project_setup(
+    data_dir: &Path,
+    project_root: &Path,
+    worktree: &Path,
+) -> std::io::Result<Option<(ProjectScriptSpec, bool)>> {
     let project = project_for_repository_policy(data_dir, project_root)?;
     if let Some(project) = project {
         if !project.scripts.is_empty() {
             return Ok(project_scripts_setup_script(&project.scripts).map(|s| (s, false)));
         }
         if project.repository_actions_enabled == Some(false) {
-            return Ok(None);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                RepositoryActionRefusal::Disabled,
+            ));
         }
     }
     Ok(goat_json_setup_script(worktree).map(|s| (s, true)))

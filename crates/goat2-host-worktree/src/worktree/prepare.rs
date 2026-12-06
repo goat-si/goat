@@ -30,9 +30,8 @@ use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
 use super::prep_log::PreparationLog;
 use super::setup_script::{
     ApprovedScriptDigests, SetupScriptApproval, SetupScriptEnvOptions, SetupScriptGuardOptions,
-    resolve_project_setup_with_source, run_setup_script_guarded,
-    run_setup_script_guarded_with_started, setup_script_digest_enforcement_env_enabled,
-    verify_setup_script_digest_for_project,
+    run_setup_script_guarded, run_setup_script_guarded_with_started, select_project_setup,
+    setup_script_digest_enforcement_env_enabled, verify_setup_script_digest_for_project,
 };
 
 /// v1 `newWorktreesStartFromOrigin` default (`settings.ts:1307-1309`).
@@ -111,6 +110,7 @@ pub type OnProgress<'a> = &'a (dyn Fn(PrepareProgress) -> std::io::Result<()> + 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
     pub workspace: ThreadWorkspace,
+    pub started_from_origin: bool,
 }
 
 /// A `GitRefName` as text (the contract type serialises as a plain string).
@@ -278,6 +278,7 @@ pub async fn prepare_with_approval(
         approval,
         on_progress,
         None,
+        false,
     ))
     .await
 }
@@ -299,6 +300,23 @@ pub async fn prepare_cancellable(
         &SetupScriptApproval::FromDataDir,
         on_progress,
         Some(cancel),
+        false,
+    ))
+    .await
+}
+
+/// Prepare a new checkout without running setup before its workspace is bound.
+pub async fn prepare_deferred_setup(
+    git: &Git,
+    req: &PrepareRequest,
+) -> Result<Prepared, PreparationFailure> {
+    Box::pin(prepare_with_approval_inner(
+        git,
+        req,
+        &SetupScriptApproval::FromDataDir,
+        &|_| Ok(()),
+        None,
+        true,
     ))
     .await
 }
@@ -307,6 +325,83 @@ type Cancel = Option<tokio::sync::watch::Receiver<bool>>;
 
 fn stop_requested(cancel: &Cancel) -> bool {
     cancel.as_ref().is_some_and(|c| *c.borrow())
+}
+
+#[cfg(all(test, unix))]
+mod deferred_setup_tests {
+    use super::super::setup_script::{
+        approve_project_setup_script, resolve_setup_script_for_project,
+    };
+    use super::*;
+
+    #[tokio::test]
+    async fn deferred_setup_refuses_unapproved_then_runs_and_reports_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(root.join("goat.json"), r#"{"scripts":[{"name":"Setup","command":"echo ready; exit 3","runOnWorktreeCreate":true,"async":false}]}"#).unwrap();
+        let req = PrepareRequest {
+            project_title: "repo".into(),
+            project_root: root.clone(),
+            strategy: WorkspaceStrategy::Root { branch: None },
+            default_dir: data.join("worktrees"),
+            worktrees_directory: String::new(),
+            home: Some(dir.path().to_owned()),
+            shell: PathBuf::from("/bin/sh"),
+            extras: PrepareExtras::default(),
+            resume: None,
+            planned_branch: None,
+        };
+        let refused = run_deferred_setup(&root, &req).await.unwrap_err();
+        assert!(refused.error.contains("not approved"));
+        let script = resolve_setup_script_for_project(&data, &root, &root).unwrap();
+        approve_project_setup_script(&data, &root, &root, &script).unwrap();
+        match run_deferred_setup(&root, &req).await.unwrap() {
+            SetupOutcome::Completed {
+                script_name,
+                exit_code,
+                output_tail,
+            } => {
+                assert_eq!(script_name, "Setup");
+                assert_eq!(exit_code, 3);
+                assert!(output_tail.contains("ready"));
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn deferred_async_setup_reports_spawn_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(root.join("goat.json"), r#"{"scripts":[{"name":"Setup","command":"true","runOnWorktreeCreate":true,"async":true}]}"#).unwrap();
+        let req = PrepareRequest {
+            project_title: "repo".into(),
+            project_root: root.clone(),
+            strategy: WorkspaceStrategy::Root { branch: None },
+            default_dir: data.join("worktrees"),
+            worktrees_directory: String::new(),
+            home: Some(dir.path().to_owned()),
+            shell: dir.path().join("missing-shell"),
+            extras: PrepareExtras::default(),
+            resume: None,
+            planned_branch: None,
+        };
+        let script = resolve_setup_script_for_project(&data, &root, &root).unwrap();
+        approve_project_setup_script(&data, &root, &root, &script).unwrap();
+        assert!(
+            run_deferred_setup(&root, &req)
+                .await
+                .unwrap_err()
+                .error
+                .contains("did not start")
+        );
+    }
 }
 
 /// Resolves once a stop is requested; never without a cancel channel (or once its sender is gone).
@@ -340,6 +435,7 @@ async fn prepare_with_approval_inner(
     approval: &SetupScriptApproval,
     on_progress: OnProgress<'_>,
     cancel: Cancel,
+    defer_setup: bool,
 ) -> Result<Prepared, PreparationFailure> {
     let log = Log(Arc::new(Mutex::new(PreparationLog::new())));
     if req.extras.carry_snapshot.is_some()
@@ -367,6 +463,7 @@ async fn prepare_with_approval_inner(
     match &req.strategy {
         WorkspaceStrategy::Root { .. } => Ok(Prepared {
             workspace: initial_workspace(&req.project_root, &req.strategy),
+            started_from_origin: false,
         }),
         WorkspaceStrategy::ExistingWorktree {
             worktree_path,
@@ -399,7 +496,10 @@ async fn prepare_with_approval_inner(
                 workspace.repository = Some(check.repository.to_string_lossy().into_owned());
                 workspace.same_repository = Some(false);
             }
-            Ok(Prepared { workspace })
+            Ok(Prepared {
+                workspace,
+                started_from_origin: false,
+            })
         }
         WorkspaceStrategy::Worktree {
             base_ref,
@@ -521,17 +621,22 @@ async fn prepare_with_approval_inner(
                         failure.created = Some(Box::new(resume.clone()));
                         return Err(failure);
                     }
-                    run_setup(&path, req, None, approval, &log, cancel.clone())
-                        .await
-                        .map_err(|mut f| {
-                            f.created = Some(Box::new(resume.clone()));
-                            f
-                        })?;
+                    if !defer_setup {
+                        run_setup(&path, req, None, approval, &log, cancel.clone())
+                            .await
+                            .map_err(|mut f| {
+                                f.created = Some(Box::new(resume.clone()));
+                                f
+                            })?;
+                    }
                     let mut workspace = initial_workspace(&req.project_root, &req.strategy);
                     workspace.worktree_path = Some(resume.path.clone());
                     workspace.branch = Some(resume.branch.clone());
                     workspace.preparation = Some(WorktreePreparation::Ready);
-                    return Ok(Prepared { workspace });
+                    return Ok(Prepared {
+                        workspace,
+                        started_from_origin: false,
+                    });
                 }
                 requested_branch = Some(resume.branch.clone());
             }
@@ -594,6 +699,7 @@ async fn prepare_with_approval_inner(
             }
             let mut start_ref = base_ref.clone();
             let mut base_ref_name = base_ref.clone();
+            let mut started_from_origin = false;
             if start_from_origin {
                 let remote = resolve_worktree_base_remote(git, &req.project_root, &base_ref)
                     .await
@@ -613,6 +719,7 @@ async fn prepare_with_approval_inner(
                     };
                     match fetched {
                         Ok(Some(fetched)) => {
+                            started_from_origin = true;
                             log.note(&format!(
                                 "Fetched {} at {}.",
                                 fetched.remote_ref_name,
@@ -737,25 +844,30 @@ async fn prepare_with_approval_inner(
                     f
                 })?;
             }
-            run_setup(
-                &created.path,
-                req,
-                created.scratch.as_deref(),
-                approval,
-                &log,
-                cancel.clone(),
-            )
-            .await
-            .map_err(|mut f| {
-                f.created = Some(Box::new(checkout));
-                f
-            })?;
+            if !defer_setup {
+                run_setup(
+                    &created.path,
+                    req,
+                    created.scratch.as_deref(),
+                    approval,
+                    &log,
+                    cancel.clone(),
+                )
+                .await
+                .map_err(|mut f| {
+                    f.created = Some(Box::new(checkout));
+                    f
+                })?;
+            }
             let mut workspace = initial_workspace(&req.project_root, &req.strategy);
             workspace.worktree_path = Some(created.path.to_string_lossy().into_owned());
             workspace.branch = Some(branch);
             workspace.managed = !created.outside_managed_root;
             workspace.preparation = Some(WorktreePreparation::Ready);
-            Ok(Prepared { workspace })
+            Ok(Prepared {
+                workspace,
+                started_from_origin,
+            })
         }
     }
 }
@@ -852,26 +964,83 @@ async fn run_setup(
     log: &Log,
     cancel: Cancel,
 ) -> Result<(), PreparationFailure> {
+    run_setup_outcome(worktree, req, scratch, approval, log, cancel, false)
+        .await
+        .map(|_| ())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetupOutcome {
+    NoScript,
+    Skipped,
+    StartedInBackground {
+        script_name: String,
+    },
+    Completed {
+        script_name: String,
+        exit_code: i32,
+        output_tail: String,
+    },
+}
+
+/// Run the normal approved setup policy after the caller has bound the checkout.
+pub async fn run_deferred_setup(
+    worktree: &Path,
+    req: &PrepareRequest,
+) -> Result<SetupOutcome, PreparationFailure> {
+    let log = Log(Arc::new(Mutex::new(PreparationLog::new())));
+    run_setup_outcome(
+        worktree,
+        req,
+        None,
+        &SetupScriptApproval::StrictFromDataDir,
+        &log,
+        None,
+        true,
+    )
+    .await
+}
+
+async fn run_setup_outcome(
+    worktree: &Path,
+    req: &PrepareRequest,
+    scratch: Option<&Path>,
+    approval: &SetupScriptApproval,
+    log: &Log,
+    cancel: Cancel,
+    report_exit: bool,
+) -> Result<SetupOutcome, PreparationFailure> {
     // Stopped before setup began: not a setup failure.
     if stop_requested(&cancel) {
         return Err(stopped(log, PreparationFailureReason::Add));
     }
     if req.extras.skip_setup {
-        return Ok(());
+        return Ok(SetupOutcome::NoScript);
     }
     let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
-    let Some((script, file_origin)) =
-        resolve_project_setup_with_source(data_dir, &req.project_root, worktree).map_err(|e| {
-            fail(
+    let (script, file_origin) = match select_project_setup(data_dir, &req.project_root, worktree) {
+        Ok(Some(selected)) => selected,
+        Ok(None) => return Ok(SetupOutcome::NoScript),
+        Err(e) if super::setup_script::repository_action_is_disabled(&e) => {
+            return Ok(SetupOutcome::Skipped);
+        }
+        Err(e) => {
+            return Err(fail(
                 log,
                 PreparationFailureReason::SetupScript,
                 true,
                 format!("Could not read repository action policy: {e}"),
-            )
-        })?
-    else {
-        return Ok(());
+            ));
+        }
     };
+    if report_exit && goat2_contracts::ProjectText::parse(&script.name).is_err() {
+        return Err(fail(
+            log,
+            PreparationFailureReason::SetupScript,
+            false,
+            "Setup script has an invalid name.".into(),
+        ));
+    }
     let gate_err = |mut err| {
         // Script names are untrusted too: only a plain label reaches the error, log, or
         // persisted approval item.
@@ -973,8 +1142,12 @@ async fn run_setup(
         ));
     }
     let lines = log.0.clone();
-    let on_line: Arc<dyn Fn(&str) + Send + Sync> =
-        Arc::new(move |l: &str| lines.lock().unwrap().append(l));
+    let output = Arc::new(Mutex::new(PreparationLog::new()));
+    let output_lines = output.clone();
+    let on_line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |l: &str| {
+        lines.lock().unwrap().append(l);
+        output_lines.lock().unwrap().append(l);
+    });
     #[cfg(any(test, feature = "test-support"))]
     if let Some(contents) = test_hooks::REPLACE_SETUP_BEFORE_SPAWN
         .lock()
@@ -988,6 +1161,7 @@ async fn run_setup(
         if stop_requested(&cancel) {
             return Err(stopped(log, PreparationFailureReason::SetupScript));
         }
+        let script_name = script.name.clone();
         let (shell, script, root, wt, home, scratch_dir) = (
             req.shell.clone(),
             script.clone(),
@@ -1030,11 +1204,11 @@ async fn run_setup(
             }
         });
         match tokio::time::timeout(std::time::Duration::from_secs(30), started_rx).await {
-            Ok(Ok(Ok(()))) => return Ok(()),
+            Ok(Ok(Ok(()))) => return Ok(SetupOutcome::StartedInBackground { script_name }),
             Ok(Ok(Err(e)))
                 if file_origin && super::setup_script::repository_action_is_disabled(&e) =>
             {
-                return Ok(());
+                return Ok(SetupOutcome::Skipped);
             }
             Ok(Ok(Err(e))) => {
                 return Err(fail(
@@ -1084,9 +1258,25 @@ async fn run_setup(
     )
     .await
     {
-        Ok(done) if done.exit_code == Some(0) => {
-            log.note("Setup script exited with 0.");
-            Ok(())
+        Ok(done) if done.exit_code == Some(0) || (report_exit && done.exit_code.is_some()) => {
+            log.note(&format!(
+                "Setup script exited with {}.",
+                done.exit_code.unwrap()
+            ));
+            let output_tail = output
+                .lock()
+                .unwrap()
+                .render()
+                .unwrap_or_default()
+                .lines()
+                .map(|l| clip(l, 300))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(SetupOutcome::Completed {
+                script_name: script.name,
+                exit_code: done.exit_code.unwrap(),
+                output_tail: clip(&output_tail, 6000),
+            })
         }
         Ok(done) => {
             let code = done
@@ -1099,7 +1289,9 @@ async fn run_setup(
                 format!("Setup script exited with {code}."),
             ))
         }
-        Err(e) if file_origin && super::setup_script::repository_action_is_disabled(&e) => Ok(()),
+        Err(e) if file_origin && super::setup_script::repository_action_is_disabled(&e) => {
+            Ok(SetupOutcome::Skipped)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted && stop_requested(&stop) => {
             Err(stopped(log, PreparationFailureReason::SetupScript))
         }

@@ -4775,8 +4775,17 @@
       "oneOf": [
         {
           "not": {
-            "required": [
-              "threadId"
+            "anyOf": [
+              {
+                "required": [
+                  "threadId"
+                ]
+              },
+              {
+                "required": [
+                  "machine"
+                ]
+              }
             ]
           },
           "required": [
@@ -4811,6 +4820,11 @@
         "force": {
           "default": null,
           "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "default": null,
+          "description": "The thread's machine (host status `remoteRemoveWorktree`); only valid with threadId."
         },
         "path": {
           "default": null,
@@ -4849,6 +4863,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The thread's machine when it runs on another one (host status `remoteThreadWorkspace`)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -4878,6 +4896,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The thread's machine when it runs on another one (host status `remoteThreadWorkspace`)."
         },
         "mode": {
           "$ref": "#/$defs/WorkspaceRestoreMode"
@@ -9771,6 +9793,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Route to the thread owner when remoteMergeAndReceipts is advertised."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -11278,6 +11304,10 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The thread's machine when it runs on another one (host status `remoteThreadWorkspace`)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -12099,12 +12129,17 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "description": "Read one turn's structured memory receipt.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Route to the thread owner when remoteMergeAndReceipts is advertised."
         },
         "reqId": {
           "maxLength": 256,
