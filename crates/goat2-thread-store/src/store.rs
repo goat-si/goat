@@ -1106,6 +1106,7 @@ fn strip_wire_only(card: &mut ThreadCard) {
     // Projected by Host::serve_card from ForgeHost/pr_watch and actor runtime, never persisted.
     card.pull_requests = None;
     card.background_wake = false;
+    card.can_promote_to_steer = None;
 }
 
 fn card_doc(card: &ThreadCard, fold: &Fold) -> Result<String> {
@@ -1201,6 +1202,7 @@ mod rc2_machine_tests {
             watch_started_at: Some("2026-12-04T08:30:00Z".into()),
         }]);
         file.card.background_wake = true;
+        file.card.can_promote_to_steer = Some(true);
         for doc in [
             card_doc(&file.card, &file.fold).unwrap(),
             index_doc(&file.card, &file.fold).unwrap(),
@@ -1213,6 +1215,10 @@ mod rc2_machine_tests {
             assert!(
                 value["card"].get("backgroundWake").is_none(),
                 "wire-only backgroundWake must not be persisted: {doc}"
+            );
+            assert!(
+                value["card"].get("canPromoteToSteer").is_none(),
+                "wire-only steer state must not be persisted: {doc}"
             );
         }
     }

@@ -768,3 +768,42 @@ async fn a_signin_restart_goes_through_the_session_gate() {
     assert!(prompt_texts(&log).is_empty());
     handle.session.shutdown().await;
 }
+
+#[tokio::test]
+async fn pending_signin_exposes_capabilities_only_after_a_live_session_is_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let signed_in = dir.path().join("signed-in");
+    let mut flavor = Flavor::new(&[
+        (
+            "GOAT_ACP_STDERR_LINE",
+            "LOGIN https://example.invalid/device",
+        ),
+        ("GOAT_ACP_AUTH_REQUIRED", "1"),
+        ("GOAT_ACP_AUTH_STATE_PATH", signed_in.to_str().unwrap()),
+    ]);
+    flavor.stderr_url = true;
+    let handle = factory(flavor)
+        .start(memory_spec(dir.path()))
+        .await
+        .unwrap();
+    assert!(handle.session.live_capabilities().is_none());
+    let first = handle
+        .session
+        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
+        .await;
+    assert!(
+        matches!(first, TurnStartResult::Declined { .. }),
+        "{first:?}"
+    );
+    std::fs::write(&signed_in, "").unwrap();
+    let second = handle
+        .session
+        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
+        .await;
+    assert!(
+        matches!(second, TurnStartResult::Accepted { .. }),
+        "{second:?}"
+    );
+    assert!(handle.session.live_capabilities().is_some());
+    handle.session.shutdown().await;
+}

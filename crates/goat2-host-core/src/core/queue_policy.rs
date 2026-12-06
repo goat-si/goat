@@ -167,8 +167,10 @@ pub(super) fn promote(q: Option<&QueuedInput>, state: PromoteState) -> Result<()
         Some("the active run is stopping; the message stays queued")
     } else if state.resend_blocked {
         Some("a resend decision is pending; the message stays queued")
-    } else if !state.steerable || !state.turn_ready {
+    } else if !state.steerable {
         Some("the active engine session cannot be steered")
+    } else if !state.turn_ready {
+        Some("the running turn is still starting; the message stays queued")
     } else {
         None
     };
@@ -482,6 +484,28 @@ mod tests {
         assert!(reorder(&queue, &ids(&[b.clone(), a.clone()])).is_err());
         assert!(reorder(&[a.clone(), c.clone()], &ids(std::slice::from_ref(&c))).is_err());
         assert!(reorder(&[a.clone(), b.clone()], &ids(&[b, a])).is_ok());
+    }
+
+    #[test]
+    fn promotion_reports_starting_and_nonsteerable_with_precedence() {
+        let h = input("h", InputMode::Followup, false);
+        let starting = PromoteState {
+            turn_ready: false,
+            ..ready()
+        };
+        assert_eq!(
+            promote(Some(&h), starting).unwrap_err().message,
+            "the running turn is still starting; the message stays queued"
+        );
+        let unsupported = PromoteState {
+            steerable: false,
+            turn_ready: false,
+            ..ready()
+        };
+        assert_eq!(
+            promote(Some(&h), unsupported).unwrap_err().message,
+            "the active engine session cannot be steered"
+        );
     }
 
     #[test]

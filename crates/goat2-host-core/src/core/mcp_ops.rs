@@ -14423,6 +14423,7 @@ mod paging_tests {
             open_resends: None,
             pull_requests: None,
             background_wake: false,
+            can_promote_to_steer: None,
             title_regeneration: None,
             last_title_regeneration: None,
             machine: None,

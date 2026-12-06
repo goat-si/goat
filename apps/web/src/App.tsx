@@ -1793,6 +1793,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
         queued={queued}
         threadId={bot.threadId}
         running={running}
+        canPromoteToSteer={bot.card?.canPromoteToSteer}
         run={runCommand}
         editingInputId={editing}
         onCancelEdit={() => {

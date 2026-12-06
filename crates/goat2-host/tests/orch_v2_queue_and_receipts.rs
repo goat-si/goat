@@ -147,6 +147,312 @@ async fn spawn_delegated_child(host: &Host, parent: &Caller, task: &str) -> Thre
     }
 }
 
+async fn live_caps_host() -> (tempfile::TempDir, Host, FakeEngine, ThreadId) {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let mut caps = goat2_host::engine::codex::codex_capabilities();
+    caps.turns.supports_active_steering = true;
+    fake.without_steering();
+    fake.set_live_capabilities(Some(caps));
+    let host = open_host(dir.path(), 1, fake.clone(), dir.path()).await;
+    let id = host
+        .command(start_thread_frame(
+            "live-start",
+            "live-start",
+            "live",
+            dir.path(),
+            Some("start"),
+            None,
+        ))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    eventually("active", || fake.active_turn(&id).is_some()).await;
+    (dir, host, fake, id)
+}
+
+#[tokio::test]
+async fn live_caps_promotes_queued_input() {
+    let (_dir, host, _fake, id) = live_caps_host().await;
+    let input = host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            req_id: "q".into(),
+            client_request_id: "q".into(),
+            thread_id: id.clone(),
+            text: "later".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            context_records: None,
+            workspace_strategy: None,
+            model_override: None,
+        })
+        .await
+        .unwrap()
+        .input_id
+        .unwrap();
+    host.command(ClientFrame::PromoteToSteer {
+        machine: None,
+        req_id: "p".into(),
+        client_request_id: "p".into(),
+        thread_id: id,
+        input_id: input,
+    })
+    .await
+    .unwrap();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_caps_false_refuses_promotion() {
+    check_unsteerable_agent_followup(true).await;
+}
+
+#[tokio::test]
+async fn absent_live_caps_fall_back_to_static_no_steering() {
+    check_unsteerable_agent_followup(false).await;
+}
+
+async fn check_unsteerable_agent_followup(live_override: bool) {
+    let (_dir, host, fake, id) = live_caps_host().await;
+    if live_override {
+        let mut caps = goat2_host::engine::codex::codex_capabilities();
+        caps.turns.supports_active_steering = true;
+        fake.set_capabilities(caps.clone());
+        caps.turns.supports_active_steering = false;
+        fake.set_live_capabilities(Some(caps));
+    } else {
+        fake.set_live_capabilities(None);
+    }
+    let caller = caller_of(&host, &fake, &id).await;
+    let child = spawn_delegated_child(&host, &caller, "child").await;
+    eventually("child active", || fake.active_turn(&child).is_some()).await;
+    let sent = host
+        .thread_send(
+            &caller,
+            goat2_host::api::ThreadSendArgs {
+                thread_id: child.clone(),
+                host: None,
+                text: "additional".into(),
+                mode: None,
+                client_request_id: Some("negative-send".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
+                reply_to: None,
+            },
+        )
+        .await;
+    assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");
+    eventually("agent send queued as followup", || {
+        host.store().fold(&child).is_some_and(|fold| {
+            fold.queued_inputs
+                .iter()
+                .any(|q| q.text == "additional" && q.mode == InputMode::Followup)
+        })
+    })
+    .await;
+    let input = host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            req_id: "negative-q".into(),
+            client_request_id: "negative-q".into(),
+            thread_id: id.clone(),
+            text: "later".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            context_records: None,
+            workspace_strategy: None,
+            model_override: None,
+        })
+        .await
+        .unwrap()
+        .input_id
+        .unwrap();
+    let error = host
+        .command(ClientFrame::PromoteToSteer {
+            machine: None,
+            req_id: "negative-p".into(),
+            client_request_id: "negative-p".into(),
+            thread_id: id,
+            input_id: input,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, "steer_refused");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_caps_card_tracks_turn_readiness_and_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    fake.without_steering();
+    let mut caps = goat2_host::engine::codex::codex_capabilities();
+    caps.turns.supports_active_steering = true;
+    fake.set_live_capabilities(Some(caps));
+    fake.hold_interrupts(true);
+    let hold = fake.hold_all_turn_starts();
+    let host = open_host(dir.path(), 1, fake.clone(), dir.path()).await;
+    let id = host
+        .command(start_thread_frame(
+            "card-start",
+            "card-start",
+            "card",
+            dir.path(),
+            Some("start"),
+            None,
+        ))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    eventually("turn start held", || fake.turn_starts_held_by_all() == 1).await;
+    let served = || host.serve_card(host.store().card(&id).unwrap());
+    assert_ne!(served().can_promote_to_steer, Some(true));
+    assert_eq!(host.store().card(&id).unwrap().can_promote_to_steer, None);
+    hold.release();
+    eventually("steer available", || {
+        served().can_promote_to_steer == Some(true)
+    })
+    .await;
+    host.command(ClientFrame::StopThread {
+        machine: None,
+        req_id: "card-stop".into(),
+        client_request_id: "card-stop".into(),
+        thread_id: id.clone(),
+    })
+    .await
+    .unwrap();
+    eventually("stopping cannot steer", || {
+        served().can_promote_to_steer == Some(false)
+    })
+    .await;
+    fake.release_interrupts(&id);
+    eventually("finished has no steer state", || {
+        served().can_promote_to_steer.is_none()
+    })
+    .await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_caps_empty_turn_id_refuses_promotion_as_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        skip_turn_started: true,
+        ..FakeScript::default()
+    });
+    fake.without_steering();
+    let mut caps = goat2_host::engine::codex::codex_capabilities();
+    caps.turns.supports_active_steering = true;
+    fake.set_live_capabilities(Some(caps));
+    fake.push_next_turn_result(goat2_engine_api::TurnStartResult::Accepted {
+        turn_id: String::new(),
+    });
+    let host = open_host(dir.path(), 1, fake.clone(), dir.path()).await;
+    let id = host
+        .command(start_thread_frame(
+            "empty-start",
+            "empty-start",
+            "empty",
+            dir.path(),
+            Some("start"),
+            None,
+        ))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    eventually("empty turn accepted", || fake.active_turn(&id).is_some()).await;
+    let input = host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            req_id: "empty-q".into(),
+            client_request_id: "empty-q".into(),
+            thread_id: id.clone(),
+            text: "later".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            context_records: None,
+            workspace_strategy: None,
+            model_override: None,
+        })
+        .await
+        .unwrap()
+        .input_id
+        .unwrap();
+    let error = host
+        .command(ClientFrame::PromoteToSteer {
+            machine: None,
+            req_id: "empty-promote".into(),
+            client_request_id: "empty-promote".into(),
+            thread_id: id,
+            input_id: input,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "the running turn is still starting; the message stays queued"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_caps_steers_child_wake() {
+    let (_dir, host, fake, id) = live_caps_host().await;
+    let caller = caller_of(&host, &fake, &id).await;
+    let child = spawn_delegated_child(&host, &caller, "child").await;
+    eventually("child active", || fake.active_turn(&child).is_some()).await;
+    assert!(fake.finish_turn(&child, "done"));
+    eventually("child wake should steer", || {
+        host.store()
+            .fold(&id)
+            .is_some_and(|f| !f.steered_inputs.is_empty())
+    })
+    .await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_caps_steers_mcp_send() {
+    let (_dir, host, fake, id) = live_caps_host().await;
+    let caller = caller_of(&host, &fake, &id).await;
+    let child = spawn_delegated_child(&host, &caller, "child").await;
+    eventually("child active", || fake.active_turn(&child).is_some()).await;
+    let sent = host
+        .thread_send(
+            &caller,
+            goat2_host::api::ThreadSendArgs {
+                thread_id: child.clone(),
+                host: None,
+                text: "additional".into(),
+                mode: None,
+                client_request_id: Some("live-send".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
+                reply_to: None,
+            },
+        )
+        .await;
+    assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");
+    eventually("MCP send should steer", || {
+        host.store()
+            .fold(&child)
+            .is_some_and(|f| !f.steered_inputs.is_empty())
+    })
+    .await;
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
     let dir = tempfile::tempdir().unwrap();

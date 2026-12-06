@@ -1042,6 +1042,7 @@ export declare const V1QueuedMessagesBanner: ComponentType<{
   readonly queued: readonly import("@goat2/contracts-rs").QueuedInput[];
   readonly threadId: string;
   readonly running: boolean;
+  readonly canPromoteToSteer?: boolean | undefined;
   readonly machine?: import("@goat2/contracts-rs").MachineRef | undefined;
   readonly run: (
     command: Parameters<import("../../../host/client.ts").HostClient["command"]>[0],

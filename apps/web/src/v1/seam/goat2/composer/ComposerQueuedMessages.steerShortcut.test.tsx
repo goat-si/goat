@@ -36,7 +36,7 @@ function pressSteer() {
   return { handled, prevented };
 }
 
-function renderStrip(running: boolean, threadId = "t-1") {
+function renderStrip(running: boolean, threadId = "t-1", canPromoteToSteer?: boolean) {
   Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
   const run = vi.fn(async () => ({ ok: true }) as unknown as QueuedCommandResult);
   const container = document.createElement("div");
@@ -44,10 +44,17 @@ function renderStrip(running: boolean, threadId = "t-1") {
   document.body.append(container);
   const root = createRoot(container);
   act(() => {
-    root.render(createElement(ComposerQueuedMessages, { queued, threadId, running, run, edit: () => {} }));
+    root.render(createElement(ComposerQueuedMessages, { queued, threadId, running, canPromoteToSteer, run, edit: () => {} }));
   });
   return { run, unmount: () => act(() => root.unmount()) };
 }
+
+it.each([false, true, undefined])("reflects host steering availability %s", (allowed) => {
+  const { unmount } = renderStrip(true, "t-1", allowed);
+  const buttons = document.querySelectorAll('[data-queued-steer]');
+  expect(buttons.length > 0).toBe(allowed !== false);
+  unmount();
+});
 
 it("steers the first queued message of a running thread", async () => {
   const { run, unmount } = renderStrip(true);

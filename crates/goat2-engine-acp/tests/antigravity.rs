@@ -1170,6 +1170,45 @@ async fn session_auth_required_retries_the_configured_method_then_asks_to_sign_i
 /// v1 antigravitySteersWithPrompt (AntigravityAcpSupport.ts:102-110): `agy acp` 1.5 takes a
 /// mid-turn prompt as a steer; the 1.4 harness queues it, so GOAT interrupts and restarts.
 #[tokio::test]
+async fn respawned_session_uses_its_own_negotiated_steering_capability() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let factory = AcpEngineFactory::new(Arc::new(Antigravity::default())).with_mcp_bridge(
+        goat2_engine_acp::McpBridgeCommand::new(TEST_BRIDGE, Vec::<String>::new()),
+    );
+    for (version, expected) in [("1.5.0", true), ("1.4.5", false)] {
+        let env = [
+            ("GOAT_ACP_ANTIGRAVITY", "1"),
+            ("GOAT_ACP_AGENT_VERSION", version),
+            ("GOAT_ACP_STEERS_WITH_PROMPT", "1"),
+        ];
+        let handle = factory
+            .start(spec(
+                &cwd,
+                &log,
+                RuntimeMode::FullAccess,
+                &low(),
+                &env,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            handle
+                .session
+                .live_capabilities()
+                .unwrap()
+                .turns
+                .supports_active_steering,
+            expected
+        );
+        handle.session.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn steering_by_prompt_from_1_5() {
     for (version, steers) in [("1.5.0", true), ("1.4.5", false)] {
         let mut run = start(
@@ -1181,6 +1220,16 @@ async fn steering_by_prompt_from_1_5() {
             RuntimeMode::FullAccess,
         )
         .await;
+        assert_eq!(
+            run.handle
+                .session
+                .live_capabilities()
+                .unwrap()
+                .turns
+                .supports_active_steering,
+            steers,
+            "negotiated live capability for {version}"
+        );
         run.handle
             .session
             .start_turn(

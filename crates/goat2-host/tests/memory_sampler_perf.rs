@@ -73,6 +73,9 @@ impl EngineFactory for BlockingRssEngine {
 
 #[async_trait]
 impl EngineSession for BlockingRssSession {
+    fn live_capabilities(&self) -> Option<goat2_contracts::ProviderCapabilities> {
+        self.inner.live_capabilities()
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,
@@ -251,6 +254,9 @@ impl EngineFactory for OsBackedEngine {
 
 #[async_trait]
 impl EngineSession for OsBackedSession {
+    fn live_capabilities(&self) -> Option<goat2_contracts::ProviderCapabilities> {
+        self.inner.live_capabilities()
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,

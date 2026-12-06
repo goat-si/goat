@@ -188,6 +188,7 @@ impl World {
                     options: None,
                 };
                 cards.push(ThreadCard {
+                    can_promote_to_steer: None,
                     has_delivered_conversation: None,
                     goal: None,
                     interaction_mode: None,

@@ -39,6 +39,10 @@ import type { TitleSource } from "./TitleSource.ts";
  */
 export type ThreadCard = {
 /**
+ * Runtime-only availability of promoting a queued input into the active turn.
+ */
+canPromoteToSteer?: boolean,
+/**
  * Whether a non-compaction user input is known to have reached the engine. `false` means
  * the known history has none; absent means the card predates this projection (it is not
  * backfilled), the thread was imported or forked, or it cannot be reconstructed. Absence is

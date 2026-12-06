@@ -23,6 +23,7 @@ export interface ComposerQueuedMessagesProps {
   readonly queued: readonly QueuedInput[];
   readonly threadId: string;
   readonly running: boolean;
+  readonly canPromoteToSteer?: boolean | undefined;
   /** The thread's machine when it runs on another one: every queue command names it (HostClient forwards it). */
   readonly machine?: MachineRef | undefined;
   readonly run: (command: QueuedCommand) => Promise<QueuedCommandResult>;
@@ -69,6 +70,7 @@ export function ComposerQueuedMessages({
   threadId,
   machine,
   running,
+  canPromoteToSteer,
   run,
   edit,
   displayText,
@@ -322,7 +324,7 @@ export function ComposerQueuedMessages({
                             </TooltipTrigger>
                             <TooltipPopup>{remoteLockedReason ?? webT("composer.queued.editTooltip")}</TooltipPopup>
                           </Tooltip>
-                          {running || canResumeHere ? (
+                          {(running && canPromoteToSteer !== false && !q.modelOverride) || canResumeHere ? (
                             <Tooltip>
                               <TooltipTrigger render={<span className="flex shrink-0" />}>
                                 <Button

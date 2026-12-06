@@ -555,6 +555,15 @@ pub struct CardCheckout {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadCard {
+    /// Runtime-only availability of promoting a queued input into the active turn.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub can_promote_to_steer: Option<bool>,
     /// Whether a non-compaction user input is known to have reached the engine. `false` means
     /// the known history has none; absent means the card predates this projection (it is not
     /// backfilled), the thread was imported or forked, or it cannot be reconstructed. Absence is

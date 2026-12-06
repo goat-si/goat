@@ -1603,6 +1603,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         threadId={card.id}
         machine={card.machine}
         running={running}
+        canPromoteToSteer={card.canPromoteToSteer}
         run={queueRun}
         editingInputId={editing}
         onCancelEdit={() => {

@@ -4606,6 +4606,10 @@ impl AcpSession {
 
 #[async_trait]
 impl EngineSession for AcpSession {
+    fn live_capabilities(&self) -> Option<ProviderCapabilities> {
+        self.shared.init.get()?;
+        Some(self.negotiated_capabilities())
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,
@@ -5744,6 +5748,9 @@ impl SigninPending {
 
 #[async_trait]
 impl EngineSession for SigninPending {
+    fn live_capabilities(&self) -> Option<ProviderCapabilities> {
+        self.live()?.live_capabilities()
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,
@@ -7574,6 +7581,17 @@ mod protocol_v2_tests {
             ),
             "a write that failed part way may have reached the agent"
         );
+    }
+
+    #[test]
+    fn live_capabilities_are_unknown_until_initialize_answers() {
+        let (shared, _rx) = test_shared();
+        let session = AcpSession {
+            shared: shared.clone(),
+        };
+        assert!(session.live_capabilities().is_none());
+        shared.init.set(InitializeInfo::default()).unwrap();
+        assert!(session.live_capabilities().is_some());
     }
 
     fn test_shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<EngineEvent>) {

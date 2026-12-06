@@ -175,7 +175,7 @@ pub(crate) fn engine_steers(host: &Host, card: &ThreadCard) -> bool {
 /// steering. The bot chat sends followup (the bot thread's mode) or steer; an explicit interrupt
 /// or collect is kept.
 pub(crate) fn input_mode(
-    host: &Host,
+    steers: bool,
     card: &ThreadCard,
     from: &InputSource,
     requested: Option<InputMode>,
@@ -184,7 +184,7 @@ pub(crate) fn input_mode(
         return requested;
     }
     match requested {
-        None | Some(InputMode::Followup | InputMode::Steer) => Some(if engine_steers(host, card) {
+        None | Some(InputMode::Followup | InputMode::Steer) => Some(if steers {
             InputMode::Steer
         } else {
             InputMode::Followup

@@ -2403,6 +2403,15 @@ fn input_mode_for(mode: FollowUpMode) -> InputMode {
 }
 
 impl Actor {
+    fn engine_steers_now(&self, card: &ThreadCard) -> bool {
+        self.session
+            .as_ref()
+            .and_then(|s| s.session.live_capabilities())
+            .map_or_else(
+                || crate::bot::engine_steers(&self.host, card),
+                |caps| caps.turns.supports_active_steering,
+            )
+    }
     fn append(&self, events: Vec<LogEvent>) -> Option<crate::store::Appended> {
         // Host-built lines with no caller to answer: the actor's own state has already moved on
         // (an engine event taken, a run ended), so a refused line leaves the log disagreeing with
@@ -2833,6 +2842,22 @@ impl Actor {
     }
 
     fn sync_runtime(&self) {
+        let promote = match &self.phase {
+            Phase::Running(run) => Some(
+                !run.stopping
+                    && !self.resend_blocked()
+                    && !run.turn_id.is_empty()
+                    && self.session.is_some()
+                    && self
+                        .host
+                        .inner
+                        .store
+                        .card(&self.id)
+                        .is_some_and(|card| self.engine_steers_now(&card)),
+            ),
+            _ => None,
+        };
+        let mut promote_changed = false;
         // A queue that cannot start on its own (Stop hold, resend hold, failed preparation) is
         // idle; a preparation in progress is busy.
         let busy = !matches!(self.phase, Phase::Idle)
@@ -2855,6 +2880,10 @@ impl Actor {
             .filter(|s| s.ended.is_none())
             .count();
         self.host.runtime_update(&self.id, |rt| {
+            if rt.can_promote_to_steer != promote {
+                rt.can_promote_to_steer = promote;
+                promote_changed = true;
+            }
             rt.busy = busy;
             // A run whose start gate is not bound yet (engine reports TurnStarted) is not the
             // active run for GOAT calls; once no run is running, a leftover gate is refused.
@@ -2894,6 +2923,16 @@ impl Actor {
             rt.process_generation = pgen;
             rt.live_subagents = live_subagents;
         });
+        if promote_changed && let Some(card) = self.host.inner.store.card(&self.id) {
+            self.host.note_read_refreshed(&self.id);
+            let _ = self
+                .host
+                .inner
+                .cards_tx
+                .send(crate::api::CardUpdate::Refreshed(Arc::new(
+                    self.host.with_fence(card),
+                )));
+        }
     }
 
     #[inline(never)]
@@ -4410,12 +4449,17 @@ impl Actor {
         let mut mode = if is_agent_or_mcp_input(&input) {
             match input.mode {
                 Some(InputMode::Interrupt) => InputMode::Interrupt,
-                _ if crate::bot::engine_steers(&self.host, &card) => InputMode::Steer,
+                _ if self.engine_steers_now(&card) => InputMode::Steer,
                 _ => InputMode::Followup,
             }
         } else {
-            crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
-                .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()))
+            crate::bot::input_mode(
+                self.engine_steers_now(&card),
+                &card,
+                &input.from,
+                input.mode,
+            )
+            .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()))
         };
         // Native Codex compaction runs as its own turn (v1 Orchestrator.ts:4192-4202).
         // Record the follow-up mode before admission so it survives restarts and queue edits.
@@ -12509,16 +12553,7 @@ impl Actor {
                         .inner
                         .store
                         .card(&self.id)
-                        .and_then(|card| {
-                            self.host
-                                .inner
-                                .providers
-                                .factory_for_start(card.engine.provider_instance_id.as_str())
-                                .ok()
-                        })
-                        .is_some_and(|(factory, _, _)| {
-                            factory.capabilities().turns.supports_active_steering
-                        });
+                        .is_some_and(|card| self.engine_steers_now(&card));
                 let q = pending.iter().find(|q| q.input_id == input_id);
                 if q.is_some_and(|q| q.model_override.is_some()) {
                     return Err(Refusal::new(

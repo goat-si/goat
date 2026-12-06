@@ -10,6 +10,7 @@ export function QueuedMessages(props: {
   readonly queued: readonly QueuedInput[];
   readonly threadId: string;
   readonly running: boolean;
+  readonly canPromoteToSteer?: boolean | undefined;
   /** The thread's machine when it runs on another one: every queue command names it (HostClient forwards it). */
   readonly machine?: MachineRef | undefined;
   readonly run: (command: Command) => Promise<Result>;

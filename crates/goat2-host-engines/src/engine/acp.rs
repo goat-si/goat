@@ -1908,6 +1908,9 @@ struct OnLaunch {
 
 #[async_trait]
 impl EngineSession for OnLaunch {
+    fn live_capabilities(&self) -> Option<goat2_contracts::ProviderCapabilities> {
+        self.session.live_capabilities()
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,

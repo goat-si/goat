@@ -278,6 +278,7 @@ struct Shared {
     turn_inputs: HashMap<ThreadId, Vec<Vec<EngineInput>>>,
     steer_inputs: HashMap<ThreadId, Vec<Vec<EngineInput>>>,
     capabilities: Option<goat2_contracts::ProviderCapabilities>,
+    live_capabilities: Option<goat2_contracts::ProviderCapabilities>,
     /// Override for `EngineFactory::screen_approval_identity()`. `None` defaults to `true`.
     screen_approval_identity: Option<bool>,
 }
@@ -295,6 +296,9 @@ pub struct FakeEngine {
 }
 
 impl FakeEngine {
+    pub fn set_live_capabilities(&self, caps: Option<goat2_contracts::ProviderCapabilities>) {
+        self.shared.lock().expect("fake").live_capabilities = caps;
+    }
     /// Builder configuring what `EngineFactory::screen_approval_identity()` reports (defaults to
     /// `true` so fake sessions exercise screen capabilities unless a test opts out).
     pub fn with_screen_approval_identity(self, enabled: bool) -> Self {
@@ -1425,6 +1429,14 @@ fn ids(inputs: &[EngineInput]) -> Vec<String> {
 
 #[async_trait]
 impl EngineSession for FakeSession {
+    fn live_capabilities(&self) -> Option<goat2_contracts::ProviderCapabilities> {
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .live_capabilities
+            .clone()
+    }
     async fn native_skill_snapshot(
         &self,
     ) -> Result<Option<std::sync::Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {

@@ -1402,6 +1402,10 @@ pub struct EngineGoalControlResult {
 
 #[async_trait]
 pub trait EngineSession: Send + Sync {
+    /// Live negotiated capabilities, or None to use the factory's static capabilities.
+    fn live_capabilities(&self) -> Option<goat2_contracts::ProviderCapabilities> {
+        None
+    }
     /// Provider-owned invocable skills that must not be expanded by the host's skill injector.
     /// Paths remain in the driver. Other drivers retain their existing behavior.
     async fn native_skill_snapshot(

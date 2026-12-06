@@ -612,6 +612,7 @@ impl HostOptions {
 /// What MCP callers and other threads may read about a thread without asking its actor.
 #[derive(Debug, Clone, Default)]
 pub struct Runtime {
+    pub can_promote_to_steer: Option<bool>,
     pub kind: Option<ThreadKind>,
     pub parent: Option<ThreadId>,
     /// Bumped on every engine start or resume.
@@ -1235,7 +1236,7 @@ impl Inner {
         &self,
         mut card: goat2_contracts::ThreadCard,
     ) -> goat2_contracts::ThreadCard {
-        let (fenced, provider_wait, start_hold, run_stop, background_wake) = {
+        let (fenced, provider_wait, start_hold, run_stop, background_wake, can_promote_to_steer) = {
             let runtime = self.runtime.lock().expect("runtime");
             let rt = runtime.get(&card.id);
             (
@@ -1244,6 +1245,7 @@ impl Inner {
                 rt.and_then(|rt| rt.start_hold.clone()),
                 rt.and_then(|rt| rt.run_stop.clone()),
                 rt.is_some_and(|rt| rt.latest_run_background_wake),
+                rt.and_then(|rt| rt.can_promote_to_steer),
             )
         };
         card.fenced = fenced;
@@ -1251,6 +1253,9 @@ impl Inner {
         card.start_hold = start_hold;
         card.run_stop = run_stop;
         card.background_wake = background_wake;
+        if card.machine.is_none() {
+            card.can_promote_to_steer = can_promote_to_steer;
+        }
         if card.machine.is_none() {
             let linked = self.forge.linked_thread_prs(&card.id);
             if linked.is_empty() {
