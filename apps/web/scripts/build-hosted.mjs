@@ -14,8 +14,91 @@ const headersSrc = path.join(webDir, "public", "_headers");
 const headersOut = path.join(outDir, "_headers");
 const indexPath = path.join(outDir, "index.html");
 
-const HOSTED_META_CSP =
-  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://auth.trygoat.ai https://relay.trygoat.ai wss://relay.trygoat.ai wss://*.sslip.io; img-src 'self' blob: data: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'";
+export const HOSTED_META_CSP =
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://auth.trygoat.ai https://relay.trygoat.ai wss://relay.trygoat.ai https://158-180-76-7.sslip.io wss://158-180-76-7.sslip.io; img-src 'self' blob: data: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'";
+
+const REQUIRED_HOSTED_CSP_TOKENS = [
+  "https://auth.trygoat.ai",
+  "https://relay.trygoat.ai",
+  "wss://relay.trygoat.ai",
+  "https://158-180-76-7.sslip.io",
+  "wss://158-180-76-7.sslip.io",
+];
+
+const FORBIDDEN_HOSTED_PATTERNS = [
+  { label: "wildcard *.sslip.io", re: /\*\.sslip\.io/i },
+  { label: "wildcard *.nip.io", re: /\*\.nip\.io/i },
+  { label: "permissive dev CSP token ws: wss:", re: /(?:^|[\s;])ws:\s+wss:(?:[\s;]|$)/i },
+  { label: "permissive dev CSP token http: https:", re: /(?:^|[\s;])http:\s+https:(?:[\s;]|$)/i },
+];
+
+export function verifyHostedHtmlCsp(html) {
+  const metaMatches = [...html.matchAll(/<meta\b([^>]*?)>/gi)].filter((m) =>
+    /\bhttp-equiv=(["'])Content-Security-Policy\1/i.test(m[1] ?? ""),
+  );
+  if (metaMatches.length !== 1) {
+    throw new Error(`Expected exactly 1 Content-Security-Policy <meta> tag in dist-hosted/index.html, found ${metaMatches.length}`);
+  }
+  const contentMatch = (metaMatches[0][1] ?? "").match(/\bcontent=(?:"([^"]*)"|'([^']*)')/i);
+  const cspValue = contentMatch?.[1] ?? contentMatch?.[2] ?? "";
+  if (cspValue !== HOSTED_META_CSP || !html.includes(`content="${HOSTED_META_CSP}"`)) {
+    throw new Error("dist-hosted/index.html CSP <meta> tag was not rewritten to HOSTED_META_CSP");
+  }
+  for (const token of REQUIRED_HOSTED_CSP_TOKENS) {
+    if (!cspValue.includes(token)) {
+      throw new Error(`dist-hosted/index.html CSP <meta> missing required origin: ${token}`);
+    }
+  }
+  for (const { label, re } of FORBIDDEN_HOSTED_PATTERNS) {
+    if (re.test(cspValue)) {
+      throw new Error(`dist-hosted/index.html CSP <meta> contains forbidden directive (${label})`);
+    }
+  }
+  if (/(?:^|[\s;])(?:ws|wss|http):(?:[\s;]|$)/i.test(cspValue)) {
+    throw new Error("dist-hosted/index.html CSP <meta> contains permissive bare scheme wildcard");
+  }
+}
+
+export function rewriteHostedMetaCsp(html) {
+  let replaced = 0;
+  const updated = html.replace(/<meta\b([^>]*?)>/gi, (fullTag, attrs) => {
+    if (!/\bhttp-equiv=(?:"Content-Security-Policy"|'Content-Security-Policy')/i.test(attrs)) {
+      return fullTag;
+    }
+    if (!/\bcontent=(?:"[^"]*"|'[^']*')/i.test(attrs)) {
+      return fullTag;
+    }
+    replaced += 1;
+    const nextAttrs = attrs.replace(/\bcontent=(?:"[^"]*"|'[^']*')/i, `content="${HOSTED_META_CSP}"`);
+    return `<meta${nextAttrs}>`;
+  });
+  if (replaced !== 1) {
+    throw new Error(`Failed to rewrite Content-Security-Policy <meta> tag in dist-hosted/index.html (matched ${replaced})`);
+  }
+  verifyHostedHtmlCsp(updated);
+  return updated;
+}
+
+export function verifyHostedHeaders(headersBody) {
+  for (const required of [
+    ...REQUIRED_HOSTED_CSP_TOKENS,
+    "Cross-Origin-Opener-Policy: same-origin",
+    "Cross-Origin-Embedder-Policy: credentialless",
+    "frame-ancestors 'none'",
+  ]) {
+    if (!headersBody.includes(required)) {
+      throw new Error(`dist-hosted/_headers missing required policy directive: ${required}`);
+    }
+  }
+  for (const { label, re } of FORBIDDEN_HOSTED_PATTERNS) {
+    if (re.test(headersBody)) {
+      throw new Error(`dist-hosted/_headers contains forbidden policy (${label})`);
+    }
+  }
+  if (/(?:^|[\s;])(?:ws|wss|http):(?:[\s;]|$)/i.test(headersBody)) {
+    throw new Error("dist-hosted/_headers contains permissive bare scheme wildcard");
+  }
+}
 
 function sha384Integrity(filePath) {
   const bytes = fs.readFileSync(filePath);
@@ -80,14 +163,12 @@ function main() {
   }
 
   let html = fs.readFileSync(indexPath, "utf8");
-  html = html.replace(
-    /(<meta\s+http-equiv="Content-Security-Policy"\s+content=")[^"]*(")/i,
-    `$1${HOSTED_META_CSP}$2`,
-  );
+  html = rewriteHostedMetaCsp(html);
   const { html: withSri, count } = injectIntegrity(html);
   if (count < 2) {
     throw new Error(`Expected at least 2 SRI-signed local assets in dist-hosted/index.html, found ${count}`);
   }
+  verifyHostedHtmlCsp(withSri);
   fs.writeFileSync(indexPath, withSri, "utf8");
 
   if (!fs.existsSync(headersOut) && fs.existsSync(headersSrc)) {
@@ -97,18 +178,12 @@ function main() {
     throw new Error(`Missing Cloudflare Pages _headers in ${headersOut}`);
   }
   const headersBody = fs.readFileSync(headersOut, "utf8");
-  for (const required of [
-    "https://auth.trygoat.ai",
-    "wss://relay.trygoat.ai",
-    "Cross-Origin-Opener-Policy: same-origin",
-    "Cross-Origin-Embedder-Policy: credentialless",
-    "frame-ancestors 'none'",
-  ]) {
-    if (!headersBody.includes(required)) {
-      throw new Error(`dist-hosted/_headers missing required policy directive: ${required}`);
-    }
-  }
+  verifyHostedHeaders(headersBody);
   console.log(`[build:hosted] OK: ${count} assets SRI-signed (sha384), CSP & _headers verified in apps/web/dist-hosted`);
 }
 
-main();
+const isDirectRun =
+  typeof process.argv[1] === "string" && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+  main();
+}

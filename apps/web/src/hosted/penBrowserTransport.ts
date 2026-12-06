@@ -11,13 +11,15 @@ export interface WsTicketResponse {
   readonly tunnelPath: string;
 }
 
+export const RELAY_WS_TICKET_RE = /^[A-Za-z0-9_-]{16,256}$/;
+
 export interface PenBrowserTransportConfig {
   readonly relayHttpBase: string;
   readonly nodeId: string;
   readonly getEntitlementJwt: () => Promise<string | null> | string | null;
-  /** Optional custom frame codec (wraps Noise_IK encryption when wired to @goat/pen-protocol tunnelClient). */
-  readonly encodeFrame?: (frame: ClientFrame) => string | Uint8Array;
-  readonly decodeFrame?: (payload: string | ArrayBuffer) => HostFrame | null;
+  /** Required E2EE frame codec (wraps Noise_IK encryption via @goat/pen-protocol tunnelClient). */
+  readonly encodeFrame: (frame: ClientFrame) => string | Uint8Array;
+  readonly decodeFrame: (payload: string | ArrayBuffer) => HostFrame | null;
   readonly fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   readonly webSocketFactory?: (url: string, protocols: ReadonlyArray<string>) => WebSocket;
 }
@@ -27,18 +29,29 @@ function isLoopbackHostname(hostname: string): boolean {
   return lower === "127.0.0.1" || lower === "localhost" || lower === "::1" || lower === "[::1]";
 }
 
-export function buildRelayTunnelWsUrl(relayHttpBase: string, tunnelPath: string): string {
-  const base = new URL(relayHttpBase);
+export function validateRelayHttpBase(raw: string): URL {
+  let base: URL;
+  try {
+    base = new URL(raw);
+  } catch {
+    throw new Error("relay_insecure_scheme");
+  }
+  if (base.username || base.password) {
+    throw new Error("relay_insecure_scheme");
+  }
   if (base.protocol === "http:") {
     if (!isLoopbackHostname(base.hostname)) {
       throw new Error("relay_insecure_scheme");
     }
-    base.protocol = "ws:";
-  } else if (base.protocol === "https:") {
-    base.protocol = "wss:";
-  } else {
+  } else if (base.protocol !== "https:") {
     throw new Error("relay_insecure_scheme");
   }
+  return base;
+}
+
+export function buildRelayTunnelWsUrl(relayHttpBase: string, tunnelPath: string): string {
+  const base = validateRelayHttpBase(relayHttpBase);
+  base.protocol = base.protocol === "http:" ? "ws:" : "wss:";
   base.pathname = tunnelPath.startsWith("/") ? tunnelPath : `/${tunnelPath}`;
   base.search = "";
   base.hash = "";
@@ -46,6 +59,9 @@ export function buildRelayTunnelWsUrl(relayHttpBase: string, tunnelPath: string)
 }
 
 export function buildRelayWsSubprotocols(ticket: string): readonly [string, string] {
+  if (!RELAY_WS_TICKET_RE.test(ticket)) {
+    throw new Error("ws_ticket_malformed");
+  }
   return ["pen-v2", `pen-ticket.${ticket}`];
 }
 
@@ -56,8 +72,9 @@ export async function requestRelayWsTicket(opts: {
   readonly signal?: AbortSignal;
   readonly fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 }): Promise<WsTicketResponse> {
+  const base = validateRelayHttpBase(opts.relayHttpBase);
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
-  const endpoint = new URL("/v2/ws-ticket", opts.relayHttpBase).toString();
+  const endpoint = new URL("/v2/ws-ticket", base).toString();
   const res = await fetchFn(endpoint, {
     method: "POST",
     cache: "no-store",
@@ -73,7 +90,11 @@ export async function requestRelayWsTicket(opts: {
   if (!res.ok) throw new Error(`ws_ticket_failed_${res.status}`);
   const body = (await res.json()) as Partial<WsTicketResponse>;
   const expectedTunnelPath = `/v2/tunnel/${opts.nodeId}`;
-  if (typeof body.ticket !== "string" || body.ticket.length === 0 || body.tunnelPath !== expectedTunnelPath) {
+  if (
+    typeof body.ticket !== "string" ||
+    !RELAY_WS_TICKET_RE.test(body.ticket) ||
+    body.tunnelPath !== expectedTunnelPath
+  ) {
     throw new Error("ws_ticket_malformed");
   }
   return {
@@ -96,6 +117,9 @@ export class PenBrowserTransport implements Transport {
   private closed = false;
 
   constructor(cfg: PenBrowserTransportConfig) {
+    if (typeof cfg.encodeFrame !== "function" || typeof cfg.decodeFrame !== "function") {
+      throw new Error("pen_e2ee_codec_required");
+    }
     this.cfg = cfg;
     void this.connect();
   }
@@ -194,22 +218,25 @@ export class PenBrowserTransport implements Transport {
           this.setState("closed");
           return;
         }
+        const extensions = typeof ws.extensions === "string" ? ws.extensions.trim() : "";
+        if (extensions !== "") {
+          this.ws = null;
+          try {
+            ws.close(4402, "unexpected websocket extensions");
+          } catch {
+            // Ignore close error on malformed upgrade.
+          }
+          this.emitRefusal("authentication");
+          this.setState("closed");
+          return;
+        }
         this.backoffMs = 500;
         this.setState("open");
       });
 
       ws.addEventListener("message", (event) => {
         if (this.ws !== ws || this.closed) return;
-        let frame: HostFrame | null = null;
-        if (this.cfg.decodeFrame) {
-          frame = this.cfg.decodeFrame(event.data as string | ArrayBuffer);
-        } else if (typeof event.data === "string") {
-          try {
-            frame = JSON.parse(event.data) as HostFrame;
-          } catch {
-            frame = null;
-          }
-        }
+        const frame = this.cfg.decodeFrame(event.data as string | ArrayBuffer);
         if (frame) {
           for (const cb of this.frameCbs) cb(frame);
         }
@@ -228,7 +255,7 @@ export class PenBrowserTransport implements Transport {
     } catch (err) {
       if (this.closed || controller.signal.aborted) return;
       const msg = err instanceof Error ? err.message : "";
-      if (msg === "ws_ticket_unauthorized") {
+      if (msg === "ws_ticket_unauthorized" || msg === "relay_insecure_scheme") {
         this.emitRefusal("authentication");
         this.setState("closed");
         return;
@@ -245,7 +272,7 @@ export class PenBrowserTransport implements Transport {
 
   public send(frame: ClientFrame): void {
     if (!this.ws || this.state !== "open") return;
-    const payload = this.cfg.encodeFrame ? this.cfg.encodeFrame(frame) : JSON.stringify(frame);
+    const payload = this.cfg.encodeFrame(frame);
     this.ws.send(payload);
   }
 

@@ -84,12 +84,56 @@ export function resolveRuntimeSurfaceProfile(opts?: {
   return width < 768 ? "web-mobile-lite" : "web-desktop";
 }
 
+export const HOSTED_NODE_ID_RE = /^[a-z2-7]{26}$/;
+const PINNED_SSLIP_RELAY_HOST = "158-180-76-7.sslip.io";
+const TRUSTED_TRYGOAT_SUBDOMAIN_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.trygoat\.ai$/;
+
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "127.0.0.1" || lower === "localhost" || lower === "::1" || lower === "[::1]";
+}
+
 /** True when built with VITE_GOAT2_HOSTED=1 or served on nightly.app.trygoat.ai / app.trygoat.ai. */
-export function isHostedBrowserOrigin(): boolean {
+export function isHostedBrowserOrigin(
+  loc: Pick<Location, "hostname"> | undefined = typeof window !== "undefined" ? window.location : undefined,
+): boolean {
   if (import.meta.env.VITE_GOAT2_HOSTED === "1") return true;
-  if (typeof window === "undefined") return false;
-  const host = window.location.hostname.toLowerCase();
+  if (!loc) return false;
+  const host = loc.hostname.toLowerCase();
   return host === "app.trygoat.ai" || host === "nightly.app.trygoat.ai";
+}
+
+/**
+ * Validates a relay origin supplied via #fragment pairing URL.
+ * Allows HTTPS official `*.trygoat.ai` and pinned `158-180-76-7.sslip.io`, or loopback `http:` only on non-hosted dev.
+ */
+export function validateHostedRelayOrigin(
+  raw: string,
+  opts?: { readonly hostedOrigin?: boolean },
+): string | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.username || url.password) return null;
+  if ((url.pathname !== "" && url.pathname !== "/") || url.search !== "" || url.hash !== "") {
+    return null;
+  }
+  const hostname = url.hostname.toLowerCase();
+  const hostedOrigin = opts?.hostedOrigin ?? isHostedBrowserOrigin();
+  if (url.protocol === "https:") {
+    if (url.port !== "") return null;
+    const isTrustedTrygoat = TRUSTED_TRYGOAT_SUBDOMAIN_RE.test(hostname);
+    const isPinnedRelay = hostname === PINNED_SSLIP_RELAY_HOST;
+    return isTrustedTrygoat || isPinnedRelay ? url.origin : null;
+  }
+  if (url.protocol === "http:") {
+    return !hostedOrigin && isLoopbackHost(hostname) ? url.origin : null;
+  }
+  return null;
 }
 
 let pendingPairingFragment: HostedPairingFragment | null = null;
@@ -100,20 +144,31 @@ let pendingPairingFragment: HostedPairingFragment | null = null;
  * from window.history via replaceState so secrets never leak to referrer/logs (#363).
  */
 export function extractAndStripPairingFragment(
-  loc: Pick<Location, "hash" | "pathname" | "search"> | undefined = typeof window !== "undefined" ? window.location : undefined,
+  loc: (Pick<Location, "hash" | "pathname" | "search"> & Partial<Pick<Location, "hostname">>) | undefined =
+    typeof window !== "undefined" ? window.location : undefined,
   hist: Pick<History, "replaceState"> | undefined = typeof window !== "undefined" ? window.history : undefined,
 ): HostedPairingFragment | null {
   if (!loc || !loc.hash || loc.hash.length <= 1) return null;
-  const raw = loc.hash.startsWith("#") ? loc.hash.slice(1) : loc.hash;
-  const params = new URLSearchParams(raw);
-  const nodeId = params.get("node")?.trim() ?? "";
-  const secret = params.get("pair")?.trim() ?? "";
-  const relayUrl = params.get("relay")?.trim() || null;
-  if (!nodeId || !secret) return null;
+  // Always scrub #fragment first so secrets never remain in URL/history even on invalid fragments.
   try {
     hist?.replaceState(null, "", `${loc.pathname}${loc.search}`);
   } catch {
     // Ignore history API errors in restricted sandboxed origins.
+  }
+  const raw = loc.hash.startsWith("#") ? loc.hash.slice(1) : loc.hash;
+  const params = new URLSearchParams(raw);
+  const nodeId = params.get("node")?.trim() ?? "";
+  const secret = params.get("pair")?.trim() ?? "";
+  const rawRelay = params.get("relay")?.trim() ?? "";
+  if (!HOSTED_NODE_ID_RE.test(nodeId) || !secret || /[\s\r\n]/.test(secret)) {
+    return null;
+  }
+  const hostedOrigin =
+    loc.hostname !== undefined ? isHostedBrowserOrigin({ hostname: loc.hostname }) : isHostedBrowserOrigin();
+  let relayUrl: string | null = null;
+  if (rawRelay !== "") {
+    relayUrl = validateHostedRelayOrigin(rawRelay, { hostedOrigin });
+    if (!relayUrl) return null;
   }
   const parsed: HostedPairingFragment = { nodeId, secret, relayUrl };
   pendingPairingFragment = parsed;
@@ -366,12 +421,12 @@ function subscribeHosted(listener: () => void): () => void {
   };
 }
 
-function getHostedSnapshot(): HostedWorkspaceSnapshot {
+export function getHostedWorkspaceSnapshot(): HostedWorkspaceSnapshot {
   return hostedState;
 }
 
 export function useHostedWorkspaceStore(): HostedWorkspaceSnapshot {
-  return useSyncExternalStore(subscribeHosted, getHostedSnapshot, getHostedSnapshot);
+  return useSyncExternalStore(subscribeHosted, getHostedWorkspaceSnapshot, getHostedWorkspaceSnapshot);
 }
 
 export function __resetHostedWorkspaceStoreForTests(snapshot?: HostedWorkspaceSnapshot): void {
