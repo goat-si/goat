@@ -1898,6 +1898,84 @@ impl Drop for Actor {
     }
 }
 
+/// Return type of [`Actor::turn_model`], factored out for readability and clippy's type-complexity
+/// limit.
+type TurnModelResult = Result<
+    Option<(
+        goat2_contracts::ModelSelection,
+        Option<goat2_contracts::FallbackReason>,
+    )>,
+    (String, Option<Box<goat2_contracts::ModelUnavailable>>),
+>;
+
+/// Heap-allocated future returned by `#[inline(never)]` actor entry points so debug builds
+/// (`opt-level = 0`) never accumulate the sum of every `Msg` arm's or callee's future temporaries
+/// in a single thread stack frame.
+type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// Partition index for [`Actor::handle`] so each `Msg` variant is handled inside a compact,
+/// `#[inline(never)]` boxed future rather than one monolithic `async fn` match. Exhaustive
+/// (no wildcard) so any new `Msg` variant must be placed in a partition at compile time.
+fn msg_part(msg: &Msg) -> u8 {
+    match msg {
+        Msg::Fenced(..)
+        | Msg::Delete(..)
+        | Msg::Forget
+        | Msg::AcquireForkHead { .. }
+        | Msg::ReleaseForkHead { .. }
+        | Msg::Interrupt { .. }
+        | Msg::StopStalled { .. }
+        | Msg::InterruptWithCeiling { .. }
+        | Msg::Stop { .. }
+        | Msg::StopCascade { .. }
+        | Msg::CancelTask { .. }
+        | Msg::StopIdleForWorkspace(..)
+        | Msg::StopForProviderLogout(..)
+        | Msg::RestartIfStale(..)
+        | Msg::MemoryLimit { .. }
+        | Msg::WithdrawMemory
+        | Msg::MemoryWithdrawalFailed { .. } => 0,
+        Msg::Input(..)
+        | Msg::TracedInput(..)
+        | Msg::InputWithCeiling(..)
+        | Msg::Wake(..)
+        | Msg::CancelWatchWakes(..)
+        | Msg::TuiReleased
+        | Msg::OpenTui(..)
+        | Msg::ResumeQueue(..)
+        | Msg::StartQueued(..)
+        | Msg::Queue(..)
+        | Msg::Promote(..)
+        | Msg::ChildResult { .. } => 1,
+        Msg::SwitchProvider { .. }
+        | Msg::ReconcileBotProvider { .. }
+        | Msg::ChangeThread(..)
+        | Msg::GoalControl { .. }
+        | Msg::Resolve(..)
+        | Msg::ResolveWithCeiling(..)
+        | Msg::Organize(..)
+        | Msg::OrganizeWithCeiling(..)
+        | Msg::ArmSettleAfter { .. }
+        | Msg::Settled => 2,
+        Msg::Permit(..)
+        | Msg::DiskPermit { .. }
+        | Msg::DiskStartSlot { .. }
+        | Msg::OverflowDuringStart { .. }
+        | Msg::PlanPermit { .. } => 3,
+        Msg::Started { .. }
+        | Msg::Engine { .. }
+        | Msg::Tick
+        | Msg::WorkspaceRecreated(..)
+        | Msg::Prepared(..)
+        | Msg::PreparationCreated(..)
+        | Msg::RetryPreparation(..)
+        | Msg::ProviderWaitCheck
+        | Msg::IdleCheck(..) => 4,
+        #[cfg(test)]
+        Msg::InspectPreparation(..) => 4,
+    }
+}
+
 pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let parent = card.parent.as_ref().map(|p| p.thread_id.clone());
@@ -1981,9 +2059,9 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
     let task = tokio::spawn(async move {
         actor.settle_interrupted_preparation();
         actor.close_stale_session_signins();
-        Box::pin(actor.close_stale_session_work()).await;
+        actor.close_stale_session_work().await;
         if actor.deferred_bot_switch.is_some() && matches!(actor.phase, Phase::Idle) {
-            Box::pin(actor.apply_deferred_bot_switch()).await;
+            actor.apply_deferred_bot_switch().await;
         }
         while let Some(msg) = rx.recv().await {
             let started = Instant::now();
@@ -2006,12 +2084,10 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             if let Some(trace) = &trace {
                 trace.mark("mailbox_dequeue");
             }
-            // Boxed: handle's state machine is large in debug builds; inline it would sit in this
-            // task future, which tokio::spawn copies on the spawning stack (the deep command path
-            // that first spawns a thread's actor overflowed the 2 MiB test stack). One call site:
-            // in a debug build each `Box::pin(actor.handle(..))` keeps a stack slot as large as the
-            // whole handle future in this frame (macOS 2 MiB test threads overflowed with three).
-            let handled = Box::pin(actor.handle(msg));
+            // `Actor::handle` is a `#[inline(never)]` dispatcher returning a boxed per-partition
+            // future, so neither this loop task nor `tokio::spawn`'s caller stack ever holds the
+            // combined debug state machine of every `Msg` arm.
+            let handled = actor.handle(msg);
             let brain = &goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE;
             match (trace, deadline) {
                 (Some(trace), Some(d)) => {
@@ -2057,12 +2133,12 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             actor.withdraw_stale_starts();
             if actor.deferred_bot_switch.is_some()
                 && matches!(actor.phase, Phase::Idle)
-                && Box::pin(actor.apply_deferred_bot_switch()).await
+                && actor.apply_deferred_bot_switch().await
             {
                 actor.maybe_start();
             }
             if actor.is_fenced() {
-                Box::pin(actor.settle_fenced()).await;
+                actor.settle_fenced().await;
                 if let Some(wait) = actor.permit_wait.take() {
                     wait.abort();
                 }
@@ -2691,8 +2767,23 @@ impl Actor {
         });
     }
 
-    async fn handle(&mut self, msg: Msg) {
+    #[inline(never)]
+    fn handle(&mut self, msg: Msg) -> BoxFuture<'_, ()> {
         if self.deleted {
+            return self.handle_deleted(msg);
+        }
+        match msg_part(&msg) {
+            0 => self.handle_lifecycle(msg),
+            1 => self.handle_inputs(msg),
+            2 => self.handle_controls(msg),
+            3 => self.handle_permits(msg),
+            _ => self.handle_engine_and_workspace(msg),
+        }
+    }
+
+    #[inline(never)]
+    fn handle_deleted(&mut self, msg: Msg) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
             match msg {
                 // A start answered after the delete: on_started sees the old pgen, shuts the engine
                 // down and settles the host's start record (never left holding a process group).
@@ -2728,673 +2819,820 @@ impl Actor {
                 Msg::Forget => self.forgotten = true,
                 other => refuse_deleted(other),
             }
-            return;
-        }
-        match msg {
-            // The mailbox loop unwraps the one wrapper `ask` adds; a nested one is never sent. It
-            // is dropped unanswered (fail closed) rather than handled here: a recursive
-            // `self.handle(..)` would keep a whole handle future on the stack in debug builds.
-            Msg::Fenced(_, inner) => drop(inner),
-            Msg::Delete(reply) => {
-                // v1 cancels queued, starting and active runs (ThreadDeletion.ts:70-88). A run
-                // going ends as interrupted, so a waiting parent hears the child ended
-                // (after_run); a slot wait is withdrawn and a start in progress is fenced, as
-                // stop() does.
-                self.settle_after = None;
-                match self.phase {
-                    Phase::Running(_) => {
-                        self.finish_run(
-                            RunOutcome::Interrupted,
-                            Some("the thread was deleted".to_owned()),
-                        )
-                        .await;
+        })
+    }
+
+    #[inline(never)]
+    fn handle_lifecycle(&mut self, msg: Msg) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            match msg {
+                // The mailbox loop unwraps the one wrapper `ask` adds; a nested one is never sent. It
+                // is dropped unanswered (fail closed) rather than handled here: a recursive
+                // `self.handle(..)` would keep a whole handle future on the stack in debug builds.
+                Msg::Fenced(_, inner) => drop(inner),
+                Msg::Delete(reply) => {
+                    // v1 cancels queued, starting and active runs (ThreadDeletion.ts:70-88). A run
+                    // going ends as interrupted, so a waiting parent hears the child ended
+                    // (after_run); a slot wait is withdrawn and a start in progress is fenced, as
+                    // stop() does.
+                    self.settle_after = None;
+                    match self.phase {
+                        Phase::Running(_) => {
+                            self.finish_run(
+                                RunOutcome::Interrupted,
+                                Some("the thread was deleted".to_owned()),
+                            )
+                            .await;
+                        }
+                        Phase::WaitingPermit | Phase::Starting(_) => {
+                            let _ = self.stop(true).await;
+                        }
+                        Phase::Idle => {}
                     }
-                    Phase::WaitingPermit | Phase::Starting(_) => {
-                        let _ = self.stop(true).await;
+                    self.stop_session("deleted").await;
+                    self.host.inner.memory_withdrawals.forget(&self.id);
+                    self.set_held(false);
+                    // A queued start still deciding (its engine start admitted) never starts now:
+                    // answer it here, since a deleted actor answers nothing else until it ends, which
+                    // waits for that engine start.
+                    self.start_only = None;
+                    if let Some(reply) = self.start_reply.take() {
+                        let _ = reply.send(Err(Refusal::new(
+                            Reason::ThreadNotFound,
+                            "the thread was deleted",
+                        )));
                     }
-                    Phase::Idle => {}
+                    self.deleted = true;
+                    let _ = reply.send(Ok(()));
                 }
-                self.stop_session("deleted").await;
-                self.host.inner.memory_withdrawals.forget(&self.id);
-                self.set_held(false);
-                // A queued start still deciding (its engine start admitted) never starts now:
-                // answer it here, since a deleted actor answers nothing else until it ends, which
-                // waits for that engine start.
-                self.start_only = None;
-                if let Some(reply) = self.start_reply.take() {
-                    let _ = reply.send(Err(Refusal::new(
-                        Reason::ThreadNotFound,
-                        "the thread was deleted",
-                    )));
+                // Only sent after Msg::Delete (handled above for a deleted actor).
+                Msg::Forget => {}
+                Msg::AcquireForkHead {
+                    id,
+                    expected_engine_ref,
+                    expected_seq,
+                    reply,
+                } => {
+                    let valid = matches!(self.phase, Phase::Idle)
+                            && !self.held
+                            && !self.is_fenced()
+                            && !self.resend_blocked()
+                            && self.fork_holds.is_empty()
+                            // Queued input could otherwise advance the native head while it is held.
+                            && self.pending().is_empty()
+                            && self.host.inner.store.card(&self.id).is_some_and(|card| {
+                                card.engine_ref.as_ref() == Some(&expected_engine_ref)
+                            })
+                            && self.host.inner.store.last_seq(&self.id) == Some(expected_seq);
+                    if valid {
+                        self.fork_holds.insert(id.clone());
+                        if reply.send(Ok(())).is_err() {
+                            self.fork_holds.remove(&id);
+                            self.maybe_start();
+                        }
+                    } else {
+                        let _ = reply.send(Err(Refusal::new(
+                            Reason::NotAvailable,
+                            "source head is busy or changed",
+                        )));
+                    }
                 }
-                self.deleted = true;
-                let _ = reply.send(Ok(()));
-            }
-            // Only sent after Msg::Delete (handled above for a deleted actor).
-            Msg::Forget => {}
-            Msg::AcquireForkHead {
-                id,
-                expected_engine_ref,
-                expected_seq,
-                reply,
-            } => {
-                let valid = matches!(self.phase, Phase::Idle)
-                        && !self.held
-                        && !self.is_fenced()
-                        && !self.resend_blocked()
-                        && self.fork_holds.is_empty()
-                        // Queued input could otherwise advance the native head while it is held.
-                        && self.pending().is_empty()
-                        && self.host.inner.store.card(&self.id).is_some_and(|card| {
-                            card.engine_ref.as_ref() == Some(&expected_engine_ref)
-                        })
-                        && self.host.inner.store.last_seq(&self.id) == Some(expected_seq);
-                if valid {
-                    self.fork_holds.insert(id.clone());
-                    if reply.send(Ok(())).is_err() {
-                        self.fork_holds.remove(&id);
+                Msg::ReleaseForkHead { id } => {
+                    if self.fork_holds.remove(&id) {
+                        self.apply_deferred_bot_switch().await;
                         self.maybe_start();
                     }
-                } else {
-                    let _ = reply.send(Err(Refusal::new(
-                        Reason::NotAvailable,
-                        "source head is busy or changed",
-                    )));
                 }
-            }
-            Msg::ReleaseForkHead { id } => {
-                if self.fork_holds.remove(&id) {
-                    self.apply_deferred_bot_switch().await;
-                    self.maybe_start();
-                }
-            }
-            Msg::Input(input, reply) | Msg::TracedInput(input, reply, _) => {
-                let result = match self.check_tui_free().await {
-                    Ok(()) => self.accept(input).await,
-                    Err(refusal) => Err(refusal),
-                };
-                let _ = reply.send(result);
-            }
-            Msg::InputWithCeiling(input, ceiling, reply) => {
-                let result = match self.check_tui_free().await {
-                    Ok(()) => {
-                        self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling))
-                            .await
-                    }
-                    Err(refusal) => Err(refusal),
-                };
-                let _ = reply.send(result);
-            }
-            Msg::Wake(input, reply) => {
-                let automatic = input.client_request_id.starts_with("pr-watch:");
-                let is_progress_wake = input.client_request_id.starts_with("pr-watch:progress:");
-                // Concurrent sweeps can both find the same persisted pending wake. The actor
-                // serializes this check with admission, so replay never appends it twice.
-                let prior = if automatic {
-                    let store = self.host.store().clone();
-                    let thread = self.id.clone();
-                    let request = input.client_request_id.clone();
-                    tokio::task::spawn_blocking(move || {
-                        store.read_after(&thread, 0).map(|lines| {
-                            lines.into_iter().find_map(|line| match line.event {
-                                LogEvent::InputAccepted(accepted)
-                                    if accepted.client_request_id == request =>
-                                {
-                                    Some(InputAck {
-                                        input_id: accepted.input_id,
-                                        run_id: None,
-                                    })
-                                }
-                                _ => None,
-                            })
-                        })
-                    })
-                    .await
-                    .map_err(|_| Refusal::new(Reason::Internal, "failed to check watch wake"))
-                    .and_then(|result| {
-                        result.map_err(|_| {
-                            Refusal::new(Reason::Internal, "failed to read watch wake")
-                        })
-                    })
-                } else {
-                    Ok(None)
-                };
-                let result = match prior {
-                    Ok(Some(ack)) => Ok(ack),
-                    Ok(None) => self.accept_with(input, Vec::new(), automatic).await,
-                    Err(error) => Err(error),
-                };
-                if is_progress_wake && let Ok(ref ack) = result {
-                    self.progress_wake_inputs.insert(ack.input_id.clone());
-                }
-                let _ = reply.send(result);
-            }
-            Msg::CancelWatchWakes(ids, reply) => {
-                let _ = reply.send(self.cancel_watch_wakes(Some(&ids)));
-            }
-            Msg::TuiReleased => {
-                self.tui_wait_armed = false;
-                self.maybe_start();
-            }
-            Msg::SwitchProvider {
-                selection,
-                defer_if_busy,
-                runtime_mode,
-                follow_up_mode,
-                reply,
-            } => {
-                #[cfg(test)]
-                super::commands::pause_test_memory(&format!("switch-pause:{}", self.id)).await;
-                let result = Box::pin(self.switch_provider(
-                    selection,
-                    defer_if_busy,
-                    runtime_mode,
-                    follow_up_mode,
-                ))
-                .await;
-                let _ = reply.send(result);
-            }
-            Msg::ReconcileBotProvider {
-                bot_id,
-                selection,
-                expected_profile,
-                expected,
-                reply,
-            } => {
-                #[cfg(test)]
-                super::commands::pause_test_memory(&format!("switch-pause:{}", self.id)).await;
-                let providers = &self.host.inner.providers;
-                let still_wanted = !self.host.is_shutting_down()
-                    && self.host.bot(&bot_id).is_some_and(|bot| {
-                        bot.archived_at.is_none()
-                            && bot.session_thread_id == self.id
-                            && bot.default_model_selection == expected_profile
-                    })
-                    && self.host.inner.store.card(&self.id).is_some_and(|card| {
-                        crate::bot::registry::thread_selection(&card) == expected
-                    })
-                    && providers
-                        .instance(selection.instance_id.as_str())
-                        .is_some_and(|instance| instance.enabled)
-                    && providers
-                        .model_elsewhere(selection.instance_id.as_str(), &selection.model)
-                        .is_none()
-                    // The catalog may have changed since the pass checked it: the selection must
-                    // still run as chosen (no stripped options, no other model).
-                    && matches!(
-                        crate::bot::models::deferred_selection(&self.host, &selection),
-                        Ok(Some(ref valid)) if *valid == selection
-                    );
-                let result = if still_wanted {
-                    Box::pin(self.switch_provider(selection, true, None, None)).await
-                } else {
-                    Ok(())
-                };
-                let _ = reply.send(result);
-            }
-            Msg::OpenTui(size, reply) => {
-                let result = self.open_tui(size).await;
-                let _ = reply.send(result);
-            }
-            Msg::Interrupt {
-                run_id,
-                hold,
-                reason,
-                stopped_by,
-                cascade,
-                reply,
-            } => {
-                if let Some(refused) = brain_refusal() {
-                    let _ = reply.send(Err(refused));
-                    return;
-                }
-                // Refused (nothing interrupted) when the fence wait outlasted the brain permit.
-                let outcome = self
-                    .interrupt(run_id, hold, reason, stopped_by, cascade)
-                    .await;
-                let _ = reply.send(outcome);
-            }
-            Msg::StopStalled {
-                run_id,
-                last_activity_at,
-                reply,
-            } => {
-                let matches_run =
-                    matches!(&self.phase, Phase::Running(run) if run.run_id == run_id);
-                let result = if matches_run
-                    && crate::bot::watchdog::stall_can_stop(
-                        &self.host,
-                        &self.id,
-                        &run_id,
-                        &last_activity_at,
-                    ) {
-                    self.stop_inner_fenced(true, true, false, Some(&run_id))
-                        .await
-                } else {
-                    Ok(None)
-                };
-                let _ = reply.send(result);
-            }
-            Msg::InterruptWithCeiling {
-                run_id,
-                hold,
-                reason,
-                stopped_by,
-                ceiling,
-                reply,
-            } => {
-                if let Some(refused) = brain_refusal() {
-                    let _ = reply.send(Err(refused));
-                    return;
-                }
-                let result = self
-                    .interrupt_with_ceiling(run_id, hold, reason, stopped_by, ceiling)
-                    .await;
-                let _ = reply.send(result);
-            }
-            Msg::ChangeThread(changed, reply) => {
-                let result = if self.host.inner.store.card(&self.id).is_none() {
-                    Err(Refusal::new(Reason::ThreadNotFound, "thread not found"))
-                } else {
-                    self.host
-                        .append(&self.id, vec![LogEvent::ThreadChanged(changed)])
-                        .map(|_| ())
-                        .map_err(|e| match e {
-                            crate::store::StoreError::ThreadMissing(id) => Refusal::new(
-                                Reason::ThreadNotFound,
-                                format!("thread {id} not found"),
-                            ),
-                            other => Refusal::new(Reason::Internal, other.to_string()),
-                        })
-                };
-                let _ = reply.send(result);
-            }
-            Msg::GoalControl { action, reply } => {
-                if let Some(fut) = self.on_goal_control(action, reply) {
-                    fut.await;
-                }
-            }
-            Msg::Stop { hold, reply } => {
-                if let Some(refused) = brain_refusal() {
-                    if let Some(reply) = reply {
+                Msg::Interrupt {
+                    run_id,
+                    hold,
+                    reason,
+                    stopped_by,
+                    cascade,
+                    reply,
+                } => {
+                    if let Some(refused) = brain_refusal() {
                         let _ = reply.send(Err(refused));
+                        return;
                     }
-                    return;
+                    // Refused (nothing interrupted) when the fence wait outlasted the brain permit.
+                    let outcome = self
+                        .interrupt(run_id, hold, reason, stopped_by, cascade)
+                        .await;
+                    let _ = reply.send(outcome);
                 }
-                // Refused (nothing stopped) when the fence wait outlasted the brain permit.
-                let stopped = match self.stop(hold).await {
-                    Ok(stopped) => stopped,
-                    Err(refused) => {
+                Msg::StopStalled {
+                    run_id,
+                    last_activity_at,
+                    reply,
+                } => {
+                    let matches_run =
+                        matches!(&self.phase, Phase::Running(run) if run.run_id == run_id);
+                    let result = if matches_run
+                        && crate::bot::watchdog::stall_can_stop(
+                            &self.host,
+                            &self.id,
+                            &run_id,
+                            &last_activity_at,
+                        ) {
+                        self.stop_inner_fenced(true, true, false, Some(&run_id))
+                            .await
+                    } else {
+                        Ok(None)
+                    };
+                    let _ = reply.send(result);
+                }
+                Msg::InterruptWithCeiling {
+                    run_id,
+                    hold,
+                    reason,
+                    stopped_by,
+                    ceiling,
+                    reply,
+                } => {
+                    if let Some(refused) = brain_refusal() {
+                        let _ = reply.send(Err(refused));
+                        return;
+                    }
+                    let result = self
+                        .interrupt_with_ceiling(run_id, hold, reason, stopped_by, ceiling)
+                        .await;
+                    let _ = reply.send(result);
+                }
+                Msg::Stop { hold, reply } => {
+                    if let Some(refused) = brain_refusal() {
                         if let Some(reply) = reply {
                             let _ = reply.send(Err(refused));
                         }
                         return;
                     }
-                };
-                if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
-                    tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
+                    // Refused (nothing stopped) when the fence wait outlasted the brain permit.
+                    let stopped = match self.stop(hold).await {
+                        Ok(stopped) => stopped,
+                        Err(refused) => {
+                            if let Some(reply) = reply {
+                                let _ = reply.send(Err(refused));
+                            }
+                            return;
+                        }
+                    };
+                    if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
+                        tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
+                    }
+                    if let Err(error) = self.cancel_watch_wakes(None) {
+                        tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                    }
+                    if let Some(reply) = reply {
+                        let _ = reply.send(Ok(stopped));
+                    }
                 }
-                if let Err(error) = self.cancel_watch_wakes(None) {
-                    tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                Msg::StopCascade { hold } => {
+                    let _ = self.stop_inner(hold, false, hold).await;
+                    if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
+                        tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
+                    }
+                    if let Err(error) = self.cancel_watch_wakes(None) {
+                        tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                    }
                 }
-                if let Some(reply) = reply {
-                    let _ = reply.send(Ok(stopped));
+                Msg::CancelTask {
+                    reason,
+                    stopped_by,
+                    reply,
+                } => {
+                    // Refused (nothing cancelled) when the fence wait outlasted the brain permit.
+                    let outcome = self.cancel_task(reason, stopped_by).await;
+                    let _ = reply.send(outcome);
                 }
+                Msg::StopIdleForWorkspace(expected_generation, reply) => {
+                    // A cleanup of the Pool's main bot whose brain permit ran out: nothing is stopped.
+                    if let Some(refused) = brain_refusal() {
+                        let _ = reply.send(Err(refused));
+                        return;
+                    }
+                    self.prune_ended_subagents();
+                    let busy = expected_generation.is_some_and(|generation| {
+                        self.session.as_ref().is_none_or(|s| s.pgen != generation)
+                    }) || !matches!(self.phase, Phase::Idle)
+                        || self.pending_starts > 0
+                        || !self.pending().is_empty()
+                        || !self.session_requests.is_empty()
+                        || !self.live_subagents.is_empty();
+                    if busy {
+                        let _ = reply.send(Err(Refusal::new(Reason::NotAllowed, "thread is busy")));
+                    } else {
+                        let cwd_changed = self.session.as_ref().is_some_and(|s| {
+                            self.host.inner.store.card(&self.id).is_some_and(|c| {
+                                s.cwd != crate::worktree::wiring::engine_in_workspace(&c).cwd
+                            })
+                        });
+                        if self.session.is_some() {
+                            self.stop_session(if cwd_changed {
+                                "workspace changed"
+                            } else {
+                                "workspace restored"
+                            })
+                            .await;
+                        }
+                        let _ = reply.send(Ok(()));
+                    }
+                }
+                Msg::StopForProviderLogout(reply) => {
+                    let had_active = !matches!(self.phase, Phase::Idle);
+                    let had_session = self.session.is_some() || had_active;
+                    let had_queued = !self.pending().is_empty();
+                    // Hold the queue before ending the active run so `finish_run`'s `maybe_start()`
+                    // cannot immediately admit a queued follow-up and respawn the provider session.
+                    if had_active || had_queued {
+                        self.set_held(true);
+                    }
+                    match self.phase {
+                        Phase::Running(_) => {
+                            self.finish_run(
+                                RunOutcome::Interrupted,
+                                Some("provider signed out".to_owned()),
+                            )
+                            .await;
+                        }
+                        Phase::WaitingPermit | Phase::Starting(_) => {
+                            let _ = self.stop(true).await;
+                        }
+                        Phase::Idle => {}
+                    }
+                    if self.session.is_some() {
+                        self.stop_session("provider signed out").await;
+                    }
+                    let _ = reply.send(had_session);
+                }
+                Msg::RestartIfStale(reply) => {
+                    // Busy threads are skipped: the check in on_permit catches them before their
+                    // next turn. An ask read after its deadline (the asker gave up and counted it
+                    // as not stopped) is skipped too.
+                    let stop = !reply.is_closed()
+                        && matches!(self.phase, Phase::Idle)
+                        && self.pending_starts == 0
+                        && self.stale_session_restartable();
+                    if stop {
+                        tracing::info!(thread = %self.id, "the provider program changed: stopping the idle engine session");
+                        self.stop_session("the provider program changed").await;
+                    }
+                    let _ = reply.send(Ok(stop));
+                }
+                Msg::MemoryLimit { pgen, bytes } => {
+                    if pgen == self.pgen && self.session.is_some() {
+                        self.host.inner.stall.note(
+                            "memory_limit",
+                            serde_json::json!({ "thread": self.id, "rssBytes": bytes }),
+                        );
+                        self.stop_session("memory_limit").await;
+                        if matches!(self.phase, Phase::Running(_)) {
+                            self.finish_run(RunOutcome::Failed, Some("memory_limit".to_owned()))
+                                .await;
+                        }
+                    }
+                }
+                Msg::WithdrawMemory => self.withdraw_session_memory(),
+                Msg::MemoryWithdrawalFailed { pgen } => {
+                    if pgen == self.pgen && self.session.is_some() {
+                        self.stop_session(MEMORY_WITHDRAWAL_FAILED).await;
+                        if matches!(self.phase, Phase::Running(_)) {
+                            self.finish_run(
+                                RunOutcome::Failed,
+                                Some(MEMORY_WITHDRAWAL_FAILED.to_owned()),
+                            )
+                            .await;
+                        }
+                    }
+                }
+                _ => unreachable!("msg_part routed non-lifecycle message to handle_lifecycle"),
             }
-            Msg::StopCascade { hold } => {
-                let _ = self.stop_inner(hold, false, hold).await;
-                if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
-                    tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
+        })
+    }
+
+    #[inline(never)]
+    fn handle_inputs(&mut self, msg: Msg) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            match msg {
+                Msg::Input(input, reply) | Msg::TracedInput(input, reply, _) => {
+                    let result = match self.check_tui_free().await {
+                        Ok(()) => self.accept(input).await,
+                        Err(refusal) => Err(refusal),
+                    };
+                    let _ = reply.send(result);
                 }
-                if let Err(error) = self.cancel_watch_wakes(None) {
-                    tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                Msg::InputWithCeiling(input, ceiling, reply) => {
+                    let result = match self.check_tui_free().await {
+                        Ok(()) => {
+                            self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling))
+                                .await
+                        }
+                        Err(refusal) => Err(refusal),
+                    };
+                    let _ = reply.send(result);
                 }
-            }
-            Msg::CancelTask {
-                reason,
-                stopped_by,
-                reply,
-            } => {
-                // Refused (nothing cancelled) when the fence wait outlasted the brain permit.
-                let outcome = self.cancel_task(reason, stopped_by).await;
-                let _ = reply.send(outcome);
-            }
-            Msg::ResumeQueue(reply) => {
-                let result = self.check_tui_free().await;
-                if result.is_ok() {
-                    self.set_held(false);
+                Msg::Wake(input, reply) => {
+                    let automatic = input.client_request_id.starts_with("pr-watch:");
+                    let is_progress_wake =
+                        input.client_request_id.starts_with("pr-watch:progress:");
+                    // Concurrent sweeps can both find the same persisted pending wake. The actor
+                    // serializes this check with admission, so replay never appends it twice.
+                    let prior = if automatic {
+                        let store = self.host.store().clone();
+                        let thread = self.id.clone();
+                        let request = input.client_request_id.clone();
+                        tokio::task::spawn_blocking(move || {
+                            store.read_after(&thread, 0).map(|lines| {
+                                lines.into_iter().find_map(|line| match line.event {
+                                    LogEvent::InputAccepted(accepted)
+                                        if accepted.client_request_id == request =>
+                                    {
+                                        Some(InputAck {
+                                            input_id: accepted.input_id,
+                                            run_id: None,
+                                        })
+                                    }
+                                    _ => None,
+                                })
+                            })
+                        })
+                        .await
+                        .map_err(|_| Refusal::new(Reason::Internal, "failed to check watch wake"))
+                        .and_then(|result| {
+                            result.map_err(|_| {
+                                Refusal::new(Reason::Internal, "failed to read watch wake")
+                            })
+                        })
+                    } else {
+                        Ok(None)
+                    };
+                    let result = match prior {
+                        Ok(Some(ack)) => Ok(ack),
+                        Ok(None) => self.accept_with(input, Vec::new(), automatic).await,
+                        Err(error) => Err(error),
+                    };
+                    if is_progress_wake && let Ok(ref ack) = result {
+                        self.progress_wake_inputs.insert(ack.input_id.clone());
+                    }
+                    let _ = reply.send(result);
+                }
+                Msg::CancelWatchWakes(ids, reply) => {
+                    let _ = reply.send(self.cancel_watch_wakes(Some(&ids)));
+                }
+                Msg::TuiReleased => {
+                    self.tui_wait_armed = false;
+                    self.maybe_start();
+                }
+                Msg::OpenTui(size, reply) => {
+                    let result = self.open_tui(size).await;
+                    let _ = reply.send(result);
+                }
+                Msg::ResumeQueue(reply) => {
+                    let result = self.check_tui_free().await;
+                    if result.is_ok() {
+                        self.set_held(false);
+                        self.apply_deferred_bot_switch().await;
+                        self.maybe_start();
+                    }
+                    let _ = reply.send(result);
+                }
+                Msg::StartQueued(input_id, reply) => self.start_queued(input_id, reply).await,
+                Msg::Queue(edit, reply) => {
+                    let result = self.edit_queue(edit).await;
+                    let _ = reply.send(result);
                     self.apply_deferred_bot_switch().await;
                     self.maybe_start();
                 }
-                let _ = reply.send(result);
+                Msg::Promote(reply) => {
+                    let result = self.promote().await;
+                    let _ = reply.send(result);
+                }
+                Msg::ChildResult {
+                    outcome,
+                    delivered_in_wait,
+                } => self.child_result(outcome, delivered_in_wait).await,
+                _ => unreachable!("msg_part routed non-input message to handle_inputs"),
             }
-            Msg::StartQueued(input_id, reply) => self.start_queued(input_id, reply).await,
-            Msg::Resolve(resolution, reply) => {
-                let result = self.resolve(resolution).await;
-                let _ = reply.send(result);
-                self.apply_deferred_bot_switch().await;
-                self.maybe_start();
-            }
-            Msg::ResolveWithCeiling(resolution, ceiling, reply) => {
-                let result = match self.host.inner.store.card(&self.id) {
-                    None => Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
-                    Some(card)
-                        if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) =>
-                    {
-                        Err(Refusal::new(
-                            Reason::RuntimeModeEscalationDenied,
-                            format!(
-                                "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
-                                card.id,
-                                card.engine.runtime_mode.as_str(),
-                                ceiling.as_str()
-                            ),
-                        ))
-                    }
-                    Some(_) => self.resolve(resolution).await,
-                };
-                let _ = reply.send(result);
-                self.apply_deferred_bot_switch().await;
-                self.maybe_start();
-            }
-            Msg::Queue(edit, reply) => {
-                let result = self.edit_queue(edit).await;
-                let _ = reply.send(result);
-                self.apply_deferred_bot_switch().await;
-                self.maybe_start();
-            }
-            Msg::Organize(op, reply) => {
-                let result = self.organize(op).await;
-                if result
-                    .as_ref()
-                    .is_ok_and(|card| !super::pr_watch::eligible(Some(card)))
-                {
-                    match super::pr_watch::end_thread(&self.host, &self.id).await {
-                        Ok(ids) => {
-                            if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
-                                tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
-                            }
-                        }
-                        Err(error) => {
-                            tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
-                        }
+        })
+    }
+
+    #[inline(never)]
+    fn handle_controls(&mut self, msg: Msg) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            match msg {
+                Msg::SwitchProvider {
+                    selection,
+                    defer_if_busy,
+                    runtime_mode,
+                    follow_up_mode,
+                    reply,
+                } => {
+                    #[cfg(test)]
+                    super::commands::pause_test_memory(&format!("switch-pause:{}", self.id)).await;
+                    let result = self
+                        .switch_provider(selection, defer_if_busy, runtime_mode, follow_up_mode)
+                        .await;
+                    let _ = reply.send(result);
+                }
+                Msg::ReconcileBotProvider {
+                    bot_id,
+                    selection,
+                    expected_profile,
+                    expected,
+                    reply,
+                } => {
+                    #[cfg(test)]
+                    super::commands::pause_test_memory(&format!("switch-pause:{}", self.id)).await;
+                    let providers = &self.host.inner.providers;
+                    let still_wanted = !self.host.is_shutting_down()
+                        && self.host.bot(&bot_id).is_some_and(|bot| {
+                            bot.archived_at.is_none()
+                                && bot.session_thread_id == self.id
+                                && bot.default_model_selection == expected_profile
+                        })
+                        && self.host.inner.store.card(&self.id).is_some_and(|card| {
+                            crate::bot::registry::thread_selection(&card) == expected
+                        })
+                        && providers
+                            .instance(selection.instance_id.as_str())
+                            .is_some_and(|instance| instance.enabled)
+                        && providers
+                            .model_elsewhere(selection.instance_id.as_str(), &selection.model)
+                            .is_none()
+                        // The catalog may have changed since the pass checked it: the selection must
+                        // still run as chosen (no stripped options, no other model).
+                        && matches!(
+                            crate::bot::models::deferred_selection(&self.host, &selection),
+                            Ok(Some(ref valid)) if *valid == selection
+                        );
+                    let result = if still_wanted {
+                        self.switch_provider(selection, true, None, None).await
+                    } else {
+                        Ok(())
+                    };
+                    let _ = reply.send(result);
+                }
+                Msg::ChangeThread(changed, reply) => {
+                    let result = if self.host.inner.store.card(&self.id).is_none() {
+                        Err(Refusal::new(Reason::ThreadNotFound, "thread not found"))
+                    } else {
+                        self.host
+                            .append(&self.id, vec![LogEvent::ThreadChanged(changed)])
+                            .map(|_| ())
+                            .map_err(|e| match e {
+                                crate::store::StoreError::ThreadMissing(id) => Refusal::new(
+                                    Reason::ThreadNotFound,
+                                    format!("thread {id} not found"),
+                                ),
+                                other => Refusal::new(Reason::Internal, other.to_string()),
+                            })
+                    };
+                    let _ = reply.send(result);
+                }
+                Msg::GoalControl { action, reply } => {
+                    if let Some(fut) = self.on_goal_control(action, reply) {
+                        fut.await;
                     }
                 }
-                let _ = reply.send(result);
-                self.apply_deferred_bot_switch().await;
-                self.maybe_start();
-            }
-            Msg::OrganizeWithCeiling(op, ceiling, reply) => {
-                let result = self.organize_with_ceiling(op, Some(ceiling)).await;
-                if result
-                    .as_ref()
-                    .is_ok_and(|card| !super::pr_watch::eligible(Some(card)))
-                {
-                    match super::pr_watch::end_thread(&self.host, &self.id).await {
-                        Ok(ids) => {
-                            if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
-                                tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
-                            }
-                        }
-                        Err(error) => {
-                            tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
-                        }
-                    }
+                Msg::Resolve(resolution, reply) => {
+                    let result = self.resolve(resolution).await;
+                    let _ = reply.send(result);
+                    self.apply_deferred_bot_switch().await;
+                    self.maybe_start();
                 }
-                let _ = reply.send(result);
-                self.apply_deferred_bot_switch().await;
-                self.maybe_start();
-            }
-            Msg::Promote(reply) => {
-                let result = self.promote().await;
-                let _ = reply.send(result);
-            }
-            Msg::ArmSettleAfter { run_id, reply } => {
-                // The run is going (or published and still starting: no steer yet). A repeat
-                // re-arms the same run (v1: it settles that run once however often it is
-                // armed); steers count from the newest request.
-                let steers = match &self.phase {
-                    Phase::Running(run) if run.run_id == run_id => {
-                        Some((run.steers.accepted, run.steered.clone()))
-                    }
-                    _ if self
-                        .host
-                        .runtime_of(&self.id)
-                        .and_then(|rt| rt.active_run)
+                Msg::ResolveWithCeiling(resolution, ceiling, reply) => {
+                    let result = match self.host.inner.store.card(&self.id) {
+                        None => Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
+                        Some(card)
+                            if crate::bot::routing::exceeds(
+                                &ceiling,
+                                &card.engine.runtime_mode,
+                            ) =>
+                        {
+                            Err(Refusal::new(
+                                Reason::RuntimeModeEscalationDenied,
+                                format!(
+                                    "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
+                                    card.id,
+                                    card.engine.runtime_mode.as_str(),
+                                    ceiling.as_str()
+                                ),
+                            ))
+                        }
+                        Some(_) => self.resolve(resolution).await,
+                    };
+                    let _ = reply.send(result);
+                    self.apply_deferred_bot_switch().await;
+                    self.maybe_start();
+                }
+                Msg::Organize(op, reply) => {
+                    let result = self.organize(op).await;
+                    if result
                         .as_ref()
-                        == Some(&run_id) =>
+                        .is_ok_and(|card| !super::pr_watch::eligible(Some(card)))
                     {
-                        Some((0, Vec::new()))
+                        match super::pr_watch::end_thread(&self.host, &self.id).await {
+                            Ok(ids) => {
+                                if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
+                                    tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
+                            }
+                        }
                     }
-                    _ => None,
-                };
-                let ended = self
-                    .last_run_end
-                    .clone()
-                    .filter(|(ended, ..)| *ended == run_id);
-                let armed = if let Some((steers, unread)) = steers {
-                    self.settle_after = Some(SettleAfter {
-                        run_id,
-                        steers,
-                        unread,
-                        run_done: false,
-                        deadline: Instant::now() + SETTLE_AFTER_RUN_WAIT,
-                    });
-                    true
-                } else if let Some((ended, outcome, steers)) = ended {
-                    // The run ended just before this reached the actor: decide as at its end
-                    // (no steer can follow the request).
-                    self.settle_after = Some(SettleAfter {
-                        run_id: ended.clone(),
-                        steers: steers.accepted,
-                        unread: Vec::new(),
-                        run_done: false,
-                        deadline: Instant::now() + SETTLE_AFTER_RUN_WAIT,
-                    });
-                    self.settle_after_run_ended(&ended, &outcome, &steers);
-                    self.try_settle_after().await;
-                    true
-                } else {
-                    false
-                };
-                let _ = reply.send(Ok(armed));
-            }
-            Msg::ChildResult {
-                outcome,
-                delivered_in_wait,
-            } => self.child_result(outcome, delivered_in_wait).await,
-            Msg::Permit(permit) => {
-                if let Some(card) = self
-                    .host
-                    .inner
-                    .store
-                    .card(&self.id)
-                    .filter(|c| effective_card_plan(&self.host, c))
-                {
-                    let host = self.host.clone();
-                    let tx = self.tx.clone();
-                    let generation = self.permit_generation;
-                    let task = tokio::spawn(async move {
-                        let reason = unsupported_plan_reason(&host, &card).await;
-                        let _ = tx.send(Msg::PlanPermit {
-                            generation,
-                            permit,
-                            engine: card.engine,
-                            reason,
-                        });
-                    });
-                    self.plan_probe_wait = Some(task.abort_handle());
-                    self.host.track(&task);
-                } else {
-                    self.on_permit(permit).await;
+                    let _ = reply.send(result);
+                    self.apply_deferred_bot_switch().await;
+                    self.maybe_start();
                 }
-            }
-            Msg::DiskPermit {
-                generation,
-                permit,
-                inputs,
-                cwd,
-                fresh,
-            } => {
-                if generation == self.permit_generation
-                    && matches!(self.phase, Phase::WaitingPermit)
-                {
-                    self.permit_wait = None;
-                    let for_goal = self.pending_goal_control.is_some();
-                    let current = self.host.inner.store.card(&self.id);
-                    let same_cwd = current.as_ref().is_some_and(|card| {
-                        crate::worktree::wiring::engine_in_workspace(card).cwd == cwd
+                Msg::OrganizeWithCeiling(op, ceiling, reply) => {
+                    let result = self.organize_with_ceiling(op, Some(ceiling)).await;
+                    if result
+                        .as_ref()
+                        .is_ok_and(|card| !super::pr_watch::eligible(Some(card)))
+                    {
+                        match super::pr_watch::end_thread(&self.host, &self.id).await {
+                            Ok(ids) => {
+                                if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
+                                    tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
+                            }
+                        }
+                    }
+                    let _ = reply.send(result);
+                    self.apply_deferred_bot_switch().await;
+                    self.maybe_start();
+                }
+                Msg::ArmSettleAfter { run_id, reply } => {
+                    // The run is going (or published and still starting: no steer yet). A repeat
+                    // re-arms the same run (v1: it settles that run once however often it is
+                    // armed); steers count from the newest request.
+                    let steers = match &self.phase {
+                        Phase::Running(run) if run.run_id == run_id => {
+                            Some((run.steers.accepted, run.steered.clone()))
+                        }
+                        _ if self
+                            .host
+                            .runtime_of(&self.id)
+                            .and_then(|rt| rt.active_run)
+                            .as_ref()
+                            == Some(&run_id) =>
+                        {
+                            Some((0, Vec::new()))
+                        }
+                        _ => None,
+                    };
+                    let ended = self
+                        .last_run_end
+                        .clone()
+                        .filter(|(ended, ..)| *ended == run_id);
+                    let armed = if let Some((steers, unread)) = steers {
+                        self.settle_after = Some(SettleAfter {
+                            run_id,
+                            steers,
+                            unread,
+                            run_done: false,
+                            deadline: Instant::now() + SETTLE_AFTER_RUN_WAIT,
+                        });
+                        true
+                    } else if let Some((ended, outcome, steers)) = ended {
+                        // The run ended just before this reached the actor: decide as at its end
+                        // (no steer can follow the request).
+                        self.settle_after = Some(SettleAfter {
+                            run_id: ended.clone(),
+                            steers: steers.accepted,
+                            unread: Vec::new(),
+                            run_done: false,
+                            deadline: Instant::now() + SETTLE_AFTER_RUN_WAIT,
+                        });
+                        self.settle_after_run_ended(&ended, &outcome, &steers);
+                        self.try_settle_after().await;
+                        true
+                    } else {
+                        false
+                    };
+                    let _ = reply.send(Ok(armed));
+                }
+                Msg::Settled => {
+                    let settled = self.host.inner.store.card(&self.id).is_some_and(|c| {
+                        c.settled_override == Some(goat2_contracts::SettledOverride::Settled)
                     });
+                    if settled {
+                        match super::pr_watch::end_thread(&self.host, &self.id).await {
+                            Ok(ids) => {
+                                if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
+                                    tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
+                            }
+                        }
+                    }
+                    if settled && matches!(self.phase, Phase::Idle) && self.session.is_some() {
+                        self.stop_session("settled").await;
+                    }
+                }
+                _ => unreachable!("msg_part routed non-control message to handle_controls"),
+            }
+        })
+    }
+
+    #[inline(never)]
+    fn handle_permits(&mut self, msg: Msg) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            match msg {
+                Msg::Permit(permit) => {
+                    if let Some(card) = self
+                        .host
+                        .inner
+                        .store
+                        .card(&self.id)
+                        .filter(|c| effective_card_plan(&self.host, c))
+                    {
+                        let host = self.host.clone();
+                        let tx = self.tx.clone();
+                        let generation = self.permit_generation;
+                        let task = tokio::spawn(async move {
+                            let reason = unsupported_plan_reason(&host, &card).await;
+                            let _ = tx.send(Msg::PlanPermit {
+                                generation,
+                                permit,
+                                engine: card.engine,
+                                reason,
+                            });
+                        });
+                        self.plan_probe_wait = Some(task.abort_handle());
+                        self.host.track(&task);
+                    } else {
+                        self.on_permit(permit).await;
+                    }
+                }
+                Msg::DiskPermit {
+                    generation,
+                    permit,
+                    inputs,
+                    cwd,
+                    fresh,
+                } => {
+                    if generation == self.permit_generation
+                        && matches!(self.phase, Phase::WaitingPermit)
+                    {
+                        self.permit_wait = None;
+                        let for_goal = self.pending_goal_control.is_some();
+                        let current = self.host.inner.store.card(&self.id);
+                        let same_cwd = current.as_ref().is_some_and(|card| {
+                            crate::worktree::wiring::engine_in_workspace(card).cwd == cwd
+                        });
+                        let current_inputs: Vec<_> = self
+                            .batch_from(&self.pending())
+                            .iter()
+                            .map(|input| input.input_id.clone())
+                            .collect();
+                        if self.host.new_run_pressure_held() {
+                            if for_goal {
+                                self.phase = Phase::Idle;
+                                self.workspace_hold = None;
+                                drop(permit);
+                                self.fail_pending_goal_control(
+                                    Reason::NotAvailable,
+                                    "resource pressure held this start",
+                                );
+                            } else {
+                                self.requeue_overflow(permit);
+                            }
+                        } else if !fresh {
+                            self.delay_disk_retry();
+                            if for_goal {
+                                self.phase = Phase::Idle;
+                                self.workspace_hold = None;
+                                drop(permit);
+                                self.fail_pending_goal_control(
+                                    Reason::NotAvailable,
+                                    "disk space preflight refused this start",
+                                );
+                            } else {
+                                self.requeue_overflow(permit);
+                            }
+                        } else if same_cwd
+                            && (for_goal || inputs == current_inputs)
+                            && !self.host.is_shutting_down()
+                        {
+                            self.on_checked_permit(permit).await;
+                        } else {
+                            self.phase = Phase::Idle;
+                            self.workspace_hold = None;
+                            drop(permit);
+                            self.fail_pending_goal_control(
+                                Reason::NotAvailable,
+                                "goal control cannot start right now",
+                            );
+                            self.maybe_start();
+                        }
+                    }
+                }
+                Msg::DiskStartSlot {
+                    pgen,
+                    inputs,
+                    cwd,
+                    fresh,
+                    reply,
+                } => {
+                    let for_goal = self.pending_goal_control.is_some();
                     let current_inputs: Vec<_> = self
                         .batch_from(&self.pending())
                         .iter()
                         .map(|input| input.input_id.clone())
                         .collect();
-                    if self.host.new_run_pressure_held() {
-                        if for_goal {
-                            self.phase = Phase::Idle;
-                            self.workspace_hold = None;
-                            drop(permit);
-                            self.fail_pending_goal_control(
-                                Reason::NotAvailable,
-                                "resource pressure held this start",
-                            );
-                        } else {
-                            self.requeue_overflow(permit);
-                        }
-                    } else if !fresh {
-                        self.delay_disk_retry();
-                        if for_goal {
-                            self.phase = Phase::Idle;
-                            self.workspace_hold = None;
-                            drop(permit);
-                            self.fail_pending_goal_control(
-                                Reason::NotAvailable,
-                                "disk space preflight refused this start",
-                            );
-                        } else {
-                            self.requeue_overflow(permit);
-                        }
-                    } else if same_cwd
+                    let same_cwd = self.host.inner.store.card(&self.id).is_some_and(|card| {
+                        crate::worktree::wiring::engine_in_workspace(&card).cwd == cwd
+                    });
+                    let current = pgen == self.pgen && matches!(self.phase, Phase::Starting(_));
+                    let overflow = self.host.new_run_pressure_held();
+                    let valid = current
                         && (for_goal || inputs == current_inputs)
-                        && !self.host.is_shutting_down()
-                    {
-                        self.on_checked_permit(permit).await;
-                    } else {
+                        && same_cwd
+                        && fresh
+                        && !overflow
+                        && !self.is_fenced()
+                        && (for_goal || !(self.held && self.start_only.is_none()))
+                        && (for_goal || !self.resend_blocked())
+                        && !self.host.is_shutting_down();
+                    if current && !valid {
+                        if !fresh && !overflow {
+                            self.delay_disk_retry();
+                        }
+                        self.pgen = self.pgen.wrapping_add(1);
                         self.phase = Phase::Idle;
                         self.workspace_hold = None;
-                        drop(permit);
                         self.fail_pending_goal_control(
                             Reason::NotAvailable,
                             "goal control cannot start right now",
                         );
+                        self.withdraw_starts();
+                        self.maybe_start();
+                    }
+                    let _ = reply.send(valid);
+                }
+                Msg::OverflowDuringStart { pgen } => {
+                    if pgen == self.pgen && matches!(self.phase, Phase::Starting(_)) {
+                        self.pgen = self.pgen.wrapping_add(1);
+                        self.phase = Phase::Idle;
+                        self.workspace_hold = None;
+                        self.fail_pending_goal_control(
+                            Reason::NotAvailable,
+                            "resource pressure held this start",
+                        );
+                        self.withdraw_starts();
                         self.maybe_start();
                     }
                 }
-            }
-            Msg::DiskStartSlot {
-                pgen,
-                inputs,
-                cwd,
-                fresh,
-                reply,
-            } => {
-                let for_goal = self.pending_goal_control.is_some();
-                let current_inputs: Vec<_> = self
-                    .batch_from(&self.pending())
-                    .iter()
-                    .map(|input| input.input_id.clone())
-                    .collect();
-                let same_cwd = self.host.inner.store.card(&self.id).is_some_and(|card| {
-                    crate::worktree::wiring::engine_in_workspace(&card).cwd == cwd
-                });
-                let current = pgen == self.pgen && matches!(self.phase, Phase::Starting(_));
-                let overflow = self.host.new_run_pressure_held();
-                let valid = current
-                    && (for_goal || inputs == current_inputs)
-                    && same_cwd
-                    && fresh
-                    && !overflow
-                    && !self.is_fenced()
-                    && (for_goal || !(self.held && self.start_only.is_none()))
-                    && (for_goal || !self.resend_blocked())
-                    && !self.host.is_shutting_down();
-                if current && !valid {
-                    if !fresh && !overflow {
-                        self.delay_disk_retry();
-                    }
-                    self.pgen = self.pgen.wrapping_add(1);
-                    self.phase = Phase::Idle;
-                    self.workspace_hold = None;
-                    self.fail_pending_goal_control(
-                        Reason::NotAvailable,
-                        "goal control cannot start right now",
-                    );
-                    self.withdraw_starts();
-                    self.maybe_start();
-                }
-                let _ = reply.send(valid);
-            }
-            Msg::OverflowDuringStart { pgen } => {
-                if pgen == self.pgen && matches!(self.phase, Phase::Starting(_)) {
-                    self.pgen = self.pgen.wrapping_add(1);
-                    self.phase = Phase::Idle;
-                    self.workspace_hold = None;
-                    self.fail_pending_goal_control(
-                        Reason::NotAvailable,
-                        "resource pressure held this start",
-                    );
-                    self.withdraw_starts();
-                    self.maybe_start();
-                }
-            }
-            Msg::PlanPermit {
-                generation,
-                permit,
-                engine,
-                reason,
-            } => {
-                if generation == self.permit_generation
-                    && matches!(self.phase, Phase::WaitingPermit)
-                {
-                    let current = self.host.inner.store.card(&self.id);
-                    let reason = reason.or_else(|| {
-                        (!current.as_ref().is_some_and(|card| {
-                            card.engine == engine && effective_card_plan(&self.host, card)
-                        }))
-                        .then(|| {
-                            "thread configuration changed while checking Plan mode; retry the input"
-                                .to_owned()
-                        })
-                    });
-                    if let Some(reason) = reason {
-                        if self.pending_goal_control.is_some() {
-                            self.phase = Phase::Idle;
-                            self.workspace_hold = None;
-                            drop(permit);
-                            self.fail_pending_goal_control(Reason::NotAvailable, reason);
+                Msg::PlanPermit {
+                    generation,
+                    permit,
+                    engine,
+                    reason,
+                } => {
+                    if generation == self.permit_generation
+                        && matches!(self.phase, Phase::WaitingPermit)
+                    {
+                        let current = self.host.inner.store.card(&self.id);
+                        let reason = reason.or_else(|| {
+                            (!current.as_ref().is_some_and(|card| {
+                                card.engine == engine && effective_card_plan(&self.host, card)
+                            }))
+                            .then(|| {
+                                "thread configuration changed while checking Plan mode; retry the input"
+                                    .to_owned()
+                            })
+                        });
+                        if let Some(reason) = reason {
+                            if self.pending_goal_control.is_some() {
+                                self.phase = Phase::Idle;
+                                self.workspace_hold = None;
+                                drop(permit);
+                                self.fail_pending_goal_control(Reason::NotAvailable, reason);
+                            } else {
+                                self.fail_before_send(permit, &reason).await;
+                            }
                         } else {
-                            self.fail_before_send(permit, &reason).await;
+                            self.on_permit(permit).await;
                         }
-                    } else {
-                        self.on_permit(permit).await;
                     }
                 }
+                _ => unreachable!("msg_part routed non-permit message to handle_permits"),
             }
-            Msg::Started {
-                pgen,
-                start,
-                cwd,
-                result,
-                usage_epoch,
-                capabilities,
-                approval_guards,
-                frozen_l1,
-                resumed_memory_state,
-                memory_policy,
-                memory_free_instructions,
-            } => {
-                self.on_started(StartedPayload {
+        })
+    }
+
+    #[inline(never)]
+    fn handle_engine_and_workspace(&mut self, msg: Msg) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            match msg {
+                Msg::Started {
                     pgen,
                     start,
                     cwd,
@@ -3406,222 +3644,121 @@ impl Actor {
                     resumed_memory_state,
                     memory_policy,
                     memory_free_instructions,
-                })
-                .await;
-                self.pending_starts -= 1;
-            }
-            Msg::Engine { pgen, event } => {
-                if pgen == self.pgen {
-                    self.on_engine(event).await;
+                } => {
+                    self.on_started(StartedPayload {
+                        pgen,
+                        start,
+                        cwd,
+                        result,
+                        usage_epoch,
+                        capabilities,
+                        approval_guards,
+                        frozen_l1,
+                        resumed_memory_state,
+                        memory_policy,
+                        memory_free_instructions,
+                    })
+                    .await;
+                    self.pending_starts -= 1;
                 }
-            }
-            Msg::Tick => self.maybe_start(),
-            Msg::WorkspaceRecreated(result) => {
-                self.workspace_restoring = false;
-                // A session left from before the folder went runs in a deleted folder: it never
-                // takes the next turn, whether the restore worked or not (a failed one must end
-                // in Retry or drop, never in that process).
-                if matches!(self.phase, Phase::Idle) && self.session.is_some() {
-                    self.stop_session("the worktree folder was removed").await;
+                Msg::Engine { pgen, event } => {
+                    if pgen == self.pgen {
+                        self.on_engine(event).await;
+                    }
                 }
-                match result {
-                    // A restore that reports success while the folder is still missing (never
-                    // expected) counts as failed, so the start never loops on it.
-                    Ok(_)
-                        if self.host.inner.store.card(&self.id).is_some_and(|card| {
-                            let cwd = card.resolved_cwd();
-                            !cwd.is_empty() && !std::path::Path::new(cwd).exists()
-                        }) =>
-                    {
-                        self.restore_failure =
-                            Some("the restored worktree folder is still missing".to_owned());
+                Msg::Tick => self.maybe_start(),
+                Msg::WorkspaceRecreated(result) => {
+                    self.workspace_restoring = false;
+                    // A session left from before the folder went runs in a deleted folder: it never
+                    // takes the next turn, whether the restore worked or not (a failed one must end
+                    // in Retry or drop, never in that process).
+                    if matches!(self.phase, Phase::Idle) && self.session.is_some() {
+                        self.stop_session("the worktree folder was removed").await;
                     }
-                    Ok(notice) => {
-                        self.append(vec![LogEvent::UserNotified(
-                            goat2_contracts::UserNotified {
-                                run_id: None,
-                                kind: goat2_contracts::NotifyKind::Result,
-                                text: notice,
-                                source: Some(goat2_contracts::NotificationSource::Fixed),
-                                stall: None,
-                            },
-                        )]);
-                    }
-                    Err(why) => {
-                        tracing::info!(thread = %self.id, why = %why, "the missing worktree could not be restored");
-                        // Stopped meanwhile: that start is over, the next one restores again.
-                        if !self.held {
-                            self.restore_failure = Some(why);
+                    match result {
+                        // A restore that reports success while the folder is still missing (never
+                        // expected) counts as failed, so the start never loops on it.
+                        Ok(_)
+                            if self.host.inner.store.card(&self.id).is_some_and(|card| {
+                                let cwd = card.resolved_cwd();
+                                !cwd.is_empty() && !std::path::Path::new(cwd).exists()
+                            }) =>
+                        {
+                            self.restore_failure =
+                                Some("the restored worktree folder is still missing".to_owned());
                         }
-                    }
-                }
-                self.maybe_start();
-            }
-            Msg::Settled => {
-                let settled = self.host.inner.store.card(&self.id).is_some_and(|c| {
-                    c.settled_override == Some(goat2_contracts::SettledOverride::Settled)
-                });
-                if settled {
-                    match super::pr_watch::end_thread(&self.host, &self.id).await {
-                        Ok(ids) => {
-                            if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
-                                tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                        Ok(notice) => {
+                            self.append(vec![LogEvent::UserNotified(
+                                goat2_contracts::UserNotified {
+                                    run_id: None,
+                                    kind: goat2_contracts::NotifyKind::Result,
+                                    text: notice,
+                                    source: Some(goat2_contracts::NotificationSource::Fixed),
+                                    stall: None,
+                                },
+                            )]);
+                        }
+                        Err(why) => {
+                            tracing::info!(thread = %self.id, why = %why, "the missing worktree could not be restored");
+                            // Stopped meanwhile: that start is over, the next one restores again.
+                            if !self.held {
+                                self.restore_failure = Some(why);
                             }
                         }
-                        Err(error) => {
-                            tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
+                    }
+                    self.maybe_start();
+                }
+                Msg::Prepared(generation, result) if generation == self.preparation_gen => {
+                    self.on_prepared(result);
+                }
+                Msg::PreparationCreated(generation, created)
+                    if generation == self.preparation_gen =>
+                {
+                    self.on_preparation_created(&created);
+                }
+                // From an earlier, stopped attempt: the current one owns the card.
+                Msg::Prepared(..) | Msg::PreparationCreated(..) => {}
+                #[cfg(test)]
+                Msg::InspectPreparation(f) => f(self),
+                Msg::RetryPreparation(skip_setup, expected_run_id, reply) => {
+                    // A run the host gave up on (its provider did not recover) is retried by sending
+                    // its messages again; otherwise only a failed workspace preparation is retried.
+                    let stalled = self.exhausted_run().filter(|run| {
+                        !skip_setup
+                            && expected_run_id
+                                .as_ref()
+                                .is_none_or(|expected| expected == run)
+                    });
+                    let result = match stalled {
+                        Some(run_id) => self.retry_stalled_run(run_id).await,
+                        None => self.retry_preparation(skip_setup, expected_run_id),
+                    };
+                    let _ = reply.send(result);
+                }
+                Msg::ProviderWaitCheck => self.on_wait_check().await,
+                Msg::IdleCheck(gen_) => {
+                    if gen_ == self.idle_gen
+                        && matches!(self.phase, Phase::Idle)
+                        && self.session.is_some()
+                    {
+                        self.prune_ended_subagents();
+                        if !self.session_requests.is_empty() {
+                            // An open runless request lives as long as its session: the person may
+                            // still answer it, so the engine keeps running. Look again later.
+                            self.arm_idle();
+                        } else if self.live_subagents.is_empty() {
+                            self.stop_session("idle").await;
+                        } else if self.live_subagents.values().all(|s| s.ended.is_some()) {
+                            // Only finished items are still on the way: look again later.
+                            self.arm_idle();
                         }
                     }
                 }
-                if settled && matches!(self.phase, Phase::Idle) && self.session.is_some() {
-                    self.stop_session("settled").await;
-                }
+                _ => unreachable!(
+                    "msg_part routed non-engine/workspace message to handle_engine_and_workspace"
+                ),
             }
-            Msg::Prepared(generation, result) if generation == self.preparation_gen => {
-                self.on_prepared(result);
-            }
-            Msg::PreparationCreated(generation, created) if generation == self.preparation_gen => {
-                self.on_preparation_created(&created);
-            }
-            // From an earlier, stopped attempt: the current one owns the card.
-            Msg::Prepared(..) | Msg::PreparationCreated(..) => {}
-            #[cfg(test)]
-            Msg::InspectPreparation(f) => f(self),
-            Msg::RetryPreparation(skip_setup, expected_run_id, reply) => {
-                // A run the host gave up on (its provider did not recover) is retried by sending
-                // its messages again; otherwise only a failed workspace preparation is retried.
-                let stalled = self.exhausted_run().filter(|run| {
-                    !skip_setup
-                        && expected_run_id
-                            .as_ref()
-                            .is_none_or(|expected| expected == run)
-                });
-                let result = match stalled {
-                    Some(run_id) => self.retry_stalled_run(run_id).await,
-                    None => self.retry_preparation(skip_setup, expected_run_id),
-                };
-                let _ = reply.send(result);
-            }
-            Msg::ProviderWaitCheck => self.on_wait_check().await,
-            Msg::IdleCheck(gen_) => {
-                if gen_ == self.idle_gen
-                    && matches!(self.phase, Phase::Idle)
-                    && self.session.is_some()
-                {
-                    self.prune_ended_subagents();
-                    if !self.session_requests.is_empty() {
-                        // An open runless request lives as long as its session: the person may
-                        // still answer it, so the engine keeps running. Look again later.
-                        self.arm_idle();
-                    } else if self.live_subagents.is_empty() {
-                        self.stop_session("idle").await;
-                    } else if self.live_subagents.values().all(|s| s.ended.is_some()) {
-                        // Only finished items are still on the way: look again later.
-                        self.arm_idle();
-                    }
-                }
-            }
-            Msg::StopIdleForWorkspace(expected_generation, reply) => {
-                // A cleanup of the Pool's main bot whose brain permit ran out: nothing is stopped.
-                if let Some(refused) = brain_refusal() {
-                    let _ = reply.send(Err(refused));
-                    return;
-                }
-                self.prune_ended_subagents();
-                let busy = expected_generation.is_some_and(|generation| {
-                    self.session.as_ref().is_none_or(|s| s.pgen != generation)
-                }) || !matches!(self.phase, Phase::Idle)
-                    || self.pending_starts > 0
-                    || !self.pending().is_empty()
-                    || !self.session_requests.is_empty()
-                    || !self.live_subagents.is_empty();
-                if busy {
-                    let _ = reply.send(Err(Refusal::new(Reason::NotAllowed, "thread is busy")));
-                } else {
-                    let cwd_changed = self.session.as_ref().is_some_and(|s| {
-                        self.host.inner.store.card(&self.id).is_some_and(|c| {
-                            s.cwd != crate::worktree::wiring::engine_in_workspace(&c).cwd
-                        })
-                    });
-                    if self.session.is_some() {
-                        self.stop_session(if cwd_changed {
-                            "workspace changed"
-                        } else {
-                            "workspace restored"
-                        })
-                        .await;
-                    }
-                    let _ = reply.send(Ok(()));
-                }
-            }
-            Msg::StopForProviderLogout(reply) => {
-                let had_active = !matches!(self.phase, Phase::Idle);
-                let had_session = self.session.is_some() || had_active;
-                let had_queued = !self.pending().is_empty();
-                // Hold the queue before ending the active run so `finish_run`'s `maybe_start()`
-                // cannot immediately admit a queued follow-up and respawn the provider session.
-                if had_active || had_queued {
-                    self.set_held(true);
-                }
-                match self.phase {
-                    Phase::Running(_) => {
-                        self.finish_run(
-                            RunOutcome::Interrupted,
-                            Some("provider signed out".to_owned()),
-                        )
-                        .await;
-                    }
-                    Phase::WaitingPermit | Phase::Starting(_) => {
-                        let _ = self.stop(true).await;
-                    }
-                    Phase::Idle => {}
-                }
-                if self.session.is_some() {
-                    self.stop_session("provider signed out").await;
-                }
-                let _ = reply.send(had_session);
-            }
-            Msg::RestartIfStale(reply) => {
-                // Busy threads are skipped: the check in on_permit catches them before their
-                // next turn. An ask read after its deadline (the asker gave up and counted it
-                // as not stopped) is skipped too.
-                let stop = !reply.is_closed()
-                    && matches!(self.phase, Phase::Idle)
-                    && self.pending_starts == 0
-                    && self.stale_session_restartable();
-                if stop {
-                    tracing::info!(thread = %self.id, "the provider program changed: stopping the idle engine session");
-                    self.stop_session("the provider program changed").await;
-                }
-                let _ = reply.send(Ok(stop));
-            }
-            Msg::MemoryLimit { pgen, bytes } => {
-                if pgen == self.pgen && self.session.is_some() {
-                    self.host.inner.stall.note(
-                        "memory_limit",
-                        serde_json::json!({ "thread": self.id, "rssBytes": bytes }),
-                    );
-                    self.stop_session("memory_limit").await;
-                    if matches!(self.phase, Phase::Running(_)) {
-                        self.finish_run(RunOutcome::Failed, Some("memory_limit".to_owned()))
-                            .await;
-                    }
-                }
-            }
-            Msg::WithdrawMemory => self.withdraw_session_memory(),
-            Msg::MemoryWithdrawalFailed { pgen } => {
-                if pgen == self.pgen && self.session.is_some() {
-                    self.stop_session(MEMORY_WITHDRAWAL_FAILED).await;
-                    if matches!(self.phase, Phase::Running(_)) {
-                        self.finish_run(
-                            RunOutcome::Failed,
-                            Some(MEMORY_WITHDRAWAL_FAILED.to_owned()),
-                        )
-                        .await;
-                    }
-                }
-            }
-        }
+        })
     }
 
     /// Try the queue again when one of this host's terminals finishes, or after
@@ -3665,7 +3802,12 @@ impl Actor {
         }
     }
 
-    async fn open_tui(&mut self, size: (u16, u16)) -> Result<TerminalInfo, Refusal> {
+    #[inline(never)]
+    fn open_tui(&mut self, size: (u16, u16)) -> BoxFuture<'_, Result<TerminalInfo, Refusal>> {
+        Box::pin(self.open_tui_inner(size))
+    }
+
+    async fn open_tui_inner(&mut self, size: (u16, u16)) -> Result<TerminalInfo, Refusal> {
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
@@ -3779,8 +3921,9 @@ impl Actor {
 
     // ------------------------------------------------------------------ inputs
 
-    async fn accept(&mut self, input: NewInput) -> Result<InputAck, Refusal> {
-        self.accept_with(input, Vec::new(), false).await
+    #[inline(never)]
+    fn accept(&mut self, input: NewInput) -> BoxFuture<'_, Result<InputAck, Refusal>> {
+        self.accept_with(input, Vec::new(), false)
     }
 
     /// Writes an accepted input in one append on the current card: v1 dispatchMessage's leaving
@@ -3928,16 +4071,28 @@ impl Actor {
     /// wake input land together, so a crash cannot keep one without the other).
     /// `automatic`: an engine continuation (set by the actor itself, never from a client's
     /// request id); a child's result is automatic by its source. Automatic inputs keep a snooze.
-    async fn accept_with(
+    #[inline(never)]
+    fn accept_with(
         &mut self,
         input: NewInput,
         pre: Vec<LogEvent>,
         automatic: bool,
-    ) -> Result<InputAck, Refusal> {
-        self.accept_with_ceiling(input, pre, automatic, None).await
+    ) -> BoxFuture<'_, Result<InputAck, Refusal>> {
+        self.accept_with_ceiling(input, pre, automatic, None)
     }
 
-    async fn accept_with_ceiling(
+    #[inline(never)]
+    fn accept_with_ceiling(
+        &mut self,
+        input: NewInput,
+        pre: Vec<LogEvent>,
+        automatic: bool,
+        runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
+    ) -> BoxFuture<'_, Result<InputAck, Refusal>> {
+        Box::pin(self.accept_with_ceiling_inner(input, pre, automatic, runtime_mode_ceiling))
+    }
+
+    async fn accept_with_ceiling_inner(
         &mut self,
         input: NewInput,
         pre: Vec<LogEvent>,
@@ -4624,7 +4779,12 @@ impl Actor {
     /// Runless engine requests and queued continuations left by an engine session that no
     /// longer exists (a host restart): the engine that held them is gone. Requests close; the
     /// continuations are dropped, never sent as a fresh prompt.
-    async fn close_stale_session_work(&mut self) {
+    #[inline(never)]
+    fn close_stale_session_work(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(self.close_stale_session_work_inner())
+    }
+
+    async fn close_stale_session_work_inner(&mut self) {
         let Some(fold) = self.host.inner.store.fold(&self.id) else {
             return;
         };
@@ -5222,7 +5382,12 @@ impl Actor {
     /// retry_thread on a run the host gave up on (its provider did not recover): that run's
     /// messages are sent again as the person's follow-ups, keyed by run and input so a repeated
     /// Retry sends them once.
-    async fn retry_stalled_run(&mut self, run_id: RunId) -> Result<(), Refusal> {
+    #[inline(never)]
+    fn retry_stalled_run(&mut self, run_id: RunId) -> BoxFuture<'_, Result<(), Refusal>> {
+        Box::pin(self.retry_stalled_run_inner(run_id))
+    }
+
+    async fn retry_stalled_run_inner(&mut self, run_id: RunId) -> Result<(), Refusal> {
         let lines = self
             .host
             .store()
@@ -5530,7 +5695,18 @@ impl Actor {
     /// wedge. Bot threads (`defer_if_busy: true`) instead defer a switch made while a run is
     /// active, so running work finishes on its original model and the next turn starts on the
     /// new provider.
-    async fn switch_provider(
+    #[inline(never)]
+    fn switch_provider(
+        &mut self,
+        selection: goat2_contracts::ModelSelection,
+        defer_if_busy: bool,
+        runtime_mode: Option<goat2_contracts::RuntimeMode>,
+        follow_up_mode: Option<goat2_contracts::FollowUpMode>,
+    ) -> BoxFuture<'_, Result<(), Refusal>> {
+        Box::pin(self.switch_provider_inner(selection, defer_if_busy, runtime_mode, follow_up_mode))
+    }
+
+    async fn switch_provider_inner(
         &mut self,
         selection: goat2_contracts::ModelSelection,
         defer_if_busy: bool,
@@ -5697,7 +5873,12 @@ impl Actor {
 
     /// Apply a bot provider switch deferred while the thread was busy. Returns `true` when a
     /// switch or same-provider model change was applied.
-    async fn apply_deferred_bot_switch(&mut self) -> bool {
+    #[inline(never)]
+    fn apply_deferred_bot_switch(&mut self) -> BoxFuture<'_, bool> {
+        Box::pin(self.apply_deferred_bot_switch_inner())
+    }
+
+    async fn apply_deferred_bot_switch_inner(&mut self) -> bool {
         let Some(selection) = self.deferred_bot_switch.clone() else {
             return false;
         };
@@ -5814,7 +5995,17 @@ impl Actor {
     /// Write `provider.switched` (C5-24): the old instance's session ends first, so the next run
     /// starts on the new instance; the handoff stays pending until that run delivers it (H2).
     /// Consecutive switches before delivery supersede the pending handoff cleanly.
-    async fn write_switch(
+    #[inline(never)]
+    fn write_switch(
+        &mut self,
+        selection: goat2_contracts::ModelSelection,
+        runtime_mode: Option<goat2_contracts::RuntimeMode>,
+        follow_up_mode: Option<goat2_contracts::FollowUpMode>,
+    ) -> BoxFuture<'_, Result<(), Refusal>> {
+        Box::pin(self.write_switch_inner(selection, runtime_mode, follow_up_mode))
+    }
+
+    async fn write_switch_inner(
         &mut self,
         selection: goat2_contracts::ModelSelection,
         runtime_mode: Option<goat2_contracts::RuntimeMode>,
@@ -6022,7 +6213,12 @@ impl Actor {
         true
     }
 
-    async fn on_permit(&mut self, permit: RunPermit) {
+    #[inline(never)]
+    fn on_permit(&mut self, permit: RunPermit) -> BoxFuture<'_, ()> {
+        Box::pin(self.on_permit_inner(permit))
+    }
+
+    async fn on_permit_inner(&mut self, permit: RunPermit) {
         // A newer wait may be outstanding (stop, then a new input, while this permit was on its
         // way): this permit starts the run, so that request is withdrawn.
         if let Some(wait) = self.permit_wait.take() {
@@ -6067,7 +6263,12 @@ impl Actor {
         self.on_checked_permit(permit).await;
     }
 
-    async fn on_checked_permit(&mut self, permit: RunPermit) {
+    #[inline(never)]
+    fn on_checked_permit(&mut self, permit: RunPermit) -> BoxFuture<'_, ()> {
+        Box::pin(self.on_checked_permit_inner(permit))
+    }
+
+    async fn on_checked_permit_inner(&mut self, permit: RunPermit) {
         let for_goal = self.pending_goal_control.is_some();
         // A start in flight never crosses the fence.
         if (!for_goal
@@ -6751,7 +6952,12 @@ impl Actor {
         self.host.start_task(start, task.abort_handle());
     }
 
-    async fn on_started(&mut self, started: StartedPayload) {
+    #[inline(never)]
+    fn on_started(&mut self, started: StartedPayload) -> BoxFuture<'_, ()> {
+        Box::pin(self.on_started_inner(started))
+    }
+
+    async fn on_started_inner(&mut self, started: StartedPayload) {
         let StartedPayload {
             pgen,
             start,
@@ -6951,11 +7157,12 @@ impl Actor {
         }
     }
 
+    #[inline(never)]
     fn on_goal_control(
         &mut self,
         action: goat2_contracts::GoalControlAction,
         reply: Reply<goat2_contracts::GoalControlResult>,
-    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>> {
+    ) -> Option<BoxFuture<'_, ()>> {
         if self.is_fenced() {
             let _ = reply.send(Err(fenced_refusal()));
             return None;
@@ -7035,13 +7242,14 @@ impl Actor {
         None
     }
 
+    #[inline(never)]
     fn finish_goal_control(
         &mut self,
         action: goat2_contracts::GoalControlAction,
         permit: Option<RunPermit>,
         engine_ref: Option<goat2_contracts::EngineRef>,
         reply: Reply<goat2_contracts::GoalControlResult>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+    ) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let Some((session, driver, pgen)) = self
                 .session
@@ -7268,16 +7476,12 @@ impl Actor {
     /// a one-reply override or an approved backup, after the Pool brain fence confirmed this
     /// machine answers for the thread. Err is why nothing may be sent, with the model refusal
     /// when it is one.
-    async fn turn_model(
-        &self,
-        card: &ThreadCard,
-    ) -> Result<
-        Option<(
-            goat2_contracts::ModelSelection,
-            Option<goat2_contracts::FallbackReason>,
-        )>,
-        (String, Option<Box<goat2_contracts::ModelUnavailable>>),
-    > {
+    #[inline(never)]
+    fn turn_model<'a>(&'a self, card: &'a ThreadCard) -> BoxFuture<'a, TurnModelResult> {
+        Box::pin(self.turn_model_inner(card))
+    }
+
+    async fn turn_model_inner(&self, card: &ThreadCard) -> TurnModelResult {
         use crate::bot::model_policy;
         let batch = self.batch_from(&self.pending());
         if batch.is_empty() || (self.held && self.start_only.is_none()) {
@@ -7354,12 +7558,23 @@ impl Actor {
         )))
     }
 
-    async fn fail_before_send(&mut self, permit: RunPermit, reason: &str) {
-        self.fail_before_send_with(permit, reason, None).await;
+    #[inline(never)]
+    fn fail_before_send<'a>(&'a mut self, permit: RunPermit, reason: &'a str) -> BoxFuture<'a, ()> {
+        self.fail_before_send_with(permit, reason, None)
     }
 
     /// [Self::fail_before_send] recording the model refusal it failed on (bot model policy).
-    async fn fail_before_send_with(
+    #[inline(never)]
+    fn fail_before_send_with<'a>(
+        &'a mut self,
+        permit: RunPermit,
+        reason: &'a str,
+        unavailable: Option<Box<goat2_contracts::ModelUnavailable>>,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(self.fail_before_send_with_inner(permit, reason, unavailable))
+    }
+
+    async fn fail_before_send_with_inner(
         &mut self,
         permit: RunPermit,
         reason: &str,
@@ -7615,7 +7830,16 @@ impl Actor {
         }
     }
 
-    async fn begin_run(
+    #[inline(never)]
+    fn begin_run(
+        &mut self,
+        permit: RunPermit,
+        engine_ref: Option<goat2_contracts::EngineRef>,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(self.begin_run_inner(permit, engine_ref))
+    }
+
+    async fn begin_run_inner(
         &mut self,
         permit: RunPermit,
         engine_ref: Option<goat2_contracts::EngineRef>,
@@ -9054,7 +9278,12 @@ impl Actor {
     }
 
     /// The armed timer fired: look at the run's wait, show silence, or give up on the retry.
-    async fn on_wait_check(&mut self) {
+    #[inline(never)]
+    fn on_wait_check(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(self.on_wait_check_inner())
+    }
+
+    async fn on_wait_check_inner(&mut self) {
         self.wait_timer_at = None;
         // Something the run waits on besides the model: a tool, an approval or question, a
         // sign-in, a native subagent.
@@ -9111,7 +9340,12 @@ impl Actor {
 
     // ------------------------------------------------------------------ engine events
 
-    async fn on_engine(&mut self, event: EngineEvent) {
+    #[inline(never)]
+    fn on_engine(&mut self, event: EngineEvent) -> BoxFuture<'_, ()> {
+        Box::pin(self.on_engine_inner(event))
+    }
+
+    async fn on_engine_inner(&mut self, event: EngineEvent) {
         self.watch_engine_event(&event);
         match event {
             EngineEvent::GoalUpdated { goal } => {
@@ -10063,11 +10297,22 @@ impl Actor {
     }
 
     /// End the active run: `run.finished`, engine requests closed, checkpoint, child report.
-    async fn finish_run(&mut self, outcome: RunOutcome, reason: Option<String>) {
-        self.finish_run_inner(outcome, reason, true).await;
+    #[inline(never)]
+    fn finish_run(&mut self, outcome: RunOutcome, reason: Option<String>) -> BoxFuture<'_, ()> {
+        self.finish_run_inner(outcome, reason, true)
     }
 
-    async fn finish_run_inner(
+    #[inline(never)]
+    fn finish_run_inner(
+        &mut self,
+        outcome: RunOutcome,
+        reason: Option<String>,
+        start_next: bool,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(self.finish_run_body(outcome, reason, start_next))
+    }
+
+    async fn finish_run_body(
         &mut self,
         outcome: RunOutcome,
         reason: Option<String>,
@@ -10679,7 +10924,16 @@ impl Actor {
     }
 
     /// Parent side: record `child.reported` first, then wake with an input (PRD runtime.md).
-    async fn child_result(&mut self, outcome: ChildOutcome, _delivered_in_wait: bool) {
+    #[inline(never)]
+    fn child_result(
+        &mut self,
+        outcome: ChildOutcome,
+        delivered_in_wait: bool,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(self.child_result_inner(outcome, delivered_in_wait))
+    }
+
+    async fn child_result_inner(&mut self, outcome: ChildOutcome, _delivered_in_wait: bool) {
         let child_title = self
             .host
             .inner
@@ -10772,7 +11026,19 @@ impl Actor {
 
     /// [Host::interrupt_thread] in the actor, one message, so the fence and the interrupt are
     /// atomic against a new run starting. Only a running run (one with a run id) can match.
-    async fn interrupt(
+    #[inline(never)]
+    fn interrupt(
+        &mut self,
+        run_id: Option<RunId>,
+        hold: bool,
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+        cascade: bool,
+    ) -> BoxFuture<'_, Result<crate::api::InterruptOutcome, Refusal>> {
+        Box::pin(self.interrupt_inner(run_id, hold, reason, stopped_by, cascade))
+    }
+
+    async fn interrupt_inner(
         &mut self,
         run_id: Option<RunId>,
         hold: bool,
@@ -10841,7 +11107,19 @@ impl Actor {
     /// Like [`Self::interrupt`], enforcing `ceiling` before and after awaiting the screen fence
     /// so neither a concurrent `Command::ChangeThread` (serialized through `Msg::ChangeThread`)
     /// nor a direct store append across the await can slip an interrupt past a runtime-mode raise.
-    async fn interrupt_with_ceiling(
+    #[inline(never)]
+    fn interrupt_with_ceiling(
+        &mut self,
+        run_id: Option<RunId>,
+        hold: bool,
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+        ceiling: goat2_contracts::RuntimeMode,
+    ) -> BoxFuture<'_, Result<crate::api::InterruptOutcome, Refusal>> {
+        Box::pin(self.interrupt_with_ceiling_inner(run_id, hold, reason, stopped_by, ceiling))
+    }
+
+    async fn interrupt_with_ceiling_inner(
         &mut self,
         run_id: Option<RunId>,
         hold: bool,
@@ -10940,21 +11218,33 @@ impl Actor {
         }
     }
 
-    async fn stop(&mut self, hold: bool) -> Result<Option<RunId>, Refusal> {
-        self.stop_inner(hold, hold, false).await
+    #[inline(never)]
+    fn stop(&mut self, hold: bool) -> BoxFuture<'_, Result<Option<RunId>, Refusal>> {
+        self.stop_inner(hold, hold, false)
     }
 
-    async fn stop_inner(
+    #[inline(never)]
+    fn stop_inner(
         &mut self,
         hold: bool,
         mark_person: bool,
         cascade_hold: bool,
-    ) -> Result<Option<RunId>, Refusal> {
+    ) -> BoxFuture<'_, Result<Option<RunId>, Refusal>> {
         self.stop_inner_fenced(hold, mark_person, cascade_hold, None)
-            .await
     }
 
-    async fn stop_inner_fenced(
+    #[inline(never)]
+    fn stop_inner_fenced<'a>(
+        &'a mut self,
+        hold: bool,
+        mark_person: bool,
+        cascade_hold: bool,
+        expected_run: Option<&'a RunId>,
+    ) -> BoxFuture<'a, Result<Option<RunId>, Refusal>> {
+        Box::pin(self.stop_inner_fenced_body(hold, mark_person, cascade_hold, expected_run))
+    }
+
+    async fn stop_inner_fenced_body(
         &mut self,
         hold: bool,
         mark_person: bool,
@@ -11054,7 +11344,16 @@ impl Actor {
         })
     }
 
-    async fn cancel_task(
+    #[inline(never)]
+    fn cancel_task(
+        &mut self,
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    ) -> BoxFuture<'_, Result<CancelTaskOutcome, Refusal>> {
+        Box::pin(self.cancel_task_inner(reason, stopped_by))
+    }
+
+    async fn cancel_task_inner(
         &mut self,
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
@@ -11160,7 +11459,12 @@ impl Actor {
         })
     }
 
-    async fn resolve(&mut self, r: Resolution) -> Result<(), Refusal> {
+    #[inline(never)]
+    fn resolve(&mut self, r: Resolution) -> BoxFuture<'_, Result<(), Refusal>> {
+        Box::pin(self.resolve_inner(r))
+    }
+
+    async fn resolve_inner(&mut self, r: Resolution) -> Result<(), Refusal> {
         let fold = self
             .host
             .inner
@@ -11538,14 +11842,24 @@ impl Actor {
     /// engine about a withdrawn question comes after the commit; a failure there is logged and
     /// changes nothing in the log (the question is closed either way, and settling leaves the
     /// session to its idle stop).
-    async fn organize(
+    #[inline(never)]
+    fn organize(
         &mut self,
         op: crate::thread_actions::OrganizeOp,
-    ) -> Result<goat2_contracts::ThreadCard, Refusal> {
-        self.organize_with_ceiling(op, None).await
+    ) -> BoxFuture<'_, Result<goat2_contracts::ThreadCard, Refusal>> {
+        self.organize_with_ceiling(op, None)
     }
 
-    async fn organize_with_ceiling(
+    #[inline(never)]
+    fn organize_with_ceiling(
+        &mut self,
+        op: crate::thread_actions::OrganizeOp,
+        runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
+    ) -> BoxFuture<'_, Result<goat2_contracts::ThreadCard, Refusal>> {
+        Box::pin(self.organize_with_ceiling_inner(op, runtime_mode_ceiling))
+    }
+
+    async fn organize_with_ceiling_inner(
         &mut self,
         op: crate::thread_actions::OrganizeOp,
         runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
@@ -11788,7 +12102,12 @@ impl Actor {
             })
     }
 
-    async fn edit_queue(&mut self, edit: QueueEdit) -> Result<(), Refusal> {
+    #[inline(never)]
+    fn edit_queue(&mut self, edit: QueueEdit) -> BoxFuture<'_, Result<(), Refusal>> {
+        Box::pin(self.edit_queue_inner(edit))
+    }
+
+    async fn edit_queue_inner(&mut self, edit: QueueEdit) -> Result<(), Refusal> {
         let pending = self.pending();
         let is_queued = |id: &InputId| pending.iter().any(|q| &q.input_id == id);
         let not_queued = || Refusal::new(Reason::NotQueued, "the input is no longer queued");
@@ -11923,7 +12242,12 @@ impl Actor {
     /// After the fence tripped: stop the engine (its session sign-ins close with it) and settle
     /// the run phase in memory. No `run.finished` is faked: the store settles the run at the
     /// next start like any run cut off by a crash.
-    async fn settle_fenced(&mut self) {
+    #[inline(never)]
+    fn settle_fenced(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(self.settle_fenced_inner())
+    }
+
+    async fn settle_fenced_inner(&mut self) {
         // Internal (a failed log write), never inside a fenced message: it always stops.
         let _ = self.stop_screen().await;
         if self.session.is_some() {
@@ -12214,7 +12538,12 @@ impl Actor {
             && self.continuations.is_empty()
     }
 
-    async fn stop_session(&mut self, why: &str) {
+    #[inline(never)]
+    fn stop_session<'a>(&'a mut self, why: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(self.stop_session_inner(why))
+    }
+
+    async fn stop_session_inner(&mut self, why: &str) {
         // P0-01.8: withdrawn memory leaves the engine's copy before the engine stops.
         self.withdraw_before_stop().await;
         // Last chance for declines that failed earlier; the session ends after this.
