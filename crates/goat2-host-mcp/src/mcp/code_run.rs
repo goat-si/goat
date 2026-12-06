@@ -7,7 +7,7 @@
 //! for BOTH parallel reads and serialized writes so concurrent outer calls never inherit it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 
 use goat2_contracts::{
@@ -42,6 +42,7 @@ pub(crate) struct ActiveMcpProgress {
 tokio::task_local! {
     /// Per-request MCP progress sink bound around `code.run` (`goat_run`).
     pub(crate) static ACTIVE_MCP_PROGRESS: ActiveMcpProgress;
+    pub(crate) static CELL_OUTPUT_TAINT: Arc<AtomicBool>;
 }
 
 /// Clone the task-local `ActiveMcpProgress` for the current async task, if present.
@@ -170,6 +171,7 @@ struct ServiceGoatCallPort {
     breaker: super::circuit_breaker::McpCircuitBreaker,
     grant: McpGrant,
     caller: api::Caller,
+    output_taint: Option<Arc<AtomicBool>>,
     cell_id: String,
     cell_title: Option<String>,
     lineage_id: String,
@@ -508,6 +510,12 @@ impl GoatCallPort for ServiceGoatCallPort {
                     )),
                 )
                 .await;
+            if res.is_ok()
+                && super::is_untrusted_output_path(canonical_path)
+                && let Some(taint) = &self.output_taint
+            {
+                taint.store(true, Ordering::Release);
+            }
             Self::surface_to_outcome(res, is_read)
         };
 
@@ -613,6 +621,17 @@ pub(super) async fn execute_code_run(
         }
     };
 
+    let output_taint = CELL_OUTPUT_TAINT.try_with(Arc::clone).ok();
+    // A resumed cell can replay a previous read without invoking the port again.
+    if let Some(taint) = &output_taint
+        && journal
+            .completed_steps_meta(caller.thread_id.as_str(), &lineage_id)
+            .iter()
+            .any(|step| super::is_untrusted_output_path(&step.path))
+    {
+        taint.store(true, Ordering::Release);
+    }
+
     let ticket = match supervisor.admit(caller.thread_id.as_str()) {
         Ok(ticket) => ticket,
         Err(err) => {
@@ -647,6 +666,7 @@ pub(super) async fn execute_code_run(
         breaker: breaker.clone(),
         grant: grant.clone(),
         caller: caller.clone(),
+        output_taint,
         cell_id: cell_id.clone(),
         cell_title: cell_title.clone(),
         lineage_id: lineage_id.clone(),
