@@ -149,6 +149,9 @@ export function extractAndStripPairingFragment(
   hist: Pick<History, "replaceState"> | undefined = typeof window !== "undefined" ? window.history : undefined,
 ): HostedPairingFragment | null {
   if (!loc || !loc.hash || loc.hash.length <= 1) return null;
+  const rawCheck = loc.hash.startsWith("#") ? loc.hash.slice(1) : loc.hash;
+  // Leave `#web_auth=` OAuth return fragments for `hostedAuth.extractAndScrubWebAuthFragment()`.
+  if (new URLSearchParams(rawCheck).has("web_auth")) return null;
   // Always scrub #fragment first so secrets never remain in URL/history even on invalid fragments.
   try {
     hist?.replaceState(null, "", `${loc.pathname}${loc.search}`);
@@ -350,10 +353,30 @@ const INITIAL_HOSTED_STATE: HostedWorkspaceSnapshot = {
 
 let hostedState: HostedWorkspaceSnapshot = INITIAL_HOSTED_STATE;
 const hostedListeners = new Set<() => void>();
+let liveSelectNodeHandler: ((nodeId: string) => void) | null = null;
+let liveRetryHandler: (() => void) | null = null;
 
 function emitHosted(next: HostedWorkspaceSnapshot): void {
   hostedState = next;
   for (const listener of hostedListeners) listener();
+}
+
+export function registerHostedLiveHandlers(handlers: {
+  readonly onSelectNode?: ((nodeId: string) => void) | null;
+  readonly onRetry?: (() => void) | null;
+}): void {
+  if (handlers.onSelectNode !== undefined) liveSelectNodeHandler = handlers.onSelectNode;
+  if (handlers.onRetry !== undefined) liveRetryHandler = handlers.onRetry;
+}
+
+export function syncHostedLiveWorkspace(patch: Partial<HostedWorkspaceSnapshot>): void {
+  if (hostedState.fakeScene !== null) return;
+  emitHosted({ ...hostedState, ...patch });
+}
+
+export function resetHostedLiveWorkspace(): void {
+  if (hostedState.fakeScene !== null) return;
+  emitHosted(INITIAL_HOSTED_STATE);
 }
 
 export function configureHostedFakeScene(scene: HostedFakeScene | null): void {
@@ -374,10 +397,16 @@ export function selectHostedNode(nodeId: string): void {
     path: target.online ? (hostedState.path === "offline" ? "relay_e2ee" : hostedState.path) : "offline",
     gate: target.online ? "ready" : hostedState.hosts.some((h) => h.online) ? "ready" : "all_offline",
   });
+  if (hostedState.fakeScene === null) {
+    liveSelectNodeHandler?.(nodeId);
+  }
 }
 
 export function retryHostedConnection(): void {
   emitHosted({ ...hostedState, retrying: true });
+  if (hostedState.fakeScene === null && liveRetryHandler !== null) {
+    liveRetryHandler();
+  }
   setTimeout(() => {
     emitHosted({ ...hostedState, retrying: false });
   }, 250);
@@ -431,5 +460,7 @@ export function useHostedWorkspaceStore(): HostedWorkspaceSnapshot {
 
 export function __resetHostedWorkspaceStoreForTests(snapshot?: HostedWorkspaceSnapshot): void {
   pendingPairingFragment = null;
+  liveSelectNodeHandler = null;
+  liveRetryHandler = null;
   emitHosted(snapshot ?? INITIAL_HOSTED_STATE);
 }

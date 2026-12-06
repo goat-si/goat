@@ -9,6 +9,9 @@ import { HostClient, localStorageCache, type HostSnapshot, type MachineOpenState
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
+import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
+import { HostedPenTransport } from "../hosted/hostedPenTransport.ts";
+import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { keyMachine } from "./threadIdentity.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries } from "./fakeProviders.ts";
@@ -45,6 +48,15 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
     const transport = new WebSocketTransport(url, token);
     const client = new HostClient(transport, { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
     return { client, transport, rawTransport: transport, now: () => new Date(), desktop: injected !== undefined, build: injected?.build ?? null };
+  }
+  const hostedOrigin = isHostedBrowserOrigin(loc);
+  if (hostedOrigin && !injected && !hostParam) {
+    // Hosted browser workspace (`nightly.app.trygoat.ai` / `app.trygoat.ai`): scrub `#web_auth=`
+    // immediately and bridge authenticated sessions over Noise_IK E2EE Pen Relay without touching localStorage.
+    void bootstrapHostedAuthIfNeeded({ hostedOrigin: true, loc });
+    const transport = new HostedPenTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    return { client, rawTransport: transport, now: () => new Date(), desktop: false, build: null };
   }
   const fakeScene = params.get("fake");
   if (fakeScene === null && import.meta.env.VITE_GOAT2_MODE !== "prototype") {

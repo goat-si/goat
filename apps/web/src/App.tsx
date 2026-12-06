@@ -91,9 +91,21 @@ import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { DevImportOfferBanner } from "./onboarding/DevImportOfferBanner.tsx";
 import { FirstRunIdentityGate } from "./onboarding/FirstRunIdentityGate.tsx";
 import { CloudAuthGate, shouldShowCloudAuthGate } from "./auth/CloudAuthGate.tsx";
-import { configureCloudAccountFakeScene, isAuthGateFakeScene, useCloudAccountStore } from "./auth/cloudAccountClient.ts";
+import {
+  configureCloudAccountFakeScene,
+  isAuthGateFakeScene,
+  useCloudAccountStore,
+  type CloudAccountStoreSnapshot,
+} from "./auth/cloudAccountClient.ts";
 import { configureFleetRuntimeFakeMode } from "./fleet/fleetRuntimeClient.ts";
 import { configureRemoteMcpFakeMode } from "./fleet/remoteMcpClient.ts";
+import {
+  bootstrapHostedAuthIfNeeded,
+  DEFAULT_HOSTED_AUTH_ORIGIN,
+  signOutHostedAuth,
+  startHostedProviderSignIn,
+  useHostedAuthStore,
+} from "./hosted/hostedAuth.ts";
 import {
   configureHostedFakeScene,
   extractAndStripPairingFragment,
@@ -138,6 +150,7 @@ const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.sta
 
 export function applyHostedOriginSceneGate(scene: string | null, hostedOrigin = isHostedBrowserOrigin()): string | null {
   if (hostedOrigin) {
+    void bootstrapHostedAuthIfNeeded({ hostedOrigin: true });
     extractAndStripPairingFragment();
     return null;
   }
@@ -993,10 +1006,52 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   }
   const [authGateDismissed, setAuthGateDismissed] = useState(false);
   const isForcedAuthGate = scene === "auth-gate" || scene === "auth-gate-device" || scene === "auth-gate-waitlist";
-  const authGateEligible = (!client.getSnapshot().demo && !scene) || isForcedAuthGate;
+  const isHostedLive = isHostedBrowserOrigin() && !isForcedAuthGate && !scene;
+  const hostedAuthSnap = useHostedAuthStore();
+  const hostedAuthGateSnap: CloudAccountStoreSnapshot | null = !isHostedLive
+    ? null
+    : hostedAuthSnap.status === "loading"
+      ? {
+          phase: "loading",
+          data: null,
+          error: null,
+          pendingLogin: null,
+          loginExpired: false,
+          loginError: null,
+          busyAction: null,
+          nowMs: Date.now(),
+          fakeMode: null,
+          skippedLocal: false,
+        }
+      : hostedAuthSnap.status === "unauthenticated" || hostedAuthSnap.status === "idle"
+        ? {
+            phase: "ready",
+            data: {
+              authenticated: false,
+              authGateRequired: true,
+              status: "anonymous",
+              loginUrl: DEFAULT_HOSTED_AUTH_ORIGIN,
+              providers: { google: "enabled", github: "disabled" },
+              account: null,
+              earlyAccess: null,
+            },
+            error: null,
+            pendingLogin: null,
+            loginExpired: false,
+            loginError: hostedAuthSnap.error,
+            busyAction: null,
+            nowMs: Date.now(),
+            fakeMode: null,
+            skippedLocal: false,
+          }
+        : null;
+  const hostedAuthBlocking = hostedAuthGateSnap !== null;
+  const hostedTierGated = isHostedLive && hostedAuthSnap.status === "tier_gated";
+  const authGateEligible = !isHostedLive && ((!client.getSnapshot().demo && !scene) || isForcedAuthGate);
   const cloudAccountSnap = useCloudAccountStore(authGateEligible);
   const authGateBlocking =
-    !authGateDismissed && authGateEligible && shouldShowCloudAuthGate(cloudAccountSnap, isForcedAuthGate);
+    hostedAuthBlocking ||
+    (!authGateDismissed && authGateEligible && shouldShowCloudAuthGate(cloudAccountSnap, isForcedAuthGate));
 
   const runtimeProfile = resolveRuntimeSurfaceProfile({ isDesktopElectron: desktop });
   const showHostedMobileHandoff =
@@ -1009,33 +1064,47 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     hostedSnap.gate === "ready" &&
     (scene === "hosted-mobile-lite" ||
       (scene !== "hosted-workspace" && runtimeProfile === "web-mobile-lite" && hostedSnap.mobileView === "lite"));
-  const hostedFullScreenOverlay: ReactNode = !hostedSnap.active
-    ? null
-    : hostedSnap.gate === "session_revoked"
-      ? (
-        <HostedSessionRevokedDialog
-          activeNodeId={hostedSnap.activeNodeId}
-          onSignInAgain={() => setAuthGateDismissed(false)}
-        />
-      )
-      : hostedSnap.gate === "tier_gated"
-        ? <HostedTierGatedScreen activeNodeId={hostedSnap.activeNodeId} />
-        : hostedSnap.gate === "all_offline"
-          ? <AllHostsOfflineScreen hosts={hostedSnap.hosts} retrying={hostedSnap.retrying} />
-          : showHostedMobileHandoff
-            ? <MobileHandoffBanner activeNodeId={hostedSnap.activeNodeId} />
-            : showHostedMobileLite
-              ? (
-                <MobileLiteWorkspace
-                  path={hostedSnap.path}
-                  relayHost={hostedSnap.relayHost}
-                  activeNodeId={hostedSnap.activeNodeId}
-                  hosts={hostedSnap.hosts}
-                  threads={hostedSnap.liteThreads}
-                  approvals={hostedSnap.liteApprovals}
-                />
-              )
-              : null;
+  const hostedFullScreenOverlay: ReactNode = hostedTierGated
+    ? <HostedTierGatedScreen activeNodeId={hostedAuthSnap.activeNodeId} />
+    : !hostedSnap.active
+      ? null
+      : hostedSnap.gate === "session_revoked"
+        ? (
+          <HostedSessionRevokedDialog
+            activeNodeId={hostedSnap.activeNodeId}
+            onSignInAgain={() => {
+              if (isHostedLive) {
+                signOutHostedAuth();
+              } else {
+                setAuthGateDismissed(false);
+              }
+            }}
+          />
+        )
+        : hostedSnap.gate === "tier_gated"
+          ? <HostedTierGatedScreen activeNodeId={hostedSnap.activeNodeId} />
+          : hostedSnap.gate === "all_offline"
+            ? (
+              <AllHostsOfflineScreen
+                hosts={hostedSnap.hosts}
+                retrying={hostedSnap.retrying}
+                {...(isHostedLive ? { onSignOut: () => signOutHostedAuth() } : {})}
+              />
+            )
+            : showHostedMobileHandoff
+              ? <MobileHandoffBanner activeNodeId={hostedSnap.activeNodeId} />
+              : showHostedMobileLite
+                ? (
+                  <MobileLiteWorkspace
+                    path={hostedSnap.path}
+                    relayHost={hostedSnap.relayHost}
+                    activeNodeId={hostedSnap.activeNodeId}
+                    hosts={hostedSnap.hosts}
+                    threads={hostedSnap.liteThreads}
+                    approvals={hostedSnap.liteApprovals}
+                  />
+                )
+                : null;
   const workspaceBlocked = authGateBlocking || hostedFullScreenOverlay !== null;
 
   return (
@@ -1074,10 +1143,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
             ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
             : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
         </div>
-        {!scene ? <DevImportOfferBanner /> : null}
-        {!scene ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
-        {!scene ? <CodeJoinGate /> : null}
-        {!scene ? <CodeJoinDock /> : null}
+        {!scene && !isHostedLive ? <DevImportOfferBanner /> : null}
+        {!scene && !isHostedLive ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
+        {!scene && !isHostedLive ? <CodeJoinGate /> : null}
+        {!scene && !isHostedLive ? <CodeJoinDock /> : null}
         {returnBot && (ui.mode === "settings" || ui.mode === "routines")
           ? <BotReturnBanner bot={returnBot} onReturn={() => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null })} onDismiss={() => setUi({ returnTo: null })} />
           : null}
@@ -1088,7 +1157,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           {hostedFullScreenOverlay}
         </div>
       ) : null}
-      {authGateEligible && !authGateDismissed ? (
+      {hostedAuthGateSnap ? (
+        <CloudAuthGate
+          forceVisible
+          hideLocalSkip
+          snapshotOverride={hostedAuthGateSnap}
+          onHostedSignIn={(provider) => startHostedProviderSignIn(provider)}
+        />
+      ) : authGateEligible && !authGateDismissed ? (
         <CloudAuthGate
           forceVisible={isForcedAuthGate}
           onUnlocked={() => setAuthGateDismissed(true)}

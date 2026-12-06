@@ -38,11 +38,15 @@ function unlockedTierLabelKey(tier: CloudEarlyAccessInfo["tier"] | string | null
 export interface CloudAuthGateProps {
   /** True when running under ?fake=auth-gate* verification scenes. */
   readonly forceVisible?: boolean;
+  /** True on hosted web origins where there is no local host (hides "Continue without signing in"). */
+  readonly hideLocalSkip?: boolean;
+  /** Optional hosted-web sign-in handler (redirects straight to `/v1/oauth/{provider}/web-start`). */
+  readonly onHostedSignIn?: (provider: CloudAuthProvider) => void;
   /** Optional external URL hook for deterministic tests. */
   readonly onOpenExternalUrl?: (url: string) => void;
   /** Optional callback when waitlist unlock completes and user clicks Continue. */
   readonly onUnlocked?: () => void;
-  /** Optional snapshot override for isolated unit tests. */
+  /** Optional snapshot override for isolated unit tests or hosted auth state. */
   readonly snapshotOverride?: CloudAccountStoreSnapshot;
 }
 
@@ -262,12 +266,14 @@ const FOCUSABLE_SELECTOR =
 
 export function CloudAuthGate({
   forceVisible = false,
+  hideLocalSkip = false,
+  onHostedSignIn,
   onOpenExternalUrl,
   onUnlocked,
   snapshotOverride,
 }: CloudAuthGateProps) {
   const tr = useWebT();
-  const liveSnap = useCloudAccountStore();
+  const liveSnap = useCloudAccountStore(snapshotOverride === undefined);
   const snap = snapshotOverride ?? liveSnap;
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const initialFocusAppliedRef = useRef(false);
@@ -302,6 +308,10 @@ export function CloudAuthGate({
   const handleStart = (provider: CloudAuthProvider) => {
     if (provider === "github" && !githubEnabled) return;
     if (provider === "google" && !googleEnabled) return;
+    if (onHostedSignIn) {
+      onHostedSignIn(provider);
+      return;
+    }
     void beginCloudSignIn(provider)
       .then((flow) => {
         if (flow?.verificationUrl) {
@@ -874,7 +884,7 @@ export function CloudAuthGate({
             </div>
           ) : null}
 
-          {/* Quiet local-only escape hatch (NO 4: flat borderless resting state, 0ms enter / 90ms leave pill tint) */}
+          {/* Quiet local-only escape hatch (NO 4: flat borderless resting state, hidden on hosted web) */}
           {!isWaitlistState && !(snap.phase === "loading" && data === null) ? (
             <footer
               data-auth-gate-local-footer=""
@@ -887,30 +897,34 @@ export function CloudAuthGate({
                 gap: 6,
               }}
             >
-              <button
-                type="button"
-                className="goat2-onb-btn-quiet"
-                data-auth-gate-skip-local=""
-                onClick={handleSkipLocal}
-                style={QUIET_BTN}
-              >
-                {tr("authGate.continueWithoutSignIn")}
-              </button>
-              <p
-                data-auth-gate-skip-caption=""
-                className="goat2-onb-copy"
-                style={{
-                  margin: 0,
-                  maxWidth: "40ch",
-                  fontFamily: FONT,
-                  fontSize: 12,
-                  lineHeight: "17px",
-                  color: MUTED,
-                  textAlign: "center",
-                }}
-              >
-                {tr("authGate.continueWithoutSignInCaption")}
-              </p>
+              {!hideLocalSkip ? (
+                <>
+                  <button
+                    type="button"
+                    className="goat2-onb-btn-quiet"
+                    data-auth-gate-skip-local=""
+                    onClick={handleSkipLocal}
+                    style={QUIET_BTN}
+                  >
+                    {tr("authGate.continueWithoutSignIn")}
+                  </button>
+                  <p
+                    data-auth-gate-skip-caption=""
+                    className="goat2-onb-copy"
+                    style={{
+                      margin: 0,
+                      maxWidth: "40ch",
+                      fontFamily: FONT,
+                      fontSize: 12,
+                      lineHeight: "17px",
+                      color: MUTED,
+                      textAlign: "center",
+                    }}
+                  >
+                    {tr("authGate.continueWithoutSignInCaption")}
+                  </p>
+                </>
+              ) : null}
               {snap.pendingLogin === null && data !== null && !data.authenticated ? (
                 <div
                   style={{

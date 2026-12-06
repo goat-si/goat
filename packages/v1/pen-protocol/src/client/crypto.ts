@@ -1,11 +1,11 @@
 // The only primitives a Pen client uses, all from noble (no crypto.subtle, which Hermes lacks).
 import { chacha20poly1305 } from "@noble/ciphers/chacha";
-import { x25519 } from "@noble/curves/ed25519";
+import { ed25519, x25519 } from "@noble/curves/ed25519";
 import { blake2s } from "@noble/hashes/blake2s";
 import { hkdf } from "@noble/hashes/hkdf";
 import { hmac } from "@noble/hashes/hmac";
 import { sha1 } from "@noble/hashes/legacy";
-import { sha256 as nobleSha256 } from "@noble/hashes/sha2";
+import { sha256 as nobleSha256 } from "@noble/hashes/sha2.js";
 import { concatBytes, u64le } from "./bytes.ts";
 import { PenError } from "./errors.ts";
 import { type Random, takeRandom } from "./runtime.ts";
@@ -25,6 +25,15 @@ export function x25519PublicKey(privateKey: Uint8Array): Uint8Array {
 export function generateX25519(random: Random): KeyPair {
   const privateKey = takeRandom(random, KEY_LENGTH);
   return { privateKey, publicKey: x25519PublicKey(privateKey) };
+}
+
+export function ed25519PublicKey(privateKey: Uint8Array): Uint8Array {
+  return ed25519.getPublicKey(privateKey);
+}
+
+export function generateEd25519(random: Random): KeyPair {
+  const privateKey = takeRandom(random, KEY_LENGTH);
+  return { privateKey, publicKey: ed25519PublicKey(privateKey) };
 }
 
 /** X25519; a low-order peer key (all-zero result) or a malformed key is refused. */

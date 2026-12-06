@@ -23,6 +23,8 @@ export const MAX_CIPHERTEXT = MAX_PLAINTEXT + 16;
 export const REKEY_INTERVAL = 2 ** 20;
 export const MAX_FIRST_MESSAGE = 4096;
 export const MAX_PAYLOAD = 256;
+/** Extended cap for handshake message 1 payloads carrying a signed same-account `login.Assertion` (aligned with Go session.go). */
+export const MAX_ASSERTION_PAYLOAD = 2048;
 
 /** The one message 2 plaintext a responder sends; readMessage2 accepts no other. */
 export const MESSAGE2_PAYLOAD_TEXT = '{"v":1}\n';
@@ -42,11 +44,12 @@ export function prologue(
   return concatBytes(asciiEncode(proto + "/1" + nodeId), Uint8Array.of(kind));
 }
 
-/** One JSON object as one line (UTF-8 + LF), at most 256 bytes. */
+/** One JSON object as one line (UTF-8 + LF), at most 256 bytes (or 2048 bytes when carrying `assertion`). */
 export function encodePayloadLine(value: Readonly<Record<string, unknown>>): Uint8Array {
   const line = utf8Encode(JSON.stringify(value) + "\n");
-  if (line.length > MAX_PAYLOAD) {
-    throw new PenError("payload-too-large", "a handshake payload is at most 256 bytes");
+  const limit = value.assertion !== undefined ? MAX_ASSERTION_PAYLOAD : MAX_PAYLOAD;
+  if (line.length > limit) {
+    throw new PenError("payload-too-large", `a handshake payload is at most ${limit} bytes`);
   }
   return line;
 }
