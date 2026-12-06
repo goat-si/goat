@@ -2200,5 +2200,22 @@
   "d6d148bb7993c3c8": "Desmarcar tudo",
   "ab520df47bca22d2": "Selecionar tudo",
   "7b49cc60666c4725": "Nenhum arquivo alterado para commit.",
-  "d3f5f0beddf95aff": "Fazer commit em uma nova branch"
+  "d3f5f0beddf95aff": "Fazer commit em uma nova branch",
+  "f18af476fa648ef6": "Desktop · {state}",
+  "f739aa29b5265f66": "Navegador · {state}",
+  "5174e95ce62ec5bb": "Conclua esta etapa no computador executando o GOAT e confirme abaixo.",
+  "e8b63a6da3f48bc8": "Conclua esta etapa na aba do navegador do agente e confirme abaixo.",
+  "3a61291762f7276c": "Retomar no desktop",
+  "d3e1e2dcb28bae41": "Controlando {target}",
+  "7a4830b1bd9a4065": "Uso do computador ativo",
+  "2b8162af67805b3e": "Parada de emergência",
+  "7161c775bd96511c": "Parando…",
+  "39a8063a890f4747": "Solicitação anterior",
+  "3e629f13921209fa": "{position} / {total}",
+  "0c7b0796894fef30": "Próxima solicitação",
+  "089e31f1e16a3ce6": "Aprovações pendentes",
+  "f4ea429e58cd68b0": "Perguntas pendentes",
+  "4c70e3e7b3e6c493": "Segredos",
+  "743a7f2b5a9630e5": "Segredo",
+  "880e303e9171aacd": "Transferência para desktop"
 }

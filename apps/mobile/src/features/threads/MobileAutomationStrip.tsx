@@ -66,6 +66,16 @@ export interface MobileAutomationStripProps {
  * is active (or emergency-stopped), giving 1-tap Emergency Stop without expanding
  * collapsed work-log cards. Quiet monochrome chrome, zero accent bars, zero pill soup.
  */
+function formatStopFailureMessage(value: unknown, fallback: string): string {
+  if (value instanceof Error) {
+    const trimmed = value.message.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return fallback;
+}
+
 export function MobileAutomationStrip(props: MobileAutomationStripProps) {
   const gt = useSafeGT();
   const stopCommand = useAtomCommand(stopHostComputerUseCommand, { reportFailure: false });
@@ -95,36 +105,27 @@ export function MobileAutomationStrip(props: MobileAutomationStripProps) {
     inFlightRef.current = true;
     setStopping(true);
     setErrorMessage(null);
+    const fallbackMessage = gt("Could not stop computer use.");
     try {
       if (props.onStop) {
         await props.onStop();
         setStoppedLocally(true);
-        return;
+      } else {
+        const result = await stopCommand({
+          environmentId: props.environmentId,
+          input: {},
+        });
+        if (AsyncResult.isFailure(result)) {
+          setErrorMessage(formatStopFailureMessage(Cause.squash(result.cause), fallbackMessage));
+        } else {
+          setStoppedLocally(true);
+        }
       }
-      const result = await stopCommand({
-        environmentId: props.environmentId,
-        input: {},
-      });
-      if (AsyncResult.isFailure(result)) {
-        const squashed = Cause.squash(result.cause);
-        setErrorMessage(
-          squashed instanceof Error && squashed.message.trim().length > 0
-            ? squashed.message
-            : gt("Could not stop computer use."),
-        );
-        return;
-      }
-      setStoppedLocally(true);
     } catch (error) {
-      setErrorMessage(
-        error instanceof Error && error.message.trim().length > 0
-          ? error.message
-          : gt("Could not stop computer use."),
-      );
-    } finally {
-      inFlightRef.current = false;
-      setStopping(false);
+      setErrorMessage(formatStopFailureMessage(error, fallbackMessage));
     }
+    inFlightRef.current = false;
+    setStopping(false);
   };
 
   if (effectiveStopped) {

@@ -2200,5 +2200,22 @@
   "d6d148bb7993c3c8": "Tout désélectionner",
   "ab520df47bca22d2": "Tout sélectionner",
   "7b49cc60666c4725": "Aucun fichier modifié à commiter.",
-  "d3f5f0beddf95aff": "Commiter sur une nouvelle branche"
+  "d3f5f0beddf95aff": "Commiter sur une nouvelle branche",
+  "f18af476fa648ef6": "Bureau · {state}",
+  "f739aa29b5265f66": "Navigateur · {state}",
+  "5174e95ce62ec5bb": "Terminez cette étape sur l'ordinateur exécutant GOAT, puis confirmez ci-dessous.",
+  "e8b63a6da3f48bc8": "Terminez cette étape dans l'onglet du navigateur de l'agent, puis confirmez ci-dessous.",
+  "3a61291762f7276c": "Reprendre sur le bureau",
+  "d3e1e2dcb28bae41": "Contrôle de {target}",
+  "7a4830b1bd9a4065": "Contrôle de l'ordinateur actif",
+  "2b8162af67805b3e": "Arrêt d'urgence",
+  "7161c775bd96511c": "Arrêt…",
+  "39a8063a890f4747": "Demande précédente",
+  "3e629f13921209fa": "{position} / {total}",
+  "0c7b0796894fef30": "Demande suivante",
+  "089e31f1e16a3ce6": "Approbations en attente",
+  "f4ea429e58cd68b0": "Questions en attente",
+  "4c70e3e7b3e6c493": "Secrets",
+  "743a7f2b5a9630e5": "Secret",
+  "880e303e9171aacd": "Relais vers le bureau"
 }
