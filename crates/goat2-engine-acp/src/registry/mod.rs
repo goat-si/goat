@@ -18,6 +18,7 @@ pub mod modes;
 pub mod package;
 pub mod runtime_temp;
 pub mod schema;
+pub mod session_pages;
 pub mod settings;
 
 #[cfg(all(test, unix))]

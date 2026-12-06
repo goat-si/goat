@@ -354,7 +354,16 @@ pub async fn acp_initialize_only(
         }
         return Ok(result);
     }
-    Err("the agent closed stdout before answering initialize".into())
+    let exit_detail = match tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
+        Ok(Ok(status)) => Some(status.to_string()),
+        _ => None,
+    };
+    match exit_detail {
+        Some(status) => Err(format!(
+            "the agent exited before answering initialize ({status})"
+        )),
+        None => Err("the agent closed stdout before answering initialize".into()),
+    }
 }
 
 /// v1 `makeGrokAcpRuntime` initialize request: `clientType: extension` (acpSupport.ts:194), with
@@ -759,6 +768,28 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":3}}'"#;
         let error = result.expect_err("protocol version 3 must be refused");
         assert!(
             error.contains("unsupported ACP protocol version 3"),
+            "{error}"
+        );
+    }
+
+    /// T3Code #48917: an agent process that exits before answering `initialize` surfaces its
+    /// exit status instead of a generic EOF.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn initialize_probe_surfaces_pre_init_exit_status() {
+        let env: BTreeMap<String, String> =
+            [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
+        let result = acp_initialize_only(
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), "exit 42".to_owned()],
+            &env,
+            None,
+            grok_initialize_params(),
+        )
+        .await;
+        let error = result.expect_err("exiting child must fail initialize probe");
+        assert!(
+            error.contains("exited before answering initialize") && error.contains("42"),
             "{error}"
         );
     }

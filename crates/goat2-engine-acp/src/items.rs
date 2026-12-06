@@ -134,7 +134,35 @@ impl ToolState {
         set_value(&mut self.raw_output, update, "rawOutput");
         set_value(&mut self.content, update, "content");
         set_value(&mut self.locations, update, "locations");
-        set_value(&mut self.meta, update, "_meta");
+        match update.get("_meta") {
+            Some(Value::Null) => self.meta = None,
+            Some(Value::Object(incoming)) => {
+                let preserved_auto_review = self
+                    .meta
+                    .as_ref()
+                    .and_then(|existing| existing.pointer("/antigravity/autoReview"))
+                    .cloned();
+                let mut merged = incoming.clone();
+                let incoming_sets_auto_review = incoming
+                    .get("antigravity")
+                    .and_then(Value::as_object)
+                    .is_some_and(|agy| agy.contains_key("autoReview"))
+                    || incoming.get("antigravity").is_some_and(Value::is_null);
+                if let Some(auto_review) = preserved_auto_review
+                    && !incoming_sets_auto_review
+                {
+                    let agy = merged
+                        .entry("antigravity".to_owned())
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if let Some(agy_map) = agy.as_object_mut() {
+                        agy_map.insert("autoReview".into(), auto_review);
+                    }
+                }
+                self.meta = Some(Value::Object(merged));
+            }
+            Some(value) => self.meta = Some(value.clone()),
+            None => {}
+        }
         let is_non_mcp_kind = matches!(
             self.kind.as_deref(),
             Some("execute" | "edit" | "delete" | "read" | "search" | "fetch" | "move" | "think")
@@ -2519,9 +2547,14 @@ impl TurnProjector {
         self.write_tool(index, None, out);
     }
 
-    /// End every registered background task that has not ended (its tool closes as completed):
-    /// nothing will report them any more (the Antigravity background command hold expired).
-    pub fn end_background_tasks(&mut self, out: &mut Vec<EngineEvent>) {
+    /// End every registered background task that has not ended with `status`:
+    /// used when the background command hold expires (`Completed`) or when the runtime exits
+    /// (`Failed`).
+    pub fn end_background_tasks_with(
+        &mut self,
+        status: BackgroundStatus,
+        out: &mut Vec<EngineEvent>,
+    ) {
         let tasks: Vec<String> = self
             .background_tasks
             .iter()
@@ -2529,9 +2562,23 @@ impl TurnProjector {
             .filter(|task| !self.ended_tasks.contains(task))
             .collect();
         for task in tasks {
-            self.background_task(&task, BackgroundStatus::Completed, None, out);
+            self.background_task(&task, status, None, out);
         }
         self.awaiting_hydration.clear();
+    }
+
+    /// End every registered background task that has not ended (its tool closes as completed):
+    /// nothing will report them any more (the Antigravity background command hold expired).
+    pub fn end_background_tasks(&mut self, out: &mut Vec<EngineEvent>) {
+        self.end_background_tasks_with(BackgroundStatus::Completed, out);
+    }
+
+    /// Clear deferred background tracking state without altering already-emitted items (used on
+    /// settled-turn Stop before `finish(TurnItemStatus::Interrupted)`).
+    pub fn clear_background_tracking(&mut self) {
+        self.awaiting_hydration.clear();
+        self.background_tasks.clear();
+        self.persistent_tasks.clear();
     }
 
     /// v1 `hasAcpDeferredBackgroundWork` (deferredBackground.ts:13-43) for flavors without
@@ -4375,5 +4422,41 @@ mod tests {
             }
             other => panic!("expected DynamicTool, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn tool_state_merge_preserves_antigravity_auto_review_across_partial_meta_updates() {
+        let mut state = ToolState::default();
+        state.merge(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "t-ar",
+            "kind": "execute",
+            "status": "in_progress",
+            "_meta": {
+                "antigravity": {
+                    "autoReview": {
+                        "decision": "auto_approve",
+                        "mode": "auto"
+                    }
+                }
+            }
+        }));
+        state.merge(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "t-ar",
+            "status": "completed",
+            "_meta": {
+                "is_mcp_tool_call": false
+            }
+        }));
+        let meta = state.meta.as_ref().expect("_meta kept");
+        assert_eq!(meta["is_mcp_tool_call"], json!(false));
+        assert_eq!(
+            meta["antigravity"]["autoReview"],
+            json!({
+                "decision": "auto_approve",
+                "mode": "auto"
+            })
+        );
     }
 }

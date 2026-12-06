@@ -775,6 +775,9 @@ struct Shared {
     url_auth_waits: Mutex<Vec<tokio::task::AbortHandle>>,
     /// The sanitized stderr tail of an agent that exited (the process is gone by then).
     last_stderr: Mutex<String>,
+    /// The reaped exit status of an agent that exited (e.g. `exit status: 1`), kept so a
+    /// concurrent `initialize` / handshake failure surfaces why the process exited (#48917).
+    last_exit: Mutex<Option<String>>,
     /// GOAT's MCP endpoint served over this connection, when the agent took it that way.
     mcp_over_acp: OnceLock<Arc<crate::mcp_over_acp::McpOverAcp>>,
     /// The environment the agent process runs with (v1 `watchPromptOutcome` reads it).
@@ -1818,17 +1821,31 @@ impl Shared {
             "session/elicitation" | "_session/elicitation" => {
                 self.on_elicitation(params, responder, true)
             }
-            // v1 adapter.ts:5081-5087: the flavor's client file reader, with the thread's folder,
-            // this session's attachments, and host-resolved read-only skill roots.
+            // v1 adapter.ts:5081-5087 + #48738: the flavor's client file reader, with the thread's
+            // folder, added workspace folders (`policy.extra_roots`), this session's attachments,
+            // and host-resolved read-only skill roots.
             "fs/read_text_file" => {
-                let cwd = self.policy.lock().expect("policy").cwd.clone();
+                let (cwd, extra_roots) = {
+                    let policy = self.policy.lock().expect("policy");
+                    (
+                        policy.cwd.clone(),
+                        policy
+                            .extra_roots
+                            .iter()
+                            .filter(|r| !r.trim().is_empty())
+                            .map(PathBuf::from)
+                            .collect::<Vec<_>>(),
+                    )
+                };
                 let attachments = self.attachment_files.lock().expect("attachments").clone();
                 let readable_roots =
                     readable_roots_for_client_read(&attachments, &self.skill_read_roots);
-                match self
-                    .flavor
-                    .read_text_file(&params, cwd.as_deref(), &readable_roots)
-                {
+                match self.flavor.read_text_file(
+                    &params,
+                    cwd.as_deref(),
+                    &extra_roots,
+                    &readable_roots,
+                ) {
                     None => {
                         let _ = responder
                             .respond_with_error(agent_client_protocol::Error::method_not_found());
@@ -3947,7 +3964,20 @@ impl Shared {
             terminals.dispose_all().await;
         }
         if let Some(mut child) = child {
-            child.shutdown().await;
+            let summary = child.shutdown().await;
+            if let Some(status) = summary.status {
+                let mut exit = self.last_exit.lock().expect("exit");
+                if exit.is_none() {
+                    *exit = Some(status.to_string());
+                }
+            }
+            let tail = child.stderr_tail();
+            if !tail.is_empty() {
+                let mut stderr = self.last_stderr.lock().expect("stderr");
+                if stderr.is_empty() {
+                    *stderr = tail;
+                }
+            }
         }
         self.on_exit(reason);
         self.teardown_done.send_replace(true);
@@ -3972,9 +4002,15 @@ impl Shared {
             terminals.dispose_all().await;
         }
         if let Some(mut child) = child {
-            child
+            let summary = child
                 .terminate_group_within(Duration::from_millis(300))
                 .await;
+            if let Some(status) = summary.status {
+                let mut exit = self.last_exit.lock().expect("exit");
+                if exit.is_none() {
+                    *exit = Some(status.to_string());
+                }
+            }
         }
         self.on_exit(reason);
         self.teardown_done.send_replace(true);
@@ -4000,16 +4036,32 @@ impl Shared {
             if let Some(wake) = state.wake.take().filter(|wake| wake.offered) {
                 out.push(EngineEvent::ContinuationWithdrawn { key: wake.key });
             }
+            let mut open_turn = state.turn.take();
+            if let Some(turn) = open_turn.as_mut() {
+                state.subagents.release_held_tools(&mut turn.projector);
+            }
             state.subagents.exited(&mut out);
-            if let Some(mut turn) = state.turn.take() {
+            if let Some(mut turn) = open_turn {
                 if let Some(abort) = turn.prompt_abort.take() {
                     abort.abort();
                 }
+                if let Some(timer) = turn.idle_timer.take() {
+                    timer.abort();
+                }
+                if let Some(timer) = turn.transcript_timer.take() {
+                    timer.abort();
+                }
+                turn.background_command_tasks.clear();
+                turn.unnamed_background_command_tasks.clear();
+                turn.schedule_tool_calls.clear();
+                turn.processed_task_kills.clear();
                 let status = if turn.interrupted {
                     TurnItemStatus::Interrupted
                 } else {
                     TurnItemStatus::Failed
                 };
+                turn.projector
+                    .end_background_tasks_with(BackgroundStatus::Failed, &mut out);
                 turn.projector.finish(status, &mut out);
                 let _ = turn.settled_tx.send(true);
                 out.push(EngineEvent::TurnFinished {
@@ -4679,26 +4731,43 @@ impl EngineSession for AcpSession {
             let mut out = Vec::new();
             let settled = {
                 let mut state = shared.state.lock().expect("state");
-                match state.turn.as_mut() {
+                let settled = match state.turn.as_mut() {
                     Some(turn) if turn.turn_id == turn_id && turn.prompt_settled.is_some() => {
                         turn.interrupted = true;
+                        turn.idle_generation += 1;
+                        if let Some(timer) = turn.idle_timer.take() {
+                            timer.abort();
+                        }
+                        turn.transcript_generation += 1;
+                        if let Some(timer) = turn.transcript_timer.take() {
+                            timer.abort();
+                        }
                         turn.preserve_runtime =
                             shared.flavor.preserve_runtime_on_settled_interrupt();
-                        let settled = (
-                            turn.prompt_seq,
-                            turn.prompt_settled.clone(),
-                            turn.preserve_runtime,
-                        );
-                        shared.cancel_pending(&mut state, &mut out);
-                        if !settled.2
-                            && let Some(bridge) = shared.mcp_over_acp.get()
-                        {
-                            bridge.stop_calls();
+                        let preserve = turn.preserve_runtime;
+                        if !preserve {
+                            turn.background_command_tasks.clear();
+                            turn.unnamed_background_command_tasks.clear();
+                            turn.schedule_tool_calls.clear();
+                            turn.processed_task_kills.clear();
+                            turn.projector.clear_background_tracking();
                         }
-                        Some(settled)
+                        Some((turn.prompt_seq, turn.prompt_settled.clone(), preserve))
                     }
                     _ => None,
+                };
+                if let Some((_, _, preserve)) = &settled {
+                    shared.cancel_pending(&mut state, &mut out);
+                    if !*preserve {
+                        // T3Code #49409: settled-turn Stop clears carryover subagents and
+                        // in-flight MCP calls when the runtime is not preserved.
+                        state.subagents.interrupt_all(&mut out);
+                        if let Some(bridge) = shared.mcp_over_acp.get() {
+                            bridge.stop_calls();
+                        }
+                    }
                 }
+                settled
             };
             for event in out {
                 emit(shared, event);
@@ -4714,6 +4783,12 @@ impl EngineSession for AcpSession {
                 let _ = shared.notify("session/cancel", json_or_null(&cancel));
             }
             shared.finalize(turn_id, prompt_seq, result);
+            if !preserve
+                && shared.flavor.restart_after_interrupt()
+                && !shared.exited.load(Ordering::SeqCst)
+            {
+                shared.force_stop("restart after interrupt".into()).await;
+            }
             return Ok(());
         }
         let mut settled_rx = {
@@ -5177,10 +5252,24 @@ pub(crate) fn launch_for(
     Ok(launch)
 }
 
+#[cfg(test)]
 fn handshake_error(
     step: &str,
     error: agent_client_protocol::Error,
     stderr: &str,
+    extra_secrets: &[String],
+) -> EngineError {
+    handshake_error_with_exit(step, error, stderr, None, extra_secrets)
+}
+
+/// T3Code #48917: when the child process exits before `step` (`initialize`, `authenticate`,
+/// `session setup`) completes, surface the process exit status explicitly alongside the last
+/// stderr lines instead of a generic transport EOF/interrupt error.
+fn handshake_error_with_exit(
+    step: &str,
+    error: agent_client_protocol::Error,
+    stderr: &str,
+    exit_status: Option<&str>,
     extra_secrets: &[String],
 ) -> EngineError {
     let tail: String = stderr
@@ -5192,10 +5281,14 @@ fn handshake_error(
         .rev()
         .collect::<Vec<_>>()
         .join("\n");
+    let head = match exit_status.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(status) => format!("{step}: agent exited before {step} completed ({status}): {error}"),
+        None => format!("{step}: {error}"),
+    };
     let raw = if tail.is_empty() {
-        format!("{step}: {error}")
+        head
     } else {
-        format!("{step}: {error}\n{tail}")
+        format!("{head}\n{tail}")
     };
     EngineError::StartFailed(crate::stderr::redact_extra_secrets(&raw, extra_secrets))
 }
@@ -5959,6 +6052,7 @@ impl AcpEngineFactory {
             url_auth: self.url_auth.clone(),
             url_auth_waits: Mutex::new(Vec::new()),
             last_stderr: Mutex::new(String::new()),
+            last_exit: Mutex::new(None),
             agent_env,
             terminals,
             execute_grants: Mutex::new(ExecuteGrants::default()),
@@ -6178,6 +6272,9 @@ impl AcpEngineFactory {
                 if shared.stopping.swap(true, Ordering::SeqCst) {
                     return;
                 }
+                if let Some(bridge) = shared.mcp_over_acp.get() {
+                    bridge.dispose().await;
+                }
                 let stderr = match shared.child.lock().await.as_ref() {
                     Some(child) => {
                         child.wait_stderr_closed(Duration::from_secs(2)).await;
@@ -6187,14 +6284,25 @@ impl AcpEngineFactory {
                 };
                 // Kept for a handshake that fails because of this exit (sanitized already).
                 *shared.last_stderr.lock().expect("stderr") = stderr.clone();
-                let reason = match result {
-                    Ok(()) => "the agent closed its connection".to_owned(),
-                    Err(error) => format!("connection failed: {error}"),
+                let exit_summary = if let Some(mut child) = shared.child.lock().await.take() {
+                    Some(child.shutdown().await)
+                } else {
+                    None
+                };
+                let exit_label = exit_summary
+                    .as_ref()
+                    .and_then(|summary| summary.status)
+                    .map(|status| status.to_string());
+                *shared.last_exit.lock().expect("exit") = exit_label.clone();
+                let reason = match (result, exit_label) {
+                    (Ok(()), Some(status)) => format!("the agent exited ({status})"),
+                    (Ok(()), None) => "the agent closed its connection".to_owned(),
+                    (Err(error), Some(status)) => {
+                        format!("connection failed ({status}): {error}")
+                    }
+                    (Err(error), None) => format!("connection failed: {error}"),
                 };
                 let tail = stderr.lines().last().unwrap_or_default().to_owned();
-                if let Some(mut child) = shared.child.lock().await.take() {
-                    child.shutdown().await;
-                }
                 shared.on_exit(if tail.is_empty() {
                     reason
                 } else {
@@ -6207,8 +6315,24 @@ impl AcpEngineFactory {
             Ok(conn) => conn,
             Err(_) => {
                 shared.stop("start failed".into()).await;
+                let exit_status = shared.last_exit.lock().expect("exit").clone();
+                let tail = shared.last_stderr.lock().expect("stderr").clone();
+                let detail = match exit_status {
+                    Some(status) => {
+                        format!("agent exited before initialize completed ({status})")
+                    }
+                    None => "ACP connection did not open".to_owned(),
+                };
+                let message = if tail.is_empty() {
+                    detail
+                } else {
+                    format!("{detail}\n{tail}")
+                };
                 return Err(StartFailure::new(
-                    EngineError::StartFailed("ACP connection did not open".into()),
+                    EngineError::StartFailed(crate::stderr::redact_extra_secrets(
+                        &message,
+                        &shared.extra_secrets,
+                    )),
                     None,
                     events_rx,
                 )
@@ -6241,26 +6365,44 @@ impl AcpEngineFactory {
         spec: &SessionSpec,
     ) -> Result<EngineRef, HandshakeFailure> {
         let flavor = &self.flavor;
-        // A failed handshake usually means the agent exited: its stderr is read to the end first
-        // (bounded) so the error carries its last words, sanitized (v1 AcpProcessExitedError).
-        let stderr = || async {
-            let tail = {
-                let child = shared.child.lock().await;
-                match child.as_ref() {
+        // A failed handshake usually means the agent exited: its stderr and reaped exit status are
+        // collected first (bounded) so the error carries its last words and exit status, sanitized
+        // (v1 AcpProcessExitedError + T3Code #48917).
+        let exit_diagnostic = || async {
+            if shared.stopping.load(Ordering::SeqCst) {
+                let _ = tokio::time::timeout(Duration::from_secs(2), shared.wait_teardown()).await;
+            }
+            let (tail, exit_status) = {
+                let mut child = shared.child.lock().await;
+                match child.as_mut() {
                     Some(child) => {
                         child.wait_stderr_closed(Duration::from_secs(2)).await;
-                        child.stderr_tail()
+                        let exit_status = child.try_exit_status().map(|s| s.to_string());
+                        if let Some(status) = &exit_status {
+                            let mut recorded = shared.last_exit.lock().expect("exit");
+                            if recorded.is_none() {
+                                *recorded = Some(status.clone());
+                            }
+                        }
+                        (
+                            child.stderr_tail(),
+                            exit_status.or_else(|| shared.last_exit.lock().expect("exit").clone()),
+                        )
                     }
-                    // The exit task already took the process; it kept the tail.
-                    None => shared.last_stderr.lock().expect("stderr").clone(),
+                    // The exit task already took the process; it kept both stderr tail and exit.
+                    None => (
+                        shared.last_stderr.lock().expect("stderr").clone(),
+                        shared.last_exit.lock().expect("exit").clone(),
+                    ),
                 }
             };
             // The flavor's reason for ending the connection goes last, so it is never cut off.
-            match shared.transport_failure.lock().expect("failure").clone() {
+            let stderr = match shared.transport_failure.lock().expect("failure").clone() {
                 Some(failure) if tail.is_empty() => failure,
                 Some(failure) => format!("{tail}\n{failure}"),
                 None => tail,
-            }
+            };
+            (stderr, exit_status)
         };
         // initialize (v1 AcpSessionRuntime.ts:995-1009, :1427-1442).
         let caps = flavor.client_capabilities();
@@ -6321,10 +6463,16 @@ impl AcpEngineFactory {
                         error.data.as_ref(),
                     )));
                 }
-                let tail = stderr().await;
+                let (tail, exit_status) = exit_diagnostic().await;
                 let has_protocol_failure =
                     shared.transport_failure.lock().expect("failure").is_some();
-                let err = handshake_error("initialize", error, &tail, &shared.extra_secrets);
+                let err = handshake_error_with_exit(
+                    "initialize",
+                    error,
+                    &tail,
+                    exit_status.as_deref(),
+                    &shared.extra_secrets,
+                );
                 return Err(if has_protocol_failure {
                     HandshakeFailure::permanent(err)
                 } else {
@@ -6394,11 +6542,16 @@ impl AcpEngineFactory {
                         )));
                     }
                     AuthFailure::Plain => {
-                        let tail = stderr().await;
+                        let (tail, exit_status) = exit_diagnostic().await;
                         let has_protocol_failure =
                             shared.transport_failure.lock().expect("failure").is_some();
-                        let err =
-                            handshake_error("authenticate", error, &tail, &shared.extra_secrets);
+                        let err = handshake_error_with_exit(
+                            "authenticate",
+                            error,
+                            &tail,
+                            exit_status.as_deref(),
+                            &shared.extra_secrets,
+                        );
                         return Err(if has_protocol_failure {
                             HandshakeFailure::permanent(err)
                         } else {
@@ -6685,11 +6838,12 @@ impl AcpEngineFactory {
                         return Err(HandshakeFailure::permanent(refused()));
                     }
                     Err(e) => {
-                        let tail = stderr().await;
-                        return Err(HandshakeFailure::transient(handshake_error(
+                        let (tail, exit_status) = exit_diagnostic().await;
+                        return Err(HandshakeFailure::transient(handshake_error_with_exit(
                             "session setup",
                             e,
                             &tail,
+                            exit_status.as_deref(),
                             &shared.extra_secrets,
                         )));
                     }
@@ -6701,8 +6855,14 @@ impl AcpEngineFactory {
                     && resume_id.is_some();
                 let has_protocol_failure =
                     shared.transport_failure.lock().expect("failure").is_some();
-                let tail = stderr().await;
-                let err = handshake_error("session setup", error, &tail, &shared.extra_secrets);
+                let (tail, exit_status) = exit_diagnostic().await;
+                let err = handshake_error_with_exit(
+                    "session setup",
+                    error,
+                    &tail,
+                    exit_status.as_deref(),
+                    &shared.extra_secrets,
+                );
                 return Err(if is_unsupported_resume || has_protocol_failure {
                     HandshakeFailure::permanent(err)
                 } else {
@@ -7041,6 +7201,7 @@ mod external_mcp_redaction_tests {
             .read_text_file(
                 &json!({ "sessionId": "s1", "path": errors_md.to_string_lossy() }),
                 Some(&cwd_str),
+                &[],
                 &readable_roots,
             )
             .expect("antigravity serves fs/read_text_file");
@@ -7054,6 +7215,7 @@ mod external_mcp_redaction_tests {
             .read_text_file(
                 &json!({ "sessionId": "s1", "path": secret_txt.to_string_lossy() }),
                 Some(&cwd_str),
+                &[],
                 &readable_roots,
             )
             .expect("antigravity serves fs/read_text_file");
@@ -7064,6 +7226,7 @@ mod external_mcp_redaction_tests {
             .read_text_file(
                 &json!({ "sessionId": "s1", "path": traversal.to_string_lossy() }),
                 Some(&cwd_str),
+                &[],
                 &readable_roots,
             )
             .expect("antigravity serves fs/read_text_file");
@@ -7089,6 +7252,87 @@ mod external_mcp_redaction_tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// T3Code #48738: added workspace folders (`policy.extra_roots`) are readable by Antigravity
+    /// through `fs/read_text_file`, while paths outside `cwd` + `extra_roots` and `..` traversals
+    /// remain rejected.
+    #[test]
+    fn acp_extra_roots_allow_added_workspace_folder_reads_and_keep_outside_rejected() {
+        let root = std::env::temp_dir().join(format!("acp-extra-roots-{}", launch_nonce()));
+        let ws = root.join("workspace");
+        let extra = root.join("added-repo");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&extra).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let extra_file = extra.join("lib.rs");
+        let secret_file = outside.join("secret.txt");
+        std::fs::write(&extra_file, "pub fn ok() {}\n").unwrap();
+        std::fs::write(&secret_file, "nope").unwrap();
+
+        let flavor = crate::agents::antigravity::Antigravity::default();
+        let cwd_str = ws.to_string_lossy().into_owned();
+
+        // Without extra_roots, the added folder is rejected.
+        let denied = flavor
+            .read_text_file(
+                &json!({ "sessionId": "s1", "path": extra_file.to_string_lossy() }),
+                Some(&cwd_str),
+                &[],
+                &[],
+            )
+            .expect("antigravity serves fs/read_text_file");
+        assert!(denied.response.is_err(), "ungranted extra folder must fail");
+
+        // With extra_roots, the added folder is readable.
+        let allowed = flavor
+            .read_text_file(
+                &json!({ "sessionId": "s1", "path": extra_file.to_string_lossy() }),
+                Some(&cwd_str),
+                std::slice::from_ref(&extra),
+                &[],
+            )
+            .expect("antigravity serves fs/read_text_file");
+        assert_eq!(
+            allowed.response.expect("extra root file readable")["content"],
+            "pub fn ok() {}\n"
+        );
+
+        // Traversal out of extra_roots is still rejected.
+        let escaped = extra.join("../outside/secret.txt");
+        let rejected = flavor
+            .read_text_file(
+                &json!({ "sessionId": "s1", "path": escaped.to_string_lossy() }),
+                Some(&cwd_str),
+                std::slice::from_ref(&extra),
+                &[],
+            )
+            .expect("antigravity serves fs/read_text_file");
+        assert!(
+            rejected.response.is_err(),
+            "traversal outside extra root must fail"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handshake_error_with_exit_surfaces_pre_init_exit_status() {
+        let err = handshake_error_with_exit(
+            "initialize",
+            agent_client_protocol::Error::internal_error(),
+            "fatal: config broken",
+            Some("exit status: 42"),
+            &[],
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("agent exited before initialize completed (exit status: 42)"),
+            "{msg}"
+        );
+        assert!(msg.contains("fatal: config broken"), "{msg}");
     }
 }
 
@@ -7207,6 +7451,7 @@ mod protocol_v2_tests {
             url_auth: None,
             url_auth_waits: Mutex::new(Vec::new()),
             last_stderr: Mutex::new(String::new()),
+            last_exit: Mutex::new(None),
             agent_env: AgentEnv::default(),
             terminals: None,
             execute_grants: Mutex::new(ExecuteGrants::default()),
@@ -7916,5 +8161,156 @@ mod protocol_v2_tests {
         assert_eq!(usage.reasoning_output_tokens, Some(900));
         assert_eq!(usage.last_used_tokens, Some(1_500));
         assert_eq!(usage.last_reasoning_output_tokens, Some(90));
+    }
+
+    /// T3Code #49409: unexpected runtime exit releases held tools, clears background command
+    /// trackers, and interrupts carryover subagents cleanly before TurnFinished and Exited.
+    #[test]
+    fn on_exit_clears_background_trackers_and_releases_held_tools() {
+        let (shared, mut rx) = registry_shared();
+        {
+            let mut state = shared.state.lock().expect("state");
+            state
+                .subagents
+                .configure(ThreadId::new("thread-1"), "acpRegistry", "test");
+            state.subagents.set_session("sess-1");
+            let mut turn = active_turn(1, "run work");
+            turn.background_command_tasks.insert("sess-1/task-1".into());
+            turn.unnamed_background_command_tasks
+                .insert("tool-unnamed".into());
+            turn.schedule_tool_calls.insert("sched-1".into());
+            turn.projector.apply(
+                &json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "bg-1",
+                    "kind": "execute",
+                    "status": "in_progress",
+                    "title": "cargo test"
+                }),
+                &mut Vec::new(),
+            );
+            state.turn = Some(turn);
+        }
+        shared.on_exit("the agent exited (exit status: 9)".into());
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::ItemCompleted { item, .. }
+                if item.status == TurnItemStatus::Failed
+        )));
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::TurnFinished {
+                outcome: TurnOutcome::Failed { reason },
+                ..
+            } if reason.contains("exit status: 9")
+        )));
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::Exited { reason } if reason.contains("exit status: 9")
+        )));
+        assert!(shared.state.lock().expect("state").turn.is_none());
+    }
+
+    /// T3Code #49409: settled-turn Stop (`!preserve`) clears background trackers and interrupts
+    /// carryover subagents from earlier turns.
+    #[tokio::test]
+    async fn settled_turn_interrupt_clears_background_work_and_carryover_subagents() {
+        let (shared, mut rx) = registry_shared();
+        {
+            let mut state = shared.state.lock().expect("state");
+            state
+                .subagents
+                .configure(ThreadId::new("thread-1"), "acpRegistry", "test");
+            state.subagents.set_session("sess-1");
+            // Create a carryover subagent owned by an earlier completed turn-0.
+            let mut prev_projector = TurnProjector::new(
+                ThreadId::new("thread-1"),
+                "acpRegistry",
+                "sess-1",
+                "turn-0",
+                0,
+            );
+            let mut prev_out = Vec::new();
+            let flavor = crate::registry::RegistryAgentFlavor::new(
+                "claude-acp",
+                crate::LaunchCommand::new("claude-acp", Vec::<String>::new()),
+                false,
+            );
+            {
+                let mut turn0 = Some(crate::subagents::TurnRef {
+                    turn_id: "turn-0",
+                    projector: &mut prev_projector,
+                });
+                let spawn = json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "task-carry",
+                    "name": "Agent",
+                    "title": "Agent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": {"prompt": "background worker", "description": "Worker", "run_in_background": true}
+                });
+                state
+                    .subagents
+                    .root_tool(&flavor, true, &spawn, &mut turn0, &mut prev_out);
+            }
+            state
+                .subagents
+                .turn_settled(&flavor, "turn-0", true, false, &mut prev_out);
+            assert!(
+                state.subagents.blocks_turn("turn-0"),
+                "carryover subagent should still be running"
+            );
+
+            // Now install turn-1 whose prompt already settled and is held open for background work.
+            let mut turn1 = active_turn(1, "wait");
+            turn1.turn_id = "turn-1".into();
+            turn1.prompt_settled = Some(Ok(json!({"stopReason": "end_turn"})));
+            turn1
+                .background_command_tasks
+                .insert("sess-1/task-2".into());
+            turn1.schedule_tool_calls.insert("sched-2".into());
+            state.turn = Some(turn1);
+        }
+
+        let session = AcpSession {
+            shared: Arc::clone(&shared),
+        };
+        session
+            .interrupt("turn-1")
+            .await
+            .expect("interrupt succeeds");
+
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                EngineEvent::ItemCompleted { turn_id, item, .. }
+                    if turn_id == "turn-0"
+                        && item.status == TurnItemStatus::Interrupted
+                        && matches!(item.body, TurnItemBody::Subagent { .. })
+            )),
+            "carryover subagent must be interrupted on settled-turn Stop: {events:?}"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                EngineEvent::TurnFinished {
+                    turn_id,
+                    outcome: TurnOutcome::Interrupted
+                } if turn_id == "turn-1"
+            )),
+            "settled turn must finish as Interrupted: {events:?}"
+        );
+        let state = shared.state.lock().expect("state");
+        assert!(state.turn.is_none());
+        assert!(!state.subagents.blocks_turn("turn-0"));
     }
 }

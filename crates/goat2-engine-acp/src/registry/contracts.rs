@@ -10,8 +10,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
 use super::schema::{
-    Checked, SchemaError, each, field, max_items, max_len, min_len, pattern, secret_max_len,
-    trim_in_place, trimmed_non_empty,
+    Checked, SchemaError, each, field, max_items, max_len, min_len, non_blank, pattern,
+    secret_max_len, trim_in_place, trimmed_non_empty,
 };
 
 /// v1 `acpRegistry.ts:50-51`.
@@ -128,8 +128,11 @@ fn probe_description(value: &mut Option<String>) -> Checked<()> {
 fn session_id(value: &mut String) -> Checked<()> {
     trimmed_non_empty(value, Some(1_024))
 }
-fn session_path(value: &mut String) -> Checked<()> {
-    trimmed_non_empty(value, Some(4_096))
+/// v1 `acpRegistry.ts:144` (#48340): preserve literal leading/trailing whitespace in directory
+/// paths while rejecting blank-only strings and paths past 4,096 UTF-16 code units.
+fn session_path(value: &str) -> Checked<()> {
+    non_blank(value)?;
+    max_len(value, 4_096)
 }
 /// v1 `acpRegistry.ts:157-161` `AcpRegistryContinuation` (not trimmed).
 fn continuation(value: &str) -> Checked<()> {
@@ -590,9 +593,9 @@ pub struct AcpRegistrySession {
 impl Contract for AcpRegistrySession {
     fn normalize(&mut self) -> Checked<()> {
         field("sessionId", || session_id(&mut self.session_id))?;
-        field("cwd", || session_path(&mut self.cwd))?;
+        field("cwd", || session_path(&self.cwd))?;
         field("additionalDirectories", || {
-            each(&mut self.additional_directories, session_path)?;
+            each(&mut self.additional_directories, |s| session_path(s))?;
             max_items(&self.additional_directories, 32)
         })?;
         field("title", || opt(&mut self.title, |s| max_len(s, 1_024)))?;
@@ -1207,6 +1210,33 @@ mod tests {
         assert_eq!(
             decode::<AcpRegistrySession>(session).unwrap_err().path,
             ["additionalDirectories"]
+        );
+    }
+
+    #[test]
+    fn session_paths_preserve_literal_edge_whitespace() {
+        let session: AcpRegistrySession = decode(json!({
+            "sessionId": "s",
+            "cwd": " /tmp/ leading-and-trailing ",
+            "additionalDirectories": [" /tmp/extra "],
+            "title": null,
+            "updatedAt": null,
+            "importedThreadId": null
+        }))
+        .expect("edge whitespace paths must decode");
+        assert_eq!(session.cwd, " /tmp/ leading-and-trailing ");
+        assert_eq!(session.additional_directories, vec![" /tmp/extra "]);
+        // Blank-only paths remain rejected.
+        assert!(
+            decode::<AcpRegistrySession>(json!({
+                "sessionId": "s",
+                "cwd": "   ",
+                "additionalDirectories": [],
+                "title": null,
+                "updatedAt": null,
+                "importedThreadId": null
+            }))
+            .is_err()
         );
     }
 

@@ -3679,3 +3679,63 @@ async fn plan_mode_blocks_goat_run_auto_allow_while_allowing_read_only_goat_desc
         "read-only goat_describe in plan mode should reply allow: {text}"
     );
 }
+
+/// T3Code #48917: if an ACP child process exits before `initialize` completes (even with empty
+/// stderr), `start_acp` surfaces an explicit diagnostic error naming the process exit status
+/// instead of a generic EOF/connection-closed error.
+#[cfg(unix)]
+#[tokio::test]
+async fn pre_init_child_exit_surfaces_explicit_exit_status() {
+    let dir = tempfile::tempdir().unwrap();
+    for (script, expected_stderr) in [
+        ("exit 17", None),
+        (
+            "echo 'boom before init' >&2; exit 23",
+            Some("boom before init"),
+        ),
+    ] {
+        let mut launch_spec = spec(dir.path(), RuntimeMode::FullAccess);
+        launch_spec.instance = Some(goat2_engine_api::ProviderTarget {
+            instance_id: goat2_contracts::ProviderInstanceId::new("pre-init-exit"),
+            home: None,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+            launch: Some(goat2_engine_api::LaunchSpec {
+                binary: Some(std::path::PathBuf::from("/bin/sh")),
+                args: vec!["-c".into(), script.into()],
+                env: std::collections::BTreeMap::new(),
+            }),
+        });
+        let factory =
+            AcpEngineFactory::new(Arc::new(MockFlavor::new(&[]))).with_timeouts(AcpTimeouts {
+                request: Duration::from_secs(5),
+                ..Default::default()
+            });
+        let err = factory
+            .start_acp(launch_spec)
+            .await
+            .err()
+            .expect("pre-init exiting child must fail start_acp");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("agent exited before initialize completed"),
+            "expected explicit pre-init exit diagnostic, got: {msg}"
+        );
+        let expected_code = if expected_stderr.is_some() {
+            "23"
+        } else {
+            "17"
+        };
+        assert!(
+            msg.contains(expected_code),
+            "expected exit code {expected_code} in error, got: {msg}"
+        );
+        if let Some(stderr_line) = expected_stderr {
+            assert!(
+                msg.contains(stderr_line),
+                "expected stderr diagnostic '{stderr_line}', got: {msg}"
+            );
+        }
+    }
+}
