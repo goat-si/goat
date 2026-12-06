@@ -2,6 +2,6 @@
 
 /**
  * Safe bound target display label for a `goat_screen_run` cell (GOAT 1 `ScreenTargetLabel`
- * parity): desktop app name + optional bundle id, or browser tab hostname only.
+ * parity): desktop app name + optional bundle id, or browser tab hostname + optional tab id.
  */
-export type ScreenTargetLabel = { kind: string, label: string, bundleId?: string, };
+export type ScreenTargetLabel = { kind: string, label: string, bundleId?: string, tabId?: string, };

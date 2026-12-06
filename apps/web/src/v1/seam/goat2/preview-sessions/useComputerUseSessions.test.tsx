@@ -6,7 +6,9 @@ import { HostProvider, type HostContextValue } from "../../../../host/HostProvid
 import { emptyState, emptyThread } from "../../../../host/store.ts";
 import { item, line } from "../../../../host/fakeHost.ts";
 import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
-import { collectComputerUseSessions, createActiveProjection, hasActiveDesktopControl, useComputerUseSessions } from "./useComputerUseSessions.ts";
+import { collectComputerUseSessions, createActiveProjection, displayBrowserTarget, hasActiveDesktopControl, normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
+import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { publishCardRevision } from "../../../../host/cardRevisions.ts";
 
@@ -331,4 +333,95 @@ it("marks completed-only screen cells as stopped, running cells as working, and 
   const waiting = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
   expect(waiting[0]?.status).toBe("waiting");
   expect(waiting[0]?.handoffReason).toBe("Complete 2FA in Notes");
+});
+
+it("deduplicates a single tab across domain navigations by tabId, updates its live header, and evicts immediately on close (BD-211)", async () => {
+  expect(displayBrowserTarget("https://www.naver.com/search?q=goat")).toBe("naver.com");
+  expect(normalizeBrowserDomain("https://www.naver.com/")).toBe("naver.com");
+  expect(normalizeBrowserDomain("naver.com")).toBe("naver.com");
+  expect(normalizeBrowserDomain("https://m.news.naver.com/")).toBe("naver.com");
+
+  const at = "2026-12-06T00:00:00.000Z";
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(at));
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Browse task", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const openCall = item("t", "r", "call-open", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "example.com", tabId: "tab-1" }] } },
+  });
+  const navCall = item("t", "r", "call-nav", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "naver.com", tabId: "tab-1" }] } },
+  });
+  // Legacy domain-only screen_run target on the same domain should also collapse cleanly into the 1 live session.
+  const legacyCall = item("t", "r", "call-legacy", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "naver.com" }] } },
+  });
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [
+      line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: openCall }),
+      line(2, at, { type: "item.completed", runId: "r", engineLocator: null, item: navCall }),
+      line(3, at, { type: "item.completed", runId: "r", engineLocator: null, item: legacyCall }),
+    ],
+    running: {},
+  };
+
+  // Pure collector collapses openCall + navCall + legacyCall into 1 browser card carrying tabId="tab-1" and latest label "naver.com".
+  const collected = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  expect(collected).toHaveLength(1);
+  expect(collected[0]).toMatchObject({ kind: "browser", target: "naver.com", tabId: "tab-1" });
+
+  // Mount hook with a live hosted browser session; navigate live URL -> header updates immediately, 1 card total.
+  const runtimeTabId = JSON.stringify([GOAT2_ENVIRONMENT_ID, "t", null, "tab-1"]);
+  const snapshot = { state, connection: "open" };
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    watchThread: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+  };
+  const root = createRoot(document.createElement("div"));
+  let latest: ReturnType<typeof useComputerUseSessions> | undefined;
+  function Probe() { latest = useComputerUseSessions(); return null; }
+  try {
+    useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
+    await act(async () => {
+      useAgentBrowserSessions.getState().open({
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        threadId: "t",
+        tabId: "tab-1",
+        runtimeTabId,
+        url: "https://example.com/",
+      });
+      root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><Probe /></HostProvider>);
+    });
+    expect(latest?.cards).toHaveLength(1);
+    expect(latest?.cards[0]).toMatchObject({ kind: "browser", tabId: "tab-1", target: "example.com", status: "working" });
+
+    // Live tab navigates to www.naver.com -> header updates immediately to naver.com (still 1 card, no locked duplicate).
+    await act(async () => {
+      useAgentBrowserSessions.getState().updateUrl(runtimeTabId, "https://www.naver.com/");
+    });
+    expect(latest?.cards).toHaveLength(1);
+    expect(latest?.cards[0]).toMatchObject({ kind: "browser", tabId: "tab-1", target: "naver.com", status: "working" });
+
+    // Agent closes tab -> evicted immediately (0 zombie cards even though screen_run completed < 60s ago).
+    await act(async () => {
+      useAgentBrowserSessions.getState().close(runtimeTabId);
+    });
+    expect(latest?.cards).toHaveLength(0);
+  } finally {
+    await act(async () => {
+      root.unmount();
+      useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
+    });
+  }
 });

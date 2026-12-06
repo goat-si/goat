@@ -3168,7 +3168,7 @@
     },
     "ScreenTargetLabel": {
       "additionalProperties": true,
-      "description": "Safe bound target display label for a `goat_screen_run` cell (GOAT 1 `ScreenTargetLabel`\nparity): desktop app name + optional bundle id, or browser tab hostname only.",
+      "description": "Safe bound target display label for a `goat_screen_run` cell (GOAT 1 `ScreenTargetLabel`\nparity): desktop app name + optional bundle id, or browser tab hostname + optional tab id.",
       "properties": {
         "bundleId": {
           "type": "string"
@@ -3177,6 +3177,9 @@
           "type": "string"
         },
         "label": {
+          "type": "string"
+        },
+        "tabId": {
           "type": "string"
         }
       },

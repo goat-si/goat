@@ -57,16 +57,49 @@ export function NativeBrowserPicture(props: {
   readonly live: boolean;
   /** Changes whenever the stack moves the card without resizing it. */
   readonly layoutVersion: string;
+  /** Whether the card is expanded; defaults to reading the `|large` suffix from `layoutVersion`. */
+  readonly large?: boolean | undefined;
+  /** Optional callback when the user clicks the passive preview shield outside corner controls. */
+  readonly onShieldClick?: (() => void) | undefined;
   /** The picture's corner controls, drawn in the card or, over the webview, in the layer above it. */
   readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode;
   readonly fallback: ReactNode;
 }) {
   const { runtimeTabId, overlay } = props.hosted;
   const [element, setElement] = useState<HTMLDivElement | null>(null);
+  const [overlayElement, setOverlayElement] = useState<HTMLDivElement | null>(null);
   const inView = useFullyInView(element);
   const [presented, setPresented] = useState(false);
   const rect = useBrowserSurfaceStore((state) => (presented ? (state.byTabId[runtimeTabId]?.rect ?? null) : null));
   const covered = presented && rect !== null;
+  const controller = overlay?.controller ?? "none";
+  const isLarge = props.large ?? props.layoutVersion.endsWith("|large");
+  const shieldActive = !isLarge || controller !== "human";
+  // ratchet-allow react-effect-hooks -- attaches a non-passive wheel listener on the portal overlay so scrolling over a passive preview never scrolls the live webview and forwards deltas to the sidebar stack
+  useEffect(() => {
+    if (!overlayElement || !shieldActive) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      element?.closest(`[${AGENT_CARDS_SCROLL_ATTRIBUTE}]`)?.scrollBy({ left: event.deltaX, top: event.deltaY });
+    };
+    overlayElement.addEventListener("wheel", onWheel, { passive: false });
+    return () => overlayElement.removeEventListener("wheel", onWheel);
+  }, [overlayElement, element, shieldActive]);
+  const handleShieldClick = () => {
+    if (props.onShieldClick) {
+      props.onShieldClick();
+      return;
+    }
+    if (!isLarge) {
+      const expandButton = overlayElement?.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+      if (expandButton) {
+        expandButton.click();
+        return;
+      }
+    }
+    element?.closest<HTMLElement>("article")?.focus();
+  };
   return (
     <>
       <div ref={setElement} data-native-browser-picture={covered ? "shown" : "fallback"} className="relative size-full">
@@ -93,13 +126,37 @@ export function NativeBrowserPicture(props: {
       {covered
         ? createPortal(
             <div
+              ref={setOverlayElement}
               data-agent-card-overlay=""
               className="group/card pointer-events-none fixed overflow-hidden"
-              // The layer sits outside the stack, so the wheel over its controls scrolls the stack.
-              onWheel={(event) => element?.closest(`[${AGENT_CARDS_SCROLL_ATTRIBUTE}]`)?.scrollBy({ left: event.deltaX, top: event.deltaY })}
+              onWheel={
+                shieldActive
+                  ? undefined
+                  : (event) => element?.closest(`[${AGENT_CARDS_SCROLL_ATTRIBUTE}]`)?.scrollBy({ left: event.deltaX, top: event.deltaY })
+              }
               style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: OVERLAY_Z_INDEX, borderRadius: SCREEN_RADIUS_PX }}
             >
-              <BrowserAgentCursorOverlay threadId={props.hosted.threadId} tabId={props.hosted.tabId} runtimeTabId={runtimeTabId} controller={overlay?.controller ?? "none"} />
+              {shieldActive ? (
+                <div
+                  data-agent-card-shield=""
+                  aria-hidden="true"
+                  className="pointer-events-auto absolute inset-0 bg-transparent"
+                  onPointerDown={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    handleShieldClick();
+                  }}
+                />
+              ) : null}
+              <BrowserAgentCursorOverlay threadId={props.hosted.threadId} tabId={props.hosted.tabId} runtimeTabId={runtimeTabId} controller={controller} />
               {props.controls({ overWebview: true })}
             </div>,
             // v1 portals to <body>; GOAT 2 scopes v1 CSS to [data-v1], and this root makes no stacking context, so the

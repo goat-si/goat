@@ -2723,6 +2723,9 @@ impl Host {
                     && t.bundle_id
                         .as_deref()
                         .is_none_or(|b| McpHost::redact_text(self, b) == b)
+                    && t.tab_id
+                        .as_deref()
+                        .is_none_or(|id| McpHost::redact_text(self, id) == id)
             })
             .collect();
         let calls: Vec<_> = calls

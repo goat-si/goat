@@ -94,6 +94,10 @@ function markShown(runtimeTabIds: ReadonlyArray<string>): void {
 function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
   // A closed tab's person hold ends whether or not this window showed it (a hold can come from another window, personHold.ts).
   releasePersonHolds(runtimeTabIds);
+  for (const tabId of runtimeTabIds) {
+    agentOwnedTabs.delete(tabId);
+    useAgentBrowserSessions.getState().close(tabId);
+  }
   const { shown } = useShownBrowserTabs.getState();
   if (!runtimeTabIds.some((tabId) => shown.has(tabId))) return;
   const next = new Set(shown);
@@ -102,8 +106,6 @@ function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
     next.delete(tabId);
     requests.delete(tabId);
     hibernated.delete(tabId);
-    agentOwnedTabs.delete(tabId);
-    useAgentBrowserSessions.getState().close(tabId);
     forgetWebviewDocumentScroll(tabId);
     forgetHibernatedTabDefaults(tabId);
   }
@@ -185,6 +187,8 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
   const store = useRightPanelStore.getState();
   const surfaces = selectThreadRightPanelState(store.byThreadKey, panelRef);
   if (request.action === "close") {
+    agentOwnedTabs.delete(runtimeTabId);
+    useAgentBrowserSessions.getState().close(runtimeTabId);
     const surface = surfaces.surfaces.find((each) => each.kind === "preview" && each.resourceId === request.tabId);
     if (surface) closeWithoutReopenRecord(() => store.closeSurface(panelRef, surface.id));
     return;
@@ -341,6 +345,9 @@ function useBrowserHostLifetime(): void {
       const projected = projectDesktopState(state);
       notePersonInput(entry.threadRef.threadId, runtimeTabId, projected.controller);
       applyPreviewDesktopState(entry.threadRef, entry.tab.tabId, projected);
+      if (projected.navStatus._tag !== "Idle") {
+        useAgentBrowserSessions.getState().updateUrl(runtimeTabId, projected.navStatus.url, projected.navStatus.title);
+      }
     });
     // The chords the desktop forwards out of a focused page: the preview ones plus v1's layout chords from the person's
     // keybindings, Cmd+Shift+T only while a closed tab can come back (forwardedShortcuts.ts).

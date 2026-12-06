@@ -510,6 +510,8 @@ pub(super) struct Bindings {
     refs: std::collections::HashMap<String, StoredRef>,
     /// Tab targetRefs minted this turn ([super::tabs]).
     pub(super) tabs: std::collections::HashMap<String, super::tabs::StoredTab>,
+    /// Maps minted tab targetRef id -> desktop tabId for `ScreenTargetLabel.tab_id` attribution.
+    tab_ids: std::collections::HashMap<String, String>,
     /// Cursor targets touched in the active turn for cell settlement and run cancellation cleanup.
     pub(super) cursor_targets: Vec<crate::cursor::ScreenTargetRef>,
 }
@@ -1487,6 +1489,7 @@ impl ScreenChild {
                     table.turn = turn_id.into();
                     table.refs.clear();
                     table.tabs.clear();
+                    table.tab_ids.clear();
                     std::mem::take(&mut table.cursor_targets)
                 } else {
                     Vec::new()
@@ -2211,7 +2214,10 @@ impl ScreenChild {
                                     let tab_url = body
                                         .get("result")
                                         .and_then(|r| r.get("v"))
-                                        .and_then(|v| v.get("url"))
+                                        .and_then(|v| {
+                                            v.get("url")
+                                                .or_else(|| v.get("tab").and_then(|t| t.get("url")))
+                                        })
                                         .and_then(Value::as_str)
                                         .or_else(|| body.get("url").and_then(Value::as_str))
                                         .or_else(|| {
@@ -2222,10 +2228,46 @@ impl ScreenChild {
                                                 .and_then(|a| a.get("url"))
                                                 .and_then(Value::as_str)
                                         });
+                                    let reply_tab_id = body
+                                        .get("result")
+                                        .and_then(|r| r.get("v"))
+                                        .and_then(|v| {
+                                            v.get("tab")
+                                                .and_then(|t| t.get("tabId"))
+                                                .or_else(|| v.get("tabId"))
+                                        })
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned);
+                                    if body.get("error").is_none()
+                                        && let (Some(minted_id), Some(tid)) = (
+                                            body.get("result")
+                                                .and_then(|r| r.get("v"))
+                                                .and_then(|v| v.get("targetRef"))
+                                                .and_then(|t| t.get("id"))
+                                                .and_then(Value::as_str),
+                                            reply_tab_id.as_deref(),
+                                        )
+                                    {
+                                        bindings
+                                            .lock()
+                                            .unwrap()
+                                            .tab_ids
+                                            .insert(minted_id.to_owned(), tid.to_owned());
+                                    }
+                                    let tab_id = reply_tab_id.or_else(|| {
+                                        let target_id = frame
+                                            .get("targetRef")
+                                            .and_then(|t| t.get("id"))
+                                            .and_then(Value::as_str)?;
+                                        bindings.lock().unwrap().tab_ids.get(target_id).cloned()
+                                    });
                                     if body.get("error").is_none()
                                         && let Some(url) = tab_url
                                     {
-                                        actions.lock().unwrap().note_tab_url(url);
+                                        actions
+                                            .lock()
+                                            .unwrap()
+                                            .note_tab_url(url, tab_id.as_deref());
                                     }
                                     let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
                                     reply

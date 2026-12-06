@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from "@goat2/contracts-rs";
-import { extractBrowserTabIdFromCursorTargetId, isBrowserTabCursorTargetId } from "../../../../host/agentCursor.ts";
+import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isBrowserTabCursorTargetId } from "../../../../host/agentCursor.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { deriveThread, emptyState, type HostState } from "../../../../host/store.ts";
 import { changedCardKeys, isPublishedReplacement } from "../../../../host/cardRevisions.ts";
@@ -8,12 +8,60 @@ import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { screenCellImagesByToolItem } from "../timeline/screenCellThumbnails.tsx";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
-import { type AgentBrowserSession, useAgentBrowserSessions } from "./agentBrowserSessions.ts";
+import {
+  type AgentBrowserSession,
+  isAgentBrowserTabClosed,
+  useAgentBrowserSessions,
+} from "./agentBrowserSessions.ts";
 
 const SCREEN_TOOL = /(?:^|__)goat_screen_run$/i;
 const RECENT_MS = 60_000;
 const EMPTY_SNAPSHOT = { state: emptyState(), connection: "closed" as const, fromCache: false, outbox: [], demo: null };
 const EMPTY_SESSIONS: Readonly<Record<string, AgentBrowserSession>> = {};
+const EMPTY_CLOSED_TABS: Readonly<Record<string, true>> = {};
+const REGISTRABLE_TLDS = new Set([
+  "com", "org", "net", "io", "dev", "app", "ai", "co", "me", "xyz",
+  "info", "edu", "gov", "de", "fr", "nl", "ch", "se", "no", "fi", "dk",
+  "it", "es", "pl", "cz", "ca", "us", "eu",
+]);
+
+/** Extracts a concise display hostname for a live browser tab URL (stripping leading `www.`). */
+export function displayBrowserTarget(rawUrl: string | null): string {
+  if (!rawUrl) return "Browser";
+  try {
+    const host = new URL(rawUrl).hostname.replace(/\.$/, "").toLowerCase();
+    if (!host) return rawUrl;
+    if (host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "::1" || host === "[::1]") {
+      return "localhost";
+    }
+    return host.replace(/^www\./, "") || host;
+  } catch {
+    return rawUrl;
+  }
+}
+
+/** Normalizes a URL or domain label to a comparable registrable domain (matching host `note_tab_url`). */
+export function normalizeBrowserDomain(labelOrUrl: string | null | undefined): string | null {
+  if (!labelOrUrl) return null;
+  const trimmed = labelOrUrl.trim();
+  if (!trimmed) return null;
+  let host = trimmed;
+  try {
+    host = new URL(trimmed).hostname || trimmed;
+  } catch {
+    /* Already a bare hostname/domain label. */
+  }
+  const clean = host.replace(/\.$/, "").toLowerCase().replace(/^www\./, "");
+  if (clean === "localhost" || clean.endsWith(".localhost") || clean === "127.0.0.1" || clean === "::1" || clean === "[::1]") {
+    return "localhost";
+  }
+  const parts = clean.split(".").filter(Boolean);
+  const tld = parts.at(-1);
+  if (parts.length >= 2 && tld && REGISTRABLE_TLDS.has(tld)) {
+    return `${parts[parts.length - 2]}.${tld}`;
+  }
+  return clean;
+}
 const noopSubscribe = () => () => {};
 const readEmptySnapshot = () => EMPTY_SNAPSHOT;
 
@@ -148,9 +196,14 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
     ) => {
       if ((target.kind !== "app" && target.kind !== "tab") || !target.label) return;
       let resolvedBundleId = target.bundleId;
+      const rawTabId = tabId ?? target.tabId;
+      let resolvedTabId =
+        target.kind === "tab" && rawTabId
+          ? (extractRuntimeTabId(rawTabId) ?? rawTabId)
+          : undefined;
       let mergedPrevious: PreviewCard | undefined;
       if (target.kind === "app") {
-        const labelOnlyId = JSON.stringify([card.id, card.activeRunId, "app", target.label, tabId ?? ""]);
+        const labelOnlyId = JSON.stringify([card.id, card.activeRunId, "app", target.label, ""]);
         if (resolvedBundleId) {
           const withoutBundle = result.get(labelOnlyId);
           if (withoutBundle && !withoutBundle.bundleId) {
@@ -171,12 +224,46 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
             mergedPrevious = existingWithBundle;
           }
         }
+      } else {
+        const normalizedDomain = normalizeBrowserDomain(target.label);
+        if (resolvedTabId) {
+          const domainOnlyMatches = [...result.values()].filter(
+            (entry) =>
+              entry.threadId === card.id &&
+              entry.runId === runId &&
+              entry.kind === "browser" &&
+              !entry.tabId &&
+              normalizedDomain !== null &&
+              normalizeBrowserDomain(entry.target) === normalizedDomain,
+          );
+          if (domainOnlyMatches.length === 1 && domainOnlyMatches[0]) {
+            mergedPrevious = domainOnlyMatches[0];
+            result.delete(domainOnlyMatches[0].id);
+          }
+        } else if (normalizedDomain !== null) {
+          const existingWithTabId = [...result.values()].filter(
+            (entry) =>
+              entry.threadId === card.id &&
+              entry.runId === runId &&
+              entry.kind === "browser" &&
+              entry.tabId !== undefined &&
+              normalizeBrowserDomain(entry.target) === normalizedDomain,
+          );
+          if (existingWithTabId.length === 1 && existingWithTabId[0]) {
+            resolvedTabId = existingWithTabId[0].tabId;
+            mergedPrevious = existingWithTabId[0];
+          }
+        }
       }
-      const id = JSON.stringify([card.id, card.activeRunId, target.kind, resolvedBundleId ?? target.label, tabId ?? ""]);
+      const id =
+        target.kind === "tab" && resolvedTabId
+          ? JSON.stringify([card.id, card.activeRunId, "tab", resolvedTabId])
+          : JSON.stringify([card.id, card.activeRunId, target.kind, resolvedBundleId ?? target.label, resolvedTabId ?? ""]);
       const previous = result.get(id) ?? mergedPrevious;
       const fallbackImage =
         image ??
         previous?.imageRef ??
+        (resolvedTabId ? latestImages.get(JSON.stringify(["tab-id", resolvedTabId])) : undefined) ??
         latestImages.get(JSON.stringify([target.kind, resolvedBundleId ?? target.label])) ??
         latestImages.get(JSON.stringify([target.kind, target.label]));
       const effectiveStatus: PreviewCard["status"] = openHandoff
@@ -194,7 +281,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         runId,
         ...(resolvedBundleId ? { bundleId: resolvedBundleId } : {}),
         ...(fallbackImage ? { imageRef: fallbackImage } : {}),
-        ...(tabId ? { tabId } : previous?.tabId ? { tabId: previous.tabId } : {}),
+        ...(resolvedTabId ? { tabId: resolvedTabId } : previous?.tabId ? { tabId: previous.tabId } : {}),
         ...(handoffReason ? { handoffReason } : {}),
       });
     };
@@ -208,12 +295,16 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       const image = targetList.length === 1 ? images.get(item.id)?.images.at(-1) : undefined;
       for (const target of targetList) {
         if (image) {
+          if (target.kind === "tab" && target.tabId) {
+            const normTab = extractRuntimeTabId(target.tabId) ?? target.tabId;
+            latestImages.set(JSON.stringify(["tab-id", normTab]), image);
+          }
           latestImages.set(JSON.stringify([target.kind, target.bundleId ?? target.label]), image);
           latestImages.set(JSON.stringify([target.kind, target.label]), image);
         }
         // Completed cells retain a dimmed post-step preview ("stopped" unless waiting on handoff)
         // rather than falsely claiming the agent is still "working" on that surface.
-        if (Number.isFinite(age) && age >= 0 && age <= RECENT_MS) add(target, image, undefined, "stopped");
+        if (Number.isFinite(age) && age >= 0 && age <= RECENT_MS) add(target, image, target.tabId, "stopped");
       }
     }
     const unresolvedRunningIds: string[] = [];
@@ -224,9 +315,12 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       for (const target of identified) {
         add(
           target,
-          latestImages.get(JSON.stringify([target.kind, target.bundleId ?? target.label])) ??
+          (target.kind === "tab" && target.tabId
+            ? latestImages.get(JSON.stringify(["tab-id", extractRuntimeTabId(target.tabId) ?? target.tabId]))
+            : undefined) ??
+            latestImages.get(JSON.stringify([target.kind, target.bundleId ?? target.label])) ??
             latestImages.get(JSON.stringify([target.kind, target.label])),
-          undefined,
+          target.tabId,
           "working",
         );
       }
@@ -272,15 +366,21 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       if (!tabId) continue;
       const parts = cursor.label?.replace(/^GOAT\s*[·—-]\s*/i, "").split(/\s*·\s*/);
       const label = parts && parts.length > 1 ? parts[0] : undefined;
+      const normalizedCursorLabel = normalizeBrowserDomain(label);
       const browserCards = [...result.values()].filter((entry) => entry.threadId === card.id && entry.kind === "browser");
-      const byLabel = label ? browserCards.filter((entry) => entry.target === label) : [];
+      const byTabId = browserCards.filter((entry) => entry.tabId === tabId);
+      const byLabel = normalizedCursorLabel
+        ? browserCards.filter((entry) => !entry.tabId && normalizeBrowserDomain(entry.target) === normalizedCursorLabel)
+        : [];
       const singleBrowserCard = browserCards.length === 1 ? browserCards[0] : undefined;
       const matched =
-        byLabel.length === 1
-          ? byLabel
-          : singleBrowserCard && !singleBrowserCard.tabId && (!label || !label.includes("."))
-            ? [singleBrowserCard]
-            : [];
+        byTabId.length === 1
+          ? byTabId
+          : byLabel.length === 1
+            ? byLabel
+            : singleBrowserCard && !singleBrowserCard.tabId && (!label || !label.includes("."))
+              ? [singleBrowserCard]
+              : [];
       const found = matched.length === 1 ? matched[0] : undefined;
       if (found) {
         result.set(found.id, {
@@ -343,6 +443,7 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   const active = useSyncExternalStore(subscribe, trackPreviewExpiry ? readActive : readNoActive);
   const [cursors, setCursors] = useState<readonly Cursor[]>([]);
   const sessions = useAgentBrowserSessions((state) => (trackPreviewExpiry ? state.sessions : EMPTY_SESSIONS));
+  const closedTabs = useAgentBrowserSessions((state) => (trackPreviewExpiry ? state.closedTabs : EMPTY_CLOSED_TABS));
   const [, tick] = useReducer((n: number) => n + 1, 0);
   const activeIds = useSyncExternalStore(subscribe, () => readActive().ids);
   const activeRuns = useSyncExternalStore(subscribe, () => readActive().runs);
@@ -390,27 +491,50 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
     const timer = Number.isFinite(expiry) ? window.setTimeout(tick, Math.max(1, expiry - Date.now())) : null;
     return () => { if (timer !== null) window.clearTimeout(timer); };
   }, [client, activeRuns, expiry]);
-  const cards = trackPreviewExpiry ? collectComputerUseSessions(active.state, cursors, now) : [];
+  const cards = trackPreviewExpiry
+    ? collectComputerUseSessions(active.state, cursors, now).filter(
+        (card) => !(card.kind === "browser" && card.tabId && isAgentBrowserTabClosed(closedTabs, card.threadId, card.tabId)),
+      )
+    : [];
   if (trackPreviewExpiry) {
+    const eligibleSessions: Array<{ readonly session: AgentBrowserSession; readonly thread: Card; readonly target: string; readonly domain: string | null }> = [];
     for (const session of Object.values(sessions)) {
       if (session.environmentId !== GOAT2_ENVIRONMENT_ID || threadKeyParts(session.threadId)) continue;
       const thread = active.state.cards[session.threadId];
       if (!thread?.activeRunId || thread.archivedAt !== null || thread.fenced || thread.machine) continue;
-      let target = session.url || "Browser";
-      try {
-        target = new URL(target).hostname || target;
-      } catch {
-        /* Keep the supplied label. */
-      }
-      const existing = cards.find(
+      const target = displayBrowserTarget(session.url);
+      eligibleSessions.push({ session, thread, target, domain: normalizeBrowserDomain(session.url ?? target) });
+    }
+    for (const { session, thread, target, domain } of eligibleSessions) {
+      const sameDomainCount =
+        domain === null
+          ? 0
+          : eligibleSessions.filter((entry) => entry.session.threadId === session.threadId && entry.domain === domain).length;
+      const existingByTabId = cards.find(
         (card) =>
           card.threadId === session.threadId &&
           card.kind === "browser" &&
           (card.tabId === session.tabId || card.tabId === session.runtimeTabId),
       );
+      const existingByUniqueDomain =
+        !existingByTabId && domain !== null && sameDomainCount === 1
+          ? cards.find(
+              (card) =>
+                card.threadId === session.threadId &&
+                card.kind === "browser" &&
+                !card.tabId &&
+                normalizeBrowserDomain(card.target) === domain,
+            )
+          : undefined;
+      const existing = existingByTabId ?? existingByUniqueDomain;
       if (existing) {
         const index = cards.indexOf(existing);
-        cards[index] = { ...existing, tabId: session.tabId };
+        cards[index] = {
+          ...existing,
+          target: session.url ? target : existing.target,
+          tabId: session.tabId,
+          status: existing.status === "waiting" ? "waiting" : "working",
+        };
       } else {
         cards.push({
           id: JSON.stringify([session.threadId, "tab", session.runtimeTabId]),
@@ -422,9 +546,22 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
           tabId: session.tabId,
         });
       }
-      // Once a live browser session exists for this thread, suppress any unresolved fallback placeholder.
+      // Suppress redundant domain-only screen_run browser cards matching an unambiguous live tab,
+      // and suppress any unresolved fallback placeholder once a live browser session exists.
       for (let i = cards.length - 1; i >= 0; i -= 1) {
-        if (cards[i]?.threadId === session.threadId && cards[i]?.kind === "unresolved") {
+        const candidate = cards[i];
+        if (!candidate || candidate.threadId !== session.threadId) continue;
+        if (candidate.kind === "unresolved") {
+          cards.splice(i, 1);
+          continue;
+        }
+        if (
+          candidate.kind === "browser" &&
+          !candidate.tabId &&
+          domain !== null &&
+          sameDomainCount === 1 &&
+          normalizeBrowserDomain(candidate.target) === domain
+        ) {
           cards.splice(i, 1);
         }
       }

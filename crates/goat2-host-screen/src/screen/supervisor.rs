@@ -296,17 +296,19 @@ mod tests {
         // map raw IPs -> "web page", and ignore non-HTTP schemes (GOAT 1 siteSubject parity).
         actions.note_tab_url(
             "https://user:secret@preview-token-123.user.example.com:8443/private/path?token=abc#h",
+            None,
         );
-        actions.note_tab_url("http://docs.example.com/other");
-        actions.note_tab_url("http://127.0.0.1:3000/secret");
-        actions.note_tab_url("https://192.168.1.50/admin");
-        actions.note_tab_url("file:///etc/passwd");
-        actions.note_tab_url("javascript:alert(1)");
-        actions.note_tab_url("data:text/html,hi");
+        actions.note_tab_url("http://docs.example.com/other", None);
+        actions.note_tab_url("http://127.0.0.1:3000/secret", None);
+        actions.note_tab_url("https://192.168.1.50/admin", None);
+        actions.note_tab_url("file:///etc/passwd", None);
+        actions.note_tab_url("javascript:alert(1)", None);
+        actions.note_tab_url("data:text/html,hi", None);
         assert_eq!(actions.targets.len(), 3);
         assert_eq!(actions.targets[0].kind, "tab");
         assert_eq!(actions.targets[0].label, "example.com");
         assert_eq!(actions.targets[0].bundle_id, None);
+        assert_eq!(actions.targets[0].tab_id, None);
         assert_eq!(actions.targets[1].label, "localhost");
         assert_eq!(actions.targets[2].label, "web page");
 
@@ -322,6 +324,21 @@ mod tests {
             actions.targets[3].bundle_id.as_deref(),
             Some("com.apple.Long")
         );
+        assert_eq!(actions.targets[3].tab_id, None);
+    }
+
+    #[test]
+    fn note_tab_url_attaches_clean_tab_id_and_updates_same_tab_in_place() {
+        let mut actions = super::CellActions::default();
+        let runtime_id = r#"["goat2-local","thread-1",null,"tab-uuid-1"]"#;
+        actions.note_tab_url("https://example.com/", Some(runtime_id));
+        actions.note_tab_url("https://www.naver.com/search", Some("tab-uuid-1"));
+        actions.note_tab_url("https://docs.example.com/", Some("tab-uuid-2"));
+        assert_eq!(actions.targets.len(), 2);
+        assert_eq!(actions.targets[0].label, "naver.com");
+        assert_eq!(actions.targets[0].tab_id.as_deref(), Some("tab-uuid-1"));
+        assert_eq!(actions.targets[1].label, "example.com");
+        assert_eq!(actions.targets[1].tab_id.as_deref(), Some("tab-uuid-2"));
     }
 
     #[tokio::test]
@@ -1216,6 +1233,31 @@ fn clean_bundle_id(raw: Option<&str>) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+fn clean_tab_id(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        serde_json::from_str::<serde_json::Value>(trimmed)
+            .ok()
+            .and_then(|v| {
+                let arr = v.as_array()?;
+                if arr.len() != 4 {
+                    return None;
+                }
+                let env_ok = arr[0].as_str().is_some_and(|s| !s.trim().is_empty());
+                let thread_ok = arr[1].as_str().is_some_and(|s| !s.trim().is_empty());
+                let epoch_ok = arr[2].is_null() || arr[2].is_string();
+                let tab = arr[3].as_str()?.trim();
+                (env_ok && thread_ok && epoch_ok && !tab.is_empty()).then(|| tab.to_owned())
+            })?
+    } else {
+        trimmed.to_owned()
+    };
+    clean_bundle_id(Some(&candidate))
+}
+
 impl CellActions {
     fn push_step(&mut self, verb: &'static str) {
         self.action_count = self.action_count.saturating_add(1);
@@ -1342,6 +1384,7 @@ impl CellActions {
             kind: "app".to_owned(),
             label,
             bundle_id,
+            tab_id: None,
             extra: std::collections::BTreeMap::new(),
         });
     }
@@ -1349,7 +1392,9 @@ impl CellActions {
     /// Record a privacy-narrow site label for an `http://` or `https://` tab URL matching GOAT 1
     /// `siteSubject`: registrable domain only (no per-user subdomains/preview tokens), `"localhost"`
     /// for loopback hosts, and `"web page"` for raw IP addresses or single-label intranet hosts.
-    pub(super) fn note_tab_url(&mut self, raw_url: &str) {
+    /// When `raw_tab_id` identifies a bound tab, updates that tab's target label in place so a
+    /// single tab navigating across domains stays 1:1 with one target entry.
+    pub(super) fn note_tab_url(&mut self, raw_url: &str, raw_tab_id: Option<&str>) {
         let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
             return;
         };
@@ -1389,11 +1434,19 @@ impl CellActions {
         let Some(label) = goat2_contracts::validate_safe_cell_title_str(Some(&label)) else {
             return;
         };
-        if self
-            .targets
-            .iter()
-            .any(|t| t.kind == "tab" && t.label == label && t.bundle_id.is_none())
-        {
+        let tab_id = clean_tab_id(raw_tab_id);
+        if let Some(ref id) = tab_id {
+            if let Some(existing) = self
+                .targets
+                .iter_mut()
+                .find(|t| t.kind == "tab" && t.tab_id.as_deref() == Some(id.as_str()))
+            {
+                existing.label = label;
+                return;
+            }
+        } else if self.targets.iter().any(|t| {
+            t.kind == "tab" && t.label == label && t.bundle_id.is_none() && t.tab_id.is_none()
+        }) {
             return;
         }
         if self.targets.len() >= MAX_CELL_TARGETS {
@@ -1403,6 +1456,7 @@ impl CellActions {
             kind: "tab".to_owned(),
             label,
             bundle_id: None,
+            tab_id,
             extra: std::collections::BTreeMap::new(),
         });
     }

@@ -311,7 +311,7 @@ pub struct CodeRunInnerCall {
 }
 
 /// Safe bound target display label for a `goat_screen_run` cell (GOAT 1 `ScreenTargetLabel`
-/// parity): desktop app name + optional bundle id, or browser tab hostname only.
+/// parity): desktop app name + optional bundle id, or browser tab hostname + optional tab id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenTargetLabel {
@@ -325,6 +325,14 @@ pub struct ScreenTargetLabel {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub bundle_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub tab_id: Option<String>,
     /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
     #[serde(flatten)]
     #[ts(skip)]
@@ -781,7 +789,7 @@ mod keys {
         "errorCode",
         "parallel",
     ];
-    pub const SCREEN_TARGET: &[&str] = &["kind", "label", "bundleId"];
+    pub const SCREEN_TARGET: &[&str] = &["kind", "label", "bundleId", "tabId"];
     pub const SCREEN_RUN: &[&str] = &[
         "cellId",
         "title",
@@ -1002,6 +1010,7 @@ mod tests {
             kind: "app".into(),
             label: "Calculator".into(),
             bundle_id: Some("com.apple.calculator".into()),
+            tab_id: Some("tab-1".into()),
             extra: BTreeMap::new(),
         };
         let screen_run = ScreenRunMeta {
