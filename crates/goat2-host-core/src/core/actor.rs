@@ -6102,7 +6102,7 @@ impl Actor {
                     return;
                 }
             } else if !self.stale_session_restartable() {
-                self.begin_run(permit, pending_ref).await;
+                Box::pin(self.begin_run(permit, pending_ref)).await;
                 return;
             } else {
                 // PRD providers P9: the reused session runs a program that changed since it started
@@ -6773,7 +6773,7 @@ impl Actor {
                     .inner
                     .memory_withdrawals
                     .session_started(&self.id, pgen);
-                self.begin_run(permit, Some(handle.engine_ref)).await;
+                Box::pin(self.begin_run(permit, Some(handle.engine_ref))).await;
                 // P0-01.8: a memory-off or ceiling change that committed while this session was
                 // starting found no session here to withdraw from. A run on a withdrawn session
                 // stops it above; one still live withdraws now.
@@ -8355,8 +8355,9 @@ impl Actor {
                     steers: RunSteers::default(),
                     digest_capture: Box::default(),
                 });
-                self.finish_run(RunOutcome::KnownUnknown, Some(reason))
-                    .await;
+                // Keep finish_run's large state out of the reused-session start future: this
+                // path is nested inside the actor handler on the worker's stack.
+                Box::pin(self.finish_run(RunOutcome::KnownUnknown, Some(reason))).await;
                 if stopped_by_person {
                     self.set_held(true);
                 }
@@ -9621,7 +9622,7 @@ impl Actor {
 
     /// End the active run: `run.finished`, engine requests closed, checkpoint, child report.
     async fn finish_run(&mut self, outcome: RunOutcome, reason: Option<String>) {
-        self.finish_run_inner(outcome, reason, true).await;
+        Box::pin(self.finish_run_inner(outcome, reason, true)).await;
     }
 
     async fn finish_run_inner(
