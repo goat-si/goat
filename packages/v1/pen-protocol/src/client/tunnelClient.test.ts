@@ -390,4 +390,153 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
     // Ensure hex helper import stays exercised cleanly.
     expect(fromHex("00")).toEqual(new Uint8Array([0]));
   });
+
+  it("aborts connectTunnelWithTicket mid-connect via AbortSignal, closing socket and cancelling timers", async () => {
+    const clock = new ManualClock(1000);
+    const controller = new AbortController();
+    const sock = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
+    let resolveFactory!: () => void;
+    const factoryStarted = new Promise<void>((resolve) => {
+      resolveFactory = resolve;
+    });
+
+    const connectPromise = connectTunnelWithTicket({
+      relay: "wss://relay.trygoat.ai",
+      nodeId: NODE_ID,
+      entitlementToken: "secret.jwt.token",
+      fetch: makeFakeFetch(200, {
+        ticket: SAMPLE_TICKET,
+        expiresAtMs: 1_765_000_030_000,
+        tunnelPath: "/v2/tunnel/" + NODE_ID,
+      }),
+      factory: () => {
+        resolveFactory();
+        return sock;
+      },
+      clock,
+      signal: controller.signal,
+    });
+
+    await factoryStarted;
+    expect(sock.readyState).toBe(0);
+
+    controller.abort();
+    await expect(connectPromise).rejects.toMatchObject({ code: "dial-abandoned" });
+    expect(sock.readyState).toBe(3);
+    expect(clock.pending()).toBe(0);
+
+    // A late socket open event after abort must not revive timers.
+    sock.emitOpen();
+    expect(clock.pending()).toBe(0);
+  });
+
+  it("rejects dialTunnel with dial-timeout and closes socket when WebSocket stalls past dial timeout", async () => {
+    const clock = new ManualClock(5000);
+    const sock = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
+
+    const dialPromise = dialTunnel({
+      relay: "wss://relay.trygoat.ai",
+      nodeId: NODE_ID,
+      ticket: SAMPLE_TICKET,
+      factory: () => sock,
+      clock,
+    });
+
+    clock.advance(TUNNEL_LIMITS.dialMs);
+    await expect(dialPromise).rejects.toMatchObject({ code: "dial-timeout", closeCode: 4408 });
+    expect(sock.readyState).toBe(3);
+    expect(clock.pending()).toBe(0);
+
+    // Custom dialTimeoutMs is respected and pre-aborted signal rejects without invoking factory.
+    const sock2 = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
+    const customPromise = dialTunnel({
+      relay: "wss://relay.trygoat.ai",
+      nodeId: NODE_ID,
+      ticket: SAMPLE_TICKET,
+      factory: () => sock2,
+      clock,
+      dialTimeoutMs: 2500,
+    });
+    clock.advance(2500);
+    await expect(customPromise).rejects.toMatchObject({ code: "dial-timeout", closeCode: 4408 });
+    expect(sock2.readyState).toBe(3);
+    expect(clock.pending()).toBe(0);
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let preAbortedFactoryCalled = false;
+    await expect(
+      dialTunnel({
+        relay: "wss://relay.trygoat.ai",
+        nodeId: NODE_ID,
+        ticket: SAMPLE_TICKET,
+        factory: () => {
+          preAbortedFactoryCalled = true;
+          return new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
+        },
+        clock,
+        signal: preAborted.signal,
+      }),
+    ).rejects.toMatchObject({ code: "dial-abandoned" });
+    expect(preAbortedFactoryCalled).toBe(false);
+    expect(clock.pending()).toBe(0);
+
+    // Aborting signal AFTER open must not close the established tunnel.
+    const postOpenAbort = new AbortController();
+    const sock3 = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
+    const openPromise = dialTunnel({
+      relay: "wss://relay.trygoat.ai",
+      nodeId: NODE_ID,
+      ticket: SAMPLE_TICKET,
+      factory: () => {
+        queueMicrotask(() => sock3.emitOpen());
+        return sock3;
+      },
+      clock,
+      signal: postOpenAbort.signal,
+    });
+    const openTunnel = await openPromise;
+    postOpenAbort.abort();
+    expect(sock3.readyState).toBe(1);
+    openTunnel.close(1000);
+    expect(clock.pending()).toBe(0);
+  });
+
+  it("openSession does not leak a stream slot or send FrameOpen when startInitiator throws", async () => {
+    const clock = new ManualClock(10_000);
+    const rng = seededRandom(99);
+    const clientStatic = generateX25519(rng.bytes);
+    const sock = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
+
+    const tunnel = await dialTunnel({
+      relay: "wss://relay.trygoat.ai",
+      nodeId: NODE_ID,
+      ticket: SAMPLE_TICKET,
+      factory: () => {
+        queueMicrotask(() => sock.emitOpen());
+        return sock;
+      },
+      clock,
+    });
+
+    const invalidServerNoisePub = new Uint8Array(16);
+    await expect(
+      tunnel.openSession({
+        kind: Kind.Session,
+        serverNoisePub: invalidServerNoisePub,
+        localStatic: clientStatic,
+        payload: { v: 1, stream: "service", name: "goat" },
+        random: rng.bytes,
+      }),
+    ).rejects.toBeInstanceOf(PenError);
+
+    expect(tunnel.activeStreams).toBe(0);
+    const sentOpenFrames = sock.sent.filter((item) => {
+      if (typeof item === "string") return false;
+      const frame = decodeFrame(item);
+      return frame !== null && frame.type === FrameType.Open;
+    });
+    expect(sentOpenFrames).toHaveLength(0);
+    tunnel.close(1000);
+  });
 });

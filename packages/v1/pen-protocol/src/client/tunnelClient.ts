@@ -29,6 +29,7 @@ export const TUNNEL_LIMITS = Object.freeze({
   /** Largest Noise record payload that fits inside one tunnel FrameData (1 MiB - 5B mux header). */
   maxFramePayload: 1024 * 1024 - WireLimits.FRAME_HEADER,
   ackEvery: 64 * 1024,
+  dialMs: 15_000,
   pingMs: 30_000,
   handshakeMs: 10_000,
   /** Messages held per logical stream before a receiver attaches. */
@@ -75,6 +76,10 @@ export interface TunnelDialOptions {
   readonly clock: Clock;
   /** Optional `?channel=control` query parameter for control-plane streams (never carries secrets). */
   readonly control?: boolean | undefined;
+  /** Optional abort signal cancelling an in-flight WebSocket dial. */
+  readonly signal?: AbortSignal | undefined;
+  /** Optional dial timeout in milliseconds (defaults to TUNNEL_LIMITS.dialMs = 15_000). */
+  readonly dialTimeoutMs?: number | undefined;
 }
 
 export interface ConnectTunnelWithTicketOptions {
@@ -86,6 +91,7 @@ export interface ConnectTunnelWithTicketOptions {
   readonly clock: Clock;
   readonly control?: boolean | undefined;
   readonly signal?: AbortSignal | undefined;
+  readonly dialTimeoutMs?: number | undefined;
 }
 
 export interface TunnelSessionOptions {
@@ -221,6 +227,15 @@ export function dialTunnel(options: TunnelDialOptions): Promise<PenTunnelClient>
   if (!TICKET_TOKEN_RE.test(ticket)) {
     return Promise.reject(new PenError("ws-ticket-invalid", "invalid ws ticket format"));
   }
+  if (options.signal?.aborted === true) {
+    return Promise.reject(new PenError("dial-abandoned", "the tunnel dial was abandoned"));
+  }
+  const dialTimeoutMs = options.dialTimeoutMs ?? TUNNEL_LIMITS.dialMs;
+  if (!Number.isFinite(dialTimeoutMs) || dialTimeoutMs <= 0) {
+    return Promise.reject(
+      new PenError("dial-timeout", "dialTimeoutMs must be a positive finite number"),
+    );
+  }
   const url =
     wsOrigin +
     "/v2/tunnel/" +
@@ -232,7 +247,14 @@ export function dialTunnel(options: TunnelDialOptions): Promise<PenTunnelClient>
   ];
   const socket = options.factory(url, protocols);
   socket.binaryType = "arraybuffer";
-  const client = new TunnelMux(wsOrigin, options.nodeId, socket, options.clock);
+  const client = new TunnelMux(
+    wsOrigin,
+    options.nodeId,
+    socket,
+    options.clock,
+    dialTimeoutMs,
+    options.signal,
+  );
   return client.opened;
 }
 
@@ -257,6 +279,8 @@ export async function connectTunnelWithTicket(
     factory: options.factory,
     clock: options.clock,
     control: options.control,
+    signal: options.signal,
+    dialTimeoutMs: options.dialTimeoutMs,
   });
 }
 
@@ -279,6 +303,9 @@ class TunnelMux implements PenTunnelClient {
   #acked = 0;
   #nextSid = 0;
   #streams = new Map<number, TunnelStreamLink>();
+  #dialTimer: Timer | undefined;
+  #dialSignal: AbortSignal | undefined;
+  #onDialAbort: (() => void) | undefined;
   #pingTimer: Timer | undefined;
   #recheckTimer: Timer | undefined;
   #stallSince: number | undefined;
@@ -286,7 +313,14 @@ class TunnelMux implements PenTunnelClient {
   #queued: Array<() => void> = [];
   #depth = 0;
 
-  constructor(relay: string, nodeId: string, socket: TunnelSocketLike, clock: Clock) {
+  constructor(
+    relay: string,
+    nodeId: string,
+    socket: TunnelSocketLike,
+    clock: Clock,
+    dialTimeoutMs: number = TUNNEL_LIMITS.dialMs,
+    signal?: AbortSignal,
+  ) {
     this.relay = relay;
     this.nodeId = nodeId;
     this.#socket = socket;
@@ -314,6 +348,37 @@ class TunnelMux implements PenTunnelClient {
         this.#finish(1006, false, () => this.#closeSocket(undefined));
       }),
     );
+
+    if (signal?.aborted === true) {
+      this.close(1000);
+      return;
+    }
+
+    this.#dialTimer = this.#clock.setTimer(dialTimeoutMs, () => {
+      this.#event(() => {
+        if (this.#state !== "connecting") return;
+        this.#finish(
+          4408,
+          true,
+          () => this.#closeSocket(undefined),
+          new PenError("dial-timeout", `the relay tunnel did not open within ${dialTimeoutMs} ms`, {
+            closeCode: 4408,
+          }),
+        );
+      });
+    });
+
+    if (signal !== undefined) {
+      const onAbort = (): void => {
+        this.#event(() => {
+          if (this.#state !== "connecting") return;
+          this.close(1000);
+        });
+      };
+      this.#dialSignal = signal;
+      this.#onDialAbort = onAbort;
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
   }
 
   get protocol(): string {
@@ -353,8 +418,19 @@ class TunnelMux implements PenTunnelClient {
     }
   }
 
+  #clearDialGuards(): void {
+    this.#dialTimer?.cancel();
+    this.#dialTimer = undefined;
+    if (this.#dialSignal !== undefined && this.#onDialAbort !== undefined) {
+      this.#dialSignal.removeEventListener("abort", this.#onDialAbort);
+    }
+    this.#dialSignal = undefined;
+    this.#onDialAbort = undefined;
+  }
+
   #onOpen(): void {
     if (this.#state !== "connecting") return;
+    this.#clearDialGuards();
     this.#state = "open";
     if (typeof this.#socket.extensions === "string" && this.#socket.extensions !== "") {
       this.#rejectOpened(
@@ -471,7 +547,7 @@ class TunnelMux implements PenTunnelClient {
   }
 
   async openSession(options: TunnelSessionOptions): Promise<OpenedTunnelSession> {
-    const link = this.openLink() as TunnelStreamLink;
+    if (this.#state !== "open") throw this.#closedError();
     const initiator = startInitiator({
       kind: options.kind,
       nodeId: this.nodeId,
@@ -482,6 +558,7 @@ class TunnelMux implements PenTunnelClient {
       proto: options.proto ?? GOAT2_NOISE_PROTO,
       random: options.random,
     });
+    const link = this.openLink() as TunnelStreamLink;
     let timer: Timer | undefined;
     try {
       link.send(initiator.message1);
@@ -635,16 +712,21 @@ class TunnelMux implements PenTunnelClient {
     });
   }
 
-  #finish(code: number, local: boolean, closeSocket?: () => void): void {
+  #finish(code: number, local: boolean, closeSocket?: () => void, openError?: PenError): void {
     if (this.#state === "closed") return;
     const wasConnecting = this.#state === "connecting";
     this.#state = "closed";
     this.#closeCode = code;
+    this.#clearDialGuards();
     this.#pingTimer?.cancel();
+    this.#pingTimer = undefined;
     this.#recheckTimer?.cancel();
+    this.#recheckTimer = undefined;
     const error = this.#closedError();
     if (wasConnecting) {
-      this.#rejectOpened(local ? new PenError("dial-abandoned", "the tunnel dial was abandoned") : error);
+      this.#rejectOpened(
+        openError ?? (local ? new PenError("dial-abandoned", "the tunnel dial was abandoned") : error),
+      );
     }
     for (const writer of this.#writers.splice(0)) writer.reject(error);
     const active = Array.from(this.#streams.values());
