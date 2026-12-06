@@ -2301,6 +2301,30 @@ export class FakeHost implements Transport {
         }
         return this.ok({ threadId: t.card.id, stopHeldTurnOutcome: "none" });
       }
+      case "goal_control": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const current = t.card.goal ?? null;
+        if (frame.action === "clear") {
+          const hadGoal = current !== null;
+          const { goal: _g, ...rest } = t.card;
+          t.card = rest;
+          this.append(t, { type: "goal.updated", goal: null });
+          this.touch(t, {});
+          return this.ok({ threadId: t.card.id, goalControl: { cleared: hadGoal } });
+        }
+        if (!current) {
+          return this.fail("not_available", "No goal is set.");
+        }
+        const nextGoal = {
+          ...current,
+          status: frame.action === "pause" ? ("paused" as const) : ("active" as const),
+        };
+        t.card = { ...t.card, goal: nextGoal };
+        this.append(t, { type: "goal.updated", goal: nextGoal });
+        this.touch(t, {});
+        return this.ok({ threadId: t.card.id, goalControl: { goal: nextGoal, cleared: false } });
+      }
       case "stop_agents": {
         // Like the contract's decoder: each agent once (a child by threadId, a native subagent by driver + subagentId).
         const keys = frame.targets.map((t) => (t.kind === "thread" ? `t:${t.threadId}` : `n:${t.driver}:${t.subagentId}`));

@@ -1,0 +1,7 @@
+{
+  "action": "pause",
+  "clientRequestId": "example",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "goal_control"
+}

@@ -124,6 +124,7 @@ vi.mock("../../state/threads", () => ({
   threadEnvironment: {
     interruptTurn: {},
     startTurn: {},
+    goalControl: {},
     unsnooze: {},
     unsettle: {},
     updateMetadata: {},

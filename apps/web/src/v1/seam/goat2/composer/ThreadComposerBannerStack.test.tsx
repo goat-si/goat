@@ -281,4 +281,80 @@ describe("ThreadComposerBannerStack", () => {
     render([...lastSeen, line("2026-12-04T10:04:30.000Z", "thread.changed")], {});
     expect(host.textContent).toContain("No response from the model");
   });
+
+  it("renders 1-click Pause, Resume, and Clear goal actions wired to onGoalControl without chat injection", () => {
+    const onGoalControl = vi.fn(async () => {});
+    const onSendGoalCommand = vi.fn(async () => {});
+    const baseProps = {
+      threadId: "t-goal",
+      cards: {},
+      lines: [],
+      runningItems: {},
+      agents: [],
+      fenced: false,
+      parentAwaitingUser: false,
+      hasBlockingTopDrawer: false,
+      composerHasContent: false,
+      stoppingBackgroundWork: false,
+      currentCheckoutBranch: null,
+      restoringBranch: false,
+      onOpenThread: vi.fn(),
+      onStopBackgroundWork: vi.fn(async () => {}),
+      onGoalControl,
+      onSendGoalCommand,
+      onRestoreBranch: vi.fn(),
+    };
+
+    // Active goal while running shows Pause + Clear (not Resume).
+    act(() => {
+      root.render(
+        createElement(ThreadComposerBannerStack, {
+          ...baseProps,
+          isRunning: true,
+          card: makeCard({
+            id: "t-goal",
+            goal: { objective: "Ship 1-click controls", status: "active" },
+          }),
+        }),
+      );
+    });
+    const activeButtons = [...host.querySelectorAll("button")].map((b) => b.textContent?.trim());
+    expect(activeButtons).toContain("Pause");
+    expect(activeButtons).toContain("Clear");
+    expect(activeButtons).not.toContain("Resume");
+
+    act(() => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Pause")?.click();
+    });
+    expect(onGoalControl).toHaveBeenCalledWith("pause", "Failed to pause goal.");
+    expect(onSendGoalCommand).not.toHaveBeenCalled();
+
+    // Paused goal while idle shows Resume + Clear (not Pause).
+    act(() => {
+      root.render(
+        createElement(ThreadComposerBannerStack, {
+          ...baseProps,
+          isRunning: false,
+          card: makeCard({
+            id: "t-goal",
+            status: "idle",
+            activeRunId: null,
+            goal: { objective: "Ship 1-click controls", status: "paused" },
+          }),
+        }),
+      );
+    });
+    const pausedButtons = [...host.querySelectorAll("button")].map((b) => b.textContent?.trim());
+    expect(pausedButtons).toContain("Resume");
+    expect(pausedButtons).toContain("Clear");
+    expect(pausedButtons).not.toContain("Pause");
+
+    act(() => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Resume")?.click();
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Clear")?.click();
+    });
+    expect(onGoalControl).toHaveBeenCalledWith("resume", "Failed to resume goal.");
+    expect(onGoalControl).toHaveBeenCalledWith("clear", "Failed to clear goal.");
+    expect(onSendGoalCommand).not.toHaveBeenCalled();
+  });
 });

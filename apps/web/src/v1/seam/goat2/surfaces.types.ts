@@ -1017,7 +1017,9 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly restoringBranch: boolean;
   readonly onOpenThread: (threadId: string) => void;
   readonly onStopBackgroundWork: () => Promise<void>;
-  readonly onSendGoalCommand: (text: string, failureMessage: string) => Promise<void>;
+  readonly goalControlPending?: boolean;
+  readonly onGoalControl?: (action: import("@goat2/contracts-rs").GoalControlAction, failureMessage: string) => Promise<void>;
+  readonly onSendGoalCommand?: (text: string, failureMessage: string) => Promise<void>;
   readonly onRestoreBranch: (branch: string) => void;
   /** The host gave up on the model (card.providerWait exhausted): send the run's messages again (retry_thread). */
   readonly onRetryProviderWait?: (runId: string) => void;

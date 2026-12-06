@@ -223,6 +223,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::WorkStallStop { .. } => "WorkStallStop",
         crate::api::Command::ListBotWork { .. } => "ListBotWork",
         crate::api::Command::StopHeldTurn { .. } => "StopHeldTurn",
+        crate::api::Command::GoalControl { .. } => "GoalControl",
         crate::api::Command::StopAgents { .. } => "StopAgents",
         crate::api::Command::ResumeQueue { .. } => "ResumeQueue",
         crate::api::Command::ResolveRequest { .. } => "ResolveRequest",

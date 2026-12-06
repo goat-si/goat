@@ -10149,6 +10149,184 @@ async fn provider_goal_is_recorded_once_and_cleared_while_idle() {
     assert_eq!(t.host.store().card(&id).unwrap().goal, None);
 }
 
+#[tokio::test]
+async fn goal_control_pauses_clears_and_resumes_without_chat_injection() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "goal-1click", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "done");
+    eventually("initial run finished", || {
+        count(&t, &id, "run.finished") == 1
+    })
+    .await;
+    let initial_inputs = events(&t, &id)
+        .into_iter()
+        .filter(|e| matches!(e, LogEvent::InputAccepted(_)))
+        .count();
+    let initial_assistant_items = events(&t, &id)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                LogEvent::ItemCompleted(item)
+                    if matches!(item.item.body, goat2_contracts::TurnItemBody::AssistantMessage { .. })
+            )
+        })
+        .count();
+    assert_eq!(
+        initial_assistant_items, 1,
+        "initial turn should record one assistant message before goal control runs"
+    );
+
+    // 1. Pause directly (non-chat): zero input.accepted, zero synthetic assistant message, card.goal becomes paused.
+    let paused = t
+        .host
+        .command(ClientFrame::GoalControl {
+            req_id: "req-goal-pause".into(),
+            client_request_id: "cid-goal-pause".into(),
+            thread_id: id.clone(),
+            action: goat2_contracts::GoalControlAction::Pause,
+            machine: None,
+        })
+        .await
+        .expect("pause goal");
+    let pause_result = paused.goal_control.expect("goalControl payload");
+    assert!(!pause_result.cleared);
+    assert_eq!(
+        pause_result.goal.as_ref().map(|g| g.status.clone()),
+        Some(goat2_contracts::ProviderGoalStatus::Paused)
+    );
+    assert_eq!(
+        t.host
+            .store()
+            .card(&id)
+            .unwrap()
+            .goal
+            .as_ref()
+            .map(|g| g.status.clone()),
+        Some(goat2_contracts::ProviderGoalStatus::Paused)
+    );
+
+    // 2. Resume directly (non-chat): opens a real run with empty inputIds (zero user chat message)
+    // and adopts the provider's auto-resumed goal turn.
+    let resumed = t
+        .host
+        .command(ClientFrame::GoalControl {
+            req_id: "req-goal-resume".into(),
+            client_request_id: "cid-goal-resume".into(),
+            thread_id: id.clone(),
+            action: goat2_contracts::GoalControlAction::Resume,
+            machine: None,
+        })
+        .await
+        .expect("resume goal");
+    let resume_result = resumed.goal_control.expect("goalControl payload");
+    assert!(!resume_result.cleared);
+    assert_eq!(
+        resume_result.goal.as_ref().map(|g| g.status.clone()),
+        Some(goat2_contracts::ProviderGoalStatus::Active)
+    );
+    eventually("resumed goal run active", || running(&t, &id)).await;
+
+    // Pause while the resumed goal turn is actively running must succeed without chat injection.
+    let paused_live = t
+        .host
+        .command(ClientFrame::GoalControl {
+            req_id: "req-goal-pause-live".into(),
+            client_request_id: "cid-goal-pause-live".into(),
+            thread_id: id.clone(),
+            action: goat2_contracts::GoalControlAction::Pause,
+            machine: None,
+        })
+        .await
+        .expect("pause goal while running");
+    assert_eq!(
+        paused_live
+            .goal_control
+            .as_ref()
+            .and_then(|r| r.goal.as_ref())
+            .map(|g| g.status.clone()),
+        Some(goat2_contracts::ProviderGoalStatus::Paused)
+    );
+
+    // Finish the resumed turn cleanly.
+    t.fake.finish_turn(&id, "goal step done");
+    eventually("resumed run finished", || {
+        count(&t, &id, "run.finished") == 2
+    })
+    .await;
+
+    // 3. Clear directly (non-chat): clears card.goal with zero chat messages or synthetic items.
+    let cleared = t
+        .host
+        .command(ClientFrame::GoalControl {
+            req_id: "req-goal-clear".into(),
+            client_request_id: "cid-goal-clear".into(),
+            thread_id: id.clone(),
+            action: goat2_contracts::GoalControlAction::Clear,
+            machine: None,
+        })
+        .await
+        .expect("clear goal");
+    let clear_result = cleared.goal_control.expect("goalControl payload");
+    assert!(clear_result.cleared);
+    assert_eq!(clear_result.goal, None);
+    assert_eq!(t.host.store().card(&id).unwrap().goal, None);
+
+    // Verify ZERO extra InputAccepted (no chat messages injected) and only the real turn's answer.
+    let final_events = events(&t, &id);
+    let final_inputs = final_events
+        .iter()
+        .filter(|e| matches!(e, LogEvent::InputAccepted(_)))
+        .count();
+    assert_eq!(
+        final_inputs, initial_inputs,
+        "1-click goal control must never inject user chat inputs"
+    );
+    let final_assistant_items = final_events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                LogEvent::ItemCompleted(item)
+                    if matches!(item.item.body, goat2_contracts::TurnItemBody::AssistantMessage { .. })
+            )
+        })
+        .count();
+    assert_eq!(
+        final_assistant_items,
+        initial_assistant_items + 1,
+        "only the real resumed goal turn should produce an assistant message (zero synthetic Pause/Clear items)"
+    );
+    assert!(
+        final_events.iter().any(|e| matches!(
+            e,
+            LogEvent::RunStarted(started) if started.input_ids.is_empty()
+        )),
+        "resumed goal run should record RunStarted with empty inputIds"
+    );
+    let goal_calls: Vec<_> = t
+        .fake
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::GoalControl {
+                thread_id, action, ..
+            } if thread_id == id => Some(action),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        goal_calls,
+        vec![
+            goat2_contracts::GoalControlAction::Pause,
+            goat2_contracts::GoalControlAction::Resume,
+            goat2_contracts::GoalControlAction::Pause,
+            goat2_contracts::GoalControlAction::Clear,
+        ]
+    );
+}
+
 /// Rate limits (EngineEvent::ProviderUsage) are session-level: kept during a run and while the
 /// thread is idle, for the session's own instance only, and shown without the account id.
 #[tokio::test]

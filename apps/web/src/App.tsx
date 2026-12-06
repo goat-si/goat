@@ -1360,23 +1360,28 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       setStoppingBackgroundWork(false);
     }
   };
-  const handleSendGoalCommand = async (text: string, failureMessage: string) => {
-    if (!bot.card || !bot.threadId) return;
-    if (welcome.isBlocked()) {
-      if (welcome.kind === "preference") setConfirmModel({ draftSignature: draftSignature(), sendAfter: false });
-      else setModelPickerNonce((n) => n + 1);
-      setError(failureMessage);
-      return;
+  const [goalControlPending, setGoalControlPending] = useState(false);
+  const handleGoalControl = async (
+    action: import("@goat2/contracts-rs").GoalControlAction,
+    failureMessage: string,
+  ) => {
+    if (!bot.card || !bot.threadId || goalControlPending) return;
+    setGoalControlPending(true);
+    try {
+      const r = await runCommand({
+        type: "goal_control",
+        threadId: bot.threadId,
+        action,
+        ...(bot.card.machine ? { machine: bot.card.machine } : {}),
+      });
+      if (!r.ok) {
+        setError(r.error?.message || failureMessage);
+      } else {
+        setError(null);
+      }
+    } finally {
+      setGoalControlPending(false);
     }
-    if (modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) {
-      setError(failureMessage);
-      return;
-    }
-    client.sendMessage(
-      { threadId: bot.threadId, botId: bot.botId, ...(bot.card.machine ? { machine: bot.card.machine } : {}) },
-      text,
-      followUpModeOf(bot.card, { followUpBehavior, running }),
-    );
   };
   // A steer on its way into the running turn shows in the timeline with its Steer marker, not in the queue banner
   // (host/steerHandoff.ts).
@@ -1892,7 +1897,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
                 restoringBranch={false}
                 onOpenThread={onOpenTask}
                 onStopBackgroundWork={handleStopBackgroundWork}
-                onSendGoalCommand={handleSendGoalCommand}
+                goalControlPending={goalControlPending}
+                onGoalControl={handleGoalControl}
                 onRestoreBranch={BOT_NOOP_RESTORE}
                 attachedAbove={queueBanner}
               />

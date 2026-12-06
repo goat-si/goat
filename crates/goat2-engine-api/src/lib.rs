@@ -1387,6 +1387,19 @@ impl ProbeOptions {
 /// request it raised, a later event being consumed): answer as soon as the engine accepted or
 /// refused, and report later outcomes as events (e.g. OpenCode accepts, sends once background
 /// work is idle, and reports a failed send as `TurnFinished` failed).
+/// Outcome of [EngineSession::goal_control].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineGoalControlResult {
+    /// Updated provider goal when still set (redacted and bounded).
+    pub goal: Option<goat2_contracts::ProviderGoal>,
+    /// Whether `Clear` removed an existing goal.
+    pub cleared: bool,
+    /// When `Resume` armed a run-hold slot to adopt Codex's server-initiated goal turn
+    /// (`start_goal_turn_if_idle`), the host-facing turn id under which `TurnStarted`, items,
+    /// and `TurnFinished` will be emitted.
+    pub resumed_turn_id: Option<String>,
+}
+
 #[async_trait]
 pub trait EngineSession: Send + Sync {
     /// Provider-owned invocable skills that must not be expanded by the host's skill injector.
@@ -1461,6 +1474,19 @@ pub trait EngineSession: Send + Sync {
     ) -> Result<goat2_contracts::StopHeldTurnOutcome, EngineError> {
         let _ = native_turn_id;
         Ok(goat2_contracts::StopHeldTurnOutcome::None)
+    }
+    /// Direct non-chat 1-click control of the provider's native thread goal (ChatGPT.app parity:
+    /// `thread/goal/set { origin: "user", status: "active" | "paused" }` and
+    /// `thread/goal/clear { origin: "user" }` on Codex). Default returns `EngineError::Unsupported`.
+    async fn goal_control(
+        &self,
+        action: goat2_contracts::GoalControlAction,
+        run_id: Option<goat2_contracts::RunId>,
+    ) -> Result<EngineGoalControlResult, EngineError> {
+        let _ = (action, run_id);
+        Err(EngineError::Unsupported(
+            "native thread goal control".into(),
+        ))
     }
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError>;
     /// P0-01.8 (GOAT 1 #3973): memory was turned off, or this thread's memory ceiling changed,

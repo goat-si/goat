@@ -226,6 +226,7 @@ vi.mock("../../state/threads", () => ({
   threadEnvironment: {
     interruptTurn: { mutationAtom: () => ({}) },
     startTurn: { mutationAtom: () => ({}) },
+    goalControl: { mutationAtom: () => ({}) },
     unsnooze: { mutationAtom: () => ({}) },
     unsettle: { mutationAtom: () => ({}) },
     updateMetadata: { mutationAtom: () => ({}) },

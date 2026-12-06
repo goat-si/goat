@@ -74,3 +74,29 @@ crate::open_enum! {
         Complete => "complete",
     }
 }
+
+/// Non-chat 1-click thread goal control action (ChatGPT.app parity: `thread/goal/set` and
+/// `thread/goal/clear` without injecting chat messages).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalControlAction {
+    Resume,
+    Pause,
+    Clear,
+}
+
+/// Result of `goal_control`: the updated native thread goal (when still present) and whether a
+/// clear removed an existing goal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalControlResult {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProviderGoal")]
+    pub goal: Option<ProviderGoal>,
+    pub cleared: bool,
+}

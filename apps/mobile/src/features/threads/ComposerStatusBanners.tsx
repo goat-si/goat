@@ -138,8 +138,12 @@ function ComposerTasksBanner(props: {
 
 function ComposerGoalBanner(props: {
   readonly presentation: ProviderGoalPresentation;
+  readonly goalStatus: OrchestrationV2ProviderGoal["status"];
   readonly activeThreadBusy: boolean;
   readonly canOperateThread: boolean;
+  readonly onGoalControl?:
+    | ((action: "resume" | "pause" | "clear", failureMessage: string) => void)
+    | undefined;
   readonly onSendCommand?: ((text: string, failureMessage: string) => void) | undefined;
 }) {
   const { presentation } = props;
@@ -147,7 +151,17 @@ function ComposerGoalBanner(props: {
     presentation.usage === null
       ? presentation.title
       : `${presentation.title} · ${presentation.usage}`;
-  const showActions = props.canOperateThread && props.onSendCommand !== undefined;
+  const triggerGoal = (action: "resume" | "pause" | "clear", failureMessage: string) => {
+    if (props.onGoalControl !== undefined) {
+      props.onGoalControl(action, failureMessage);
+    } else {
+      props.onSendCommand?.(`/goal ${action}`, failureMessage);
+    }
+  };
+  const showActions =
+    props.canOperateThread &&
+    (props.onGoalControl !== undefined || props.onSendCommand !== undefined);
+  const canPause = props.goalStatus === "active";
 
   return (
     <View className="mx-4 mb-2 gap-1.5 rounded-[20px] border border-border bg-card-alt px-3.5 py-2.5">
@@ -163,12 +177,23 @@ function ComposerGoalBanner(props: {
         </Text>
         {showActions ? (
           <View className="shrink-0 flex-row items-center gap-3">
+            {canPause ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Pause goal"
+                hitSlop={8}
+                onPress={() => triggerGoal("pause", "Failed to pause goal.")}
+                className="active:opacity-70"
+              >
+                <Text className="font-goat-medium text-xs text-foreground">Pause</Text>
+              </Pressable>
+            ) : null}
             {presentation.canResume && !props.activeThreadBusy ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Resume goal"
                 hitSlop={8}
-                onPress={() => props.onSendCommand?.("/goal resume", "Failed to resume goal.")}
+                onPress={() => triggerGoal("resume", "Failed to resume goal.")}
                 className="active:opacity-70"
               >
                 <Text className="font-goat-medium text-xs text-foreground">Resume</Text>
@@ -178,7 +203,7 @@ function ComposerGoalBanner(props: {
               accessibilityRole="button"
               accessibilityLabel="Clear goal"
               hitSlop={8}
-              onPress={() => props.onSendCommand?.("/goal clear", "Failed to clear goal.")}
+              onPress={() => triggerGoal("clear", "Failed to clear goal.")}
               className="active:opacity-70"
             >
               <Text className="font-goat-medium text-xs text-foreground-muted">Clear</Text>
@@ -276,6 +301,9 @@ export function ComposerStatusBanners(props: {
   readonly backgroundStopPending: boolean;
   readonly onOpenBackgroundWork: () => void;
   readonly onStopBackgroundWork: () => void;
+  readonly onGoalControl?:
+    | ((action: "resume" | "pause" | "clear", failureMessage: string) => void)
+    | undefined;
   readonly onSendGoalCommand?: ((text: string, failureMessage: string) => void) | undefined;
 }) {
   const goalPresentation =
@@ -299,11 +327,13 @@ export function ComposerStatusBanners(props: {
           onStop={props.onStopBackgroundWork}
         />
       ) : null}
-      {goalPresentation !== null ? (
+      {goalPresentation !== null && props.goal !== null ? (
         <ComposerGoalBanner
           presentation={goalPresentation}
+          goalStatus={props.goal.status}
           activeThreadBusy={props.activeThreadBusy}
           canOperateThread={props.canOperateThread}
+          onGoalControl={props.onGoalControl}
           onSendCommand={props.onSendGoalCommand}
         />
       ) : null}

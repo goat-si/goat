@@ -871,6 +871,15 @@
       ],
       "type": "string"
     },
+    "GoalControlAction": {
+      "description": "Non-chat 1-click thread goal control action (ChatGPT.app parity: `thread/goal/set` and\n`thread/goal/clear` without injecting chat messages).",
+      "enum": [
+        "resume",
+        "pause",
+        "clear"
+      ],
+      "type": "string"
+    },
     "GoatBotAlertsKnown": {
       "enum": [
         "needs_you",
@@ -10043,6 +10052,44 @@
         "clientRequestId",
         "threadId",
         "nativeTurnId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Direct non-chat 1-click control of a thread's native provider goal (ChatGPT.app parity:\n`thread/goal/set { origin: \"user\", status: \"active\" | \"paused\" }` and\n`thread/goal/clear { origin: \"user\" }`). Never injects a user chat message, never sends\nan empty `turn/start`, and never writes a synthetic assistant turn.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/GoalControlAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteMoreThreadCommands`; a host before it refuses the field)."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "goal_control",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "action"
       ],
       "type": "object"
     },

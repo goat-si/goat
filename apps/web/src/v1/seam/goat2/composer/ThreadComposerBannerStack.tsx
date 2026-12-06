@@ -5,7 +5,7 @@ import { useState, type ReactNode } from "react";
 import { RunId, ThreadId, type OrchestrationV2ProviderGoal } from "@goat/contracts";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { RunStartHoldPresentation } from "@goat/client-runtime/state/thread-execution";
-import type { LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
+import type { GoalControlAction, LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import type { AgentEntry } from "../../../../agents/model.ts";
 import { TriangleAlertIcon } from "~/components/solar";
 import { ComposerBanner } from "../../../components/chat/ComposerBanner";
@@ -23,10 +23,10 @@ import {
   backgroundWorkBannerItem,
   branchMismatchBannerItem,
   childInputBannerItem,
-  goalBannerItem,
   startHoldBannerItem,
 } from "../../../components/chat/ThreadActivityBanners";
 import { Button } from "../../../components/ui/button";
+import { goalBannerItem } from "./goalBannerItem.tsx";
 import { latestActivityAt, presentProviderWait } from "./providerWait.ts";
 import { runStopBannerItem } from "./runStopBannerItem.ts";
 import {
@@ -77,7 +77,9 @@ export interface ThreadComposerBannerStackProps {
   readonly restoringBranch: boolean;
   readonly onOpenThread: (threadId: string) => void;
   readonly onStopBackgroundWork: () => Promise<void>;
-  readonly onSendGoalCommand: (text: string, failureMessage: string) => Promise<void>;
+  readonly goalControlPending?: boolean;
+  readonly onGoalControl?: (action: GoalControlAction, failureMessage: string) => Promise<void>;
+  readonly onSendGoalCommand?: (text: string, failureMessage: string) => Promise<void>;
   readonly onRestoreBranch: (branch: string) => void;
   /** The host gave up on the model (card.providerWait exhausted): send the run's messages again. */
   readonly onRetryProviderWait?: (runId: string) => void;
@@ -208,12 +210,20 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
 
   const goal = props.goal !== undefined ? props.goal : extractThreadGoal(props.card);
   if (goal) {
+    const onSendGoalCommand = props.onSendGoalCommand;
+    const handleGoalAction =
+      props.onGoalControl ??
+      (onSendGoalCommand
+        ? (action: GoalControlAction, failureMessage: string) =>
+            onSendGoalCommand(`/goal ${action}`, failureMessage)
+        : async () => {});
     items.push(
       goalBannerItem({
         threadId: v1ThreadId,
         goal,
         isWorking: props.isRunning,
-        onSendCommand: props.onSendGoalCommand,
+        disabled: props.fenced || props.goalControlPending === true,
+        onGoalControl: handleGoalAction,
       }),
     );
   }
