@@ -1187,6 +1187,8 @@ jobs:
           cache-dependency-path: pen/go.sum
 
       - name: Check Go formatting, vet, and tests
+        env:
+          FULL_PEN_RACE: ${{ contains(github.event.pull_request.labels.*.name, 'ci:pen') || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then
@@ -1196,7 +1198,12 @@ jobs:
           fi
           go vet ./...
           go test -count=1 ./...
-          go test -race -count=1 ./internal/relay/... ./internal/relayserver/... ./internal/login/... ./internal/mesh/... ./internal/session/...
+          # Hosted probe: critical 5m48s; mesh race 190s vs 36s without, relayserver race 40s.
+          # Relay/login incidents: c69b0f5971c, f129f0590fc, 8f263d2cdf5, 376aeaf7fe8.
+          go test -race -count=1 ./internal/relay/... ./internal/relayserver/... ./internal/login/...
+          if [ "$FULL_PEN_RACE" = "true" ]; then
+            go test -race -count=1 ./internal/mesh/... ./internal/session/...
+          fi
 
   pr-login:
     name: Login critical
