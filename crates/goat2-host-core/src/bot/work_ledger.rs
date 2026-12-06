@@ -159,6 +159,10 @@ pub struct WorkEntry {
     pub silent_alerted: bool,
     #[serde(default)]
     pub asks: BTreeMap<String, AskWatch>,
+    /// The worker's card showed open asks but its fold could not be read: it may be waiting on a
+    /// person, so no stall is reported until a read settles its asks ([WorkLedger::sync_asks]).
+    #[serde(default)]
+    pub asks_unread: bool,
     /// The worker's current run, as its card showed it: a launched worker's report must belong
     /// to it ([super::watchdog]).
     #[serde(default)]
@@ -191,8 +195,9 @@ pub struct RemoteWatch {
     /// a report naming one of them is this work's. Empty: no frame left yet.
     #[serde(default)]
     pub correlations: Vec<String>,
-    /// The peer's last report said the worker waits on a person (`needs_input`): the lane is held
-    /// for `remote_wait_ms` instead of `remote_silence_ms`. Any later report clears it.
+    /// The peer reported that the worker waits on a person (`needs_input`): the lane is held for
+    /// `remote_wait_ms` instead of `remote_silence_ms` until the work's result. Progress does not
+    /// clear it (the peer sends no "answered" report; progress may come with the question open).
     #[serde(default)]
     pub waiting_on_person: bool,
 }
@@ -662,6 +667,7 @@ impl WorkLedger {
             stall_waited: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
+            asks_unread: false,
             run: None,
             last_card_seq: 0,
             report_checked_seq: 0,
@@ -959,8 +965,12 @@ impl WorkLedger {
         }
         e.last_progress_at_ms = e.last_progress_at_ms.max(now_ms);
         e.stall_alerted = false;
-        if let Some(r) = e.remote.as_mut() {
-            r.waiting_on_person = kind == RemoteReport::NeedsInput;
+        // Only a result ends the wait: the peer sends no "answered" report, and progress may
+        // come while the question is still open (review R2).
+        if kind == RemoteReport::NeedsInput
+            && let Some(r) = e.remote.as_mut()
+        {
+            r.waiting_on_person = true;
         }
         Some(RemoteSettled::Alive)
     }
@@ -1002,6 +1012,7 @@ impl WorkLedger {
                 stall_waited: false,
                 silent_alerted: false,
                 asks: BTreeMap::new(),
+                asks_unread: false,
                 run: None,
                 last_card_seq: 0,
                 report_checked_seq: 0,
@@ -1052,6 +1063,7 @@ impl WorkLedger {
             stall_waited: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
+            asks_unread: false,
             run: None,
             last_card_seq: 0,
             report_checked_seq: 0,
@@ -1162,6 +1174,7 @@ impl WorkLedger {
             stall_waited: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
+            asks_unread: false,
             run: Some(run),
             last_card_seq: 0,
             report_checked_seq: checked,
@@ -1231,15 +1244,17 @@ impl WorkLedger {
             return false;
         };
         let e = &mut self.entries[i];
+        let was_unread = std::mem::take(&mut e.asks_unread);
         let before = e.asks.len();
         e.asks.retain(|id, _| open.contains(id));
-        let answered = e.asks.len() != before;
+        // Asks that could not be read and are now gone were answered while unread.
+        let answered = e.asks.len() != before || (was_unread && open.is_empty());
         if answered {
             e.last_progress_at_ms = e.last_progress_at_ms.max(now_ms);
             e.stall_alerted = false;
             e.stall_waited = false;
         }
-        let mut changed = answered;
+        let mut changed = answered || was_unread;
         for id in open {
             if !e.asks.contains_key(id) {
                 e.asks.insert(
@@ -1253,6 +1268,15 @@ impl WorkLedger {
             }
         }
         changed
+    }
+
+    /// The worker's card shows open asks its fold could not give: hold its stall clock until a
+    /// read settles them ([Self::sync_asks]). Returns whether anything changed.
+    pub fn asks_unread(&mut self, thread: &ThreadId) -> bool {
+        let Some(i) = self.live_index(thread) else {
+            return false;
+        };
+        !std::mem::replace(&mut self.entries[i].asks_unread, true)
     }
 
     /// The worker's run ended. `reported` = its result reached the bot: the work is done and
@@ -1269,6 +1293,7 @@ impl WorkLedger {
             e.state = WorkState::Ended;
             e.ended_at_ms.get_or_insert(now_ms);
             e.asks.clear();
+            e.asks_unread = false;
         }
         if held_lane {
             self.promote(&bot, now_ms)

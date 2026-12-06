@@ -333,6 +333,25 @@ fn a_worker_waiting_on_a_person_past_20_minutes_is_not_stalled_but_a_silent_one_
     );
 }
 
+/// Review R2 P2: a worker whose card shows open asks but whose fold could not be read may be
+/// waiting on a person: no stall until a read settles its asks; asks gone by then were answered.
+#[test]
+fn a_worker_whose_asks_could_not_be_read_is_not_stalled_until_they_are() {
+    let mut l = WorkLedger::default();
+    started(&mut l, "b", "w", "t1", T0);
+    assert!(l.asks_unread(&thread("t1")));
+    assert!(!l.asks_unread(&thread("t1")), "marked once");
+    assert!(scan(&mut l, T0 + HOUR).is_empty(), "no stall while unread");
+    // Read again with the ask gone: answered now, the clock restarts.
+    assert!(l.sync_asks(&thread("t1"), &[], T0 + HOUR));
+    assert!(scan(&mut l, T0 + HOUR + 20 * MIN - 1).is_empty());
+    assert_eq!(
+        scan(&mut l, T0 + HOUR + 20 * MIN).len(),
+        1,
+        "silent again: stalled"
+    );
+}
+
 #[test]
 fn a_worker_that_ends_without_its_report_is_a_silent_death_after_the_grace() {
     let mut l = WorkLedger::default();
@@ -2838,7 +2857,8 @@ async fn a_remote_worker_waiting_on_a_person_keeps_its_lane_past_the_silence_bou
     );
     work_ledger::with(&host, |l| assert_eq!(l.running(&b), 2, "both lanes held"));
 
-    // The person answers: the worker reports progress, and silence counts again from there.
+    // Progress while its question may still be open does not end the wait (the peer sends no
+    // "answered" report, review R2): the lane stays on the waiting bound. Its result frees it.
     work_ledger::remote_reported(
         &host,
         "corr-1",
@@ -2850,18 +2870,33 @@ async fn a_remote_worker_waiting_on_a_person_keeps_its_lane_past_the_silence_bou
             .unwrap()
             .last_progress_at_ms
     });
-    let alerts = watchdog::tick(&host, heard + silence);
-    assert!(
-        matches!(&alerts[..], [WatchdogAlert::RemoteSilent { thread_id: Some(t), .. }] if t == &thread("thr_asks")),
-        "{alerts:?}"
+    let alerts = watchdog::tick(&host, heard + silence + HOUR);
+    assert!(alerts.is_empty(), "progress is not the answer: {alerts:?}");
+    work_ledger::remote_reported(
+        &host,
+        "corr-1",
+        &thread("thr_asks"),
+        OriginReportStatus::Completed,
     );
+    work_ledger::with(&host, |l| {
+        assert_eq!(l.running(&b), 1, "its result freed its lane")
+    });
 
     // A peer that never comes back after its question: freed after the waiting bound.
     assert!(watchdog::tick(&host, now + wait - MIN).is_empty());
     let alerts = watchdog::tick(&host, now + wait + MIN);
     assert!(
-        matches!(&alerts[..], [WatchdogAlert::RemoteSilent { thread_id: Some(t), .. }] if t == &thread("thr_waits")),
+        matches!(&alerts[..], [WatchdogAlert::RemoteSilent { thread_id: Some(t), waiting_on_person: true, .. }] if t == &thread("thr_waits")),
         "{alerts:?}"
+    );
+    let text = watchdog::bot_text(&Notice::Alert {
+        alert: alerts[0].clone(),
+    })
+    .unwrap();
+    assert!(
+        text.contains("waiting on a person")
+            && text.contains("before starting the same work again"),
+        "{text}"
     );
     work_ledger::with(&host, |l| assert_eq!(l.running(&b), 0));
     host.shutdown().await;
@@ -2913,6 +2948,7 @@ fn silent_remote_work_gives_its_lane_back_after_the_silence_bound() {
             thread_id: Some(worker.clone()),
             sent: true,
             last_heard_at_ms: T0 + 2 * HOUR,
+            waiting_on_person: false,
         }]
     );
     let text = watchdog::bot_text(&Notice::Alert {

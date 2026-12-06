@@ -172,11 +172,15 @@ from now on.
    - A run the bot starts later on the same remote worker (`thread.send` with
      `host`) is not admitted.
    - A peer that stays offline holds one lane for at most the silence bound. A
-     worker whose last report was `needs_input` waits on a person: its lane is
-     held for `remote_wait_ms` (default 72 h, `DEFAULT_REMOTE_WAIT_MS`) instead,
-     and its next report brings the 4 h bound back (`RemoteWatch.waiting_on_person`,
-     Wave 6 review R1 P1). A peer that goes offline while waiting holds the lane
-     for up to the waiting bound.
+     worker whose peer reported `needs_input` waits on a person: its lane is held
+     for `remote_wait_ms` (default 72 h, `DEFAULT_REMOTE_WAIT_MS`) instead, until
+     the work's result (`RemoteWatch.waiting_on_person`, Wave 6 review R1 P1). A
+     later progress report does not end the wait, because the peer sends no
+     "answered" report and progress may come while the question is still open
+     (review R2). After the waiting bound the lane is freed as the dead-peer
+     valve, and the REMOTE_SILENT notice says the worker may still be waiting
+     and to check it before starting the same work again. Follow-up: a peer
+     "request resolved" report would let the host end the wait exactly.
    - `thread.launch` on another machine is not admitted (the same as local
      `thread.launch`).
 
@@ -195,7 +199,8 @@ from now on.
    unless a new card version happened to arrive first. An ask still unanswered
    after 30 minutes is escalated as before (`OrphanedAsk`). Test:
    `a_worker_waiting_on_a_person_past_20_minutes_is_not_stalled_but_a_silent_one_is`.
-   A worker's fold that cannot be read keeps the asks the ledger holds; a read
+   A worker whose card shows open asks but whose fold cannot be read is marked
+   `asks_unread` and is not reported stalled until a read settles its asks; a read
    failure is never taken as the answer. Remote workers: see item 4 (`needs_input`
    holds the lane on the waiting bound).
 

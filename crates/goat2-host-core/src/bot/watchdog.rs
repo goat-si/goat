@@ -101,6 +101,10 @@ pub enum WatchdogAlert {
         /// Whether a launch frame ever left for it (false: a lane granted, never used).
         sent: bool,
         last_heard_at_ms: i64,
+        /// Its peer had reported it waiting on a person: freed after `remote_wait_ms`, and it may
+        /// well still be waiting there.
+        #[serde(default)]
+        waiting_on_person: bool,
     },
 }
 
@@ -162,7 +166,8 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
             // No card here to show progress, asks or a run end: only the peer's reports do.
             WorkState::Running if e.remote.is_some() => {
                 // A worker waiting on a person is not silent: the longer waiting bound applies.
-                let bound = if e.remote.as_ref().is_some_and(|r| r.waiting_on_person) {
+                let waiting = e.remote.as_ref().is_some_and(|r| r.waiting_on_person);
+                let bound = if waiting {
                     cfg.remote_wait_ms
                 } else {
                     cfg.remote_silence_ms
@@ -185,6 +190,7 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
                             .is_some_and(|r| !r.correlations.is_empty())
                             || e.thread_id.is_some(),
                         last_heard_at_ms: e.last_progress_at_ms,
+                        waiting_on_person: waiting,
                     });
                 }
             }
@@ -204,6 +210,7 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
                     }
                 }
                 if e.asks.is_empty()
+                    && !e.asks_unread
                     && !e.stall_alerted
                     && now_ms - e.last_progress_at_ms >= cfg.stall_ms
                 {
@@ -409,6 +416,24 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 clock_text(*paused_until_ms)
             ),
             WatchdogAlert::OrphanedAsk { .. } => return None,
+            WatchdogAlert::RemoteSilent {
+                work_key,
+                host,
+                thread_id,
+                sent: true,
+                last_heard_at_ms,
+                waiting_on_person: true,
+                ..
+            } => format!(
+                "[GOAT watchdog: REMOTE_SILENT] Your work {} on {} ({}) reported it was waiting on a person and sent nothing more since {}, so its lane was freed. It may still be waiting there: check it with thread.status (host {}) before starting the same work again, then stop it or tell the person.",
+                json(work_key),
+                json(host),
+                thread_id
+                    .as_ref()
+                    .map_or("start unconfirmed", |t| t.as_str()),
+                clock_text(*last_heard_at_ms),
+                json(host)
+            ),
             WatchdogAlert::RemoteSilent {
                 work_key,
                 host,
@@ -801,9 +826,10 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
                     queued |= enqueue(l, format!("bot-work:stopped-again:{thread}"), notice);
                 }
             }
-            if let Some(asks) = &asks {
-                structural |= l.sync_asks(thread, asks, now_ms);
-            }
+            structural |= match &asks {
+                Some(asks) => l.sync_asks(thread, asks, now_ms),
+                None => l.asks_unread(thread),
+            };
         });
         if let Some(run) = run_of(card) {
             // The run a launched worker's report must belong to (from the card, so a report
