@@ -34,6 +34,7 @@ pub enum RemovalOutcome {
     Removed {
         snapshot_ref: String,
         has_changes: bool,
+        deleting_in_background: Option<PathBuf>,
     },
     /// Moved aside, not deleted: it changed after the final check, or could not be checked.
     Retained {
@@ -294,15 +295,21 @@ async fn tree_of(
     scratch: &Path,
 ) -> Option<String> {
     // A fixed folder under the data dir (AGENTS.md disk rule); the cleanup run empties it on start.
-    std::fs::create_dir_all(scratch).ok()?;
-    let tmp = scratch.join(uuid::Uuid::new_v4().simple().to_string());
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&tmp).ok()?;
+    let scratch = scratch.to_path_buf();
+    let tmp = tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&scratch).ok()?;
+        let tmp = scratch.join(uuid::Uuid::new_v4().simple().to_string());
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&tmp).ok()?;
+        Some(tmp)
+    })
+    .await
+    .ok()??;
     let index = tmp.join("index");
     let env = vec![(
         "GIT_INDEX_FILE".to_string(),
@@ -340,7 +347,7 @@ async fn tree_of(
         run(base(&["write-tree"])).await
     }
     .await;
-    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(tmp)).await;
     result
 }
 
@@ -357,22 +364,29 @@ async fn forget_entry(git: &Git, prepared: &Prepared) -> Result<(), String> {
                 e.detail
             )
         })?;
-    if prepared.real_path.exists() {
-        return Err(
-            "the worktree folder returned before its git entry was removed, so it was left".into(),
-        );
-    }
-    let gitdir = std::fs::read_to_string(prepared.admin_dir.join("gitdir"))
-        .map_err(|e| format!("could not read git's entry for the worktree: {e}"))?;
-    let named = Path::new(gitdir.trim());
-    if named
-        .parent()
-        .is_none_or(|p| !super::directory::same_real_path(p, &prepared.real_path))
-    {
-        return Err("git's entry for the worktree names another folder, so it was left".into());
-    }
-    std::fs::remove_dir_all(&prepared.admin_dir)
-        .map_err(|e| format!("could not remove git's entry for the worktree: {e}"))
+    let prepared = prepared.clone();
+    tokio::task::spawn_blocking(move || {
+        let _admin = _admin;
+        if prepared.real_path.exists() {
+            return Err(
+                "the worktree folder returned before its git entry was removed, so it was left"
+                    .into(),
+            );
+        }
+        let gitdir = std::fs::read_to_string(prepared.admin_dir.join("gitdir"))
+            .map_err(|e| format!("could not read git's entry for the worktree: {e}"))?;
+        let named = Path::new(gitdir.trim());
+        if named
+            .parent()
+            .is_none_or(|p| !super::directory::same_real_path(p, &prepared.real_path))
+        {
+            return Err("git's entry for the worktree names another folder, so it was left".into());
+        }
+        std::fs::remove_dir_all(&prepared.admin_dir)
+            .map_err(|e| format!("could not remove git's entry for the worktree: {e}"))
+    })
+    .await
+    .map_err(|e| format!("could not join git entry removal: {e}"))?
 }
 
 /// `<data dir>/trash/.scratch`: private indexes for the re-hash.
@@ -380,12 +394,29 @@ pub fn removal_scratch(trash_root: &Path) -> PathBuf {
     trash_root.parent().unwrap_or(trash_root).join(".scratch")
 }
 
+/// How long a removal waits for the moved folder's deletion before it answers.
+pub const DELETE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Steps 2-3 after `move_aside`: prune the admin entry, re-hash, delete or keep.
 pub async fn finish(
     git: &Git,
     prepared: &Prepared,
     moved: &Path,
     scratch: &Path,
+) -> RemovalOutcome {
+    finish_with_deleter(git, prepared, moved, scratch, DELETE_WAIT, |path| {
+        std::fs::remove_dir_all(path)
+    })
+    .await
+}
+
+pub(crate) async fn finish_with_deleter(
+    git: &Git,
+    prepared: &Prepared,
+    moved: &Path,
+    scratch: &Path,
+    bound: std::time::Duration,
+    deleter: impl FnOnce(PathBuf) -> std::io::Result<()> + Send + 'static,
 ) -> RemovalOutcome {
     let unknown = |reason: String, path: Option<PathBuf>| RemovalOutcome::Unknown {
         snapshot_ref: prepared.snapshot_ref.clone(),
@@ -416,16 +447,47 @@ pub async fn finish(
             why: RetainedWhy::Changed,
             reason: "it changed while being removed, so it was kept".into(),
         },
-        Some(_) => match std::fs::remove_dir_all(moved) {
-            Ok(()) => RemovalOutcome::Removed {
-                snapshot_ref: prepared.snapshot_ref.clone(),
-                has_changes: prepared.has_changes,
-            },
-            Err(e) => unknown(
-                format!("could not delete the moved worktree: {e}"),
-                moved.exists().then(|| moved.to_path_buf()),
-            ),
-        },
+        Some(_) => delete_moved(prepared, moved, bound, deleter).await,
+    }
+}
+
+/// Deletes the moved folder on the blocking pool and waits at most `bound` for it. A slower
+/// deletion keeps running in the background: the snapshot and git's entry are already settled,
+/// and a folder left behind stays under `trash/worktrees`, which the cleanup run's trash expiry
+/// sweeps.
+async fn delete_moved(
+    prepared: &Prepared,
+    moved: &Path,
+    bound: std::time::Duration,
+    deleter: impl FnOnce(PathBuf) -> std::io::Result<()> + Send + 'static,
+) -> RemovalOutcome {
+    let path = moved.to_path_buf();
+    let deletion = tokio::task::spawn_blocking(move || {
+        let shown = path.display().to_string();
+        let result = deleter(path);
+        match &result {
+            Ok(()) => tracing::info!(path = %shown, "moved worktree deleted"),
+            Err(error) => {
+                tracing::warn!(path = %shown, %error, "could not delete the moved worktree")
+            }
+        }
+        result
+    });
+    let removed = |deleting_in_background: Option<PathBuf>| RemovalOutcome::Removed {
+        snapshot_ref: prepared.snapshot_ref.clone(),
+        has_changes: prepared.has_changes,
+        deleting_in_background,
+    };
+    let failed = |reason: String| RemovalOutcome::Unknown {
+        snapshot_ref: prepared.snapshot_ref.clone(),
+        recoverable_path: Some(moved.to_path_buf()),
+        reason: format!("could not delete the moved worktree: {reason}"),
+    };
+    match tokio::time::timeout(bound, deletion).await {
+        Ok(Ok(Ok(()))) => removed(None),
+        Ok(Ok(Err(error))) => failed(error.to_string()),
+        Ok(Err(join_error)) => failed(join_error.to_string()),
+        Err(_elapsed) => removed(Some(moved.to_path_buf())),
     }
 }
 
@@ -448,30 +510,83 @@ pub async fn remove(
     handles: Option<&OpenHandles>,
     still_free: impl AsyncFnOnce() -> Option<String>,
 ) -> RemovalOutcome {
-    let (prepared, moved) = {
-        let Some(_lease) = super::lease::try_lease(&input.worktree_path) else {
-            return RemovalOutcome::Kept {
-                reason: "worktree is in use".into(),
-            };
+    remove_within(git, store, input, handles, still_free, FINISH_WAIT).await
+}
+
+/// How long a removal waits, once its checks passed, for the move and the steps after it.
+pub const FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub(crate) async fn remove_within(
+    git: &Git,
+    store: &SnapshotStore,
+    input: &RemovalInput,
+    handles: Option<&OpenHandles>,
+    still_free: impl AsyncFnOnce() -> Option<String>,
+    bound: std::time::Duration,
+) -> RemovalOutcome {
+    let Some(lease) = super::lease::try_lease(&input.worktree_path) else {
+        return RemovalOutcome::Kept {
+            reason: "worktree is in use".into(),
         };
-        let prepared = match prepare(git, store, input, handles).await {
-            Ok(p) => p,
-            Err(outcome) => return outcome,
-        };
-        if let Some(reason) = still_free().await {
-            return RemovalOutcome::Kept { reason };
-        }
-        // Nothing awaits from here to the move: inside an MCP call of the Pool's main bot
-        // (GOAT2_POOL=1) its brain deadline still holds.
-        if goat2_engine_api::brain_deadline::call_brain_deadline_passed() {
-            return RemovalOutcome::Kept {
-                reason: BRAIN_PERMIT_RAN_OUT.into(),
-            };
-        }
-        match move_aside(input) {
-            Ok(m) => (prepared, m),
-            Err(reason) => return RemovalOutcome::Kept { reason },
-        }
     };
-    finish(git, &prepared, &moved, &removal_scratch(&input.trash_root)).await
+    let prepared = match prepare(git, store, input, handles).await {
+        Ok(p) => p,
+        Err(outcome) => return outcome,
+    };
+    if let Some(reason) = still_free().await {
+        return RemovalOutcome::Kept { reason };
+    }
+    // Inside an MCP call of the Pool's main bot (GOAT2_POOL=1) its brain deadline must still hold
+    // when the folder moves; the blocking pool may queue the rename, so it is checked there again.
+    if goat2_engine_api::brain_deadline::call_brain_deadline_passed() {
+        return RemovalOutcome::Kept {
+            reason: BRAIN_PERMIT_RAN_OUT.into(),
+        };
+    }
+    let deadline = goat2_engine_api::brain_deadline::call_brain_deadline();
+    let snapshot_ref = prepared.snapshot_ref.clone();
+    let trash_root = input.trash_root.clone();
+    // The move and every step after it run as their own task, off the caller: a caller that stops
+    // waiting (or is cancelled) never leaves a moved folder half handled, and the steps that may
+    // be slow (the admin lock, the re-hash, the deletion) never hold up its answer for more than
+    // `bound`. The lease goes with the rename, so no run starts in the folder before it moves.
+    let git = git.clone();
+    let input = input.clone();
+    let rest = tokio::spawn(async move {
+        let moving = input.clone();
+        let moved = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            if deadline.is_some_and(|d| d.passed()) {
+                return Err(BRAIN_PERMIT_RAN_OUT.to_string());
+            }
+            move_aside(&moving)
+        })
+        .await;
+        let moved = match moved {
+            Ok(Ok(moved)) => moved,
+            Ok(Err(reason)) => return RemovalOutcome::Kept { reason },
+            Err(e) => {
+                return RemovalOutcome::Kept {
+                    reason: format!("could not move the worktree aside: {e}"),
+                };
+            }
+        };
+        finish(&git, &prepared, &moved, &removal_scratch(&input.trash_root)).await
+    });
+    match tokio::time::timeout(bound, rest).await {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(e)) => RemovalOutcome::Unknown {
+            snapshot_ref,
+            recoverable_path: None,
+            reason: format!("the removal stopped unexpectedly: {e}"),
+        },
+        Err(_elapsed) => RemovalOutcome::Unknown {
+            snapshot_ref,
+            recoverable_path: None,
+            reason: format!(
+                "it is still being removed in the background; if it changed meanwhile it is kept under {}",
+                trash_root.display()
+            ),
+        },
+    }
 }

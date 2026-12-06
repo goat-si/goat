@@ -4805,6 +4805,135 @@ mod removal_tests {
         sh(&f.root, &["worktree", "list", "--porcelain"]).contains(&name)
     }
 
+    // Incident 2026-12-07: the moved folder's deletion ran on a Tokio worker and stalled the host.
+    // The deleter below blocks until the test releases it. On a current_thread runtime another
+    // task must keep running meanwhile, and the removal must answer before the deletion ends.
+    #[tokio::test(flavor = "current_thread")]
+    async fn blocked_deletion_does_not_stall_runtime_and_returns_background_marker() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+            mpsc,
+        };
+        use std::time::{Duration, Instant};
+        let f = fixture().await;
+        let wt = worktree(&f, "r/slow-delete").await;
+        let input = removal(&f, &wt);
+        let prepared = prepare(&f.git, &f.store, &input, Some(&complete()))
+            .await
+            .unwrap();
+        let moved = move_aside(&input).unwrap();
+
+        // A task on the same runtime that counts its turns.
+        let pings = Arc::new(AtomicU64::new(0));
+        let counter = pings.clone();
+        let ping = tokio::spawn(async move {
+            loop {
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+
+        // The deleter reports whether the ping moved on while it was blocked (it polls for up to
+        // 5 s, so it fails instead of hanging when it holds the only runtime thread), then waits
+        // for the release (up to 5 s) before it deletes.
+        let (progress_tx, progress_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let seen = pings.clone();
+        let deleter = move |path: PathBuf| {
+            let at_start = seen.load(Ordering::SeqCst);
+            let started = Instant::now();
+            let mut progressed = false;
+            while started.elapsed() < Duration::from_secs(5) {
+                if seen.load(Ordering::SeqCst) >= at_start + 3 {
+                    progressed = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let _ = progress_tx.send(progressed);
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            std::fs::remove_dir_all(path)
+        };
+
+        let out = finish_with_deleter(
+            &f.git,
+            &prepared,
+            &moved,
+            &removal_scratch(&input.trash_root),
+            Duration::from_millis(100),
+            deleter,
+        )
+        .await;
+        // The answer came before the release: the deletion was still running.
+        release_tx.send(()).ok();
+        let progressed = tokio::time::timeout(Duration::from_secs(10), progress_rx)
+            .await
+            .expect("the deleter reported")
+            .expect("the deleter ran");
+        ping.abort();
+        assert!(progressed, "ping stalled while deletion was blocked");
+        assert!(
+            matches!(
+                &out,
+                RemovalOutcome::Removed {
+                    deleting_in_background: Some(path),
+                    ..
+                } if path == &moved
+            ),
+            "the removal waited for the deletion: {out:?}"
+        );
+        // The background deletion still finishes.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while moved.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !moved.exists(),
+            "the moved folder was deleted in the background"
+        );
+    }
+
+    // Review P1 (2026-12-07): the steps after the move (the repository's admin lock, the re-hash)
+    // are bounded too. With the admin lock held elsewhere the removal answers that it is still
+    // running, and finishes in the background once the lock is free.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stuck_step_after_the_move_still_answers_and_finishes_in_the_background() {
+        use std::time::{Duration, Instant};
+        let f = fixture().await;
+        let wt = worktree(&f, "r/stuck-admin").await;
+        let input = removal(&f, &wt);
+        let admin = crate::worktree::admin::lock(&f.git, &f.root).await.unwrap();
+        let out = remove_within(
+            &f.git,
+            &f.store,
+            &input,
+            Some(&complete()),
+            async || None,
+            Duration::from_millis(300),
+        )
+        .await;
+        assert!(
+            matches!(
+                &out,
+                RemovalOutcome::Unknown { reason, .. } if reason.contains("in the background")
+            ),
+            "{out:?}"
+        );
+        drop(admin);
+        let trash = input.trash_root.clone();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let finished = || {
+            !wt.exists()
+                && !listed(&f, &wt)
+                && std::fs::read_dir(&trash).is_ok_and(|mut d| d.next().is_none())
+        };
+        while !finished() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(finished(), "the removal finished in the background");
+    }
+
     // Owner decision (2026-12-01): snapshot, atomic rename to trash, prune, re-hash, delete.
     #[tokio::test]
     async fn a_dirty_worktree_is_snapshotted_moved_pruned_and_deleted() {
@@ -4823,6 +4952,7 @@ mod removal_tests {
         let RemovalOutcome::Removed {
             snapshot_ref,
             has_changes,
+            ..
         } = out
         else {
             panic!("{out:?}");
