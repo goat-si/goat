@@ -109,20 +109,41 @@ it('pager: GOAT 1 find-bar order, position first and then Previous and Next ("2/
 it('Scroll to end: the pill never covers timeline text and stays clear of the composer', async () => {
   const { host } = await mount([entry('a')], 'a', { lines: agent => longThread(agent.childThreadId!) })
   const scroller = () => host.querySelector<HTMLElement>('section[aria-label="Agent detail"] .messages-timeline-scroll')
-  await vi.waitFor(() => {
-    expect(scroller()).not.toBeNull()
-    expect(scroller()!.scrollHeight).toBeGreaterThan(scroller()!.clientHeight + 400)
+  const nextFrames = (count: number) =>
+    new Promise<void>(resolve => {
+      const step = (remaining: number) => {
+        if (remaining <= 0) resolve()
+        else requestAnimationFrame(() => step(remaining - 1))
+      }
+      step(count)
+    })
+  await vi.waitFor(async () => {
+    const node = scroller()
+    expect(node).not.toBeNull()
+    expect(node!.dataset.timelineReady).toBe('true')
+    expect(node!.scrollHeight).toBeGreaterThan(node!.clientHeight + 400)
+    const atEnd = () => node!.scrollTop > 0 && node!.scrollHeight - node!.clientHeight - node!.scrollTop <= 2
+    expect(atEnd()).toBe(true)
+    const height = node!.scrollHeight
+    await nextFrames(1)
+    expect(atEnd()).toBe(true)
+    expect(node!.scrollHeight).toBe(height)
+    await nextFrames(1)
+    expect(atEnd()).toBe(true)
+    expect(node!.scrollHeight).toBe(height)
   }, { timeout: 6000 })
   const node = scroller()!
-  node.scrollTop = node.scrollHeight
-  node.dispatchEvent(new Event('scroll', { bubbles: true }))
-  await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
   node.dispatchEvent(new WheelEvent('wheel', { deltaY: -240, bubbles: true }))
-  node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight - 300)
+  await nextFrames(2)
+  const scrollBack = Math.max(300, Math.ceil(node.clientHeight) + 80)
+  node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight - scrollBack)
   node.dispatchEvent(new Event('scroll', { bubbles: true }))
+  await nextFrames(2)
+  node.dispatchEvent(new Event('scroll', { bubbles: true }))
+  await nextFrames(2)
   const pill = () => host.querySelector<HTMLButtonElement>('section[aria-label="Agent detail"] button[data-scroll-to-end]')
   await vi.waitFor(() => expect(pill()).not.toBeNull(), { timeout: 3000 })
-  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined))))
+  await nextFrames(2)
   const pillRect = pill()!.getBoundingClientRect()
   const viewport = node.getBoundingClientRect()
   const composer = host.querySelector<HTMLElement>('section[aria-label="Agent detail"] [data-chat-composer-main-surface="true"]')!.getBoundingClientRect()

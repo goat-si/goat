@@ -19,12 +19,24 @@ import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { usePromptStashStore } from "../composer/promptStashStore";
 import { V1I18n } from "../surfaces";
 
-const THREAD_ID = "t-billing";
+const BASE_THREAD_ID = "t-billing";
+let threadSeq = 0;
 const BASE_TIME = Date.parse("2026-12-04T10:00:00.000Z");
 const at = (seconds: number) => new Date(BASE_TIME + seconds * 1000).toISOString();
 
-function longThreadWorld() {
+function nextFrames(count = 1): Promise<void> {
+  return new Promise((resolve) => {
+    const step = (remaining: number) => {
+      if (remaining <= 0) resolve();
+      else requestAnimationFrame(() => step(remaining - 1));
+    };
+    step(count);
+  });
+}
+
+function longThreadWorld(threadId: string) {
   const world = demoWorld();
+  const baseEntry = world.threads[BASE_THREAD_ID]!;
   const lines: LogLine[] = [];
   let seq = 1;
   for (let turn = 1; turn <= 12; turn += 1) {
@@ -53,7 +65,7 @@ function longThreadWorld() {
         type: "item.completed",
         runId,
         engineLocator: null,
-        item: item(THREAD_ID, runId, `msg-${turn}`, at(turn * 30 + 10), {
+        item: item(threadId, runId, `msg-${turn}`, at(turn * 30 + 10), {
           type: "assistant_message",
           messageId: `am-${turn}`,
           text: [
@@ -70,7 +82,14 @@ function longThreadWorld() {
       }),
     );
   }
-  world.threads[THREAD_ID] = { ...world.threads[THREAD_ID]!, lines };
+  world.threads[threadId] = {
+    ...baseEntry,
+    card: { ...baseEntry.card, id: threadId },
+    lines,
+  };
+  if (threadId !== BASE_THREAD_ID) {
+    delete world.threads[BASE_THREAD_ID];
+  }
   return world;
 }
 
@@ -84,7 +103,6 @@ afterEach(() => {
   for (const entry of usePromptStashStore.getState().entries) {
     usePromptStashStore.getState().deleteEntry(entry.id);
   }
-  useRightPanelStore.getState().removeThread(rightPanelThreadRef(THREAD_ID));
 });
 
 interface MountedThread {
@@ -119,7 +137,8 @@ async function mountThread(options: {
   document.documentElement.setAttribute("data-theme", theme);
   document.documentElement.style.colorScheme = theme;
 
-  const ref = rightPanelThreadRef(THREAD_ID);
+  const threadId = `${BASE_THREAD_ID}-${++threadSeq}`;
+  const ref = rightPanelThreadRef(threadId);
   useRightPanelStore.getState().removeThread(ref);
   useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", detailsOpen);
   useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", false);
@@ -130,22 +149,22 @@ async function mountThread(options: {
     usePromptStashStore.getState().stashPrompt({ prompt: "Stashed follow-up prompt" });
   }
 
-  const world = longThreadWorld();
+  const world = longThreadWorld(threadId);
   if (withBackgroundWork) {
-    const parentEntry = world.threads[THREAD_ID]!;
-    const childId = "t-billing-child-bg";
+    const parentEntry = world.threads[threadId]!;
+    const childId = `${threadId}-child-bg`;
     world.threads[childId] = {
       card: {
         ...parentEntry.card,
         id: childId,
         title: "Background child task",
-        parent: { threadId: THREAD_ID },
+        parent: { threadId },
         status: "running",
         children: { running: 0, waiting: 0, total: 0 },
       },
       lines: [],
     };
-    world.threads[THREAD_ID] = {
+    world.threads[threadId] = {
       ...parentEntry,
       card: {
         ...parentEntry.card,
@@ -167,13 +186,14 @@ async function mountThread(options: {
     root.unmount();
     client.close();
     host.remove();
+    useRightPanelStore.getState().removeThread(ref);
   });
 
   root.render(
     <HostProvider value={{ client, now: () => new Date(BASE_TIME + 600_000), desktop: false, build: null }}>
       <V1I18n>
         <ThreadMode
-          ui={{ ...DEFAULT_UI, mode: "threads", threadId: THREAD_ID }}
+          ui={{ ...DEFAULT_UI, mode: "threads", threadId }}
           setUi={() => {}}
           rail={null}
           lights={null}
@@ -211,18 +231,57 @@ async function mountThread(options: {
       { timeout: 6000 },
     );
   }
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined))));
+  // Wait for fonts, LegendList's initialScrollAtEnd bootstrap, and composer/panel
+  // geometry to hold steady across two consecutive animation frames.
+  await document.fonts?.ready;
+  await vi.waitFor(
+    async () => {
+      const scroller = getScrollNode();
+      const composer = getComposerSurface();
+      const atEnd = () =>
+        scroller.scrollTop > 0 &&
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
+      const composerSig = () => {
+        const r = composer.getBoundingClientRect();
+        return `${r.left}:${r.top}:${r.width}:${r.height}`;
+      };
+      expect(scroller.dataset.timelineReady).toBe("true");
+      expect(atEnd()).toBe(true);
+      const height1 = scroller.scrollHeight;
+      const composer1 = composerSig();
+      await nextFrames(1);
+      expect(scroller.dataset.timelineReady).toBe("true");
+      expect(atEnd()).toBe(true);
+      expect(scroller.scrollHeight).toBe(height1);
+      expect(composerSig()).toBe(composer1);
+      await nextFrames(1);
+      expect(scroller.dataset.timelineReady).toBe("true");
+      expect(atEnd()).toBe(true);
+      expect(scroller.scrollHeight).toBe(height1);
+      expect(composerSig()).toBe(composer1);
+    },
+    { timeout: 6000 },
+  );
 
   const scrollUpToRevealPill = async () => {
     const scroller = getScrollNode();
-    // Scroll to bottom first, then simulate an upward wheel + scroll away from end.
-    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
-    scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
-
+    // Release follow first and yield two animation frames so React commits
+    // maintainScrollAtEnd=false and any queued LegendList maintainScrollAtEnd rAF
+    // drains before moving scrollTop away from the end band.
     scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -240, bubbles: true }));
-    scroller.scrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight - 360);
+    await nextFrames(2);
+
+    const scrollBack = Math.max(360, Math.ceil(scroller.clientHeight) + 80);
+    scroller.scrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight - scrollBack);
     scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    // LegendList 3.3.5 coalesces scroll events via rAF, clears preserveForFooterLayout
+    // on the first flushed scroll away from end, and clears the preserved initialScroll
+    // target on the second (react.mjs:2580-2588). Yield two frames so the first scroll
+    // flushes before dispatching the second, mirroring multi-frame user scrolling so
+    // later viewport resizes do not trigger schedulePreservedEndAnchorCorrection.
+    await nextFrames(2);
+    scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    await nextFrames(2);
 
     await vi.waitFor(
       () => {
@@ -232,7 +291,7 @@ async function mountThread(options: {
       },
       { timeout: 3000 },
     );
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined))));
+    await nextFrames(2);
     return getScrollToEndButton()!;
   };
 

@@ -1172,7 +1172,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     </>
   );
   const registerTimeline = canvas?.registerTimeline;
-  const [timelineScrollNode, setTimelineScrollNode] = useState<HTMLElement | null>(null);
+  const [timelineViewport, setTimelineViewport] = useState<TimelineViewport | null>(null);
   // Stable so the list attaches once per mount. A re-attach reports no overflow for a frame,
   // which flips the resting composer, resizes it, and re-renders this list again.
   const shouldPreserveReadingPosition = useStableCallback(
@@ -1190,7 +1190,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
       memoryViewRef.current = { scheduler: memoryScheduler, identity: listIdentityKey, threadId: memoryThreadId };
     }
     const scrollNode: HTMLElement | null = list?.getScrollableNode() ?? null;
-    setTimelineScrollNode(scrollNode);
     registerTimeline?.(scrollNode);
     onScrollableNodeChange?.(scrollNode);
     let scrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1208,6 +1207,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     scrollNode?.addEventListener("scroll", onPassiveTimelineScroll, { passive: true });
     const viewport = scrollNode ? attachTimelineViewport(scrollNode) : null;
     viewportRef.current = viewport;
+    setTimelineViewport(viewport);
     const stopPreservingReadingPosition = scrollNode
       ? preserveReadingPosition(scrollNode, shouldPreserveReadingPosition)
       : undefined;
@@ -1254,6 +1254,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       detachViewport?.();
       viewport?.dispose();
       if (viewportRef.current === viewport) viewportRef.current = null;
+      setTimelineViewport((current) => (current === viewport ? null : current));
       // Refresh frames only read the list; disclosure frames still run so the
       // settle flag clears.
       cancelContentOverflowFrame();
@@ -1351,7 +1352,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
         : TIMELINE_MAINTAIN_SCROLL_AT_END;
   useTimelineEndPin({
     listRef,
-    scrollNode: timelineScrollNode,
+    scrollNode: timelineViewport?.scrollNode ?? null,
+    viewport: timelineViewport,
     enabled: endMaintenance !== false,
     smooth: endMaintenance === TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH,
   });
@@ -1406,7 +1408,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
               renderItem={renderItem}
               estimatedItemSize={90}
               initialScrollAtEnd={
-                !findActive && citationRequest === null && rememberedPosition?.atEnd !== false
+                liveFollowEnabled &&
+                !findActive &&
+                citationRequest === null &&
+                rememberedPosition?.atEnd !== false
               }
               // Legend needs a data refresh to mount new pins without a scroll event.
               dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}
@@ -1430,6 +1435,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               onLayout={reportContentOverflow}
               tabIndex={-1}
               data-workspace-focus-default
+              data-timeline-ready={findListReady ? "true" : undefined}
               className={cn(
                 "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
                 topFadeEnabled && "topbar-scroll-fade",

@@ -2,6 +2,7 @@ import type { LegendListRef } from "@legendapp/list/react";
 import { useEffect, type RefObject } from "react";
 import { observeResize } from "../../lib/observeResize";
 import { createUpwardScrollDetector } from "./timelineScrollTarget";
+import type { TimelineViewport } from "./timelineViewport";
 
 /**
  * Holds a following timeline at its measured end while content settles.
@@ -16,11 +17,13 @@ import { createUpwardScrollDetector } from "./timelineScrollTarget";
 export function useTimelineEndPin({
   listRef,
   scrollNode,
+  viewport,
   enabled,
   smooth,
 }: {
   readonly listRef: RefObject<LegendListRef | null>;
   readonly scrollNode: HTMLElement | null;
+  readonly viewport?: Pick<TimelineViewport, "onFollowReleased"> | null;
   /** True exactly when the list maintains its end, so every opt-out still applies. */
   readonly enabled: boolean;
   /** Animated follow glides to an end within one viewport; only a lost end jumps. */
@@ -29,10 +32,15 @@ export function useTimelineEndPin({
   useEffect(() => {
     const content = scrollNode?.firstElementChild;
     if (!scrollNode || !content || !enabled) return;
-    // Follow turns off through a React commit. A scroll that actually carried
-    // the view up stops pinning before that lands; scroll events run before
-    // resize observation in each frame. Content shrinking above is not the user.
+    // Follow turns off through a React commit. Stop pinning synchronously when
+    // the viewport releases follow (e.g. upward wheel/key before scrollTop moves)
+    // as well as when a scroll carries the view up, so a ResizeObserver tick in
+    // that frame never snaps the viewport back to the bottom.
     let released = false;
+    let followReleased = false;
+    const stopFollowReleased = viewport?.onFollowReleased(() => {
+      followReleased = true;
+    });
     const distanceFromEnd = () =>
       scrollNode.scrollHeight - scrollNode.clientHeight - scrollNode.scrollTop;
     const measuredPosition = () => ({
@@ -70,12 +78,13 @@ export function useTimelineEndPin({
       if (scrollNode.scrollHeight === height && scrollNode.clientHeight === viewportHeight) return;
       height = scrollNode.scrollHeight;
       viewportHeight = scrollNode.clientHeight;
-      const viewport: HTMLElement | undefined = listRef.current?.getScrollableNode();
+      if (followReleased) return;
+      const scrollable: HTMLElement | undefined = listRef.current?.getScrollableNode();
       const distance = distanceFromEnd();
       if (distance <= 1) released = false;
-      if (released || !viewport) return;
+      if (released || !scrollable) return;
       if (distance <= 1 || (smooth && distance <= viewportHeight)) return;
-      viewport.scrollTop = viewport.scrollHeight;
+      scrollable.scrollTop = scrollable.scrollHeight;
       // Its scroll event arrives later and coalesces with any user scroll in
       // between, so upward movement is measured from where the pin landed.
       scrolledUp = createUpwardScrollDetector(measuredPosition());
@@ -83,9 +92,10 @@ export function useTimelineEndPin({
     scrollNode.addEventListener("scroll", onScroll, { passive: true });
     const stopObserving = observeResize([scrollNode, content], pin);
     return () => {
+      stopFollowReleased?.();
       stopObserving();
       scrollNode.removeEventListener("scroll", onScroll);
       for (const stop of stopListening) stop?.();
     };
-  }, [enabled, listRef, scrollNode, smooth]);
+  }, [enabled, listRef, scrollNode, smooth, viewport]);
 }
