@@ -820,6 +820,13 @@ pub struct Resolution {
     pub answered_by: Option<String>,
 }
 
+/// The host's one-use delivery after a person approves a pending escalation.
+pub struct ApprovedDelivery {
+    pub(crate) input: NewInput,
+    pub(crate) pending: Box<crate::bot::escalation::Pending>,
+    pub(crate) grant: crate::bot::escalation::Grant,
+}
+
 /// Result of `task.cancel` on an actor across running, starting, slot-wait, preparing, and idle phases.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CancelTaskOutcome {
@@ -847,12 +854,7 @@ pub enum Msg {
     /// live `runtime_mode` under the card's write lock at admission time.
     InputWithCeiling(NewInput, goat2_contracts::RuntimeMode, Reply<InputAck>),
     /// Internal delivery of a specific person-approved message.
-    ApprovedInput(
-        NewInput,
-        Box<crate::bot::escalation::Pending>,
-        crate::bot::escalation::Grant,
-        Reply<InputAck>,
-    ),
+    ApprovedInput(Box<ApprovedDelivery>, Reply<InputAck>),
     /// Like [`Msg::Resolve`], refused when the thread's live `runtime_mode` is above the ceiling:
     /// checked here, so a runtime-mode change ([`Msg::ChangeThread`]) cannot race it
     /// (`thread.resend`).
@@ -2087,7 +2089,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::Fenced(_, inner) => refuse_deleted(*inner),
         Msg::Input(_, reply)
         | Msg::InputWithCeiling(_, _, reply)
-        | Msg::ApprovedInput(_, _, _, reply)
+        | Msg::ApprovedInput(_, reply)
         | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
         Msg::Interrupt { reply, .. } | Msg::InterruptWithCeiling { reply, .. } => {
             drop(reply.send(Err(gone())))
@@ -2811,47 +2813,8 @@ impl Actor {
                 };
                 let _ = reply.send(result);
             }
-            Msg::ApprovedInput(input, pending, grant, reply) => {
-                if !crate::bot::escalation::consume_grant(&grant, &pending.digest) {
-                    let _ = reply.send(Err(Refusal::new(
-                        Reason::NotAllowed,
-                        "the approval grant is invalid or already consumed",
-                    )));
-                    return;
-                }
-                let prior = self.host.inner.store.read_after(&self.id, 0).map(|lines| {
-                    lines.into_iter().find_map(|line| match line.event {
-                        LogEvent::InputAccepted(accepted)
-                            if accepted.client_request_id == input.client_request_id =>
-                        {
-                            Some(InputAck {
-                                input_id: accepted.input_id,
-                                run_id: None,
-                            })
-                        }
-                        _ => None,
-                    })
-                });
-                let result = match prior {
-                    Err(_) => Err(Refusal::new(
-                        Reason::Internal,
-                        "cannot verify approved input history",
-                    )),
-                    Ok(Some(ack)) => Ok(ack),
-                    Ok(None) => match self.check_tui_free().await {
-                        Ok(()) => {
-                            self.accept_with_ceiling(
-                                input,
-                                Vec::new(),
-                                false,
-                                Some(pending.recipient_mode()),
-                                Some(pending.as_ref()),
-                            )
-                            .await
-                        }
-                        Err(error) => Err(error),
-                    },
-                };
+            Msg::ApprovedInput(delivery, reply) => {
+                let result = Box::pin(self.accept_approved(delivery)).await;
                 let _ = reply.send(result);
             }
             Msg::Wake(input, reply) => {
@@ -3100,14 +3063,21 @@ impl Actor {
                         "this approval requires a person in the local app",
                     ))
                 } else {
-                    self.resolve(resolution).await
+                    Box::pin(self.resolve(resolution)).await
                 };
                 let _ = reply.send(result);
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();
             }
             Msg::ResolveEscalation(resolution, reply) => {
-                let result = self.resolve(resolution).await;
+                let result = if crate::bot::escalation::is_request(&resolution.request_id) {
+                    Box::pin(self.resolve(resolution)).await
+                } else {
+                    Err(Refusal::new(
+                        Reason::NotAllowed,
+                        "invalid escalation approval",
+                    ))
+                };
                 let _ = reply.send(result);
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();
@@ -3137,7 +3107,7 @@ impl Actor {
                                 ),
                             ))
                         }
-                        Some(_) => self.resolve(resolution).await,
+                        Some(_) => Box::pin(self.resolve(resolution)).await,
                     }
                 };
                 let _ = reply.send(result);
@@ -3413,7 +3383,7 @@ impl Actor {
             }
             Msg::Engine { pgen, event } => {
                 if pgen == self.pgen {
-                    self.on_engine(event).await;
+                    Box::pin(self.on_engine(event)).await;
                 }
             }
             Msg::Tick => self.maybe_start(),
@@ -3780,6 +3750,148 @@ impl Actor {
 
     // ------------------------------------------------------------------ inputs
 
+    #[inline(never)]
+    async fn accept_approved(
+        &mut self,
+        delivery: Box<ApprovedDelivery>,
+    ) -> Result<InputAck, Refusal> {
+        let ApprovedDelivery {
+            input,
+            pending,
+            grant,
+        } = *delivery;
+        if !crate::bot::escalation::consume_grant(&grant, &pending.digest) {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "the approval grant is invalid or already consumed",
+            ));
+        }
+        let prior =
+            self.host.inner.store.read_after(&self.id, 0).map_err(|_| {
+                Refusal::new(Reason::Internal, "cannot verify approved input history")
+            })?;
+        if let Some(ack) = prior.into_iter().find_map(|line| match line.event {
+            LogEvent::InputAccepted(accepted)
+                if accepted.client_request_id == input.client_request_id =>
+            {
+                Some(InputAck {
+                    input_id: accepted.input_id,
+                    run_id: None,
+                })
+            }
+            _ => None,
+        }) {
+            return Ok(ack);
+        }
+        self.check_tui_free().await?;
+        self.accept_with_ceiling(
+            input,
+            Vec::new(),
+            false,
+            Some(pending.recipient_mode()),
+            Some(pending.as_ref()),
+        )
+        .await
+    }
+
+    #[inline(never)]
+    fn validate_message_policy(
+        &self,
+        input: &NewInput,
+        card: &ThreadCard,
+        sender_id: &ThreadId,
+        approved: Option<&crate::bot::escalation::Pending>,
+    ) -> Result<(), Refusal> {
+        let sender = self
+            .host
+            .inner
+            .store
+            .card(sender_id)
+            .ok_or_else(|| Refusal::new(Reason::NotAllowed, "calling thread not found"))?;
+        let sender_caps =
+            crate::bot::capabilities::effective_thread_capabilities(&self.host, sender_id);
+        let recipient_caps =
+            crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id);
+        let sender_bot = resolve_owning_bot(&self.host, &sender);
+        let recipient_bot = resolve_owning_bot(&self.host, card);
+        let run_id = approved
+            .map(|p| p.run.clone())
+            .or_else(|| {
+                input
+                    .caller_run
+                    .as_ref()
+                    .map(|run| run.run_id.clone())
+                    .or_else(|| self.host.runtime_of(sender_id).and_then(|rt| rt.active_run))
+            })
+            .unwrap_or_else(|| RunId::new("admission"));
+        let verdict = crate::bot::capabilities::evaluate_message_escalation(
+            &sender,
+            card,
+            &run_id,
+            &input.text,
+            sender_caps,
+            recipient_caps,
+            sender_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
+            recipient_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
+            self.host.supplied_card_in_plan_mode(&sender),
+            approved.is_some(),
+        );
+        let runtime_escalated =
+            crate::bot::routing::exceeds(&sender.engine.runtime_mode, &card.engine.runtime_mode);
+        if approved.is_some_and(|pending| {
+            !crate::bot::escalation::approval_matches(
+                &self.host,
+                pending,
+                sender_id,
+                &self.id,
+                &input.text,
+                &verdict,
+            )
+        }) {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "approved message or policy has changed",
+            ));
+        }
+        if runtime_escalated && approved.is_none() {
+            return Err(Refusal::new(
+                Reason::RuntimeModeEscalationDenied,
+                "recipient runtime mode exceeds the sender's current mode",
+            ));
+        }
+        match verdict {
+            crate::bot::capabilities::EscalationVerdict::Allow => {}
+            crate::bot::capabilities::EscalationVerdict::HardBlock { reason, message } => {
+                let code = if reason == "read_only_worker_parent_only" {
+                    Reason::ReadOnlyWorkerParentOnly
+                } else {
+                    Reason::CrossContextCapabilityDenied
+                };
+                return Err(Refusal::new(code, message));
+            }
+            crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_)
+                if approved.is_some() => {}
+            crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_) => {
+                return Err(Refusal::new(
+                    Reason::CrossContextCapabilityDenied,
+                    "message escalation requires human approval",
+                ));
+            }
+        }
+        let direct_parent = sender.kind == ThreadKind::Worker
+            && sender
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.thread_id == card.id);
+        if !sender_caps.chats && !direct_parent {
+            return Err(Refusal::new(
+                Reason::CapabilityDenied,
+                "message capability was denied at admission",
+            ));
+        }
+        Ok(())
+    }
+
     async fn accept(&mut self, input: NewInput) -> Result<InputAck, Refusal> {
         self.accept_with(input, Vec::new(), false).await
     }
@@ -3990,95 +4102,7 @@ impl Actor {
         if capability_fence.is_some()
             && let Some(sender_id) = input.sender_thread_id.as_ref()
         {
-            let sender = self
-                .host
-                .inner
-                .store
-                .card(sender_id)
-                .ok_or_else(|| Refusal::new(Reason::NotAllowed, "calling thread not found"))?;
-            let sender_caps =
-                crate::bot::capabilities::effective_thread_capabilities(&self.host, sender_id);
-            let recipient_caps =
-                crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id);
-            let sender_bot = resolve_owning_bot(&self.host, &sender);
-            let recipient_bot = resolve_owning_bot(&self.host, &card);
-            let run_id = approved
-                .map(|p| p.run.clone())
-                .or_else(|| {
-                    input
-                        .caller_run
-                        .as_ref()
-                        .map(|run| run.run_id.clone())
-                        .or_else(|| self.host.runtime_of(sender_id).and_then(|rt| rt.active_run))
-                })
-                .unwrap_or_else(|| RunId::new("admission"));
-            let verdict = crate::bot::capabilities::evaluate_message_escalation(
-                &sender,
-                &card,
-                &run_id,
-                &input.text,
-                sender_caps,
-                recipient_caps,
-                sender_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
-                recipient_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
-                self.host.supplied_card_in_plan_mode(&sender),
-                approved.is_some(),
-            );
-            let runtime_escalated = crate::bot::routing::exceeds(
-                &sender.engine.runtime_mode,
-                &card.engine.runtime_mode,
-            );
-            if approved.is_some_and(|pending| {
-                !crate::bot::escalation::approval_matches(
-                    &self.host,
-                    pending,
-                    sender_id,
-                    &self.id,
-                    &input.text,
-                    &verdict,
-                )
-            }) {
-                return Err(Refusal::new(
-                    Reason::NotAllowed,
-                    "approved message or policy has changed",
-                ));
-            }
-            if runtime_escalated && approved.is_none() {
-                return Err(Refusal::new(
-                    Reason::RuntimeModeEscalationDenied,
-                    "recipient runtime mode exceeds the sender's current mode",
-                ));
-            }
-            match verdict {
-                crate::bot::capabilities::EscalationVerdict::Allow => {}
-                crate::bot::capabilities::EscalationVerdict::HardBlock { reason, message } => {
-                    let code = if reason == "read_only_worker_parent_only" {
-                        Reason::ReadOnlyWorkerParentOnly
-                    } else {
-                        Reason::CrossContextCapabilityDenied
-                    };
-                    return Err(Refusal::new(code, message));
-                }
-                crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_)
-                    if approved.is_some() => {}
-                crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_) => {
-                    return Err(Refusal::new(
-                        Reason::CrossContextCapabilityDenied,
-                        "message escalation requires human approval",
-                    ));
-                }
-            }
-            let direct_parent = sender.kind == ThreadKind::Worker
-                && sender
-                    .parent
-                    .as_ref()
-                    .is_some_and(|parent| parent.thread_id == card.id);
-            if !sender_caps.chats && !direct_parent {
-                return Err(Refusal::new(
-                    Reason::CapabilityDenied,
-                    "message capability was denied at admission",
-                ));
-            }
+            self.validate_message_policy(&input, &card, sender_id, approved)?;
         }
         // After the last wait before the input is written: inside a fenced message, the Pool
         // brain deadline still holds.
@@ -9862,7 +9886,7 @@ impl Actor {
 
     /// End the active run: `run.finished`, engine requests closed, checkpoint, child report.
     async fn finish_run(&mut self, outcome: RunOutcome, reason: Option<String>) {
-        self.finish_run_inner(outcome, reason, true).await;
+        Box::pin(self.finish_run_inner(outcome, reason, true)).await;
     }
 
     async fn finish_run_inner(

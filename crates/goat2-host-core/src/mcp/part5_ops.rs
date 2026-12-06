@@ -2077,8 +2077,7 @@ async fn ensure_project_delete_human_approval(
             Err(SurfaceResult::NeedsHuman {
                 handoff: Handoff {
                     handoff_id: id.to_string(),
-                    request_id: None,
-                    approval_digest: None,
+                    approval: None,
                     kind: "approval".to_owned(),
                     title: handoff_title,
                     state: "pending".to_owned(),

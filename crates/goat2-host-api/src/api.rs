@@ -22,8 +22,8 @@ pub use commands::{
     command_error, is_command,
 };
 pub use envelope::{
-    CellAbortBlockedCall, CellAbortSummary, ErrorCode, Handoff, NextCall, SurfaceError,
-    SurfaceResult,
+    CellAbortBlockedCall, CellAbortSummary, ErrorCode, Handoff, HandoffApproval, NextCall,
+    SurfaceError, SurfaceResult,
 };
 pub use mcp_args::*;
 pub use mcp_model_target::{

@@ -78,17 +78,22 @@ pub fn extract_paging_metadata(value: &Value) -> Option<serde_json::Map<String, 
 #[serde(rename_all = "camelCase")]
 pub struct Handoff {
     pub handoff_id: String,
-    /// The durable approval request, when this handoff authorizes a pending message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_id: Option<String>,
-    /// Digest binding the exact run, recipient and message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval_digest: Option<String>,
+    /// An optional message approval, flattened into the handoff on the wire.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Box<HandoffApproval>>,
     pub kind: String,
     pub title: String,
     pub state: String,
     pub expires_at: Option<String>,
     pub target_path: String,
+}
+
+/// The durable request and digest for a message waiting for a person's approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffApproval {
+    pub request_id: String,
+    pub approval_digest: String,
 }
 
 /// v1 `AgentSurfaceNextCall`.
@@ -314,8 +319,7 @@ mod tests {
 
         let handoff = Handoff {
             handoff_id: "h1".into(),
-            request_id: None,
-            approval_digest: None,
+            approval: None,
             kind: "approval".into(),
             title: "Approve action".into(),
             state: "open".into(),
@@ -340,6 +344,25 @@ mod tests {
         assert!(nh_json["handoff"].get("approvalDigest").is_none());
         let decoded: SurfaceResult = serde_json::from_value(nh_json.clone()).unwrap();
         assert_eq!(decoded, nh);
+        let approval = Handoff {
+            handoff_id: "escalation-id".into(),
+            approval: Some(Box::new(HandoffApproval {
+                request_id: "escalation-id".into(),
+                approval_digest: "digest".into(),
+            })),
+            kind: "approval".into(),
+            title: "Approve message".into(),
+            state: "pending".into(),
+            expires_at: None,
+            target_path: "thread.send".into(),
+        };
+        let approval_json = serde_json::to_value(&approval).unwrap();
+        assert_eq!(approval_json["requestId"], "escalation-id");
+        assert_eq!(approval_json["approvalDigest"], "digest");
+        assert_eq!(
+            serde_json::from_value::<Handoff>(approval_json).unwrap(),
+            approval
+        );
         assert_eq!(nh_json["next"]["path"], "thread.launch");
     }
 }

@@ -767,8 +767,7 @@ async fn all_live_record_states_expire_at_handle_deadline() {
             SurfaceResult::NeedsHuman {
                 handoff: api::Handoff {
                     handoff_id: "handoff-1".into(),
-                    request_id: None,
-                    approval_digest: None,
+                    approval: None,
                     kind: "approval".into(),
                     title: "Approve".into(),
                     state: "open".into(),

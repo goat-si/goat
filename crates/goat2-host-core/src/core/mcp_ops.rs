@@ -3058,8 +3058,7 @@ impl Host {
                 return SurfaceResult::NeedsHuman {
                     handoff: crate::api::Handoff {
                         handoff_id: request.to_string(),
-                        request_id: None,
-                        approval_digest: None,
+                        approval: None,
                         kind: "approval".to_owned(),
                         title: PERMISSION_PENDING_TITLE.to_owned(),
                         state: "pending".to_owned(),
@@ -8679,8 +8678,7 @@ impl McpHost for Host {
         let handoff = |request_id: &RequestId, state: &str| SurfaceResult::NeedsHuman {
             handoff: Handoff {
                 handoff_id: request_id.to_string(),
-                request_id: None,
-                approval_digest: None,
+                approval: None,
                 kind: format!("{kind:?}").to_lowercase(),
                 title: summary.clone(),
                 state: state.to_owned(),
@@ -9308,8 +9306,7 @@ impl McpHost for Host {
             |id: &RequestId, title: String, expires_at: Option<String>| SurfaceResult::NeedsHuman {
                 handoff: Handoff {
                     handoff_id: id.to_string(),
-                    request_id: None,
-                    approval_digest: None,
+                    approval: None,
                     kind: "secret".to_owned(),
                     title,
                     state: "open".to_owned(),
@@ -14244,12 +14241,10 @@ mod mcp3b_contract_tests {
             panic!("interactive escalation must open a human approval: {result:?}");
         };
         assert!(next.is_none());
+        let approval = handoff.approval.as_ref().expect("approval binding");
+        assert_eq!(approval.request_id, handoff.handoff_id);
         assert_eq!(
-            handoff.request_id.as_deref(),
-            Some(handoff.handoff_id.as_str())
-        );
-        assert_eq!(
-            handoff.approval_digest.as_deref(),
+            Some(approval.approval_digest.as_str()),
             handoff.handoff_id.strip_prefix("escalation_")
         );
         let fold = host.inner.store.fold(&sender).unwrap();
@@ -14409,7 +14404,7 @@ mod mcp3b_contract_tests {
 
     #[tokio::test]
     async fn escalation_widened_recipient_requires_new_approval() {
-        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        let (_dir, host, sender, recipient, caller, request) = escalation_fixture().await;
         host.append(
             &recipient,
             vec![LogEvent::ThreadChanged(Box::new(
@@ -14426,6 +14421,51 @@ mod mcp3b_contract_tests {
                 .is_err()
         );
         assert_eq!(delivered(&host, &recipient), 0);
+        // This fixture records a person-started run without a real engine turn. Let the sender
+        // actor finish its resolution message, then restore that simulated run for the retry.
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if host
+                    .runtime_of(&sender)
+                    .is_none_or(|runtime| runtime.active_run.is_none())
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        host.runtime_update(&sender, |runtime| {
+            runtime.kind = Some(ThreadKind::User);
+            runtime.active_run = Some(caller.run_id.clone());
+            runtime.process_generation = caller.process_generation;
+            runtime.session_alive = true;
+        });
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId":recipient,"text":"approval message"}))
+                .unwrap();
+        let result = host.thread_send(&caller, args).await;
+        let SurfaceResult::NeedsHuman { handoff, .. } = result else {
+            panic!("the changed policy must permit a fresh approval: {result:?}")
+        };
+        assert_ne!(handoff.handoff_id, request);
+        assert!(
+            resolve_escalation(&host, &sender, &request, "accept", "old-card")
+                .await
+                .is_err()
+        );
+        assert_eq!(delivered(&host, &recipient), 0);
+        resolve_escalation(
+            &host,
+            &sender,
+            &handoff.handoff_id,
+            "accept",
+            "fresh-approval",
+        )
+        .await
+        .unwrap();
+        assert_eq!(delivered(&host, &recipient), 1);
         host.shutdown().await;
     }
 
@@ -14504,7 +14544,14 @@ mod mcp3b_contract_tests {
         };
         let grant = crate::bot::escalation::grant(&pending.digest);
         let result = super::super::commands::ask(&host, &recipient, |tx| {
-            super::super::actor::Msg::ApprovedInput(input, Box::new(pending), grant, tx)
+            super::super::actor::Msg::ApprovedInput(
+                Box::new(super::super::actor::ApprovedDelivery {
+                    input,
+                    pending: Box::new(pending),
+                    grant,
+                }),
+                tx,
+            )
         })
         .await;
         assert!(
@@ -14550,7 +14597,14 @@ mod mcp3b_contract_tests {
         };
         let grant = crate::bot::escalation::grant(&pending.digest);
         let result = super::super::commands::ask(&host, &recipient, |tx| {
-            super::super::actor::Msg::ApprovedInput(input, Box::new(pending), grant, tx)
+            super::super::actor::Msg::ApprovedInput(
+                Box::new(super::super::actor::ApprovedDelivery {
+                    input,
+                    pending: Box::new(pending),
+                    grant,
+                }),
+                tx,
+            )
         })
         .await;
         assert!(
@@ -14589,7 +14643,14 @@ mod mcp3b_contract_tests {
             model_override: None,
         };
         let result = super::super::commands::ask(&host, &recipient, |tx| {
-            super::super::actor::Msg::ApprovedInput(input, Box::new(pending), grant, tx)
+            super::super::actor::Msg::ApprovedInput(
+                Box::new(super::super::actor::ApprovedDelivery {
+                    input,
+                    pending: Box::new(pending),
+                    grant,
+                }),
+                tx,
+            )
         })
         .await;
         assert!(result.is_err());
@@ -14622,7 +14683,14 @@ mod mcp3b_contract_tests {
         };
         let grant = crate::bot::escalation::grant(&pending.digest);
         super::super::commands::ask(&host, &recipient, |tx| {
-            super::super::actor::Msg::ApprovedInput(input, Box::new(pending), grant, tx)
+            super::super::actor::Msg::ApprovedInput(
+                Box::new(super::super::actor::ApprovedDelivery {
+                    input,
+                    pending: Box::new(pending),
+                    grant,
+                }),
+                tx,
+            )
         })
         .await
         .unwrap();

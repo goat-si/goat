@@ -547,8 +547,7 @@ fn needs_human(id: &RequestId, path: &str) -> SurfaceResult {
         cell_abort: None,
         handoff: Handoff {
             handoff_id: id.to_string(),
-            request_id: None,
-            approval_digest: None,
+            approval: None,
             kind: "approval".to_owned(),
             title: format!(
                 "This needs a person's {SCHEDULE_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."

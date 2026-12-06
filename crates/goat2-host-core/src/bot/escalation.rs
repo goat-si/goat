@@ -11,7 +11,7 @@ use goat2_contracts::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::api::{Caller, Handoff, SurfaceResult};
+use crate::api::{Caller, Handoff, HandoffApproval, SurfaceResult};
 use crate::core::Host;
 
 const PREFIX: &str = "escalation_";
@@ -83,6 +83,8 @@ pub struct Pending {
     pub(crate) mode: Option<InputMode>,
     pub(crate) axes: Vec<String>,
     pub(crate) digest: String,
+    #[serde(default)]
+    request_id: Option<RequestId>,
     pub(crate) expires_ms: i64,
     pub(crate) policy: Policy,
 }
@@ -90,6 +92,12 @@ pub struct Pending {
 impl Pending {
     pub(crate) fn recipient_mode(&self) -> RuntimeMode {
         self.policy.recipient_mode.clone()
+    }
+
+    fn request_id(&self) -> RequestId {
+        self.request_id
+            .clone()
+            .unwrap_or_else(|| RequestId::new(format!("{PREFIX}{}", self.digest)))
     }
 }
 
@@ -101,7 +109,7 @@ pub(crate) fn approval_matches(
     text: &str,
     verdict: &super::capabilities::EscalationVerdict,
 ) -> bool {
-    let request = RequestId::new(format!("{PREFIX}{}", pending.digest));
+    let request = pending.request_id();
     pending.sender == *sender
         && pending.recipient == *recipient
         && pending.text == text
@@ -112,7 +120,27 @@ pub(crate) fn approval_matches(
 }
 
 pub(crate) fn is_request(id: &RequestId) -> bool {
-    id.as_str().strip_prefix(PREFIX).is_some_and(valid_digest)
+    request_parts(id).is_some()
+}
+
+fn request_parts(id: &RequestId) -> Option<(&str, u32)> {
+    let value = id.as_str().strip_prefix(PREFIX)?;
+    let digest = value.get(..64)?;
+    if !valid_digest(digest) {
+        return None;
+    }
+    let suffix = value.get(64..)?;
+    let attempt = if suffix.is_empty() {
+        0
+    } else {
+        let digits = suffix.strip_prefix('_')?;
+        let parsed = digits.parse::<u32>().ok()?;
+        if parsed == 0 || parsed.to_string() != digits {
+            return None;
+        }
+        parsed
+    };
+    Some((digest, attempt))
 }
 
 fn valid_digest(digest: &str) -> bool {
@@ -216,9 +244,11 @@ fn current_verdict(
 }
 
 pub(crate) fn load(host: &Host, request: &RequestId) -> std::io::Result<Pending> {
-    let digest = request.as_str().strip_prefix(PREFIX).unwrap_or("");
+    let (digest, _) = request_parts(request).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid request id")
+    })?;
     let pending: Pending = serde_json::from_slice(&std::fs::read(path(host, digest)?)?)?;
-    if pending.digest != digest {
+    if pending.digest != digest || pending.request_id() != *request {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "digest mismatch",
@@ -228,7 +258,14 @@ pub(crate) fn load(host: &Host, request: &RequestId) -> std::io::Result<Pending>
 }
 
 pub(crate) fn remove(host: &Host, request: &RequestId) -> std::io::Result<()> {
-    let digest = request.as_str().strip_prefix(PREFIX).unwrap_or("");
+    let (digest, _) = request_parts(request).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid request id")
+    })?;
+    match load(host, request) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
     match std::fs::remove_file(path(host, digest)?) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         result => result,
@@ -256,22 +293,30 @@ pub(crate) fn open(
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
             .map_err(|_| "approval store unavailable")?;
     }
-    let request_id = RequestId::new(format!("{PREFIX}{approval_digest}"));
     let delivery_key = format!("approved-escalation:{approval_digest}");
     if host.inner.store.read_after(recipient, 0).map_err(|_| "cannot read recipient history")?.iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id == delivery_key)) {
         return Err("this approved message was already delivered".into());
     }
-    if path.exists() {
-        let existing = load(host, &request_id).map_err(|_| "pending approval is unavailable")?;
+    let existing_pending = if path.exists() {
+        let existing: Pending = serde_json::from_slice(
+            &std::fs::read(&path).map_err(|_| "pending approval is unavailable")?,
+        )
+        .map_err(|_| "pending approval is unavailable")?;
         if existing.sender != caller.thread_id
             || existing.run != caller.run_id
             || existing.recipient != *recipient
             || existing.text != text
             || existing.mode != mode
+            || existing.digest != approval_digest
+            || request_parts(&existing.request_id())
+                .is_none_or(|(digest, _)| digest != approval_digest)
         {
             return Err("approval digest is already bound to another message".into());
         }
-    }
+        Some(existing)
+    } else {
+        None
+    };
     let mut count = 0;
     for entry in std::fs::read_dir(dir).map_err(|_| "approval store unavailable")? {
         let entry = entry.map_err(|_| "approval store unavailable")?;
@@ -295,18 +340,54 @@ pub(crate) fn open(
         .store
         .read_after(&caller.thread_id, 0)
         .map_err(|_| "cannot read approval history")?;
-    let mut opened = false;
+    let mut opened: Option<RequestId> = None;
+    let mut max_attempt: Option<u32> = None;
     for line in &lines {
         match &line.event {
-            LogEvent::RequestOpened(r) if r.request_id == request_id => opened = true,
-            LogEvent::RequestResolved(r) if r.request_id == request_id => {
-                return Err("this approval was already resolved".into());
+            LogEvent::RequestOpened(r)
+                if request_parts(&r.request_id)
+                    .is_some_and(|(digest, _)| digest == approval_digest) =>
+            {
+                let (_, attempt) = request_parts(&r.request_id).expect("checked");
+                max_attempt = Some(max_attempt.map_or(attempt, |previous| previous.max(attempt)));
+                opened = Some(r.request_id.clone());
+            }
+            LogEvent::RequestResolved(r)
+                if request_parts(&r.request_id)
+                    .is_some_and(|(digest, _)| digest == approval_digest) =>
+            {
+                if r.outcome != goat2_contracts::RequestOutcome::Cancel {
+                    return Err("this approval was already resolved".into());
+                }
+                if opened.as_ref() == Some(&r.request_id) {
+                    opened = None;
+                }
             }
             _ => {}
         }
     }
-    if !opened {
-        if count >= LIMIT {
+    let request_id = if let Some(id) = &opened {
+        if existing_pending
+            .as_ref()
+            .is_none_or(|pending| pending.request_id() != *id)
+        {
+            return Err("pending approval is unavailable".into());
+        }
+        id.clone()
+    } else {
+        let attempt = match max_attempt {
+            Some(value) => value.checked_add(1).ok_or("too many approval attempts")?,
+            None => 0,
+        };
+        let suffix = if attempt == 0 {
+            String::new()
+        } else {
+            format!("_{attempt}")
+        };
+        RequestId::new(format!("{PREFIX}{approval_digest}{suffix}"))
+    };
+    if opened.is_none() {
+        if count >= LIMIT && existing_pending.is_none() {
             return Err("too many pending escalations".into());
         }
         let policy =
@@ -319,6 +400,7 @@ pub(crate) fn open(
             mode,
             axes: axes.clone(),
             digest: approval_digest.clone(),
+            request_id: Some(request_id.clone()),
             expires_ms: crate::thread_actions::now_ms() + TTL_MS,
             policy,
         };
@@ -444,8 +526,10 @@ pub(crate) fn open(
     Ok(SurfaceResult::NeedsHuman {
         handoff: Handoff {
             handoff_id: request_id.to_string(),
-            request_id: Some(request_id.to_string()),
-            approval_digest: Some(approval_digest),
+            approval: Some(Box::new(HandoffApproval {
+                request_id: request_id.to_string(),
+                approval_digest,
+            })),
             kind: "approval".into(),
             title: "A person must approve this message before delivery.".into(),
             state: "pending".into(),
@@ -474,7 +558,10 @@ pub(crate) async fn sweep(host: &Host) {
         if pending.expires_ms > crate::thread_actions::now_ms() || !valid_digest(&pending.digest) {
             continue;
         }
-        let request_id = RequestId::new(format!("{PREFIX}{}", pending.digest));
+        let request_id = pending.request_id();
+        if request_parts(&request_id).is_none_or(|(digest, _)| digest != pending.digest) {
+            continue;
+        }
         let resolution = crate::core::actor::Resolution {
             request_id: request_id.clone(),
             outcome: goat2_contracts::RequestOutcome::Expired,

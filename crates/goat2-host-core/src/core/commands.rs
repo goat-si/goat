@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{
     BotId, BotProfile, BotRole, ChatAttachment, ChildStarted, EngineConfig, FollowUpMode,
-    InputSource, ItemId, LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RunId,
+    InputSource, ItemId, LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RequestId, RunId,
     RuntimeMode, ThreadCard, ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadStatus,
     TurnItemBody,
 };
@@ -6954,6 +6954,144 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
     }
 }
 
+#[inline(never)]
+async fn retire_stale_escalation(
+    host: &Host,
+    thread_id: &ThreadId,
+    request_id: &RequestId,
+) -> Result<(), Refused> {
+    let expired = host.inner.store.fold(thread_id).is_some_and(|fold| {
+        fold.open_requests
+            .iter()
+            .any(|request| request.request_id == *request_id && crate::bot::asks::expired(request))
+    });
+    let resolution = Resolution {
+        request_id: request_id.clone(),
+        outcome: if expired {
+            goat2_contracts::RequestOutcome::Expired
+        } else {
+            goat2_contracts::RequestOutcome::Cancel
+        },
+        option_id: None,
+        text: Some("The message policy changed or the approval expired.".into()),
+        answers: None,
+        answered_by: None,
+    };
+    ask(host, thread_id, |tx| Msg::ResolveEscalation(resolution, tx)).await?;
+    crate::bot::escalation::remove(host, request_id)
+        .map_err(|_| command_error(Reason::Internal, "could not remove stale approval"))?;
+    Ok(())
+}
+
+#[inline(never)]
+async fn resolve_escalation_request(
+    host: &Host,
+    thread_id: ThreadId,
+    resolution: Resolution,
+    local_person: bool,
+) -> Executed {
+    if !local_person {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "this approval requires a person in the local app",
+        )
+        .into());
+    }
+    let _approval_lock = crate::bot::escalation::transaction().await;
+    let request_id = resolution.request_id.clone();
+    let pending = crate::bot::escalation::load(host, &request_id).map_err(|_| {
+        command_error(
+            Reason::NotAllowed,
+            "the pending escalation is unavailable or has expired",
+        )
+    })?;
+    if pending.sender != thread_id {
+        return Err(command_error(Reason::NotAllowed, "approval belongs to another thread").into());
+    }
+    if !matches!(
+        resolution.outcome,
+        goat2_contracts::RequestOutcome::Accept
+            | goat2_contracts::RequestOutcome::Decline
+            | goat2_contracts::RequestOutcome::Cancel
+    ) {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "choose approve or decline for this message",
+        )
+        .into());
+    }
+    let open = host.inner.store.fold(&thread_id).is_some_and(|fold| {
+        fold.open_requests.iter().any(|request| {
+            request.request_id == request_id
+                && request.kind == goat2_contracts::RequestKind::Approval
+                && request.origin == Some(goat2_contracts::RequestOrigin::Engine)
+        })
+    });
+    if !open {
+        return Err(command_error(Reason::NotAllowed, "this approval is no longer open").into());
+    }
+    if resolution.outcome == goat2_contracts::RequestOutcome::Accept {
+        if !crate::bot::escalation::valid_now(host, &pending) {
+            Box::pin(retire_stale_escalation(host, &thread_id, &request_id)).await?;
+            return Err(command_error(
+                Reason::NotAllowed,
+                "the approved policy changed or the request expired; a new approval is required",
+            )
+            .into());
+        }
+        let input = super::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(pending.sender.clone()),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            text: pending.text.clone(),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            mode: super::actor::agent_send_mode(pending.mode.clone()),
+            client_request_id: format!("approved-escalation:{}", pending.digest),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        let grant = crate::bot::escalation::grant(&pending.digest);
+        let admitted = ask(host, &pending.recipient, |tx| {
+            Msg::ApprovedInput(
+                Box::new(super::actor::ApprovedDelivery {
+                    input,
+                    pending: Box::new(pending.clone()),
+                    grant,
+                }),
+                tx,
+            )
+        })
+        .await;
+        if let Err(error) = admitted {
+            if !crate::bot::escalation::valid_now(host, &pending) {
+                Box::pin(retire_stale_escalation(host, &thread_id, &request_id)).await?;
+                return Err(command_error(Reason::NotAllowed, "the approved policy changed or the request expired; a new approval is required").into());
+            }
+            return Err(error.into());
+        }
+    }
+    ask(host, &thread_id, |tx| {
+        Msg::ResolveEscalation(resolution, tx)
+    })
+    .await?;
+    crate::bot::escalation::remove(host, &request_id).map_err(|_| {
+        command_error(
+            Reason::Internal,
+            "approval resolved but pending message cleanup failed",
+        )
+    })?;
+    Ok(CommandValue {
+        request_id: Some(request_id),
+        ..thread_value(&thread_id)
+    })
+}
+
 #[allow(unused_variables)]
 async fn execute_4(
     host: &Host,
@@ -6973,102 +7111,21 @@ async fn execute_4(
             ..
         } => {
             if crate::bot::escalation::is_request(&request_id) {
-                if !local_person {
-                    return Err(command_error(
-                        Reason::NotAllowed,
-                        "this approval requires a person in the local app",
-                    )
-                    .into());
-                }
-                let _approval_lock = crate::bot::escalation::transaction().await;
-                let pending = crate::bot::escalation::load(host, &request_id).map_err(|_| {
-                    command_error(
-                        Reason::NotAllowed,
-                        "the pending escalation is unavailable or has expired",
-                    )
-                })?;
-                if pending.sender != thread_id {
-                    return Err(command_error(
-                        Reason::NotAllowed,
-                        "approval belongs to another thread",
-                    )
-                    .into());
-                }
-                if !matches!(
-                    outcome,
-                    goat2_contracts::RequestOutcome::Accept
-                        | goat2_contracts::RequestOutcome::Decline
-                        | goat2_contracts::RequestOutcome::Cancel
-                ) {
-                    return Err(command_error(
-                        Reason::InvalidRequest,
-                        "choose approve or decline for this message",
-                    )
-                    .into());
-                }
-                let open = store.fold(&thread_id).is_some_and(|fold| {
-                    fold.open_requests.iter().any(|request| {
-                        request.request_id == request_id
-                            && request.kind == goat2_contracts::RequestKind::Approval
-                            && request.origin == Some(goat2_contracts::RequestOrigin::Engine)
-                    })
-                });
-                if !open {
-                    return Err(command_error(
-                        Reason::NotAllowed,
-                        "this approval is no longer open",
-                    )
-                    .into());
-                }
-                if outcome == goat2_contracts::RequestOutcome::Accept {
-                    if !crate::bot::escalation::valid_now(host, &pending) {
-                        return Err(command_error(Reason::NotAllowed, "the approved policy changed or the request expired; a new approval is required").into());
-                    }
-                    let input = super::actor::NewInput {
-                        caller_run: None,
-                        from: goat2_contracts::InputSource::System,
-                        created_by: Some(goat2_contracts::Actor::Agent),
-                        sender_thread_id: Some(pending.sender.clone()),
-                        creation_source: Some(goat2_contracts::CreationSource::Mcp),
-                        text: pending.text.clone(),
-                        attachments: Vec::new(),
-                        context_records: Vec::new(),
-                        mode: super::actor::agent_send_mode(pending.mode.clone()),
-                        client_request_id: format!("approved-escalation:{}", pending.digest),
-                        kind: None,
-                        source: None,
-                        request_hash: None,
-                        target_boundary: None,
-                        model_override: None,
-                    };
-                    let grant = crate::bot::escalation::grant(&pending.digest);
-                    ask(host, &pending.recipient, |tx| {
-                        Msg::ApprovedInput(input, Box::new(pending.clone()), grant, tx)
-                    })
-                    .await?;
-                }
                 let resolution = Resolution {
-                    request_id: request_id.clone(),
+                    request_id,
                     outcome,
                     option_id,
                     text,
                     answers,
                     answered_by: None,
                 };
-                ask(host, &thread_id, |tx| {
-                    Msg::ResolveEscalation(resolution, tx)
-                })
-                .await?;
-                crate::bot::escalation::remove(host, &request_id).map_err(|_| {
-                    command_error(
-                        Reason::Internal,
-                        "approval resolved but pending message cleanup failed",
-                    )
-                })?;
-                return Ok(CommandValue {
-                    request_id: Some(request_id),
-                    ..thread_value(&thread_id)
-                });
+                return Box::pin(resolve_escalation_request(
+                    host,
+                    thread_id,
+                    resolution,
+                    local_person,
+                ))
+                .await;
             }
             let resolution = Resolution {
                 request_id: request_id.clone(),
