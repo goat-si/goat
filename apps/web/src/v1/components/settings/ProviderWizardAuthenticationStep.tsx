@@ -10,6 +10,7 @@ import { useRef, useState } from "react";
 import { CopyIcon } from "~/components/solar";
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
+import { safeHttpUrl } from "../../seam/goat2/safeHttpUrl";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -58,7 +59,7 @@ export function ProviderWizardAuthenticationStep({
   const active =
     auth?.phase === "starting" || auth?.phase === "waiting" || auth?.phase === "verifying";
   const label = provider?.displayName ?? instanceId;
-  const documentationUrl = provider?.setup?.documentationUrl;
+  const documentationUrl = safeHttpUrl(provider?.setup?.documentationUrl);
 
   const checkAgain = async () => {
     if (checkingRef.current) return;

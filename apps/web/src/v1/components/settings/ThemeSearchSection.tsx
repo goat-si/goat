@@ -18,6 +18,7 @@ import {
   type ImportedThemePalette,
 } from "../../openVsxThemeLibrary";
 import { sourceControlIcon } from "../../sourceControlPresentation";
+import { safeHttpUrl } from "../../seam/goat2/safeHttpUrl";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -450,16 +451,19 @@ export function ThemeSearchSection({
                   </p>
                   <div className="mt-auto flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
-                      {extension.sourceUrl ? (
-                        <Button
-                          aria-label={gt("View source for {name}", { name })}
-                          render={<a href={extension.sourceUrl} rel="noreferrer" target="_blank" />}
-                          size="icon-micro"
-                          variant="ghost-muted"
-                        >
-                          {sourceLinkIcon(extension.sourceUrl)}
-                        </Button>
-                      ) : null}
+                      {(() => {
+                        const safeSourceUrl = safeHttpUrl(extension.sourceUrl);
+                        return safeSourceUrl ? (
+                          <Button
+                            aria-label={gt("View source for {name}", { name })}
+                            render={<a href={safeSourceUrl} rel="noreferrer" target="_blank" />}
+                            size="icon-micro"
+                            variant="ghost-muted"
+                          >
+                            {sourceLinkIcon(safeSourceUrl)}
+                          </Button>
+                        ) : null;
+                      })()}
                     </div>
                     <Button
                       aria-label={actionLabel}

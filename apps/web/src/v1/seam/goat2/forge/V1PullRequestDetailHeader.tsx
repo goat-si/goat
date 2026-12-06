@@ -25,6 +25,7 @@ import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
 import { useRelativeTimeState } from "../../../hooks/useRelativeTimeState";
 import { cn } from "../../../lib/utils";
 import { openExternalUrl } from "../surfaces";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { formatShortRelativeTime, PullRequestDiffStat } from "./pullRequestPresentation.tsx";
 
 // v1 RelativeTime.tsx.
@@ -249,6 +250,7 @@ export function V1PullRequestDetailMenu({ summary, actions }: { readonly summary
     onError: (error, label) =>
       toastManager.add({ type: "error", title: t("pullRequest.referenceCopyFailed", { label }), description: error.message }),
   });
+  const safeSummaryUrl = safeHttpUrl(summary.url);
   return (
     <Menu>
       <MenuTrigger
@@ -257,10 +259,12 @@ export function V1PullRequestDetailMenu({ summary, actions }: { readonly summary
         <EllipsisIcon aria-hidden className="size-3.5" />
       </MenuTrigger>
       <MenuPopup align="end" side="bottom">
-        <MenuItem onClick={() => void openExternalUrl(summary.url).catch(console.error)}>
-          <ArrowUpRightIcon className="size-3.5" />
-          {t("threadPr.openOnHost", { host: summary.host })}
-        </MenuItem>
+        {safeSummaryUrl ? (
+          <MenuItem onClick={() => void openExternalUrl(safeSummaryUrl).catch(console.error)}>
+            <ArrowUpRightIcon className="size-3.5" />
+            {t("threadPr.openOnHost", { host: summary.host })}
+          </MenuItem>
+        ) : null}
         <MenuItem onClick={() => copyReference(summary.url, t("pullRequest.referenceLink"))}>
           <LinkIcon className="size-3.5" />
           {t("pullRequest.copyLink")}

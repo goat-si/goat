@@ -8,5 +8,5 @@ apps/web/src/themeIdFromName.ts
 # Slice 2: Open VSX theme search (GOAT 1 Settings > Appearance > Import theme > Search community themes).
 apps/web/src/openVsxThemes.ts
 apps/web/src/openVsxThemes.test.ts
-adapted:apps/web/src/components/settings/ThemeSearchSection.tsx fc470f1c4a69c042e088ecbeb047466a902c908a083086b201ccaeaf50d82c93  # GOAT 2: installed themes kept by seam/openVsxThemeLibrary.ts
+adapted:apps/web/src/components/settings/ThemeSearchSection.tsx 77d6b108ea430f0b32f890c847a1cc97f0d1dfc6d529f090b0b752c45d2f2f57  # GOAT 2: installed themes kept by seam/openVsxThemeLibrary.ts + safeHttpUrl guard on sourceUrl
 apps/web/src/components/settings/ThemeSearchSection.test.ts

@@ -30,7 +30,7 @@ export function getDesktopUrlForScheme(scheme: string): string {
 }
 
 export function makeDesktopContentSecurityPolicy(scheme: string): string {
-  const scriptSources = ["'self'", "'unsafe-inline'", "'wasm-unsafe-eval'"];
+  const scriptSources = ["'self'", "'wasm-unsafe-eval'"];
 
   // User-configured environment origins are unknown here, so allow supported network schemes.
   // GLTFLoader fetches embedded textures through blob URLs.

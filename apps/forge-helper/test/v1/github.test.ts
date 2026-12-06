@@ -49,6 +49,34 @@ test("check-run pages retain stable IDs, actors, timestamps and conclusions", ()
     assert.throws(() => parseCheckRunPage(invalid), { code: "transport" });
   }
 });
+test("check-run pages strip unsafe html_url schemes and credentials while preserving http(s)", () => {
+  const base = { node_id: "CR_1", name: "ci", app: { slug: "actions" }, status: "completed", conclusion: "success",
+    started_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:01:00Z" };
+  const unsafe = [
+    "javascript:alert(1)",
+    "JAVASCRIPT:alert(1)",
+    "java\tscript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "file:///etc/passwd",
+    "tel:123",
+    "https://user:pass@evil.example/run/1",
+    "https://user@evil.example/run/1",
+    "https://example.test/run/1\r\nX-Injected: 1",
+    "https://example.test/run 1",
+  ];
+  for (const [idx, badUrl] of unsafe.entries()) {
+    const parsed = parseCheckRunPage(JSON.stringify({ check_runs: [{ ...base, node_id: `CR_BAD_${idx}`, html_url: badUrl }] }));
+    assert.equal(parsed[0]?.url, null, `expected unsafe check html_url to be stripped: ${badUrl}`);
+  }
+  const safeUrls = [
+    "https://github.com/goat-si/goat/actions/runs/42",
+    "http://git.internal:8080/ci/run/9",
+  ];
+  for (const [idx, goodUrl] of safeUrls.entries()) {
+    const parsed = parseCheckRunPage(JSON.stringify({ check_runs: [{ ...base, node_id: `CR_OK_${idx}`, html_url: goodUrl }] }));
+    assert.equal(parsed[0]?.url, goodUrl, `expected safe check html_url to be preserved: ${goodUrl}`);
+  }
+});
 test("activity tails preserve truncation and reject repeated or incomplete pages", async () => {
   const comment = (id: string) => ({ id, author: null, body: id, createdAt: "2026-01-01T00:00:00Z", url: null });
   const initial = { comments: [], commentsTruncated: true, reviewThreadsTruncated: false, commentCount: 2,
@@ -215,6 +243,38 @@ test("recorded GitHub bot comments and review pass through the activity driver",
     assert.ok(timeline.comments.some((comment) => comment.kind === "review"));
     assert.ok(Array.isArray(timeline.reviewThreads));
     assert.ok(Array.isArray(timeline.commits));
+  } finally { await h.runtime.dispose(); }
+});
+
+test("getPullRequestActivity strips unsafe comment URLs while preserving safe http(s) URLs", async () => {
+  const activity = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-activity.json", import.meta.url), "utf8"));
+  const threads = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-review-threads.json", import.meta.url), "utf8"));
+  const nodes = activity.data.repository.pullRequest.comments.nodes;
+  assert.ok(nodes.length >= 1, "fixture must contain at least 1 issue comment");
+  const safeUrl = nodes[0].url;
+  nodes.push(
+    { ...nodes[0], id: "IC_bad_js", url: "javascript:alert(1)" },
+    { ...nodes[0], id: "IC_bad_cred", url: "https://user:pass@evil.example/comment/3" },
+  );
+  const sha = "a".repeat(40);
+  const realKey = { cwd: "/synthetic", host: "github.com", repository: "storytold/deckcraft", number: 2582 };
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "fixture-viewer" } };
+    if (request.url.includes("/check-runs?")) return { body: { check_runs: [] } };
+    if (request.query.includes("PullRequestActivity")) return { body: activity };
+    if (request.query.includes("ReviewThreads")) return { body: threads };
+    if (request.query.includes("PullRequestCore")) return { body: coreResponse({ number: 2582, url: "https://github.com/storytold/deckcraft/pull/2582", state: "CLOSED", headRefOid: sha }) };
+    throw new Error(`unexpected GitHub request: ${request.url}`);
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.getPullRequestActivity!(realKey, credential("fixture"), signal());
+    const safeComment = result.comments.find((c) => c.id === nodes[0].id);
+    const badJsComment = result.comments.find((c) => c.id === "IC_bad_js");
+    const badCredComment = result.comments.find((c) => c.id === "IC_bad_cred");
+    assert.equal(safeComment?.url, safeUrl);
+    assert.equal(badJsComment?.url, null);
+    assert.equal(badCredComment?.url, null);
   } finally { await h.runtime.dispose(); }
 });
 

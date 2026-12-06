@@ -10,6 +10,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PullRequestMarkdown } from "./PullRequestMarkdown";
 import { RelativeTime } from "../RelativeTime";
 import { GOAT2_ENVIRONMENT_ID } from "../../seam/goat2/environment";
+import { safeHttpUrl } from "../../seam/goat2/safeHttpUrl";
 import { PullRequestGlyph } from "./pullRequestIcons";
 import { PullRequestMoreReplies } from "./PullRequestMoreReplies";
 import { PullRequestEditButton } from "./PullRequestEditButton";
@@ -286,7 +287,10 @@ function ConversationCard({ event, cwd, showPath = true, reply = false }: { even
           {comment && controls?.canEdit(comment) && !editing ? <PullRequestEditButton aria-label="Edit comment" onClick={() => setEditing(true)} /> : null}
           {event.body && comment && !reply && controls?.onAddToChat ? <Tooltip><TooltipTrigger render={<Button size="icon-xs" variant="ghost-muted" className="-mt-1 shrink-0" aria-label="Add to chat" onClick={() => controls.onAddToChat?.(comment, event.thread?.replies.flatMap((item) => item.comment ? [item.comment] : []) ?? [])} />}><MessageSquareIcon className="size-3" /></TooltipTrigger><TooltipPopup>Add to chat</TooltipPopup></Tooltip> : null}
           {controls && comment ? <PullRequestReactionBar className="ml-auto justify-end" reactions={event.reactions} canReact={controls.canReact(comment)} pending={controls.pending || controls.blocked} onToggle={(content, reacted) => controls.react(comment.id, content, reacted)} /> : <ReadOnlyReactions reactions={event.reactions} />}
-          {event.url ? <a href={event.url} target="_blank" rel="noopener noreferrer" className="text-xs text-muted-foreground hover:underline">Open on host</a> : null}
+          {(() => {
+            const safeEventUrl = safeHttpUrl(event.url);
+            return safeEventUrl ? <a href={safeEventUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-muted-foreground hover:underline">Open on host</a> : null;
+          })()}
         </div>
       </div>
       {editing && comment && controls ? <div className="space-y-2 px-2 pb-2"><PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label="Edit comment" value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(draftKey, value); }} /><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { controls.setDraft(draftKey, null); setEditing(false); }}>Cancel</Button><Button size="xs" variant="outline" aria-label="Save comment" disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) setEditing(false); }); }}>Save</Button></div></div> : event.body ? (

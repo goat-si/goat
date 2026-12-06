@@ -20,5 +20,7 @@ describe("makeDesktopContentSecurityPolicy", () => {
     assert.equal(directives.get("base-uri"), "'self'");
     assert.equal(directives.get("form-action"), "'self'");
     assert.doesNotMatch(directives.get("object-src") ?? "", /https?:/i);
+    assert.doesNotMatch(directives.get("script-src") ?? "", /'unsafe-inline'/i);
+    assert.doesNotMatch(directives.get("script-src") ?? "", /'unsafe-eval'/i);
   });
 });

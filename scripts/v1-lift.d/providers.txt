@@ -90,22 +90,22 @@ packages/client-runtime/src/providerWorkspaceRefreshKey.ts
 # wp02 providers settings + wp03 registry dialog
 apps/web/src/components/settings/ProviderSettingsPanel.tsx
 apps/web/src/components/settings/ProviderSettingsPanel.logic.ts
-apps/web/src/components/settings/ProviderInstanceCard.tsx
+adapted:apps/web/src/components/settings/ProviderInstanceCard.tsx 5193a35cf8f63673c325aa6c5f2ea41ddef7e81ef70e762afd66de7f5df2ba91  # GOAT 2: safeHttpUrl guard on auth.action.url
 apps/web/src/components/settings/ProviderInstallRow.tsx
-apps/web/src/components/settings/ProviderAuthenticationSection.tsx
+adapted:apps/web/src/components/settings/ProviderAuthenticationSection.tsx 5c3e5093dc50c85a2d7b313a3dc697b70c661a78487631a00e8f7d0c9dcbb79a  # GOAT 2: safeHttpUrl guard on setup.documentationUrl + openBrowser()
 apps/web/src/components/settings/ProviderAuthEmail.tsx
 apps/web/src/components/settings/ProviderSetupSection.tsx
 apps/web/src/components/settings/ProviderModelsSection.tsx
 apps/web/src/components/settings/ProviderAcpCustomModels.ts
 apps/web/src/components/settings/ProviderConfigValue.ts
-apps/web/src/components/settings/ProviderWizardAuthenticationStep.tsx
+adapted:apps/web/src/components/settings/ProviderWizardAuthenticationStep.tsx 867f28fc72da57b73c8838e90d2585e66f381303b0d59fc1f497b078185a753a  # GOAT 2: safeHttpUrl guard on setup.documentationUrl
 apps/web/src/components/settings/providerStatus.ts
 apps/web/src/components/settings/SettingsGroup.tsx
-apps/web/src/components/settings/AddProviderInstanceDialog.tsx
+adapted:apps/web/src/components/settings/AddProviderInstanceDialog.tsx 6788c2906d58ce2f6943ec4133a345758a4f277d478c084056ee3ba0bab48a1f  # GOAT 2: safeHttpUrl guard on ACP/preset links
 apps/web/src/components/settings/AddProviderInstanceDialog.logic.ts
 apps/web/src/components/settings/AddProviderInstanceDialog.presets.ts
 apps/web/src/components/settings/AddProviderInstanceWizardSteps.tsx
-apps/web/src/components/settings/AcpRegistrySearchStep.tsx
+adapted:apps/web/src/components/settings/AcpRegistrySearchStep.tsx a8fde47f2590e571e14e61a14ce316dcab361fdbbcf10db648402628e12036b8  # GOAT 2: safeHttpUrl guard on aboutUrl
 apps/web/src/components/settings/EnvironmentRow.logic.ts
 apps/web/src/components/ui/dialog.tsx
 apps/web/src/components/ui/dialog-styles.ts

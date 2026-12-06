@@ -17,6 +17,7 @@ import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { V1Boundary } from "../../V1Boundary";
 import { usePullRequestLinking } from "../../hooks/usePullRequestLinking.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 import {
   pullRequestKey,
   resolveThreadCurrentBranch,
@@ -553,15 +554,17 @@ export function V1ThreadPrChip({
                     {activeSummary.headBranch} → {activeSummary.baseBranch}
                   </p>
                 </div>
-                <a
-                  href={activeSummary.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={webT("threadPr.openInBrowserAria", { number: activeSummary.number })}
-                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-                >
-                  <ExternalLinkIcon aria-hidden className="size-3.5" />
-                </a>
+                {safeHttpUrl(activeSummary.url) ? (
+                  <a
+                    href={safeHttpUrl(activeSummary.url) ?? undefined}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={webT("threadPr.openInBrowserAria", { number: activeSummary.number })}
+                    className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <ExternalLinkIcon aria-hidden className="size-3.5" />
+                  </a>
+                ) : null}
               </div>
 
               <div className="space-y-1.5 border-t border-border/60 pt-2">
@@ -604,16 +607,18 @@ export function V1ThreadPrChip({
               ) : null}
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
-                <a
-                  href={activeSummary.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-pr-open-external=""
-                  className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <ExternalLinkIcon aria-hidden className="size-3" />
-                  <span>{webT("threadPr.openOnHost", { host: activeSummary.host })}</span>
-                </a>
+                {safeHttpUrl(activeSummary.url) ? (
+                  <a
+                    href={safeHttpUrl(activeSummary.url) ?? undefined}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-pr-open-external=""
+                    className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <ExternalLinkIcon aria-hidden className="size-3" />
+                    <span>{webT("threadPr.openOnHost", { host: activeSummary.host })}</span>
+                  </a>
+                ) : null}
                 <div className="flex items-center gap-1.5">
                   <Button
                     size="xs"

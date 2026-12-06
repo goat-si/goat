@@ -26,6 +26,7 @@ import {
 } from "../../hooks/useSettings";
 
 import { cn } from "../../lib/utils";
+import { safeHttpUrl } from "../../seam/goat2/safeHttpUrl";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
@@ -615,14 +616,16 @@ export function AddProviderInstanceDialog({
                               <p className="text-xs text-muted-foreground">
                                 Install on {environmentLabel}: {preset.installHint}
                               </p>
-                              <a
-                                href={preset.docsUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-xs underline"
-                              >
-                                {gt("Documentation")}
-                              </a>
+                              {safeHttpUrl(preset.docsUrl) ? (
+                                <a
+                                  href={safeHttpUrl(preset.docsUrl) ?? undefined}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-xs underline"
+                                >
+                                  {gt("Documentation")}
+                                </a>
+                              ) : null}
                             </div>
                           </div>
                           <Button
@@ -662,22 +665,22 @@ export function AddProviderInstanceDialog({
                     </p>
                   </div>
                   <div className="flex shrink-0 gap-2 text-2xs">
-                    {selectedAcp.website ? (
+                    {safeHttpUrl(selectedAcp.website) ? (
                       <a
                         aria-label={`Open documentation for ${selectedAcp.name} (${selectedAcp.id})`}
                         className="text-muted-foreground hover:text-foreground"
-                        href={selectedAcp.website}
+                        href={safeHttpUrl(selectedAcp.website) ?? undefined}
                         rel="noreferrer"
                         target="_blank"
                       >
                         {gt("Docs")}
                       </a>
                     ) : null}
-                    {selectedAcp.repository ? (
+                    {safeHttpUrl(selectedAcp.repository) ? (
                       <a
                         aria-label={`Open source for ${selectedAcp.name} (${selectedAcp.id})`}
                         className="text-muted-foreground hover:text-foreground"
-                        href={selectedAcp.repository}
+                        href={safeHttpUrl(selectedAcp.repository) ?? undefined}
                         rel="noreferrer"
                         target="_blank"
                       >

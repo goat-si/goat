@@ -8,6 +8,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/po
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useWebT } from "../../../../i18n/index.ts";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 import {
   formatShortRelativeTime,
   pullRequestChecksStatePresentation,
@@ -200,22 +201,24 @@ export function V1PullRequestsRow({
         </span>
       </button>
 
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <a
-              href={summary.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={webT("pulls.openExternalAria", { number: summary.number, host: summary.host })}
-              className="mr-1.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity group-hover/pr-row:opacity-100 focus-visible:opacity-100 hover:bg-accent hover:text-foreground"
-            />
-          }
-        >
-          <ArrowUpRightIcon aria-hidden className="size-3.5" />
-        </TooltipTrigger>
-        <TooltipPopup>{webT("threadPr.openOnHost", { host: summary.host })}</TooltipPopup>
-      </Tooltip>
+      {safeHttpUrl(summary.url) ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <a
+                href={safeHttpUrl(summary.url) ?? undefined}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={webT("pulls.openExternalAria", { number: summary.number, host: summary.host })}
+                className="mr-1.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity group-hover/pr-row:opacity-100 focus-visible:opacity-100 hover:bg-accent hover:text-foreground"
+              />
+            }
+          >
+            <ArrowUpRightIcon aria-hidden className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipPopup>{webT("threadPr.openOnHost", { host: summary.host })}</TooltipPopup>
+        </Tooltip>
+      ) : null}
     </div>
   );
 }

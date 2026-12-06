@@ -15,6 +15,7 @@ import {
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
 import type { ProviderPortMethod, ProviderPortStream } from "./surfaces.types.ts";
+import { safeHttpUrl } from "../../../lib/safeHttpUrl.ts";
 
 /** GOAT 2 ProviderProbeResult (crates/goat2-contracts/src/probe.rs on goat2_contracts); v1 ServerProvider subset. */
 export interface Goat2ProviderProbe {
@@ -169,9 +170,9 @@ function sanitizeAuth(raw: unknown, dropped: string[]) {
   if (raw.action !== undefined) {
     if (isRecord(raw.action)) {
       const elicitationId = trimNonEmpty(raw.action.elicitationId);
-      const url = trimNonEmpty(raw.action.url);
+      const url = safeHttpUrl(raw.action.url);
       const message = trimNonEmpty(raw.action.message);
-      if (elicitationId !== undefined && url !== undefined && message !== undefined) {
+      if (elicitationId !== undefined && url !== null && message !== undefined) {
         const createdAt = sanitizeOptionalString(raw.action.createdAt, "auth.action.createdAt", dropped);
         const expiresAt = sanitizeOptionalString(raw.action.expiresAt, "auth.action.expiresAt", dropped);
         action = {
@@ -428,7 +429,15 @@ export function toServerProvider(entry: Goat2ProviderEntry): ServerProviderType 
       typeof entry.setup.canAuthenticate === "boolean" &&
       typeof entry.setup.canInstall === "boolean"
     ) {
-      const documentationUrl = sanitizeOptionalString(entry.setup.documentationUrl, "setup.documentationUrl", dropped);
+      let documentationUrl: string | undefined;
+      if (entry.setup.documentationUrl !== undefined) {
+        const safeDocUrl = safeHttpUrl(entry.setup.documentationUrl);
+        if (safeDocUrl === null) {
+          dropped.push("setup.documentationUrl");
+        } else {
+          documentationUrl = safeDocUrl;
+        }
+      }
       setup = {
         canAuthenticate: entry.setup.canAuthenticate,
         canInstall: entry.setup.canInstall,

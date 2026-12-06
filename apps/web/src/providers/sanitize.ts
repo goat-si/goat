@@ -8,6 +8,7 @@ import type {
   ServerProviderWorkspaceSnapshot,
 } from "@goat2/contracts-rs";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
+import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
 
 const VALID_PROVIDER_STATES = new Set(["ready", "warning", "error", "disabled"]);
 const VALID_AUTH_STATUSES = new Set(["authenticated", "unauthenticated", "unknown"]);
@@ -383,9 +384,9 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
   if (rawAuth.action !== undefined) {
     if (isRecord(rawAuth.action)) {
       const elicitationId = trimNonEmpty(rawAuth.action.elicitationId);
-      const url = trimNonEmpty(rawAuth.action.url);
+      const url = safeHttpUrl(rawAuth.action.url);
       const actionMessage = trimNonEmpty(rawAuth.action.message);
-      if (elicitationId !== undefined && url !== undefined && actionMessage !== undefined) {
+      if (elicitationId !== undefined && url !== null && actionMessage !== undefined) {
         const createdAt = sanitizeOptionalString(rawAuth.action.createdAt, "auth.action.createdAt", dropped);
         const expiresAt = sanitizeOptionalString(rawAuth.action.expiresAt, "auth.action.expiresAt", dropped);
         authAction = {
@@ -438,11 +439,15 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
       typeof raw.setup.canAuthenticate === "boolean" &&
       typeof raw.setup.canInstall === "boolean"
     ) {
-      const documentationUrl = sanitizeOptionalString(
-        raw.setup.documentationUrl,
-        "setup.documentationUrl",
-        dropped,
-      );
+      let documentationUrl: string | undefined;
+      if (raw.setup.documentationUrl !== undefined) {
+        const safeDocUrl = safeHttpUrl(raw.setup.documentationUrl);
+        if (safeDocUrl === null) {
+          dropped.push("setup.documentationUrl");
+        } else {
+          documentationUrl = safeDocUrl;
+        }
+      }
       setup = {
         canAuthenticate: raw.setup.canAuthenticate,
         canInstall: raw.setup.canInstall,
