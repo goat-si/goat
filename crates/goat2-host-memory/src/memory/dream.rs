@@ -49,6 +49,51 @@ const DREAM_PENDING_L1_REL_PATH: &str = ".dream/pending_l1_approval.json";
 const WATERMARK_SCHEMA_VERSION: u32 = 1;
 const CURSOR_SCHEMA_VERSION: u32 = 1;
 const MAX_CANDIDATE_CHARS: usize = 400;
+pub const CONTRADICTION_SHARE_MAX: f64 = 0.20;
+pub const MIN_ENTRIES_FOR_CONTRADICTION_CAP: usize = 5;
+
+fn contradiction_limit(live: usize) -> usize {
+    if live < MIN_ENTRIES_FOR_CONTRADICTION_CAP {
+        1
+    } else {
+        live / 5
+    }
+}
+
+fn count_live_bullets(content: &str) -> usize {
+    let mut history = false;
+    let mut count = 0;
+    for line in content.lines() {
+        if line.trim().starts_with("## ") {
+            history = line.trim() == "## History";
+        }
+        if !history && is_bullet_line(line) {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn supersede_remainder(old: &str, subject: &str) -> Option<String> {
+    let subject = subject.trim().to_lowercase();
+    if subject.is_empty() {
+        return None;
+    }
+    let clauses: Vec<&str> = old
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clauses.len() < 2 || !clauses.iter().any(|c| c.to_lowercase().contains(&subject)) {
+        return None;
+    }
+    let remaining = clauses
+        .into_iter()
+        .filter(|c| !c.to_lowercase().contains(&subject))
+        .collect::<Vec<_>>()
+        .join("; ");
+    (!remaining.is_empty()).then_some(remaining)
+}
 
 /// Bounded execution parameters for one dreaming consolidation cycle.
 #[derive(Debug, Clone, PartialEq)]
@@ -778,6 +823,8 @@ impl MemoryDreamEngine {
         let mut facts_written: u32 = 0;
         let mut duplicates_pruned: u32 = 0;
         let mut stale_entries_decayed: u32 = 0;
+        let mut deferred_contradictions: u32 = 0;
+        let mut contradiction_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
         let mut conflicts: Vec<MemoryDreamConflict> = Vec::new();
         let mut bounded = false;
         let mut watermarks_dirty = false;
@@ -878,6 +925,7 @@ impl MemoryDreamEngine {
 
             let mut thread_verified_delta: u32 = 0;
             let mut dropped_min_seq: Option<u64> = None;
+            let mut deferred_min_seq: Option<u64> = None;
             let mut committed_seqs: BTreeSet<u64> = BTreeSet::new();
 
             for mut candidate in candidates {
@@ -974,6 +1022,19 @@ impl MemoryDreamEngine {
                         let existing_fact = cached.bullets[existing_idx].clean_text.clone();
                         let existing_dream_owned = cached.bullets[existing_idx].owned_by_dream;
                         if candidate.is_correction && existing_dream_owned {
+                            let cap = contradiction_counts
+                                .entry(target_path.clone())
+                                .or_insert_with(|| {
+                                    (contradiction_limit(count_live_bullets(&cached.content)), 0)
+                                });
+                            if cap.1 >= cap.0 {
+                                deferred_contradictions = deferred_contradictions.saturating_add(1);
+                                deferred_min_seq =
+                                    Some(deferred_min_seq.map_or(candidate.source_seq, |old| {
+                                        old.min(candidate.source_seq)
+                                    }));
+                                continue;
+                            }
                             let write_res = if config.dry_run {
                                 Ok(false)
                             } else {
@@ -988,6 +1049,9 @@ impl MemoryDreamEngine {
                             };
                             match write_res {
                                 Ok(written) => {
+                                    if written || config.dry_run {
+                                        cap.1 += 1;
+                                    }
                                     conflicts.push(MemoryDreamConflict {
                                         path: target_path.clone(),
                                         kind: MemoryDreamConflictKind::Superseded,
@@ -1082,6 +1146,9 @@ impl MemoryDreamEngine {
             } else {
                 max_selected_seq
             };
+            let highest_seq = deferred_min_seq.map_or(highest_seq, |seq| {
+                highest_seq.min(seq.saturating_sub(1).max(last_seq))
+            });
             let entry = watermarks
                 .entry(thread.thread_id.clone())
                 .or_insert_with(|| MemoryDreamWatermark {
@@ -1135,6 +1202,7 @@ impl MemoryDreamEngine {
             facts_written,
             duplicates_pruned,
             stale_entries_decayed,
+            deferred_contradictions,
             conflicts,
             watermarks: watermarks.into_values().collect(),
             bounded,
@@ -1166,6 +1234,7 @@ fn skipped_report(run_id: String, ts: &str) -> MemoryDreamReport {
         facts_written: 0,
         duplicates_pruned: 0,
         stale_entries_decayed: 0,
+        deferred_contradictions: 0,
         conflicts: Vec::new(),
         watermarks: Vec::new(),
         bounded: false,
@@ -1186,6 +1255,7 @@ fn failed_report(run_id: String, ts: &str) -> MemoryDreamReport {
         facts_written: 0,
         duplicates_pruned: 0,
         stale_entries_decayed: 0,
+        deferred_contradictions: 0,
         conflicts: Vec::new(),
         watermarks: Vec::new(),
         bounded: false,
@@ -1669,8 +1739,12 @@ async fn apply_supersede(
     let provenance = format_provenance(candidate.pinned, today_date);
     let source_id = format!("{}:{}", candidate.thread_id, candidate.source_turn_id);
     let existing_mem_id = cached.bullets[existing_idx].memory_id.clone();
+    let remainder =
+        supersede_remainder(&cached.bullets[existing_idx].clean_text, &candidate.subject);
 
-    if let Some(mem_id) = existing_mem_id {
+    if let Some(mem_id) = existing_mem_id
+        && remainder.is_none()
+    {
         let req = RememberRequest {
             scope: effective_scope_for_candidate(candidate),
             text: candidate.text.clone(),
@@ -1725,6 +1799,30 @@ async fn apply_supersede(
     }
     if !replaced {
         return apply_new_fact(service, cached, candidate, today_date).await;
+    }
+
+    if let Some(text) = remainder {
+        let current = items.iter().position(
+            |item| matches!(item, FileItem::RawLine(line) if line.trim() == "## Current"),
+        );
+        let position = if let Some(current) = current {
+            items
+                .iter()
+                .enumerate()
+                .skip(current + 1)
+                .find_map(|(idx, item)| {
+                    matches!(item, FileItem::RawLine(line) if line.trim().starts_with("## "))
+                        .then_some(idx)
+                })
+                .unwrap_or(items.len())
+        } else {
+            items.push(FileItem::RawLine("## Current".to_owned()));
+            items.len()
+        };
+        items.insert(
+            position,
+            FileItem::Bullet(build_parsed_bullet(None, vec![format!("- {text}")])),
+        );
     }
 
     let new_content = render_file_items(&items);
@@ -1813,7 +1911,7 @@ async fn prune_and_decay_memory_files(
         };
 
         let items = parse_file_items(&doc.content);
-        let plan = build_maintenance_plan(&items, &doc.content, cutoff);
+        let plan = build_maintenance_plan(&items, &doc.content, cutoff, now.date_naive());
         if plan.duplicates_pruned == 0 && plan.stale_entries_decayed == 0 {
             if plan.bounded {
                 outcome.bounded = true;
@@ -1883,14 +1981,67 @@ fn build_maintenance_plan(
     items: &[FileItem],
     original_content: &str,
     cutoff_date: Option<NaiveDate>,
+    today: NaiveDate,
 ) -> MaintenancePlan {
     let old_bytes = original_content.len();
     let enforce_shrink_gate = old_bytes > MEMORY_SHRINK_GATE_MIN_BYTES;
 
+    // History is an archive: never deduplicate or decay archived facts.
+    let mut in_history = false;
+    let mut archived = BTreeSet::new();
+    for (idx, item) in items.iter().enumerate() {
+        if let FileItem::RawLine(line) = item
+            && line.trim().starts_with("## ")
+        {
+            in_history = line.trim() == "## History";
+        }
+        if in_history {
+            archived.insert(idx);
+        }
+    }
+    let expired: BTreeSet<usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let FileItem::Bullet(b) = item else {
+                return None;
+            };
+            if archived.contains(&idx) || b.pinned {
+                return None;
+            }
+            let preceding = idx.checked_sub(1).and_then(|i| match &items[i] {
+                FileItem::RawLine(line) if line.trim().starts_with("<!--") => Some(line.as_str()),
+                _ => None,
+            });
+            if preceding.is_some_and(|c| is_bullet_pinned(Some(c), "")) {
+                return None;
+            }
+            let text = format!(
+                "{} {} {}",
+                b.clean_text,
+                b.comment_line.as_deref().unwrap_or(""),
+                preceding.unwrap_or("")
+            );
+            text.find("until:")
+                .and_then(|i| text.get(i + 6..i + 16))
+                .and_then(parse_iso_date)
+                .filter(|d| *d < today)
+                .map(|_| idx)
+        })
+        .collect();
+    let pinned: BTreeSet<usize> = items.iter().enumerate().filter_map(|(idx, item)| {
+        let FileItem::Bullet(b) = item else { return None; };
+        let preceding_pinned = idx.checked_sub(1).is_some_and(|i| matches!(&items[i], FileItem::RawLine(line) if line.trim().starts_with("<!--") && is_bullet_pinned(Some(line), "")));
+        (b.pinned || preceding_pinned).then_some(idx)
+    }).collect();
     // Identify duplicate bullet item indices (keeping newest provenance / latest occurrence).
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, item) in items.iter().enumerate() {
-        if let FileItem::Bullet(b) = item {
+        if let FileItem::Bullet(b) = item
+            && !archived.contains(&idx)
+            && !expired.contains(&idx)
+            && !pinned.contains(&idx)
+        {
             let key = normalize_for_dedup(&b.clean_text);
             if !key.is_empty() {
                 groups.entry(key).or_default().push(idx);
@@ -1940,7 +2091,11 @@ fn build_maintenance_plan(
     let mut stale_candidates: Vec<(NaiveDate, usize)> = Vec::new();
     if let Some(cutoff) = cutoff_date {
         for (idx, item) in items.iter().enumerate() {
-            if dup_set.contains(&idx) {
+            if dup_set.contains(&idx)
+                || archived.contains(&idx)
+                || expired.contains(&idx)
+                || pinned.contains(&idx)
+            {
                 continue;
             }
             if let FileItem::Bullet(b) = item
@@ -1984,7 +2139,96 @@ fn build_maintenance_plan(
         }
     }
 
-    let rendered = render_filtered_items(items, &keep);
+    let mut working: Vec<FileItem> = items
+        .iter()
+        .zip(&keep)
+        .filter_map(|(item, keep)| keep.then_some(item.clone()))
+        .collect();
+    let mut idx = 0;
+    let mut history = false;
+    while idx < working.len() {
+        if let FileItem::RawLine(line) = &working[idx]
+            && line.trim().starts_with("## ")
+        {
+            history = line.trim() == "## History";
+        }
+        let expiry = if !history {
+            if let FileItem::Bullet(b) = &working[idx] {
+                let preceding = idx.checked_sub(1).and_then(|i| match &working[i] {
+                    FileItem::RawLine(line) if line.trim().starts_with("<!--") => {
+                        Some(line.as_str())
+                    }
+                    _ => None,
+                });
+                let text = format!(
+                    "{} {} {}",
+                    b.clean_text,
+                    b.comment_line.as_deref().unwrap_or(""),
+                    preceding.unwrap_or("")
+                );
+                let pinned = b.pinned || preceding.is_some_and(|c| is_bullet_pinned(Some(c), ""));
+                if !pinned {
+                    text.find("until:")
+                        .and_then(|i| text.get(i + 6..i + 16))
+                        .and_then(parse_iso_date)
+                        .filter(|d| *d < today)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if expiry.is_none() {
+            idx += 1;
+            continue;
+        }
+        let mut next = working.clone();
+        let bullet = next.remove(idx);
+        let preceding = if idx > 0
+            && matches!(&next[idx-1], FileItem::RawLine(line) if line.trim().starts_with("<!--") && line.contains("until:"))
+        {
+            Some(next.remove(idx - 1))
+        } else {
+            None
+        };
+        let history_idx = next.iter().position(
+            |item| matches!(item, FileItem::RawLine(line) if line.trim() == "## History"),
+        );
+        let insert = if let Some(h) = history_idx {
+            next.iter()
+                .enumerate()
+                .skip(h + 1)
+                .find_map(|(i, item)| {
+                    matches!(item, FileItem::RawLine(line) if line.trim().starts_with("## "))
+                        .then_some(i)
+                })
+                .unwrap_or(next.len())
+        } else {
+            next.push(FileItem::RawLine("## History".into()));
+            next.len()
+        };
+        let preceding_was_removed = preceding.is_some();
+        let mut moved = vec![FileItem::RawLine(format!("<!-- expired:{today} -->"))];
+        if let Some(comment) = preceding {
+            moved.push(comment);
+        }
+        moved.push(bullet);
+        next.splice(insert..insert, moved);
+        let rendered = render_file_items(&next);
+        if enforce_shrink_gate && violates_shrink_gate(old_bytes, rendered.len()) {
+            bounded = true;
+            break;
+        }
+        if preceding_was_removed {
+            idx = idx.saturating_sub(1);
+        }
+        working = next;
+        stale_entries_decayed = stale_entries_decayed.saturating_add(1);
+    }
+    let rendered = render_file_items(&working);
     MaintenancePlan {
         rendered,
         duplicates_pruned,
@@ -4086,8 +4330,8 @@ impl MemoryDreamEngine {
 
         let mut topic_proposals: BTreeMap<String, Vec<CollectedEpisodicEntry>> = BTreeMap::new();
         let mut entry_target_paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut user_l1_candidates: Vec<(String, String)> = Vec::new();
-        let mut rules_l1_candidates: Vec<(String, String)> = Vec::new();
+        let mut user_l1_candidates: Vec<(String, String, String)> = Vec::new();
+        let mut rules_l1_candidates: Vec<(String, String, String)> = Vec::new();
         let mut facts_extracted: u32 = 0;
 
         for entry in &entries {
@@ -4127,12 +4371,20 @@ impl MemoryDreamEngine {
                     continue;
                 }
                 if is_user_profile_fact(clean) {
-                    user_l1_candidates.push((entry.observed_date.clone(), clean.to_owned()));
+                    user_l1_candidates.push((
+                        entry.observed_date.clone(),
+                        clean.to_owned(),
+                        entry.entry_id.clone(),
+                    ));
                     if !targets.iter().any(|p| p == "USER.md") {
                         targets.push("USER.md".to_owned());
                     }
                 } else if is_operating_rule_fact(clean) {
-                    rules_l1_candidates.push((entry.observed_date.clone(), clean.to_owned()));
+                    rules_l1_candidates.push((
+                        entry.observed_date.clone(),
+                        clean.to_owned(),
+                        entry.entry_id.clone(),
+                    ));
                     if !targets.iter().any(|p| p == "MEMORY.md") {
                         targets.push("MEMORY.md".to_owned());
                     }
@@ -4152,6 +4404,8 @@ impl MemoryDreamEngine {
         }
 
         let mut plans: Vec<CandidateFilePlan> = Vec::new();
+        let mut deferred_entry_ids = BTreeSet::new();
+        let mut deferred_contradictions: u32 = 0;
 
         // Build topic page updates first.
         for (path, group) in &topic_proposals {
@@ -4161,8 +4415,10 @@ impl MemoryDreamEngine {
                 Err(e) => return Err(e),
             };
             let base_sha256 = sha256_str_hex(&base_content);
-            let (new_content, added, moved) =
+            let (new_content, added, moved, deferred, count) =
                 consolidate_topic_page(path, &base_content, group, &today, &tombstones);
+            deferred_entry_ids.extend(deferred);
+            deferred_contradictions = deferred_contradictions.saturating_add(count);
             if new_content != base_content {
                 plans.push(CandidateFilePlan {
                     path: path.clone(),
@@ -4176,6 +4432,17 @@ impl MemoryDreamEngine {
                 });
             }
         }
+
+        let user_l1_candidates: Vec<_> = user_l1_candidates
+            .into_iter()
+            .filter(|(_, _, id)| !deferred_entry_ids.contains(id))
+            .map(|(date, text, _)| (date, text))
+            .collect();
+        let rules_l1_candidates: Vec<_> = rules_l1_candidates
+            .into_iter()
+            .filter(|(_, _, id)| !deferred_entry_ids.contains(id))
+            .map(|(date, text, _)| (date, text))
+            .collect();
 
         let mut l1_conflicts: Vec<MemoryDreamConflict> = Vec::new();
 
@@ -4441,6 +4708,7 @@ impl MemoryDreamEngine {
                 facts_written: 0,
                 duplicates_pruned: 0,
                 stale_entries_decayed: 0,
+                deferred_contradictions,
                 conflicts,
                 watermarks: Vec::new(),
                 bounded,
@@ -4663,7 +4931,7 @@ impl MemoryDreamEngine {
             let any_skipped = entry_target_paths
                 .get(&entry.entry_id)
                 .is_some_and(|targets| targets.iter().any(|p| skipped_paths.contains(p)));
-            if !any_skipped {
+            if !any_skipped && !deferred_entry_ids.contains(&entry.entry_id) {
                 cursor.consumed_entry_ids.insert(entry.entry_id.clone());
                 consumed_count += 1;
             }
@@ -4690,10 +4958,15 @@ impl MemoryDreamEngine {
         // Apply episodic retention pruning (`Never | 30d | 90d`), preserving provenance stub,
         // emitting deletion tombstones into `forgotten.jsonl` + Pen 2 `sync_db`, and suppressing
         // watcher self-echo on the pruned shards.
-        let pruned_episodic_shards = service
-            .prune_expired_episodic(opts.episodic_retention, now)
-            .await?
-            .pruned_shards;
+        // Deferred entries remain in their shards until the next run has retried them.
+        let pruned_episodic_shards = if deferred_contradictions == 0 {
+            service
+                .prune_expired_episodic(opts.episodic_retention, now)
+                .await?
+                .pruned_shards
+        } else {
+            0
+        };
 
         let report = MemoryDreamReport {
             run_id,
@@ -4708,6 +4981,7 @@ impl MemoryDreamEngine {
             facts_written,
             duplicates_pruned: 0,
             stale_entries_decayed: pruned_episodic_shards,
+            deferred_contradictions,
             conflicts,
             watermarks: Vec::new(),
             bounded,
@@ -5359,8 +5633,11 @@ fn consolidate_topic_page(
     entries: &[CollectedEpisodicEntry],
     today: &str,
     tombstones: &[ForgetTombstone],
-) -> (String, u32, u32) {
+) -> (String, u32, u32, BTreeSet<String>, u32) {
     let mut parsed = parse_topic_sections(base_content);
+    let max_contradictions = contradiction_limit(parsed.current_items.iter().filter(|i| matches!(i, CurrentItem::Claim(_) | CurrentItem::RawLine(_) if match i { CurrentItem::Claim(_) => true, CurrentItem::RawLine(l) => is_bullet_line(l) })).count());
+    let mut deferred_ids = BTreeSet::new();
+    let mut deferred_count: u32 = 0;
     let mut facts_added: u32 = 0;
     let mut facts_moved: u32 = 0;
 
@@ -5410,9 +5687,24 @@ fn consolidate_topic_page(
                 CurrentItem::RawLine(_) => false,
             });
 
+            if supersede_idx.is_some() && facts_moved as usize >= max_contradictions {
+                deferred_ids.insert(entry.entry_id.clone());
+                deferred_count = deferred_count.saturating_add(1);
+                continue;
+            }
             if let Some(idx) = supersede_idx
                 && let CurrentItem::Claim(old) = parsed.current_items.remove(idx)
             {
+                if let Some(remainder) = supersede_remainder(&old.text, &subject) {
+                    let mut remaining_claim = old.clone();
+                    remaining_claim.key = sanitize_slug(&extract_subject(&remainder));
+                    remaining_claim.text = remainder;
+                    remaining_claim.raw_comment = None;
+                    remaining_claim.raw_bullet = None;
+                    parsed
+                        .current_items
+                        .insert(idx, CurrentItem::Claim(remaining_claim));
+                }
                 let old_obs = if old.observed.is_empty() {
                     today.to_owned()
                 } else {
@@ -5459,7 +5751,7 @@ fn consolidate_topic_page(
     }
 
     if facts_added == 0 && facts_moved == 0 {
-        return (base_content.to_owned(), 0, 0);
+        return (base_content.to_owned(), 0, 0, deferred_ids, deferred_count);
     }
 
     let mut out = String::new();
@@ -5539,7 +5831,7 @@ fn consolidate_topic_page(
         }
     }
 
-    (out, facts_added, facts_moved)
+    (out, facts_added, facts_moved, deferred_ids, deferred_count)
 }
 
 /// Appends deduplicated `src:user` claims to an L1 file (`USER.md` or `MEMORY.md`) under its
@@ -5752,6 +6044,201 @@ mod tests {
     use chrono::TimeZone;
     use goat2_memory::ForgetRequest;
     use tempfile::TempDir;
+
+    #[test]
+    fn maintenance_never_deduplicates_fact_comment_pins() {
+        let text = "## Current\n<!-- fact:a pinned:true until:2026-01-01 -->\n- Same preference\n<!-- fact:b pinned:true until:2026-01-01 -->\n- Same preference\n";
+        let today = NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+        let plan = build_maintenance_plan(&parse_file_items(text), text, Some(today), today);
+        assert_eq!(plan.rendered.matches("Same preference").count(), 2);
+    }
+
+    #[test]
+    fn expired_dream_fact_is_archived_before_stale_decay() {
+        let text = "## Current\n<!-- mem:a provenance:dream_verified@2025-01-01 until:2026-01-01 -->\n- Previous preference\n";
+        let today = NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+        let plan = build_maintenance_plan(&parse_file_items(text), text, Some(today), today);
+        assert!(
+            plan.rendered
+                .split_once("## History")
+                .unwrap()
+                .1
+                .contains("Previous preference")
+        );
+    }
+
+    #[tokio::test]
+    async fn supersede_preserves_independent_clause_in_current() {
+        let (_dir, svc, _) = open_test_service(true);
+        svc.remember(RememberRequest {
+            scope: MemoryScope::User,
+            text: "database is postgres; prefer dark mode".into(),
+            memory_id: Some("old".into()),
+            project_key: None,
+            thread_id: Some("t".into()),
+            source_id: None,
+            actor: "test".into(),
+            provenance: Some("dream_verified@2026-06-15".into()),
+        })
+        .await
+        .unwrap();
+        let mut cache = BTreeMap::new();
+        let cached = load_or_fetch_target_file(&svc, &mut cache, "MEMORY.md")
+            .await
+            .unwrap();
+        let fact = CandidateFact {
+            fact_id: "new".into(),
+            text: "database is sqlite".into(),
+            subject: "database".into(),
+            polarity_negative: false,
+            scope: MemoryScope::User,
+            project_key: None,
+            thread_id: "t".into(),
+            source_turn_id: "s".into(),
+            source_seq: 1,
+            is_correction: true,
+            pinned: false,
+            evidence_quotes: vec![],
+            supporting_thread_ids: vec![],
+            kind: CandidateKind::Fact,
+            confidence_milli: 0,
+        };
+        assert!(
+            apply_supersede(&svc, cached, 0, &fact, "2026-06-15")
+                .await
+                .unwrap()
+        );
+        let content = svc
+            .read_file("MEMORY.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        assert!(content.contains("database is sqlite"));
+        assert!(
+            content
+                .split_once("## Current")
+                .unwrap()
+                .1
+                .contains("prefer dark mode")
+        );
+        assert!(!content.contains("postgres"));
+    }
+
+    #[tokio::test]
+    async fn supersede_cap_defers_and_retries_at_watermark() {
+        let (_dir, svc, root) = open_test_service(true);
+        let engine = MemoryDreamEngine::new(root, DreamConfig::default());
+        let mut thread = DreamThreadInput {
+            source_kind: Default::default(),
+            thread_id: "cap".into(),
+            project_key: None,
+            scope: MemoryScope::User,
+            turns: vec![user_turn(
+                1,
+                "a",
+                "We use PostgreSQL for the primary database.",
+            )],
+        };
+        engine
+            .run_cycle(&svc, &[thread.clone()], test_now())
+            .await
+            .unwrap();
+        thread.turns.extend([
+            user_turn(
+                2,
+                "b",
+                "Correction: we switched to SQLite for the primary database.",
+            ),
+            user_turn(
+                3,
+                "c",
+                "Correction: we switched to MySQL for the primary database.",
+            ),
+        ]);
+        let first = engine
+            .run_cycle(&svc, &[thread.clone()], test_now())
+            .await
+            .unwrap();
+        assert_eq!(first.deferred_contradictions, 1);
+        assert_eq!(first.watermarks[0].last_processed_seq, 2);
+        let second = engine.run_cycle(&svc, &[thread], test_now()).await.unwrap();
+        assert_eq!(second.deferred_contradictions, 0);
+        assert_eq!(second.watermarks[0].last_processed_seq, 3);
+        assert!(
+            svc.read_file("MEMORY.md".into(), false)
+                .await
+                .unwrap()
+                .content
+                .contains("MySQL")
+        );
+    }
+
+    #[test]
+    fn contradiction_limit_and_independent_remainder() {
+        assert_eq!(contradiction_limit(0), 1);
+        assert_eq!(contradiction_limit(9), 1);
+        assert_eq!(contradiction_limit(10), 2);
+        assert_eq!(
+            supersede_remainder("Always use pnpm; prefer dark mode", "pnpm"),
+            Some("prefer dark mode".to_owned())
+        );
+        assert_eq!(supersede_remainder("Always use pnpm", "pnpm"), None);
+    }
+
+    #[test]
+    fn topic_cap_defers_second_supersede_and_keeps_remainder() {
+        let a = "Correction: database is sqlite";
+        let b = "Correction: packages use yarn";
+        let base = format!(
+            "## Current\n<!-- fact:{} observed:2026-01-01 src:user -->\n- database is postgres; prefer dark mode\n<!-- fact:{} observed:2026-01-01 src:user -->\n- old packages\n",
+            sanitize_slug(&extract_subject(a)),
+            sanitize_slug(&extract_subject(b))
+        );
+        let entry = CollectedEpisodicEntry {
+            entry_id: "e1".into(),
+            provenance: EpisodicProvenance::User,
+            observed_date: "2026-06-15".into(),
+            scope: "shared".into(),
+            project_key: None,
+            thread_id: None,
+            bullets: vec![a.into(), b.into()],
+        };
+        let (result, _, moved, deferred, _) = consolidate_topic_page(
+            "concepts/a.md",
+            &base,
+            std::slice::from_ref(&entry),
+            "2026-06-15",
+            &[],
+        );
+        assert_eq!(moved, 1);
+        assert_eq!(deferred, BTreeSet::from(["e1".to_owned()]));
+        let current = result.split("## History").next().unwrap();
+        assert!(current.contains("prefer dark mode"));
+        assert!(result.contains("old packages"));
+        assert!(!result.contains(b));
+        let (retried, _, moved, deferred, _) =
+            consolidate_topic_page("concepts/a.md", &result, &[entry], "2026-06-16", &[]);
+        assert_eq!(moved, 1);
+        assert!(deferred.is_empty());
+        assert!(retried.split("## History").next().unwrap().contains(b));
+    }
+
+    #[test]
+    fn maintenance_moves_expired_unpinned_bullets_to_history() {
+        let text = "## Current\n<!-- mem:a provenance:dream_verified@2026-06-01 until:2026-06-14 -->\n- Old preference\n<!-- mem:b pinned:true until:2026-06-14 -->\n- Pinned preference\n- Current preference until:2026-06-15\n";
+        let plan = build_maintenance_plan(
+            &parse_file_items(text),
+            text,
+            None,
+            NaiveDate::from_ymd_opt(2026, 6, 15).unwrap(),
+        );
+        let (current, history) = plan.rendered.split_once("## History").unwrap();
+        assert!(!current.contains("Old preference"));
+        assert!(current.contains("Pinned preference"));
+        assert!(current.contains("Current preference"));
+        assert!(history.contains("Old preference"));
+        assert!(history.contains("expired:2026-06-15"));
+    }
 
     #[tokio::test]
     async fn run_strips_boilerplate_before_custom_extractor() {
@@ -7323,7 +7810,7 @@ mod tests {
         );
         for i in 0..205 {
             big_shard.push_str(&format!(
-                "<!-- e:01JE9D0000000000000000{i:04} src:user observed:2026-12-02 scope:shared -->\n- Always enforce unique alpha check number {i}.\n"
+                "<!-- e:01JE9D0000000000000000{i:04} src:user observed:2026-12-02 scope:shared -->\n- alpha_check_{i}: Always enforce unique alpha check number {i}.\n"
             ));
         }
         let shard_path = write_episodic_shard(&svc, "2026-12-02", "worker-mac", &big_shard);
