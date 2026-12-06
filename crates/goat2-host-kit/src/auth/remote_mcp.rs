@@ -17,6 +17,12 @@ use super::client_tokens::{
 /// Default Remote MCP gateway base URL.
 pub const DEFAULT_REMOTE_MCP_GATEWAY_URL: &str = "https://mcp.trygoat.ai";
 
+/// Host environment variable explicitly permitting a custom Remote MCP gateway origin.
+pub const REMOTE_MCP_GATEWAY_URL_ENV: &str = "GOAT2_REMOTE_MCP_GATEWAY_URL";
+
+/// Maximum accepted byte length for Remote MCP gateway/auth base URLs.
+const MAX_REMOTE_MCP_BASE_URL_LEN: usize = 256;
+
 /// Default GOAT cloud auth base URL for grant CRUD/revocation.
 pub const DEFAULT_REMOTE_MCP_AUTH_URL: &str = "https://auth.trygoat.ai";
 
@@ -151,12 +157,28 @@ pub fn active_remote_mcp() -> Option<RemoteExternalMcp> {
     ACTIVE_REMOTE_MCP.try_with(Clone::clone).ok().flatten()
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
 /// Validate and normalize a Remote MCP gateway or auth base URL.
 ///
 /// Only `https://` URLs (or loopback `http://127.0.0.1` / `http://localhost` / `http://[::1]` for
-/// local tests) with no embedded userinfo, query string, or fragment are accepted.
+/// local tests) with no embedded userinfo, non-root path, query string, fragment, or control
+/// characters, and length `<= 256` bytes, are accepted.
 pub fn validate_remote_mcp_base_url(raw: &str) -> Result<String, String> {
+    if raw.chars().any(char::is_control) {
+        return Err("URL must not contain control characters.".to_owned());
+    }
     let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL must not be empty.".to_owned());
+    }
+    if trimmed.len() > MAX_REMOTE_MCP_BASE_URL_LEN {
+        return Err(format!(
+            "URL must be at most {MAX_REMOTE_MCP_BASE_URL_LEN} bytes."
+        ));
+    }
     let parsed = Url::parse(trimmed).map_err(|_| "Invalid URL format.".to_owned())?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("URL must not contain credentials.".to_owned());
@@ -164,10 +186,13 @@ pub fn validate_remote_mcp_base_url(raw: &str) -> Result<String, String> {
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("URL must not contain query parameters or fragments.".to_owned());
     }
+    if !parsed.path().is_empty() && parsed.path() != "/" {
+        return Err("URL must not contain a non-root path.".to_owned());
+    }
     let Some(host) = parsed.host_str() else {
         return Err("URL must include a host.".to_owned());
     };
-    let is_loopback = matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]");
+    let is_loopback = is_loopback_host(host);
     match parsed.scheme() {
         "https" => {}
         "http" if is_loopback => {}
@@ -179,6 +204,38 @@ pub fn validate_remote_mcp_base_url(raw: &str) -> Result<String, String> {
     }
     let normalized = parsed.as_str().trim_end_matches('/').to_owned();
     Ok(normalized)
+}
+
+/// Validate a Remote MCP gateway URL against the host trust boundary.
+///
+/// Prevents untrusted callers from redirecting the host's outbound WebSocket tunnel (and its
+/// `Authorization: Bearer <Pen entitlement JWT>` header) to arbitrary third-party servers.
+/// Permits ONLY:
+/// 1. The official gateway origin (`https://mcp.trygoat.ai`).
+/// 2. Loopback origins (`127.0.0.1`, `localhost`, `[::1]`) for local dev/tests.
+/// 3. An exact origin explicitly configured by the host operator via `GOAT2_REMOTE_MCP_GATEWAY_URL`.
+pub fn validate_trusted_remote_mcp_gateway_url(
+    raw: &str,
+    configured_gateway_url: Option<&str>,
+) -> Result<String, String> {
+    let normalized = validate_remote_mcp_base_url(raw)?;
+    if normalized == DEFAULT_REMOTE_MCP_GATEWAY_URL {
+        return Ok(normalized);
+    }
+    if let Ok(parsed) = Url::parse(&normalized)
+        && parsed.host_str().is_some_and(is_loopback_host)
+    {
+        return Ok(normalized);
+    }
+    if let Some(allowed_raw) = configured_gateway_url
+        && let Ok(allowed) = validate_remote_mcp_base_url(allowed_raw)
+        && normalized == allowed
+    {
+        return Ok(normalized);
+    }
+    Err(format!(
+        "Gateway URL must be {DEFAULT_REMOTE_MCP_GATEWAY_URL}, a loopback address, or match {REMOTE_MCP_GATEWAY_URL_ENV}."
+    ))
 }
 
 /// Redact any `g2mcp_<id>.<secret>` bearer tokens from log or error strings.
@@ -238,6 +295,56 @@ mod tests {
         assert!(validate_remote_mcp_base_url("https://user:pass@mcp.trygoat.ai").is_err());
         assert!(validate_remote_mcp_base_url("https://mcp.trygoat.ai?token=abc").is_err());
         assert!(validate_remote_mcp_base_url("https://mcp.trygoat.ai#frag").is_err());
+    }
+
+    #[test]
+    fn base_url_validation_rejects_oversized_control_chars_and_paths() {
+        assert!(validate_remote_mcp_base_url("https://mcp.trygoat.ai/evil").is_err());
+        assert!(validate_remote_mcp_base_url("https://mcp.trygoat.ai/a/b").is_err());
+        assert!(validate_remote_mcp_base_url("https://mcp.trygoat.ai\n").is_err());
+        assert!(validate_remote_mcp_base_url("https://mcp.trygoat.ai\r\n").is_err());
+        assert!(validate_remote_mcp_base_url("https://mcp.trygoat.ai\x00").is_err());
+        let too_long = format!("https://{}.trygoat.ai", "a".repeat(260));
+        assert!(validate_remote_mcp_base_url(&too_long).is_err());
+    }
+
+    #[test]
+    fn trusted_gateway_url_enforces_origin_boundary() {
+        assert_eq!(
+            validate_trusted_remote_mcp_gateway_url("https://mcp.trygoat.ai/", None).unwrap(),
+            "https://mcp.trygoat.ai"
+        );
+        assert_eq!(
+            validate_trusted_remote_mcp_gateway_url("http://127.0.0.1:8787", None).unwrap(),
+            "http://127.0.0.1:8787"
+        );
+        assert_eq!(
+            validate_trusted_remote_mcp_gateway_url("http://[::1]:8787/", None).unwrap(),
+            "http://[::1]:8787"
+        );
+        assert!(validate_trusted_remote_mcp_gateway_url("https://evil.example", None).is_err());
+        assert!(
+            validate_trusted_remote_mcp_gateway_url("https://mcp.trygoat.ai.evil.example", None)
+                .is_err()
+        );
+        assert!(
+            validate_trusted_remote_mcp_gateway_url("https://mcp.trygoat.ai:8443", None).is_err()
+        );
+        assert_eq!(
+            validate_trusted_remote_mcp_gateway_url(
+                "https://staging-mcp.trygoat.ai/",
+                Some("https://staging-mcp.trygoat.ai")
+            )
+            .unwrap(),
+            "https://staging-mcp.trygoat.ai"
+        );
+        assert!(
+            validate_trusted_remote_mcp_gateway_url(
+                "https://other.trygoat.ai",
+                Some("https://staging-mcp.trygoat.ai")
+            )
+            .is_err()
+        );
     }
 
     #[test]
