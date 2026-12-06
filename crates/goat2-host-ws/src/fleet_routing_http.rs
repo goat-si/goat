@@ -220,6 +220,14 @@ pub struct FleetRuntimeStatusPayload {
     pub cli_proxy: CliProxyRuntimeStatus,
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateRoutingSettingsBody {
@@ -227,7 +235,7 @@ struct UpdateRoutingSettingsBody {
     tailscale_proxy_routing: Option<bool>,
     #[serde(default)]
     cli_proxy_enabled: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     cli_proxy_endpoint: Option<Option<String>>,
 }
 
@@ -322,20 +330,25 @@ fn managed_relay_endpoint() -> String {
 }
 
 fn build_open_codex_status(host: &dyn WsHost) -> OpenCodexRuntimeStatus {
+    let providers = host.current_providers();
+    let has_codex = providers
+        .as_ref()
+        .is_some_and(|list| list.iter().any(|p| p.driver == "codex" && p.enabled));
     let role = match host.auto_update_state() {
         Some(auto) if auto.follows_home.is_some() => "child",
         Some(_) => "home",
         None => {
-            let has_codex = host
-                .current_providers()
-                .is_some_and(|list| list.iter().any(|p| p.driver == "codex" && p.enabled));
-            if has_codex { "home" } else { "none" }
+            if has_codex {
+                "home"
+            } else {
+                "standalone"
+            }
         }
     };
-    let healthy = host
-        .current_providers()
-        .map(|list| list.iter().any(|p| p.driver == "codex" && p.enabled))
-        .unwrap_or(role != "none");
+    let healthy = match providers {
+        Some(_) => has_codex,
+        None => role != "standalone",
+    };
     OpenCodexRuntimeStatus {
         tier: "primary",
         role,
@@ -697,14 +710,23 @@ mod tests {
             "http://10.0.0.1:8317",
             "http://192.168.1.10:8317",
             "http://0.0.0.0:8317",
+            "http://127.0.0.2:8317",
+            "http://[::ffff:127.0.0.1]:8317",
+            "http://[::ffff:169.254.169.254]:8317",
             "http://100.63.255.255:8317",
             "http://100.128.0.0:8317",
+            "http://localhost.:8317",
             "http://localhost.evil.com:8317",
             "http://ts.net:8317",
+            "http://.ts.net:8317",
+            "http://evilts.net:8317",
             "http://evil-ts.net:8317",
+            "http://foo.ts.net.evil.com:8317",
             "http://box.ts.net.:8317",
             "http://user:pass@127.0.0.1:8317",
             "http://user@127.0.0.1:8317",
+            "http://127.0.0.1:8317?",
+            "http://127.0.0.1:8317#",
             "http://127.0.0.1:8317/?key=1",
             "http://127.0.0.1:8317/#frag",
             "ftp://127.0.0.1:21",
@@ -836,6 +858,82 @@ mod tests {
         let lb_body: serde_json::Value = loopback.json().await.unwrap();
         assert_eq!(lb_body["cliProxy"]["routeClass"], "loopback");
         assert_eq!(lb_body["cliProxy"]["endpoint"], "http://127.0.0.1:8317");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn clearing_cli_proxy_endpoint_with_null_resets_saved_value_while_omission_preserves_it()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path()));
+        let probe = Arc::new(FixedTailscaleProbe(Mutex::new(running_tailscale())));
+        let (base, handle) = spawn_guarded_app(settings, probe, "tok").await;
+        let http = http_client();
+
+        // 1. Save a loopback endpoint and verify standalone openCodex role alignment.
+        let saved: serde_json::Value = http
+            .post(format!("{base}/api/fleet/routing-settings"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body(r#"{"cliProxyEnabled":true,"cliProxyEndpoint":"http://127.0.0.1:8317"}"#)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(saved["openCodex"]["role"], "standalone");
+        assert_eq!(saved["openCodex"]["healthy"], false);
+        assert_eq!(saved["cliProxy"]["configured"], true);
+        assert_eq!(saved["cliProxy"]["endpoint"], "http://127.0.0.1:8317");
+        assert_eq!(saved["cliProxy"]["routeClass"], "loopback");
+
+        // 2. Omitting cliProxyEndpoint (`{}`) preserves the previously saved endpoint.
+        let preserved: serde_json::Value = http
+            .post(format!("{base}/api/fleet/routing-settings"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(preserved["cliProxy"]["configured"], true);
+        assert_eq!(preserved["cliProxy"]["endpoint"], "http://127.0.0.1:8317");
+        assert_eq!(preserved["cliProxy"]["routeClass"], "loopback");
+
+        // 3. Explicit `"cliProxyEndpoint": null` clears the persisted endpoint (P1-B2-1).
+        let cleared: serde_json::Value = http
+            .post(format!("{base}/api/fleet/routing-settings"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body(r#"{"cliProxyEnabled":false,"cliProxyEndpoint":null}"#)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cleared["cliProxy"]["enabled"], false);
+        assert_eq!(cleared["cliProxy"]["configured"], false);
+        assert!(cleared["cliProxy"]["endpoint"].is_null());
+        assert_eq!(cleared["cliProxy"]["routeClass"], "none");
+
+        // 4. Subsequent GET confirms cleared state persisted.
+        let after: serde_json::Value = http
+            .get(format!("{base}/api/fleet/runtime-status"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(after["cliProxy"]["configured"], false);
+        assert!(after["cliProxy"]["endpoint"].is_null());
+        assert_eq!(after["cliProxy"]["routeClass"], "none");
         handle.abort();
     }
 }
