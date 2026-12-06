@@ -42,7 +42,8 @@ import { notePenPushTarget, notePushChannelsReady } from "./penPushRuntime";
 
 describe("Pen push runtime on Android", () => {
   it("reads the token or asks for permission only after the push channels exist, even before the hook mounts", async () => {
-    const registering = notePenPushTarget("env-1", "ref-a", { baseUrl: "https://push.example.test", accountId: "acct" });
+    const entitlement = "eyJhbGciOiJFZERTQSJ9.eyJhY2NvdW50SWQiOiJhY2N0In0.c2ln";
+    const registering = notePenPushTarget("env-1", "ref-a", { baseUrl: "https://push.example.test", accountId: "acct", entitlement });
     for (let i = 0; i < 20; i++) await Promise.resolve();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
@@ -57,8 +58,9 @@ describe("Pen push runtime on Android", () => {
     await registering;
     expect(mocks.requestPermissionsAsync).toHaveBeenCalledTimes(1);
     expect(mocks.registerPushDevice).toHaveBeenCalledWith(
-      expect.objectContaining({ platform: "android", pushToken: "fcm-token", environment: "production" }),
+      expect.objectContaining({ platform: "android", pushToken: "fcm-token", environment: "production", entitlement }),
     );
     expect([...mocks.store.values()].join("")).not.toContain("fcm-token");
+    expect([...mocks.store.values()].join("")).not.toContain(entitlement);
   });
 });

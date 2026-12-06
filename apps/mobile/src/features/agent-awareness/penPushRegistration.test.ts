@@ -67,6 +67,7 @@ describe("Pen push registrar", () => {
       platform: "ios",
       pushToken: TOKEN,
       environment: "sandbox",
+      entitlement: "",
     });
     expect(h.stored()).not.toBeNull();
     expect(h.stored()).not.toContain(TOKEN);
@@ -117,6 +118,7 @@ describe("Pen push registrar", () => {
       baseUrl: "https://push.example.test",
       accountId: "acct_1",
       deviceId: "device-1",
+      entitlement: "",
     });
     h.native.registerPushDevice.mockClear();
     await h.make().sync();
@@ -201,5 +203,79 @@ describe("Pen push registrar", () => {
       registrar.sync(),
     ]);
     expect(h.native.registerPushDevice).toHaveBeenCalledTimes(1);
+  });
+
+  describe("relay entitlement", () => {
+    const ENT = "eyJhbGciOiJFZERTQSJ9.eyJhY2NvdW50SWQiOiJhY2N0XzEifQ.c2ln";
+    const ENT_2 = "eyJhbGciOiJFZERTQSJ9.eyJhY2NvdW50SWQiOiJhY2N0XzEiLCJqdGkiOiIyIn0.c2ln";
+    const denied = (entitlement: string) => (options: { deviceId: string; entitlement?: string }) =>
+      options.entitlement === entitlement
+        ? Promise.resolve({ deviceId: options.deviceId, statusCode: 201, registered: true, registeredAtMs: 1 })
+        : Promise.reject(Object.assign(new Error("mobile: push register answered 401: relay entitlement required " + (options.entitlement ?? "")), { code: "ERR_PEN_PUSH" }));
+
+    it("sends the machine's entitlement on register and unregister and never stores it", async () => {
+      const h = harness();
+      const registrar = h.make();
+      await registrar.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH, entitlement: ENT });
+      expect(h.native.registerPushDevice).toHaveBeenCalledWith(expect.objectContaining({ entitlement: ENT }));
+      expect(h.stored()).not.toContain(ENT);
+      await registrar.forgetEnvironment("env-1");
+      expect(h.native.unregisterPushDevice).toHaveBeenCalledWith(expect.objectContaining({ entitlement: ENT }));
+      expect(JSON.stringify(h.storage.write.mock.calls)).not.toContain(ENT);
+    });
+
+    it("does not re-register when only the entitlement is refreshed", async () => {
+      const h = harness();
+      const registrar = h.make();
+      await registrar.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH, entitlement: ENT });
+      await registrar.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH, entitlement: ENT_2 });
+      await registrar.sync();
+      expect(h.native.registerPushDevice).toHaveBeenCalledTimes(1);
+    });
+
+    it("retries a registration refused for a missing entitlement once one arrives, without a loop or a leak", async () => {
+      const h = harness();
+      h.native.registerPushDevice.mockImplementation(denied(ENT));
+      const registrar = h.make();
+      await registrar.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH });
+      expect(h.native.registerPushDevice).toHaveBeenCalledTimes(1);
+      expect(h.native.registerPushDevice).toHaveBeenLastCalledWith(expect.objectContaining({ entitlement: "" }));
+      expect(h.stored() ?? "").not.toContain("fingerprint");
+      expect(h.warn).toHaveBeenCalledWith("Pen push registration failed", { code: "ERR_PEN_PUSH", status: 401 });
+      // A refused registration waits for the next event; nothing retries on its own.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(h.native.registerPushDevice).toHaveBeenCalledTimes(1);
+
+      h.native.registerPushDevice.mockImplementation(denied(ENT_2));
+      await registrar.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH, entitlement: ENT });
+      expect(h.native.registerPushDevice).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(h.warn.mock.calls)).not.toContain(ENT);
+
+      await registrar.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH, entitlement: ENT_2 });
+      expect(h.native.registerPushDevice).toHaveBeenCalledTimes(3);
+      expect(h.native.registerPushDevice).toHaveBeenLastCalledWith(expect.objectContaining({ entitlement: ENT_2 }));
+      expect(h.stored()).toContain("fingerprint");
+      expect(h.stored()).not.toContain(ENT_2);
+    });
+
+    it("keeps the last entitlement for a machine that reconnects without one", async () => {
+      const h = harness();
+      const registrar = h.make();
+      await registrar.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH, entitlement: ENT });
+      h.native.registerPushDevice.mockClear();
+      await registrar.sync("fresh-token");
+      expect(h.native.registerPushDevice).toHaveBeenCalledWith(expect.objectContaining({ entitlement: ENT }));
+    });
+
+    it("signs with a machine that holds an entitlement when the first machine of the account has none (cold start)", async () => {
+      const h = harness();
+      await h.make().setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH });
+      h.native.registerPushDevice.mockImplementation(denied(ENT_2));
+      // After a restart only the second machine has reconnected and handed over an entitlement for its key.
+      const restarted = h.make();
+      await restarted.setEnvironmentTarget("env-2", { phoneKeyRef: "ref-b", push: PUSH, entitlement: ENT_2 });
+      expect(h.native.registerPushDevice).toHaveBeenLastCalledWith(expect.objectContaining({ noiseKey: KEY_B, entitlement: ENT_2 }));
+      expect(h.stored()).toContain("ref-b");
+    });
   });
 });

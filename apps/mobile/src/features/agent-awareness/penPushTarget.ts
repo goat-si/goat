@@ -40,3 +40,15 @@ export function configPenPushTarget(extra: unknown): PenPushTarget | null {
   if (typeof extra !== "object" || extra === null) return null;
   return parsePenPushTarget((extra as Record<string, unknown>).goatPenPush);
 }
+
+const ENTITLEMENT = /^[A-Za-z0-9_.-]{1,8192}$/;
+
+/**
+ * The relay entitlement JWT in a machine's push advertisement (`push.entitlement`), or null. Only a host frame carries
+ * one, never the app config. A secret: kept in memory only, never stored or logged.
+ */
+export function parsePenPushEntitlement(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const entitlement = (value as Record<string, unknown>).entitlement;
+  return typeof entitlement === "string" && ENTITLEMENT.test(entitlement) ? entitlement : null;
+}

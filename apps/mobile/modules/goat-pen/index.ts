@@ -113,6 +113,8 @@ export interface RegisterPushDeviceOptions {
   platform: PushPlatform;
   pushToken: string;
   environment?: PushEnvironment;
+  /** The account's relay entitlement JWT, sent as Authorization: Bearer (entitlement-enforcing Pen relays require it). */
+  entitlement?: string;
   timeoutMs?: number;
 }
 export interface PushRegistrationResult {
@@ -126,6 +128,8 @@ export interface UnregisterPushDeviceOptions {
   baseUrl: string;
   accountId: string;
   deviceId: string;
+  /** The account's relay entitlement JWT, sent as Authorization: Bearer. */
+  entitlement?: string;
   timeoutMs?: number;
 }
 export interface SilentBadgeSyncInput {
@@ -242,7 +246,7 @@ interface NativePen {
   updateAccountRoomNetworkState(roomId: string, state: AccountRoomNetworkState): Promise<void>;
   accountRoomSnapshot(roomId: string): Promise<string>;
   stopAccountRoom(roomId: string): Promise<void>;
-  registerPushDevice(options: Required<Pick<RegisterPushDeviceOptions, "noiseKey" | "baseUrl" | "accountId" | "deviceId" | "platform" | "pushToken" | "timeoutMs">> & { environment: string }): Promise<PushRegistrationResult>;
+  registerPushDevice(options: Required<Pick<RegisterPushDeviceOptions, "noiseKey" | "baseUrl" | "accountId" | "deviceId" | "platform" | "pushToken" | "entitlement" | "timeoutMs">> & { environment: string }): Promise<PushRegistrationResult>;
   unregisterPushDevice(options: Required<UnregisterPushDeviceOptions>): Promise<void>;
   encodeSilentBadgeSync(options: SilentBadgeSyncInput): Promise<string>;
   decodeSilentBadgeSync(rawJson: string): Promise<SilentBadgeSync>;
@@ -958,6 +962,16 @@ export function stopAccountRoom(roomId: string): Promise<void> {
 }
 
 // Push Device Registration & Silent Badge Sync
+// A relay entitlement is a compact JWT (Pen relays accept at most 8192 bytes). The error never quotes the value.
+const ENTITLEMENT = /^[A-Za-z0-9_.-]*$/;
+function checkEntitlement(entitlement: string | undefined): string {
+  if (entitlement === undefined) return "";
+  if (typeof entitlement !== "string" || entitlement.length > 8192 || !ENTITLEMENT.test(entitlement)) {
+    throw new TypeError("invalid relay entitlement");
+  }
+  return entitlement;
+}
+
 export function registerPushDevice(options: RegisterPushDeviceOptions): Promise<PushRegistrationResult> {
   checkKey(options.noiseKey, 32);
   checkHttpBaseUrl(options.baseUrl, "push baseUrl");
@@ -967,6 +981,7 @@ export function registerPushDevice(options: RegisterPushDeviceOptions): Promise<
   if (typeof options.pushToken !== "string" || options.pushToken.length === 0 || options.pushToken.length > 512) throw new TypeError("invalid pushToken");
   const environment = options.environment ?? "production";
   if (environment !== "production" && environment !== "sandbox") throw new TypeError("environment must be production or sandbox");
+  const entitlement = checkEntitlement(options.entitlement);
   const timeoutMs = checkTimeout(options.timeoutMs);
   return native.registerPushDevice({
     noiseKey: options.noiseKey,
@@ -976,6 +991,7 @@ export function registerPushDevice(options: RegisterPushDeviceOptions): Promise<
     platform: options.platform,
     pushToken: options.pushToken,
     environment,
+    entitlement,
     timeoutMs,
   });
 }
@@ -985,12 +1001,14 @@ export function unregisterPushDevice(options: UnregisterPushDeviceOptions): Prom
   checkHttpBaseUrl(options.baseUrl, "push baseUrl");
   checkAccountId(options.accountId);
   checkDeviceId(options.deviceId);
+  const entitlement = checkEntitlement(options.entitlement);
   const timeoutMs = checkTimeout(options.timeoutMs);
   return native.unregisterPushDevice({
     noiseKey: options.noiseKey,
     baseUrl: options.baseUrl.trim(),
     accountId: options.accountId,
     deviceId: options.deviceId,
+    entitlement,
     timeoutMs,
   });
 }

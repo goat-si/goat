@@ -43,6 +43,20 @@ describe("decodePhoneHello reads the optional push advertisement tolerantly", ()
     }
     expect(decodePhoneHello(base) && "push" in decodePhoneHello(base)!).toBe(false);
   });
+  it("keeps a well-formed relay entitlement and drops a malformed one without dropping the target", () => {
+    const entitlement = "eyJhbGciOiJFZERTQSJ9.eyJhY2NvdW50SWQiOiJhY2N0In0.c2ln";
+    expect(decodePhoneHello({ ...base, push: { baseUrl: "https://push.example.test", accountId: "acct", entitlement } })?.push).toEqual({
+      baseUrl: "https://push.example.test",
+      accountId: "acct",
+      entitlement,
+    });
+    for (const bad of [1, "", "has space", "a".repeat(8193), "a\nb"]) {
+      expect(decodePhoneHello({ ...base, push: { baseUrl: "https://push.example.test", accountId: "acct", entitlement: bad } })?.push, JSON.stringify(bad)).toEqual({
+        baseUrl: "https://push.example.test",
+        accountId: "acct",
+      });
+    }
+  });
 });
 
 describe("decodePhoneHello follows the host's serde rules", () => {

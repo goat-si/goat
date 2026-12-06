@@ -37,16 +37,26 @@ const isValidPhoneScope = (value: unknown): value is string =>
 export interface PhoneHelloPush {
   readonly baseUrl: string;
   readonly accountId: string;
+  /**
+   * The relay entitlement JWT the phone sends as Authorization: Bearer when it registers there (entitlement-enforcing
+   * Pen relays refuse push requests without one). A secret: kept in memory only, never logged or stored.
+   */
+  readonly entitlement?: string;
 }
 export type DecodedPhoneHello = PhoneHello & { readonly push?: PhoneHelloPush };
 
 const MAX_PUSH_FIELD = 2048;
+// A compact JWT; Pen relays accept at most 8192 bytes.
+const MAX_PUSH_ENTITLEMENT = 8192;
+const PUSH_ENTITLEMENT = /^[A-Za-z0-9_.-]+$/;
 function decodePhoneHelloPush(value: unknown): PhoneHelloPush | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { baseUrl, accountId } = value as Record<string, unknown>;
+  const { baseUrl, accountId, entitlement } = value as Record<string, unknown>;
   if (typeof baseUrl !== "string" || typeof accountId !== "string") return undefined;
   if (baseUrl.length === 0 || accountId.length === 0 || baseUrl.length > MAX_PUSH_FIELD || accountId.length > MAX_PUSH_FIELD) return undefined;
-  return { baseUrl, accountId };
+  const validEntitlement =
+    typeof entitlement === "string" && entitlement.length <= MAX_PUSH_ENTITLEMENT && PUSH_ENTITLEMENT.test(entitlement);
+  return { baseUrl, accountId, ...(validEntitlement ? { entitlement } : {}) };
 }
 
 export function decodePhoneHello(value: unknown): DecodedPhoneHello | undefined {

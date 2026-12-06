@@ -7,7 +7,7 @@ import { AppState, Platform } from "react-native";
 import { loadOrCreateAgentAwarenessDeviceId } from "../../persistence/imperative";
 import { secureStore } from "../../persistence/namespaced-secure-store";
 import { createPenPushRegistrar, type NativePushToken, type PenPushNative, type PenPushRegistrar } from "./penPushRegistration";
-import { configPenPushTarget, parsePenPushTarget } from "./penPushTarget";
+import { configPenPushTarget, parsePenPushEntitlement, parsePenPushTarget } from "./penPushTarget";
 import { resolveApsEnvironment } from "./registrationPayload";
 
 const STATE_KEY = "goat.pen.push.registrations";
@@ -111,7 +111,11 @@ function penPushRegistrar(): PenPushRegistrar {
 
 /** From the session's phone_hello: the machine's push advertisement (untrusted until parsed) or null. */
 export function notePenPushTarget(environmentId: string, phoneKeyRef: string, push: unknown): Promise<void> {
-  return penPushRegistrar().setEnvironmentTarget(environmentId, { phoneKeyRef, push: parsePenPushTarget(push) });
+  return penPushRegistrar().setEnvironmentTarget(environmentId, {
+    phoneKeyRef,
+    push: parsePenPushTarget(push),
+    entitlement: parsePenPushEntitlement(push),
+  });
 }
 
 /** The machine was unpaired (its environment removed). */

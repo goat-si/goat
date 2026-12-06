@@ -13,12 +13,12 @@ export class Goat2MachineIdentity extends Context.Service<
     ) => Promise<void>;
     /**
      * The machine's push advertisement from its phone_hello (`push`), or null when it sends none. Called once per
-     * accepted session; the mobile app keeps its native push token registered there.
+     * accepted session; the mobile app keeps its native push token registered there. `entitlement` is a secret.
      */
     readonly notePushTarget?: (
       environmentId: string,
       phoneKeyRef: string,
-      push: { readonly baseUrl: string; readonly accountId: string } | null,
+      push: { readonly baseUrl: string; readonly accountId: string; readonly entitlement?: string } | null,
     ) => Promise<void>;
     readonly isBusyError: (error: unknown) => boolean;
     readonly newId?: () => string;

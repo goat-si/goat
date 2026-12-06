@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -251,14 +252,14 @@ func TestPushBridgeRegistrationAndBadgeSync(t *testing.T) {
 
 	key, _ := NewNoiseKey()
 	id, _ := MakeIdentity(key)
-	reg, err := RegisterPushDevice(id, srv.URL, "acct_push_b1", "dev-ios-1", mobile.PushPlatformIOS, "tok-abc", mobile.PushEnvSandbox, 5000)
+	reg, err := RegisterPushDevice(id, srv.URL, "acct_push_b1", "dev-ios-1", mobile.PushPlatformIOS, "tok-abc", mobile.PushEnvSandbox, "", 5000)
 	if err != nil {
 		t.Fatalf("RegisterPushDevice: %v", err)
 	}
 	if !reg.Registered() || reg.StatusCode() != http.StatusCreated || reg.DeviceID() != "dev-ios-1" || reg.RegisteredAtMs() <= 0 {
 		t.Fatalf("unexpected PushRegistration: id=%s status=%d reg=%v ts=%d", reg.DeviceID(), reg.StatusCode(), reg.Registered(), reg.RegisteredAtMs())
 	}
-	if err := UnregisterPushDevice(id, srv.URL, "acct_push_b1", "dev-ios-1", 5000); err != nil {
+	if err := UnregisterPushDevice(id, srv.URL, "acct_push_b1", "dev-ios-1", "", 5000); err != nil {
 		t.Fatalf("UnregisterPushDevice: %v", err)
 	}
 
@@ -272,6 +273,101 @@ func TestPushBridgeRegistrationAndBadgeSync(t *testing.T) {
 	}
 	if decoded.AccountID() != "acct_push_b1" || decoded.UnreadCount() != 3 || decoded.NeedsYouCount() != 2 || decoded.TotalCount() != 5 || decoded.Seq() != 9 || !decoded.Silent() {
 		t.Fatalf("unexpected decoded badge sync: %+v", decoded)
+	}
+}
+
+// An entitlement-enforcing relay (like Pen's push_http) refuses push register/unregister without
+// the account's Bearer entitlement; the bridge must send the one it is given on both calls.
+func TestPushBridgeSendsEntitlementToEnforcingRelay(t *testing.T) {
+	const entitlement = "eyJhbGciOiJFZERTQSJ9.eyJhY2NvdW50SWQiOiJhY2N0X3B1c2hfYjIifQ.c2ln"
+	var mu sync.Mutex
+	seen := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.Method] = r.Header.Get("Authorization")
+		mu.Unlock()
+		switch r.Header.Get("Authorization") {
+		case "":
+			http.Error(w, "relay entitlement required", http.StatusUnauthorized)
+			return
+		case "Bearer " + entitlement:
+		default:
+			http.Error(w, "invalid relay entitlement", http.StatusForbidden)
+			return
+		}
+		switch r.Method {
+		case http.MethodPut:
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"registered": true, "registeredAtMs": time.Now().UnixMilli()})
+		case http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer srv.Close()
+
+	key, _ := NewNoiseKey()
+	id, _ := MakeIdentity(key)
+	if _, err := RegisterPushDevice(id, srv.URL, "acct_push_b2", "dev-ios-2", mobile.PushPlatformIOS, "tok-abc", mobile.PushEnvSandbox, "", 5000); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("register without entitlement: want 401 error, got %v", err)
+	}
+	if _, err := RegisterPushDevice(id, srv.URL, "acct_push_b2", "dev-ios-2", mobile.PushPlatformIOS, "tok-abc", mobile.PushEnvSandbox, "wrong.jwt.sig", 5000); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("register with wrong entitlement: want 403 error, got %v", err)
+	}
+	reg, err := RegisterPushDevice(id, srv.URL, "acct_push_b2", "dev-ios-2", mobile.PushPlatformIOS, "tok-abc", mobile.PushEnvSandbox, entitlement, 5000)
+	if err != nil || !reg.Registered() || reg.StatusCode() != http.StatusCreated {
+		t.Fatalf("register with entitlement: reg=%v err=%v", reg, err)
+	}
+	if err := UnregisterPushDevice(id, srv.URL, "acct_push_b2", "dev-ios-2", "", 5000); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("unregister without entitlement: want 401 error, got %v", err)
+	}
+	if err := UnregisterPushDevice(id, srv.URL, "acct_push_b2", "dev-ios-2", entitlement, 5000); err != nil {
+		t.Fatalf("unregister with entitlement: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if seen[http.MethodPut] != "Bearer "+entitlement || seen[http.MethodDelete] != "Bearer "+entitlement {
+		t.Fatalf("relay did not see the Bearer entitlement on both calls")
+	}
+}
+
+// A gateway or proxy that echoes the request (Authorization header, push token) in its error body must not put the
+// entitlement or the push token into the bridge's error: native modules reject promises with err.Error().
+func TestPushBridgeErrorsNeverQuoteTheEntitlementOrToken(t *testing.T) {
+	const entitlement = "eyJhbGciOiJFZERTQSJ9.eyJhY2NvdW50SWQiOiJhY2N0X3B1c2hfYjMifQ.c2ln"
+	const pushToken = "apns-secret-token-0123456789"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = fmt.Fprintf(w, "echo auth=%s body=%s", r.Header.Get("Authorization"), body)
+	}))
+	defer srv.Close()
+
+	key, _ := NewNoiseKey()
+	id, _ := MakeIdentity(key)
+	_, regErr := RegisterPushDevice(id, srv.URL, "acct_push_b3", "dev-ios-3", mobile.PushPlatformIOS, pushToken, mobile.PushEnvSandbox, entitlement, 5000)
+	unregErr := UnregisterPushDevice(id, srv.URL, "acct_push_b3", "dev-ios-3", entitlement, 5000)
+	for name, err := range map[string]error{"register": regErr, "unregister": unregErr} {
+		if err == nil {
+			t.Fatalf("%s: want an error from a 502 relay", name)
+		}
+		msg := err.Error()
+		// The mobile registrar logs only the status it reads from "answered NNN".
+		if !strings.Contains(msg, "answered 502") {
+			t.Fatalf("%s: error lost its status: %q", name, msg)
+		}
+		for _, secret := range []string{entitlement, "eyJhbGciOiJFZERTQSJ9", "c2ln", pushToken, "echo auth"} {
+			if strings.Contains(msg, secret) {
+				t.Fatalf("%s: error quotes the relay body or a secret fragment %q", name, secret)
+			}
+		}
+	}
+
+	// Errors without an HTTP status (here an unreachable relay) never quote the entitlement or token either.
+	srv.Close()
+	if _, err := RegisterPushDevice(id, srv.URL, "acct_push_b3", "dev-ios-3", mobile.PushPlatformIOS, pushToken, mobile.PushEnvSandbox, entitlement, 2000); err == nil || strings.Contains(err.Error(), entitlement) || strings.Contains(err.Error(), pushToken) {
+		t.Fatalf("register to a closed relay: %v", err)
 	}
 }
 

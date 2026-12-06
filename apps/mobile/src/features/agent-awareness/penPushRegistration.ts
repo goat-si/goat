@@ -13,12 +13,14 @@ export interface PenPushNative {
     platform: PenPushPlatform;
     pushToken: string;
     environment: PenPushEnvironment;
+    entitlement: string;
   }): Promise<unknown>;
   unregisterPushDevice(options: {
     noiseKey: string;
     baseUrl: string;
     accountId: string;
     deviceId: string;
+    entitlement: string;
   }): Promise<void>;
 }
 
@@ -113,6 +115,8 @@ function readState(raw: string | null): State {
 }
 
 const accountKey = (target: PenPushTarget) => `${target.baseUrl}\n${target.accountId}`;
+// A phone entitlement names the account and may name the node of the phone key that signs, so it is kept per both.
+const entitlementKey = (target: PenPushTarget, phoneKeyRef: string) => `${accountKey(target)}\n${phoneKeyRef}`;
 
 /** Errors from the native call may quote the gateway's answer; only the kind of failure is logged. */
 function failureDetail(error: unknown): Record<string, unknown> {
@@ -127,11 +131,17 @@ function failureDetail(error: unknown): Record<string, unknown> {
  * Registration is per push account (base URL + account id), signed with the phone's Noise key for the
  * lowest-sorted machine of that account. A fingerprint of what was last registered is persisted, so a foreground
  * resume or cold start with the same token sends nothing; a new token, a new target or a new key re-registers.
+ * The machine's relay entitlement (sent as Authorization: Bearer) is held in memory only: it is never persisted and
+ * is not part of the fingerprint, so a refreshed entitlement alone sends nothing, while a registration the relay
+ * refused (no record is written) is retried with the newest entitlement on the next sync.
  * Every failure is logged without the token and retried on the next sync; nothing here throws to its caller.
  */
 export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
   let state: State | null = null;
   let chain: Promise<void> = Promise.resolve();
+  // Last relay entitlement per push account and signing key. Kept after a machine is forgotten so its removal can
+  // still be authorized in this app run.
+  const entitlements = new Map<string, string>();
 
   const load = async (): Promise<State> => {
     if (state === null) {
@@ -168,7 +178,16 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
       const target = entry.push ?? fallback;
       if (target === null) continue;
       const key = accountKey(target);
-      if (!desired.has(key)) desired.set(key, { ...target, phoneKeyRef: entry.phoneKeyRef });
+      // The lowest-sorted machine signs, unless it holds no entitlement and a later one of the same account does
+      // (after a restart only the machines that reconnected have handed theirs over); key and entitlement stay paired.
+      const chosen = desired.get(key);
+      if (
+        chosen === undefined ||
+        (!entitlements.has(entitlementKey(chosen, chosen.phoneKeyRef)) &&
+          entitlements.has(entitlementKey(target, entry.phoneKeyRef)))
+      ) {
+        desired.set(key, { ...target, phoneKeyRef: entry.phoneKeyRef });
+      }
     }
     return desired;
   };
@@ -195,6 +214,7 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
           baseUrl: record.baseUrl,
           accountId: record.accountId,
           deviceId: record.deviceId,
+          entitlement: entitlements.get(entitlementKey(record, record.phoneKeyRef)) ?? "",
         });
       } catch (error) {
         deps.warn("Pen push unregistration failed", failureDetail(error));
@@ -230,6 +250,7 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
           platform: pushToken.platform,
           pushToken: pushToken.token,
           environment,
+          entitlement: entitlements.get(entitlementKey(target, target.phoneKeyRef)) ?? "",
         });
       } catch (error) {
         deps.warn("Pen push registration failed", failureDetail(error));
@@ -250,9 +271,10 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
     /** A machine's push advertisement from its phone_hello (null when it has none). */
     setEnvironmentTarget(
       environmentId: string,
-      input: { readonly phoneKeyRef: string; readonly push: PenPushTarget | null },
+      input: { readonly phoneKeyRef: string; readonly push: PenPushTarget | null; readonly entitlement?: string | null },
     ): Promise<void> {
       return serialize(async () => {
+        if (input.push && input.entitlement) entitlements.set(entitlementKey(input.push, input.phoneKeyRef), input.entitlement);
         const current = await load();
         const previous = current.environments[environmentId];
         const next: EnvironmentEntry = { phoneKeyRef: input.phoneKeyRef, ...(input.push ? { push: input.push } : {}) };
