@@ -862,6 +862,25 @@ async fn remote_list_refs_over_ws_and_two_hosts_returns_peer_branches() {
     init_test_repo(&remote_repo);
     let remote_plain = b._dir.path().join("plain");
     std::fs::create_dir(&remote_plain).unwrap();
+    for (title, path) in [
+        ("remote-repo", &remote_repo),
+        ("remote-plain", &remote_plain),
+    ] {
+        b.host
+            .command(ClientFrame::CreateProject {
+                req_id: format!("reg-{title}"),
+                client_request_id: format!("reg-{title}"),
+                title: goat2_contracts::ProjectText::parse(title).unwrap(),
+                workspace_root: Some(
+                    goat2_contracts::ProjectText::parse(&path.to_string_lossy()).unwrap(),
+                ),
+                create_workspace_root_if_missing: None,
+                default_model_selection: None,
+                scripts: None,
+            })
+            .await
+            .unwrap();
+    }
     let local_repo = a._dir.path().join("local-repo");
     init_test_repo(&local_repo);
 
@@ -1166,11 +1185,34 @@ async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthor
     assert!(!legacy_err.retryable);
     assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
 
-    // 5. Receiver-side PeerRpcBody::UiListRefs validation rejects blank cwd, bad limit, blank/overlong query.
+    // 5. Receiver-side PeerRpcBody::UiListRefs fails closed without PeerAccess and rejects blank
+    //    cwd, bad limit, blank/overlong query for an authorized peer.
     let caller = Peer {
         node_id: "peer-a".into(),
         name: "peer-a".into(),
     };
+    let no_access_resp = goat2_host::mcp::remote_dispatch::handle_peer_rpc(
+        &wrong.host,
+        &caller,
+        goat2_host::mcp::remote_dispatch::PeerRpcRequest {
+            req_id: "no-access-req".into(),
+            body: goat2_host::mcp::remote_dispatch::PeerRpcBody::UiListRefs {
+                request: goat2_host::mcp::remote_dispatch::UiListRefsRequest {
+                    cwd: "/remote/repo".into(),
+                    query: None,
+                    cursor: None,
+                    include_matching_remote_refs: false,
+                    ref_kind: None,
+                    limit: None,
+                },
+            },
+            brain_fence: None,
+        },
+    )
+    .await;
+    assert!(!no_access_resp.ok);
+    assert_eq!(no_access_resp.error.unwrap().reason, "not_allowed");
+
     for bad in [
         goat2_host::mcp::remote_dispatch::UiListRefsRequest {
             cwd: "   ".into(),
@@ -1213,7 +1255,7 @@ async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthor
             limit: None,
         },
     ] {
-        let resp = goat2_host::mcp::remote_dispatch::handle_peer_rpc(
+        let resp = goat2_host::mcp::remote_dispatch::handle_peer_rpc_with_access(
             &wrong.host,
             &caller,
             goat2_host::mcp::remote_dispatch::PeerRpcRequest {
@@ -1221,6 +1263,7 @@ async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthor
                 body: goat2_host::mcp::remote_dispatch::PeerRpcBody::UiListRefs { request: bad },
                 brain_fence: None,
             },
+            Some(&wrong._access),
         )
         .await;
         assert!(!resp.ok);
