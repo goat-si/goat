@@ -350,22 +350,22 @@ pub fn resolve_action_command(
         index,
         ref_id,
     } = &mut command
+        && label.as_deref().is_none_or(|s| s.trim().is_empty())
+        && index.is_none()
     {
-        if label.as_deref().is_none_or(|s| s.trim().is_empty()) && index.is_none() {
-            let Some(ref_id_str) = ref_id.as_deref() else {
-                return Err(PhysicalIosError::InvalidInput(
-                    "ax_press requires label, index, or refId".into(),
-                ));
-            };
-            let observation = obs.ok_or(PhysicalIosError::StaleScreen)?;
-            let element = resolve_element_ref(observation, ref_id_str)?;
-            if element.label.trim().is_empty() {
-                return Err(PhysicalIosError::InvalidInput(
-                    "element ref has empty accessibility label".into(),
-                ));
-            }
-            *label = Some(element.label.clone());
+        let Some(ref_id_str) = ref_id.as_deref() else {
+            return Err(PhysicalIosError::InvalidInput(
+                "ax_press requires label, index, or refId".into(),
+            ));
+        };
+        let observation = obs.ok_or(PhysicalIosError::StaleScreen)?;
+        let element = resolve_element_ref(observation, ref_id_str)?;
+        if element.label.trim().is_empty() {
+            return Err(PhysicalIosError::InvalidInput(
+                "element ref has empty accessibility label".into(),
+            ));
         }
+        *label = Some(element.label.clone());
     }
     match &command {
         PhysicalInputCommand::Tap { x, y } => {
