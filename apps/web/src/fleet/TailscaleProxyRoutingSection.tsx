@@ -26,7 +26,6 @@ const MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const PRIMARY_INK = "var(--goat2-primary-ink, #FFFFFF)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
-const FAINT = "var(--goat2-faint, #8F8F8F)";
 const BORDER = "var(--goat2-border, #ECECEC)";
 const SURFACE = "var(--goat2-surface, #FFFFFF)";
 const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
@@ -414,13 +413,13 @@ export function TailscaleProxyRoutingSection({
         {/* Telemetry grid (mono tabular-nums) */}
         <dl style={{ ...TELEMETRY_GRID, margin: 0 }}>
           <div>
-            <dt style={{ fontFamily: FONT, fontSize: 12, color: FAINT }}>{tr("fleet.routing.fieldStatus")}</dt>
+            <dt style={{ fontFamily: FONT, fontSize: 12, color: MUTED }}>{tr("fleet.routing.fieldStatus")}</dt>
             <dd style={{ margin: "2px 0 0", fontFamily: MONO, fontSize: 12, fontVariantNumeric: "tabular-nums", color: INK }}>
               {tr(tailscaleReasonKey(ts.statusReason))}
             </dd>
           </div>
           <div>
-            <dt style={{ fontFamily: FONT, fontSize: 12, color: FAINT }}>{tr("fleet.routing.fieldTailnetIp")}</dt>
+            <dt style={{ fontFamily: FONT, fontSize: 12, color: MUTED }}>{tr("fleet.routing.fieldTailnetIp")}</dt>
             <dd
               data-tailscale-ip=""
               style={{ margin: "2px 0 0", fontFamily: MONO, fontSize: 12, fontVariantNumeric: "tabular-nums", color: INK }}
@@ -429,7 +428,7 @@ export function TailscaleProxyRoutingSection({
             </dd>
           </div>
           <div>
-            <dt style={{ fontFamily: FONT, fontSize: 12, color: FAINT }}>{tr("fleet.routing.fieldMagicDns")}</dt>
+            <dt style={{ fontFamily: FONT, fontSize: 12, color: MUTED }}>{tr("fleet.routing.fieldMagicDns")}</dt>
             <dd
               data-tailscale-dns=""
               style={{ margin: "2px 0 0", fontFamily: MONO, fontSize: 12, overflowWrap: "anywhere", color: INK }}
@@ -438,7 +437,7 @@ export function TailscaleProxyRoutingSection({
             </dd>
           </div>
           <div>
-            <dt style={{ fontFamily: FONT, fontSize: 12, color: FAINT }}>{tr("fleet.routing.fieldHttpsServe")}</dt>
+            <dt style={{ fontFamily: FONT, fontSize: 12, color: MUTED }}>{tr("fleet.routing.fieldHttpsServe")}</dt>
             <dd style={{ margin: "2px 0 0", fontFamily: MONO, fontSize: 12, fontVariantNumeric: "tabular-nums", color: INK }}>
               {ts.httpsServeEnabled ? tr("fleet.routing.enabledValue") : tr("fleet.routing.disabledValue")}
             </dd>
@@ -556,7 +555,7 @@ export function TailscaleProxyRoutingSection({
                     {tr("fleet.runtime.saveEndpoint")}
                   </button>
                 </div>
-                <div style={{ fontFamily: FONT, fontSize: 12, color: FAINT }}>
+                <div style={{ fontFamily: FONT, fontSize: 12, color: MUTED }}>
                   {tr("fleet.runtime.cliProxyEndpointHint")}
                 </div>
                 {endpointError ? (

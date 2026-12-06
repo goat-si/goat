@@ -2,7 +2,7 @@
 // Stacked linear utility flow (max-width 420px, flat var(--goat2-surface) + 1px hairline border,
 // zero diffuse shadows, zero gradients, zero side accent bars). Only mounts on real runtimes when
 // the host requires sign-in (or in explicit ?fake=auth-gate* verification scenes).
-import { useState, type CSSProperties, type FormEvent } from "react";
+import { useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
 import { isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
@@ -49,14 +49,13 @@ const MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const PRIMARY_INK = "var(--goat2-primary-ink, #FFFFFF)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
-const FAINT = "var(--goat2-faint, #8F8F8F)";
 const BORDER = "var(--goat2-border, #ECECEC)";
 const CANVAS = "var(--goat2-canvas, #FFFFFF)";
 const SURFACE = "var(--goat2-surface, #FFFFFF)";
 const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
 const DANGER = "var(--goat2-danger, #D83A3A)";
 const DANGER_BORDER = "var(--goat2-danger-border, #F2C9C9)";
-const READY_BORDER = "var(--goat2-ready-border, #C8E6C9)";
+const READY_BORDER = "color-mix(in srgb, var(--goat2-status-ready, #1F9D55) 35%, var(--goat2-border, #ECECEC))";
 
 const SHELL_STYLE: CSSProperties = {
   position: "fixed",
@@ -269,6 +268,9 @@ export function shouldShowCloudAuthGate(
   return snap.data.earlyAccess?.tier === "waitlist" && snap.data.earlyAccess.relayAllowed === false;
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export function CloudAuthGate({
   forceVisible = false,
   onOpenExternalUrl,
@@ -278,6 +280,8 @@ export function CloudAuthGate({
   const tr = useWebT();
   const liveSnap = useCloudAccountStore();
   const snap = snapshotOverride ?? liveSnap;
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const initialFocusAppliedRef = useRef(false);
 
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [inviteCode, setInviteCode] = useState("");
@@ -342,12 +346,56 @@ export function CloudAuthGate({
     data.account !== null &&
     (inviteSuccess || (data.earlyAccess?.tier === "waitlist" && data.earlyAccess.relayAllowed === false));
 
+  const bindDialogRef = (node: HTMLDivElement | null) => {
+    dialogRef.current = node;
+    if (!node) {
+      initialFocusAppliedRef.current = false;
+      return;
+    }
+    if (initialFocusAppliedRef.current) return;
+    initialFocusAppliedRef.current = true;
+    if (typeof document === "undefined" || node.contains(document.activeElement)) return;
+    const first = node.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+    if (first) first.focus();
+    else node.focus();
+  };
+
+  const handleDialogKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") return;
+    const root = dialogRef.current;
+    if (!root) return;
+    const focusables = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+      (el) => el.tabIndex !== -1 && el.getAttribute("aria-hidden") !== "true",
+    );
+    if (focusables.length === 0) {
+      event.preventDefault();
+      root.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!first || !last) return;
+    const active = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+    if (event.shiftKey) {
+      if (!active || active === first || !root.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (!active || active === last || !root.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   return (
     <div
+      ref={bindDialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="cloud-auth-gate-title"
+      tabIndex={-1}
       data-cloud-auth-gate=""
+      onKeyDown={handleDialogKeyDown}
       style={SHELL_STYLE}
     >
       <div style={COLUMN_STYLE}>
@@ -470,7 +518,7 @@ export function CloudAuthGate({
                     fontFamily: MONO,
                     fontSize: 12,
                     fontVariantNumeric: "tabular-nums",
-                    color: snap.loginExpired ? DANGER : FAINT,
+                    color: snap.loginExpired ? DANGER : MUTED,
                   }}
                 >
                   {snap.loginExpired
@@ -661,7 +709,7 @@ export function CloudAuthGate({
                 {!githubEnabled ? (
                   <div
                     data-auth-gate-github-caption=""
-                    style={{ fontFamily: FONT, fontSize: 12, lineHeight: "16px", color: FAINT }}
+                    style={{ fontFamily: FONT, fontSize: 12, lineHeight: "16px", color: MUTED }}
                   >
                     {tr("authGate.githubUnavailable")}
                   </div>
@@ -680,7 +728,7 @@ export function CloudAuthGate({
                   paddingTop: 12,
                   fontFamily: MONO,
                   fontSize: 12,
-                  color: FAINT,
+                  color: MUTED,
                   textAlign: "center",
                 }}
               >

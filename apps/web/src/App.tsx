@@ -90,8 +90,8 @@ import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecov
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { DevImportOfferBanner } from "./onboarding/DevImportOfferBanner.tsx";
 import { FirstRunIdentityGate } from "./onboarding/FirstRunIdentityGate.tsx";
-import { CloudAuthGate } from "./auth/CloudAuthGate.tsx";
-import { configureCloudAccountFakeScene, isAuthGateFakeScene } from "./auth/cloudAccountClient.ts";
+import { CloudAuthGate, shouldShowCloudAuthGate } from "./auth/CloudAuthGate.tsx";
+import { configureCloudAccountFakeScene, isAuthGateFakeScene, useCloudAccountStore } from "./auth/cloudAccountClient.ts";
 import { configureFleetRuntimeFakeMode } from "./fleet/fleetRuntimeClient.ts";
 import { CodeJoinGate } from "./onboarding/CodeJoinGate.tsx";
 import { CodeJoinDock } from "./onboarding/CodeJoinDock.tsx";
@@ -942,6 +942,13 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       </>
     );
   }
+  const [authGateDismissed, setAuthGateDismissed] = useState(false);
+  const isForcedAuthGate = scene === "auth-gate" || scene === "auth-gate-device" || scene === "auth-gate-waitlist";
+  const authGateEligible = (!client.getSnapshot().demo && !scene) || isForcedAuthGate;
+  const cloudAccountSnap = useCloudAccountStore(authGateEligible);
+  const authGateBlocking =
+    !authGateDismissed && authGateEligible && shouldShowCloudAuthGate(cloudAccountSnap, isForcedAuthGate);
+
   return (
     <div
       data-desktop={desktop ? "" : undefined}
@@ -956,21 +963,31 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         ["--workspace-collapsed-brand-inline-size" as string]: "0px",
       }}
     >
-      {ui.mode === "settings"
-        ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
-        : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
-      {!scene ? <DevImportOfferBanner /> : null}
-      {(!client.getSnapshot().demo && !scene) || scene === "auth-gate" || scene === "auth-gate-device" || scene === "auth-gate-waitlist" ? (
-        <CloudAuthGate forceVisible={scene === "auth-gate" || scene === "auth-gate-device" || scene === "auth-gate-waitlist"} />
+      <div
+        data-shell-workspace=""
+        inert={authGateBlocking}
+        aria-hidden={authGateBlocking || undefined}
+        style={{ height: "100%", display: authGateBlocking ? "none" : undefined }}
+      >
+        {ui.mode === "settings"
+          ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
+          : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
+        {!scene ? <DevImportOfferBanner /> : null}
+        {!scene ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
+        {!scene ? <CodeJoinGate /> : null}
+        {!scene ? <CodeJoinDock /> : null}
+        {returnBot && (ui.mode === "settings" || ui.mode === "routines")
+          ? <BotReturnBanner bot={returnBot} onReturn={() => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null })} onDismiss={() => setUi({ returnTo: null })} />
+          : null}
+        {commandPalette}
+      </div>
+      {authGateEligible && !authGateDismissed ? (
+        <CloudAuthGate
+          forceVisible={isForcedAuthGate}
+          onUnlocked={() => setAuthGateDismissed(true)}
+        />
       ) : null}
-      {!scene ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
-      {!scene ? <CodeJoinGate /> : null}
-      {!scene ? <CodeJoinDock /> : null}
-      {returnBot && (ui.mode === "settings" || ui.mode === "routines")
-        ? <BotReturnBanner bot={returnBot} onReturn={() => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null })} onDismiss={() => setUi({ returnTo: null })} />
-        : null}
       <WorkspaceCardSync ui={ui} setUi={setUi} rows={rows} />
-      {commandPalette}
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sharedSidebarWidth.probe}
       </V1Boundary>

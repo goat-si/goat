@@ -401,4 +401,35 @@ describe("CloudAuthGate component", () => {
     expect(container.textContent).toContain("Google로 계속");
     expect(container.textContent).not.toContain("—");
   });
+
+  it("traps keyboard focus inside CloudAuthGate on Tab and Shift+Tab (V-1)", () => {
+    const snap = buildFakeAccountSnapshot("auth-gate-device");
+    const { container } = mountGate({ snapshotOverride: snap });
+    const dialog = container.querySelector<HTMLDivElement>("[data-cloud-auth-gate]");
+    expect(dialog).not.toBeNull();
+    expect(dialog?.contains(document.activeElement)).toBe(true);
+
+    const buttons = Array.from(dialog?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") ?? []);
+    expect(buttons.length).toBeGreaterThanOrEqual(2);
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+    expect(first).toBeDefined();
+    expect(last).toBeDefined();
+
+    // Pressing Tab on last focusable wraps to first
+    act(() => {
+      last?.focus();
+      dialog?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(first);
+
+    // Pressing Shift+Tab on first focusable wraps to last
+    act(() => {
+      first?.focus();
+      dialog?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(last);
+  });
 });

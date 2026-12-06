@@ -1,11 +1,12 @@
 // Unified Fleet -> Devices tab (#260 Section 2): composes Physical iOS & Android Devices + Agent Device Access
 // (shared DeviceSettingsScreen) and Paired Mobile Devices (shared DevicesSection) without duplicating logic.
-import { Suspense, useEffect, useState, type CSSProperties } from "react";
+import { Suspense, useEffect, useLayoutEffect, useState, type CSSProperties } from "react";
 import type { Project } from "@goat2/contracts-rs";
-import { DeviceSettingsScreen, V1Boundary } from "@v1/surfaces";
+import { DeviceSettingsScreen, setV1Location, V1Boundary } from "@v1/surfaces";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "../settings/DevicesSection.tsx";
+import { SETTINGS_DEVICES_PATH, SETTINGS_PROVIDERS_PATH } from "../settings/SettingsMode.tsx";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -35,6 +36,13 @@ export function FleetDevicesTab() {
   const tr = useWebT();
   const client = useOptionalHostClient();
   const projectTitles = useProjectTitles();
+
+  // Keep lifted v1 SettingsPageLead aligned with Devices (matching DevicesSettingsPage.tsx:45-49).
+  // oxlint-disable-next-line goat/react-effect-budget -- sync lifted v1 router location for SettingsPageLead inside Fleet Devices tab
+  useLayoutEffect(() => {
+    setV1Location({ pathname: SETTINGS_DEVICES_PATH });
+    return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
+  }, []);
 
   return (
     <div data-fleet-devices-tab="" style={{ display: "flex", flexDirection: "column", gap: 20, width: "100%" }}>
