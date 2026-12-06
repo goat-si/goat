@@ -305,6 +305,62 @@ describe("vizChartRuntime — signal gating, CDN script stripping & offline runt
       expect(sibCanvas.height).toBe(480);
       sibChart.destroy();
     }
+    // Percentage parent height ("100%") resolving to auto inside an indefinite-height containing block
+    // with non-collapsing vertical margins (30px and 140px) must NOT grow across ResizeObserver cycles
+    for (const marginPx of [30, 140]) {
+      const pctCanvas = makeFakeCanvas() as Record<string, unknown>;
+      const pctStyle: { width?: string; height?: string; display?: string } = {};
+      pctCanvas.style = pctStyle;
+      Object.defineProperty(pctCanvas, "clientHeight", {
+        get: () => {
+          const parsed = pctStyle.height !== undefined && pctStyle.height !== "" ? Number.parseFloat(pctStyle.height) : Number.NaN;
+          return Number.isFinite(parsed) ? parsed : 150;
+        },
+        configurable: true,
+      });
+      const pctParent: Record<string, unknown> = {
+        clientWidth: 600,
+        style: { height: "100%" },
+        children: [pctCanvas],
+      };
+      Object.defineProperty(pctParent, "clientHeight", {
+        get: () => (pctCanvas.clientHeight as number) + marginPx,
+        configurable: true,
+      });
+      pctCanvas.parentElement = pctParent;
+      const pctChart = new ChartCtor(pctCanvas, { data: { labels: ["A"], datasets: [{ data: [1] }] } });
+      expect(pctStyle.height).toBe("240px");
+      expect(pctCanvas.height).toBe(480);
+      for (let i = 0; i < 5; i++) {
+        for (const cb of [...resizeCallbacks]) cb();
+      }
+      expect(pctStyle.height).toBe("240px");
+      expect(pctCanvas.height).toBe(480);
+      pctChart.destroy();
+    }
+    // Percentage parent height ("100%") inside a definite-height containing block (stays 220px independently)
+    {
+      const defPctCanvas = makeFakeCanvas() as Record<string, unknown>;
+      const defPctStyle: { width?: string; height?: string; display?: string } = {};
+      defPctCanvas.style = defPctStyle;
+      Object.defineProperty(defPctCanvas, "clientHeight", {
+        get: () => {
+          const parsed = defPctStyle.height !== undefined && defPctStyle.height !== "" ? Number.parseFloat(defPctStyle.height) : Number.NaN;
+          return Number.isFinite(parsed) ? parsed : 150;
+        },
+        configurable: true,
+      });
+      defPctCanvas.parentElement = { clientWidth: 600, clientHeight: 220, style: { height: "100%" }, children: [defPctCanvas] };
+      const defPctChart = new ChartCtor(defPctCanvas, { data: { labels: ["A"], datasets: [{ data: [1] }] } });
+      expect(defPctStyle.height).toBe("220px");
+      expect(defPctCanvas.height).toBe(440);
+      for (let i = 0; i < 3; i++) {
+        for (const cb of [...resizeCallbacks]) cb();
+      }
+      expect(defPctStyle.height).toBe("220px");
+      expect(defPctCanvas.height).toBe(440);
+      defPctChart.destroy();
+    }
     // Independently constrained CSS-class parent (no inline style.height, fixed 220px height independent of canvas)
     {
       const cssCanvas = makeFakeCanvas() as Record<string, unknown>;
