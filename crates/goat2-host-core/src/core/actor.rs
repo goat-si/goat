@@ -10008,6 +10008,10 @@ impl Actor {
                     .clear_in_flight(&self.id, &run.run_id);
             }
         }
+        let promise_answer = self.host.runtime_of(&self.id).and_then(|rt| {
+            (rt.kind == Some(ThreadKind::Bot) && outcome == RunOutcome::Completed)
+                .then_some(rt.last_answer)
+        });
         if let Some(rt) = self.host.runtime_of(&self.id)
             && let Some(kind) = rt.kind
         {
@@ -10021,6 +10025,11 @@ impl Actor {
             );
         }
         drop(fenced);
+        if let Some(answer) = promise_answer {
+            crate::bot::guards::check_promise(&self.host, &self.id, &run.run_id, &answer).await;
+        } else {
+            crate::bot::guards::schedule_finished(&self.host, &run.run_id);
+        }
         if run.no_cascade {
             // Interrupted on its own: the waits on its children end with it, the children run on.
             self.host.drop_waiters_of(&run.run_id);
@@ -10252,9 +10261,25 @@ impl Actor {
                 return;
             }
             // The waiter went away in between: fall through to a normal wake.
-            let _ = self
+            if let Ok(ack) = self
                 .accept_with(wake_input(&outcome, &child_title), Vec::new(), false)
-                .await;
+                .await
+                && self
+                    .host
+                    .inner
+                    .store
+                    .card(&self.id)
+                    .is_some_and(|c| c.kind == ThreadKind::Bot)
+            {
+                crate::bot::guards::watch_child_report(
+                    &self.host,
+                    &self.id,
+                    &outcome,
+                    &child_title,
+                    &ack.input_id,
+                    ack.run_id,
+                );
+            }
             return;
         }
         if let Some(expected_run) = self.stopped_wait_children.remove(&outcome.child_thread_id) {
@@ -10265,13 +10290,29 @@ impl Actor {
                 return;
             }
         }
-        let _ = self
+        if let Ok(ack) = self
             .accept_with(
                 wake_input(&outcome, &child_title),
                 vec![LogEvent::ChildReported(reported)],
                 false,
             )
-            .await;
+            .await
+            && self
+                .host
+                .inner
+                .store
+                .card(&self.id)
+                .is_some_and(|c| c.kind == ThreadKind::Bot)
+        {
+            crate::bot::guards::watch_child_report(
+                &self.host,
+                &self.id,
+                &outcome,
+                &child_title,
+                &ack.input_id,
+                ack.run_id,
+            );
+        }
     }
 
     // ------------------------------------------------------------------ stop / requests / queue
@@ -10461,6 +10502,13 @@ impl Actor {
             }));
         }
         let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
+        if run
+            .interrupted_by
+            .as_ref()
+            .is_some_and(|i| i.stopped_by == Some(goat2_contracts::StoppedBy::Person))
+        {
+            crate::bot::guards::child_reports_stopped(&self.host, &run_id);
+        }
         let children_stopped = if cascade {
             self.stop_wait_children_with_hold(&run_id, hold)
         } else {
@@ -10578,6 +10626,9 @@ impl Actor {
                     run.cascade_hold = true;
                 }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
+                if mark_person && !already_stopping {
+                    crate::bot::guards::child_reports_stopped(&self.host, &run_id);
+                }
                 self.stop_wait_children_with_hold(&run_id, cascade_hold);
                 // A fenced watchdog Stop acknowledges the already-stopping run without sending
                 // a second interrupt, which could fail and tear down the engine session.

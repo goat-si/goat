@@ -29,12 +29,12 @@
 //! the message when the next item exists; the GOAT 2 log records items when they complete, so
 //! the next item seals it when that item completes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    InputId, LogEvent, NotificationSource, NotifyKind, RunId, RunOutcome, ThreadId, TurnItemBody,
-    UserNotified,
+    ChildResultStatus, InputId, LogEvent, NotificationSource, NotifyKind, RunId, RunOutcome,
+    ThreadId, TurnItemBody, UserNotified,
 };
 
 use crate::core::Host;
@@ -55,6 +55,8 @@ pub struct GuardOptions {
     pub check_every: Duration,
     /// How often expired agent asks are closed ([super::expiry]).
     pub expiry_tick: Duration,
+    pub child_result_fallback_after: Duration,
+    pub child_result_streaming_grace: Duration,
 }
 
 impl Default for GuardOptions {
@@ -64,6 +66,8 @@ impl Default for GuardOptions {
             fixed_after: Duration::from_millis(55_000),
             check_every: Duration::from_millis(5_000),
             expiry_tick: Duration::from_millis(5_000),
+            child_result_fallback_after: Duration::from_secs(120),
+            child_result_streaming_grace: Duration::from_secs(30),
         }
     }
 }
@@ -118,6 +122,348 @@ struct RunState {
 pub struct Guards {
     pending: HashMap<InputId, Pending>,
     runs: HashMap<RunId, RunState>,
+    child_reports: HashMap<InputId, ChildReport>,
+    promise_nudged_chains: HashMap<ThreadId, ChainState>,
+    scheduled_runs: HashSet<RunId>,
+}
+
+#[derive(Debug)]
+struct ChainState {
+    anchor: InputId,
+    nudged: bool,
+    noticed: bool,
+}
+#[derive(Debug, PartialEq, Eq)]
+enum PromiseAction {
+    Nudge,
+    Notice,
+    None,
+}
+impl ChainState {
+    fn new(anchor: InputId) -> Self {
+        Self {
+            anchor,
+            nudged: false,
+            noticed: false,
+        }
+    }
+    fn violation(&mut self) -> PromiseAction {
+        if !self.nudged {
+            self.nudged = true;
+            PromiseAction::Nudge
+        } else if !self.noticed {
+            self.noticed = true;
+            PromiseAction::Notice
+        } else {
+            PromiseAction::None
+        }
+    }
+}
+
+pub(crate) fn schedule_created(host: &Host, run: &RunId) {
+    host.inner
+        .bot
+        .guards
+        .lock()
+        .expect("guards")
+        .scheduled_runs
+        .insert(run.clone());
+}
+
+pub(crate) fn schedule_finished(host: &Host, run: &RunId) {
+    host.inner
+        .bot
+        .guards
+        .lock()
+        .expect("guards")
+        .scheduled_runs
+        .remove(run);
+}
+
+pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: &str) {
+    use super::async_promise::{OpenObligations, PromiseCheck, check_unbacked_async_promise};
+    let fence = host.fence_lock(thread);
+    let _held = fence.lock_owned().await;
+    let scheduled = usize::from(
+        host.inner
+            .bot
+            .guards
+            .lock()
+            .expect("guards")
+            .scheduled_runs
+            .remove(run),
+    );
+    let Some(fold) = host.store().fold(thread) else {
+        return;
+    };
+    if fold.queued_inputs.iter().any(|q| q.source.is_human()) {
+        return;
+    }
+    let children = fold
+        .running_child_ids
+        .iter()
+        .filter(|id| {
+            host.runtime_of(id)
+                .is_some_and(|rt| rt.active_run.is_some())
+        })
+        .count();
+    let ledger = super::registry::bot_of_thread(host, thread).map_or(0, |bot| {
+        super::work_ledger::with(host, |ledger| {
+            ledger
+                .entries
+                .iter()
+                .filter(|e| {
+                    e.bot_id == bot.bot_id
+                        && matches!(
+                            e.state,
+                            super::work_ledger::WorkState::Running
+                                | super::work_ledger::WorkState::Queued
+                        )
+                })
+                .count()
+        })
+    });
+    let watches = host
+        .inner
+        .pr_watch_cache
+        .lock()
+        .expect("pr watch cache")
+        .get(thread)
+        .map_or(0, Vec::len);
+    let open = OpenObligations {
+        running_children: children,
+        open_ledger_entries: ledger,
+        active_waits: 0,
+        active_pr_watches: watches,
+        scheduled_tasks_created_in_run: scheduled,
+        open_human_asks: fold
+            .open_requests
+            .iter()
+            .filter(|r| super::asks::is_agent_ask(r))
+            .count(),
+    };
+    if !matches!(
+        check_unbacked_async_promise(answer, open),
+        PromiseCheck::UnbackedPromise { .. }
+    ) {
+        return;
+    }
+    let Ok(lines) = host.store().read_after(thread, 0) else {
+        return;
+    };
+    let inputs = lines.iter().find_map(|line| match &line.event {
+        LogEvent::RunStarted(started) if &started.run_id == run => Some(&started.input_ids),
+        _ => None,
+    });
+    let guard_input = inputs.is_some_and(|ids| {
+        lines.iter().any(|line| match &line.event {
+            LogEvent::InputAccepted(input) => {
+                ids.contains(&input.input_id)
+                    && input
+                        .client_request_id
+                        .starts_with("guard:fake-async-promise:")
+            }
+            _ => false,
+        })
+    });
+    if crate::bot::output_allowed(host, thread).await.is_err()
+        || crate::bot::output_still_valid(host, thread).is_err()
+    {
+        tracing::debug!(%thread, "promise guard fenced");
+        return;
+    }
+    let action = {
+        let mut guards = host.inner.bot.guards.lock().expect("guards");
+        let Some(chain) = guards.promise_nudged_chains.get_mut(thread) else {
+            return;
+        };
+        let _anchor = &chain.anchor;
+        if guard_input && !chain.nudged {
+            return;
+        }
+        chain.violation()
+    };
+    match action {
+        PromiseAction::Nudge => {
+            let input = crate::core::actor::NewInput {
+                caller_run: None, from: goat2_contracts::InputSource::System, created_by: None,
+                sender_thread_id: None, creation_source: None,
+                text: "Your last reply promised background work or a later report, but nothing is running. Start the real work now (task.create, thread.wait, pull_request.watch, schedule.create, or a human ask), or reply honestly that nothing is running in the background.".into(),
+                attachments: Vec::new(), context_records: Vec::new(), mode: Some(goat2_contracts::InputMode::Followup),
+                client_request_id: format!("guard:fake-async-promise:{run}"), kind: None, source: None,
+                request_hash: None, target_boundary: None, model_override: None,
+            };
+            let (tx, _rx) = tokio::sync::oneshot::channel();
+            if !host.send(thread, crate::core::actor::Msg::Input(input, tx)) {
+                tracing::warn!(%thread, "promise guard input not enqueued");
+            }
+        }
+        PromiseAction::Notice => {
+            let event = LogEvent::UserNotified(UserNotified {
+                stall: None,
+                run_id: Some(run.clone()),
+                kind: NotifyKind::Notice,
+                text: "Note: no background task or watcher is currently running for this request."
+                    .into(),
+                source: Some(NotificationSource::Fixed),
+            });
+            if let Err(err) = host.append(thread, vec![event]) {
+                tracing::warn!(%thread, %err, "promise guard notice failed");
+            }
+        }
+        PromiseAction::None => {}
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ChildReport {
+    thread: ThreadId,
+    run: Option<RunId>,
+    title: String,
+    status: ChildResultStatus,
+    summary: String,
+}
+
+pub fn format_child_fallback(title: &str, status: &ChildResultStatus, summary: &str) -> String {
+    let state = match status {
+        ChildResultStatus::Completed => "finished",
+        ChildResultStatus::Failed => "failed",
+        ChildResultStatus::Interrupted | ChildResultStatus::InterruptedByRestart => "stopped",
+        _ => "ended",
+    };
+    let redacted = goat2_secret_redaction::redact_text(summary);
+    let mut chars = redacted.chars();
+    let mut short: String = chars.by_ref().take(240).collect();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    if short.is_empty() {
+        format!("{title} {state}.")
+    } else {
+        format!("{title} {state}: {short}")
+    }
+}
+
+pub(crate) fn child_reports_answered_by_thread(host: &Host, thread: &ThreadId) {
+    host.inner
+        .bot
+        .guards
+        .lock()
+        .expect("guards")
+        .child_reports
+        .retain(|_, r| &r.thread != thread);
+}
+
+pub(crate) fn child_reports_stopped(host: &Host, run: &RunId) {
+    host.inner
+        .bot
+        .guards
+        .lock()
+        .expect("guards")
+        .child_reports
+        .retain(|_, r| r.run.as_ref() != Some(run));
+}
+
+pub(crate) fn watch_child_report(
+    host: &Host,
+    thread: &ThreadId,
+    outcome: &crate::core::ChildOutcome,
+    title: &str,
+    input: &InputId,
+    run: Option<RunId>,
+) {
+    host.inner
+        .bot
+        .guards
+        .lock()
+        .expect("guards")
+        .child_reports
+        .insert(
+            input.clone(),
+            ChildReport {
+                thread: thread.clone(),
+                run,
+                title: title.to_owned(),
+                status: outcome.status.clone(),
+                summary: outcome.summary.clone(),
+            },
+        );
+    let host = host.clone();
+    let input = input.clone();
+    let tracker = host.clone();
+    let task = tokio::spawn(async move {
+        let opts = host.options().bot_guards.clone();
+        tokio::time::sleep(opts.child_result_fallback_after).await;
+        let Some(entry) = host
+            .inner
+            .bot
+            .guards
+            .lock()
+            .expect("guards")
+            .child_reports
+            .get(&input)
+            .cloned()
+        else {
+            return;
+        };
+        let until = Instant::now() + opts.child_result_streaming_grace;
+        while host.is_streaming(&entry.thread) && Instant::now() < until {
+            tokio::time::sleep(
+                opts.check_every
+                    .min(until.saturating_duration_since(Instant::now())),
+            )
+            .await;
+            if !host
+                .inner
+                .bot
+                .guards
+                .lock()
+                .expect("guards")
+                .child_reports
+                .contains_key(&input)
+            {
+                return;
+            }
+        }
+        let fence = host.fence_lock(&entry.thread);
+        let _guard = fence.lock_owned().await;
+        if crate::bot::output_allowed(&host, &entry.thread)
+            .await
+            .is_err()
+            || crate::bot::output_still_valid(&host, &entry.thread).is_err()
+        {
+            host.inner
+                .bot
+                .guards
+                .lock()
+                .expect("guards")
+                .child_reports
+                .remove(&input);
+            return;
+        }
+        let Some(entry) = host
+            .inner
+            .bot
+            .guards
+            .lock()
+            .expect("guards")
+            .child_reports
+            .remove(&input)
+        else {
+            return;
+        };
+        let event = LogEvent::UserNotified(UserNotified {
+            stall: None,
+            run_id: entry.run,
+            kind: NotifyKind::Result,
+            text: format_child_fallback(&entry.title, &entry.status, &entry.summary),
+            source: Some(NotificationSource::Fallback),
+        });
+        if let Err(err) = host.append(&entry.thread, vec![event]) {
+            tracing::warn!(%err, "child fallback could not be written");
+        }
+    });
+    tracker.track(&task);
 }
 
 /// Items of a bot run seen in the log, in order, for [observe].
@@ -235,7 +581,7 @@ async fn observe(host: &Host, seen: Seen) {
 /// session's first line. Written under the guards lock, like [commit].
 fn session_first(host: &Host, thread: &ThreadId, run: &RunId, text: String) {
     let mut guards = host.inner.bot.guards.lock().expect("guards");
-    let Guards { pending, runs } = &mut *guards;
+    let Guards { pending, runs, .. } = &mut *guards;
     let Some(state) = runs.get_mut(run) else {
         return;
     };
@@ -444,6 +790,13 @@ pub(crate) fn watch(host: &Host, thread: &ThreadId, input: &InputId) {
         .guards
         .lock()
         .expect("guards")
+        .promise_nudged_chains
+        .insert(thread.clone(), ChainState::new(input.clone()));
+    host.inner
+        .bot
+        .guards
+        .lock()
+        .expect("guards")
         .pending
         .insert(
             input.clone(),
@@ -606,6 +959,11 @@ async fn fixed(host: &Host, input: &InputId) {
 /// The inputs a run carries (start or accepted steer).
 pub(crate) fn bind(host: &Host, run: &RunId, inputs: &[InputId]) {
     let mut guards = host.inner.bot.guards.lock().expect("guards");
+    for id in inputs {
+        if let Some(report) = guards.child_reports.get_mut(id) {
+            report.run = Some(run.clone());
+        }
+    }
     let mut bound = Vec::new();
     for id in inputs {
         if let Some(p) = guards.pending.get_mut(id) {
@@ -630,6 +988,11 @@ pub(crate) fn bind(host: &Host, run: &RunId, inputs: &[InputId]) {
 pub(crate) fn unbind(host: &Host, run: &RunId, inputs: &[InputId]) {
     let mut guards = host.inner.bot.guards.lock().expect("guards");
     for id in inputs {
+        if let Some(report) = guards.child_reports.get_mut(id)
+            && report.run.as_ref() == Some(run)
+        {
+            report.run = None;
+        }
         if let Some(p) = guards.pending.get_mut(id)
             && p.run.as_ref() == Some(run)
         {
@@ -644,6 +1007,7 @@ pub(crate) fn unbind(host: &Host, run: &RunId, inputs: &[InputId]) {
 pub(crate) fn drop_inputs(host: &Host, run: &RunId, inputs: &[InputId]) {
     let mut guards = host.inner.bot.guards.lock().expect("guards");
     for id in inputs {
+        guards.child_reports.remove(id);
         guards.pending.remove(id);
     }
     forget_inputs(&mut guards, run, inputs);
@@ -696,7 +1060,12 @@ pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
 /// The session sent a line for `run` (under the fence, after it was written).
 pub(crate) fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
     let mut guards = host.inner.bot.guards.lock().expect("guards");
-    let Guards { pending, runs } = &mut *guards;
+    if kind == NotifyKind::Result {
+        guards
+            .child_reports
+            .retain(|_, r| r.run.as_ref() != Some(run));
+    }
+    let Guards { pending, runs, .. } = &mut *guards;
     let state = runs.entry(run.clone()).or_default();
     // Each line answers one message, the oldest still owed it (a run carries several messages
     // when the person's later ones were steered in).
@@ -782,6 +1151,7 @@ pub(crate) fn run_finished(
             RunOutcome::Completed | RunOutcome::Interrupted | RunOutcome::Unknown(_) => return,
         }
     };
+    let session_answer = source == NotificationSource::Session;
     let event = LogEvent::UserNotified(UserNotified {
         stall: None,
         run_id: Some(run.clone()),
@@ -792,20 +1162,27 @@ pub(crate) fn run_finished(
     if let Err(err) = host.append(thread, vec![event.clone()]) {
         // The run's only remaining obligation: tried again a few times, then given up loudly.
         tracing::warn!(%thread, %err, "bot result not written; retrying");
-        let (host, thread) = (host.clone(), thread.clone());
+        let (host, thread, run) = (host.clone(), thread.clone(), run.clone());
         let tracker = host.clone();
         let task = tokio::spawn(async move {
             let every = host.options().bot_guards.check_every;
             for _ in 0..RESULT_RETRIES {
                 tokio::time::sleep(every).await;
                 match host.append(&thread, vec![event.clone()]) {
-                    Ok(_) => return,
+                    Ok(_) => {
+                        if session_answer {
+                            child_reports_stopped(&host, &run);
+                        }
+                        return;
+                    }
                     Err(err) => tracing::warn!(%thread, %err, "bot result not written"),
                 }
             }
             tracing::error!(%thread, "bot result never written");
         });
         tracker.track(&task);
+    } else if session_answer {
+        child_reports_stopped(host, run);
     }
 }
 
@@ -832,6 +1209,29 @@ pub fn owed(host: &Host) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn promise_chain_nudges_once_then_notices_once() {
+        let mut chain = ChainState::new(InputId::new("human"));
+        assert_eq!(chain.violation(), PromiseAction::Nudge);
+        assert_eq!(chain.violation(), PromiseAction::Notice);
+        assert_eq!(chain.violation(), PromiseAction::None);
+    }
+
+    #[test]
+    fn child_fallback_redacts_and_clamps_summary() {
+        let secret = "ghp_abcdefghijklmnopqrstuvwxyz1234567890ABCD";
+        let summary = format!("{secret} {}", "가".repeat(300));
+        let text = format_child_fallback(
+            "Worker",
+            &goat2_contracts::ChildResultStatus::Completed,
+            &summary,
+        );
+        assert!(text.starts_with("Worker finished: "));
+        assert!(!text.contains(secret));
+        assert!(text.ends_with('…'));
+        assert!(text.chars().count() <= "Worker finished: ".chars().count() + 241);
+    }
 
     #[test]
     fn final_text_drops_a_repeated_ack() {
