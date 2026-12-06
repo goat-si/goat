@@ -399,6 +399,10 @@ cheap_stage() {
   if grep -Eq '^(apps/|packages/|crates/goat2-contracts/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' <<<"$3" || [ "$2" = FULL ]; then
     pnpm -r typecheck || { echo "cheap check red: pnpm -r typecheck"; return 1; }
   fi
+  local squash
+  for squash in $(git rev-list --reverse "${BASE:-HEAD~1}..HEAD"); do
+    node scripts/check-discipline.ts "${squash}^1" "$squash" || { echo "cheap check red: discipline on $squash"; return 1; }
+  done
   pnpm check:ratchets || { echo "cheap check red: pnpm check:ratchets"; return 1; }
   local v=0; v1_lift_gate || v=$?
   [ "$v" = 2 ] && { echo "cheap check could not run on this machine: v1 lift check"; return 2; }

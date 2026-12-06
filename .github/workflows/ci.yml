@@ -496,6 +496,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+
+      - name: Check change discipline
+        env:
+          DISCIPLINE_EVENT: ${{ github.event_name }}
+          DISCIPLINE_BEFORE: ${{ github.event.before }}
+        run: |
+          node --test scripts/check-discipline.test.ts
+          if [ "$DISCIPLINE_EVENT" = pull_request ]; then
+            node scripts/check-discipline.ts HEAD^1 HEAD
+          elif [ "$DISCIPLINE_EVENT" = push ] && [[ "$DISCIPLINE_BEFORE" =~ ^[0-9a-f]{40}$ ]] && [ "$DISCIPLINE_BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            git cat-file -e "$DISCIPLINE_BEFORE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$DISCIPLINE_BEFORE"
+            node scripts/check-discipline.ts "$DISCIPLINE_BEFORE" HEAD
+          else
+            node scripts/check-discipline.ts HEAD^ HEAD
+          fi
 
       - name: Test PR gate policy
         run: bash scripts/test-ci-pr-gate.sh
