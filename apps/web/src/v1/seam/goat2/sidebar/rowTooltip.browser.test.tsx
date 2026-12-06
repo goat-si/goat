@@ -74,6 +74,7 @@ it('defers closed sidebar popups and preserves detail and settlement interaction
     await userEvent.click(action)
     expect(ui.get().threadId).toBe(previousThread)
     await vi.waitFor(() => expect(client.getSnapshot().state.cards[id]?.settledOverride).toBe(label === 'Mark done' ? 'settled' : 'active'))
+    await userEvent.hover(away)
 
   } finally { root.unmount(); client.close(); host.remove(); away.remove() }
 }, 15000)

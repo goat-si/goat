@@ -7,7 +7,7 @@ import '../../../index.css'
 import '../../v1-entry.css'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
-import { page } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 import { V1I18n } from '@v1/surfaces'
 import { App } from '../../../../App'
 import { HostProvider } from '../../../../host/HostProvider'
@@ -46,10 +46,20 @@ let fake: FakeHost
 let client: HostClient
 let root: Root
 let host: HTMLDivElement
+let away: HTMLDivElement
 let ui: UiStore
 
 beforeAll(async () => {
   await page.viewport(1440, 900)
+  // Park Playwright's real mouse pointer outside the sidebar before mounting App (matching
+  // rowTooltip.browser.test.tsx). A synthetic PointerEvent does not move Chromium's real cursor,
+  // leaving a hovered sidebar row whose closed Base UI TooltipTrigger fires mouseleave ->
+  // store.setOpen(false, 'trigger-hover') -> spurious c2 TooltipRoot commit on Linux CI.
+  away = document.createElement('div')
+  away.style.cssText = 'position:fixed;right:0;bottom:0;width:20px;height:20px;z-index:999999'
+  away.dataset.testid = 'pointer-away'
+  document.body.append(away)
+  await userEvent.hover(page.getByTestId('pointer-away'))
   fake = new FakeHost(withPerfThreads(demoWorld()))
   client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: 'integration' })
   ui = new UiStore({ mode: 'threads', threadId: 'perf-thread-40', sidebarOpen: true }, null)
@@ -58,14 +68,13 @@ beforeAll(async () => {
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1I18n><App ui={ui} scene={null} /></V1I18n></HostProvider>)
   await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="sidebar-row-card"]').length).toBeGreaterThan(5), { timeout: 20000 })
   await vi.waitFor(() => expect(document.querySelector('[data-timeline="perf-thread-40"]')).not.toBeNull(), { timeout: 20000 })
-  // Move pointer away from sidebar TooltipTriggers and let any Base UI Tooltip delay timer settle
-  // before enabling render diagnosis, preventing spurious c2 TooltipRoot commits on Linux CI.
-  document.body.dispatchEvent(new PointerEvent('pointermove', { clientX: 1439, clientY: 899, bubbles: true }))
+  await userEvent.hover(page.getByTestId('pointer-away'))
+  expect(document.querySelector('[data-testid="sidebar-row-card"]:hover')).toBeNull()
   await quiet(700)
   setRenderDiagnosis(true, ['SortableThreadRow', 'SidebarThreadRow', 'SidebarThreadHoverPreview', 'Goat2SidebarLaunchGroup', 'ThreadSidebarList'])
 }, 60000)
 
-afterAll(() => { root.unmount(); client.close(); host.remove() })
+afterAll(() => { root.unmount(); client.close(); host.remove(); away.remove() })
 
 it('loads the profiled world: 140 cards, 11 running, with folded launches', () => {
   const cards = Object.values(client.getSnapshot().state.cards)
