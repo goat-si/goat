@@ -156,6 +156,30 @@ pub fn frame_untrusted_tool_output(
     )
 }
 
+/// Return the body only if both tags and the lowercase 12-digit nonce match.
+/// Frontier bodies are verbatim; lower-capability bodies contain a notice and
+/// neutralized text, so the returned body may not be valid JSON.
+pub fn unframe_untrusted_tool_output(text: &str) -> Option<&str> {
+    let (open, rest) = text.split_once('\n')?;
+    let (nonce, name) = open
+        .strip_prefix("<untrusted_tool_output_")?
+        .split_once(" tool=\"")?;
+    let name = name.strip_suffix("\">")?;
+    if nonce.len() != UNTRUSTED_NONCE_HEX_LEN
+        || !nonce
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || name.is_empty()
+        || name.len() > 96
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+    {
+        return None;
+    }
+    rest.strip_suffix(&format!("\n</untrusted_tool_output_{nonce}>"))
+}
+
 pub fn neutralize_role_control_syntax(text: &str) -> String {
     const MARKER: &str = "[PROMPT_INJECTION_DETECTED]";
     let lower = text.to_ascii_lowercase();
@@ -346,6 +370,25 @@ pub fn check_channel_attachment_size(len: u64) -> Result<(), AttachmentUrlError>
 mod tests {
     use super::*;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn unframe_validates_tags_and_round_trips_frontier_json() {
+        let json = r#"{"nested":{"message":"hello"}}"#;
+        let frame = frame_untrusted_tool_output(
+            "id",
+            "workspace.read",
+            &[UntrustedPart::Json(json)],
+            ModelTrustTier::Frontier,
+        );
+        assert_eq!(unframe_untrusted_tool_output(&frame), Some(json));
+        assert!(
+            unframe_untrusted_tool_output(
+                &frame.replace("</untrusted_tool_output_", "</untrusted_tool_output_bad")
+            )
+            .is_none()
+        );
+        assert!(unframe_untrusted_tool_output("<untrusted_tool_output_ABCDEFGHIJKL tool=\"a\">\nx\n</untrusted_tool_output_ABCDEFGHIJKL>").is_none());
+    }
 
     #[test]
     fn nonce_framing_and_collision() {

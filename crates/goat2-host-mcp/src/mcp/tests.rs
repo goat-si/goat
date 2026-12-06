@@ -508,9 +508,14 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("workspace.write");
         SurfaceResult::ok(json!({"path":"a", "version":"sha256:example"}))
     }
-    async fn workspace_read(&self, _: &api::Caller, _: api::WorkspaceReadArgs) -> SurfaceResult {
+    async fn workspace_read(&self, _: &api::Caller, args: api::WorkspaceReadArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("workspace.read");
-        SurfaceResult::ok(json!({}))
+        let len = match args.path.as_str() {
+            "medium" => 3000,
+            "large" => 50000,
+            _ => 0,
+        };
+        SurfaceResult::ok(json!({"text": "x".repeat(len)}))
     }
 
     async fn project_list(&self, _: &api::Caller, _: api::ProjectListArgs) -> SurfaceResult {
@@ -544,21 +549,19 @@ impl McpHost for Fake {
             _ => None,
         };
         match token {
-            "good" | "untrusted" | "inactive" | "stale-host" | "stale-process" | "parent"
-            | "worker" | "antigravity" | "antigravity-parent" | "grok" | "fx" | "acpRegistry" => {
-                Some(McpGrant {
-                    thread_id: ThreadId::from(token),
-                    process_generation: 1,
-                    host_generation: 1,
-                    model_id: None,
-                    screen_capable: token != "untrusted",
-                    driver_kind,
-                    provider_instance_id: (token == "antigravity")
-                        .then(|| "antigravity".to_owned()),
-                    code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
-                    client: None,
-                })
-            }
+            "good" | "frontier" | "untrusted" | "inactive" | "stale-host" | "stale-process"
+            | "parent" | "worker" | "antigravity" | "antigravity-parent" | "grok" | "fx"
+            | "acpRegistry" => Some(McpGrant {
+                thread_id: ThreadId::from(token),
+                process_generation: 1,
+                host_generation: 1,
+                model_id: (token == "frontier").then(|| "gpt-5.4".to_owned()),
+                screen_capable: token != "untrusted",
+                driver_kind,
+                provider_instance_id: (token == "antigravity").then(|| "antigravity".to_owned()),
+                code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+                client: None,
+            }),
             _ => None,
         }
     }
@@ -1332,9 +1335,16 @@ async fn call(url: &str, token: &str, name: &str, args: Value) -> Value {
     let result = &r["result"];
     let text = result["content"][0]["text"].as_str().unwrap();
     if text.starts_with("<untrusted_tool_output_") {
-        let value = result["structuredContent"].clone();
+        let body = goat2_host_ports::untrusted::unframe_untrusted_tool_output(text)
+            .expect("complete frame");
+        let body = if body.starts_with("[SECURITY NOTICE:") {
+            body.split_once('\n').unwrap().1
+        } else {
+            body
+        };
+        let value: Value = serde_json::from_str(body).expect("framed JSON");
         assert_eq!(value["status"], "ok", "{result}");
-        assert!(text.contains("</untrusted_tool_output_"), "{text}");
+        assert!(result.get("structuredContent").is_none());
         assert_eq!(result["isError"], false);
         return value;
     }
@@ -1362,7 +1372,7 @@ async fn external_read_text_is_framed_but_receipts_and_structured_values_are_not
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with("<untrusted_tool_output_"), "{text}");
     assert!(text.contains("[SECURITY NOTICE:"));
-    assert_eq!(result["structuredContent"]["status"], "ok");
+    assert!(result.get("structuredContent").is_none());
     assert_eq!(
         result["content"][0]["text"],
         two["result"]["content"][0]["text"]
@@ -1370,6 +1380,27 @@ async fn external_read_text_is_framed_but_receipts_and_structured_values_are_not
     let receipt = rpc(&url, "good", "tools/call", json!({"name":"goat_call", "arguments":{"path":"thread.status", "args":{"threadId":"child"}}})).await;
     let text = receipt["result"]["content"][0]["text"].as_str().unwrap();
     assert!(!text.starts_with("<untrusted_tool_output_"), "{text}");
+}
+
+#[tokio::test]
+async fn framed_reads_have_parseable_text_and_no_structured_copy() {
+    let (url, _) = serve().await;
+    for path in ["a", "medium", "large"] {
+        let response = rpc(&url, "frontier", "tools/call", json!({"name":"goat_call", "arguments":{"path":"workspace.read", "args":{"path":path}}})).await;
+        let result = &response["result"];
+        assert!(result.get("structuredContent").is_none(), "{path}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        let body = goat2_host_ports::untrusted::unframe_untrusted_tool_output(text)
+            .expect("matching complete frame");
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(value["status"], "ok");
+        if path != "large" {
+            assert_eq!(
+                value["value"]["text"].as_str().unwrap().len(),
+                if path == "medium" { 3000 } else { 0 }
+            );
+        }
+    }
 }
 #[tokio::test]
 async fn thread_turn_diff_direct_and_call_use_driver_budget() {

@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vite-plus/test";
 import { resolveGoatMcpToolDefinition } from "@goat/shared/goatMcpToolPresentation";
 
-import { summarizeGoatToolCalls, type GoatToolSummaryCall } from "./goatToolSummary.ts";
+import { goatToolResultIndicatesFailure, summarizeGoatToolCalls, type GoatToolSummaryCall } from "./goatToolSummary.ts";
 
 function completed(input: unknown, output?: unknown): GoatToolSummaryCall {
   return { input, output, outcome: "completed" };
 }
 
 describe("summarizeGoatToolCalls", () => {
+  it("reads a validated framed MCP result for presentation", () => {
+    const body = '{"status":"error","error":{"message":"failed"}}';
+    const frame = `<untrusted_tool_output_012345abcdef tool="code.run">\n${body}\n</untrusted_tool_output_012345abcdef>`;
+    expect(goatToolResultIndicatesFailure([{ type: "text", text: frame }])).toBe(true);
+    expect(goatToolResultIndicatesFailure([{ type: "text", text: frame.replace("</untrusted_tool_output_012345abcdef>", "</untrusted_tool_output_012345abcdee>") }])).toBe(false);
+  });
   it("counts the pull requests batch link and unlink calls changed", () => {
     const urls = ["https://github.com/o/r/pull/1", "https://github.com/o/r/pull/1", "not-a-pr"];
     const links = completed({ urls }, { linkedCount: 1 });

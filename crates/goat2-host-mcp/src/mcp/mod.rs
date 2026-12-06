@@ -3966,6 +3966,7 @@ impl ServerHandler for CircuitGuardedService {
         });
         let mut output = tool_result_with_policy(result, max_bytes, is_write)?;
         if frame {
+            output.structured_content = None;
             let (target, args) = framing_target.expect("checked framing target");
             let mut hash = Sha256::new();
             hash.update(target.as_bytes());
