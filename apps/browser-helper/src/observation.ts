@@ -1,3 +1,23 @@
+import {
+  isSensitiveField as isSharedSensitiveField,
+  redactText as redactSharedText,
+} from "@goat2/secret-redaction";
+import {
+  createDynamicSecretRedactor,
+  mergeDynamicSecrets,
+  type DynamicCookieEntry,
+  type DynamicSecretRedactor,
+  type DynamicSecretsSnapshot,
+} from "./dynamicSecrets.ts";
+
+export {
+  createDynamicSecretRedactor,
+  mergeDynamicSecrets,
+  type DynamicCookieEntry,
+  type DynamicSecretRedactor,
+  type DynamicSecretsSnapshot,
+};
+
 export const OBSERVATION_VERSION = 1 as const;
 export const LOGS_VERSION = 1 as const;
 export const TRUNCATION_MARKER = "…[truncated]";
@@ -314,10 +334,53 @@ const SECRET_PATTERNS: ReadonlyArray<RegExp> = [
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
 ];
 
+const NON_SENSITIVE_INPUT_TYPES: ReadonlySet<string> = new Set([
+  "checkbox",
+  "radio",
+  "button",
+  "submit",
+  "reset",
+  "image",
+  "range",
+  "color",
+  "file",
+]);
+
 const SENSITIVE_AUTOCOMPLETE_RE =
   /\b(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name)\b/i;
 const SENSITIVE_FIELD_HINT_RE =
-  /(?:passw(?:or)?d|passwd|secret|otp|totp|2fa|mfa|verification[-_ ]?code|pin[-_ ]?code|cvv|cvc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|access[-_ ]?token|private[-_ ]?key)/i;
+  /(?:passw(?:or)?d|passwd|secret|otp|totp|2fa|mfa|verification[-_ ]?code|pin[-_ ]?code|cvv|cvc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|access[-_ ]?token|private[-_ ]?key|비밀\s*번호|패스워드|암호|인증\s*번호|보안\s*문자|보안\s*코드|주민\s*(?:등록\s*)?번호|카드\s*번호|유효\s*기간|간편\s*비밀\s*번호|결제\s*비밀\s*번호|계좌\s*번호|생년\s*월일)/i;
+
+const CARD_CANDIDATE_RE =
+  /(?:^|[^0-9-])([0-9]{4}(?:[ -][0-9]{4}){3}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}|[0-9]{13,19})(?![0-9]|-[0-9])/g;
+const CARD_ISSUER_RE = /^(?:4|5[1-5]|2[2-7]|3[47]|3[0689]|6[0-9]|9)/;
+
+function passesLuhn(digits: string): boolean {
+  if (digits.length < 13 || digits.length > 19) return false;
+  let sum = 0;
+  for (let i = 0; i < digits.length; i += 1) {
+    let d = digits.charCodeAt(digits.length - 1 - i) - 48;
+    if (d < 0 || d > 9) return false;
+    if (i % 2 === 1) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+
+/** Returns true when `raw` contains a Luhn-valid payment card number (13-19 digits). */
+export function containsLuhnCardNumber(raw: string): boolean {
+  if (!raw || raw.length < 13) return false;
+  CARD_CANDIDATE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CARD_CANDIDATE_RE.exec(raw)) !== null) {
+    const digits = (match[1] ?? "").replace(/[^0-9]/g, "");
+    if (CARD_ISSUER_RE.test(digits) && passesLuhn(digits)) return true;
+  }
+  return false;
+}
 
 export interface SensitiveFieldDescriptor {
   readonly type?: string;
@@ -326,18 +389,40 @@ export interface SensitiveFieldDescriptor {
   readonly id?: string;
   readonly ariaLabel?: string;
   readonly placeholder?: string;
+  readonly title?: string;
+  readonly labelTexts?: ReadonlyArray<string>;
+  readonly value?: string;
   readonly maskedByCss?: boolean;
 }
 
 /** Classifies whether a form field should be redacted as `omitted: "sensitive"`. */
 export function isSensitiveField(desc: SensitiveFieldDescriptor): boolean {
   const type = desc.type?.toLowerCase() ?? "";
+  if (NON_SENSITIVE_INPUT_TYPES.has(type)) return false;
   if (type === "password" || desc.maskedByCss === true) return true;
+  if (
+    isSharedSensitiveField({
+      type: desc.type ?? null,
+      autocomplete: desc.autocomplete ?? null,
+      name: desc.name ?? null,
+      id: desc.id ?? null,
+    })
+  ) {
+    return true;
+  }
   if (desc.autocomplete && SENSITIVE_AUTOCOMPLETE_RE.test(desc.autocomplete)) return true;
-  const hints = [desc.name, desc.id, desc.ariaLabel, desc.placeholder];
+  const hints: Array<string | undefined> = [
+    desc.name,
+    desc.id,
+    desc.ariaLabel,
+    desc.placeholder,
+    desc.title,
+    ...(desc.labelTexts ?? []),
+  ];
   for (const hint of hints) {
     if (hint && SENSITIVE_FIELD_HINT_RE.test(hint)) return true;
   }
+  if (desc.value && containsLuhnCardNumber(desc.value)) return true;
   return false;
 }
 
@@ -346,7 +431,7 @@ function stripDataUrls(text: string): string {
 }
 
 /** Redacts userinfo and sensitive query parameters from a URL string. */
-export function redactUrl(raw: string): string {
+export function redactUrl(raw: string, dynamicRedactor?: DynamicSecretRedactor): string {
   if (!raw) return raw;
   if (/^data:/i.test(raw)) return stripDataUrls(raw);
   try {
@@ -369,30 +454,34 @@ export function redactUrl(raw: string): string {
       mutated = true;
     }
     const candidate = mutated ? parsed.toString() : raw;
-    return redactTokens(candidate);
+    return redactTokens(candidate, dynamicRedactor);
   } catch {
-    return redactTokens(raw);
+    return redactTokens(raw, dynamicRedactor);
   }
 }
 
-function redactTokens(text: string): string {
+function redactTokens(text: string, dynamicRedactor?: DynamicSecretRedactor): string {
   let result = stripDataUrls(text);
+  result = redactSharedText(result);
   for (const pattern of SECRET_PATTERNS) {
     result = result.replace(pattern, REDACTION_REPLACEMENT);
+  }
+  if (dynamicRedactor) {
+    result = dynamicRedactor.redactText(result);
   }
   return result;
 }
 
 /** Redacts secret tokens and URL credentials/sensitive query values in free text. */
-export function redactText(raw: string): string {
+export function redactText(raw: string, dynamicRedactor?: DynamicSecretRedactor): string {
   if (!raw) return raw;
   const withRedactedUrls = raw.replace(URL_IN_TEXT_RE, (found) => {
     const tail = LINE_COL_RE.exec(found)?.[0] ?? "";
     const location = tail && !/[?#]/.test(found.slice(0, -tail.length)) ? tail : "";
     const base = location ? found.slice(0, -location.length) : found;
-    return `${redactUrl(base)}${location}`;
+    return `${redactUrl(base, dynamicRedactor)}${location}`;
   });
-  return redactTokens(withRedactedUrls);
+  return redactTokens(withRedactedUrls, dynamicRedactor);
 }
 
 /** Strips credentials, query values, and fragment from a log URL. */
@@ -423,17 +512,52 @@ export function scrubUrlsInText(text: string, maxUrlChars: number = DEFAULT_LOGS
   return redactTokens(scrubbed);
 }
 
-/** Recursively redacts strings inside a JSON-compatible value (used for evaluate outputs). */
-export function redactUnknownValue(value: unknown, depth = 0): unknown {
+function redactEvalString(raw: string, dynamicRedactor?: DynamicSecretRedactor): string {
+  const scrubbed = redactText(raw, dynamicRedactor);
+  if (!dynamicRedactor?.hasProtectedNumbers) return scrubbed;
+  return scrubbed.replace(/\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi, (token) =>
+    dynamicRedactor.isProtectedNumber(Number(token)) ? REDACTION_REPLACEMENT : token,
+  );
+}
+
+/** Recursively redacts strings (both values and JSON object keys) inside an evaluate output. */
+export function redactUnknownValue(
+  value: unknown,
+  depth = 0,
+  dynamicRedactor?: DynamicSecretRedactor,
+): unknown {
   if (depth > 16) return "[max-depth]";
-  if (typeof value === "string") return redactText(value);
+  if (typeof value === "string") return redactEvalString(value, dynamicRedactor);
+  if (typeof value === "bigint") {
+    if (dynamicRedactor?.isProtectedNumber(value)) return REDACTION_REPLACEMENT;
+    return redactEvalString(value.toString(), dynamicRedactor);
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    if (dynamicRedactor?.isProtectedNumber(value)) return REDACTION_REPLACEMENT;
+    return value;
+  }
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) {
-    return value.map((item) => redactUnknownValue(item, depth + 1));
+    return value.map((item) => redactUnknownValue(item, depth + 1, dynamicRedactor));
   }
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) {
-    out[k] = redactUnknownValue(v, depth + 1);
+  for (const [rawKey, v] of Object.entries(value)) {
+    const baseKey = redactEvalString(rawKey, dynamicRedactor);
+    let targetKey = baseKey;
+    if (Object.prototype.hasOwnProperty.call(out, targetKey)) {
+      let suffix = 2;
+      while (Object.prototype.hasOwnProperty.call(out, `${baseKey}#${suffix}`)) {
+        suffix += 1;
+      }
+      targetKey = `${baseKey}#${suffix}`;
+    }
+    Object.defineProperty(out, targetKey, {
+      value: redactUnknownValue(v, depth + 1, dynamicRedactor),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return out;
 }
@@ -487,6 +611,7 @@ function clampText(text: string, maxSlot: number, budget: { remaining: number; c
 export function finalizeObservation(
   draft: ObservationDraft,
   limits: ObservationLimits = DEFAULT_OBSERVATION_LIMITS,
+  dynamicRedactor?: DynamicSecretRedactor,
 ): Observation {
   const byReason: Partial<Record<OmitReason, number>> = {};
   const addOmit = (reason: OmitReason, count = 1): void => {
@@ -501,13 +626,13 @@ export function finalizeObservation(
   }
 
   const budget = { remaining: limits.maxTextChars, cut: false };
-  const title = clampText(redactText(draft.title), limits.maxNameChars, budget);
-  const url = clampText(redactUrl(draft.url), limits.maxUrlChars, budget);
+  const title = clampText(redactText(draft.title, dynamicRedactor), limits.maxNameChars, budget);
+  const url = clampText(redactUrl(draft.url, dynamicRedactor), limits.maxUrlChars, budget);
 
   const dialog: ObservedDialog | undefined = draft.dialog
     ? {
         type: draft.dialog.type,
-        message: clampText(redactText(draft.dialog.message), limits.maxRunChars, budget),
+        message: clampText(redactText(draft.dialog.message, dynamicRedactor), limits.maxRunChars, budget),
       }
     : undefined;
 
@@ -533,7 +658,7 @@ export function finalizeObservation(
       frames.push({
         frameId: frame.frameId,
         parentFrameId: frame.parentFrameId,
-        ...(frame.url !== undefined ? { url: clampText(redactUrl(frame.url), limits.maxUrlChars, budget) } : {}),
+        ...(frame.url !== undefined ? { url: clampText(redactUrl(frame.url, dynamicRedactor), limits.maxUrlChars, budget) } : {}),
       });
     }
   }
@@ -597,9 +722,9 @@ export function finalizeObservation(
       continue;
     }
 
-    const name = raw.name !== undefined ? clampText(redactText(raw.name), limits.maxNameChars, budget) : undefined;
-    const text = raw.text !== undefined ? clampText(redactText(raw.text), limits.maxRunChars, budget) : undefined;
-    const href = raw.href !== undefined ? clampText(redactUrl(raw.href), limits.maxUrlChars, budget) : undefined;
+    const name = raw.name !== undefined ? clampText(redactText(raw.name, dynamicRedactor), limits.maxNameChars, budget) : undefined;
+    const text = raw.text !== undefined ? clampText(redactText(raw.text, dynamicRedactor), limits.maxRunChars, budget) : undefined;
+    const href = raw.href !== undefined ? clampText(redactUrl(raw.href, dynamicRedactor), limits.maxUrlChars, budget) : undefined;
 
     let field: FieldState | undefined;
     if (raw.field) {
@@ -608,7 +733,7 @@ export function finalizeObservation(
         if (raw.field.selected.length > limits.maxSelected) truncated = true;
         selected = raw.field.selected
           .slice(0, limits.maxSelected)
-          .map((label) => clampText(redactText(label), limits.maxNameChars, budget));
+          .map((label) => clampText(redactText(label, dynamicRedactor), limits.maxNameChars, budget));
       }
       field = {
         kind: normalizeFieldKind(raw.field.kind),

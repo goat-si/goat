@@ -45,6 +45,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
   const capture = useRef<VoiceCapture | null>(null);
   const stream = useRef<SpeechStream | null>(null);
   const encoder = useRef<StreamingPcmEncoder | null>(null);
+  const transcribeAbortRef = useRef<AbortController | null>(null);
   const scope = useRef(scopeKey);
   const effectScope = useRef(scopeKey);
   const transcript = useRef(onTranscript);
@@ -63,6 +64,8 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
     stream.current?.cancel();
     stream.current = null;
     encoder.current = null;
+    transcribeAbortRef.current?.abort();
+    transcribeAbortRef.current = null;
   };
   const cancel = () => {
     generation.current++;
@@ -102,15 +105,25 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
   const transcribeRecording = async (chunks: readonly Float32Array[], sampleRate: number, current: number): Promise<string | null> => {
     const wav = encodeMonoPcm16Wav(chunks, sampleRate);
     if (!wav) throw new Error(t("voice.noAudio"));
-    const result = await transcribeSpeechAudio({
-      // This JSON helper sends raw mono PCM16; the host's separate WAV form also exists.
-      audioBase64: uint8ArrayToBase64(wav.bytes.subarray(44)),
-      sampleRateHz: wav.sampleRateHz,
-      locale: navigator.language || "en-US",
-    });
-    if (generation.current !== current) return null;
-    if (!result.ok) throw new Error(result.message);
-    return result.text;
+    transcribeAbortRef.current?.abort();
+    const controller = new AbortController();
+    transcribeAbortRef.current = controller;
+    try {
+      const result = await transcribeSpeechAudio({
+        // This JSON helper sends raw mono PCM16; the host's separate WAV form also exists.
+        audioBase64: uint8ArrayToBase64(wav.bytes.subarray(44)),
+        sampleRateHz: wav.sampleRateHz,
+        locale: navigator.language || "en-US",
+        signal: controller.signal,
+      });
+      if (generation.current !== current) return null;
+      if (!result.ok) throw new Error(result.message);
+      return result.text;
+    } finally {
+      if (transcribeAbortRef.current === controller) {
+        transcribeAbortRef.current = null;
+      }
+    }
   };
 
   const confirm = async () => {

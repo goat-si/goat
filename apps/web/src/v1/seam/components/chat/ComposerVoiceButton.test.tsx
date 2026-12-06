@@ -195,4 +195,30 @@ describe("ComposerVoiceButton", () => {
       message: "No local speech transcription engine is attached yet.",
     });
   });
+
+  it("P1-6: forwards AbortSignal to fetchImpl without serializing it into the JSON body", async () => {
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-abort" };
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | null | undefined;
+    let seenBody = "";
+    const abortableFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenSignal = init?.signal;
+      seenBody = typeof init?.body === "string" ? init.body : "";
+      return new Response(
+        JSON.stringify({ ok: true, text: "ok", accelerator: "cpu", fallbackActive: false, totalBytes: 8 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    await transcribeSpeechAudio(
+      { audioBase64: "AAAA", sampleRateHz: 16_000, locale: "en-US", signal: controller.signal },
+      abortableFetch as unknown as typeof fetch,
+    );
+    expect(seenSignal).toBe(controller.signal);
+    expect(JSON.parse(seenBody)).toEqual({
+      audioBase64: "AAAA",
+      sampleRateHz: 16_000,
+      locale: "en-US",
+    });
+  });
 });

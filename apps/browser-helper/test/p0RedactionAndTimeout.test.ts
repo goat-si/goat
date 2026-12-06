@@ -1,0 +1,433 @@
+import * as NodeVm from "node:vm";
+import { describe, expect, it, vi } from "vitest";
+import {
+  isSensitiveField,
+  redactText,
+  redactUnknownValue,
+  REDACTION_REPLACEMENT,
+} from "../src/observation.ts";
+import { evaluateExpressionWithTermination } from "../src/pageAdapter.ts";
+import { decideScreenshotFrame } from "../src/screenshotRedaction.ts";
+import {
+  SCREENSHOT_REDACTION_PAGE_SCRIPT,
+  type CollectedFrame,
+} from "../src/screenshotRedactionPage.ts";
+import { executeTabOp, fitsValueBudget } from "../src/tabActions.ts";
+import { createManager } from "./fakeBrowserFixture.ts";
+
+describe("Wave 6 P0-1: browser-helper evaluate & JSON redaction", () => {
+  it("delegates to @goat2/secret-redaction for extended token patterns (xAI, Google, GitLab, PEM)", () => {
+    const xai = ["xa", "i-", "abcdefghijklmnopqrstuvwxyz1234567890"].join("");
+    const google = ["AI", "za", "SyD-1234567890abcdefghijklmnopqrstu"].join("");
+    const gitlab = ["gl", "pat-", "abcdefghij1234567890"].join("");
+    const pemHeader = ["-----BE", "GIN RSA PRI", "VATE KEY-----"].join("");
+    const pemFooter = ["-----E", "ND RSA PRI", "VATE KEY-----"].join("");
+    const pem = `${pemHeader}\nMIIEpAIBAAKCAQEA\n${pemFooter}`;
+
+    expect(redactText(xai)).toBe(REDACTION_REPLACEMENT);
+    expect(redactText(google)).toBe(REDACTION_REPLACEMENT);
+    expect(redactText(gitlab)).toBe(REDACTION_REPLACEMENT);
+    expect(redactText(pem)).toBe(REDACTION_REPLACEMENT);
+  });
+
+  it("redacts BOTH JSON object keys and values and preserves collision suffixes", () => {
+    const keySecretA = ["sk-", "live-", "aaaaaaaaaaaaaaaaaaaa1234"].join("");
+    const keySecretB = ["sk-", "live-", "bbbbbbbbbbbbbbbbbbbb5678"].join("");
+    const nestedKey = ["xa", "i-", "secretkeyvalue1234567890abcdef"].join("");
+    const nestedVal = ["AI", "za", "SyD-1234567890abcdefghijklmnopqrstu"].join("");
+    const input = {
+      [keySecretA]: "ok-a",
+      [keySecretB]: "ok-b",
+      nested: {
+        [nestedKey]: nestedVal,
+      },
+    };
+    const out = redactUnknownValue(input) as Record<string, unknown>;
+    const serialized = JSON.stringify(out);
+    expect(serialized).not.toContain(keySecretA);
+    expect(serialized).not.toContain(keySecretB);
+    expect(serialized).not.toContain(nestedKey);
+    expect(serialized).not.toContain(nestedVal);
+    expect(out[REDACTION_REPLACEMENT]).toBe("ok-a");
+    expect(out[`${REDACTION_REPLACEMENT}#2`]).toBe("ok-b");
+    expect((out["nested"] as Record<string, unknown>)[REDACTION_REPLACEMENT]).toBe(REDACTION_REPLACEMENT);
+  });
+
+  it("handles BigInt safely in fitsValueBudget and evaluate without throwing TypeError", async () => {
+    expect(() => fitsValueBudget(1n)).not.toThrow();
+    expect(fitsValueBudget(1n)).toBe(false);
+
+    const { manager, harness } = createManager();
+    const opened = await manager.handleTabRequest({
+      id: "open-bigint",
+      threadKey: "env:t-bigint",
+      request: { op: "open", url: "https://example.test/" },
+    });
+    expect(opened.outcome.kind).toBe("ok");
+    const tabRef = opened.outcome.kind === "ok" ? opened.outcome.tabRef! : undefined;
+    expect(tabRef).toBeDefined();
+
+    const page = harness.pages[0]!;
+    page.evaluateHook = async () => ({ ok: true, value: { count: 9007199254740993n, flag: true } });
+
+    const res = await manager.handleTabRequest({
+      id: "eval-bigint",
+      threadKey: "env:t-bigint",
+      request: { op: "evaluate", tabRef, expression: "({ count: 9007199254740993n, flag: true })" },
+    });
+    expect(res.outcome.kind).toBe("ok");
+    if (res.outcome.kind === "ok") {
+      const value = res.outcome.value as { result: { count: string; flag: boolean } };
+      expect(value.result.count).toBe("9007199254740993");
+      expect(value.result.flag).toBe(true);
+    }
+    await manager.shutdown();
+  });
+
+  it("redacts dynamic page-secret values and tab cookies in evaluate keys and values", async () => {
+    const { manager, harness } = createManager();
+    const opened = await manager.handleTabRequest({
+      id: "open-dyn",
+      threadKey: "env:t-dyn",
+      request: { op: "open", url: "https://shop.example.kr/account" },
+    });
+    const tabRef = opened.outcome.kind === "ok" ? opened.outcome.tabRef! : undefined;
+    expect(tabRef).toBeDefined();
+
+    const page = harness.pages[0]!;
+    const dynPassword = "MyUniquePassword!7788";
+    const dynCookie = "sess_9f8e7d6c5b4a3210fedcba";
+    (page as unknown as {
+      collectDynamicSecrets?: () => Promise<{
+        readonly sensitiveValues: ReadonlyArray<string>;
+        readonly cookies: ReadonlyArray<{ readonly name: string; readonly value: string; readonly httpOnly?: boolean }>;
+      }>;
+    }).collectDynamicSecrets = async () => ({
+      sensitiveValues: [dynPassword],
+      cookies: [{ name: "sid", value: dynCookie, httpOnly: true }],
+    });
+    page.evaluateHook = async () => ({
+      ok: true,
+      value: {
+        [dynCookie]: `cookie=${dynCookie}`,
+        leakedPwd: `pw=${dynPassword}`,
+        encodedPwd: encodeURIComponent(dynPassword),
+        benign: "hello world",
+      },
+    });
+
+    const res = await manager.handleTabRequest({
+      id: "eval-dyn",
+      threadKey: "env:t-dyn",
+      request: { op: "evaluate", tabRef, expression: "leak()" },
+    });
+    expect(res.outcome.kind).toBe("ok");
+    const serialized = JSON.stringify(res.outcome);
+    expect(serialized).not.toContain(dynPassword);
+    expect(serialized).not.toContain(encodeURIComponent(dynPassword));
+    expect(serialized).not.toContain(dynCookie);
+    expect(serialized).toContain("hello world");
+    await manager.shutdown();
+  });
+});
+
+describe("Wave 6 P0-1: evaluateExpression timeout terminates execution via CDP", () => {
+  it("invokes Runtime.terminateExecution when evaluation times out", async () => {
+    const terminate = vi.fn(async () => undefined);
+    const result = await evaluateExpressionWithTermination({
+      evaluate: () => new Promise(() => undefined),
+      terminate,
+      timeoutMs: 60,
+    });
+    expect(result).toEqual({ ok: false, reason: "expired" });
+    expect(terminate).toHaveBeenCalledTimes(1);
+
+    const terminateOk = vi.fn(async () => undefined);
+    const okResult = await evaluateExpressionWithTermination({
+      evaluate: async () => "fast",
+      terminate: terminateOk,
+      timeoutMs: 500,
+    });
+    expect(okResult).toEqual({ ok: true, value: "fast" });
+    expect(terminateOk).not.toHaveBeenCalled();
+  });
+});
+
+describe("Wave 6 P0-1: post-BD-203 screenshotRedaction Korean labels, label/aria-labelledby/title, and Luhn card masking", () => {
+  it("masks Korean sensitive fields via placeholder, title, labelTexts, and Luhn-valid card numbers in decideScreenshotFrame", () => {
+    const frame: CollectedFrame = {
+      fields: [
+        {
+          index: 0,
+          type: "text",
+          autocomplete: null,
+          name: "f0",
+          id: "f0",
+          ariaLabel: null,
+          placeholder: "주민등록번호 입력",
+          title: null,
+          labelTexts: [],
+          maskedByCss: false,
+          value: "900101-1234567",
+        },
+        {
+          index: 1,
+          type: "text",
+          autocomplete: null,
+          name: "f1",
+          id: "f1",
+          ariaLabel: null,
+          placeholder: null,
+          title: "결제비밀번호",
+          labelTexts: [],
+          maskedByCss: false,
+          value: "123456",
+        },
+        {
+          index: 2,
+          type: "text",
+          autocomplete: null,
+          name: "f2",
+          id: "f2",
+          ariaLabel: "입력창",
+          placeholder: null,
+          title: null,
+          labelTexts: ["SMS 인증번호"],
+          maskedByCss: false,
+          value: "481516",
+        },
+        {
+          index: 3,
+          type: "text",
+          autocomplete: null,
+          name: "f3",
+          id: "f3",
+          ariaLabel: null,
+          placeholder: null,
+          title: null,
+          labelTexts: [],
+          maskedByCss: false,
+          value: "4111-1111-1111-1111",
+        },
+        {
+          index: 4,
+          type: "text",
+          autocomplete: null,
+          name: "search",
+          id: "search",
+          ariaLabel: "검색어",
+          placeholder: "검색어를 입력하세요",
+          title: "검색",
+          labelTexts: ["검색"],
+          maskedByCss: false,
+          value: "4111-1111-1111-1112",
+        },
+        {
+          index: 5,
+          type: "text",
+          autocomplete: null,
+          name: "pin",
+          id: "pin",
+          ariaLabel: null,
+          placeholder: null,
+          title: null,
+          labelTexts: [],
+          maskedByCss: true,
+          value: "0421",
+        },
+      ],
+      texts: [
+        { index: 0, text: "Card: 4111-1111-1111-1111" },
+        { index: 1, text: "Order: 4111-1111-1111-1112" },
+      ],
+      used: 64,
+      overflow: false,
+    };
+
+    const decision = decideScreenshotFrame(frame);
+    expect(decision.show).toEqual([4]);
+    expect(decision.mask).toEqual([0]);
+    expect(isSensitiveField({ type: "text", title: "계좌번호" })).toBe(true);
+    expect(isSensitiveField({ type: "text", labelTexts: ["생년월일"] })).toBe(true);
+    expect(isSensitiveField({ type: "checkbox", name: "show_password", labelTexts: ["비밀번호 표시"] })).toBe(false);
+  });
+
+  it("collects <label>, label[for], closest('label'), aria-labelledby, title, and -webkit-text-security in SCREENSHOT_REDACTION_PAGE_SCRIPT", () => {
+    class MockElement {
+      tagName: string;
+      id: string;
+      attrs: Record<string, string>;
+      value: string;
+      type: string;
+      labels: Array<{ textContent: string }>;
+      closestLabel: { textContent: string } | null;
+      textContent: string;
+      isContentEditable = false;
+      isConnected = true;
+      _style: Record<string, string>;
+      constructor(init: {
+        tagName: string;
+        id?: string;
+        attrs?: Record<string, string>;
+        value?: string;
+        type?: string;
+        labels?: Array<{ textContent: string }>;
+        closestLabel?: { textContent: string } | null;
+        style?: Record<string, string>;
+      }) {
+        this.tagName = init.tagName.toUpperCase();
+        this.id = init.id ?? "";
+        this.attrs = { ...(init.attrs ?? {}) };
+        if (this.id && !("id" in this.attrs)) this.attrs["id"] = this.id;
+        this.value = init.value ?? "";
+        this.type = init.type ?? "text";
+        this.labels = init.labels ?? [];
+        this.closestLabel = init.closestLabel ?? null;
+        this.textContent = "";
+        this._style = init.style ?? {};
+      }
+      getAttribute(name: string) {
+        return name in this.attrs ? this.attrs[name]! : null;
+      }
+      setAttribute(name: string, val: string) {
+        this.attrs[name] = val;
+      }
+      removeAttribute(name: string) {
+        delete this.attrs[name];
+      }
+      hasAttribute(name: string) {
+        return name in this.attrs;
+      }
+      closest(sel: string) {
+        return sel === "label" ? this.closestLabel : null;
+      }
+      getRootNode() {
+        return doc;
+      }
+      matches() {
+        return false;
+      }
+      querySelectorAll() {
+        return [];
+      }
+    }
+    class MockHTMLInputElement extends MockElement {}
+    class MockHTMLTextAreaElement extends MockElement {}
+    class MockHTMLSelectElement extends MockElement {}
+    class MockHTMLElement extends MockElement {}
+    class MockDocument {
+      adoptedStyleSheets: unknown[] = [];
+      querySelectorAll(sel: string) {
+        if (sel.includes("input")) return mockFields;
+        return [];
+      }
+      querySelector(sel: string) {
+        return selectorMap[sel] ?? null;
+      }
+      getElementById(id: string) {
+        return byIdMap[id] ?? null;
+      }
+      createTreeWalker() {
+        return { nextNode: () => null };
+      }
+      addEventListener() {}
+      removeEventListener() {}
+    }
+
+    const mockFields = [
+      new MockHTMLInputElement({
+        tagName: "input",
+        id: "f-for",
+        value: "900101-1234567",
+      }),
+      new MockHTMLInputElement({
+        tagName: "input",
+        id: "f-closest",
+        closestLabel: { textContent: "카드번호" },
+        value: "4111-1111-1111-1111",
+      }),
+      new MockHTMLInputElement({
+        tagName: "input",
+        id: "f-labelled",
+        attrs: { "aria-labelledby": "lbl-otp" },
+        value: "654321",
+      }),
+      new MockHTMLInputElement({
+        tagName: "input",
+        id: "f-title",
+        attrs: { title: "보안코드" },
+        value: "999",
+      }),
+      new MockHTMLInputElement({
+        tagName: "input",
+        id: "f-labels-prop",
+        labels: [{ textContent: "간편비밀번호" }],
+        value: "0421",
+      }),
+      new MockHTMLInputElement({
+        tagName: "input",
+        id: "f-css-mask",
+        style: { "-webkit-text-security": "disc" },
+        value: "secret-pin",
+      }),
+    ];
+
+    const byIdMap: Record<string, { textContent: string }> = {
+      "lbl-otp": { textContent: "인증번호 입력" },
+    };
+    const selectorMap: Record<string, { textContent: string }> = {
+      'label[for="f-for"]': { textContent: "주민등록번호" },
+    };
+
+    const doc = new MockDocument();
+    const sandbox: Record<string, unknown> = {
+      document: doc,
+      Document: MockDocument,
+      ShadowRoot: class {},
+      DocumentFragment: class {},
+      Element: MockElement,
+      HTMLElement: MockHTMLElement,
+      HTMLInputElement: MockHTMLInputElement,
+      HTMLTextAreaElement: MockHTMLTextAreaElement,
+      HTMLSelectElement: MockHTMLSelectElement,
+      Node: { TEXT_NODE: 3 },
+      NodeFilter: { SHOW_TEXT: 4 },
+      TextEncoder,
+      CSS: { escape: (s: string) => s.replace(/["\\]/g, "\\$&") },
+      CSSStyleSheet: class {
+        cssRules = [{}, {}, {}];
+        disabled = false;
+        replaceSync() {}
+      },
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
+        takeRecords() {
+          return [];
+        }
+      },
+      getComputedStyle: (el: MockElement) => ({
+        getPropertyValue: (prop: string) => el._style[prop] ?? "",
+        webkitTextSecurity: el._style["-webkit-text-security"] ?? "",
+      }),
+    };
+    sandbox["globalThis"] = sandbox;
+
+    const installer = NodeVm.runInNewContext(SCREENSHOT_REDACTION_PAGE_SCRIPT, sandbox) as (
+      showAttr: string,
+      maskAttr: string,
+      key: string,
+    ) => boolean;
+    expect(installer("data-show", "data-mask", "testKey")).toBe(true);
+
+    const helper = sandbox["testKey"] as { collect: (budget: number) => CollectedFrame };
+    const collected = helper.collect(64 * 1024);
+    expect(collected.fields).toHaveLength(6);
+
+    const decision = decideScreenshotFrame(collected);
+    expect(decision.show).toEqual([]);
+  });
+});
+
+// Keep executeTabOp import verified for direct typecheck usage
+void executeTabOp;

@@ -13,6 +13,8 @@ export interface CollectedField {
   readonly id: string | null;
   readonly ariaLabel: string | null;
   readonly placeholder: string | null;
+  readonly title?: string | null;
+  readonly labelTexts?: ReadonlyArray<string>;
   readonly maskedByCss: boolean;
   readonly value: string;
 }
@@ -172,7 +174,7 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: [showAttribute, maskAttribute, "style", "value", "type", "autocomplete", "name", "id", "multiple", "size", "aria-label", "placeholder", "contenteditable"]
+    attributeFilter: [showAttribute, maskAttribute, "style", "value", "type", "autocomplete", "name", "id", "multiple", "size", "aria-label", "aria-labelledby", "placeholder", "title", "contenteditable"]
   };
   function onInput(event) {
     mutations += 1;
@@ -248,6 +250,56 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
     return out;
   }
 
+  function collectLabelTexts(element) {
+    var out = [];
+    var seen = new Set();
+    function pushText(raw) {
+      if (!raw || typeof raw !== "string") return;
+      var cleaned = raw.replace(/\\s+/g, " ").trim();
+      if (cleaned && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        out.push(cleaned);
+      }
+    }
+    var rootNode = typeof element.getRootNode === "function" ? element.getRootNode() : document;
+    var lookupRoot = rootNode && typeof rootNode.getElementById === "function" ? rootNode : document;
+    var queryRoot = rootNode && typeof rootNode.querySelector === "function" ? rootNode : document;
+    var labelledBy = element.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      var ids = labelledBy.trim().split(/\\s+/);
+      var parts = [];
+      for (var i = 0; i < ids.length; i += 1) {
+        var ref = lookupRoot.getElementById ? lookupRoot.getElementById(ids[i]) : null;
+        if (!ref && lookupRoot !== document && document.getElementById) ref = document.getElementById(ids[i]);
+        if (ref && ref.textContent) {
+          var t = ref.textContent.replace(/\\s+/g, " ").trim();
+          if (t) parts.push(t);
+        }
+      }
+      if (parts.length > 0) pushText(parts.join(" "));
+    }
+    if (element.labels && element.labels.length > 0) {
+      for (var j = 0; j < element.labels.length; j += 1) {
+        pushText(element.labels[j] && element.labels[j].textContent);
+      }
+    }
+    var elId = element.getAttribute("id") || element.id || "";
+    if (elId) {
+      try {
+        var escapedId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(elId) : elId.replace(/["\\\\]/g, "\\\\$&");
+        var selector = 'label[for="' + escapedId + '"]';
+        var forLabel = queryRoot.querySelector ? queryRoot.querySelector(selector) : null;
+        if (!forLabel && queryRoot !== document && document.querySelector) forLabel = document.querySelector(selector);
+        if (forLabel) pushText(forLabel.textContent);
+      } catch (e) {}
+    }
+    if (typeof element.closest === "function") {
+      var parentLabel = element.closest("label");
+      if (parentLabel) pushText(parentLabel.textContent);
+    }
+    return out;
+  }
+
   addRoot(document);
   scope[key] = {
     addRoot: addRoot,
@@ -278,7 +330,8 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
       return {
         fields: fields.map(function(element, index) {
           var style = getComputedStyle(element);
-          var textSec = style ? (style.getPropertyValue("-webkit-text-security") || "") : "";
+          var rawTextSec = style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "";
+          var textSec = String(rawTextSec).trim().toLowerCase();
           return {
             index: index,
             type: isFormControl(element) ? element.type : null,
@@ -287,6 +340,8 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
             id: element.id || null,
             ariaLabel: element.getAttribute("aria-label"),
             placeholder: element.getAttribute("placeholder"),
+            title: element.getAttribute("title"),
+            labelTexts: collectLabelTexts(element),
             maskedByCss: textSec !== "" && textSec !== "none",
             value: fieldValues[index] || ""
           };

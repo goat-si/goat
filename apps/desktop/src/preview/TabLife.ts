@@ -13,6 +13,7 @@
 // semaphores are AsyncLocks. Server-tab (DesktopBrowserHost), picture-in-picture and pick/annotation branches are
 // left out (none exists in GOAT 2 yet); frame capture and recording live in Screencast.ts and Recording.ts, and this
 // file only calls them at registerWebview and dom-ready (the recording flag, :1021-1035, :1391).
+import { createRequire } from "node:module";
 import { AsyncLock } from "./asyncLock.ts";
 import { createBrowserJavaScriptDialogs, type JavaScriptDialogAnswer } from "./BrowserJavaScriptDialogs.ts";
 import { trackEphemeralGuest, releaseEphemeralGuest } from "./BrowserSession.ts";
@@ -22,22 +23,9 @@ import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./Favic
 import { watchFirstPaint } from "./FirstPaintWatch.ts";
 import type { GuestInput } from "./Input.ts";
 import { loadUrlAllowingRedirects, stopLoad } from "./loadUrlAllowingRedirects.ts";
-import {
-  attempt,
-  attemptPromise,
-  PreviewOperationError,
-  PreviewTabNotFoundError,
-  PreviewWebContentsNotFoundError,
-  PreviewWebviewNotInitializedError,
-} from "./ManagerErrors.ts";
-import { createPreviewPopupLifecycle, previewWindowOpenAction } from "./PopupLifecycle.ts";
-import type {
-  DesktopPreviewNavStatus,
-  DesktopPreviewOpenLinkEvent,
-  DesktopPreviewTabDefaults,
-  DesktopPreviewTabState,
-  PreviewAutomationLoadError,
-} from "./previewContracts.ts";
+import { attempt, attemptPromise, PreviewOperationError, PreviewTabNotFoundError, PreviewWebContentsNotFoundError, PreviewWebviewNotInitializedError } from "./ManagerErrors.ts";
+import { createManagedPopupRegistry, createPreviewPopupLifecycle, previewWindowOpenAction, type ManagedPopupHost, type ManagedPopupRegistry, type ManagedPopupWindowOptions, type PreviewPopupLifecycleOptions } from "./PopupLifecycle.ts";
+import type { DesktopPreviewNavStatus, DesktopPreviewOpenLinkEvent, DesktopPreviewTabDefaults, DesktopPreviewTabState, PreviewAutomationLoadError } from "./previewContracts.ts";
 import * as PreviewNavigation from "./previewNavigation.ts";
 import { deadlineClock, DispatchExpiredError } from "./automation/AutomationPort.ts";
 import type { PreviewPort } from "./previewPort.ts";
@@ -129,8 +117,19 @@ export const createTabLife = (deps: {
   readonly screencast: Pick<Screencast, "keepFrameCaptureWebContentsUnthrottled" | "restoreRecordingCursor" | "withIdleSession">;
   /** The window whose page hosts the guests (v1 mainWindowRef). */
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
+  readonly popupRegistry?: ManagedPopupRegistry;
+  readonly createManagedPopupHost?: PreviewPopupLifecycleOptions["createManagedHost"];
+  readonly isAgentTab?: (tabId: string) => boolean;
 }) => {
   const { port, store, control, input } = deps;
+  const popupRegistry = deps.popupRegistry ?? createManagedPopupRegistry();
+  const createManagedHost: PreviewPopupLifecycleOptions["createManagedHost"] | undefined = deps.createManagedPopupHost ??
+    (typeof process.versions?.electron === "string"
+      ? (windowOptions: ManagedPopupWindowOptions): ManagedPopupHost => {
+          const { BrowserWindow } = createRequire(import.meta.url)("electron") as { readonly BrowserWindow: new (opts?: Electron.BrowserWindowConstructorOptions) => Electron.BrowserWindow };
+          return new BrowserWindow(windowOptions);
+        }
+      : undefined);
   const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now() });
   const attached = new Map<number, ManagedListeners>();
   const openLinkListeners = new Set<OpenLinkListener>();
@@ -272,12 +271,8 @@ export const createTabLife = (deps: {
     };
     const onUnresponsive = () => { rendererUnresponsive = true; publishResponsiveness(); };
     const onResponsive = () => { rendererUnresponsive = false; publishResponsiveness(); };
-    const onLoadingStart = () => {
-      sync();
-    };
-    const onLoadingStop = () => {
-      sync();
-    };
+    const onLoadingStart = () => { sync(); };
+    const onLoadingStop = () => { sync(); };
     let nextRequestId = 0;
     let activeCapture: {
       readonly controller: AbortController;
@@ -447,7 +442,17 @@ export const createTabLife = (deps: {
     };
     try {
       attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
-        const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts);
+        const isAgentOrBackground = (): boolean => {
+          if (deps.isAgentTab?.(tabId) === true) return true;
+          const tab = store.get().get(tabId);
+          if (tab?.controller === "agent" || (typeof input.isAgentInjectingInput === "function" && input.isAgentInjectingInput(tabId))) return true;
+          const win = deps.mainWindow();
+          if (win && !win.isDestroyed() && (win.isMinimized?.() === true || win.isVisible?.() === false || win.isFocused?.() === false)) return true;
+          return tab?.controller !== "human" && typeof wc.isFocused === "function" && !wc.isFocused();
+        };
+        const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts, {
+          openerTabId: tabId, isAgentOrBackground, registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}),
+        });
         popups = popupLifecycle;
         jsDialogs.install(wc);
         wc.setIgnoreMenuShortcuts(true);
@@ -977,6 +982,9 @@ export const createTabLife = (deps: {
     },
     subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => { openLinkListeners.add(listener); return () => { openLinkListeners.delete(listener); }; },
     clearOpenLinkListeners: () => openLinkListeners.clear(),
+    popupRegistry,
+    listPopups: (openerTabId?: string) => popupRegistry.listPopups(openerTabId),
+    getPopup: (popupTabId: string) => popupRegistry.getPopup(popupTabId),
     /** v1 withTabLifecycleLock, for Recording.ts (start and stop run under the tab's lock). */
     withTabLifecycleLock,
   };
