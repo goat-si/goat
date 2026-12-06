@@ -447,3 +447,159 @@ fn blob_paths_cannot_escape_or_follow_links() {
         ));
     }
 }
+
+#[test]
+fn file_change_patch_is_kept_in_blob_redacted_and_legacy_diff_str_still_externalizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("b", "/w"))
+        .unwrap();
+    store
+        .append(&t, vec![input("i1", "q"), started("r1", &["i1"])])
+        .unwrap();
+
+    // Multi-line credential + column-0 deleted OpenAI key + added bearer token.
+    let multiline_secret = "new_multiline_secret_67890";
+    let deleted_sk = format!("sk-proj-{}", "a".repeat(32));
+    let patch = format!(
+        "diff --git a/950_doc.md b/950_doc.md\n\
+         new file mode 100644\n\
+         --- /dev/null\n\
+         +++ b/950_doc.md\n\
+         @@ -0,0 +1,6 @@\n\
+         +heading\n\
+         -{deleted_sk}\n\
+         +Authorization: Bearer topsecret1234567890\n\
+         +{{\n\
+         +  \"api_key\":\n\
+         +  \"{multiline_secret}\"\n\
+         +}}\n"
+    );
+    let fc = item(
+        "r1",
+        "fc-patch",
+        json!({
+            "type": "file_change",
+            "fileName": "950_doc.md",
+            "additions": 6,
+            "deletions": 1,
+            "patch": patch,
+            "changes": [{"operation": "add", "path": "950_doc.md"}]
+        }),
+    );
+    let appended = store.append(&t, vec![fc]).unwrap();
+    let LogEvent::ItemCompleted(done) = &appended.lines[0].event else {
+        panic!("expected item.completed");
+    };
+    assert!(
+        matches!(
+            &done.item.body,
+            TurnItemBody::FileChange {
+                patch: None,
+                patch_omitted: Some(true),
+                ..
+            }
+        ),
+        "log line should omit patch and set patchOmitted: {:?}",
+        done.item.body
+    );
+    let blob = done
+        .blob
+        .as_ref()
+        .expect("FileChange.patch must be kept in ItemCompleted.blob");
+    let kept = String::from_utf8(store.read_blob(&t, blob).unwrap()).unwrap();
+    assert!(kept.starts_with("diff --git a/950_doc.md b/950_doc.md\n"));
+    assert!(kept.contains("+heading\n"));
+    for leak in [&deleted_sk, "topsecret1234567890", multiline_secret] {
+        assert!(
+            !kept.contains(leak),
+            "secret leaked into blob: {leak}\n{kept}"
+        );
+    }
+    assert!(kept.contains("-[REDACTED]\n"), "{kept}");
+    assert!(kept.contains("+Authorization: [REDACTED]\n"), "{kept}");
+    // Nothing secret in goat.jsonl either.
+    let raw_log = log_text(dir.path(), "t");
+    for leak in [&deleted_sk, "topsecret1234567890", multiline_secret] {
+        assert!(!raw_log.contains(leak), "secret leaked into log: {leak}");
+    }
+
+    // Line-collapsing multi-line redactor (e.g. PEM private key) fails closed and preserves prefixes.
+    let pem_patch = "diff --git a/k.pem b/k.pem\n--- /dev/null\n+++ b/k.pem\n@@ -0,0 +1,5 @@\n+before\n+BEGIN_KEY\n+SECRET_BODY\n+END_KEY\n+after\n";
+    let scrubbed_pem = goat2_thread_store::scrub_unified_patch_with(pem_patch, |text| {
+        text.replace("BEGIN_KEY\nSECRET_BODY\nEND_KEY", "[REDACTED]")
+    });
+    assert!(scrubbed_pem.contains("+before\n"), "{scrubbed_pem}");
+    assert!(scrubbed_pem.contains("+after\n"), "{scrubbed_pem}");
+    for leak in ["BEGIN_KEY", "SECRET_BODY", "END_KEY"] {
+        assert!(
+            !scrubbed_pem.contains(leak),
+            "{leak} leaked in {scrubbed_pem}"
+        );
+    }
+    assert!(
+        scrubbed_pem.contains("+[REDACTED]\n+[REDACTED]\n+[REDACTED]\n"),
+        "{scrubbed_pem}"
+    );
+
+    // Legacy oversized diff_str (> 64 KiB) without patch still moves diff_str to blob cleanly.
+    let big_diff_str = format!("@@ -1,1 +1,2 @@\n-old\n+{}\n", "z".repeat(70_000));
+    let legacy = item(
+        "r1",
+        "fc-legacy-diff",
+        json!({
+            "type": "file_change",
+            "fileName": "legacy.ts",
+            "diffStr": big_diff_str,
+        }),
+    );
+    let appended_legacy = store.append(&t, vec![legacy]).unwrap();
+    let LogEvent::ItemCompleted(done_legacy) = &appended_legacy.lines[0].event else {
+        panic!("expected item.completed");
+    };
+    assert!(matches!(
+        &done_legacy.item.body,
+        TurnItemBody::FileChange {
+            patch: None,
+            patch_omitted: None,
+            diff_str: Some(head),
+            ..
+        } if head.len() <= 2048
+    ));
+    let legacy_blob = done_legacy.blob.as_ref().expect("legacy diff_str blob");
+    let restored_diff = String::from_utf8(store.read_blob(&t, legacy_blob).unwrap()).unwrap();
+    assert_eq!(restored_diff, big_diff_str);
+
+    // Oversized patch (> 256 KiB) is omitted fail-closed (no broken mid-hunk truncation, no blob).
+    let huge_patch = format!(
+        "diff --git a/huge.txt b/huge.txt\n--- /dev/null\n+++ b/huge.txt\n@@ -0,0 +1,1 @@\n+{}\n",
+        "x".repeat(goat2_contracts::limits::TOOL_OUTPUT_BLOB_MAX_BYTES + 1024)
+    );
+    let huge_fc = item(
+        "r1",
+        "fc-huge",
+        json!({
+            "type": "file_change",
+            "fileName": "huge.txt",
+            "patch": huge_patch,
+        }),
+    );
+    let appended_huge = store.append(&t, vec![huge_fc]).unwrap();
+    let LogEvent::ItemCompleted(done_huge) = &appended_huge.lines[0].event else {
+        panic!("expected item.completed");
+    };
+    assert!(matches!(
+        &done_huge.item.body,
+        TurnItemBody::FileChange {
+            patch: None,
+            patch_omitted: Some(true),
+            ..
+        }
+    ));
+    assert!(
+        done_huge.blob.is_none(),
+        "oversized patch must not write a truncated blob"
+    );
+}
