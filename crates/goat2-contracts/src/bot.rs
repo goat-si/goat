@@ -8,6 +8,98 @@ use ts_rs::TS;
 use crate::ids::{BotId, ThreadId};
 use crate::model::ModelSelection;
 
+/// Personal resources available within a bot session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotSessionCapabilities {
+    pub personal_memory: bool,
+    pub history: bool,
+    pub context_awareness: bool,
+    pub personal_skills: bool,
+    pub personal_vaults: bool,
+    pub chats: bool,
+}
+
+impl BotSessionCapabilities {
+    pub const PERSONAL_CAPABILITIES: Self = Self {
+        personal_memory: true,
+        history: true,
+        context_awareness: true,
+        personal_skills: true,
+        personal_vaults: true,
+        chats: true,
+    };
+    pub const NO_PERSONAL_CAPABILITIES: Self = Self {
+        personal_memory: false,
+        history: false,
+        context_awareness: false,
+        personal_skills: false,
+        personal_vaults: false,
+        chats: false,
+    };
+    /// Incognito sessions may chat but cannot access personal resources.
+    pub const INCOGNITO_CAPABILITIES: Self = Self {
+        chats: true,
+        ..Self::NO_PERSONAL_CAPABILITIES
+    };
+    /// Onboarding may use context awareness and chat.
+    pub const ONBOARDING_CAPABILITIES: Self = Self {
+        context_awareness: true,
+        chats: true,
+        ..Self::NO_PERSONAL_CAPABILITIES
+    };
+
+    pub const fn intersect(self, other: Self) -> Self {
+        Self {
+            personal_memory: self.personal_memory && other.personal_memory,
+            history: self.history && other.history,
+            context_awareness: self.context_awareness && other.context_awareness,
+            personal_skills: self.personal_skills && other.personal_skills,
+            personal_vaults: self.personal_vaults && other.personal_vaults,
+            chats: self.chats && other.chats,
+        }
+    }
+
+    pub const fn is_subset_of(self, ceiling: Self) -> bool {
+        (!self.personal_memory || ceiling.personal_memory)
+            && (!self.history || ceiling.history)
+            && (!self.context_awareness || ceiling.context_awareness)
+            && (!self.personal_skills || ceiling.personal_skills)
+            && (!self.personal_vaults || ceiling.personal_vaults)
+            && (!self.chats || ceiling.chats)
+    }
+
+    pub fn escalated_bits(sender: Self, recipient: Self) -> Vec<&'static str> {
+        [
+            (
+                "personalMemory",
+                sender.personal_memory,
+                recipient.personal_memory,
+            ),
+            ("history", sender.history, recipient.history),
+            (
+                "contextAwareness",
+                sender.context_awareness,
+                recipient.context_awareness,
+            ),
+            (
+                "personalSkills",
+                sender.personal_skills,
+                recipient.personal_skills,
+            ),
+            (
+                "personalVaults",
+                sender.personal_vaults,
+                recipient.personal_vaults,
+            ),
+            ("chats", sender.chats, recipient.chats),
+        ]
+        .into_iter()
+        .filter_map(|(name, before, after)| (!before && after).then_some(name))
+        .collect()
+    }
+}
+
 /// A bot's face, drawn by `packages/bot-face`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
