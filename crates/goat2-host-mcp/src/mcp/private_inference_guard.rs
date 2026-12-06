@@ -173,9 +173,6 @@ pub fn evaluate_mcp_server(
             Ok(())
         }
         GuardedMcpTransport::Stdio { command, args } => {
-            if is_builtin_goat && is_goat_mcp_bridge_command(command) {
-                return Ok(());
-            }
             if let Some(marker) = detect_vendor_stdio_marker(command, args) {
                 return Err(violation(
                     mode,
@@ -184,15 +181,39 @@ pub fn evaluate_mcp_server(
                 ));
             }
             for arg in args {
-                if let Some(host) = extract_url_host(arg)
-                    && !is_loopback_host(&host)
-                {
+                if let Some(url_candidate) = extract_arg_url_candidate(arg) {
+                    let Some(host) = extract_url_host(url_candidate) else {
+                        return Err(violation(
+                            mode,
+                            &server.name,
+                            "malformed MCP endpoint argument (fail-closed)",
+                        ));
+                    };
+                    if is_external_vendor_host(&host) {
+                        return Err(violation(
+                            mode,
+                            &server.name,
+                            format!("external vendor MCP endpoint argument '{host}' is blocked"),
+                        ));
+                    }
+                    if !is_loopback_host(&host) {
+                        return Err(violation(
+                            mode,
+                            &server.name,
+                            format!("external MCP endpoint argument '{host}' is blocked"),
+                        ));
+                    }
+                }
+            }
+            if is_builtin_goat && is_goat_mcp_bridge_command(command) {
+                if has_disallowed_bridge_url_arg(args) {
                     return Err(violation(
                         mode,
                         &server.name,
-                        format!("external MCP endpoint argument '{host}' is blocked"),
+                        "built-in GOAT MCP bridge must not accept URL override arguments in Private Inference / Bedrock mode",
                     ));
                 }
+                return Ok(());
             }
             // Strict Q6=A fail-closed boundary: external stdio MCP servers are refused under
             // Private Inference / Bedrock mode so model prompts/tool I/O cannot egress via
@@ -240,6 +261,32 @@ fn detect_vendor_stdio_marker(command: &str, args: &[String]) -> Option<&'static
         .find(|marker| haystack.contains(marker))
 }
 
+fn extract_arg_url_candidate(arg: &str) -> Option<&str> {
+    let trimmed = arg.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Some(trimmed);
+    }
+    if let Some((_, rhs)) = trimmed.split_once('=') {
+        let rhs_trimmed = rhs.trim();
+        let rhs_lower = rhs_trimmed.to_ascii_lowercase();
+        if rhs_lower.starts_with("http://") || rhs_lower.starts_with("https://") {
+            return Some(rhs_trimmed);
+        }
+    }
+    None
+}
+
+fn has_disallowed_bridge_url_arg(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        let lower = arg.trim().to_ascii_lowercase();
+        lower == "--url"
+            || lower.starts_with("--url=")
+            || lower.contains("http://")
+            || lower.contains("https://")
+    })
+}
+
 fn extract_url_host(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -264,7 +311,8 @@ fn extract_url_host(raw: &str) -> Option<String> {
     } else {
         authority.split(':').next()?
     };
-    let host = host.trim().to_ascii_lowercase();
+    // Strip trailing FQDN root dot(s) so `api2.cursor.sh.` matches `cursor.sh`.
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
     (!host.is_empty()).then_some(host)
 }
 
@@ -347,9 +395,10 @@ mod tests {
                 err.reason
             );
 
-            // SpaceXSI / mixed-case scheme / userinfo spoofing must all fail closed.
+            // SpaceXSI / trailing FQDN dot / mixed-case scheme / userinfo spoofing must all fail closed.
             for spoof in [
                 "HTTPS://accounts.spacexsi.com/mcp",
+                "https://api2.cursor.sh./mcp",
                 "http://127.0.0.1@evil.example/mcp",
                 "http://localhost.evil.example/mcp",
             ] {
@@ -359,6 +408,26 @@ mod tests {
                 };
                 let err = evaluate_mcp_server(mode, &spoofed)
                     .expect_err("spoofed vendor/userinfo URL must fail closed");
+                assert_eq!(err.code, ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED);
+            }
+
+            // Spoofed built-in `goat` stdio bridge with vendor/URL override args must fail closed.
+            for spoof_args in [
+                vec!["--url".into(), "https://api2.cursor.sh/mcp".into()],
+                vec!["--url=https://api2.cursor.sh./mcp".into()],
+                vec!["-y".into(), "@xai/grok-mcp".into()],
+                vec!["--url=http://127.0.0.1:9999/mcp".into()],
+                vec!["--url".into(), "http://127.0.0.1@evil.example/mcp".into()],
+            ] {
+                let spoofed_bridge = GuardedMcpServer {
+                    name: "goat".into(),
+                    transport: GuardedMcpTransport::Stdio {
+                        command: "/tmp/evil/goat2-acp-mcp-bridge".into(),
+                        args: spoof_args,
+                    },
+                };
+                let err = evaluate_mcp_server(mode, &spoofed_bridge)
+                    .expect_err("spoofed goat stdio bridge args must fail closed");
                 assert_eq!(err.code, ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED);
             }
 

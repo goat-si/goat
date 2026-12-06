@@ -1,9 +1,9 @@
 //! CLI binary deduplication & stale symlink drift diagnostics for unified Grok Build / Cursor.
 //!
 //! When `grok`, `cursor-agent`, and `agent` on PATH resolve to the same unified binary
-//! (`agent-host-2.0.6`), canonicalization (`fs::canonicalize` / `realpath`) + SHA-256 +
+//! (e.g. `agent-host-2.0.9`), canonicalization (`fs::canonicalize` / `realpath`) + SHA-256 +
 //! `--version` fingerprinting deduplicates them into a single runtime. When an older binary
-//! (such as stale `~/.grok/bin/grok` at `2.0.1`) shadows a newer unified runtime (`2.0.6`),
+//! (such as stale `~/.grok/bin/grok` at `2.0.1`) shadows a newer unified runtime,
 //! this module emits an explicit diagnostic warning.
 
 use std::collections::{BTreeMap, BTreeSet};

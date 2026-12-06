@@ -1047,6 +1047,21 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn is_private_inference(&self) -> bool {
         false
     }
+    /// Session-aware variant of [Self::is_private_inference] so callers that did not bind
+    /// `with_target` still resolve the session's `provider_instance_id` accurately.
+    fn is_private_inference_for(&self, _spec: &SessionSpec) -> bool {
+        self.is_private_inference()
+    }
+    /// Session-aware variant of [Self::finish_launch] that can fail closed (e.g. refusing a
+    /// symlinked isolated auth directory) and resolves `spec.engine.provider_instance_id`.
+    fn finish_launch_for(
+        &self,
+        _spec: &SessionSpec,
+        command: &mut LaunchCommand,
+    ) -> Result<(), EngineError> {
+        self.finish_launch(command);
+        Ok(())
+    }
     /// Optional per-session staleness monitor checked by [goat2_engine_api::EngineSession::program_status].
     /// Returning `ProgramStatus::Stale` recycles idle child processes cleanly while keeping
     /// in-flight turns pinned to the slot/program they started on.

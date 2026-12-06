@@ -35,7 +35,7 @@ pub const CODE_MODE: &str = "codeMode";
 // Grok Build × Cursor dual-slot auth & Private Inference settings (Q1=A-1, Q2-Q6=A).
 /// Toggle Slot B (`"true"` = `grok-legacy-sub`, `"false"`/absent = `grok-unified`).
 pub const GROK_LEGACY_SUB: &str = "grokLegacySub";
-/// Optional binary pin override for Slot B (e.g. `grok 1.0.92 [stable]`).
+/// Optional binary pin override for Slot B (e.g. `grok 1.0.96 [stable]`).
 pub const GROK_LEGACY_BINARY_PATH: &str = "grokLegacyBinaryPath";
 /// Toggle Private Inference / AWS Bedrock mode (`"true"` enforces fail-closed MCP guard).
 pub const GROK_PRIVATE_INFERENCE: &str = "grokPrivateInference";

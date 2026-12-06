@@ -4303,7 +4303,7 @@
   "providers.grokDualAuth.slotNotSignedIn": "Nicht angemeldet",
   "providers.grokDualAuth.signInSlot": "Anmelden",
   "providers.grokDualAuth.legacyBinaryLabel": "Legacy-Grok-CLI-Pfad",
-  "providers.grokDualAuth.legacyBinaryPlaceholder": "/path/to/grok-legacy (optional)",
+  "providers.grokDualAuth.legacyBinaryPlaceholder": "/Pfad/zu/grok-legacy (optional)",
   "providers.grokDualAuth.legacyBinarySet": "Benutzerdefinierte Legacy-Binärdatei fixiert",
   "providers.grokDualAuth.privateInferenceLabel": "Private-Inference- / Bedrock-Modus",
   "providers.grokDualAuth.privateInferenceHint": "Fail-Closed: Externe Anbieter-MCP-Server werden an der Host-Grenze blockiert.",

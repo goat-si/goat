@@ -367,6 +367,25 @@ async fn run_official_grok_login(
     env: &BTreeMap<String, String>,
     flow: &crate::sign_in::FlowHandle,
 ) -> Result<(), String> {
+    run_official_grok_login_with_timeout(program, env, flow, LOGIN_TIMEOUT).await
+}
+
+fn truncate_utf8_bytes(s: &mut String, max_bytes: usize) {
+    if s.len() > max_bytes {
+        let mut cut = max_bytes;
+        while cut > 0 && !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s.truncate(cut);
+    }
+}
+
+async fn run_official_grok_login_with_timeout(
+    program: &Path,
+    env: &BTreeMap<String, String>,
+    flow: &crate::sign_in::FlowHandle,
+    timeout: Duration,
+) -> Result<(), String> {
     let resolved =
         crate::process::resolve_program(program, env.get("PATH").map(std::ffi::OsStr::new), None)
             .map_err(|_| "Grok CLI (`grok`) was not found on PATH.".to_owned())?;
@@ -384,17 +403,19 @@ async fn run_official_grok_login(
     let stderr = child.stderr.take();
     let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
     const MAX_LOGIN_OUTPUT_LINES: usize = 512;
+    const MAX_LOGIN_LINE_BYTES: usize = 4096;
     if let Some(out) = stdout {
         let tx = line_tx.clone();
         tokio::spawn(async move {
             let mut lines = tokio::io::BufReader::new(out).lines();
-            let mut count = 0usize;
-            while count < MAX_LOGIN_OUTPUT_LINES
-                && let Ok(Some(line)) = lines.next_line().await
-            {
-                count += 1;
-                if tx.send(line).is_err() {
-                    break;
+            let mut forwarded = 0usize;
+            // Always drain to EOF so a verbose `grok login` child never receives SIGPIPE;
+            // cap forwarded lines & line byte length to bound memory.
+            while let Ok(Some(mut line)) = lines.next_line().await {
+                if forwarded < MAX_LOGIN_OUTPUT_LINES {
+                    forwarded += 1;
+                    truncate_utf8_bytes(&mut line, MAX_LOGIN_LINE_BYTES);
+                    let _ = tx.send(line);
                 }
             }
         });
@@ -403,20 +424,19 @@ async fn run_official_grok_login(
         let tx = line_tx.clone();
         tokio::spawn(async move {
             let mut lines = tokio::io::BufReader::new(err).lines();
-            let mut count = 0usize;
-            while count < MAX_LOGIN_OUTPUT_LINES
-                && let Ok(Some(line)) = lines.next_line().await
-            {
-                count += 1;
-                if tx.send(line).is_err() {
-                    break;
+            let mut forwarded = 0usize;
+            while let Ok(Some(mut line)) = lines.next_line().await {
+                if forwarded < MAX_LOGIN_OUTPUT_LINES {
+                    forwarded += 1;
+                    truncate_utf8_bytes(&mut line, MAX_LOGIN_LINE_BYTES);
+                    let _ = tx.send(line);
                 }
             }
         });
     }
     drop(line_tx);
 
-    let deadline = tokio::time::Instant::now() + LOGIN_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + timeout;
     let mut seen_url: Option<String> = None;
     let mut seen_code: Option<String> = None;
     loop {
@@ -443,10 +463,15 @@ async fn run_official_grok_login(
             }
         }
     }
-    let status = tokio::time::timeout_at(deadline, child.wait())
-        .await
-        .map_err(|_| "Grok login timed out. Start sign-in again.".to_owned())?
-        .map_err(|_| "Grok login process failed.".to_owned())?;
+    let status = match tokio::time::timeout_at(deadline, child.wait()).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(_)) => return Err("Grok login process failed.".to_owned()),
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err("Grok login timed out. Start sign-in again.".to_owned());
+        }
+    };
     if status.success() {
         Ok(())
     } else {
@@ -472,5 +497,121 @@ pub(crate) async fn verify_api_key(endpoint: &str, key: &str) -> Result<(), Stri
         Ok(())
     } else {
         Err(VERIFY_FAILED.to_owned())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body).expect("write mock grok login script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod script");
+        path
+    }
+
+    #[tokio::test]
+    async fn verbose_login_child_is_drained_without_sigpipe() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = write_script(
+            dir.path(),
+            "grok-verbose",
+            "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 700 ]; do\n  echo \"stdout-line-$i\"\n  echo \"stderr-line-$i\" >&2\n  i=$((i + 1))\ndone\nexit 0\n",
+        );
+        let flows = std::sync::Arc::new(crate::sign_in::SignInFlows::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let script_clone = script.clone();
+        let _ = flows.start_with_owner(
+            &goat2_contracts::ProviderInstanceId::from("grok"),
+            methods(),
+            Some(CredentialOwner::T3),
+            tx,
+            move |flow| async move {
+                let mut env = BTreeMap::new();
+                env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
+                run_official_grok_login_with_timeout(
+                    &script_clone,
+                    &env,
+                    &flow,
+                    Duration::from_secs(10),
+                )
+                .await
+            },
+        );
+        let mut final_phase = ProviderAuthPhase::Idle;
+        while let Some(state) = rx.recv().await {
+            final_phase = state.phase;
+            if matches!(
+                final_phase,
+                ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
+            ) {
+                break;
+            }
+        }
+        assert_eq!(
+            final_phase,
+            ProviderAuthPhase::Succeeded,
+            "verbose login child (>512 lines) must be drained without SIGPIPE"
+        );
+    }
+
+    #[tokio::test]
+    async fn hanging_login_child_after_pipe_close_is_killed_on_timeout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = write_script(
+            dir.path(),
+            "grok-hang",
+            "#!/bin/sh\nexec 1>&- 2>&-\nsleep 15\nexit 0\n",
+        );
+        let flows = std::sync::Arc::new(crate::sign_in::SignInFlows::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let script_clone = script.clone();
+        let started = std::time::Instant::now();
+        let _ = flows.start_with_owner(
+            &goat2_contracts::ProviderInstanceId::from("grok"),
+            methods(),
+            Some(CredentialOwner::T3),
+            tx,
+            move |flow| async move {
+                let mut env = BTreeMap::new();
+                env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
+                run_official_grok_login_with_timeout(
+                    &script_clone,
+                    &env,
+                    &flow,
+                    Duration::from_millis(250),
+                )
+                .await
+            },
+        );
+        let mut final_state = None;
+        while let Some(state) = rx.recv().await {
+            if matches!(
+                state.phase,
+                ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
+            ) {
+                final_state = Some(state);
+                break;
+            }
+        }
+        let elapsed = started.elapsed();
+        let state = final_state.expect("timeout must terminate sign-in flow");
+        assert_eq!(state.phase, ProviderAuthPhase::Failed);
+        assert!(
+            state
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("timed out"),
+            "unexpected message: {:?}",
+            state.message
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "hanging child was not killed promptly on timeout ({elapsed:?})"
+        );
     }
 }

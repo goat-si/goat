@@ -5290,7 +5290,7 @@ pub(crate) fn launch_for(
             command.env.push((name.clone(), value.clone()));
         }
     }
-    flavor.finish_launch(&mut command);
+    flavor.finish_launch_for(spec, &mut command)?;
     let mut launch = Launch::new(command.program).without_host_identity();
     launch.args = command.args.into_iter().map(Into::into).collect();
     launch.cwd = Some(PathBuf::from(&spec.engine.cwd));

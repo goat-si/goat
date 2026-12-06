@@ -152,7 +152,10 @@ pub fn mcp_servers_for(
     flavor: &dyn AcpFlavor,
     bridge: Option<&McpBridgeCommand>,
 ) -> Result<Vec<McpServer>, EngineError> {
-    enforce_private_inference_mcp(flavor.is_private_inference(), &spec.external_mcp_servers)?;
+    enforce_private_inference_mcp(
+        flavor.is_private_inference_for(spec),
+        &spec.external_mcp_servers,
+    )?;
     let mut servers = Vec::new();
     if !spec.mcp.url.is_empty() {
         let builtin = if init.mcp_http && flavor.prefers_http_mcp() {

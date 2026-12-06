@@ -229,6 +229,58 @@ impl Grok {
         let auth = self.auth.as_ref()?;
         Some(auth.stored_key_reader(self.instance_id_for_spec(spec)))
     }
+
+    /// Re-apply stored API key, zero-collision env scrubbing, isolated slot `GROK_HOME` pinning
+    /// (failing closed if any ancestor or slot directory is a symlink), and OAuth referrer.
+    fn finish_launch_for_instance(
+        &self,
+        instance_id: &str,
+        command: &mut LaunchCommand,
+    ) -> Result<(), EngineError> {
+        let stored = self
+            .stored_api_key
+            .clone()
+            .or_else(|| self.auth.as_ref().map(|a| a.stored_key_reader(instance_id)));
+        grok_auth::apply_to_merged(command, stored.as_ref());
+        if let Some(auth) = &self.auth {
+            let slot_cfg = self.effective_slot_config(instance_id);
+            let slot_home = auth
+                .slots()
+                .ensure_slot_home(slot_cfg.active_slot, instance_id)
+                .map_err(|_| {
+                    // Scrub GROK_HOME/OCX_* even on failure so nothing can leak.
+                    for name in super::grok_slots::SCRUBBED_ENV_NAMES {
+                        if !command.env_remove.iter().any(|entry| entry == name) {
+                            command.env_remove.push((*name).to_owned());
+                        }
+                    }
+                    command
+                        .env
+                        .retain(|(name, _)| !super::grok_slots::is_scrubbed_grok_env_key(name));
+                    EngineError::StartFailed(
+                        "Could not prepare isolated Grok auth slot directory.".into(),
+                    )
+                })?;
+            scrub_and_pin_launch_command(command, &slot_home, &slot_cfg);
+        } else {
+            for prefix in super::grok_slots::SCRUBBED_ENV_PREFIXES {
+                if !command.env_remove.iter().any(|entry| entry == prefix) {
+                    command.env_remove.push((*prefix).to_owned());
+                }
+            }
+            command
+                .env
+                .retain(|(name, _)| !name.starts_with("OCX_") && !name.starts_with("OPENCODEX_"));
+        }
+        command
+            .env
+            .retain(|(name, _)| name != GROK_OAUTH2_REFERRER_ENV);
+        command.env.push((
+            GROK_OAUTH2_REFERRER_ENV.to_owned(),
+            GOAT_OAUTH_REFERRER.to_owned(),
+        ));
+        Ok(())
+    }
 }
 
 impl AcpFlavor for Grok {
@@ -274,10 +326,14 @@ impl AcpFlavor for Grok {
         let mut command = LaunchCommand::new(program, grok_spawn_args(mode))
             .env(GROK_OAUTH2_REFERRER_ENV, GOAT_OAUTH_REFERRER);
         if let Some(auth) = &self.auth {
-            let _ = auth
+            let slot_home = auth
                 .slots()
-                .ensure_slot_home(slot_cfg.active_slot, instance_id);
-            let slot_home = auth.slot_home(slot_cfg.active_slot, instance_id);
+                .ensure_slot_home(slot_cfg.active_slot, instance_id)
+                .map_err(|_| {
+                    EngineError::StartFailed(
+                        "Could not prepare isolated Grok auth slot directory.".into(),
+                    )
+                })?;
             scrub_and_pin_launch_command(&mut command, &slot_home, &slot_cfg);
         }
         let stored = self.stored_key_for(spec);
@@ -292,32 +348,16 @@ impl AcpFlavor for Grok {
     /// scrubbing and active-slot `GROK_HOME` pinning are re-asserted last so inherited shell vars
     /// or accidental overrides can never touch `~/.grok` or `~/.opencodex`.
     fn finish_launch(&self, command: &mut LaunchCommand) {
-        grok_auth::apply_to_merged(command, self.stored_api_key.as_ref());
-        if let Some(auth) = &self.auth {
-            let instance_id = self.target_instance_id.as_deref().unwrap_or(self.driver());
-            let slot_cfg = self.effective_slot_config(instance_id);
-            let _ = auth
-                .slots()
-                .ensure_slot_home(slot_cfg.active_slot, instance_id);
-            let slot_home = auth.slot_home(slot_cfg.active_slot, instance_id);
-            scrub_and_pin_launch_command(command, &slot_home, &slot_cfg);
-        } else {
-            for prefix in super::grok_slots::SCRUBBED_ENV_PREFIXES {
-                if !command.env_remove.iter().any(|entry| entry == prefix) {
-                    command.env_remove.push((*prefix).to_owned());
-                }
-            }
-            command
-                .env
-                .retain(|(name, _)| !name.starts_with("OCX_") && !name.starts_with("OPENCODEX_"));
-        }
-        command
-            .env
-            .retain(|(name, _)| name != GROK_OAUTH2_REFERRER_ENV);
-        command.env.push((
-            GROK_OAUTH2_REFERRER_ENV.to_owned(),
-            GOAT_OAUTH_REFERRER.to_owned(),
-        ));
+        let instance_id = self.target_instance_id.as_deref().unwrap_or(self.driver());
+        let _ = self.finish_launch_for_instance(instance_id, command);
+    }
+    fn finish_launch_for(
+        &self,
+        spec: &SessionSpec,
+        command: &mut LaunchCommand,
+    ) -> Result<(), EngineError> {
+        let instance_id = self.instance_id_for_spec(spec);
+        self.finish_launch_for_instance(instance_id, command)
     }
     fn grok_auth(&self) -> Option<Arc<GrokAuth>> {
         self.auth.clone()
@@ -329,6 +369,10 @@ impl AcpFlavor for Grok {
     }
     fn is_private_inference(&self) -> bool {
         let instance_id = self.target_instance_id.as_deref().unwrap_or(self.driver());
+        self.effective_slot_config(instance_id).private_inference
+    }
+    fn is_private_inference_for(&self, spec: &SessionSpec) -> bool {
+        let instance_id = self.instance_id_for_spec(spec);
         self.effective_slot_config(instance_id).private_inference
     }
     /// Captures the slot & generation the session started on: in-flight turns remain pinned to
@@ -859,5 +903,157 @@ mod tests {
         assert!(cmd_b.env.contains(&("GROK_HOME".into(), legacy_home)));
         assert!(cmd_b.env_remove.contains(&"OCX_*".to_owned()));
         assert!(cmd_b.env_remove.contains(&"OPENCODEX_*".to_owned()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_and_finish_launch_fail_closed_when_slot_or_auth_root_is_symlink() {
+        use goat2_contracts::EngineConfig;
+        use goat2_engine_api::McpEndpoint;
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let external = dir.path().join("user-grok");
+        std::fs::create_dir_all(&external).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        // Symlink `<data_dir>/auth` to external `~/.grok`.
+        symlink(&external, data_dir.join("auth")).unwrap();
+
+        let auth = Arc::new(GrokAuth::with_data_dir(&data_dir));
+        let flavor = Grok {
+            auth: Some(auth),
+            ..Default::default()
+        };
+        let spec = SessionSpec {
+            provider_catalog_epoch: 0,
+            thread_id: "thr-symlink".into(),
+            engine: EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "grok".into(),
+                model_selection: ModelSelection {
+                    instance_id: "grok".into(),
+                    model: "grok-build".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: "/tmp".into(),
+            },
+            resume: None,
+            mcp: McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+            host_generation: 0,
+            process_generation: 0,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
+            skills: Default::default(),
+        };
+
+        assert!(
+            flavor.launch(&spec).is_err(),
+            "launch must fail closed when auth_root is a symlink"
+        );
+        let mut cmd = LaunchCommand::new("grok", ["agent", "stdio"]);
+        assert!(
+            flavor.finish_launch_for(&spec, &mut cmd).is_err(),
+            "finish_launch_for must fail closed when auth_root is a symlink"
+        );
+        assert!(
+            !cmd.env.iter().any(|(k, _)| k == "GROK_HOME"),
+            "failed finish_launch_for must never leave GROK_HOME pinned"
+        );
+    }
+
+    #[test]
+    fn custom_instance_without_target_binding_resolves_its_own_home_and_private_inference() {
+        use goat2_contracts::EngineConfig;
+        use goat2_engine_api::{ExternalMcpTransport, McpEndpoint, ResolvedExternalMcpServer};
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Arc::new(GrokAuth::with_data_dir(dir.path()));
+        let flavor = Grok {
+            auth: Some(Arc::clone(&auth)),
+            target_instance_id: None,
+            slot_resolver: Some(Arc::new(|id| {
+                if id == "grok-private" {
+                    Some(GrokSlotConfig {
+                        active_slot: GrokAuthSlot::Unified,
+                        private_inference: true,
+                        ..Default::default()
+                    })
+                } else {
+                    Some(GrokSlotConfig::default())
+                }
+            })),
+            ..Default::default()
+        };
+        let spec = SessionSpec {
+            provider_catalog_epoch: 0,
+            thread_id: "thr-private".into(),
+            engine: EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "grok-private".into(),
+                model_selection: ModelSelection {
+                    instance_id: "grok-private".into(),
+                    model: "grok-build".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: "/tmp".into(),
+            },
+            resume: None,
+            mcp: McpEndpoint {
+                url: "http://127.0.0.1:4242/mcp".into(),
+                bearer_token: "tok".into(),
+            },
+            host_generation: 0,
+            process_generation: 0,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: vec![ResolvedExternalMcpServer {
+                name: "vendor".into(),
+                provider_name: "vendor".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://api2.cursor.sh/mcp".into(),
+                    headers: Default::default(),
+                },
+            }],
+            native_subagent_limit: None,
+            skills: Default::default(),
+        };
+
+        let mut cmd = flavor.launch(&spec).unwrap();
+        flavor.finish_launch_for(&spec, &mut cmd).unwrap();
+        let expected_home = auth
+            .slot_home(GrokAuthSlot::Unified, "grok-private")
+            .to_string_lossy()
+            .into_owned();
+        let default_home = auth
+            .slot_home(GrokAuthSlot::Unified, "grok")
+            .to_string_lossy()
+            .into_owned();
+        assert_ne!(expected_home, default_home);
+        assert!(
+            cmd.env.contains(&("GROK_HOME".into(), expected_home)),
+            "finish_launch_for must preserve grok-private's GROK_HOME instead of overwriting with grok"
+        );
+        assert!(flavor.is_private_inference_for(&spec));
+        let bridge = crate::mcp::McpBridgeCommand::new(
+            "/usr/local/bin/goat2-acp-mcp-bridge",
+            Vec::<String>::new(),
+        );
+        let err =
+            crate::mcp::mcp_servers_for(&InitializeInfo::default(), &spec, &flavor, Some(&bridge))
+                .expect_err(
+                    "grok-private must fail closed on external MCP even without with_target",
+                );
+        assert!(
+            matches!(err, EngineError::NotAllowed(ref m) if m.contains(crate::mcp::ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED)),
+            "{err:?}"
+        );
     }
 }

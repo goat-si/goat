@@ -7,7 +7,7 @@
 //! - Slot B (`legacy-sub`, toggled ON by "Use legacy Grok subscription"):
 //!   `<data_dir>/auth/grok-legacy-sub/` with isolated keychain/store namespace
 //!   `goat2.provider.grok.legacy-sub.v1` for legacy xAI Grok subscription login via official
-//!   `grok login` (with optional binary pin override for `grok 1.0.92 [stable]`).
+//!   `grok login` (with optional binary pin override for `grok 1.0.96 [stable]` if needed).
 //! - Zero shared-refresh / zero collision with `ocx` and terminal `~/.grok`: GOAT 2 NEVER
 //!   reads/writes/refreshes `~/.grok/auth.json`, `~/.grok/config.toml` (`# >>> opencodex managed
 //!   block >>>`), `~/.opencodex/*`, or `opencodex.*` keychains.
@@ -114,7 +114,7 @@ impl GrokAuthSlot {
 pub struct GrokSlotConfig {
     pub active_slot: GrokAuthSlot,
     /// Optional binary override used when `active_slot == GrokAuthSlot::LegacySub`
-    /// (e.g. pinned `grok 1.0.92 [stable]`).
+    /// (e.g. pinned `grok 1.0.96 [stable]`).
     pub legacy_binary_path: Option<PathBuf>,
     /// When true, Private Inference / Bedrock mode is active and external-vendor MCP servers
     /// are fail-closed rejected.
@@ -232,6 +232,44 @@ impl GrokSlotStore {
         self.slot_home(slot, instance_id).join(SLOT_RECORD_FILE)
     }
 
+    fn slot_ancestors(&self, slot: GrokAuthSlot, instance_id: &str) -> Vec<PathBuf> {
+        let slot_root = self.auth_root.join(slot.dir_name());
+        let leaf = self.slot_home(slot, instance_id);
+        let mut out = vec![self.auth_root.clone(), slot_root.clone()];
+        if leaf != slot_root {
+            out.push(leaf);
+        }
+        out
+    }
+
+    /// Verify that EVERY directory ancestor (`auth_root`, `slot_root`, and `slot_home`) is a real
+    /// non-symlink directory (or absent when `require_exist == false`). Prevents symlink traversal
+    /// on both default (`"grok"`) and non-default (`"grok-2"`) instances.
+    pub fn verify_ancestors_no_symlink(
+        &self,
+        slot: GrokAuthSlot,
+        instance_id: &str,
+        require_exist: bool,
+    ) -> std::io::Result<()> {
+        for dir in self.slot_ancestors(slot, instance_id) {
+            match std::fs::symlink_metadata(&dir) {
+                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                    return Err(std::io::Error::other(
+                        "Grok auth slot directory ancestor must be a real directory, not a symlink",
+                    ));
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    if require_exist {
+                        return Err(err);
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+
     /// Ensure the slot's isolated `GROK_HOME` directory exists with mode `0700` on Unix.
     /// Rejects symlinks at `auth_root`, the slot base dir, or the leaf dir so credentials can
     /// never be redirected into `~/.grok` or `~/.opencodex`.
@@ -240,6 +278,7 @@ impl GrokSlotStore {
         slot: GrokAuthSlot,
         instance_id: &str,
     ) -> std::io::Result<PathBuf> {
+        self.verify_ancestors_no_symlink(slot, instance_id, false)?;
         create_private_dir(&self.auth_root)?;
         let slot_root = self.auth_root.join(slot.dir_name());
         create_private_dir(&slot_root)?;
@@ -247,6 +286,7 @@ impl GrokSlotStore {
         if dir != slot_root {
             create_private_dir(&dir)?;
         }
+        self.verify_ancestors_no_symlink(slot, instance_id, true)?;
         Ok(dir)
     }
 
@@ -275,22 +315,24 @@ impl GrokSlotStore {
     }
 
     /// Remove persisted sign-in artifacts for ONE slot only (leaving the other slot intact).
-    /// Refuses to follow symlinks on the slot directory.
+    /// Refuses to follow symlinks on ANY ancestor (`auth_root`, `slot_root`, `slot_home`) or file.
     pub fn clear_slot(&self, slot: GrokAuthSlot, instance_id: &str) -> std::io::Result<()> {
-        let home = self.slot_home(slot, instance_id);
-        if let Ok(meta) = std::fs::symlink_metadata(&home)
-            && (meta.file_type().is_symlink() || !meta.is_dir())
-        {
-            return Err(std::io::Error::other(
-                "Grok auth slot directory must be a real directory, not a symlink",
-            ));
-        }
+        self.verify_ancestors_no_symlink(slot, instance_id, false)?;
         for path in [
             self.slot_record_path(slot, instance_id),
             self.slot_auth_path(slot, instance_id),
         ] {
-            match std::fs::remove_file(&path) {
-                Ok(()) => {}
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(std::io::Error::other(
+                        "Grok auth slot artifact must not be a symlink",
+                    ));
+                }
+                Ok(_) => match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                },
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => return Err(err),
             }
@@ -299,13 +341,13 @@ impl GrokSlotStore {
     }
 
     /// Read-only inspection of one isolated slot's sign-in status. Never refreshes tokens and
-    /// never reads `~/.grok` or `~/.opencodex` (symlinks are ignored).
+    /// never reads `~/.grok` or `~/.opencodex` (symlinks at any ancestor or leaf are ignored).
     pub fn slot_status(&self, slot: GrokAuthSlot, instance_id: &str) -> SlotAuthStatus {
         let grok_home = self.slot_home(slot, instance_id);
         let auth_path = self.slot_auth_path(slot, instance_id);
-        let home_is_real = std::fs::symlink_metadata(&grok_home)
-            .ok()
-            .is_some_and(|m| !m.file_type().is_symlink() && m.is_dir());
+        let home_is_real = self
+            .verify_ancestors_no_symlink(slot, instance_id, true)
+            .is_ok();
         let record_path = self.slot_record_path(slot, instance_id);
         let record = if home_is_real
             && std::fs::symlink_metadata(&record_path)
@@ -518,6 +560,10 @@ pub fn probe_running_ocx(opencodex_home: Option<&Path>) -> Option<OcxRuntimeStat
         Some(path) => path.to_path_buf(),
         None => resolve_default_opencodex_home()?,
     };
+    let dir_meta = std::fs::symlink_metadata(&dir).ok()?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return None;
+    }
     let runtime_port_path = dir.join("runtime-port.json");
     let meta = std::fs::symlink_metadata(&runtime_port_path).ok()?;
     if !meta.file_type().is_file() || meta.len() > 8 * 1024 {
@@ -862,6 +908,47 @@ mod tests {
         assert!(
             !store.slot_status(GrokAuthSlot::LegacySub, "grok").signed_in,
             "symlinked auth.json must be ignored"
+        );
+
+        // Parent-symlink traversal check for non-default instance (`"grok-2"`):
+        // `<data_dir>/auth/grok-unified` is a symlink to `external_grok`, so a nested
+        // `<sha256("grok-2")>/auth.json` inside `external_grok` must NEVER be read or deleted!
+        let hash_of_grok_2: String = Sha256::digest(b"grok-2")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let nested_external = external_grok.join(&hash_of_grok_2);
+        std::fs::create_dir_all(&nested_external).unwrap();
+        let sentinel = nested_external.join("auth.json");
+        std::fs::write(&sentinel, r#"{"access_token":"outside-tok"}"#).unwrap();
+
+        assert!(
+            !store.slot_status(GrokAuthSlot::Unified, "grok-2").signed_in,
+            "symlinked slot_root must block slot_status on non-default instance"
+        );
+        assert!(
+            store.clear_slot(GrokAuthSlot::Unified, "grok-2").is_err(),
+            "symlinked slot_root must fail closed in clear_slot"
+        );
+        assert!(
+            sentinel.exists(),
+            "clear_slot must never delete files through a symlinked ancestor"
+        );
+
+        // Symlinked $OPENCODEX_HOME dir must be ignored by probe_running_ocx.
+        let real_ocx = root.path().join("real-ocx");
+        std::fs::create_dir_all(&real_ocx).unwrap();
+        std::fs::write(
+            real_ocx.join("runtime-port.json"),
+            r#"{"port":10100,"host":"127.0.0.1"}"#,
+        )
+        .unwrap();
+        let link_ocx = root.path().join("link-ocx");
+        symlink(&real_ocx, &link_ocx).unwrap();
+        assert_eq!(
+            probe_running_ocx(Some(&link_ocx)),
+            None,
+            "symlinked OPENCODEX_HOME must be ignored"
         );
     }
 }
