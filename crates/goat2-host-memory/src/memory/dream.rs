@@ -49,6 +49,9 @@ const DREAM_PENDING_L1_REL_PATH: &str = ".dream/pending_l1_approval.json";
 const WATERMARK_SCHEMA_VERSION: u32 = 1;
 const CURSOR_SCHEMA_VERSION: u32 = 1;
 const MAX_CANDIDATE_CHARS: usize = 400;
+/// On-disk maintenance threshold, independent of the smaller prompt slot budget.
+pub const L1_MAX_CHARS: usize = 12_000;
+pub const L1_DEMOTION_TARGET_CHARS: usize = 10_800;
 pub const CONTRADICTION_SHARE_MAX: f64 = 0.20;
 pub const MIN_ENTRIES_FOR_CONTRADICTION_CAP: usize = 5;
 
@@ -1886,12 +1889,162 @@ struct MaintenanceOutcome {
     bounded: bool,
 }
 
+/// Copy verified facts to L2 first; an interrupted or refused L1 edit can only leave duplicates.
+async fn demote_oversized_l1(service: &MemoryService, dry_run: bool) -> Result<(), MemoryError> {
+    let doc = match service.read_file("MEMORY.md".to_owned(), false).await {
+        Ok(doc) => doc,
+        Err(MemoryError::NotFound { .. }) => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if doc.content.chars().count() <= L1_MAX_CHARS {
+        return Ok(());
+    }
+    let items = parse_file_items(&doc.content);
+    let mut history = false;
+    let mut candidates = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        if let FileItem::RawLine(line) = item
+            && line.trim().starts_with("## ")
+        {
+            history = line.trim() == "## History";
+        }
+        if let FileItem::Bullet(b) = item
+            && !history
+            && b.owned_by_dream
+            && !b.pinned
+            && let Some(date) = b.dream_date
+        {
+            candidates.push((date, idx));
+        }
+    }
+    candidates.sort_unstable();
+    let mut keep = vec![true; items.len()];
+    let mut moved = Vec::new();
+    for (_, idx) in candidates {
+        let remaining = render_filtered_items(&items, &keep);
+        if remaining.chars().count() <= L1_DEMOTION_TARGET_CHARS
+            && remaining.len() <= goat2_contracts::limits::MEMORY_L1_FILE_MAX_BYTES
+        {
+            break;
+        }
+        keep[idx] = false;
+        if let FileItem::Bullet(b) = &items[idx] {
+            moved.push(b.clone());
+        }
+    }
+    if moved.is_empty() || dry_run {
+        return Ok(());
+    }
+    let mut groups: BTreeMap<String, Vec<ParsedBullet>> = BTreeMap::new();
+    for bullet in moved {
+        // L1 carries no project key; reuse the normal no-project topic routing.
+        let entry = CollectedEpisodicEntry {
+            entry_id: String::new(),
+            provenance: EpisodicProvenance::User,
+            observed_date: String::new(),
+            scope: "shared".into(),
+            project_key: None,
+            thread_id: None,
+            bullets: vec![bullet.clean_text.clone()],
+        };
+        groups
+            .entry(topic_path_for_episodic(&entry))
+            .or_default()
+            .push(bullet);
+    }
+    for (target, bullets) in groups {
+        let (mut l2, revision) = match service.read_file(target.clone(), false).await {
+            Ok(existing) => (existing.content, Some(existing.revision)),
+            Err(MemoryError::NotFound { .. }) => (String::new(), None),
+            Err(err) => return Err(err),
+        };
+        let mut in_history = false;
+        let mut existing_history = String::new();
+        for line in l2.lines() {
+            if line.trim().starts_with("## ") {
+                in_history = line.trim() == "## History";
+                continue;
+            }
+            if in_history {
+                existing_history.push_str(line);
+                existing_history.push('\n');
+            }
+        }
+        let mut blocks = String::new();
+        for bullet in bullets {
+            let block = render_file_items(&[FileItem::Bullet(bullet)]);
+            let marker = format!("<!-- demoted:{} -->", sha256_str_hex(&block));
+            let complete = format!("{marker}\n{block}");
+            if !existing_history.contains(&complete) && !blocks.contains(&complete) {
+                blocks.push_str(&marker);
+                blocks.push('\n');
+                blocks.push_str(&block);
+                if !blocks.ends_with('\n') {
+                    blocks.push('\n');
+                }
+            }
+        }
+        if !blocks.is_empty() {
+            if let Some(start) = l2
+                .lines()
+                .scan(0usize, |offset, line| {
+                    let current = *offset;
+                    *offset += line.len() + 1;
+                    Some((current, line))
+                })
+                .find_map(|(i, line)| (line.trim() == "## History").then_some(i + line.len()))
+            {
+                let end = l2[start..]
+                    .lines()
+                    .scan(start, |offset, line| {
+                        let current = *offset;
+                        *offset += line.len() + 1;
+                        Some((current, line))
+                    })
+                    .find_map(|(i, line)| line.trim().starts_with("## ").then_some(i))
+                    .unwrap_or(l2.len());
+                l2.insert_str(end, &format!("\n{blocks}"));
+            } else {
+                if !l2.is_empty() && !l2.ends_with('\n') {
+                    l2.push('\n');
+                }
+                l2.push_str("\n## History\n");
+                l2.push_str(&blocks);
+            }
+            service
+                .write_file(EditRequest {
+                    path: target,
+                    content: l2,
+                    base_revision: revision,
+                    require_base_if_exists: true,
+                    allow_shrink: false,
+                    actor: DREAM_ACTOR.into(),
+                    source: Some("dream:demotion".into()),
+                })
+                .await?;
+        }
+    }
+    service
+        .write_file(EditRequest {
+            path: "MEMORY.md".into(),
+            content: render_filtered_items(&items, &keep),
+            base_revision: Some(doc.revision),
+            require_base_if_exists: true,
+            allow_shrink: true,
+            actor: DREAM_ACTOR.into(),
+            source: Some("dream:demotion".into()),
+        })
+        .await?;
+    Ok(())
+}
+
 async fn prune_and_decay_memory_files(
     service: &MemoryService,
     config: &DreamConfig,
     now: DateTime<Utc>,
 ) -> Result<MaintenanceOutcome, MemoryError> {
     let mut outcome = MaintenanceOutcome::default();
+    demote_oversized_l1(service, config.dry_run).await?;
     let entries = service.list_files(None, false).await?;
     let cutoff = now
         .date_naive()
@@ -4323,6 +4476,7 @@ impl MemoryDreamEngine {
         .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
 
         // ---- Stage 2: CONSOLIDATE ----
+        demote_oversized_l1(service, opts.dry_run).await?;
         self.stage_tx.send_replace(Some(DreamStage::Consolidate));
         if self.cancel_flag.load(Ordering::SeqCst) {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
@@ -6044,6 +6198,90 @@ mod tests {
     use chrono::TimeZone;
     use goat2_memory::ForgetRequest;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn l1_demotion_requires_the_fact_in_history_not_just_a_marker() {
+        let (_dir, svc, root) = open_test_service(true);
+        let mut original = String::from("## Current\n");
+        for i in 0..100 {
+            original.push_str(&format!("<!-- mem:z{i} provenance:dream_verified@2026-06-01 -->\n- Preserve unique item {i:03}: {}\n", "format carefully ".repeat(10)));
+        }
+        let bullet = extract_bullets(&original).remove(0);
+        let block = render_file_items(&[FileItem::Bullet(bullet)]);
+        let marker = format!("<!-- demoted:{} -->", sha256_str_hex(&block));
+        fs::create_dir_all(root.join("concepts")).unwrap();
+        fs::write(
+            root.join("concepts/general.md"),
+            format!("## History\n{marker}\n"),
+        )
+        .unwrap();
+        fs::write(root.join("MEMORY.md"), original).unwrap();
+        demote_oversized_l1(&svc, false).await.unwrap();
+        let history = svc
+            .read_file("concepts/general.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        assert!(history.contains("Preserve unique item 000"));
+    }
+
+    #[tokio::test]
+    async fn l1_demotion_routes_site_facts_to_site_history() {
+        let (_dir, svc, root) = open_test_service(true);
+        let fact = "Always use https://docs.example.org for reference manuals.";
+        let mut content = format!(
+            "## Current\n<!-- mem:site provenance:dream_verified@2026-06-01 -->\n- {fact}\n"
+        );
+        for i in 0..100 {
+            content.push_str(&format!(
+                "<!-- mem:x{i} provenance:dream_verified@2026-06-14 -->\n- Retain item {i}: {}\n",
+                "careful formatting ".repeat(8)
+            ));
+        }
+        fs::write(root.join("MEMORY.md"), content).unwrap();
+        demote_oversized_l1(&svc, false).await.unwrap();
+        let path = format!("sites/{}.md", sanitize_slug(&extract_subject(fact)));
+        let history = svc.read_file(path, false).await.unwrap().content;
+        assert!(history.contains("## History"));
+        assert!(history.contains(fact));
+    }
+
+    #[tokio::test]
+    async fn oversized_l1_demotes_oldest_facts_without_losing_pins() {
+        let (_dir, svc, root) = open_test_service(true);
+        let mut original = String::from(
+            "## Current\n<!-- mem:pin provenance:dream_verified_pinned@2026-06-01 -->\n- [pinned] Always keep this preference.\n",
+        );
+        for i in 0..100 {
+            original.push_str(&format!("<!-- mem:item{i} provenance:dream_verified@2026-06-{:02} -->\n- Retain preference item {i:03}: {}\n", 1 + i % 14, "use consistent formatting ".repeat(5)));
+        }
+        fs::write(root.join("MEMORY.md"), &original).unwrap();
+        prune_and_decay_memory_files(&svc, &DreamConfig::default(), test_now())
+            .await
+            .unwrap();
+        let current = svc
+            .read_file("MEMORY.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        let history = svc
+            .read_file("concepts/general.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        assert!(current.chars().count() <= L1_DEMOTION_TARGET_CHARS);
+        assert!(current.contains("[pinned] Always keep this preference."));
+        assert!(history.contains("## History"));
+        for i in 0..100 {
+            let needle = format!("Retain preference item {i:03}");
+            assert!(
+                current.contains(&needle) || history.contains(&needle),
+                "lost {i}"
+            );
+        }
+        assert!(history.contains("Retain preference item 000"));
+        assert!(!history.contains("[pinned]"));
+    }
 
     #[test]
     fn maintenance_never_deduplicates_fact_comment_pins() {
