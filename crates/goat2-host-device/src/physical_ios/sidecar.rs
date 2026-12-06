@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -34,6 +34,41 @@ pub const EMBEDDED_BRIDGE_SCRIPT: &str = include_str!("bridge_script.py");
 pub const MIN_PYTHON_MINOR: u32 = 10;
 pub const SIDECAR_READY_MAX_BYTES: usize = 4096;
 pub const SIDECAR_READY_TIMEOUT: Duration = Duration::from_secs(15);
+pub const SIDECAR_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+pub const SIDECAR_VENV_TIMEOUT: Duration = Duration::from_secs(60);
+pub const SIDECAR_PIP_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+pub const MAX_WIFI_HOSTS: usize = 256;
+
+#[derive(Default)]
+pub(crate) struct BoundedWifiHosts {
+    entries: HashMap<String, String>,
+    order: VecDeque<String>,
+}
+impl BoundedWifiHosts {
+    pub(crate) fn get(&self, udid: &str) -> Option<String> {
+        self.entries.get(udid).cloned()
+    }
+    pub(crate) fn insert(&mut self, udid: String, host: String) {
+        if self.entries.contains_key(&udid) {
+            self.order.retain(|existing| existing != &udid);
+        } else {
+            while self.entries.len() >= MAX_WIFI_HOSTS {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.entries.remove(&oldest);
+                } else {
+                    self.entries.clear();
+                    break;
+                }
+            }
+        }
+        self.order.push_back(udid.clone());
+        self.entries.insert(udid, host);
+    }
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
 type SidecarResult<T> = Result<T, PhysicalIosError>;
 fn unavailable(message: &str) -> PhysicalIosError {
     PhysicalIosError::SidecarUnavailable(message.into())
@@ -209,7 +244,7 @@ pub struct SidecarBackend {
     stop_epoch: AtomicU64,
     block_sensitive_apps: AtomicBool,
     stop_tx: watch::Sender<u64>,
-    wifi_hosts: StdMutex<HashMap<String, String>>,
+    wifi_hosts: StdMutex<BoundedWifiHosts>,
     #[cfg(test)]
     pre_spawn_barrier: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
@@ -267,7 +302,7 @@ impl SidecarBackend {
             stop_epoch: AtomicU64::new(0),
             block_sensitive_apps: AtomicBool::new(false),
             stop_tx: watch::channel(0).0,
-            wifi_hosts: StdMutex::new(HashMap::new()),
+            wifi_hosts: StdMutex::new(BoundedWifiHosts::default()),
             #[cfg(test)]
             pre_spawn_barrier: None,
         })
@@ -281,8 +316,52 @@ impl SidecarBackend {
         self.pre_spawn_barrier = Some((entered, release));
         self
     }
+    #[cfg(test)]
+    pub(crate) fn set_wifi_host_for_test(&self, udid: &str, host: &str) {
+        self.set_wifi_host(udid.to_owned(), host.to_owned());
+    }
+    #[cfg(test)]
+    pub(crate) fn get_wifi_host_for_test(&self, udid: &str) -> Option<String> {
+        self.get_wifi_host(udid)
+    }
+    #[cfg(test)]
+    pub(crate) fn wifi_hosts_len_for_test(&self) -> usize {
+        self.wifi_hosts().len()
+    }
+    #[cfg(test)]
+    pub(crate) fn poison_wifi_hosts_for_test(&self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = self.wifi_hosts();
+            panic!("intentional mutex poison for test");
+        }));
+    }
+    #[cfg(test)]
+    pub(crate) fn starting_children_len_for_test(&self) -> usize {
+        self.gate().starting.len()
+    }
+    #[cfg(test)]
+    pub(crate) async fn run_install_cmd_for_test(
+        &self,
+        cmd: &mut Command,
+        timeout: Duration,
+        ready_file: Option<&Path>,
+    ) -> SidecarResult<std::process::ExitStatus> {
+        let mut rx = self.stop_tx.subscribe();
+        let epoch = *rx.borrow_and_update();
+        self.run_cancellable_inner(cmd, epoch, &mut rx, timeout, ready_file)
+            .await
+    }
     fn gate(&self) -> std::sync::MutexGuard<'_, SpawnGate> {
         self.spawn_gate.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn wifi_hosts(&self) -> std::sync::MutexGuard<'_, BoundedWifiHosts> {
+        self.wifi_hosts.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn get_wifi_host(&self, udid: &str) -> Option<String> {
+        self.wifi_hosts().get(udid)
+    }
+    fn set_wifi_host(&self, udid: String, host: String) {
+        self.wifi_hosts().insert(udid, host);
     }
     fn spawn_tracked(
         &self,
@@ -307,6 +386,18 @@ impl SidecarBackend {
         cmd: &mut Command,
         epoch: u64,
         rx: &mut watch::Receiver<u64>,
+        timeout: Duration,
+    ) -> SidecarResult<std::process::ExitStatus> {
+        self.run_cancellable_inner(cmd, epoch, rx, timeout, None)
+            .await
+    }
+    async fn run_cancellable_inner(
+        &self,
+        cmd: &mut Command,
+        epoch: u64,
+        rx: &mut watch::Receiver<u64>,
+        timeout: Duration,
+        ready_file: Option<&Path>,
     ) -> SidecarResult<std::process::ExitStatus> {
         goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
         cmd.stdin(Stdio::null())
@@ -314,6 +405,24 @@ impl SidecarBackend {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         let (id, _, _) = self.spawn_tracked(cmd, epoch, "Sidecar installer could not start")?;
+        if let Some(ready) = ready_file {
+            let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while !ready.exists() {
+                if tokio::time::Instant::now() >= ready_deadline {
+                    self.abort_starting(id).await;
+                    return Err(PhysicalIosError::Timeout);
+                }
+                tokio::select! {
+                    biased;
+                    _ = rx.changed() => {
+                        self.abort_starting(id).await;
+                        return Err(unavailable("Sidecar stopped during startup"));
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                }
+            }
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
         // Keep child in gate.starting until try_wait() confirms exit so seal_shutdown()
         // and stop_sidecar() can always kill/reap it independently of this task.
         loop {
@@ -337,7 +446,14 @@ impl SidecarBackend {
                 }
                 Ok(None) => tokio::select! {
                     biased;
-                    _ = rx.changed() => { self.abort_starting(id).await; return Err(unavailable("Sidecar stopped during startup")); }
+                    _ = rx.changed() => {
+                        self.abort_starting(id).await;
+                        return Err(unavailable("Sidecar stopped during startup"));
+                    }
+                    _ = tokio::time::sleep_until(deadline) => {
+                        self.abort_starting(id).await;
+                        return Err(PhysicalIosError::Timeout);
+                    }
                     _ = tokio::time::sleep(Duration::from_millis(10)) => {}
                 },
             }
@@ -348,8 +464,9 @@ impl SidecarBackend {
         cmd: &mut Command,
         epoch: u64,
         rx: &mut watch::Receiver<u64>,
+        timeout: Duration,
     ) -> SidecarResult<()> {
-        self.run_cancellable(cmd, epoch, rx)
+        self.run_cancellable(cmd, epoch, rx, timeout)
             .await?
             .success()
             .then_some(())
@@ -469,7 +586,9 @@ impl SidecarBackend {
                 "-c",
                 "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)",
             ]);
-            let status = self.run_cancellable(&mut check, start_epoch, rx).await;
+            let status = self
+                .run_cancellable(&mut check, start_epoch, rx, SIDECAR_PROBE_TIMEOUT)
+                .await;
             if *rx.borrow() != start_epoch {
                 return Err(unavailable("Sidecar stopped during startup"));
             }
@@ -483,12 +602,18 @@ impl SidecarBackend {
                 Command::new(python).args(["-m", "venv"]).arg(stage),
                 start_epoch,
                 rx,
+                SIDECAR_VENV_TIMEOUT,
             )
             .await?;
             false
         } else {
             let status = self
-                .run_cancellable(Command::new("uv").arg("--version"), start_epoch, rx)
+                .run_cancellable(
+                    Command::new("uv").arg("--version"),
+                    start_epoch,
+                    rx,
+                    SIDECAR_PROBE_TIMEOUT,
+                )
                 .await;
             if *rx.borrow() != start_epoch {
                 return Err(unavailable("Sidecar stopped during startup"));
@@ -502,6 +627,7 @@ impl SidecarBackend {
                     .arg(stage),
                 start_epoch,
                 rx,
+                SIDECAR_VENV_TIMEOUT,
             )
             .await?;
             true
@@ -520,7 +646,8 @@ impl SidecarBackend {
         if self.config.install_mjpeg_fallback {
             pip.arg(PYAV_PIN);
         }
-        self.execute(&mut pip, start_epoch, rx).await?;
+        self.execute(&mut pip, start_epoch, rx, SIDECAR_PIP_INSTALL_TIMEOUT)
+            .await?;
         fs::write(
             stage.join("manifest.json"),
             serde_json::to_vec(manifest)
@@ -685,7 +812,7 @@ impl SidecarBackend {
         if let Some(udid) = path
             .strip_prefix("/devices/")
             .and_then(|rest| rest.split('/').next())
-            && let Some(host) = self.wifi_hosts.lock().unwrap().get(udid).cloned()
+            && let Some(host) = self.get_wifi_host(udid)
         {
             req = req.header("x-goat-wifi-host", host);
         }
@@ -792,7 +919,7 @@ impl SidecarBackend {
         let canonical = validate_udid(udid)?;
         let path = Self::device_path(&canonical, action)?;
         let (port, bearer_token) = self.ensure_running().await?;
-        let wifi_host = self.wifi_hosts.lock().unwrap().get(&canonical).cloned();
+        let wifi_host = self.get_wifi_host(&canonical);
         Ok(SidecarWsEndpoint {
             url: format!("ws://127.0.0.1:{port}{path}"),
             bearer_token,
@@ -857,10 +984,7 @@ impl PhysicalIosBackend for SidecarBackend {
             && let Some(addr) = wire.address.as_deref().or(validated.as_deref())
             && validate_lan_wifi_host(addr).is_ok()
         {
-            self.wifi_hosts
-                .lock()
-                .unwrap()
-                .insert(canonical, addr.to_owned());
+            self.set_wifi_host(canonical, addr.to_owned());
         }
         Ok(wire)
     }

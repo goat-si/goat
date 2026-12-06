@@ -1,6 +1,7 @@
 """Physical iOS bridge protocol primitives and loopback server."""
 import asyncio
 from collections import deque
+import contextlib
 import inspect
 import math
 import re
@@ -931,6 +932,12 @@ class CoreDeviceTransportAdapter:
         self._rsds = {}
         self._rsd_hosts = {}
         self._display_svcs = {}
+        self._display_locks = {}
+        self._stream_owner_locks = {}
+        self._active_streams = {}
+        self._stream_gen = 0
+        self._rtcp_rr_interval_secs = 1.0
+        self._stream_recv_poll_secs = 0.5
         self._hid_svcs = {}
         self._kbd_svcs = {}
         self._wifi_hosts = {}
@@ -946,6 +953,10 @@ class CoreDeviceTransportAdapter:
     def set_wifi_host(self, udid, wifi_host):
         udid = validate_udid(udid)
         validated = validate_lan_wifi_host(wifi_host)
+        if udid in self._wifi_hosts:
+            del self._wifi_hosts[udid]
+        elif len(self._wifi_hosts) >= 256:
+            self._wifi_hosts.pop(next(iter(self._wifi_hosts)), None)
         self._wifi_hosts[udid] = validated
         return validated
 
@@ -1787,23 +1798,56 @@ class CoreDeviceTransportAdapter:
             except Exception:
                 pass
 
-    async def stop_media_stream(self, udid, stop_all=True):
-        rsd = self._rsds.get(udid)
-        if rsd is None:
+    def _display_lock_for(self, udid):
+        return self._display_locks.setdefault(udid, asyncio.Lock())
+
+    def _stream_owner_lock_for(self, udid):
+        return self._stream_owner_locks.setdefault(udid, asyncio.Lock())
+
+    async def _close_display_service(self, svc, stop_all=True):
+        if svc is None:
             return
+        first_err = None
         try:
-            from pymobiledevice3.remote.core_device.display_service import DisplayService
-            svc = self._display_svcs.pop(udid, None)
-            if svc is not None:
-                await _maybe_await(svc.stop_media_stream(stop_all=stop_all))
-                if hasattr(svc, "__aexit__"):
-                    await svc.__aexit__(None, None, None)
-                else:
-                    await _close_if_present(svc)
-            else:
-                await _maybe_await(DisplayService.stop_all_streams(rsd))
+            await _maybe_await(svc.stop_media_stream(stop_all=stop_all))
         except Exception as exc:
-            raise BridgeError(502, "upstream_error", "Failed to stop media stream") from exc
+            first_err = exc
+        try:
+            if hasattr(svc, "__aexit__"):
+                await svc.__aexit__(None, None, None)
+            else:
+                await _close_if_present(svc)
+        except Exception as exc:
+            if first_err is None:
+                first_err = exc
+        if first_err is not None:
+            raise first_err
+
+    async def _preempt_active_stream_locked(self, udid, timeout=5.0):
+        prev = self._active_streams.get(udid)
+        if prev is None:
+            return None
+        prev["stop_event"].set()
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(prev["done_event"].wait(), timeout=timeout)
+        return prev
+
+    async def stop_media_stream(self, udid, stop_all=True):
+        async with self._stream_owner_lock_for(udid):
+            prev = await self._preempt_active_stream_locked(udid)
+            async with self._display_lock_for(udid):
+                svc = self._display_svcs.pop(udid, None)
+                rsd = self._rsds.get(udid)
+                if svc is None and rsd is None:
+                    return
+                try:
+                    if svc is not None:
+                        await self._close_display_service(svc, stop_all=stop_all)
+                    elif prev is None or not prev.get("stopped_cleanly"):
+                        from pymobiledevice3.remote.core_device.display_service import DisplayService
+                        await _maybe_await(DisplayService.stop_all_streams(rsd))
+                except Exception as exc:
+                    raise BridgeError(502, "upstream_error", "Failed to stop media stream") from exc
 
     async def start_video_stream(self, udid, ios_version=None):
         if ios_version is not None:
@@ -1812,26 +1856,34 @@ class CoreDeviceTransportAdapter:
             except ValueError as exc:
                 raise BridgeError(422, "unsupported_ios_version", str(exc)) from exc
         rsd = await self._ensure_rsd(udid)
-        try:
-            from pymobiledevice3.remote.core_device.display_service import (
-                DisplayService,
-                require_video_stream_support,
-            )
-            require_video_stream_support(rsd)
-            build_display_stream_options(None)
-            svc = DisplayService(rsd)
-            if hasattr(svc, "__aenter__"):
-                await svc.__aenter__()
-            elif hasattr(svc, "connect"):
-                await _maybe_await(svc.connect())
-            self._display_svcs[udid] = svc
-            return svc
-        except BridgeError:
-            raise
-        except Exception as exc:
-            if self._is_9022_error(exc):
-                raise BridgeError(409, "sensor_conflict_9022", "Device camera/media sensor is busy (error 9022); call stop-all-streams") from exc
-            raise BridgeError(502, "upstream_error", "Failed to start video stream") from exc
+        async with self._display_lock_for(udid):
+            old_svc = self._display_svcs.pop(udid, None)
+            if old_svc is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(
+                        self._close_display_service(old_svc, stop_all=True),
+                        timeout=5.0,
+                    )
+            try:
+                from pymobiledevice3.remote.core_device.display_service import (
+                    DisplayService,
+                    require_video_stream_support,
+                )
+                require_video_stream_support(rsd)
+                build_display_stream_options(None)
+                svc = DisplayService(rsd)
+                if hasattr(svc, "__aenter__"):
+                    await svc.__aenter__()
+                elif hasattr(svc, "connect"):
+                    await _maybe_await(svc.connect())
+                self._display_svcs[udid] = svc
+                return svc
+            except BridgeError:
+                raise
+            except Exception as exc:
+                if self._is_9022_error(exc):
+                    raise BridgeError(409, "sensor_conflict_9022", "Device camera/media sensor is busy (error 9022); call stop-all-streams") from exc
+                raise BridgeError(502, "upstream_error", "Failed to start video stream") from exc
 
     async def iter_stream_frames(self, udid, stream_fmt="hvcc", rtp_source=None):
         """Stream live HEVC frames via UDP RTP -> RFC 7798 depacketizer -> GHEV/MJPEG.
@@ -1903,32 +1955,50 @@ class CoreDeviceTransportAdapter:
         )
         transport = None
         rr_task = None
+        recv_task = None
+        stop_waiter = None
+        svc = None
+        stop_event = asyncio.Event()
+        done_event = asyncio.Event()
+        stream_entry = None
         try:
             from pymobiledevice3.remote.core_device.screen_stream import open_media_receiver
-            svc = await self.start_video_stream(udid)
-            try:
-                transport, receiver_ip = open_media_receiver(
-                    svc, (4 * 1024 * 1024, 1 * 1024 * 1024)
-                )
-                receiver_port = transport.port
-                answer = await _maybe_await(
-                    svc.start_video_stream(
-                        receiver_ip=receiver_ip,
-                        receiver_port=receiver_port,
-                        sender_ip=sender_ip,
-                        ltrp_enabled=False,
+            async with self._stream_owner_lock_for(udid):
+                await self._preempt_active_stream_locked(udid)
+                svc = await self.start_video_stream(udid)
+                try:
+                    transport, receiver_ip = open_media_receiver(
+                        svc, (4 * 1024 * 1024, 1 * 1024 * 1024)
                     )
-                )
-            except BridgeError:
-                raise
-            except Exception as exc:
-                if self._is_9022_error(exc):
-                    raise BridgeError(
-                        409,
-                        "sensor_conflict_9022",
-                        "Device camera/media sensor is busy (error 9022); call stop-all-streams",
-                    ) from exc
-                raise BridgeError(502, "upstream_error", "Failed to start video stream") from exc
+                    receiver_port = transport.port
+                    answer = await _maybe_await(
+                        svc.start_video_stream(
+                            receiver_ip=receiver_ip,
+                            receiver_port=receiver_port,
+                            sender_ip=sender_ip,
+                            ltrp_enabled=False,
+                        )
+                    )
+                except BridgeError:
+                    raise
+                except Exception as exc:
+                    if self._is_9022_error(exc):
+                        raise BridgeError(
+                            409,
+                            "sensor_conflict_9022",
+                            "Device camera/media sensor is busy (error 9022); call stop-all-streams",
+                        ) from exc
+                    raise BridgeError(502, "upstream_error", "Failed to start video stream") from exc
+                self._stream_gen += 1
+                stream_entry = {
+                    "gen": self._stream_gen,
+                    "stop_event": stop_event,
+                    "done_event": done_event,
+                    "svc": svc,
+                    "stopped_cleanly": False,
+                }
+                async with self._display_lock_for(udid):
+                    self._active_streams[udid] = stream_entry
             if isinstance(answer, dict):
                 conn = answer.get("connection")
                 stream_cfg = conn.get("streamConfig", {}) if isinstance(conn, dict) else {}
@@ -1941,16 +2011,36 @@ class CoreDeviceTransportAdapter:
                     remote_ssrc = int(stream_cfg["LocalSSRC"])
 
             async def _rtcp_rr_loop():
-                while True:
-                    await asyncio.sleep(1.0)
-                    target_ssrc = depacketizer.ssrc if depacketizer.ssrc is not None else remote_ssrc
-                    if rtcp_dest is not None and target_ssrc is not None:
-                        rr = build_rtcp_rr(local_ssrc, target_ssrc)
-                        await _maybe_await(transport.sendto(rr, rtcp_dest[0], rtcp_dest[1]))
+                try:
+                    while not stop_event.is_set():
+                        await asyncio.sleep(self._rtcp_rr_interval_secs)
+                        if stop_event.is_set():
+                            break
+                        target_ssrc = depacketizer.ssrc if depacketizer.ssrc is not None else remote_ssrc
+                        if rtcp_dest is not None and target_ssrc is not None:
+                            rr = build_rtcp_rr(local_ssrc, target_ssrc)
+                            await _maybe_await(transport.sendto(rr, rtcp_dest[0], rtcp_dest[1]))
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    return
 
             rr_task = asyncio.create_task(_rtcp_rr_loop())
-            while True:
-                pkt = await _maybe_await(transport.recv())
+            stop_waiter = asyncio.create_task(stop_event.wait())
+            while not stop_event.is_set():
+                if recv_task is None:
+                    recv_task = asyncio.ensure_future(_maybe_await(transport.recv()))
+                done, _ = await asyncio.wait(
+                    {recv_task, stop_waiter},
+                    timeout=self._stream_recv_poll_secs,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if stop_waiter in done or stop_event.is_set():
+                    break
+                if recv_task not in done:
+                    continue
+                pkt = recv_task.result()
+                recv_task = None
                 if not pkt:
                     break
                 try:
@@ -1961,22 +2051,69 @@ class CoreDeviceTransportAdapter:
                 if depacketizer.needs_pli and rtcp_dest is not None and target_ssrc is not None:
                     pli = rtcp_ctrl.pli(local_ssrc, target_ssrc)
                     if pli is not None:
-                        await _maybe_await(transport.sendto(pli, rtcp_dest[0], rtcp_dest[1]))
-                        depacketizer.needs_pli = False
+                        try:
+                            await _maybe_await(transport.sendto(pli, rtcp_dest[0], rtcp_dest[1]))
+                            depacketizer.needs_pli = False
+                        except Exception:
+                            pass
                 if au is not None:
                     frame = _encode_au(au[0], au[1])
                     if frame is not None:
                         yield frame
         finally:
-            if rr_task is not None:
-                rr_task.cancel()
+            stop_event.set()
+            for task in (recv_task, stop_waiter, rr_task):
+                if task is not None and not task.done():
+                    task.cancel()
+                if task is not None:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await task
             await _close_if_present(transport)
-            try:
-                await self.stop_media_stream(udid, stop_all=True)
-            except Exception:
-                pass
+            if svc is not None:
+                stopped_cleanly = False
+                try:
+                    async with self._display_lock_for(udid):
+                        if self._display_svcs.get(udid) is svc:
+                            self._display_svcs.pop(udid, None)
+                            await asyncio.wait_for(
+                                self._close_display_service(svc, stop_all=True),
+                                timeout=5.0,
+                            )
+                            stopped_cleanly = True
+                        if (
+                            stream_entry is not None
+                            and self._active_streams.get(udid) is stream_entry
+                        ):
+                            self._active_streams.pop(udid, None)
+                except Exception:
+                    async with self._display_lock_for(udid):
+                        if (
+                            stream_entry is not None
+                            and self._active_streams.get(udid) is stream_entry
+                        ):
+                            self._active_streams.pop(udid, None)
+                if stream_entry is not None:
+                    stream_entry["stopped_cleanly"] = stopped_cleanly
+            elif stream_entry is not None:
+                async with self._display_lock_for(udid):
+                    if self._active_streams.get(udid) is stream_entry:
+                        self._active_streams.pop(udid, None)
+            done_event.set()
 
     async def close_tunnel(self, udid):
+        prev = self._active_streams.get(udid)
+        if prev is not None:
+            prev["stop_event"].set()
+            with contextlib.suppress(asyncio.TimeoutError, Exception):
+                await asyncio.wait_for(prev["done_event"].wait(), timeout=3.0)
+        async with self._display_lock_for(udid):
+            svc = self._display_svcs.pop(udid, None)
+            if svc is not None:
+                with contextlib.suppress(asyncio.TimeoutError, Exception):
+                    await asyncio.wait_for(
+                        self._close_display_service(svc, stop_all=True),
+                        timeout=3.0,
+                    )
         await self.release_hid(udid)
         self._rsd_hosts.pop(udid, None)
         rsd = self._rsds.pop(udid, None)
@@ -2404,22 +2541,76 @@ class BridgeServer:
         if action == "stream.hevc":
             stream_fmt = query_map.get("format", "hvcc").lower()
             adapter = self.manager.transport_adapter
+            write_lock = asyncio.Lock()
+            client_closed = asyncio.Event()
+
+            async def _safe_ws_write(opcode, payload=b""):
+                async with write_lock:
+                    await _ws_write_frame(writer, opcode, payload)
+
+            async def _stream_loop():
+                gen = adapter.iter_stream_frames(udid, stream_fmt)
+                try:
+                    async for frame in gen:
+                        await _safe_ws_write(0x02, frame)
+                finally:
+                    with contextlib.suppress(Exception):
+                        await gen.aclose()
+
+            stream_task = asyncio.create_task(_stream_loop())
+
+            async def _close_watch():
+                try:
+                    while True:
+                        opcode, payload = await _ws_read_frame(reader)
+                        if opcode == 0x08:
+                            client_closed.set()
+                            with contextlib.suppress(ConnectionError, OSError):
+                                await _safe_ws_write(0x08, struct.pack("!H", 1000))
+                            break
+                        if opcode == 0x09:
+                            with contextlib.suppress(ConnectionError, OSError):
+                                await _safe_ws_write(0x0A, payload[:125])
+                except (asyncio.IncompleteReadError, ConnectionError, OSError, ValueError):
+                    client_closed.set()
+                finally:
+                    if not stream_task.done():
+                        stream_task.cancel()
+
+            watch_task = asyncio.create_task(_close_watch())
             try:
-                async for frame in adapter.iter_stream_frames(udid, stream_fmt):
-                    await _ws_write_frame(writer, 0x02, frame)
+                await stream_task
+            except asyncio.CancelledError:
+                if not client_closed.is_set():
+                    raise
             except BridgeError as exc:
-                await _ws_write_frame(
-                    writer,
-                    0x01,
-                    json.dumps({"ok": False, "code": exc.code, "message": exc.message}).encode(),
-                )
+                if not client_closed.is_set():
+                    with contextlib.suppress(ConnectionError, OSError):
+                        await _safe_ws_write(
+                            0x01,
+                            json.dumps({"ok": False, "code": exc.code, "message": exc.message}).encode(),
+                        )
+            except (ConnectionError, OSError):
+                client_closed.set()
             except Exception:
-                await _ws_write_frame(
-                    writer,
-                    0x01,
-                    json.dumps({"ok": False, "code": "upstream_error", "message": "Stream failed"}).encode(),
-                )
-            await _ws_write_frame(writer, 0x08, struct.pack("!H", 1000))
+                if not client_closed.is_set():
+                    with contextlib.suppress(ConnectionError, OSError):
+                        await _safe_ws_write(
+                            0x01,
+                            json.dumps({"ok": False, "code": "upstream_error", "message": "Stream failed"}).encode(),
+                        )
+            finally:
+                if not watch_task.done():
+                    watch_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await watch_task
+                if not stream_task.done():
+                    stream_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await stream_task
+            if not client_closed.is_set():
+                with contextlib.suppress(ConnectionError, OSError):
+                    await _safe_ws_write(0x08, struct.pack("!H", 1000))
         elif action == "input":
             while True:
                 try:
