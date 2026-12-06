@@ -9,6 +9,7 @@ pub enum CredError {
     InvalidToken,
     InvalidAccount,
     NodeMismatch,
+    AccountMismatch,
 }
 impl std::fmt::Display for CredError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -18,6 +19,7 @@ impl std::fmt::Display for CredError {
             Self::InvalidToken => "invalid entitlement token",
             Self::InvalidAccount => "invalid account identifier",
             Self::NodeMismatch => "identity does not match entitlement",
+            Self::AccountMismatch => "account does not match entitlement",
         })
     }
 }
@@ -95,6 +97,9 @@ pub fn load(pen_home: &Path, account_override: Option<&str>) -> Result<PushCrede
     if claims.node_id != node_id(&signer.public_key()) {
         return Err(CredError::NodeMismatch);
     }
+    if account_override.is_some_and(|account| account != claims.account_id) {
+        return Err(CredError::AccountMismatch);
+    }
     let account_id = account_override.unwrap_or(&claims.account_id);
     if !valid_account(account_id) {
         return Err(CredError::InvalidAccount);
@@ -130,6 +135,19 @@ mod tests {
         assert!(!debug.contains(&c.token));
         assert!(!debug.contains("privateaccount"));
         assert!(!format!("{}", CredError::InvalidAccount).contains("privateaccount"));
+    }
+    #[test]
+    fn override_must_match_token_account() {
+        let node = node_id(&SeedSigner::new(&[7; 32]).public_key());
+        let d = setup("account", &node);
+        assert!(matches!(
+            load(d.path(), Some("other")),
+            Err(CredError::AccountMismatch)
+        ));
+        assert_eq!(
+            load(d.path(), Some("account")).unwrap().account_id,
+            "account"
+        );
     }
     #[test]
     fn failures() {

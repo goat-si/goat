@@ -24,11 +24,19 @@ pub fn validate_base_url(s: &str) -> Option<String> {
     }
     Some(s.strip_suffix('/').unwrap_or(s).to_owned())
 }
-#[derive(Debug)]
 pub struct PushRelayConfig {
     pub base_url: String,
     pub account_override: Option<String>,
     pub suppress_window: Duration,
+}
+impl std::fmt::Debug for PushRelayConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushRelayConfig")
+            .field("base_url", &self.base_url)
+            .field("account_override_set", &self.account_override.is_some())
+            .field("suppress_window", &self.suppress_window)
+            .finish()
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +62,17 @@ impl PushRelayConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn debug_redacts_account_override() {
+        let c = PushRelayConfig {
+            base_url: "https://example.com".into(),
+            account_override: Some("privateaccount".into()),
+            suppress_window: Duration::ZERO,
+        };
+        let debug = format!("{c:?}");
+        assert!(!debug.contains("privateaccount"));
+        assert!(debug.contains("true"));
+    }
     #[test]
     fn urls() {
         for s in [
