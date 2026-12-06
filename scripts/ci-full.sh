@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Dispatch the full CI suite (ci.yml lane=full, or one narrower lane) on an exact goat2 commit.
 #
-# usage: scripts/ci-full.sh [<sha>|<ref>] [--lane full|rust|web|mobile|pen|login|mesh[,lane...]]
+# usage: scripts/ci-full.sh [<sha>|<ref>] [--lane full|rust|web|render|mobile|pen|login|mesh[,lane...]]
 #   default commit: origin/goat2 after a fetch.
 #
 # Push runs on goat2 carry only the fast checks; a release needs a green lane=full run on its exact SHA
@@ -25,7 +25,7 @@ done
 case "$lane" in ''|,*|*,|*,,*) echo "ci-full: invalid lane list '$lane'" >&2; exit 2 ;; esac
 IFS=, read -r -a lanes <<< "$lane"
 for item in "${lanes[@]}"; do
-  case "$item" in full|rust|web|mobile|pen|login|mesh) ;; *) echo "ci-full: unknown lane '$item'" >&2; exit 2 ;; esac
+  case "$item" in full|rust|web|render|mobile|pen|login|mesh) ;; *) echo "ci-full: unknown lane '$item'" >&2; exit 2 ;; esac
 done
 
 git fetch -q origin goat2
