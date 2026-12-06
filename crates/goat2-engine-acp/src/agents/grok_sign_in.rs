@@ -15,7 +15,7 @@ use goat2_contracts::{
     ProviderAuthResponse, ProviderAuthState, ProviderCredentialField, ProviderSetup,
 };
 use goat2_engine_api::{EngineError, ProviderTarget};
-use tokio::io::AsyncBufReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use tokio::sync::mpsc;
 
 use super::grok_auth::{GROK_API_KEY_ENV, GrokAuth, resolve_key};
@@ -380,6 +380,77 @@ fn truncate_utf8_bytes(s: &mut String, max_bytes: usize) {
     }
 }
 
+/// Read one line keeping at most `max_bytes` in memory, discarding any remaining bytes until `\n`
+/// (or EOF) without allocating past `max_bytes`. Returns `Ok(None)` at EOF.
+async fn read_capped_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    let mut saw_any = false;
+    let mut truncated = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if !saw_any {
+                return Ok(None);
+            }
+            break;
+        }
+        saw_any = true;
+        let newline = available.iter().position(|&b| b == b'\n');
+        let content = match newline {
+            Some(nl) => &available[..nl],
+            None => available,
+        };
+        if !truncated {
+            let remaining = max_bytes.saturating_sub(buf.len());
+            if content.len() <= remaining {
+                buf.extend_from_slice(content);
+            } else {
+                buf.extend_from_slice(&content[..remaining]);
+                truncated = true;
+            }
+        }
+        let consume_len = newline.map_or(available.len(), |nl| nl + 1);
+        reader.consume(consume_len);
+        if newline.is_some() {
+            break;
+        }
+    }
+    if !truncated && buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    let mut line = String::from_utf8_lossy(&buf).into_owned();
+    truncate_utf8_bytes(&mut line, max_bytes);
+    Ok(Some(line))
+}
+
+async fn drain_login_stream<R: tokio::io::AsyncRead + Unpin>(
+    stream: R,
+    tx: mpsc::UnboundedSender<String>,
+    max_lines: usize,
+    max_line_bytes: usize,
+) {
+    let mut reader = tokio::io::BufReader::new(stream);
+    let mut forwarded = 0usize;
+    while forwarded < max_lines {
+        match read_capped_line(&mut reader, max_line_bytes).await {
+            Ok(Some(line)) => {
+                forwarded += 1;
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+            Ok(None) | Err(_) => return,
+        }
+    }
+    // Always drain to EOF with a fixed 4 KiB buffer so a verbose `grok login` child never receives
+    // SIGPIPE and unbounded no-newline output cannot grow memory.
+    let mut discard = [0u8; 4096];
+    while matches!(reader.read(&mut discard).await, Ok(n) if n > 0) {}
+}
+
 async fn run_official_grok_login_with_timeout(
     program: &Path,
     env: &BTreeMap<String, String>,
@@ -397,8 +468,11 @@ async fn run_official_grok_login_with_timeout(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = crate::process::spawn_retrying_text_busy(&mut cmd)
         .map_err(|_| "Could not start `grok login`.".to_owned())?;
+    let mut group = crate::probe::support::GroupGuard::new(child.id());
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
@@ -406,33 +480,21 @@ async fn run_official_grok_login_with_timeout(
     const MAX_LOGIN_LINE_BYTES: usize = 4096;
     if let Some(out) = stdout {
         let tx = line_tx.clone();
-        tokio::spawn(async move {
-            let mut lines = tokio::io::BufReader::new(out).lines();
-            let mut forwarded = 0usize;
-            // Always drain to EOF so a verbose `grok login` child never receives SIGPIPE;
-            // cap forwarded lines & line byte length to bound memory.
-            while let Ok(Some(mut line)) = lines.next_line().await {
-                if forwarded < MAX_LOGIN_OUTPUT_LINES {
-                    forwarded += 1;
-                    truncate_utf8_bytes(&mut line, MAX_LOGIN_LINE_BYTES);
-                    let _ = tx.send(line);
-                }
-            }
-        });
+        tokio::spawn(drain_login_stream(
+            out,
+            tx,
+            MAX_LOGIN_OUTPUT_LINES,
+            MAX_LOGIN_LINE_BYTES,
+        ));
     }
     if let Some(err) = stderr {
         let tx = line_tx.clone();
-        tokio::spawn(async move {
-            let mut lines = tokio::io::BufReader::new(err).lines();
-            let mut forwarded = 0usize;
-            while let Ok(Some(mut line)) = lines.next_line().await {
-                if forwarded < MAX_LOGIN_OUTPUT_LINES {
-                    forwarded += 1;
-                    truncate_utf8_bytes(&mut line, MAX_LOGIN_LINE_BYTES);
-                    let _ = tx.send(line);
-                }
-            }
-        });
+        tokio::spawn(drain_login_stream(
+            err,
+            tx,
+            MAX_LOGIN_OUTPUT_LINES,
+            MAX_LOGIN_LINE_BYTES,
+        ));
     }
     drop(line_tx);
 
@@ -442,8 +504,10 @@ async fn run_official_grok_login_with_timeout(
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(deadline) => {
-                let _ = child.kill().await;
+                group.kill();
+                let _ = child.start_kill();
                 let _ = child.wait().await;
+                group.disarm();
                 return Err("Grok login timed out. Start sign-in again.".to_owned());
             }
             maybe_line = line_rx.recv() => {
@@ -464,11 +528,22 @@ async fn run_official_grok_login_with_timeout(
         }
     }
     let status = match tokio::time::timeout_at(deadline, child.wait()).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(_)) => return Err("Grok login process failed.".to_owned()),
-        Err(_) => {
-            let _ = child.kill().await;
+        Ok(Ok(status)) => {
+            group.disarm();
+            status
+        }
+        Ok(Err(_)) => {
+            group.kill();
+            let _ = child.start_kill();
             let _ = child.wait().await;
+            group.disarm();
+            return Err("Grok login process failed.".to_owned());
+        }
+        Err(_) => {
+            group.kill();
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            group.disarm();
             return Err("Grok login timed out. Start sign-in again.".to_owned());
         }
     };
@@ -613,5 +688,187 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "hanging child was not killed promptly on timeout ({elapsed:?})"
         );
+    }
+
+    fn mkfifo(path: &Path) {
+        let cpath = std::ffi::CString::new(path.display().to_string()).unwrap();
+        // SAFETY: valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+    }
+
+    /// Wave 10 P2-2: timeout kills not only `grok login` itself, but also grandchildren in its
+    /// process group.
+    #[tokio::test]
+    async fn timeout_kills_grandchild_process_group() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ready = dir.path().join("ready");
+        let held = dir.path().join("held");
+        mkfifo(&ready);
+        mkfifo(&held);
+        let script = write_script(
+            dir.path(),
+            "grok-grandchild",
+            &format!(
+                "#!/bin/sh\nsh -c 'exec 3>\"$1\"; echo $$ > \"$2\"; exec sleep 1000' sh '{}' '{}' &\nexec sleep 1000\n",
+                held.display(),
+                ready.display(),
+            ),
+        );
+        let reader_task = {
+            let held = held.clone();
+            tokio::task::spawn_blocking(move || std::fs::File::open(held).unwrap())
+        };
+        let pid_task = {
+            let ready = ready.clone();
+            tokio::task::spawn_blocking(move || std::fs::read_to_string(ready).unwrap())
+        };
+        let flows = std::sync::Arc::new(crate::sign_in::SignInFlows::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let script_clone = script.clone();
+        let _ = flows.start_with_owner(
+            &goat2_contracts::ProviderInstanceId::from("grok"),
+            methods(),
+            Some(CredentialOwner::T3),
+            tx,
+            move |flow| async move {
+                let mut env = BTreeMap::new();
+                env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
+                run_official_grok_login_with_timeout(
+                    &script_clone,
+                    &env,
+                    &flow,
+                    Duration::from_millis(400),
+                )
+                .await
+            },
+        );
+        let pid: i32 = tokio::time::timeout(Duration::from_secs(5), pid_task)
+            .await
+            .expect("grandchild should report pid")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut reader = tokio::time::timeout(Duration::from_secs(5), reader_task)
+            .await
+            .expect("grandchild should open held fifo")
+            .unwrap();
+        let mut final_state = None;
+        while let Some(state) = rx.recv().await {
+            if matches!(
+                state.phase,
+                ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
+            ) {
+                final_state = Some(state);
+                break;
+            }
+        }
+        let state = final_state.expect("timeout must end sign-in flow");
+        assert_eq!(state.phase, ProviderAuthPhase::Failed);
+        assert!(
+            state
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("timed out"),
+            "unexpected message: {:?}",
+            state.message
+        );
+        let gone = tokio::task::spawn_blocking(move || {
+            let mut rest = Vec::new();
+            std::io::Read::read_to_end(&mut reader, &mut rest).unwrap();
+        });
+        if tokio::time::timeout(Duration::from_secs(2), gone)
+            .await
+            .is_err()
+        {
+            // SAFETY: clean up leaked grandchild so the blocked reader returns.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("grok login grandchild {pid} survived timeout");
+        }
+    }
+
+    /// Wave 10 P2-2: huge lines (with or without newlines) are bounded before allocation, excess
+    /// bytes are discarded until `\n`, and subsequent lines are still parsed normally.
+    #[tokio::test]
+    async fn read_capped_line_bounds_huge_no_newline_and_resumes_next_line() {
+        let mut input = vec![b'x'; 256 * 1024];
+        input.push(b'\n');
+        input.extend_from_slice(b"https://accounts.x.ai/device?user_code=ABCD-1234\r\n");
+        let mut reader = tokio::io::BufReader::with_capacity(4096, input.as_slice());
+        let first = read_capped_line(&mut reader, 4096)
+            .await
+            .unwrap()
+            .expect("first line");
+        assert_eq!(first.len(), 4096);
+        assert!(first.bytes().all(|b| b == b'x'));
+        let second = read_capped_line(&mut reader, 4096)
+            .await
+            .unwrap()
+            .expect("second line");
+        assert_eq!(second, "https://accounts.x.ai/device?user_code=ABCD-1234");
+        assert!(read_capped_line(&mut reader, 4096).await.unwrap().is_none());
+
+        // Huge line with NO trailing newline at all (EOF terminated).
+        let huge_no_nl = vec![b'z'; 256 * 1024];
+        let mut reader = tokio::io::BufReader::with_capacity(4096, huge_no_nl.as_slice());
+        let line = read_capped_line(&mut reader, 4096)
+            .await
+            .unwrap()
+            .expect("eof line");
+        assert_eq!(line.len(), 4096);
+        assert!(read_capped_line(&mut reader, 4096).await.unwrap().is_none());
+    }
+
+    /// Wave 10 P2-2 end-to-end: a `grok login` child emitting a huge no-newline prefix line, a
+    /// sign-in link, and >512 trailing lines (exercising the fixed 4 KiB drain) succeeds cleanly.
+    #[tokio::test]
+    async fn huge_stdout_line_is_bounded_and_login_captures_link() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = write_script(
+            dir.path(),
+            "grok-huge-line",
+            "#!/bin/sh\nhead -c 262144 /dev/zero | tr '\\0' x\nprintf '\\n'\necho 'Open https://accounts.x.ai/device?user_code=WXYZ-9876'\ni=0\nwhile [ \"$i\" -lt 600 ]; do\n  echo \"tail-$i\"\n  i=$((i + 1))\ndone\nhead -c 65536 /dev/zero | tr '\\0' y\nexit 0\n",
+        );
+        let flows = std::sync::Arc::new(crate::sign_in::SignInFlows::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let script_clone = script.clone();
+        let _ = flows.start_with_owner(
+            &goat2_contracts::ProviderInstanceId::from("grok"),
+            methods(),
+            Some(CredentialOwner::T3),
+            tx,
+            move |flow| async move {
+                let mut env = BTreeMap::new();
+                env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
+                run_official_grok_login_with_timeout(
+                    &script_clone,
+                    &env,
+                    &flow,
+                    Duration::from_secs(10),
+                )
+                .await
+            },
+        );
+        let mut saw_url = false;
+        let mut final_phase = ProviderAuthPhase::Idle;
+        while let Some(state) = rx.recv().await {
+            if state
+                .authorization_url
+                .as_deref()
+                .is_some_and(|u| u.contains("accounts.x.ai/device"))
+            {
+                saw_url = true;
+            }
+            final_phase = state.phase;
+            if matches!(
+                final_phase,
+                ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
+            ) {
+                break;
+            }
+        }
+        assert!(saw_url, "login URL after huge line must still be captured");
+        assert_eq!(final_phase, ProviderAuthPhase::Succeeded);
     }
 }
