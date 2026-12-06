@@ -1524,6 +1524,22 @@ impl Host {
                 .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
                 .map_err(|reason| format!("A terminal cannot open in this folder now: {reason}."))
         }));
+        // goat2_win_store_write_gate decision 2: the TUI marker in a thread folder is written
+        // under the thread store's write gate. The gate holds the store weakly: the terminal
+        // service can outlive the host, and the store (and its store.lock) must not; once the
+        // store is gone the gate refuses.
+        {
+            let store = Arc::downgrade(&store);
+            terminals.set_thread_write_gate(Arc::new(
+                move |thread: &str, write: &mut dyn FnMut()| {
+                    store.upgrade().is_some_and(|store| {
+                        store
+                            .with_thread_write_gate(&ThreadId::from(thread), &mut |_| write())
+                            .is_ok()
+                    })
+                },
+            ));
+        }
         let devices =
             crate::device::DeviceService::new(opts.data_dir.clone(), opts.ui_token.clone());
         let mut terminal_token_secret = [0u8; 32];
@@ -1545,6 +1561,25 @@ impl Host {
                 .map(|hold| Box::new(hold) as Box<dyn std::any::Any + Send>)
                 .map_err(str::to_owned)
         }));
+        // goat2_win_store_write_gate decision 2: checkpoints/ in a thread folder is written under
+        // the thread store's write gate. Weakly held, like the terminals' gate: Host::shutdown
+        // waits for and stops the checkpoint service's end-of-run seals before the store goes
+        // (CheckpointService::shutdown), and a seal that still ran after its host lost the store
+        // would stop at its next side effect (the host-alive probe) and write nothing.
+        {
+            let store = Arc::downgrade(&store);
+            let alive = store.clone();
+            checkpoints.set_host_alive(Arc::new(move || alive.strong_count() > 0));
+            checkpoints.set_thread_write_gate(Arc::new(
+                move |thread: &ThreadId, write: &mut dyn FnMut()| {
+                    store.upgrade().is_some_and(|store| {
+                        store
+                            .with_thread_write_gate(thread, &mut |_| write())
+                            .is_ok()
+                    })
+                },
+            ));
+        }
         let pr_watch_cache = pr_watch::load_card_states(&opts.data_dir);
         let forge = crate::forge::host::ForgeHost::open_with_text_generator(
             opts.data_dir.clone(),
@@ -1586,6 +1621,15 @@ impl Host {
                     "pid": std::process::id(),
                 })),
             );
+            // Windows: the thread store trusts file ids only on a local NTFS or ReFS drive and
+            // refuses thread writes elsewhere; say so once at start (host.diagnostics
+            // dataDirVolume, one host log error) instead of only failing each write.
+            if let Some(problem) = goat2_thread_store::data_dir_volume_problem(&opts.data_dir) {
+                diag.report_data_dir_volume(crate::diagnostics::DataDirVolumeProblem {
+                    kind: problem.kind,
+                    message: problem.message,
+                });
+            }
         }
         let assets = Arc::new(crate::assets::AssetService::new(
             opts.data_dir.join("threads"),
@@ -1908,14 +1952,20 @@ impl Host {
             return;
         }
         let data = self.inner.opts.data_dir.clone();
-        let store = self.inner.store.clone();
+        // Weak: this blocking worker is not tracked by shutdown and may run for up to 30 s; it
+        // holds the store only while it reads the cards (adoption writes worktree records, never
+        // the thread store), so the store and its lock never outlive the host through it.
+        let store = Arc::downgrade(&self.inner.store);
         #[cfg(test)]
         let adoption_done = self.inner.adoption_done.clone();
         runtime.spawn(async move {
             let timeout = std::time::Duration::from_secs(30);
             let deadline = std::time::Instant::now() + timeout;
             let task = tokio::task::spawn_blocking(move || {
-                crate::worktree::managed_record::adopt_once(&data, store.cards(), deadline)
+                let Some(cards) = store.upgrade().map(|store| store.cards()) else {
+                    return Ok(());
+                };
+                crate::worktree::managed_record::adopt_once(&data, cards, deadline)
             });
             match tokio::time::timeout(timeout, task).await {
                 Ok(Ok(Ok(()))) => {}
@@ -2866,6 +2916,11 @@ impl Host {
         if let Some(index) = self.search_index().cloned() {
             let _ = tokio::task::spawn_blocking(move || index.stop_backfill()).await;
         }
+        // End-of-run checkpoint seals run on their own tasks (git captures, refs, index files):
+        // they get a bounded wait, the rest are stopped and awaited, all while this host still
+        // holds its store, so none of them touches a work tree, ref or index the next host owns
+        // (goat2_win_store_write_gate R1 P1).
+        self.inner.checkpoints.shutdown().await;
         // Bot attention events and read marks reach the disk once runs have ended (events a
         // run's end makes are included), off the async workers.
         let host = self.clone();
@@ -6901,6 +6956,164 @@ mod shutdown_tests {
             1,
             "an aborted task still holds the host"
         );
+    }
+
+    /// goat2_win_store_write_gate (Desk B bounce): the checkpoint service's thread write gate held
+    /// the thread store, and the service outlives the host (an end-of-run seal task spawned by
+    /// `after_run` holds it), so the store lock outlived the host and reopening the data folder
+    /// right after a restart found it locked. Fails while the gate holds the store strongly.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_store_lock_is_released_while_a_service_with_a_write_gate_outlives_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            stall,
+        )
+        .unwrap();
+        // Stand-ins for a seal task and a terminal reader still running after the host is gone.
+        let checkpoints = host.inner.checkpoints.clone();
+        let terminals = host.inner.terminals.clone();
+        host.shutdown().await;
+        assert_eq!(Arc::strong_count(&host.inner), 1);
+        drop(host);
+        let reopened = crate::store::LaneAStore::open(dir.path());
+        assert!(
+            reopened.is_ok(),
+            "the data folder is still locked after the host dropped: {:?}",
+            reopened.err()
+        );
+        drop((checkpoints, terminals));
+    }
+
+    /// goat2_win_store_write_gate review R1 P1: an end-of-run seal still running when its host
+    /// shuts down must never capture, publish or delete a ref, or write an index, after the next
+    /// host owns the folder. The seal is held after taking its locks (before any side effect);
+    /// the host shuts down, a new host opens the same data folder and records a restore baseline
+    /// ref, then the old seal is released. Fails while shutdown leaves the seal running.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_seal_in_flight_at_shutdown_never_touches_the_next_hosts_refs_or_index() {
+        use goat2_contracts::{FollowUpMode, ThreadCard, ThreadCreated};
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = goat2_host_testkit::git()
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        std::fs::write(repo.join("a.txt"), "v0\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+        let cwd = repo.to_string_lossy().into_owned();
+
+        let thread = ThreadId::new("thr-seal-shutdown");
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let mut card: ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        card.engine.cwd = cwd.clone();
+        store
+            .create(
+                &thread,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "seal".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine,
+                    follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
+                },
+            )
+            .unwrap();
+        let open_host = |store: crate::store::LaneAStore| {
+            Host::open(
+                HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+                Arc::new(store),
+                Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+                StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap()
+        };
+
+        let old = open_host(store);
+        old.inner
+            .checkpoints
+            .set_seal_shutdown_wait_for_test(Duration::from_millis(200));
+        let (entered, release) = old.inner.checkpoints.arm_seal_pause();
+        std::fs::write(repo.join("a.txt"), "old run\n").unwrap();
+        let old_run = RunId::new("run-old-host");
+        old.inner.checkpoints.after_run(&thread, &cwd, &old_run);
+        tokio::time::timeout(PAUSED_BOUND, entered)
+            .await
+            .expect("the seal reached its pause")
+            .unwrap();
+        old.shutdown().await;
+        drop(old);
+
+        let (store, _) = crate::store::LaneAStore::open(dir.path())
+            .expect("the data folder reopens after the old host shut down");
+        let new = open_host(store);
+        // The new host's work: the folder changes and a restore baseline ref is recorded.
+        std::fs::write(repo.join("a.txt"), "new host\n").unwrap();
+        let restored = crate::checkpoint::diff::restored_ref(thread.as_str());
+        git(&["update-ref", &restored, "HEAD"]);
+
+        // Release the old seal (a no-op once shutdown stopped it) and give it ample time.
+        let _ = release.send(());
+        let turn_ref = crate::checkpoint::diff::checkpoint_ref(thread.as_str(), 1);
+        let index = dir
+            .path()
+            .join("threads")
+            .join(thread.as_str())
+            .join("checkpoints")
+            .join("index.json");
+        let old_run_sealed = || {
+            let refs = git(&["for-each-ref", "--format=%(refname)", "refs/goat"]);
+            refs.lines().any(|r| r == turn_ref)
+                || !refs.lines().any(|r| r == restored)
+                || std::fs::read_to_string(&index)
+                    .is_ok_and(|text| text.contains("\"ready\"") && text.contains("run-old-host"))
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline && !old_run_sealed() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let refs = git(&["for-each-ref", "--format=%(refname)", "refs/goat"]);
+        assert!(
+            !refs.lines().any(|r| r == turn_ref),
+            "the old host's seal published a turn ref after the new host opened: {refs}"
+        );
+        assert!(
+            refs.lines().any(|r| r == restored),
+            "the old host's seal deleted the new host's restore baseline ref: {refs}"
+        );
+        let index_text = std::fs::read_to_string(&index).unwrap_or_default();
+        assert!(
+            !(index_text.contains("\"ready\"") && index_text.contains("run-old-host")),
+            "the old host's seal sealed its run in the index: {index_text}"
+        );
+        new.shutdown().await;
     }
 
     /// Lane C review on be147f7 (P1): a file read's key reservation and a command's admission are

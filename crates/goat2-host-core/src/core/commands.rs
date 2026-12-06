@@ -13416,6 +13416,14 @@ mod dedupe_tests {
         Box::pin(merge_test("fence-late-start")).await;
     }
 
+    /// Bounds a wait in [merge_test] so a regression (the merge failing before it reaches the
+    /// test pause, or a Stop reply that never comes) fails the test instead of hanging it.
+    async fn merge_wait<T>(what: &str, wait: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(60), wait)
+            .await
+            .unwrap_or_else(|_| panic!("merge_test: {what} did not happen within 60 s"))
+    }
+
     async fn merge_test(case: &str) {
         use crate::api::{McpHost, SurfaceResult, WsHost};
         use crate::core::HostOptions;
@@ -13667,7 +13675,9 @@ mod dedupe_tests {
             let first = tokio::spawn(async move {
                 handle_merge_back_for(&first_host, first_frame, Some(first_caller)).await
             });
-            entered_rx.await.unwrap();
+            merge_wait("the merge-back reaching the admit pause", entered_rx)
+                .await
+                .unwrap();
             let mut concurrent = if case == "fence-concurrent" {
                 Some(Box::pin(handle_merge_back_for(
                     &host,
@@ -13690,7 +13700,7 @@ mod dedupe_tests {
                         reply: Some(tx)
                     }
                 ));
-                rx.await.unwrap().unwrap();
+                merge_wait("the Stop reply", rx).await.unwrap().unwrap();
                 assert!(host.runtime_of(&caller_id).unwrap().stopping);
             } else {
                 assert!(fake.finish_turn(&caller_id, "done"));
@@ -13837,7 +13847,9 @@ mod dedupe_tests {
             let first_host = host.clone();
             let first_frame = frame(Some("finished"));
             let first = tokio::spawn(async move { first_host.command(first_frame).await });
-            entered_rx.await.unwrap();
+            merge_wait("the merge-back reaching the test pause", entered_rx)
+                .await
+                .unwrap();
             if case == "bounded" {
                 // An admitted start that never settles consumes the engine shutdown budget.
                 host.admit_start().unwrap();

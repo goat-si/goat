@@ -30,6 +30,7 @@ flowchart BT
 - `goat2-engine-codex` -> `url` 2 (WHATWG URL parsing with UTS46/IDNA, same as v1 `new URL`) for OpenAI-route classification; owner decision 2026-11-29 instead of a hand parser.
 - `goat2-engine-codex` -> `goat2-secret-redaction` (lane P3-V's single ruleset): diagnostic text (failed-turn, exit, refusal and probe reasons, stderr for the diagnostics log) goes through `redact_diagnostic`; the driver's own `scrub.rs` is gone.
 - `goat2-thread-store` -> `goat2-secret-redaction` (owner 2026-12-01): tool output kept in `blobs/` passes the shared ruleset before it is written. `goat2-secret-redaction` depends on no goat2 crate.
+- `goat2-thread-store` -> `libc` (cfg unix) and `windows-sys` 0.61 (cfg windows; `Win32_Foundation`, `Win32_Storage_FileSystem`): identity of the open `goat.jsonl` handle (device and inode on unix; volume serial number and file id from `GetFileInformationByHandleEx(FileIdInfo)` on Windows) so the recovery check and a reopened append handle catch a log replaced outside the store (goat2_win_store_identity, 2026-12-05).
 
 
 - `packages/agent-cursor` -> `packages/contracts-rs` (types only). `apps/web` and future phone/recording surfaces -> `packages/agent-cursor`. (P3-K, 2026-11-29)

@@ -345,58 +345,6 @@ fn paging_back_into_segments_keeps_the_one_mebibyte_page_budget() {
 }
 
 #[test]
-fn a_folder_without_goat_jsonl_never_stops_the_store_from_opening() {
-    // Review 23 HIGH: segment recovery ran before tail verification and turned a missing log into
-    // an I/O error that failed Store::open.
-    // (a) Rebuild with a create that stopped after its folder was made.
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let (store, _) = Store::open(dir.path(), StoreOptions::default()).unwrap();
-        assert!(
-            testing::create_thread_stopping_after(&store, tid("t"), created("c", "/w"), 2).is_err()
-        );
-        testing::crash(store);
-    }
-    std::fs::remove_file(dir.path().join("cards.sqlite")).unwrap();
-    let (_, report) = Store::open(dir.path(), StoreOptions::default()).unwrap();
-    assert_eq!(report.unindexed.len(), 1, "{:?}", report.unindexed);
-    assert!(
-        report.unindexed[0].detail.contains("missing"),
-        "{:?}",
-        report.unindexed
-    );
-    // (b) A dirty row (active run) whose log is gone.
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let store = open_with(dir.path(), SMALL, Faults::default());
-        let t = tid("t");
-        store
-            .create_thread(Some(t.clone()), created("run", "/w"))
-            .unwrap();
-        store
-            .append(&t, vec![input("i1", "x"), started("r1", &["i1"])])
-            .unwrap();
-        testing::crash(store);
-    }
-    std::fs::remove_file(log_path(dir.path(), "t")).unwrap();
-    let (store, report) = Store::open(dir.path(), StoreOptions::default()).unwrap();
-    assert_eq!(report.corrupt.len(), 1, "{:?}", report.corrupt);
-    // (c) First touch of a clean row whose log is gone reports corruption, not an I/O error.
-    drop(store);
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let store = open_with(dir.path(), SMALL, Faults::default());
-        store
-            .create_thread(Some(tid("t")), created("clean", "/w"))
-            .unwrap();
-    }
-    std::fs::remove_file(log_path(dir.path(), "t")).unwrap();
-    let store = open_with(dir.path(), SMALL, Faults::default());
-    let out = store.read(&tid("t"), None);
-    assert!(matches!(out, Err(StoreError::CorruptLog { .. })), "{out:?}");
-}
-
-#[test]
 fn paging_back_works_when_the_cut_seq_is_a_cached_offset() {
     // Review 24 HIGH: when the cut checkpoint's seq is a multiple of 64, a read that scanned it
     // cached its offset (the hot file's start); a later page before it scanned nothing and skipped

@@ -25,6 +25,9 @@ pub enum RebuildReason {
     SchemaMismatch(i64),
     /// A previous rebuild did not finish or could not index every folder.
     Incomplete,
+    /// The store is read-only (coordinator decision 1): cards.sqlite is never opened, and the
+    /// rows are always built in memory from the thread folders.
+    ReadOnly(String),
 }
 
 impl std::fmt::Display for RebuildReason {
@@ -34,6 +37,9 @@ impl std::fmt::Display for RebuildReason {
             RebuildReason::Corrupt(detail) => write!(f, "corrupt: {detail}"),
             RebuildReason::SchemaMismatch(v) => write!(f, "schema version {v}"),
             RebuildReason::Incomplete => f.write_str("incomplete"),
+            RebuildReason::ReadOnly(detail) => {
+                write!(f, "read-only, rows built in memory: {detail}")
+            }
         }
     }
 }
@@ -142,7 +148,15 @@ impl Index {
 
     fn create(path: &Path, fsync: bool) -> Result<Index> {
         remove_files(path)?;
-        let conn = Connection::open(path)?;
+        Self::init(Connection::open(path)?, fsync)
+    }
+
+    /// An empty index that lives in memory only (a read-only store's rebuilt rows).
+    pub fn in_memory() -> Result<Index> {
+        Self::init(Connection::open_in_memory()?, false)
+    }
+
+    fn init(conn: Connection, fsync: bool) -> Result<Index> {
         let index = Index {
             conn,
             fsync,
@@ -172,7 +186,6 @@ impl Index {
         )?;
         Ok(index)
     }
-
     fn configure(&self) -> rusqlite::Result<()> {
         self.conn
             .execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;

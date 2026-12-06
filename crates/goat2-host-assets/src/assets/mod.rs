@@ -441,6 +441,32 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+thread_local! {
+    /// The threads whose write gate this OS thread holds right now: a write nested in another
+    /// write of the same operation (an upload publish adopting its index entry) runs inside the
+    /// outer gate instead of taking the thread's lock again (it is not reentrant).
+    static GATED: std::cell::RefCell<Vec<ThreadId>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Why a write into a thread folder did not run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GateRefusal {
+    /// The thread is not in the store.
+    Missing,
+    /// The store's write gate refused (read-only data folder, unsupported volume, or the hot
+    /// log's identity could not be read or did not match).
+    Refused,
+}
+
+impl From<GateRefusal> for AssetError {
+    fn from(refusal: GateRefusal) -> Self {
+        match refusal {
+            GateRefusal::Missing => AssetError::NotFound,
+            GateRefusal::Refused => AssetError::Storage,
+        }
+    }
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes)
@@ -469,6 +495,42 @@ fn thread_folder(threads_dir: &Path, thread_id: &ThreadId) -> Option<PathBuf> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     plain.then(|| threads_dir.join(id))
+}
+
+/// Write a new file `name` under `<thread_dir>/blobs/`: the folder must be a real folder (made when
+/// missing), the file is created new (never replacing one), written and synced. Call it only under
+/// the thread's write gate ([AssetService::gated]).
+fn write_new_blob(thread_dir: &Path, name: &str, bytes: &[u8]) -> Result<BlobRef, AssetError> {
+    let blobs_dir = thread_dir.join("blobs");
+    match std::fs::symlink_metadata(&blobs_dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(AssetError::Storage),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(&blobs_dir).map_err(|_| AssetError::Storage)?;
+        }
+        Err(_) => return Err(AssetError::Storage),
+    }
+    let dest_path = blobs_dir.join(name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest_path)
+        .map_err(|_| AssetError::Storage)?;
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if written.is_err() {
+        let _ = std::fs::remove_file(&dest_path);
+        return Err(AssetError::Storage);
+    }
+    Ok(BlobRef {
+        path: format!("blobs/{name}"),
+        size_bytes: bytes.len() as u64,
+    })
 }
 
 fn extension_for(mime: &str) -> &'static str {
@@ -803,6 +865,54 @@ impl AssetService {
         Ok(())
     }
 
+    /// Why no thread write can succeed in this data folder now (the thread store's
+    /// [crate::store::ThreadStore::write_refusal]): checked before anything is staged.
+    pub(crate) fn write_refusal(&self) -> Option<String> {
+        self.store.write_refusal()
+    }
+
+    /// Run a write into `thread_id`'s folder under the store's write gate
+    /// ([crate::store::ThreadStore::with_thread_write_gate]): the thread's lock is held and the
+    /// hot log passed the append's identity check for the whole of `write`. Writes nested in an
+    /// outer gated write of the same thread (same OS thread) run inside it. The gate is always the
+    /// first lock taken (before the index lock and the uploads' locks), so lock order is fixed.
+    ///
+    /// Lock rule: `write` must not call the store for this thread (the store's lock is held).
+    pub(crate) fn gated<R>(
+        &self,
+        thread_id: &ThreadId,
+        write: impl FnOnce() -> R,
+    ) -> Result<R, GateRefusal> {
+        if GATED.with(|g| g.borrow().contains(thread_id)) {
+            return Ok(write());
+        }
+        struct Held;
+        impl Drop for Held {
+            fn drop(&mut self) {
+                GATED.with(|g| {
+                    g.borrow_mut().pop();
+                });
+            }
+        }
+        let mut write = Some(write);
+        let mut out = None;
+        let result = self.store.with_thread_write_gate(thread_id, &mut |_dir| {
+            GATED.with(|g| g.borrow_mut().push(thread_id.clone()));
+            let _held = Held;
+            if let Some(write) = write.take() {
+                out = Some(write());
+            }
+        });
+        match result {
+            Ok(()) => out.ok_or(GateRefusal::Refused),
+            Err(crate::store::StoreError::ThreadMissing(_)) => Err(GateRefusal::Missing),
+            Err(e) => {
+                tracing::warn!(thread = %thread_id, error = %e, "write into the thread folder refused by the store's write gate");
+                Err(GateRefusal::Refused)
+            }
+        }
+    }
+
     /// Keep a file with the thread under its attachment id. The same bytes again answer the same
     /// ref; other bytes under that id are a conflict.
     pub fn put_thread_blob(
@@ -826,6 +936,20 @@ impl AssetService {
         if bytes.len() > cap {
             return Err(AssetError::TooLarge);
         }
+        self.gated(thread_id, || {
+            self.put_thread_blob_gated(thread_id, attachment_id, &mime, bytes)
+        })?
+    }
+
+    /// [Self::put_thread_blob] under the write gate: the blob file is written here (never through
+    /// the store, whose lock the gate holds).
+    fn put_thread_blob_gated(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<BlobRef, AssetError> {
         let path = self.index_path(thread_id)?;
         let _guard = self.index_lock.lock().expect("asset index");
         let mut index = Self::read_index(&path)?;
@@ -837,24 +961,26 @@ impl AssetService {
                 Err(AssetError::Conflict)
             };
         }
-        let hint = format!("asset-{}", extension_for(&mime));
-        let blob = self
-            .store
-            .put_blob(thread_id, &hint, bytes)
-            .map_err(|e| match e {
-                crate::store::StoreError::ThreadMissing(_) => AssetError::NotFound,
-                _ => AssetError::Storage,
-            })?;
+        let thread_dir = path.parent().ok_or(AssetError::Storage)?;
+        let name = format!(
+            "asset-{}-{:08x}.txt",
+            extension_for(mime),
+            rand::random::<u32>()
+        );
+        let blob = write_new_blob(thread_dir, &name, bytes)?;
         index.v = 1;
         index.attachments.insert(
             attachment_id.to_string(),
             IndexEntry {
                 blob: blob.clone(),
-                mime,
+                mime: mime.to_string(),
                 sha256: digest,
             },
         );
-        Self::write_index(&path, &index)?;
+        if let Err(err) = Self::write_index(&path, &index) {
+            let _ = std::fs::remove_file(thread_dir.join(&blob.path));
+            return Err(err);
+        }
         Ok(blob)
     }
 
@@ -889,6 +1015,19 @@ impl AssetService {
         if !valid_blob_name(&blob_name) {
             return Err(AssetError::InvalidId);
         }
+        self.gated(thread_id, || {
+            self.put_tool_output_image_blob_gated(thread_id, attachment_id, mime, &blob_name, bytes)
+        })?
+    }
+
+    fn put_tool_output_image_blob_gated(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        mime: &'static str,
+        blob_name: &str,
+        bytes: &[u8],
+    ) -> Result<(&'static str, BlobRef), AssetError> {
         let thread_dir =
             thread_folder(&self.threads_dir, thread_id).ok_or(AssetError::InvalidId)?;
         if !std::fs::symlink_metadata(&thread_dir).is_ok_and(|m| m.is_dir()) {
@@ -905,36 +1044,8 @@ impl AssetService {
                 Err(AssetError::Conflict)
             };
         }
-        let blobs_dir = thread_dir.join("blobs");
-        match std::fs::symlink_metadata(&blobs_dir) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Err(AssetError::Storage),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir(&blobs_dir).map_err(|_| AssetError::Storage)?;
-            }
-            Err(_) => return Err(AssetError::Storage),
-        }
-        let dest_path = blobs_dir.join(&blob_name);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&dest_path)
-            .map_err(|_| AssetError::Storage)?;
-        let written = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            Ok(())
-        })();
-        drop(file);
-        if written.is_err() {
-            let _ = std::fs::remove_file(&dest_path);
-            return Err(AssetError::Storage);
-        }
-        let blob = BlobRef {
-            path: format!("blobs/{blob_name}"),
-            size_bytes: bytes.len() as u64,
-        };
+        let blob = write_new_blob(&thread_dir, blob_name, bytes)?;
+        let dest_path = thread_dir.join(&blob.path);
         index.v = 1;
         index.attachments.insert(
             attachment_id.to_string(),
@@ -987,6 +1098,19 @@ impl AssetService {
         if !valid_attachment_id(attachment_id) {
             return Err(AssetError::InvalidId);
         }
+        self.gated(thread_id, || {
+            self.adopt_thread_blob_gated(thread_id, attachment_id, mime, blob, sha256)
+        })?
+    }
+
+    fn adopt_thread_blob_gated(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        mime: &str,
+        blob: &BlobRef,
+        sha256: &str,
+    ) -> Result<(), AssetError> {
         let mime = mime
             .split(';')
             .next()
@@ -1029,6 +1153,18 @@ impl AssetService {
     /// [`Self::forget_thread_blob`], reporting which step failed (a fixed kind, never a path)
     /// so a caller that must not leave a served blob behind can log it.
     pub(crate) fn try_forget_thread_blob(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        blob: &BlobRef,
+    ) -> Result<(), &'static str> {
+        self.gated(thread_id, || {
+            self.try_forget_thread_blob_gated(thread_id, attachment_id, blob)
+        })
+        .map_err(|_| "write_gate")?
+    }
+
+    fn try_forget_thread_blob_gated(
         &self,
         thread_id: &ThreadId,
         attachment_id: &str,

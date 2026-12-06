@@ -40,7 +40,7 @@ use goat2_contracts::limits::{
 use goat2_contracts::{BlobRef, ChatAttachment, ChatAttachmentType, ThreadId};
 use serde::{Deserialize, Serialize};
 
-use super::{AssetService, thread_folder, valid_attachment_id};
+use super::{AssetService, GateRefusal, thread_folder, valid_attachment_id};
 
 mod forward;
 pub use forward::{ForwardSource, KeyedUploads};
@@ -68,6 +68,11 @@ pub const DRAFT_RECORD_KEEP_MS: u64 = 7 * PENDING_ATTACHMENT_MAX_AGE_MS;
 const RECORD_FILE: &str = "uploads.json";
 const BLOB_DIR: &str = "blobs";
 const PART_SUFFIX: &str = ".part";
+/// Upload bodies stream into `<data dir>/upload-parts/`, outside every thread folder (review R1
+/// P1-2): the bytes are written and synced with no lock held, and only publishing moves them into
+/// the thread folder, under the thread store's write gate. A thread deleted or restored while a
+/// body streams is never written to.
+const PARTS_DIR: &str = "upload-parts";
 
 fn draft_id() -> ThreadId {
     ThreadId::from(DRAFT)
@@ -349,6 +354,8 @@ pub struct SweepReport {
 pub struct AttachmentUploads {
     threads_dir: PathBuf,
     drafts_dir: PathBuf,
+    /// Where upload bodies stream ([PARTS_DIR]).
+    parts_dir: PathBuf,
     assets: Arc<AssetService>,
     clock: Clock,
     /// One lock per thread for its record (never held while bytes stream).
@@ -555,9 +562,13 @@ impl AttachmentUploads {
         let drafts_dir = threads_dir
             .parent()
             .map_or_else(|| PathBuf::from(DRAFTS_DIR), |d| d.join(DRAFTS_DIR));
+        let parts_dir = threads_dir
+            .parent()
+            .map_or_else(|| PathBuf::from(PARTS_DIR), |d| d.join(PARTS_DIR));
         Self {
             threads_dir,
             drafts_dir,
+            parts_dir,
             assets,
             clock,
             locks: Mutex::new(HashMap::new()),
@@ -722,7 +733,36 @@ impl AttachmentUploads {
         self.create_inner(Some(thread_id), Some(caller), client_request_id, request)
     }
 
+    /// Every write into a thread's folder below runs under the store's write gate
+    /// ([AssetService::gated]), taken first, before the uploads' own locks and the asset index
+    /// lock, so the lock order stays fixed. The draft area is not a thread folder: no gate.
     fn create_inner(
+        &self,
+        thread_id: Option<&ThreadId>,
+        caller: Option<&ThreadId>,
+        client_request_id: &str,
+        request: AttachmentUploadRequest,
+    ) -> Result<AttachmentUploadUrl, CreateError> {
+        if let Some(id) = thread_id.filter(|id| !is_draft(id)) {
+            return self
+                .assets
+                .gated(id, || {
+                    self.create_unlocked(thread_id, caller, client_request_id, request)
+                })
+                .map_err(|refusal| match refusal {
+                    GateRefusal::Missing => CreateError::ThreadNotFound,
+                    GateRefusal::Refused => CreateError::Storage,
+                })?;
+        }
+        // The draft area, by `None` or by the explicit sentinel id: the data folder's refusal
+        // (review R2 delta P2).
+        if self.assets.write_refusal().is_some() {
+            return Err(CreateError::Storage);
+        }
+        self.create_unlocked(thread_id, caller, client_request_id, request)
+    }
+
+    fn create_unlocked(
         &self,
         thread_id: Option<&ThreadId>,
         caller: Option<&ThreadId>,
@@ -733,6 +773,11 @@ impl AttachmentUploads {
         let thread_id = match thread_id {
             Some(id) => id,
             None => {
+                // The draft area is in the data folder: nothing is made there when the thread
+                // store refuses writes (review R2 P1-1).
+                if self.assets.write_refusal().is_some() {
+                    return Err(CreateError::Storage);
+                }
                 match std::fs::create_dir(&self.drafts_dir) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -843,6 +888,28 @@ impl AttachmentUploads {
 
     /// Remove a caller's unsent upload while retaining its idempotency key.
     pub fn discard(
+        &self,
+        thread_id: &ThreadId,
+        caller: &ThreadId,
+        attachment_id: &str,
+    ) -> Result<(), DiscardError> {
+        if is_draft(thread_id) {
+            if self.assets.write_refusal().is_some() {
+                return Err(DiscardError::Storage);
+            }
+            return self.discard_unlocked(thread_id, caller, attachment_id);
+        }
+        self.assets
+            .gated(thread_id, || {
+                self.discard_unlocked(thread_id, caller, attachment_id)
+            })
+            .map_err(|refusal| match refusal {
+                GateRefusal::Missing => DiscardError::NotFound,
+                GateRefusal::Refused => DiscardError::Storage,
+            })?
+    }
+
+    fn discard_unlocked(
         &self,
         thread_id: &ThreadId,
         caller: &ThreadId,
@@ -960,23 +1027,66 @@ impl AttachmentUploads {
             .clone()
             .try_acquire_owned()
             .map_err(|_| UploadError::Busy)?;
-        let thread_dir = self.thread_dir(&thread_id).ok_or(UploadError::NotFound)?;
-        let dir = Self::uploads_dir(&thread_dir).map_err(|_| UploadError::Storage)?;
-        let path = dir.join(format!(
-            "{attachment_id}.{:016x}{PART_SUFFIX}",
-            rand::random::<u64>()
-        ));
+        if self.thread_dir(&thread_id).is_none() {
+            return Err(UploadError::NotFound);
+        }
+        // Nothing is staged unless the write it is for would be accepted now (review R2 P1-2):
+        // a thread upload passes that thread's own write gate (volume and hot-log identity, the
+        // check publishing repeats under the gate); a draft, the data folder's refusal.
+        {
+            let this = self.clone();
+            let thread_id = thread_id.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), UploadError> {
+                if is_draft(&thread_id) {
+                    return match this.assets.write_refusal() {
+                        Some(_) => Err(UploadError::Storage),
+                        None => Ok(()),
+                    };
+                }
+                this.assets
+                    .gated(&thread_id, || ())
+                    .map_err(|refusal| match refusal {
+                        GateRefusal::Missing => UploadError::NotFound,
+                        GateRefusal::Refused => UploadError::Storage,
+                    })
+            })
+            .await
+            .map_err(|_| UploadError::Storage)??;
+        }
+        // The body streams into a part file outside every thread folder, with no lock held;
+        // publishing moves it into the thread under the thread store's write gate.
+        let (path, file) = {
+            let parts_dir = self.parts_dir.clone();
+            let attachment_id = attachment_id.clone();
+            tokio::task::spawn_blocking(move || -> std::io::Result<(PathBuf, std::fs::File)> {
+                match std::fs::create_dir(&parts_dir) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
+                }
+                if !std::fs::symlink_metadata(&parts_dir)?.is_dir() {
+                    return Err(std::io::Error::other("upload-parts is not a folder"));
+                }
+                let path = parts_dir.join(format!(
+                    "{attachment_id}.{:016x}{PART_SUFFIX}",
+                    rand::random::<u64>()
+                ));
+                let file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)?;
+                Ok((path, file))
+            })
+            .await
+            .map_err(|_| UploadError::Storage)?
+            .map_err(|_| UploadError::Storage)?
+        };
         self.active_parts
             .lock()
             .expect("active parts")
             .insert(path.clone());
         let part = PartFile(path, self.active_parts.clone());
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part.0)
-            .await
-            .map_err(|_| UploadError::Storage)?;
+        let mut file = tokio::fs::File::from_std(file);
         let mut hasher = sha2::Sha256::new();
         let mut received = 0u64;
         let mut stream = body.into_data_stream();
@@ -1065,7 +1175,24 @@ impl AttachmentUploads {
             .clone();
         let published = {
             let _publishing = publishing.lock().expect("publish");
-            self.publish_one(thread_id, attachment_id, upload, part, digest)
+            if is_draft(thread_id) {
+                // Rechecked at publication: the draft area takes no write when the store refuses.
+                if self.assets.write_refusal().is_some() {
+                    Err(UploadError::Storage)
+                } else {
+                    self.publish_one(thread_id, attachment_id, upload, part, digest)
+                }
+            } else {
+                self.assets
+                    .gated(thread_id, || {
+                        self.publish_one(thread_id, attachment_id, upload, part, digest)
+                    })
+                    .map_err(|refusal| match refusal {
+                        GateRefusal::Missing => UploadError::NotFound,
+                        GateRefusal::Refused => UploadError::Storage,
+                    })
+                    .and_then(|published| published)
+            }
         };
         // The map keeps no entry for a thread nothing publishes to (review r2 check P3).
         let mut locks = self.publish_locks.lock().expect("publish locks");
@@ -1222,6 +1349,29 @@ impl AttachmentUploads {
     /// an earlier input (a retry, or a resend after a refusal or a crash) is taken over by this
     /// one. Never reads the log, so it can run under the host's command lock.
     pub fn resolve_for_send(
+        &self,
+        thread_id: Option<&ThreadId>,
+        sent: &[ChatAttachment],
+        mark: bool,
+        key: Option<&str>,
+    ) -> Result<Resolved, ResolveError> {
+        // Only a marking resolve writes (the thread's record, blobs and index).
+        if let (true, Some(id)) = (
+            mark && !sent.is_empty(),
+            thread_id.filter(|id| !is_draft(id)),
+        ) {
+            return self
+                .assets
+                .gated(id, || self.resolve_unlocked(thread_id, sent, mark, key))
+                .map_err(|refusal| match refusal {
+                    GateRefusal::Missing => ResolveError::NotUploaded,
+                    GateRefusal::Refused => ResolveError::Storage,
+                })?;
+        }
+        self.resolve_unlocked(thread_id, sent, mark, key)
+    }
+
+    fn resolve_unlocked(
         &self,
         thread_id: Option<&ThreadId>,
         sent: &[ChatAttachment],
@@ -1435,6 +1585,18 @@ impl AttachmentUploads {
         if ids.is_empty() {
             return;
         }
+        if self
+            .assets
+            .gated(thread_id, || {
+                self.undo_sent_unlocked(thread_id, ids, key, at)
+            })
+            .is_err()
+        {
+            tracing::warn!(thread = %thread_id, "refused send kept its sent marks: write refused");
+        }
+    }
+
+    fn undo_sent_unlocked(&self, thread_id: &ThreadId, ids: &[String], key: &str, at: u64) {
         let lock = self.thread_lock(thread_id);
         let _guard = lock.lock().expect("upload record");
         let Some(dir) = self.thread_dir(thread_id) else {
@@ -1669,7 +1831,23 @@ impl AttachmentUploads {
                 self.undo_binding(thread_id, &thread_dir, &drafts_dir, bound, key, attempt);
             }
         };
-        settle();
+        if self.assets.write_refusal().is_some() {
+            // The data folder takes no write (the draft area included); a later settle retries.
+            tracing::warn!(thread = %thread_id, "binding not settled: the thread store refuses writes");
+        } else if written {
+            // Only the draft area is written.
+            settle();
+        } else {
+            // Undoing writes the thread's record, blobs and index: under its write gate. A thread
+            // that is gone has nothing to undo there (the draft area is still freed).
+            match self.assets.gated(thread_id, settle) {
+                Ok(()) => {}
+                Err(GateRefusal::Missing) => settle(),
+                Err(GateRefusal::Refused) => {
+                    tracing::warn!(thread = %thread_id, "binding not undone: write refused; a later settle retries");
+                }
+            }
+        }
         {
             let mut in_flight = self.in_flight.lock().expect("in flight");
             for id in bound {
@@ -1815,6 +1993,11 @@ impl AttachmentUploads {
     /// the threads that have an uploads folder. A sent upload is never removed.
     pub fn sweep(&self) -> SweepReport {
         let mut report = SweepReport::default();
+        // A data folder whose thread store refuses writes (read-only) is not swept at all: no
+        // upload record, blob, draft or part file is rewritten or removed (review R2 P1-1).
+        if self.assets.write_refusal().is_some() {
+            return report;
+        }
         let Ok(entries) = std::fs::read_dir(&self.threads_dir) else {
             return report;
         };
@@ -1836,10 +2019,54 @@ impl AttachmentUploads {
         let swept = self.sweep_thread(&draft_id());
         report.uploads += swept.uploads;
         report.parts += swept.parts;
+        report.parts += self.sweep_parts();
         report
     }
 
+    /// Part files in [PARTS_DIR] no upload is streaming into, older than
+    /// [PARTIAL_UPLOAD_MAX_AGE_MS] (a body cut off by a crash). Not a thread folder: no gate.
+    fn sweep_parts(&self) -> usize {
+        let now = self.now();
+        let active = self.active_parts.lock().expect("active parts").clone();
+        let Ok(entries) = std::fs::read_dir(&self.parts_dir) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            if meta.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.ends_with(PART_SUFFIX))
+                && !active.contains(&path)
+                && now.saturating_sub(modified) >= PARTIAL_UPLOAD_MAX_AGE_MS
+                && std::fs::remove_file(&path).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     fn sweep_thread(&self, thread_id: &ThreadId) -> SweepReport {
+        if is_draft(thread_id) {
+            return self.sweep_thread_unlocked(thread_id);
+        }
+        self.assets
+            .gated(thread_id, || self.sweep_thread_unlocked(thread_id))
+            .unwrap_or_default()
+    }
+
+    fn sweep_thread_unlocked(&self, thread_id: &ThreadId) -> SweepReport {
         let mut report = SweepReport::default();
         let Some(thread_dir) = self.thread_dir(thread_id) else {
             return report;
@@ -2045,7 +2272,39 @@ mod tests {
         let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
         let threads = dir.path().join("threads");
         let thread = ThreadId::from("thread");
-        std::fs::create_dir_all(threads.join(thread.as_str())).unwrap();
+        // A real thread of the store: writes into its folder go through the store's write gate.
+        {
+            use crate::store::ThreadStore;
+            let engine: goat2_contracts::EngineConfig = serde_json::from_value(serde_json::json!({
+                "providerInstanceId": "codex",
+                "modelSelection": {"instanceId": "codex", "model": "test"},
+                "runtimeMode": "full-access",
+                "cwd": "/tmp"
+            }))
+            .unwrap();
+            store
+                .create(
+                    &thread,
+                    goat2_contracts::ThreadCreated {
+                        kind: goat2_contracts::ThreadKind::User,
+                        title: "uploads".into(),
+                        project_id: None,
+                        bot_id: None,
+                        parent: None,
+                        launched_by: None,
+                        side_chat_of: None,
+                        forked_from: None,
+                        engine_ref: None,
+                        workspace: None,
+                        client_request_id: None,
+                        request_hash: None,
+                        engine,
+                        follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                        bot_work_kind: None,
+                    },
+                )
+                .unwrap();
+        }
         let assets = Arc::new(AssetService::new(threads.clone(), Arc::new(store), None));
         let uploads = Arc::new(AttachmentUploads::new(threads, assets, Arc::new(|| 1000)));
         (dir, uploads, thread, ThreadId::from("caller"))
@@ -2235,11 +2494,34 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        service
-            .discard(&thread, &caller, &url.attachment_id)
-            .unwrap();
+        // The publish holds the thread's write gate (goat2_win_store_write_gate), so a discard
+        // arriving now waits for it instead of racing it, then removes what was published. Every
+        // wait is bounded: a lock cycle fails the test instead of hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let (service, thread, caller, id) = (
+                service.clone(),
+                thread.clone(),
+                caller.clone(),
+                url.attachment_id.clone(),
+            );
+            std::thread::spawn(move || {
+                let _ = tx.send(service.discard(&thread, &caller, &id));
+            });
+        }
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the discard waits while the publish holds the write gate"
+        );
         hold.release();
-        assert!(matches!(worker.await.unwrap(), Err(UploadError::NotFound)));
+        let published = tokio::time::timeout(Duration::from_secs(30), worker)
+            .await
+            .expect("the publish finished")
+            .unwrap();
+        assert!(published.is_ok(), "{published:?}");
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("the discard ran once the publish released the gate")
+            .unwrap();
         assert!(
             !service
                 .thread_dir(&thread)

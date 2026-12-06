@@ -604,6 +604,16 @@ impl ThreadStore for SearchingStore {
     ) -> StoreResult<goat2_contracts::BlobRef> {
         self.inner.put_blob(id, name_hint, bytes)
     }
+    fn with_thread_write_gate(
+        &self,
+        id: &ThreadId,
+        write: &mut dyn FnMut(&std::path::Path),
+    ) -> StoreResult<()> {
+        self.inner.with_thread_write_gate(id, write)
+    }
+    fn write_refusal(&self) -> Option<String> {
+        self.inner.write_refusal()
+    }
 
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)

@@ -114,6 +114,16 @@ impl ThreadStore for CountingStore {
     ) -> StoreResult<ThreadCard> {
         self.inner.restore_from_staged_dir(id, staged_dir)
     }
+    fn with_thread_write_gate(
+        &self,
+        id: &ThreadId,
+        write: &mut dyn FnMut(&std::path::Path),
+    ) -> StoreResult<()> {
+        self.inner.with_thread_write_gate(id, write)
+    }
+    fn write_refusal(&self) -> Option<String> {
+        self.inner.write_refusal()
+    }
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
         if events
             .iter()

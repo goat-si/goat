@@ -6,7 +6,7 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{HostAdmission, HostDiskPressure, HostPressure};
@@ -21,6 +21,18 @@ use crate::stall::StallRecorder;
 use crate::util::now_rfc3339;
 
 const STALL_SUMMARY_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+/// The data folder is on a volume the thread store cannot trust (Windows: not a local NTFS or
+/// ReFS drive, see goat2-thread-store `data_dir_volume_problem`): thread writes there are refused.
+/// Computed once at host start and shown in every snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataDirVolumeProblem {
+    /// The volume in words, e.g. "an exFAT volume", "a network share".
+    pub kind: String,
+    /// What the person should do (names GOAT2_DATA_DIR / --data-dir).
+    pub message: String,
+}
 
 /// Summary of recent runtime stalls for a diagnostics snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +102,8 @@ pub struct HostDiagnosticsSnapshot {
     pub strays: Option<StrayScanReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<StorageUsageReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_dir_volume: Option<DataDirVolumeProblem>,
     /// Workspace folders whose disk checks do not answer (the host's bounded folder probes), with
     /// the host's hint (on macOS: the privacy prompt or Full Disk Access); empty when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -110,6 +124,7 @@ struct Inner {
     host_log: HostLogWriter,
     strays: StrayProcessMonitor,
     storage: StorageConsentGuard,
+    data_dir_volume: OnceLock<DataDirVolumeProblem>,
 }
 
 /// Unified host diagnostics service bundling structured logs, stray monitoring, and storage guard.
@@ -139,7 +154,25 @@ impl HostDiagnostics {
                 host_log,
                 strays,
                 storage,
+                data_dir_volume: OnceLock::new(),
             }),
+        }
+    }
+
+    /// Record that the data folder is on a volume the thread store cannot trust: one host log
+    /// error the first time, and the problem in every later snapshot. Later calls change nothing.
+    pub fn report_data_dir_volume(&self, problem: DataDirVolumeProblem) {
+        let message = format!(
+            "thread writes are refused (data folder on {}): {}",
+            problem.kind, problem.message
+        );
+        if self.inner.data_dir_volume.set(problem.clone()).is_ok() {
+            self.inner.host_log.record(
+                HostLogLevel::Error,
+                "data_dir_volume",
+                message,
+                Some(serde_json::json!({ "kind": problem.kind })),
+            );
         }
     }
 
@@ -245,6 +278,7 @@ impl HostDiagnostics {
             stalls: stall_summary,
             strays,
             storage,
+            data_dir_volume: self.inner.data_dir_volume.get().cloned(),
             folders_not_responding: Vec::new(),
             memory_withdrawals: None,
             host_log: host_log_stats,
@@ -606,5 +640,43 @@ mod tests {
                 "protected process {protected} must NEVER be signaled"
             );
         }
+    }
+
+    /// Coordinator rule (goat2_win_store_identity): a data folder on a volume the thread store
+    /// cannot trust is reported once at start (one host log error) and shown in every snapshot.
+    #[tokio::test]
+    async fn a_data_dir_volume_problem_is_logged_once_and_shown_in_every_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "env".into()).unwrap();
+        let snap = diagnostics
+            .collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None)
+            .await;
+        assert!(snap.data_dir_volume.is_none());
+        assert!(
+            serde_json::to_value(&snap)
+                .unwrap()
+                .get("dataDirVolume")
+                .is_none()
+        );
+        let problem = DataDirVolumeProblem {
+            kind: "an exFAT volume".into(),
+            message: "move the data folder to an NTFS or ReFS drive".into(),
+        };
+        diagnostics.report_data_dir_volume(problem.clone());
+        diagnostics.report_data_dir_volume(problem.clone());
+        let snap = diagnostics
+            .collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None)
+            .await;
+        assert_eq!(snap.data_dir_volume.as_ref(), Some(&problem));
+        let logged: Vec<_> = snap
+            .recent_logs
+            .iter()
+            .filter(|e| e.category == "data_dir_volume")
+            .collect();
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert_eq!(logged[0].level, HostLogLevel::Error);
+        assert!(logged[0].message.contains("an exFAT volume"));
+        let value = serde_json::to_value(&snap).unwrap();
+        assert_eq!(value["dataDirVolume"]["kind"], "an exFAT volume");
     }
 }

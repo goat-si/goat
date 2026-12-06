@@ -19,7 +19,7 @@ use crate::fsutil::{
 };
 use crate::index::{self, INDEX_FILE, Index, RebuildReason};
 use crate::line::{self, Parsed};
-use crate::log::{self, LOG_FILE, Repair, Tail, TailError};
+use crate::log::{self, LOG_FILE, PendingRepair, Repair, Tail, TailError};
 use crate::segment;
 use crate::syncgroup::SyncGroup;
 
@@ -97,6 +97,15 @@ pub struct Faults {
     /// Compaction stops after the segment is renamed into place, before `goat.jsonl` is swapped
     /// (as a crash there would).
     pub stop_compaction_before_swap: bool,
+    /// Reading the identity of an open `goat.jsonl` handle fails (as on a volume without stable
+    /// file ids, or a failed lookup).
+    pub fail_file_id: bool,
+    /// The data folder's volume is classified as unsupported ("an exFAT volume"), as on a Windows
+    /// FAT/exFAT drive or network share: no identity is trusted.
+    pub fake_unsupported_volume: bool,
+    /// `create_thread`'s cleanup after an identity refusal cannot remove the empty log (as when
+    /// another process holds it open).
+    pub fail_create_cleanup: bool,
 }
 
 fn injected(what: &str) -> std::io::Error {
@@ -120,7 +129,43 @@ pub struct StartupReport {
     pub unsupported: Vec<Problem>,
     /// Folders an index rebuild could not index (the index stays incomplete).
     pub unindexed: Vec<Problem>,
+    /// Set when the data folder is on a volume whose file ids the store cannot trust (Windows: not a
+    /// local NTFS or ReFS drive): the store opened read-only, repaired and settled nothing, and
+    /// refuses every thread write with this message.
+    pub read_only: Option<String>,
+    /// What a read-only open (or a write gate refusal at startup) left as it found it: a torn tail,
+    /// an interrupted compaction, a run or start that was not settled, an unfinished create,
+    /// delete or restore. The next writable open handles them.
+    pub untouched: Vec<Problem>,
     pub timings: StartupTimings,
+}
+
+impl StartupReport {
+    fn empty() -> Self {
+        StartupReport {
+            threads: 0,
+            index: IndexOutcome::Loaded,
+            logs_opened: 0,
+            refolded: Vec::new(),
+            settled: Vec::new(),
+            repaired: Vec::new(),
+            abandoned_creates: Vec::new(),
+            removed_deleted: Vec::new(),
+            corrupt: Vec::new(),
+            unsupported: Vec::new(),
+            unindexed: Vec::new(),
+            read_only: None,
+            untouched: Vec::new(),
+            timings: StartupTimings::default(),
+        }
+    }
+
+    fn leave(&mut self, id: &ThreadId, detail: impl Into<String>) {
+        self.untouched.push(Problem {
+            thread_id: id.to_string(),
+            detail: detail.into(),
+        });
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -309,7 +354,8 @@ struct Slot {
     log_gen: u64,
     /// Device and inode of the hot file the last append handle was opened on (unix), so a handle
     /// reopened after eviction cannot silently append to a file swapped in outside the store.
-    log_file_id: Option<(u64, u64)>,
+    /// On Windows: volume serial number and file id of the open handle (see [file_id]).
+    log_file_id: Option<FileId>,
     /// The index row's dirty mark is durably 1.
     durable_dirty: bool,
     /// card.json / index row lag the in-memory card.
@@ -385,6 +431,9 @@ struct CompactionPlan {
     /// [Slot::hot_checkpoint_bytes] when the plan was made: the copies the swap moves out. Lines
     /// appended while the segment is written stay in the hot file and stay counted.
     checkpoint_bytes: u64,
+    /// The hot log's identity when the plan was made (the write gate's H): the compaction reads
+    /// only a handle with this identity, and the swap happens only while the slot still has it.
+    log_id: FileId,
 }
 
 struct Shared {
@@ -550,6 +599,12 @@ impl Shared {
 pub struct Store {
     root: PathBuf,
     opts: StoreOptions,
+    /// The data folder's volume problem found by `open`: the store is read-only for its lifetime.
+    read_only: Option<VolumeProblem>,
+    /// What the store left as it found it after `open` returned: a first touch (or a write that
+    /// checked a thread first) that found a repair it may not make (review R1). [StartupReport]
+    /// holds what `open` itself left; [Store::untouched] answers both.
+    later_untouched: Mutex<Vec<Problem>>,
     slots: RwLock<HashMap<ThreadId, Arc<Mutex<Slot>>>>,
     shared: Mutex<Shared>,
     crashed: std::sync::atomic::AtomicBool,
@@ -573,7 +628,8 @@ pub struct Store {
     writers: Mutex<crate::writers::Writers>,
     /// Declared last so it drops last: the lock is released only after every log file and the
     /// index connection above have closed.
-    _lock: StoreLock,
+    /// None only for a read-only store whose data folder has no lock file (it creates none).
+    _lock: Option<StoreLock>,
 }
 
 /// The held `store.lock`. Dropping it unlocks explicitly before the file closes: a child spawned
@@ -590,22 +646,283 @@ impl Drop for StoreLock {
 /// Unique keys for slots' append handles (see [Slot::log_key]).
 static NEXT_LOG_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Device and inode of an open file, where the platform has them.
-fn file_id(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+/// Identity of an open file. Each platform builds only its own variants, and identities compare
+/// only within one variant (derived PartialEq): a value from another scheme is never "the same".
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileId {
+    /// Unix: device and inode, from fstat of the open handle.
+    Unix { dev: u64, ino: u64 },
+    /// Windows `FileIdInfo`: 64-bit volume serial number and 128-bit file id (unique on NTFS
+    /// and ReFS).
+    WinIdInfo { serial: u64, id: u128 },
+    /// Windows, NTFS only, where `FileIdInfo` is unsupported: 32-bit volume serial number and
+    /// 64-bit file index (unique on NTFS; Microsoft documents it as not unique on ReFS).
+    WinNtfsIndex { serial: u32, index: u64 },
+}
+
+/// Why `GetFileInformationByHandleEx(FileIdInfo)` gave no answer.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileIdInfoError {
+    /// The file system does not implement the class (invalid parameter / function, not
+    /// supported).
+    Unsupported,
+    /// Any other error, possibly transient.
+    Failed,
+}
+
+/// Identity of the open handle `file` at `path`; `meta` must come from `file.metadata()`.
+/// Unix reads device and inode from `meta` (fstat of the same handle). Windows asks the handle
+/// itself (see [windows_identity]) and trusts it only on a local NTFS or ReFS drive. None when the
+/// identity cannot be read with certainty: the store then refuses to append and the recovery check
+/// refuses (see [Store::writer] and `check_recovery_head`).
+fn file_id(file: &File, meta: &std::fs::Metadata, path: &Path) -> Option<FileId> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Some((meta.dev(), meta.ino()))
+        let _ = (file, path);
+        Some(FileId::Unix {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
         let _ = meta;
+        windows_file_id(file, path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (file, meta, path);
         None
     }
 }
 
+/// The Windows identity from the handle's answers (pure, so tests can inject them). `fs_name` is
+/// the file system of a LOCAL volume (None for a network drive, or when it cannot be read).
+/// Trusted only on NTFS and ReFS: `FileIdInfo` there; the 64-bit file index only on NTFS when
+/// `FileIdInfo` is unsupported. Everything else is None: FAT/exFAT and network shares (where
+/// Microsoft documents that file ids may change), unknown file systems, and a failed
+/// `FileIdInfo` lookup on a volume that has it (never a silent switch to the index). With None
+/// the store fails closed: thread writes on such a volume are refused with a message that names
+/// the volume and asks to move the data folder (GOAT2_DATA_DIR / --data-dir) to an NTFS or ReFS
+/// drive, instead of risking a write to a file it cannot prove is its own.
+#[allow(dead_code)]
+fn windows_identity(
+    file_id_info: std::result::Result<(u64, u128), FileIdInfoError>,
+    fs_name: impl FnOnce() -> Option<String>,
+    file_index: impl FnOnce() -> Option<(u32, u64)>,
+) -> Option<FileId> {
+    let fs = fs_name();
+    match (fs.as_deref(), file_id_info) {
+        (Some("NTFS" | "ReFS"), Ok((serial, id))) => Some(FileId::WinIdInfo { serial, id }),
+        (Some("NTFS"), Err(FileIdInfoError::Unsupported)) => {
+            file_index().map(|(serial, index)| FileId::WinNtfsIndex { serial, index })
+        }
+        _ => None,
+    }
+}
+
+/// What about a Windows data folder's volume keeps the store from trusting file ids, in words for
+/// the person; None for a local NTFS or ReFS drive. `remote`: the drive is a network drive (None:
+/// its type could not be read); `fs`: the file system name the volume reports.
+#[allow(dead_code)]
+fn unsupported_volume_kind(remote: Option<bool>, fs: Option<&str>) -> Option<String> {
+    match (remote, fs) {
+        (Some(true), _) => Some("a network share".into()),
+        (None, _) => Some("a drive whose type could not be read".into()),
+        (Some(false), Some("NTFS" | "ReFS")) => None,
+        (Some(false), None | Some("")) => {
+            Some("a volume whose file system could not be read".into())
+        }
+        (Some(false), Some(fs)) => {
+            let article = if fs.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) {
+                "an"
+            } else {
+                "a"
+            };
+            Some(format!("{article} {fs} volume"))
+        }
+    }
+}
+
+/// The person-facing text for a data folder on `kind` (see [unsupported_volume_kind]).
+fn volume_problem_message(kind: &str) -> String {
+    format!(
+        "the GOAT 2 data folder is on {kind}, and on Windows it must be on a local NTFS or ReFS \
+         drive (this volume gives no file identity the store can trust): move the data folder to \
+         an NTFS or ReFS drive and point GOAT2_DATA_DIR (or goat2-host --data-dir) at it"
+    )
+}
+
+/// A data folder the store cannot keep safely (Windows: not on a local NTFS or ReFS drive).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeProblem {
+    /// The volume in words, e.g. "an exFAT volume", "a network share".
+    pub kind: String,
+    /// What the person should do, naming GOAT2_DATA_DIR / --data-dir.
+    pub message: String,
+}
+
+/// Checks the volume of an existing folder (the data dir). Always None off Windows.
+pub fn data_dir_volume_problem(dir: &Path) -> Option<VolumeProblem> {
+    #[cfg(windows)]
+    {
+        let (remote, fs) = windows_volume_of_path(dir);
+        unsupported_volume_kind(remote, fs.as_deref()).map(|kind| VolumeProblem {
+            message: volume_problem_message(&kind),
+            kind,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+/// (is a network drive, file system name) of the volume holding `path`; None where unreadable.
+#[cfg(windows)]
+fn windows_volume_of_path(path: &Path) -> (Option<bool>, Option<String>) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW,
+    };
+    // GetDriveTypeW results (WindowsProgramming): unknown, no root dir, remote.
+    const DRIVE_UNKNOWN: u32 = 0;
+    const DRIVE_NO_ROOT_DIR: u32 = 1;
+    const DRIVE_REMOTE: u32 = 4;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut root = vec![0u16; wide.len().max(261) + 1];
+    // SAFETY: `wide` is NUL-terminated; `root` is writable for the length passed.
+    let ok = unsafe { GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) };
+    if ok == 0 {
+        return (None, None);
+    }
+    // SAFETY: `root` holds a NUL-terminated volume path written above.
+    let remote = match unsafe { GetDriveTypeW(root.as_ptr()) } {
+        DRIVE_UNKNOWN | DRIVE_NO_ROOT_DIR => None,
+        DRIVE_REMOTE => Some(true),
+        _ => Some(false),
+    };
+    let mut name = [0u16; 261];
+    // SAFETY: `root` is NUL-terminated; every optional out pointer is null (not wanted) and
+    // `name` is writable for the length passed.
+    let ok = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    let fs = (ok != 0).then(|| {
+        let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        String::from_utf16_lossy(&name[..end])
+    });
+    (remote, fs)
+}
+
+#[cfg(windows)]
+fn windows_file_id(file: &File, path: &Path) -> Option<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_128, FILE_ID_INFO, FileIdInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    };
+
+    let handle = file.as_raw_handle();
+    let mut info = FILE_ID_INFO {
+        VolumeSerialNumber: 0,
+        FileId: FILE_ID_128 {
+            Identifier: [0; 16],
+        },
+    };
+    // SAFETY: `handle` is the open handle owned by `file`, alive for this call; `info` is a
+    // writable FILE_ID_INFO and the size passed is its size.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&raw mut info).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    let file_id_info = if ok != 0 {
+        Ok((
+            info.VolumeSerialNumber,
+            u128::from_le_bytes(info.FileId.Identifier),
+        ))
+    } else {
+        let code = std::io::Error::last_os_error()
+            .raw_os_error()
+            .map(|c| c as u32);
+        match code {
+            Some(ERROR_INVALID_PARAMETER | ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED) => {
+                Err(FileIdInfoError::Unsupported)
+            }
+            _ => Err(FileIdInfoError::Failed),
+        }
+    };
+    // The file system of the handle's volume, only when the path's drive is local: a network
+    // share reports its server's file system (often NTFS) but gives no stable ids.
+    let fs_name = || {
+        let (remote, _) = windows_volume_of_path(path);
+        if remote != Some(false) {
+            return None;
+        }
+        let mut name = [0u16; 261];
+        // SAFETY: `handle` is open; every optional out pointer is null (not wanted) and `name`
+        // is writable for the length passed.
+        let ok = unsafe {
+            GetVolumeInformationByHandleW(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                name.as_mut_ptr(),
+                name.len() as u32,
+            )
+        };
+        (ok != 0).then(|| {
+            let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            String::from_utf16_lossy(&name[..end])
+        })
+    };
+    let file_index = || {
+        // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid (integers and FILETIMEs only).
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `handle` is the open handle owned by `file`; `info` is writable.
+        let ok = unsafe { GetFileInformationByHandle(handle, &raw mut info) };
+        (ok != 0).then(|| {
+            (
+                info.dwVolumeSerialNumber,
+                (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            )
+        })
+    };
+    windows_identity(file_id_info, fs_name, file_index)
+}
+
 const REPLACED_OUTSIDE: &str = "goat.jsonl is shorter than the store wrote or is not the file it \
      wrote: replaced or truncated outside the store";
+
+/// Start of the refusal for an append handle whose identity could not be read (the full detail
+/// adds [Store::identity_hint]): the store cannot prove it is the file it wrote, so nothing is appended.
+/// Not a quarantine: the next append tries again.
+const LOG_IDENTITY_UNAVAILABLE: &str = "the identity of goat.jsonl could not be read, so the \
+     store cannot prove it is the file it wrote; nothing was appended";
 
 /// A read of the hot file that runs past its end: the store wrote more than the file now holds,
 /// so goat.jsonl was replaced or truncated outside the store (its append handle still points at
@@ -702,6 +1019,64 @@ fn tail_error(id: &ThreadId, err: TailError) -> StoreError {
             detail,
         },
         Err(io) => io,
+    }
+}
+
+/// The volume problem of `dir` with the injected faults applied (an "unsupported volume" fault
+/// classifies every folder as exFAT).
+fn volume_problem_with(faults: &Faults, dir: &Path) -> Option<VolumeProblem> {
+    if faults.fake_unsupported_volume {
+        let kind = "an exFAT volume".to_string();
+        return Some(VolumeProblem {
+            message: volume_problem_message(&kind),
+            kind,
+        });
+    }
+    data_dir_volume_problem(dir)
+}
+
+/// A log tail verified through the write gate: the handle it was read on, the identity read there
+/// (None when it could not be read, or on a read-only store) and the tail.
+struct CheckedTail {
+    file: File,
+    identity: Option<FileId>,
+    tail: Tail,
+}
+
+/// A folder replayed by [Store::replay_folder].
+struct Replayed {
+    card: ThreadCard,
+    fold: Fold,
+    health: Health,
+    tail: Tail,
+    /// The identity of the hot log the fold was read from (None when it could not be read).
+    identity: Option<FileId>,
+    /// What a read-only store left unrepaired.
+    untouched: Option<String>,
+}
+
+/// True for the write gate's refusal (identity unavailable, read-only store): nothing was written
+/// and the log is not known to be corrupt.
+fn is_refusal(e: &StoreError) -> bool {
+    matches!(e, StoreError::CorruptLog { detail, .. } if detail.starts_with(LOG_IDENTITY_UNAVAILABLE))
+}
+
+fn refusal_detail(e: &StoreError) -> String {
+    match e {
+        StoreError::CorruptLog { detail, .. } => detail.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn pending_text(pending: &PendingRepair) -> String {
+    match pending {
+        PendingRepair::NewlineMissing => {
+            "the missing newline after the last line was not added: the data folder is read-only"
+                .into()
+        }
+        PendingRepair::IncompleteTail { bytes } => format!(
+            "{bytes} incomplete bytes at the end of goat.jsonl were left in place: the data folder is read-only"
+        ),
     }
 }
 
@@ -1105,19 +1480,36 @@ impl Store {
         let root = root.as_ref().to_path_buf();
         let mut timings = StartupTimings::default();
         let t = Instant::now();
-        fs::create_dir_all(root.join(THREADS_DIR))?;
-        let lock_file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join(LOCK_FILE))?;
+        // Coordinator decision 1 (goat2_win_store_write_gate), checked before anything else: on a
+        // volume whose file ids cannot be trusted the store opens read-only and writes nothing at
+        // all in the data folder (no threads/, no lock file, no index change), and refuses every
+        // thread write with the move hint.
+        let read_only = volume_problem_with(&opts.faults, &root);
+        let lock_path = root.join(LOCK_FILE);
+        let lock_file = if read_only.is_none() {
+            fs::create_dir_all(root.join(THREADS_DIR))?;
+            Some(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(&lock_path)?,
+            )
+        } else {
+            // An existing lock file is locked through a read-only handle; none is created.
+            match fs::File::open(&lock_path) {
+                Ok(file) => Some(file),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            }
+        };
         // A lock that goes away within LOCK_WAIT is not a second holder. A child spawned by any
         // thread shares the open lock file from fork until exec (O_CLOEXEC closes it only at exec):
         // StoreLock's explicit unlock on drop covers that for a store this process dropped, and the
         // wait covers a previous process that is still exiting. A real second store is still
         // refused, LOCK_WAIT later.
         let deadline = Instant::now() + LOCK_WAIT;
-        loop {
+        while let Some(lock_file) = &lock_file {
             match lock_file.try_lock() {
                 Ok(()) => break,
                 Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
@@ -1127,20 +1519,37 @@ impl Store {
                 Err(fs::TryLockError::Error(e)) => return Err(e.into()),
             }
         }
-        let lock_file = StoreLock(lock_file);
+        let lock_file = lock_file.map(StoreLock);
         timings.lock_ms = ms(t);
 
         let t = Instant::now();
-        let (index, rebuild) = Index::open(&root.join(INDEX_FILE), opts.fsync)?;
+        // A read-only store never opens cards.sqlite at all (review R2 P1-3): another process may
+        // write it at any time, and an immutable read would not see that. The rows are always
+        // built in memory from the thread folders.
+        let (index, rebuild) = if read_only.is_some() {
+            (
+                Index::in_memory()?,
+                Some(RebuildReason::ReadOnly(
+                    "cards.sqlite is not opened; rows built in memory from the thread folders"
+                        .into(),
+                )),
+            )
+        } else {
+            Index::open(&root.join(INDEX_FILE), opts.fsync)?
+        };
         timings.index_open_ms = ms(t);
 
         let epoch = Epoch::new(new_uuid());
-        index.set_meta("epoch", epoch.as_str())?;
+        if read_only.is_none() {
+            index.set_meta("epoch", epoch.as_str())?;
+        }
         let initial_faults = opts.faults;
         let max_open_logs = opts.max_open_logs;
         let store = Store {
             root,
             opts,
+            read_only,
+            later_untouched: Mutex::new(Vec::new()),
             _lock: lock_file,
             slots: RwLock::new(HashMap::new()),
             shared: Mutex::new(Shared {
@@ -1166,20 +1575,8 @@ impl Store {
             sync_group: SyncGroup::default(),
             writers: Mutex::new(crate::writers::Writers::new(max_open_logs)),
         };
-        let mut report = StartupReport {
-            threads: 0,
-            index: IndexOutcome::Loaded,
-            logs_opened: 0,
-            refolded: Vec::new(),
-            settled: Vec::new(),
-            repaired: Vec::new(),
-            abandoned_creates: Vec::new(),
-            removed_deleted: Vec::new(),
-            corrupt: Vec::new(),
-            unsupported: Vec::new(),
-            unindexed: Vec::new(),
-            timings: StartupTimings::default(),
-        };
+        let mut report = StartupReport::empty();
+        report.read_only = store.read_only.as_ref().map(|p| p.message.clone());
 
         let mut to_recover: Vec<ThreadId> = Vec::new();
         match rebuild {
@@ -1222,10 +1619,15 @@ impl Store {
                         let t = Instant::now();
                         {
                             let mut shared = lock(&store.shared);
-                            let path = store.root.join(INDEX_FILE);
-                            shared.index.recreate(&path)?;
-                            let epoch = shared.epoch.clone();
-                            shared.index.set_meta("epoch", epoch.as_str())?;
+                            if store.read_only.is_some() {
+                                // Read-only: the file stays as it is; the rows go to memory.
+                                shared.index = Index::in_memory()?;
+                            } else {
+                                let path = store.root.join(INDEX_FILE);
+                                shared.index.recreate(&path)?;
+                                let epoch = shared.epoch.clone();
+                                shared.index.set_meta("epoch", epoch.as_str())?;
+                            }
                         }
                         {
                             let mut shared = lock(&store.shared);
@@ -1271,6 +1673,12 @@ impl Store {
             if !matches!(slot.health, Health::Ready) {
                 continue;
             }
+            if store.read_only.is_some() {
+                if needs_startup_check(&slot.fold, &slot.card) {
+                    report.leave(&slot.id, "not settled: the data folder is read-only");
+                }
+                continue;
+            }
             // Inputs admitted to start (startsRun) whose run never started: the start died with
             // the host. They stay queued; a store-written input.changed withdraws each admission
             // so live, replay and restart agree.
@@ -1302,7 +1710,7 @@ impl Store {
             }
             let Some(run_id) = slot.fold.active_run_id.clone() else {
                 if !withdrawn.is_empty() {
-                    store.append_locked(&mut slot, withdrawn)?;
+                    store.settle(&mut slot, withdrawn, &mut report)?;
                 }
                 continue;
             };
@@ -1348,7 +1756,14 @@ impl Store {
             // `input.steer_read` so restart does not re-hold already-read steers, and group any
             // remaining unconfirmed steers + pending steers into ONE resend hold per thread.
             let echoed_steers = if !slot.fold.steered_inputs.is_empty() {
-                store.recover_echoed_steers(&slot, &run_id)?
+                match store.recover_echoed_steers(&slot, &run_id) {
+                    Ok(echoed) => echoed,
+                    Err(e) if is_refusal(&e) => {
+                        report.leave(&slot.id, format!("not settled: {}", refusal_detail(&e)));
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
             } else {
                 std::collections::HashSet::new()
             };
@@ -1419,16 +1834,19 @@ impl Store {
                 token_usage: None,
                 model_unavailable: None,
             }));
-            store.append_locked(&mut slot, events)?;
-            report.settled.push(Settled {
-                thread_id: slot.id.to_string(),
-                run_id: run_id.to_string(),
-                outcome,
-            });
+            if store.settle(&mut slot, events, &mut report)? {
+                report.settled.push(Settled {
+                    thread_id: slot.id.to_string(),
+                    run_id: run_id.to_string(),
+                    outcome,
+                });
+            }
         }
         timings.settle_ms = ms(t);
 
-        store.sweep_trash()?;
+        if store.read_only.is_none() {
+            store.sweep_trash()?;
+        }
 
         {
             let mut shared = lock(&store.shared);
@@ -1459,7 +1877,22 @@ impl Store {
         if slot.len <= slot.header_end || slot.fold.steered_inputs.is_empty() {
             return Ok(std::collections::HashSet::new());
         }
-        let file = log::open_read(&slot.log_path())?;
+        let path = slot.log_path();
+        let file = log::open_read(&path)?;
+        if self.read_only.is_none() {
+            // Handle re-opened by path whose contents drive settlement events: must match the
+            // hot log identity checked for this slot.
+            match (slot.log_file_id, self.handle_identity(&file, &path)) {
+                (Some(before), Some(now)) if before == now => {}
+                (Some(_), Some(_)) => {
+                    return Err(StoreError::CorruptLog {
+                        thread: slot.id.to_string(),
+                        detail: REPLACED_OUTSIDE.into(),
+                    });
+                }
+                _ => return Err(self.identity_refusal(&slot.id, &slot.dir)),
+            }
+        }
         struct UserEcho {
             seq: u64,
             item_id: String,
@@ -1550,6 +1983,207 @@ impl Store {
 
     fn faults(&self) -> Faults {
         *lock(&self.faults)
+    }
+
+    /// Identity of an open log handle at `path` (honours the injected lookup fault).
+    fn file_identity(&self, file: &File, meta: &std::fs::Metadata, path: &Path) -> Option<FileId> {
+        let faults = self.faults();
+        if faults.fail_file_id || faults.fake_unsupported_volume {
+            return None;
+        }
+        file_id(file, meta, path)
+    }
+
+    /// The volume problem of `dir` (honours the injected unsupported volume).
+    fn volume_problem(&self, dir: &Path) -> Option<VolumeProblem> {
+        volume_problem_with(&self.faults(), dir)
+    }
+
+    /// The entries of `threads/`. A read-only store never creates it, so a missing one is empty.
+    fn thread_entries(&self) -> Result<Vec<fs::DirEntry>> {
+        match fs::read_dir(self.threads_dir()) {
+            Ok(entries) => Ok(entries.collect::<std::io::Result<_>>()?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.read_only.is_some() => {
+                Ok(Vec::new())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Why an identity could not be read under `dir`: the volume problem, or a failed lookup.
+    fn identity_hint(&self, dir: &Path) -> String {
+        match self.volume_problem(dir) {
+            Some(problem) => problem.message,
+            None => {
+                "the identity lookup failed; the next write tries again (on Windows the GOAT 2 \
+                     data folder must be on a local NTFS or ReFS drive, set by GOAT2_DATA_DIR or \
+                     goat2-host --data-dir)"
+                    .into()
+            }
+        }
+    }
+
+    /// The write gate's refusal: the hot log's identity could not be read (on an unsupported volume,
+    /// or a failed lookup), so nothing was written. Not a quarantine: a later write tries again.
+    fn identity_refusal(&self, id: &ThreadId, dir: &Path) -> StoreError {
+        StoreError::CorruptLog {
+            thread: id.to_string(),
+            detail: format!("{LOG_IDENTITY_UNAVAILABLE}: {}", self.identity_hint(dir)),
+        }
+    }
+
+    /// Every thread write is refused while the store is open read-only (coordinator decision 1).
+    fn read_only_refusal(&self, id: &ThreadId) -> Result<()> {
+        match &self.read_only {
+            Some(problem) => Err(StoreError::CorruptLog {
+                thread: id.to_string(),
+                detail: format!("{LOG_IDENTITY_UNAVAILABLE}: {}", problem.message),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// V: refuse before anything is staged or written when the store is read-only or the data
+    /// folder's volume is unsupported now.
+    fn volume_refusal(&self, id: &ThreadId) -> Result<()> {
+        self.read_only_refusal(id)?;
+        match self.volume_problem(&self.threads_dir()) {
+            Some(problem) => Err(StoreError::CorruptLog {
+                thread: id.to_string(),
+                detail: format!("{LOG_IDENTITY_UNAVAILABLE}: {}", problem.message),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The identity of an open handle (honours the injected faults).
+    fn handle_identity(&self, file: &File, path: &Path) -> Option<FileId> {
+        let meta = file.metadata().ok()?;
+        self.file_identity(file, &meta, path)
+    }
+
+    /// Startup settlement through the write gate. A refused write (identity unavailable) leaves the
+    /// thread as it is and reports it, instead of failing the whole open.
+    fn settle(
+        &self,
+        slot: &mut Slot,
+        events: Vec<LogEvent>,
+        report: &mut StartupReport,
+    ) -> Result<bool> {
+        match self.append_locked(slot, events) {
+            Ok(_) => Ok(true),
+            Err(e) if is_refusal(&e) => {
+                report.leave(&slot.id, format!("not settled: {}", refusal_detail(&e)));
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Verify the log tail through the write gate (H). The handle is opened without truncating, and
+    /// its identity is read and compared with `expected` (the identity recorded for the thread, or
+    /// the baseline the caller just checked) before the tail is read or repaired. Repairs run on
+    /// that same handle and only when its identity was read: a read-only store leaves a needed
+    /// repair undone ([log::Tail::pending]); an unreadable identity refuses it (nothing written).
+    fn verify_tail_checked(
+        &self,
+        id: &ThreadId,
+        path: &Path,
+        expected: Option<FileId>,
+    ) -> Result<CheckedTail> {
+        let writable = self.read_only.is_none();
+        let file = log::open_for_verify(path, writable).map_err(|e| tail_error(id, e))?;
+        // Fail closed (review R1 P1-3): on a writable store a handle whose identity cannot be read
+        // drives nothing (no repair, fold, cache or row). Only a read-only store, which writes
+        // nothing, reads a log without its identity.
+        let identity = if writable {
+            match self.handle_identity(&file, path) {
+                Some(identity) => Some(identity),
+                None => return Err(self.identity_refusal(id, path.parent().unwrap_or(path))),
+            }
+        } else {
+            None
+        };
+        if let (Some(before), Some(now)) = (expected, identity)
+            && before != now
+        {
+            return Err(StoreError::CorruptLog {
+                thread: id.to_string(),
+                detail: REPLACED_OUTSIDE.into(),
+            });
+        }
+        let tail = log::verify_tail(&file, path, self.opts.fsync, identity.is_some())
+            .map_err(|e| tail_error(id, e))?;
+        if writable && tail.pending.is_some() {
+            return Err(self.identity_refusal(id, path.parent().unwrap_or(path)));
+        }
+        Ok(CheckedTail {
+            file,
+            identity,
+            tail,
+        })
+    }
+
+    /// Rewrite the hot log from `src`, whose identity `src_id` the caller checked, through the write
+    /// gate: the new file's identity is read on its own handle (a unique `create_new` partial)
+    /// before a byte is written, and `goat.jsonl` is checked against `src_id` again immediately
+    /// before the rename. That last check narrows but does not close the window against a process
+    /// of the same user swapping the file in the same instant (lane doc, "Narrowed guarantee").
+    /// Returns the new length and the new file's identity (a rename keeps it).
+    #[allow(clippy::too_many_arguments)]
+    fn rewrite_hot_checked(
+        &self,
+        id: &ThreadId,
+        dir: &Path,
+        src: &File,
+        src_id: FileId,
+        header_end: u64,
+        cut: u64,
+    ) -> Result<(u64, FileId)> {
+        let path = dir.join(LOG_FILE);
+        let refused: std::cell::RefCell<Option<StoreError>> = std::cell::RefCell::new(None);
+        let new_id: std::cell::Cell<Option<FileId>> = std::cell::Cell::new(None);
+        let result = segment::rewrite_hot(
+            dir,
+            src,
+            header_end,
+            cut,
+            self.opts.fsync,
+            &mut |file, partial| {
+                new_id.set(self.handle_identity(file, partial));
+                if new_id.get().is_none() {
+                    *refused.borrow_mut() = Some(self.identity_refusal(id, dir));
+                    return Err(std::io::Error::other("write gate refused the new hot log"));
+                }
+                Ok(())
+            },
+            &mut || {
+                let now = File::open(&path)
+                    .ok()
+                    .and_then(|f| self.handle_identity(&f, &path));
+                match now {
+                    Some(now) if now == src_id => Ok(()),
+                    Some(_) => {
+                        *refused.borrow_mut() = Some(StoreError::CorruptLog {
+                            thread: id.to_string(),
+                            detail: REPLACED_OUTSIDE.into(),
+                        });
+                        Err(std::io::Error::other("goat.jsonl was replaced"))
+                    }
+                    None => {
+                        *refused.borrow_mut() = Some(self.identity_refusal(id, dir));
+                        Err(std::io::Error::other("write gate refused the swap"))
+                    }
+                }
+            },
+        );
+        match result {
+            Ok(len) => match new_id.get() {
+                Some(identity) => Ok((len, identity)),
+                None => Err(self.identity_refusal(id, dir)),
+            },
+            Err(e) => Err(refused.into_inner().unwrap_or_else(|| e.into())),
+        }
     }
 
     /// Open a log for reading (honours injected read faults).
@@ -1661,13 +2295,34 @@ impl Store {
                 };
                 if row.creating {
                     // Abandon only a create that provably never committed its one log write.
-                    let committed = log_meta.is_some() && self.create_committed(&log_path)?;
+                    // The handle that decides is identity-checked first (review R1 P1-4): when
+                    // its identity cannot be read the folder and the row stay, reported.
+                    let committed = match log_meta {
+                        None => false,
+                        Some(_) => match self.create_committed(&id, &log_path) {
+                            Ok(committed) => committed,
+                            Err(e) if is_refusal(&e) => {
+                                report.leave(&id, refusal_detail(&e));
+                                return Ok(());
+                            }
+                            Err(e) => return Err(e),
+                        },
+                    };
                     if !committed {
+                        if self.read_only.is_some() {
+                            report
+                                .leave(&id, "unfinished create kept: the data folder is read-only");
+                            return Ok(());
+                        }
                         self.abandon_create(&id)?;
                         report.abandoned_creates.push(row.id);
                         return Ok(());
                     }
                 } else if dir_meta.is_none() {
+                    if self.read_only.is_some() {
+                        report.leave(&id, "unfinished delete kept: the data folder is read-only");
+                        return Ok(());
+                    }
                     self.finish_missing_folder_delete(&id)?;
                     report.removed_deleted.push(row.id);
                     return Ok(());
@@ -1678,10 +2333,19 @@ impl Store {
                     });
                     return Ok(());
                 }
-                match self.replay_folder(&id) {
-                    Ok(Some((card, fold, health))) => {
-                        let mut slot = self.new_slot(id.clone(), card, fold, Health::Unverified);
-                        slot.health = health;
+                match self.replay_folder(&id, None) {
+                    Ok(Some(replayed)) => {
+                        if let Some(note) = &replayed.untouched {
+                            report.leave(&id, note.clone());
+                        }
+                        let mut slot = self.new_slot(
+                            id.clone(),
+                            replayed.card,
+                            replayed.fold,
+                            Health::Unverified,
+                        );
+                        slot.health = replayed.health;
+                        slot.log_file_id = replayed.identity;
                         slot.durable_dirty = row.dirty;
                         self.insert_slot(slot);
                         to_recover.push(id);
@@ -1690,6 +2354,7 @@ impl Store {
                         thread_id: row.id,
                         detail: "no thread.created line".into(),
                     }),
+                    Err(e) if is_refusal(&e) => report.leave(&id, refusal_detail(&e)),
                     Err(StoreError::CorruptLog { detail, .. }) => report.corrupt.push(Problem {
                         thread_id: row.id,
                         detail,
@@ -1728,8 +2393,7 @@ impl Store {
     /// delete receipt remains retryable).
     fn reconcile_restore_intents(&self, report: &mut StartupReport) -> Result<()> {
         let mut entries = Vec::new();
-        for entry in fs::read_dir(self.threads_dir())? {
-            let entry = entry?;
+        for entry in self.thread_entries()? {
             let name = entry.file_name();
             if let Some(id) = name
                 .to_str()
@@ -1742,6 +2406,13 @@ impl Store {
         for (id, entry) in entries {
             let id_str = id.as_str();
             let intent_path = entry.path();
+            if self.read_only.is_some() {
+                report.leave(
+                    &ThreadId::new(id_str),
+                    "interrupted restore not reconciled: the data folder is read-only",
+                );
+                continue;
+            }
             if validate_thread_id(id_str).is_err() {
                 let _ = fs::remove_file(&intent_path);
                 continue;
@@ -1784,26 +2455,25 @@ impl Store {
                 Ok(())
             };
 
-            let (card, fold, health) = match self.replay_folder(&id) {
-                Ok(Some(state)) => state,
+            let replayed = match self.replay_folder(&id, None) {
+                Ok(Some(replayed)) => replayed,
+                // Refused by the write gate: nothing is known to be wrong with the folder, so it
+                // is neither indexed nor rolled back; the next start tries again.
+                Err(e) if is_refusal(&e) => {
+                    report.leave(&id, refusal_detail(&e));
+                    continue;
+                }
                 Ok(None) | Err(StoreError::CorruptLog { .. }) => {
                     rollback_unindexed()?;
                     continue;
                 }
                 Err(err) => return Err(err),
             };
-            let tail = match log::verify_tail(&dir.join(LOG_FILE), self.opts.fsync) {
-                Ok(tail) => tail,
-                Err(TailError::Io(err)) => return Err(err.into()),
-                Err(_) => {
-                    rollback_unindexed()?;
-                    continue;
-                }
-            };
-            let mut slot = self.new_slot(id.clone(), card, fold, health);
-            slot.header_end = tail.header_end;
-            slot.len = tail.len;
+            let mut slot = self.new_slot(id.clone(), replayed.card, replayed.fold, replayed.health);
+            slot.header_end = replayed.tail.header_end;
+            slot.len = replayed.tail.len;
             slot.synced_len = 0;
+            slot.log_file_id = replayed.identity;
             if self.opts.fsync {
                 sync_tree(&dir)?;
             }
@@ -1876,9 +2546,15 @@ impl Store {
 
     /// True when the log holds a newline-terminated first event line: `create_thread` writes the
     /// header and `thread.created` in one write, so anything less never committed.
-    fn create_committed(&self, path: &Path) -> Result<bool> {
+    ///
+    /// On a writable store the handle's identity is read before its contents are (the write gate's
+    /// H): an unreadable identity is the write gate's refusal, and nothing is decided from it.
+    fn create_committed(&self, id: &ThreadId, path: &Path) -> Result<bool> {
         use std::io::Read;
         let mut file = self.open_log_read(path)?;
+        if self.read_only.is_none() && self.handle_identity(&file, path).is_none() {
+            return Err(self.identity_refusal(id, path.parent().unwrap_or(path)));
+        }
         let mut buf = [0u8; 64 * 1024];
         let mut newlines = 0;
         loop {
@@ -1920,11 +2596,21 @@ impl Store {
         find: Option<u64>,
     ) -> Result<(u64, u64, Option<u64>)> {
         let file = self.open_log_read(&dir.join(LOG_FILE))?;
+        self.hot_lines_in(&file, id, find)
+    }
+
+    /// [Self::hot_lines] on a handle the caller already holds (and checked).
+    fn hot_lines_in(
+        &self,
+        file: &File,
+        id: &ThreadId,
+        find: Option<u64>,
+    ) -> Result<(u64, u64, Option<u64>)> {
         let len = file.metadata()?.len();
-        let (_, header_end) = log::read_header(&file, len).map_err(|e| tail_error(id, e))?;
+        let (_, header_end) = log::read_header(file, len).map_err(|e| tail_error(id, e))?;
         let mut first = None;
         let mut found = None;
-        log::scan_forward(&file, header_end, len, |start, raw| -> Result<bool> {
+        log::scan_forward(file, header_end, len, |start, raw| -> Result<bool> {
             let seq = line::decode(raw)
                 .map_err(|detail| StoreError::CorruptLog {
                     thread: id.to_string(),
@@ -1947,29 +2633,56 @@ impl Store {
     /// Check the sealed segments of a compacted thread against `goat.jsonl` and finish an
     /// interrupted compaction (segment renamed, hot file not yet swapped) by doing the swap.
     /// Segments that do not tile the history exactly are CorruptLog; nothing is deleted then.
-    fn recover_segments(&self, dir: &Path, id: &ThreadId) -> Result<()> {
+    ///
+    /// It runs before the tail check, so it takes its own first checked baseline (H): one handle,
+    /// opened once, whose identity is read and compared with `expected` before the layout, the cut
+    /// or the checkpoint is read from it; nothing else opens the path. Returns the identity the next
+    /// step must match, and what a read-only store left unfinished.
+    fn recover_segments(
+        &self,
+        dir: &Path,
+        id: &ThreadId,
+        expected: Option<FileId>,
+    ) -> Result<(Option<FileId>, Option<String>)> {
+        let path = dir.join(LOG_FILE);
         // No goat.jsonl at all: tail verification reports the missing log as before.
-        if self.probe(&dir.join(LOG_FILE))?.is_none() {
-            return Ok(());
+        if self.probe(&path)?.is_none() {
+            return Ok((expected, None));
         }
-        let segments = segment::list(dir, true)?;
+        let writable = self.read_only.is_none();
+        let segments = segment::list(dir, writable)?;
         let corrupt = |detail: String| StoreError::CorruptLog {
             thread: id.to_string(),
             detail,
         };
-        let (hot_first, _, _) = self.hot_lines(dir, id, None)?;
+        let file = self.open_log_read(&path)?;
+        // Fail closed (review R1 P1-3): see [Self::verify_tail_checked].
+        let identity = if writable {
+            match self.handle_identity(&file, &path) {
+                Some(identity) => Some(identity),
+                None => return Err(self.identity_refusal(id, dir)),
+            }
+        } else {
+            None
+        };
+        if let (Some(before), Some(now)) = (expected, identity)
+            && before != now
+        {
+            return Err(corrupt(REPLACED_OUTSIDE.into()));
+        }
+        let baseline = identity.or(expected);
+        let (hot_first, _, _) = self.hot_lines_in(&file, id, None)?;
         match segment::check(segments, hot_first).map_err(corrupt)? {
-            segment::Layout::Tiled(_) => Ok(()),
+            segment::Layout::Tiled(_) => Ok((baseline, None)),
             segment::Layout::Interrupted { pending, .. } => {
                 let cut_seq = pending.last + 1;
-                let (_, header_end, cut) = self.hot_lines(dir, id, Some(cut_seq))?;
+                let (_, header_end, cut) = self.hot_lines_in(&file, id, Some(cut_seq))?;
                 let Some(cut) = cut else {
                     return Err(corrupt(format!(
                         "segment {}-{} has no line at seq {cut_seq} to continue from",
                         pending.first, pending.last
                     )));
                 };
-                let file = self.open_log_read(&dir.join(LOG_FILE))?;
                 let mut is_checkpoint = false;
                 log::scan_forward(
                     &file,
@@ -1989,32 +2702,49 @@ impl Store {
                         pending.first, pending.last
                     )));
                 }
-                segment::rewrite_hot(dir, header_end, cut, self.opts.fsync)?;
-                Ok(())
+                if !writable {
+                    return Ok((
+                        baseline,
+                        Some(format!(
+                            "interrupted compaction at seq {cut_seq} not finished: the data folder is read-only"
+                        )),
+                    ));
+                }
+                let Some(src_id) = identity else {
+                    return Err(self.identity_refusal(id, dir));
+                };
+                let (_, new_id) =
+                    self.rewrite_hot_checked(id, dir, &file, src_id, header_end, cut)?;
+                Ok((Some(new_id), None))
             }
         }
     }
 
     /// Read a whole log and fold it: from `thread.created` at seq 1, or from the complete checkpoint a
     /// compacted log starts with. `Ok(None)` when it starts with neither.
-    fn replay_folder(&self, id: &ThreadId) -> Result<Option<(ThreadCard, Fold, Health)>> {
-        self.recover_segments(&self.thread_dir(id), id)?;
-        let path = self.thread_dir(id).join(LOG_FILE);
+    ///
+    /// The segments step, the tail check and the fold use one chain of checked handles: the tail
+    /// is verified (and repaired) on a handle compared with the segments step's baseline (or
+    /// `expected`), and the fold reads that same handle.
+    fn replay_folder(&self, id: &ThreadId, expected: Option<FileId>) -> Result<Option<Replayed>> {
+        let dir = self.thread_dir(id);
+        let (baseline, segments_note) = self.recover_segments(&dir, id, expected)?;
+        let path = dir.join(LOG_FILE);
         self.logs_opened
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.faults().fail_log_reads {
             return Err(StoreError::Io(injected("log read")));
         }
         // Repair an incomplete tail first so a torn last write does not hide the thread.
-        let tail = log::verify_tail(&path, self.opts.fsync).map_err(|e| tail_error(id, e))?;
-        let file = self.open_log_read(&path)?;
-        let len = tail.len;
-        let (header, header_end) = log::read_header(&file, len).map_err(|e| tail_error(id, e))?;
+        let checked = self.verify_tail_checked(id, &path, baseline)?;
+        let file = &checked.file;
+        let len = checked.tail.len;
+        let (header, header_end) = log::read_header(file, len).map_err(|e| tail_error(id, e))?;
         let mut state: Option<(ThreadCard, Fold)> = None;
         let mut health = Health::Ready;
         // A compacted log starts with the checkpoint it was cut at instead of seq 1.
         let mut expected: Option<u64> = None;
-        log::scan_forward(&file, header_end, len, |_, bytes| -> Result<bool> {
+        log::scan_forward(file, header_end, len, |_, bytes| -> Result<bool> {
             if bytes.is_empty() || bytes.iter().all(|&b| b == 0) {
                 // verify_tail already cut a trailing incomplete fragment, so this line is interior.
                 return Err(StoreError::CorruptLog {
@@ -2075,7 +2805,16 @@ impl Store {
                 (_, None) => Ok(false),
             }
         })?;
-        Ok(state.map(|(card, fold)| (card, fold, health)))
+        let untouched = segments_note.or_else(|| checked.tail.pending.as_ref().map(pending_text));
+        let identity = checked.identity.or(baseline);
+        Ok(state.map(|(card, fold)| Replayed {
+            card,
+            fold,
+            health,
+            identity,
+            untouched,
+            tail: checked.tail,
+        }))
     }
 
     /// Rebuild the card index from the folders. Returns whether every folder was indexed; only then
@@ -2084,8 +2823,7 @@ impl Store {
     fn rebuild_from_folders(&self, report: &mut StartupReport) -> Result<bool> {
         let mut complete = true;
         let mut built: Vec<ThreadId> = Vec::new();
-        let mut entries: Vec<_> =
-            fs::read_dir(self.threads_dir())?.collect::<std::io::Result<_>>()?;
+        let mut entries = self.thread_entries()?;
         entries.sort_by_key(|e| e.file_name());
         // Leftover trash means a delete renamed a folder; make those renames durable before the
         // contents go, so a power loss cannot bring back an emptied folder.
@@ -2094,7 +2832,7 @@ impl Store {
                 .to_str()
                 .is_some_and(|n| n.starts_with(".trash-"))
         });
-        if has_trash && self.opts.fsync {
+        if has_trash && self.opts.fsync && self.read_only.is_none() {
             if self.faults().fail_delete_dir_sync {
                 return Err(StoreError::Io(injected("threads directory sync")));
             }
@@ -2104,7 +2842,9 @@ impl Store {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             if name.starts_with(".trash-") || name.starts_with(".restore-staging-") {
-                let _ = fs::remove_dir_all(entry.path());
+                if self.read_only.is_none() {
+                    let _ = fs::remove_dir_all(entry.path());
+                }
                 continue;
             }
             if name.starts_with('.')
@@ -2126,22 +2866,37 @@ impl Store {
             }
             self.logs_opened
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            match self.recover_segments(&entry.path(), &id) {
-                Ok(()) => {}
+            // The segments step takes the first checked baseline; the tail is verified on a handle
+            // compared with it. A refusal (identity unavailable) leaves the folder unindexed and
+            // untouched; the next start tries again.
+            let (baseline, segments_note) = match self.recover_segments(&entry.path(), &id, None) {
+                Ok(found) => found,
                 Err(StoreError::CorruptLog { detail, .. }) => {
                     unindexed(detail);
                     continue;
                 }
                 Err(e) => return Err(e),
-            }
-            let tail = match log::verify_tail(&entry.path().join(LOG_FILE), self.opts.fsync) {
-                Ok(tail) => tail,
-                Err(TailError::Io(e)) => return Err(e.into()),
-                Err(e) => {
-                    unindexed(tail_problem(e)?);
-                    continue;
-                }
             };
+            let checked =
+                match self.verify_tail_checked(&id, &entry.path().join(LOG_FILE), baseline) {
+                    Ok(checked) => checked,
+                    Err(StoreError::CorruptLog { detail, .. }) => {
+                        unindexed(detail);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+            if let Some(note) =
+                segments_note.or_else(|| checked.tail.pending.as_ref().map(pending_text))
+            {
+                report.untouched.push(Problem {
+                    thread_id: id.to_string(),
+                    detail: note,
+                });
+            }
+            let identity = checked.identity.or(baseline);
+            let tail = checked.tail;
+            drop(checked.file);
             if let Some(repair) = &tail.repair {
                 report.repaired.push(Repaired {
                     thread_id: id.to_string(),
@@ -2157,6 +2912,7 @@ impl Store {
                 Some(file) => {
                     let mut slot =
                         self.new_slot(id.clone(), file.card, file.fold, Health::Unverified);
+                    slot.log_file_id = identity;
                     fold::refresh_counts(&mut slot.card, &slot.fold);
                     match self.apply_tail(&mut slot, &tail) {
                         Ok(()) => slot,
@@ -2167,13 +2923,19 @@ impl Store {
                         Err(e) => return Err(e),
                     }
                 }
-                None => match self.replay_folder(&id) {
-                    Ok(Some((card, fold, health))) => {
+                None => match self.replay_folder(&id, identity) {
+                    Ok(Some(replayed)) => {
                         report.refolded.push(id.to_string());
-                        let mut slot = self.new_slot(id.clone(), card, fold, health);
+                        let mut slot = self.new_slot(
+                            id.clone(),
+                            replayed.card,
+                            replayed.fold,
+                            replayed.health,
+                        );
                         slot.header_end = tail.header_end;
                         slot.len = tail.len;
                         slot.synced_len = 0;
+                        slot.log_file_id = replayed.identity;
                         slot
                     }
                     Ok(None) => {
@@ -2234,6 +2996,10 @@ impl Store {
         let mut slot = lock(&slot);
         if self.probe(&slot.dir)?.is_none() {
             // Deleted (row marked dirty before the folder moved to trash) or never created.
+            if self.read_only.is_some() {
+                report.leave(id, "unfinished delete kept: the data folder is read-only");
+                return Ok(());
+            }
             drop(slot);
             self.slots
                 .write()
@@ -2280,6 +3046,12 @@ impl Store {
                     self.persist(&mut slot)?;
                 }
             }
+            // Refused by the write gate (a repair on a log whose identity could not be read):
+            // nothing was written and nothing is known to be wrong; the thread stays unverified.
+            Err(e) if is_refusal(&e) => {
+                slot.health = Health::Unverified;
+                report.leave(id, refusal_detail(&e));
+            }
             Err(StoreError::CorruptLog { detail, .. }) => {
                 slot.health = Health::Corrupt(detail.clone());
                 report.corrupt.push(Problem {
@@ -2300,18 +3072,24 @@ impl Store {
             return Err(StoreError::Io(injected("log read")));
         }
         let dir = slot.dir.clone();
-        self.recover_segments(&dir, &slot.id)?;
+        // The segments step takes the first checked baseline (compared with the identity this run
+        // recorded, if any); the tail is verified on a handle compared with it.
+        let (baseline, segments_note) = self.recover_segments(&dir, &slot.id, slot.log_file_id)?;
         self.restore_native(slot)?;
-        let tail = match log::verify_tail(&slot.log_path(), self.opts.fsync) {
-            Ok(tail) => tail,
-            Err(e) => {
-                let detail = tail_problem(e)?;
-                return Err(StoreError::CorruptLog {
-                    thread: slot.id.to_string(),
-                    detail,
-                });
-            }
-        };
+        let checked = self.verify_tail_checked(&slot.id, &slot.log_path(), baseline)?;
+        if let Some(note) =
+            segments_note.or_else(|| checked.tail.pending.as_ref().map(pending_text))
+        {
+            report.leave(&slot.id, note);
+        }
+        // From here on in this run the thread's identity is the one this check read; it never
+        // goes back to None (after a restart the first checked file is trusted: lane doc,
+        // "Offline replacement").
+        if let Some(identity) = checked.identity.or(baseline) {
+            slot.log_file_id = Some(identity);
+        }
+        let tail = checked.tail;
+        drop(checked.file);
         if let Some(repair) = &tail.repair {
             report.repaired.push(Repaired {
                 thread_id: slot.id.to_string(),
@@ -2351,20 +3129,23 @@ impl Store {
         {
             // The cache does not belong to this log, or its native agent history is not at hand:
             // replay the whole log.
-            match self.replay_folder(&slot.id)? {
-                Some((mut card, fold, health)) => {
-                    if card.epoch == slot.card.epoch
-                        && card.applied_seq >= slot.card.applied_seq
+            match self.replay_folder(&slot.id, slot.log_file_id)? {
+                Some(mut replayed) => {
+                    if replayed.card.epoch == slot.card.epoch
+                        && replayed.card.applied_seq >= slot.card.applied_seq
                         && slot.card.has_delivered_conversation == Some(true)
                     {
-                        card.has_delivered_conversation = Some(true);
+                        replayed.card.has_delivered_conversation = Some(true);
                     }
                     let card_seq = slot.card.card_seq;
-                    slot.card = card;
+                    slot.card = replayed.card;
                     slot.card.card_seq = card_seq;
-                    slot.fold = fold;
-                    slot.health = health;
+                    slot.fold = replayed.fold;
+                    slot.health = replayed.health;
                     slot.native_loaded = true;
+                    if let Some(identity) = replayed.identity {
+                        slot.log_file_id = Some(identity);
+                    }
                     return Ok(());
                 }
                 None => {
@@ -2385,7 +3166,22 @@ impl Store {
 
     /// Fold the lines after `appliedSeq` (read backwards from the end, applied in order).
     fn fold_after(&self, slot: &mut Slot) -> Result<()> {
-        let file = self.open_log_read(&slot.log_path())?;
+        // A new handle on the path: it must be the file this run checked.
+        let path = slot.log_path();
+        let file = self.open_log_read(&path)?;
+        if self.read_only.is_none() {
+            // Fail closed (review R1 P1-3): the handle must be the file this run checked.
+            match (slot.log_file_id, self.handle_identity(&file, &path)) {
+                (Some(before), Some(now)) if before == now => {}
+                (Some(_), Some(_)) => {
+                    return Err(StoreError::CorruptLog {
+                        thread: slot.id.to_string(),
+                        detail: REPLACED_OUTSIDE.into(),
+                    });
+                }
+                _ => return Err(self.identity_refusal(&slot.id, &slot.dir)),
+            }
+        }
         let mut after = slot.card.applied_seq;
         let mut lines: Vec<(Parsed, bool)> = Vec::new();
         let id = slot.id.to_string();
@@ -2472,27 +3268,25 @@ impl Store {
     /// First touch in this process: verify the tail and catch up the card.
     fn ensure_ready(&self, slot: &mut Slot) -> Result<()> {
         if matches!(slot.health, Health::Unverified) {
-            let mut scratch = StartupReport {
-                threads: 0,
-                index: IndexOutcome::Loaded,
-                logs_opened: 0,
-                refolded: Vec::new(),
-                settled: Vec::new(),
-                repaired: Vec::new(),
-                abandoned_creates: Vec::new(),
-                removed_deleted: Vec::new(),
-                corrupt: Vec::new(),
-                unsupported: Vec::new(),
-                unindexed: Vec::new(),
-                timings: StartupTimings::default(),
-            };
+            let mut scratch = StartupReport::empty();
             let before = slot.card.applied_seq;
-            match self.verify_and_refold(slot, &mut scratch) {
+            let checked = self.verify_and_refold(slot, &mut scratch);
+            lock(&self.later_untouched).append(&mut scratch.untouched);
+            match checked {
                 Ok(()) => {
                     if slot.card.applied_seq != before {
-                        self.persist(slot)?;
+                        match self.persist(slot) {
+                            Ok(()) => {}
+                            // The cache cannot be written through the gate now; the next flush
+                            // retries. Reading the thread does not depend on it.
+                            Err(e) if is_refusal(&e) => slot.stale = true,
+                            Err(e) => return Err(e),
+                        }
                     }
                 }
+                // A repair the write gate refused: nothing was written, the thread stays unverified
+                // and the next touch tries again.
+                Err(e) if is_refusal(&e) => return Err(e),
                 Err(StoreError::CorruptLog { detail, .. }) => slot.health = Health::Corrupt(detail),
                 Err(e) => return Err(e),
             }
@@ -2523,13 +3317,29 @@ impl Store {
             slot.synced_len = slot.len;
             return Ok(());
         }
-        let result = (|| -> std::io::Result<()> {
-            let open = lock(&self.writers).get((slot.log_key, slot.log_gen));
-            match open {
-                Some(file) => self.sync_file(&file),
-                None => self.sync_file(&log::open_append(&slot.log_path())?),
-            }
-        })();
+        // A read-only store wrote nothing and syncs nothing.
+        if self.read_only.is_some() {
+            return Ok(());
+        }
+        let open = lock(&self.writers).get((slot.log_key, slot.log_gen));
+        let file = match open {
+            Some(file) => Ok(file),
+            // The checked append handle, so the durability claim is about the file this run
+            // checked (the write gate's H).
+            None if slot.log_file_id.is_some() => match self.writer(slot) {
+                Ok(file) => Ok(file),
+                Err(e) if is_refusal(&e) => return Err(e),
+                Err(StoreError::CorruptLog { detail, thread }) if detail == REPLACED_OUTSIDE => {
+                    return Err(quarantine(slot, StoreError::CorruptLog { thread, detail }));
+                }
+                Err(StoreError::Io(e)) => Err(e),
+                Err(e) => return Err(e),
+            },
+            // No identity could be read in this run: an fsync writes no bytes, so it may run on
+            // the path (it only makes bytes an earlier process wrote durable).
+            None => log::open_append(&slot.log_path()).map(Arc::new),
+        };
+        let result = file.and_then(|file| self.sync_file(&file));
         match result {
             Ok(()) => {
                 slot.synced_len = slot.len;
@@ -2549,6 +3359,10 @@ impl Store {
     }
 
     fn write_cache_inner(&self, slot: &mut Slot, durable: bool) -> Result<()> {
+        // A read-only store keeps its caches in memory only (the slot stays stale).
+        if self.read_only.is_some() {
+            return Ok(());
+        }
         if self.faults().fail_cache_writes {
             return Err(StoreError::Io(injected("card.json write")));
         }
@@ -2556,6 +3370,9 @@ impl Store {
             slot.native_loaded,
             "cache write before native agents were restored"
         );
+        // LH: card.json and the row describe the hot log; they are written only while it passes
+        // the same identity check an append makes.
+        self.writer(slot)?;
         let doc = card_doc(&slot.card, &slot.fold)?;
         atomic_write(
             &slot.dir.join(CARD_FILE),
@@ -2654,6 +3471,10 @@ impl Store {
                 "invalid or unknown value in {field}"
             )));
         }
+        // 0. the volume: on one whose file ids the store cannot trust (Windows: not a local NTFS
+        // or ReFS drive), or a store open read-only, nothing is created, not even the creation
+        // intent.
+        self.volume_refusal(&id)?;
         // 1. creation intent
         lock(&self.shared).index.mark(id.as_str(), true, true)?;
         if stop_after == 1 {
@@ -2675,13 +3496,46 @@ impl Store {
         let at = now_rfc3339();
         let first = LogLine::new(1, at.clone(), created_event);
         let bytes = line::encode(&first)?;
+        #[cfg(any(test, feature = "testing"))]
         if stop_after == 3 {
             let mut header = serde_json::to_vec(&LogHeader::new(epoch.clone()))?;
             header.truncate(header.len() / 2);
             fs::write(dir.join(LOG_FILE), header)?;
             return Err(StoreError::InvalidEvent("test stop inside step 3".into()));
         }
-        let (header_end, len) = log::create(&dir.join(LOG_FILE), &epoch, &bytes, self.opts.fsync)?;
+        // The new log's identity is read from its handle before anything is written; without one
+        // the thread is not created: the empty log, the folder and the creation intent go again.
+        let path = dir.join(LOG_FILE);
+        let file = log::create_empty(&path)?;
+        let identity = file
+            .metadata()
+            .ok()
+            .and_then(|meta| self.file_identity(&file, &meta, &path));
+        let Some(identity) = identity else {
+            drop(file);
+            let detail = format!("{LOG_IDENTITY_UNAVAILABLE}: {}", self.identity_hint(&dir));
+            let gone = |r: std::io::Result<()>| match r {
+                Ok(()) => true,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            };
+            let log_gone = if self.faults().fail_create_cleanup {
+                false
+            } else {
+                gone(fs::remove_file(&path))
+            };
+            // The creation intent goes only once the empty log and its folder are gone. Otherwise
+            // it stays: the next start finds a create that never committed (no first line) and
+            // abandons it (StartupReport.abandoned_creates), so the id is not stuck.
+            if log_gone && gone(fs::remove_dir(&dir)) {
+                let _ = lock(&self.shared).index.delete(id.as_str());
+            }
+            return Err(StoreError::CorruptLog {
+                thread: id.to_string(),
+                detail,
+            });
+        };
+        let (header_end, len) = log::write_initial(&file, &epoch, &bytes, self.opts.fsync)?;
+        drop(file);
         if self.opts.fsync {
             sync_dir(&dir)?;
             sync_dir(&self.threads_dir())?;
@@ -2695,6 +3549,8 @@ impl Store {
         slot.header_end = header_end;
         slot.len = len;
         slot.synced_len = len;
+        // The identity of the file this store created: the first append handle must match it.
+        slot.log_file_id = Some(identity);
         // Nothing is visible until the cache is written; a failure here leaves the committed log for
         // the next start to finish (creating row). The thread is installed with its lock held, so an
         // append or delete on it waits until the card is announced, and the cardSeq is assigned in
@@ -2728,6 +3584,9 @@ impl Store {
     pub fn restore_thread_dir(&self, id: &ThreadId, staged_dir: &Path) -> Result<ThreadCard> {
         validate_thread_id(id.as_str())?;
         let _guard = self.reserve_create(id);
+        // V: nothing is published (or cleared, or marked) on a read-only store or an unsupported
+        // volume. The host checks the same before it stages anything.
+        self.volume_refusal(id)?;
         if self.slot(id).is_some() {
             return Err(StoreError::ThreadExists(id.to_string()));
         }
@@ -2751,8 +3610,16 @@ impl Store {
         }
         // Verify the staged log is readable and intact, and durably sync the entire staged tree
         // (log, sealed segments, blobs, attachments, nested dirs) BEFORE publishing into threads/<id>.
+        // H: the staged log's identity is read on the handle that verifies (and may repair) it;
+        // without one nothing is published. The rename keeps it, so the published log must show
+        // the same identity.
         let staged_log = staged_dir.join(LOG_FILE);
-        log::verify_tail(&staged_log, self.opts.fsync).map_err(|e| tail_error(id, e))?;
+        let staged = self.verify_tail_checked(id, &staged_log, None)?;
+        let Some(staged_id) = staged.identity else {
+            return Err(self.identity_refusal(id, staged_dir));
+        };
+        // Windows cannot move a folder with an open file in it.
+        drop(staged);
         if self.opts.fsync {
             sync_tree(staged_dir)?;
         }
@@ -2793,8 +3660,14 @@ impl Store {
             return Err(err);
         }
 
-        let (card, fold, health) = match self.replay_folder(id) {
-            Ok(Some(state)) => state,
+        // Replayed through the gate against the staged identity: a published log that is not the
+        // staged file (or whose identity cannot be read now) is rolled back.
+        let replayed = match self.replay_folder(id, Some(staged_id)) {
+            Ok(Some(replayed)) if replayed.identity == Some(staged_id) => replayed,
+            Ok(Some(_)) => {
+                rollback();
+                return Err(self.identity_refusal(id, &dir));
+            }
             Ok(None) => {
                 rollback();
                 return Err(StoreError::CorruptLog {
@@ -2807,18 +3680,12 @@ impl Store {
                 return Err(err);
             }
         };
-        let tail = match log::verify_tail(&dir.join(LOG_FILE), self.opts.fsync) {
-            Ok(tail) => tail,
-            Err(err) => {
-                rollback();
-                return Err(tail_error(id, err));
-            }
-        };
 
-        let mut slot = self.new_slot(id.clone(), card, fold, health);
-        slot.header_end = tail.header_end;
-        slot.len = tail.len;
+        let mut slot = self.new_slot(id.clone(), replayed.card, replayed.fold, replayed.health);
+        slot.header_end = replayed.tail.header_end;
+        slot.len = replayed.tail.len;
         slot.synced_len = 0;
+        slot.log_file_id = Some(staged_id);
         if let Err(err) = self.persist_durable(&mut slot) {
             rollback();
             return Err(err);
@@ -3190,7 +4057,7 @@ impl Store {
 
     // The slot lock fences store writes and compaction swaps; this checks that the current
     // writer still names the expected hot file without requiring its entire history.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn check_recovery_head(&self, slot: &Slot) -> Result<File> {
         let corrupt = |detail: &str| StoreError::CorruptLog {
             thread: slot.id.to_string(),
@@ -3201,8 +4068,19 @@ impl Store {
         if metadata.len() != slot.len {
             return Err(corrupt("recovery log length changed"));
         }
-        if slot.log_file_id != file_id(&metadata) || slot.log_file_id.is_none() {
-            return Err(corrupt("recovery log identity changed"));
+        match (
+            slot.log_file_id,
+            self.file_identity(&file, &metadata, &slot.log_path()),
+        ) {
+            (Some(before), Some(now)) if before == now => {}
+            (Some(_), Some(_)) => return Err(corrupt("recovery log identity changed")),
+            // Never recorded, or not readable now: fail closed.
+            _ => {
+                return Err(corrupt(&format!(
+                    "recovery log identity unavailable: {}",
+                    self.identity_hint(&slot.dir)
+                )));
+            }
         }
         let (header, start) = log::read_header(&file, metadata.len())
             .map_err(|_| corrupt("invalid recovery header"))?;
@@ -3219,7 +4097,7 @@ impl Store {
         Ok(file)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     fn check_recovery_head(&self, slot: &Slot) -> Result<File> {
         Err(StoreError::CorruptLog {
             thread: slot.id.to_string(),
@@ -3235,6 +4113,7 @@ impl Store {
         // The last checkpoint written (by this append, or by startup settlement) is the cut; it is
         // taken either way so an old one is never reused.
         let (cut_seq, cut) = slot.last_checkpoint.take()?;
+        let log_id = slot.log_file_id?;
         if slot.compacting
             || !matches!(slot.health, Health::Ready)
             || slot.fold.active_run_id.is_some()
@@ -3253,6 +4132,7 @@ impl Store {
             cut,
             cut_seq,
             checkpoint_bytes: slot.hot_checkpoint_bytes,
+            log_id,
         })
     }
 
@@ -3265,10 +4145,25 @@ impl Store {
         let done = |slot: &mut Slot| slot.compacting = false;
         let id = lock(entry).id.clone();
         let mut renamed = false;
-        let prepared = (|| -> Result<bool> {
-            let (hot_first, _, _) = self.hot_lines(&plan.dir, &id, None)?;
+        let log_path = plan.dir.join(LOG_FILE);
+        // One source handle for the whole compaction: checked against the plan's identity before
+        // anything is read from it, then used for the segment and the swap (no other open of the
+        // path drives either).
+        let prepared = (|| -> Result<Option<File>> {
+            let src = self.open_log_read(&log_path)?;
+            match self.handle_identity(&src, &log_path) {
+                Some(now) if now == plan.log_id => {}
+                Some(_) => {
+                    return Err(StoreError::CorruptLog {
+                        thread: id.to_string(),
+                        detail: REPLACED_OUTSIDE.into(),
+                    });
+                }
+                None => return Err(self.identity_refusal(&id, &plan.dir)),
+            }
+            let (hot_first, _, _) = self.hot_lines_in(&src, &id, None)?;
             if plan.cut_seq <= hot_first {
-                return Ok(false);
+                return Ok(None);
             }
             // Only on a clean layout: an interrupted compaction is finished by recovery first.
             let existing = segment::list(&plan.dir, false)?;
@@ -3276,33 +4171,46 @@ impl Store {
                 segment::check(existing, hot_first),
                 Ok(segment::Layout::Tiled(_))
             ) {
-                return Ok(false);
+                return Ok(None);
             }
             let pause = lock(&self.compact_pause).clone();
             if let Some((reached, release)) = pause {
                 reached.wait();
                 release.wait();
             }
-            let file = self.open_log_read(&plan.dir.join(LOG_FILE))?;
             let last = plan.cut_seq - 1;
+            let refused: std::cell::RefCell<Option<StoreError>> = std::cell::RefCell::new(None);
             if let Err(e) = segment::write(
                 &plan.dir,
                 hot_first,
                 last,
-                &file,
+                &src,
                 plan.header_end,
                 plan.cut,
                 self.opts.fsync,
+                &mut |file, partial| match self.handle_identity(file, partial) {
+                    Some(_) => Ok(()),
+                    None => {
+                        *refused.borrow_mut() = Some(self.identity_refusal(&id, &plan.dir));
+                        Err(std::io::Error::other("write gate refused the segment"))
+                    }
+                },
             ) {
                 renamed = plan.dir.join(segment::file_name(hot_first, last)).exists();
-                return Err(e.into());
+                return Err(refused.into_inner().unwrap_or_else(|| e.into()));
             }
-            Ok(true)
+            Ok(Some(src))
         })();
         let mut slot = lock(entry);
-        match prepared {
-            Ok(true) => {}
-            Ok(false) => return done(&mut slot),
+        let src = match prepared {
+            Ok(Some(src)) => src,
+            Ok(None) => return done(&mut slot),
+            // The hot log is not the file the plan checked: quarantined like a read that found it
+            // replaced; nothing was written.
+            Err(e @ StoreError::CorruptLog { .. }) if !renamed && !is_refusal(&e) => {
+                let _ = quarantine(&mut slot, e);
+                return done(&mut slot);
+            }
             Err(e) => {
                 // The segment was renamed but its directory sync failed: the layout is uncertain
                 // until a reopen reconciles it (recovery finishes or redoes the swap).
@@ -3312,26 +4220,36 @@ impl Store {
                 }
                 return done(&mut slot);
             }
-        }
+        };
         if self.faults().stop_compaction_before_swap {
             return;
         }
-        if !matches!(slot.health, Health::Ready) {
+        if !matches!(slot.health, Health::Ready) || slot.log_file_id != Some(plan.log_id) {
             // Failed meanwhile: the segment is reconciled when the thread is next opened.
             return done(&mut slot);
         }
-        match segment::rewrite_hot(&plan.dir, plan.header_end, plan.cut, self.opts.fsync) {
-            Ok(len) => {
+        match self.rewrite_hot_checked(&id, &plan.dir, &src, plan.log_id, plan.header_end, plan.cut)
+        {
+            Ok((len, new_id)) => {
                 slot.len = len;
                 slot.synced_len = len;
                 // The hot file is a new file now: the next handle is opened on it.
                 self.drop_writer(&mut slot);
-                slot.log_file_id = None;
+                // Its identity was read on the new file's own handle before it was written; it
+                // never goes back to None in this run.
+                slot.log_file_id = Some(new_id);
                 slot.hints.clear();
                 slot.last_checkpoint = None;
                 slot.hot_checkpoint_bytes = slot
                     .hot_checkpoint_bytes
                     .saturating_sub(plan.checkpoint_bytes);
+            }
+            // Refused before the swap (the new file's identity unreadable): nothing changed; the
+            // segment is reconciled when the thread is next opened.
+            Err(e) if is_refusal(&e) => {}
+            Err(e @ StoreError::CorruptLog { .. }) => {
+                // The destination was found replaced right before the rename: not swapped.
+                let _ = quarantine(&mut slot, e);
             }
             Err(e) => {
                 slot.health = Health::Poisoned(format!("compaction swap failed: {e}"));
@@ -3842,6 +4760,13 @@ impl Store {
                 fold: slot.fold.clone(),
             });
         }
+        // The write gate first (H): the hot log's identity is checked on its append handle before
+        // anything is written, the dirty mark and the blobs included. The mark still comes before
+        // any log byte.
+        if let Err(e) = self.writer(slot) {
+            self.drop_writer(slot);
+            return Err(quarantine(slot, e));
+        }
         // Dirty mark before the log changes.
         if !slot.durable_dirty {
             lock(&self.shared)
@@ -3879,6 +4804,13 @@ impl Store {
                 && detail == REPLACED_OUTSIDE
             {
                 return Err(quarantine(slot, e));
+            }
+            // A handle refused because its identity could not be read wrote nothing: the outcome
+            // is certain (not written) and the next append tries again.
+            if let StoreError::CorruptLog { detail, .. } = &e
+                && detail.starts_with(LOG_IDENTITY_UNAVAILABLE)
+            {
+                return Err(e);
             }
             slot.health = Health::Poisoned(e.to_string());
             return Err(e);
@@ -3937,27 +4869,46 @@ impl Store {
     }
 
     /// The slot's append handle: the open one, or a new one checked against what the store wrote
-    /// (length `slot.len`, and on unix the same file as before). A file that does not match was
-    /// replaced or truncated outside the store: CorruptLog, and nothing is appended to it.
+    /// (length `slot.len`, and the same file as before by [file_id]). A file that does not match
+    /// was replaced or truncated outside the store: CorruptLog, and nothing is appended to it.
+    /// Fails closed: a handle whose identity cannot be read is refused (nothing appended, the
+    /// recorded identity kept), and so is every handle of a read-only store.
+    ///
+    /// The identity is never taken from the append handle itself: it is recorded by the step that
+    /// checked the file (create, the tail check, a restore, the compaction swap). A slot with no
+    /// identity yet (its tail check could not read one) is checked again first; while no identity
+    /// can be read, nothing is written.
     fn writer(&self, slot: &mut Slot) -> Result<Arc<File>> {
+        self.read_only_refusal(&slot.id)?;
         let key = (slot.log_key, slot.log_gen);
         if let Some(file) = lock(&self.writers).get(key) {
             return Ok(file);
         }
-        let file = log::open_append(&slot.log_path())?;
-        let meta = file.metadata()?;
-        let id = file_id(&meta);
-        let same_file = match (slot.log_file_id, id) {
-            (Some(before), Some(now)) => before == now,
-            _ => true,
+        if slot.log_file_id.is_none() && matches!(slot.health, Health::Ready) {
+            let mut scratch = StartupReport::empty();
+            self.verify_and_refold(slot, &mut scratch)?;
+        }
+        let Some(expected) = slot.log_file_id else {
+            return Err(self.identity_refusal(&slot.id, &slot.dir));
         };
-        if meta.len() != slot.len || !same_file {
+        let path = slot.log_path();
+        let file = log::open_append(&path)?;
+        let meta = file.metadata()?;
+        let Some(id) = self.file_identity(&file, &meta, &path) else {
+            return Err(StoreError::CorruptLog {
+                thread: slot.id.to_string(),
+                detail: format!(
+                    "{LOG_IDENTITY_UNAVAILABLE}: {}",
+                    self.identity_hint(&slot.dir)
+                ),
+            });
+        };
+        if meta.len() != slot.len || id != expected {
             return Err(StoreError::CorruptLog {
                 thread: slot.id.to_string(),
                 detail: REPLACED_OUTSIDE.into(),
             });
         }
-        slot.log_file_id = id;
         let file = Arc::new(file);
         lock(&self.writers).insert(key, file.clone());
         Ok(file)
@@ -3997,7 +4948,10 @@ impl Store {
                 first_error = Some(e);
             }
         }
-        lock(&self.shared).index.maybe_maintain();
+        // A read-only store's index is never maintained (it is read as it is, or lives in memory).
+        if self.read_only.is_none() {
+            lock(&self.shared).index.maybe_maintain();
+        }
         match first_error {
             Some(e) => Err(e),
             None => Ok(()),
@@ -4007,7 +4961,9 @@ impl Store {
     /// Flush and release the store.
     pub fn close(self) -> Result<()> {
         let flushed = self.flush();
-        let _ = lock(&self.shared).index.maintain();
+        if self.read_only.is_none() {
+            let _ = lock(&self.shared).index.maintain();
+        }
         flushed
     }
 
@@ -4045,6 +5001,8 @@ impl Store {
         if slot.card.parent.is_some() || slot.card.launched_by.is_some() {
             return Ok(None);
         }
+        // LH before the in-memory card changes: refused writes leave the card as it was.
+        self.write_gate(&mut slot)?;
         self.sync_log(&mut slot)?;
         slot.card.launched_by = Some(launched_by);
         {
@@ -4684,14 +5642,63 @@ impl Store {
 
     /// Store bytes as a blob of this thread (for attachments) and return its ref.
     pub fn put_blob(&self, id: &ThreadId, name_hint: &str, bytes: &[u8]) -> Result<BlobRef> {
-        let slot = self
+        let fsync = self.opts.fsync;
+        self.with_thread_write_gate(id, |dir| blob::write_blob(dir, name_hint, bytes, fsync))?
+    }
+
+    /// Run `write` on the thread's folder while this store holds the thread's lock and the thread
+    /// is writable: the store is not read-only, and the hot log passes the same identity check an
+    /// append makes (V + LH: on an unsupported volume, or when the identity cannot be read, it is
+    /// refused). The check and the whole write happen under one hold of the lock, so no GOAT write
+    /// to the thread runs in between. A refusal is the same error an append gets, and `write` is
+    /// not called. This is how anything outside the store writes into a thread folder (assets,
+    /// uploads, checkpoints, the terminal marker).
+    ///
+    /// Lock rule: `write` must not call into this store for the same thread. The thread's lock is
+    /// held and is not reentrant, so such a call deadlocks.
+    pub fn with_thread_write_gate<R>(
+        &self,
+        id: &ThreadId,
+        write: impl FnOnce(&Path) -> R,
+    ) -> Result<R> {
+        let entry = self
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
-        let slot = lock(&slot);
+        let mut slot = lock(&entry);
         if slot.is_deleted() {
             return Err(StoreError::ThreadMissing(id.to_string()));
         }
-        blob::write_blob(&slot.dir, name_hint, bytes, self.opts.fsync)
+        self.write_gate(&mut slot)?;
+        Ok(write(&slot.dir))
+    }
+
+    /// V + LH for a write that is not an append, under the slot lock the caller holds.
+    fn write_gate(&self, slot: &mut Slot) -> Result<()> {
+        self.read_only_refusal(&slot.id)?;
+        self.ensure_ready(slot)?;
+        if let Err(e) = self.writer(slot) {
+            self.drop_writer(slot);
+            return Err(quarantine(slot, e));
+        }
+        Ok(())
+    }
+
+    /// Why no thread write can succeed in this data folder now (V): the store opened read-only, or
+    /// the data folder's volume is unsupported. A caller that stages thread data before handing it
+    /// to the store (a restore) checks this first, so nothing is staged on such a volume.
+    pub fn write_refusal(&self) -> Option<String> {
+        if let Some(problem) = &self.read_only {
+            return Some(format!("{LOG_IDENTITY_UNAVAILABLE}: {}", problem.message));
+        }
+        self.volume_problem(&self.threads_dir())
+            .map(|problem| format!("{LOG_IDENTITY_UNAVAILABLE}: {}", problem.message))
+    }
+
+    /// What the store left as it found it since `open` returned: repairs a first touch found but
+    /// was not allowed to make (a read-only store, or a refused identity). `open`'s own list is in
+    /// [StartupReport::untouched].
+    pub fn untouched(&self) -> Vec<Problem> {
+        lock(&self.later_untouched).clone()
     }
 
     /// Read a blob by its `BlobRef.path`.
@@ -4768,6 +5775,8 @@ impl Store {
         if slot.is_deleted() {
             return Err(StoreError::ThreadMissing(id.to_string()));
         }
+        // A read-only store removes nothing.
+        self.read_only_refusal(id)?;
         let pause = lock(&self.delete_pause).clone();
         if let Some(b) = &pause {
             b[0].wait();
@@ -4919,6 +5928,13 @@ pub mod testing {
         *lock(&store.faults) = faults;
     }
 
+    /// The identity recorded for a thread's hot log (Debug text), if any.
+    pub fn log_identity(store: &Store, id: &ThreadId) -> Option<String> {
+        let entry = store.slot(id)?;
+        let slot = lock(&entry);
+        slot.log_file_id.map(|f| format!("{f:?}"))
+    }
+
     /// Drop the store without flushing batched card writes, as a crash would.
     pub fn crash(store: Store) {
         store
@@ -4929,6 +5945,10 @@ pub mod testing {
 
     /// Run `create_thread` and stop after step 1 (intent), 2 (folder), 3 (inside the log write:
     /// half a header) or 4 (log written, card.json and row not yet).
+    ///
+    /// Only with the `testing` feature (or in this crate's unit tests): step 3 writes half a header
+    /// with no identity check, which product builds must not be able to do.
+    #[cfg(any(test, feature = "testing"))]
     pub fn create_thread_stopping_after(
         store: &Store,
         id: ThreadId,
@@ -4976,6 +5996,118 @@ fn needs_startup_check(fold: &Fold, card: &ThreadCard) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Coordinator rule: on Windows the data folder must be on a local NTFS or ReFS drive; any
+    /// other volume is named in the refusal.
+    #[test]
+    fn volume_kind_names_every_unsupported_volume() {
+        assert_eq!(unsupported_volume_kind(Some(false), Some("NTFS")), None);
+        assert_eq!(unsupported_volume_kind(Some(false), Some("ReFS")), None);
+        assert_eq!(
+            unsupported_volume_kind(Some(false), Some("exFAT")).as_deref(),
+            Some("an exFAT volume")
+        );
+        assert_eq!(
+            unsupported_volume_kind(Some(false), Some("FAT32")).as_deref(),
+            Some("a FAT32 volume")
+        );
+        assert_eq!(
+            unsupported_volume_kind(Some(true), Some("NTFS")).as_deref(),
+            Some("a network share")
+        );
+        assert_eq!(
+            unsupported_volume_kind(None, Some("NTFS")).as_deref(),
+            Some("a drive whose type could not be read")
+        );
+        assert_eq!(
+            unsupported_volume_kind(Some(false), None).as_deref(),
+            Some("a volume whose file system could not be read")
+        );
+        let message = volume_problem_message("an exFAT volume");
+        assert!(message.contains("an exFAT volume"), "{message}");
+        assert!(message.contains("NTFS or ReFS"), "{message}");
+        assert!(message.contains("GOAT2_DATA_DIR"), "{message}");
+        assert!(message.contains("--data-dir"), "{message}");
+    }
+
+    /// Review R1 P1-b / P2: the Windows identity takes FileIdInfo; the 64-bit file index only on
+    /// NTFS when FileIdInfo is unsupported; anything else (ReFS, FAT, shares, a failed lookup on a
+    /// volume that has FileIdInfo) has no identity, so the store fails closed.
+    #[test]
+    fn windows_identity_falls_back_to_the_file_index_only_on_ntfs() {
+        let ntfs = || Some("NTFS".to_string());
+        let refs = || Some("ReFS".to_string());
+        let index = || Some((7u32, 42u64));
+        assert_eq!(
+            windows_identity(Ok((7, 42)), refs, index),
+            Some(FileId::WinIdInfo { serial: 7, id: 42 })
+        );
+        assert_eq!(
+            windows_identity(Ok((7, 42)), ntfs, index),
+            Some(FileId::WinIdInfo { serial: 7, id: 42 })
+        );
+        // Review R2 P2: ids are trusted only on NTFS and ReFS, even when FileIdInfo answers.
+        for other in ["FAT32", "FAT", "exFAT", "CSVFS", "ntfs", ""] {
+            assert_eq!(
+                windows_identity(Ok((7, 42)), || Some(other.to_string()), index),
+                None,
+                "{other}"
+            );
+            assert_eq!(
+                windows_identity(
+                    Err(FileIdInfoError::Unsupported),
+                    || Some(other.to_string()),
+                    index
+                ),
+                None,
+                "{other}"
+            );
+        }
+        assert_eq!(windows_identity(Ok((7, 42)), || None, index), None);
+        assert_eq!(
+            windows_identity(Err(FileIdInfoError::Failed), refs, index),
+            None
+        );
+        assert_eq!(
+            windows_identity(Err(FileIdInfoError::Unsupported), ntfs, index),
+            Some(FileId::WinNtfsIndex {
+                serial: 7,
+                index: 42
+            })
+        );
+        assert_eq!(
+            windows_identity(Err(FileIdInfoError::Unsupported), refs, index),
+            None
+        );
+        assert_eq!(
+            windows_identity(
+                Err(FileIdInfoError::Unsupported),
+                || Some("FAT32".to_string()),
+                index
+            ),
+            None
+        );
+        assert_eq!(
+            windows_identity(Err(FileIdInfoError::Unsupported), || None, index),
+            None
+        );
+        // A failure on a volume that implements FileIdInfo never switches to the index.
+        assert_eq!(
+            windows_identity(Err(FileIdInfoError::Failed), ntfs, index),
+            None
+        );
+        assert_eq!(
+            windows_identity(Err(FileIdInfoError::Unsupported), ntfs, || None),
+            None
+        );
+        // Schemes never compare equal, even with the same numbers.
+        assert_ne!(
+            FileId::WinIdInfo { serial: 7, id: 42 },
+            FileId::WinNtfsIndex {
+                serial: 7,
+                index: 42
+            }
+        );
+    }
 
     #[test]
     fn segment_read_decompressed_cap_scales_with_declared_record_count() {

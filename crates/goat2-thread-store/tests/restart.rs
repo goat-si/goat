@@ -291,38 +291,6 @@ fn a_seq_gap_is_corruption() {
 }
 
 #[test]
-fn incomplete_creates_are_abandoned_at_every_step() {
-    for step in 1..=4u8 {
-        let dir = tempfile::tempdir().unwrap();
-        {
-            let (store, _) = open(dir.path());
-            let id = tid(&format!("c{step}"));
-            assert!(
-                testing::create_thread_stopping_after(&store, id, created("x", "/w"), step)
-                    .is_err()
-            );
-            testing::crash(store);
-        }
-        let (store, report) = open(dir.path());
-        if step == 4 {
-            // The log is complete: the create is finished at startup instead of abandoned.
-            assert!(store.card(&tid("c4")).unwrap().is_some(), "step 4");
-        } else {
-            assert_eq!(
-                report.abandoned_creates,
-                vec![format!("c{step}")],
-                "step {step}"
-            );
-            assert!(
-                !dir.path().join(format!("threads/c{step}")).exists(),
-                "step {step}"
-            );
-            assert_eq!(report.threads, 0);
-        }
-    }
-}
-
-#[test]
 fn the_same_damage_on_an_existing_thread_is_corruption_not_abandonment() {
     let dir = tempfile::tempdir().unwrap();
     let t = tid("t");

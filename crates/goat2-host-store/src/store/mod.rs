@@ -18,6 +18,9 @@ use goat2_contracts::{
 };
 /// A live card from the store's card channel ([ThreadStore::subscribe_cards]).
 pub use goat2_thread_store::CardUpdate as StoreCardUpdate;
+/// Fault hooks of lane A's store, for tests that drive the write gate through the host.
+#[cfg(any(test, feature = "test-support"))]
+pub use goat2_thread_store::Faults as StoreFaults;
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
 use goat2_thread_store::{Store, StoreOptions};
 
@@ -322,6 +325,30 @@ pub trait ThreadStore: Send + Sync + 'static {
             "this store keeps no blobs",
         )))
     }
+    /// Run `write` on the thread's folder under the store's write gate (lane A
+    /// `Store::with_thread_write_gate`): the thread's lock is held, the store is writable and the
+    /// hot log passed the same identity check an append makes, for the whole of `write`. A refusal
+    /// is the append's error and `write` does not run. Every write into a thread folder from
+    /// outside the store (assets, uploads, checkpoints, the terminal marker) goes through here.
+    ///
+    /// Lock rule: `write` must not call back into this store for the same thread; the thread's lock
+    /// is not reentrant and the call would deadlock.
+    fn with_thread_write_gate(
+        &self,
+        id: &ThreadId,
+        write: &mut dyn FnMut(&Path),
+    ) -> StoreResult<()> {
+        let _ = (id, write);
+        Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this store has no thread write gate",
+        )))
+    }
+    /// Why no thread write can succeed in this data folder now (lane A `Store::write_refusal`): a
+    /// read-only store or an unsupported volume. Checked before anything is staged for the store.
+    fn write_refusal(&self) -> Option<String> {
+        None
+    }
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
     /// Run id of the latest `run.started` line (`None` when the thread never ran).
@@ -441,6 +468,12 @@ impl LaneAStore {
             .entry(id.clone())
             .or_default()
             .clone()
+    }
+
+    /// Change the injected faults of lane A's store (tests of the write gate through the host).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_faults(&self, faults: StoreFaults) {
+        goat2_thread_store::testing::set_faults(&self.store, faults);
     }
 
     fn append_locked(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
@@ -720,6 +753,18 @@ impl ThreadStore for LaneAStore {
 
     fn put_blob(&self, id: &ThreadId, name_hint: &str, bytes: &[u8]) -> StoreResult<BlobRef> {
         self.store.put_blob(id, name_hint, bytes)
+    }
+
+    fn with_thread_write_gate(
+        &self,
+        id: &ThreadId,
+        write: &mut dyn FnMut(&Path),
+    ) -> StoreResult<()> {
+        self.store.with_thread_write_gate(id, |dir| write(dir))
+    }
+
+    fn write_refusal(&self) -> Option<String> {
+        self.store.write_refusal()
     }
 
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {

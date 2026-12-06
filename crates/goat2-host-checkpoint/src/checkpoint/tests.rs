@@ -3215,6 +3215,50 @@ async fn reverted_turns_are_marked_by_the_host_and_follow_undo() {
     );
 }
 
+/// #47 (goat2_win_store_write_gate, decision 2): the index and the revert markers are written only
+/// through the thread store's write gate, and a thread folder removed meanwhile is never made
+/// again (`create_dir_all` on `checkpoints/` used to recreate it).
+#[test]
+fn checkpoint_files_go_through_the_thread_write_gate_and_never_recreate_a_removed_folder() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let svc = CheckpointService::new(dir.path());
+    let thread = ThreadId::from("t");
+    let folder = dir.path().join("threads").join("t");
+    std::fs::create_dir_all(&folder).unwrap();
+    // 0 refuse, 1 allow, 2 remove the thread folder, then run the write.
+    let mode = Arc::new(AtomicU8::new(0));
+    let gate_mode = mode.clone();
+    let gate_folder = folder.clone();
+    svc.set_thread_write_gate(Arc::new(
+        move |_thread: &ThreadId, write: &mut dyn FnMut()| match gate_mode.load(Ordering::SeqCst) {
+            0 => false,
+            1 => {
+                write();
+                true
+            }
+            _ => {
+                std::fs::remove_dir_all(&gate_folder).unwrap();
+                write();
+                true
+            }
+        },
+    ));
+    svc.update_index(&thread, |index| index.turns.clear());
+    svc.update_reverts(&thread, |_| true);
+    assert!(
+        !folder.join("checkpoints").exists(),
+        "written although refused"
+    );
+    mode.store(1, Ordering::SeqCst);
+    svc.update_index(&thread, |index| index.turns.clear());
+    assert!(folder.join("checkpoints").join("index.json").is_file());
+    mode.store(2, Ordering::SeqCst);
+    svc.update_index(&thread, |index| index.turns.clear());
+    assert!(!folder.exists(), "the removed thread folder was made again");
+}
+
 /// P0 2026-12-05 (review r2): a run start in a folder that never answers (a TCC prompt, a stuck
 /// mount) used to canonicalize it on the runtime worker in wait_while_restoring and park it. Now
 /// the probe is bounded and off the worker: the worker keeps serving and the wait returns.
@@ -3623,4 +3667,52 @@ async fn turn_commits_keep_work_on_both_sides_of_a_branch_switch() {
         .await
         .unwrap();
     assert_eq!(diff.to.as_ref(), Some(before));
+}
+
+/// R2 review P1: if `after_run` passes its entry `closing` check and then `shutdown()` completes
+/// before `after_run` registers its seal task, `after_run` must not push an untracked task or
+/// release the seal after `shutdown()` has already returned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_run_racing_with_shutdown_never_spawns_an_untracked_seal() {
+    let f = Fixture::new();
+    write(&f.repo, "a.txt", "race\n");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *f.svc.write_hook.lock().unwrap() = Some(Box::new(move || {
+        let _ = entered_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+    }));
+
+    let svc = f.svc.clone();
+    let thread = f.thread.clone();
+    let cwd = f.cwd().to_owned();
+    let handle = tokio::runtime::Handle::current();
+    let caller = std::thread::spawn(move || {
+        let _enter = handle.enter();
+        svc.after_run(&thread, &cwd, &RunId::new("run-race"));
+    });
+
+    entered_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("after_run reached its reservation write");
+    f.svc.shutdown().await;
+    let _ = release_tx.send(());
+    caller.join().expect("after_run thread joined");
+
+    assert!(
+        f.svc.seal_tasks.lock().unwrap().tasks.is_empty(),
+        "after_run pushed an untracked seal task after shutdown() returned"
+    );
+    assert!(
+        f.svc.pending.lock().unwrap().is_empty(),
+        "after_run left a pending seal entry after shutdown() returned"
+    );
+    let refs = git(
+        &f.repo,
+        &["for-each-ref", "--format=%(refname)", "refs/goat"],
+    );
+    assert!(
+        refs.trim().is_empty(),
+        "a seal ran after shutdown() returned: {refs}"
+    );
 }

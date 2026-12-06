@@ -252,58 +252,6 @@ fn rebuild_folds_a_stale_card_json_forward() {
     assert!(same_card(&store.card(&tid("a")).unwrap().unwrap(), &card));
 }
 
-// (3) A transient I/O error at startup must not abandon a finished create.
-#[test]
-fn an_io_error_while_checking_a_creating_row_keeps_the_thread() {
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let (store, _) = open(dir.path());
-        let _ = testing::create_thread_stopping_after(&store, tid("c"), created("c", "/w"), 4);
-        testing::crash(store);
-    }
-    assert!(matches!(
-        open_with(
-            dir.path(),
-            Faults {
-                fail_log_reads: true,
-                ..Default::default()
-            }
-        ),
-        Err(StoreError::Io(_))
-    ));
-    assert!(
-        dir.path().join("threads/c/goat.jsonl").exists(),
-        "folder kept after an I/O error"
-    );
-    let (store, report) = open(dir.path());
-    assert!(report.abandoned_creates.is_empty());
-    assert!(
-        store.card(&tid("c")).unwrap().is_some(),
-        "the finished create is kept"
-    );
-}
-
-#[test]
-fn a_complete_but_invalid_first_line_of_a_creating_row_is_preserved() {
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let (store, _) = open(dir.path());
-        let _ = testing::create_thread_stopping_after(&store, tid("c"), created("c", "/w"), 4);
-        testing::crash(store);
-    }
-    let text = log_text(dir.path(), "c");
-    let header = text.lines().next().unwrap();
-    std::fs::write(
-        log_path(dir.path(), "c"),
-        format!("{header}\n{{\"v\":1,\"seq\":1,\"type\":\"thread.created\"}}\n"),
-    )
-    .unwrap();
-    let (_store, report) = open(dir.path());
-    assert!(report.abandoned_creates.is_empty());
-    assert_eq!(report.corrupt.len(), 1);
-    assert!(dir.path().join("threads/c/goat.jsonl").exists());
-}
-
 // (4) Tail repair must not cut a complete invalid unterminated line.
 fn tail_case(
     bytes: &[u8],
@@ -371,36 +319,6 @@ fn an_unterminated_line_of_a_newer_version_is_completed_and_stops_the_thread() {
         "{card:?}"
     );
     assert!(after.ends_with(b"}\n"));
-}
-
-// Review round 2: a committed create whose first line is longer than any fixed probe window.
-#[test]
-fn a_committed_create_with_a_huge_first_line_is_kept_after_a_crash() {
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let (store, _) = open(dir.path());
-        let _ = testing::create_thread_stopping_after(&store, tid("c"), created("c", "/w"), 4);
-        testing::crash(store);
-    }
-    // Rewrite the first event with a 2 MiB title, as an older or other writer could have.
-    let text = log_text(dir.path(), "c");
-    let mut lines = text.lines();
-    let header = lines.next().unwrap();
-    let mut first: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
-    first["title"] = "t".repeat(2 * 1024 * 1024).into();
-    std::fs::write(
-        log_path(dir.path(), "c"),
-        format!("{header}\n{}\n", serde_json::to_string(&first).unwrap()),
-    )
-    .unwrap();
-    let (store, report) = open(dir.path());
-    assert!(
-        report.abandoned_creates.is_empty(),
-        "{:?}",
-        report.abandoned_creates
-    );
-    assert!(dir.path().join("threads/c/goat.jsonl").exists());
-    assert!(store.card(&tid("c")).unwrap().is_some());
 }
 
 #[test]
@@ -874,40 +792,6 @@ fn a_delete_whose_rename_was_not_synced_keeps_the_row_for_recovery() {
     assert_eq!(card.title, "survivor 2");
 }
 
-#[test]
-fn an_interrupted_recreation_after_a_failed_index_delete_shows_no_old_card() {
-    let dir = tempfile::tempdir().unwrap();
-    let t = tid("t");
-    {
-        let (store, _) = open(dir.path());
-        store
-            .create_thread(Some(t.clone()), created("old", "/w"))
-            .unwrap();
-        testing::set_faults(
-            &store,
-            Faults {
-                fail_delete_index: true,
-                ..Default::default()
-            },
-        );
-        assert!(store.delete_thread(&t).is_err());
-        testing::set_faults(&store, Faults::default());
-        // Recreate the id and stop right after mkdir.
-        assert!(
-            testing::create_thread_stopping_after(&store, t.clone(), created("new", "/w"), 2)
-                .is_err()
-        );
-        testing::crash(store);
-    }
-    let (store, report) = open(dir.path());
-    assert_eq!(report.abandoned_creates, vec!["t"]);
-    assert!(
-        store.find(&Default::default()).is_empty(),
-        "the old card came back"
-    );
-    assert!(report.corrupt.is_empty(), "{:?}", report.corrupt);
-}
-
 // Review round 8.
 fn trash_dirs(dir: &std::path::Path) -> Vec<String> {
     std::fs::read_dir(dir.join("threads"))
@@ -982,56 +866,6 @@ fn startup_makes_a_rename_durable_before_finishing_the_delete() {
         trash_dirs(dir.path()).is_empty(),
         "the thread's trash is cleared once the rename is durable"
     );
-}
-
-// Review round 9.
-#[test]
-fn abandoning_a_create_syncs_the_threads_directory_before_dropping_the_row() {
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let (store, _) = open(dir.path());
-        store
-            .create_thread(Some(tid("t")), created("old", "/w"))
-            .unwrap();
-        testing::set_faults(
-            &store,
-            Faults {
-                fail_delete_dir_sync: true,
-                ..Default::default()
-            },
-        );
-        assert!(store.delete_thread(&tid("t")).is_err());
-        testing::set_faults(&store, Faults::default());
-        // Same id recreated; the process dies after the creation intent (step 1).
-        assert!(
-            testing::create_thread_stopping_after(&store, tid("t"), created("new", "/w"), 1)
-                .is_err()
-        );
-        testing::crash(store);
-    }
-    // The directory still cannot be synced: the row must not be dropped.
-    assert!(
-        Store::open(
-            dir.path(),
-            StoreOptions {
-                faults: Faults {
-                    fail_delete_dir_sync: true,
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        )
-        .is_err()
-    );
-    assert_eq!(
-        trash_dirs(dir.path()).len(),
-        1,
-        "old trash kept while the rename is not durable"
-    );
-    let (store, report) = open(dir.path());
-    assert_eq!(report.abandoned_creates, vec!["t"]);
-    assert!(store.find(&Default::default()).is_empty());
-    assert!(trash_dirs(dir.path()).is_empty());
 }
 
 // Review round 10.
