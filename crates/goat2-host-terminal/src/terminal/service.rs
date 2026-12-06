@@ -74,7 +74,15 @@ pub struct TerminalConfig {
 impl TerminalConfig {
     /// herdr-core's rules for the socket, GOAT 2's for the program (bundled first, then PATH).
     pub fn from_env(data_dir: PathBuf) -> Self {
-        let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+        #[cfg(windows)]
+        let home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+            .map_or_else(|| PathBuf::from(r"C:\"), PathBuf::from);
+        #[cfg(not(windows))]
+        let home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| PathBuf::from("/"), PathBuf::from);
         #[cfg(unix)]
         let uid = unsafe { libc::getuid() };
         #[cfg(not(unix))]
@@ -546,7 +554,6 @@ struct OpenOptions {
 
 impl TerminalService {
     pub fn new(config: TerminalConfig) -> Self {
-        #[cfg(unix)]
         super::tui::sweep_stale_relays();
         let data_label: Arc<str> = config.data_dir.display().to_string().into();
         // Epochs differ across host starts, so a cursor from before a restart reads as a reset.
@@ -582,8 +589,8 @@ impl TerminalService {
 
     /// Create the TUI fence marker (a new, empty file) in the thread's folder under the thread
     /// store's write gate (#48). `create_new` never makes a missing folder, and a refusal creates
-    /// nothing. The TUI launch that uses it is unix-only today (`open_tui`).
-    #[cfg_attr(not(unix), allow(dead_code))]
+    /// nothing.
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     fn create_tui_marker(&self, thread_id: &str) -> std::io::Result<()> {
         let marker = self.tui_marker(thread_id);
         let mut made = Err(std::io::Error::other(
@@ -632,7 +639,7 @@ impl TerminalService {
                     )));
                 };
                 start_core(program).await?;
-                HcClient::connect(&self.config.socket).await?.0
+                connect_after_start(&self.config.socket).await?
             }
             Err(e) => return Err(e),
         };
@@ -858,12 +865,12 @@ impl TerminalService {
         size: (u16, u16),
         launch: crate::engine::TerminalLaunch,
     ) -> Result<TerminalInfo, TerminalError> {
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = (thread_id, cwd, size, launch);
             Err(TerminalError::Tui("start"))
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             use super::tui::{LAUNCH_FLAG, LAUNCH_SOCKET, Relay};
             let host = match &self.launcher {
@@ -2306,6 +2313,28 @@ async fn check_cwd(cwd: &str) -> Result<(), TerminalError> {
     }
 }
 
+/// Connects right after `hc server start` exits, tolerating a brief named-pipe / socket listener
+/// spin-up window (especially on Windows).
+async fn connect_after_start(socket: &Path) -> Result<HcClient, HcError> {
+    const START_CONNECT_TIMEOUT: Duration = Duration::from_millis(1_500);
+    const START_CONNECT_RETRY_DELAY: Duration = Duration::from_millis(50);
+
+    let deadline = tokio::time::Instant::now() + START_CONNECT_TIMEOUT;
+    loop {
+        match HcClient::connect(socket).await {
+            Ok((client, _)) => return Ok(client),
+            Err(HcError::Unavailable(err)) => {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    return Err(HcError::Unavailable(err));
+                }
+                tokio::time::sleep(START_CONNECT_RETRY_DELAY.min(deadline - now)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Starts this machine's core with `hc server start` (it loads the login environment itself).
 async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
     let mut command = tokio::process::Command::new(program);
@@ -2316,6 +2345,11 @@ async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     // The core inherits this environment and hands it to every terminal shell it starts: scrub
     // GOAT 2's host-runtime wiring (data dir, port, owner id, bundled helpers, tokens) and any
     // Node inspector options so user/agent drawer terminals stay isolated from this host.
@@ -2336,14 +2370,41 @@ async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
         .map_err(|e| HcError::Unavailable(format!("{}: {e}", program.display())))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = format_start_core_stderr(&stderr);
         return Err(HcError::Unavailable(format!(
-            "{} server start failed ({}): {}",
+            "{} server start failed ({}): {detail}",
             program.display(),
             output.status,
-            stderr.trim()
         )));
     }
     Ok(())
+}
+
+/// Formats `hc server start` stderr: parses herdr-core's structured JSON error
+/// (`{"error":{"message":...,"hint":...}}`, matching herdr-app `hc.rs`), falling back to raw
+/// trimmed stderr when non-JSON.
+fn format_start_core_stderr(stderr: &str) -> String {
+    let trimmed = stderr.trim();
+    if let Ok(reply) = serde_json::from_str::<Value>(trimmed)
+        && let Some(error) = reply.get("error").or(Some(&reply))
+        && let Some(message) = error
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        let hint = error
+            .get("hint")
+            .or_else(|| error.get("data").and_then(|d| d.get("hint")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        return match hint {
+            Some(hint) => format!("{message} ({hint})"),
+            None => message.to_owned(),
+        };
+    }
+    trimmed.to_owned()
 }
 
 #[cfg(test)]
@@ -2389,5 +2450,103 @@ mod thread_write_gate_tests {
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(terminals.create_tui_marker("t").is_err());
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn format_start_core_stderr_extracts_json_message_and_hint() {
+        assert_eq!(
+            format_start_core_stderr(
+                r#"{"error":{"message":"core is running elevated","hint":"restart GOAT 2 at matching elevation"}}"#
+            ),
+            "core is running elevated (restart GOAT 2 at matching elevation)"
+        );
+        assert_eq!(
+            format_start_core_stderr(r#"{"error":{"message":"already running","hint":""}}"#),
+            "already running"
+        );
+        assert_eq!(
+            format_start_core_stderr(
+                r#"{"jsonrpc":"2.0","error":{"code":-32000,"message":"bad session","data":{"hint":"use letters"}}}"#
+            ),
+            "bad session (use letters)"
+        );
+        assert_eq!(
+            format_start_core_stderr("  plain stderr error\n"),
+            "plain stderr error"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn permission_denied_propagates_without_pruning_sessions_or_spawning_hc() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("elevated.sock");
+        let _listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let sentinel_marker = dir.path().join("hc-was-spawned");
+        let fake_hc = dir.path().join("fake-hc");
+        std::fs::write(
+            &fake_hc,
+            format!("#!/bin/sh\ntouch '{}'\nexit 0\n", sentinel_marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_hc, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Seed terminal-sessions.json to prove reap_orphan_terminals does NOT treat
+        // PermissionDenied as "no daemon listening / rebooted" and prune persisted sessions.
+        let persisted = serde_json::json!([{
+            "address": "t1",
+            "threadId": "thr_1",
+            "cwd": dir.path().display().to_string(),
+        }]);
+        std::fs::write(
+            dir.path().join(SESSIONS_FILE),
+            serde_json::to_vec(&persisted).unwrap(),
+        )
+        .unwrap();
+
+        let service = TerminalService::new(TerminalConfig {
+            data_dir: dir.path().to_path_buf(),
+            socket: sock.clone(),
+            hc_program: Some(fake_hc),
+            history_lines: 100,
+            history_bytes: 1024,
+        });
+
+        let reap_err = service.reap_orphan_terminals(|_| true).await.unwrap_err();
+        assert!(
+            matches!(reap_err, TerminalError::Core(HcError::PermissionDenied(_))),
+            "reap_orphan_terminals must propagate PermissionDenied, got {reap_err:?}"
+        );
+        assert!(
+            service.has_persisted_sessions(),
+            "PermissionDenied must not prune terminal-sessions.json"
+        );
+
+        let under_err = service.terminals_under_path(dir.path()).await.unwrap_err();
+        assert!(
+            matches!(under_err, TerminalError::Core(HcError::PermissionDenied(_))),
+            "terminals_under_path must propagate PermissionDenied, got {under_err:?}"
+        );
+
+        let open_err = service
+            .open("thr_1", &dir.path().display().to_string(), vec![], 80, 24)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(open_err, TerminalError::Core(HcError::PermissionDenied(_))),
+            "open must fail fast with PermissionDenied, got {open_err:?}"
+        );
+        assert!(
+            !sentinel_marker.exists(),
+            "PermissionDenied must not spawn hc server start"
+        );
+
+        let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
     }
 }

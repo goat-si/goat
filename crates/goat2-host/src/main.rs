@@ -30,7 +30,6 @@ fn main() {
 
     // herdr-core runs `goat2-host --terminal-tui <cli> <args>` for a session's terminal UI. It
     // execs the CLI before any host argument parsing, logging, process group or runtime.
-    #[cfg(unix)]
     {
         use goat2_host::terminal::tui;
         let mut argv = std::env::args_os().skip(1);

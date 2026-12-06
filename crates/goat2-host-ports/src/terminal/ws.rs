@@ -162,6 +162,7 @@ fn reason(e: &TerminalError) -> Reason {
             Reason::InvalidRequest
         }
         TerminalError::Cwd(_) => Reason::InvalidRequest,
+        TerminalError::Core(super::HcError::PermissionDenied(_)) => Reason::NotAllowed,
         TerminalError::Core(super::HcError::Unavailable(_) | super::HcError::Closed) => {
             Reason::NotAvailable
         }
@@ -509,13 +510,31 @@ pub fn workspace_env_with_options(
     env
 }
 
+fn home_dir_from_env_for(
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+    windows: bool,
+) -> Option<std::path::PathBuf> {
+    home.filter(|s| !s.is_empty())
+        .or_else(|| {
+            if windows {
+                userprofile.filter(|s| !s.is_empty())
+            } else {
+                None
+            }
+        })
+        .map(std::path::PathBuf::from)
+}
+
 fn workspace_env_for_data_dir(
     workspace: Option<goat2_contracts::ThreadWorkspace>,
     data_dir: &std::path::Path,
 ) -> std::collections::BTreeMap<String, String> {
-    let home = std::env::var_os("HOME")
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from);
+    let home = home_dir_from_env_for(
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+        cfg!(windows),
+    );
     workspace_env_with_options(workspace, home.as_deref(), data_dir)
 }
 
@@ -1212,5 +1231,46 @@ mod tests {
             "{refused} refused attaches in 1 s (RESTART_WAIT is 300 ms in tests)"
         );
         assert!(rx.try_recv().is_err(), "nothing more is sent while waiting");
+    }
+}
+
+#[cfg(test)]
+mod windows_env_tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn home_dir_falls_back_to_userprofile_on_windows_only() {
+        assert_eq!(
+            home_dir_from_env_for(None, Some(OsString::from(r"C:\Users\alice")), true),
+            Some(PathBuf::from(r"C:\Users\alice"))
+        );
+        assert_eq!(
+            home_dir_from_env_for(
+                Some(OsString::from("")),
+                Some(OsString::from(r"C:\Users\alice")),
+                true,
+            ),
+            Some(PathBuf::from(r"C:\Users\alice"))
+        );
+        assert_eq!(
+            home_dir_from_env_for(
+                Some(OsString::from("/custom/home")),
+                Some(OsString::from(r"C:\Users\alice")),
+                true,
+            ),
+            Some(PathBuf::from("/custom/home"))
+        );
+        assert_eq!(
+            home_dir_from_env_for(None, Some(OsString::from(r"C:\Users\alice")), false),
+            None
+        );
+    }
+
+    #[test]
+    fn permission_denied_maps_to_not_allowed() {
+        let err = TerminalError::Core(super::super::HcError::PermissionDenied("elevated".into()));
+        assert_eq!(reason(&err), Reason::NotAllowed);
     }
 }

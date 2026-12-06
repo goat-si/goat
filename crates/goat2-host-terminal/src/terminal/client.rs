@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 
@@ -38,6 +38,8 @@ const MAX_DROPPED_STREAMS: usize = 256;
 pub enum HcError {
     #[error("terminal core unavailable: {0}")]
     Unavailable(String),
+    #[error("terminal core permission denied: {0}")]
+    PermissionDenied(String),
     #[error("{message}")]
     Rpc {
         kind: String,
@@ -181,11 +183,117 @@ impl HcClient {
         socket: &Path,
         timeout: Duration,
     ) -> Result<(Self, Value), HcError> {
+        let peer = socket.display().to_string();
+        let deadline = tokio::time::Instant::now() + timeout;
+        let stream = tokio::time::timeout_at(deadline, tokio::net::UnixStream::connect(socket))
+            .await
+            .map_err(|_| {
+                HcError::Unavailable(format!(
+                    "{peer}: connect timed out after {}ms",
+                    timeout.as_millis()
+                ))
+            })?
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    HcError::PermissionDenied(format!("{peer}: {e}"))
+                } else {
+                    HcError::Unavailable(format!("{peer}: {e}"))
+                }
+            })?;
+        let (read, write) = stream.into_split();
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        Self::connect_stream_with_timeout(read, write, &peer, remaining, timeout).await
+    }
+
+    /// Connects to herdr-core's Windows named pipe, says hello, and switches to framed mode.
+    #[cfg(windows)]
+    pub async fn connect(socket: &Path) -> Result<(Self, Value), HcError> {
+        Self::connect_with_timeout(socket, HELLO_TIMEOUT).await
+    }
+
+    #[cfg(windows)]
+    async fn connect_with_timeout(
+        socket: &Path,
+        timeout: Duration,
+    ) -> Result<(Self, Value), HcError> {
+        const ERROR_PIPE_BUSY: i32 = 231;
+        // SECURITY_IDENTIFICATION (0x0001_0000); Tokio's ClientOptions::security_qos_flags
+        // automatically ORs SECURITY_SQOS_PRESENT (0x0010_0000) so the pipe server cannot
+        // impersonate this client (matching herdr-core@v0.1.22).
+        const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+        const PIPE_BUSY_MAX_ATTEMPTS: usize = 50;
+        const PIPE_BUSY_RETRY_DELAY: Duration = Duration::from_millis(20);
+        const PIPE_BUSY_MAX_WAIT: Duration = Duration::from_secs(1);
+
+        let peer = socket.display().to_string();
+        let start = tokio::time::Instant::now();
+        let deadline = start + timeout;
+        let busy_deadline = deadline.min(start + PIPE_BUSY_MAX_WAIT);
+        let mut attempt = 0usize;
+        let stream = loop {
+            let mut opts = tokio::net::windows::named_pipe::ClientOptions::new();
+            opts.security_qos_flags(SECURITY_IDENTIFICATION);
+            match opts.open(socket) {
+                Ok(pipe) => break pipe,
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                    attempt += 1;
+                    let now = tokio::time::Instant::now();
+                    if attempt >= PIPE_BUSY_MAX_ATTEMPTS || now >= busy_deadline {
+                        return Err(HcError::Unavailable(format!(
+                            "{peer}: named pipe stayed busy after {attempt} attempts"
+                        )));
+                    }
+                    tokio::time::sleep(PIPE_BUSY_RETRY_DELAY.min(busy_deadline - now)).await;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return Err(HcError::PermissionDenied(format!(
+                        "{peer}: permission denied opening named pipe (check whether herdr-core is running at a different elevation or under another user): {e}"
+                    )));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(HcError::Unavailable(format!(
+                        "{peer}: named pipe not found (herdr-core is not listening): {e}"
+                    )));
+                }
+                Err(e) => {
+                    return Err(HcError::Unavailable(format!("{peer}: {e}")));
+                }
+            }
+        };
+        let (read, write) = tokio::io::split(stream);
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        Self::connect_stream_with_timeout(read, write, &peer, remaining, timeout).await
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub async fn connect(_socket: &Path) -> Result<(Self, Value), HcError> {
+        Err(HcError::Unavailable(
+            "terminals require a Unix domain socket or Windows named pipe transport".into(),
+        ))
+    }
+
+    /// Performs the framed-mode `hello` handshake on any async byte stream and spawns the
+    /// connection's reader and writer tasks.
+    pub async fn connect_stream<R, W>(read: R, write: W) -> Result<(Self, Value), HcError>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::connect_stream_with_timeout(read, write, "stream", HELLO_TIMEOUT, HELLO_TIMEOUT).await
+    }
+
+    async fn connect_stream_with_timeout<R, W>(
+        read: R,
+        mut write: W,
+        peer: &str,
+        timeout: Duration,
+        reported_timeout: Duration,
+    ) -> Result<(Self, Value), HcError>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         let handshake = async {
-            let stream = tokio::net::UnixStream::connect(socket)
-                .await
-                .map_err(|e| HcError::Unavailable(format!("{}: {e}", socket.display())))?;
-            let (read, mut write) = stream.into_split();
             let mut reader = BufReader::new(read);
             let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "hello",
                 "params": {"framed": true, "generation": PROTOCOL_GENERATION}});
@@ -193,6 +301,10 @@ impl HcClient {
             line.push(b'\n');
             write
                 .write_all(&line)
+                .await
+                .map_err(|e| HcError::Unavailable(e.to_string()))?;
+            write
+                .flush()
                 .await
                 .map_err(|e| HcError::Unavailable(e.to_string()))?;
             let mut reply_buf = Vec::new();
@@ -231,9 +343,8 @@ impl HcClient {
                 .await
                 .map_err(|_| {
                     HcError::Unavailable(format!(
-                        "{}: hello handshake timed out after {}ms",
-                        socket.display(),
-                        timeout.as_millis()
+                        "{peer}: hello handshake timed out after {}ms",
+                        reported_timeout.as_millis()
                     ))
                 })??;
 
@@ -244,7 +355,6 @@ impl HcClient {
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
         });
-        let writer = spawn_writer(write, out_rx);
         let reader_inner = inner.clone();
         let reader = tokio::spawn(async move {
             while let Ok(Some(f)) = frame::read_frame(&mut reader).await {
@@ -252,6 +362,7 @@ impl HcClient {
             }
             shut(&reader_inner);
         });
+        let writer = spawn_writer(write, out_rx, Some((inner.clone(), reader.abort_handle())));
         let tasks = Arc::new(Tasks {
             reader: reader.abort_handle(),
             writer: writer.abort_handle(),
@@ -262,13 +373,6 @@ impl HcClient {
                 _tasks: tasks,
             },
             result,
-        ))
-    }
-
-    #[cfg(not(unix))]
-    pub async fn connect(_socket: &Path) -> Result<(Self, Value), HcError> {
-        Err(HcError::Unavailable(
-            "terminals need herdr-core's Unix socket; Windows named pipes are not wired yet".into(),
         ))
     }
 
@@ -557,6 +661,7 @@ fn shut(inner: &Inner) {
 fn spawn_writer<W: AsyncWriteExt + Unpin + Send + 'static>(
     mut write: W,
     mut out_rx: mpsc::Receiver<OutboundFrame>,
+    on_write_error: Option<(Arc<Inner>, AbortHandle)>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(frame) = out_rx.recv().await {
@@ -566,6 +671,10 @@ fn spawn_writer<W: AsyncWriteExt + Unpin + Send + 'static>(
                 continue;
             }
             if write.write_all(&frame.bytes).await.is_err() {
+                if let Some((inner, reader)) = on_write_error {
+                    shut(&inner);
+                    reader.abort();
+                }
                 break;
             }
             if let Some(on_sent) = frame.on_sent {
@@ -617,7 +726,7 @@ mod writer_guard_tests {
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
         });
-        let writer = spawn_writer(write, out_rx);
+        let writer = spawn_writer(write, out_rx, None);
         let reader = tokio::spawn(async {});
         HcClient {
             inner,
@@ -696,7 +805,7 @@ mod writer_guard_tests {
         // subsequent frames sit already queued in `out_rx`.
         let (mut reader, writer_half) = tokio::io::duplex(64);
         let (tx, rx) = mpsc::channel::<OutboundFrame>(16);
-        let handle = spawn_writer(writer_half, rx);
+        let handle = spawn_writer(writer_half, rx, None);
 
         let allowed = Arc::new(AtomicBool::new(true));
         let guard: FrameGuard = {
@@ -970,5 +1079,204 @@ mod writer_guard_tests {
             assert!(!state.streams.contains_key(&10));
             assert!(state.streams.contains_key(&11));
         }
+    }
+
+    #[tokio::test]
+    async fn connect_stream_handles_hello_rpc_stream_events_and_shutdown_over_duplex() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let server = tokio::spawn(async move {
+            let (s_read, mut s_write) = tokio::io::split(server_io);
+            let mut reader = BufReader::new(s_read);
+            let mut hello_line = String::new();
+            reader.read_line(&mut hello_line).await.unwrap();
+            let hello: Value = serde_json::from_str(&hello_line).unwrap();
+            assert_eq!(hello["method"], "hello");
+            assert_eq!(hello["params"]["framed"], true);
+            assert_eq!(hello["params"]["generation"], PROTOCOL_GENERATION);
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": hello["id"],
+                "result": {"framed": true, "generation": PROTOCOL_GENERATION}
+            });
+            s_write
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+
+            // Read one JSON-RPC call on channel 0, answer it, emit stream frames on channel 7, then close.
+            let req = frame::read_frame(&mut reader).await.unwrap().unwrap();
+            assert_eq!(req.channel, 0);
+            assert_eq!(req.kind, frame::DATA);
+            let msg: Value = serde_json::from_slice(&req.payload).unwrap();
+            assert_eq!(msg["method"], "ping");
+            let rpc_reply = json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"pong": true}});
+            s_write
+                .write_all(&frame::encode(
+                    0,
+                    frame::DATA,
+                    &serde_json::to_vec(&rpc_reply).unwrap(),
+                ))
+                .await
+                .unwrap();
+            s_write
+                .write_all(&frame::encode(7, frame::DATA, b"hello-win-pipe"))
+                .await
+                .unwrap();
+            s_write
+                .write_all(&frame::encode(
+                    7,
+                    frame::RESIZE,
+                    &frame::resize_payload(100, 30),
+                ))
+                .await
+                .unwrap();
+            s_write
+                .write_all(&frame::encode(
+                    7,
+                    frame::CLOSE,
+                    &serde_json::to_vec(&json!({"reason": "exited", "exit_code": 0})).unwrap(),
+                ))
+                .await
+                .unwrap();
+        });
+
+        let (client, hello_result) = HcClient::connect_stream(client_read, client_write)
+            .await
+            .unwrap();
+        assert_eq!(hello_result["framed"], true);
+        let mut rx = client.open_stream(7);
+        let pong = client.call("ping", json!({})).await.unwrap();
+        assert_eq!(pong["pong"], true);
+        assert_eq!(
+            rx.recv().await,
+            Some(StreamEvent::Data(b"hello-win-pipe".to_vec()))
+        );
+        assert_eq!(
+            rx.recv().await,
+            Some(StreamEvent::Resize {
+                cols: 100,
+                rows: 30
+            })
+        );
+        assert_eq!(
+            rx.recv().await,
+            Some(StreamEvent::Closed(
+                json!({"reason": "exited", "exit_code": 0})
+            ))
+        );
+        server.await.unwrap();
+        // Once the server drops the stream, the reader calls shut() and marks the client closed.
+        let mut waited = 0;
+        while !client.is_closed() && waited < 50 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            waited += 1;
+        }
+        assert!(client.is_closed());
+        assert_eq!(
+            client.call("after_close", json!({})).await.unwrap_err(),
+            HcError::Closed
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_stream_rejects_oversize_hello_and_times_out_on_stall() {
+        // 1. Oversize hello reply over generic stream.
+        let (client_io, mut server_io) = tokio::io::duplex(256 * 1024);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let server = tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            let _ = server_io.read(&mut buf).await;
+            let mut oversize = vec![b'a'; HELLO_MAX_LINE_BYTES + 128];
+            oversize.push(b'\n');
+            let _ = server_io.write_all(&oversize).await;
+        });
+        let err = HcClient::connect_stream(client_read, client_write)
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert!(
+            matches!(err, HcError::Protocol(ref m) if m.contains("exceeded")),
+            "expected oversize protocol error, got {err:?}"
+        );
+
+        // 2. Stalled hello reply over generic stream times out.
+        let (client_io, _server_io) = tokio::io::duplex(1024);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let err = HcClient::connect_stream_with_timeout(
+            client_read,
+            client_write,
+            "duplex-test",
+            Duration::from_millis(80),
+            Duration::from_millis(80),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, HcError::Unavailable(ref m) if m.contains("timed out")),
+            "expected timeout unavailable error, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_error_shuts_down_client_and_fails_pending_rpc_promptly() {
+        // Two independent duplex channels simulate a half-dead pipe/socket where the write side
+        // fails (BrokenPipe) while the read side remains open and silent.
+        let (client_read, mut server_write_kept_open) = tokio::io::duplex(4096);
+        let (mut server_read, client_write) = tokio::io::duplex(4096);
+
+        let handshake_server = tokio::spawn(async move {
+            let mut reader = BufReader::new(&mut server_read);
+            let mut hello_line = String::new();
+            reader.read_line(&mut hello_line).await.unwrap();
+            let hello: Value = serde_json::from_str(&hello_line).unwrap();
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": hello["id"],
+                "result": {"framed": true, "generation": PROTOCOL_GENERATION}
+            });
+            server_write_kept_open
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+            // Drop the read half so subsequent client writes fail immediately with BrokenPipe,
+            // while returning the write half so the client's reader task stays open if not aborted.
+            drop(server_read);
+            server_write_kept_open
+        });
+
+        let (client, _) = HcClient::connect_stream(client_read, client_write)
+            .await
+            .unwrap();
+        let _keep_read_open = handshake_server.await.unwrap();
+
+        let err = tokio::time::timeout(Duration::from_secs(2), client.call("ping", json!({})))
+            .await
+            .expect("pending RPC must not hang after write error")
+            .unwrap_err();
+        assert_eq!(err, HcError::Closed);
+        assert!(client.is_closed());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_permission_denied_socket_maps_to_permission_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root bypasses mode 0o000 checks.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("restricted.sock");
+        let _listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let err = HcClient::connect(&sock).await.unwrap_err();
+        // Restore permissions so tempdir cleanup succeeds cleanly.
+        let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
+        assert!(
+            matches!(err, HcError::PermissionDenied(_)),
+            "expected HcError::PermissionDenied, got {err:?}"
+        );
     }
 }
