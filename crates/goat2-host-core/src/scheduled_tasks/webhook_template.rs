@@ -2,6 +2,9 @@
 //! at 916b5ccc1b2. Request values are untrusted and framed before model submission.
 use super::{StoredWebhookFilter, StoredWebhookFilterOp};
 use crate::gateway::store::PendingWebhook;
+use crate::gateway::webhooks::{
+    REDACTED_WEBHOOK_CREDENTIAL, is_webhook_credential_name, scrub_webhook_query,
+};
 use serde_json::{Map, Value};
 
 fn lookup(value: &Value, segments: &[&str]) -> Option<Value> {
@@ -36,24 +39,17 @@ fn lookup(value: &Value, segments: &[&str]) -> Option<Value> {
     Some(Value::Array(out))
 }
 fn credential(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    [
-        "authorization",
-        "cookie",
-        "token",
-        "secret",
-        "signature",
-        "key",
-        "password",
-        "auth",
-        "credential",
-        "hmac",
-        "jwt",
-        "assertion",
-        "x-goat-relay-",
-    ]
-    .iter()
-    .any(|s| name.contains(s))
+    is_webhook_credential_name(name)
+}
+fn is_credential_path(tail: &str) -> bool {
+    let decoded = url::form_urlencoded::parse(tail.as_bytes())
+        .next()
+        .map(|(k, _)| k.into_owned())
+        .unwrap_or_else(|| tail.to_owned());
+    credential(tail)
+        || credential(&decoded)
+        || tail.split('.').any(credential)
+        || decoded.split('.').any(credential)
 }
 fn safe_headers(req: &PendingWebhook) -> Map<String, Value> {
     req.headers
@@ -62,7 +58,7 @@ fn safe_headers(req: &PendingWebhook) -> Map<String, Value> {
             (
                 k.clone(),
                 Value::String(if credential(k) {
-                    "[redacted]".into()
+                    REDACTED_WEBHOOK_CREDENTIAL.into()
                 } else {
                     v.clone()
                 }),
@@ -71,60 +67,73 @@ fn safe_headers(req: &PendingWebhook) -> Map<String, Value> {
         .collect()
 }
 fn safe_query(req: &PendingWebhook) -> String {
-    req.query
-        .split('&')
-        .map(|part| {
-            let Some((name, _)) = part.split_once('=') else {
-                return part.to_owned();
-            };
-            let decoded = url::form_urlencoded::parse(name.as_bytes())
-                .next()
-                .map(|(k, _)| k.into_owned())
-                .unwrap_or_else(|| name.to_owned());
-            if credential(&decoded) {
-                format!("{name}=[redacted]")
+    scrub_webhook_query(&req.query)
+}
+fn resolve_body(req: &PendingWebhook, tail: &str) -> Option<Value> {
+    if tail.is_empty() {
+        return Some(Value::String(
+            String::from_utf8_lossy(&req.body).into_owned(),
+        ));
+    }
+    let body = String::from_utf8_lossy(&req.body);
+    let parsed: Value = if req.headers.get("content-type").is_some_and(|v| {
+        v.to_ascii_lowercase()
+            .contains("application/x-www-form-urlencoded")
+    }) {
+        Value::Object(
+            url::form_urlencoded::parse(body.as_bytes())
+                .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+                .collect(),
+        )
+    } else {
+        serde_json::from_str(&body).ok()?
+    };
+    lookup(&parsed, &tail.split('.').collect::<Vec<_>>())
+}
+fn resolve_header(req: &PendingWebhook, tail: &str) -> Option<Value> {
+    if tail.is_empty() {
+        return Some(Value::Object(safe_headers(req)));
+    }
+    if is_credential_path(tail) {
+        return Some(Value::String(REDACTED_WEBHOOK_CREDENTIAL.into()));
+    }
+    req.headers
+        .get(&tail.to_ascii_lowercase())
+        .or_else(|| {
+            req.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(tail))
+                .map(|(_, v)| v)
+        })
+        .map(|v| Value::String(v.clone()))
+}
+fn resolve_query(req: &PendingWebhook, tail: &str) -> Option<Value> {
+    if tail.is_empty() {
+        return Some(Value::Object(
+            url::form_urlencoded::parse(safe_query(req).as_bytes())
+                .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+                .collect(),
+        ));
+    }
+    if is_credential_path(tail) {
+        return Some(Value::String(REDACTED_WEBHOOK_CREDENTIAL.into()));
+    }
+    url::form_urlencoded::parse(req.query.as_bytes())
+        .find(|(k, _)| k == tail)
+        .map(|(k, v)| {
+            if credential(&k) {
+                Value::String(REDACTED_WEBHOOK_CREDENTIAL.into())
             } else {
-                part.to_owned()
+                Value::String(v.into_owned())
             }
         })
-        .collect::<Vec<_>>()
-        .join("&")
 }
 fn resolve(req: &PendingWebhook, expression: &str) -> Option<Value> {
     let (root, tail) = expression.split_once('.').map_or((expression, ""), |x| x);
     match root {
-        "body" if tail.is_empty() => Some(Value::String(
-            String::from_utf8_lossy(&req.body).into_owned(),
-        )),
-        "body" => {
-            let body = String::from_utf8_lossy(&req.body);
-            let parsed: Value = if req.headers.get("content-type").is_some_and(|v| {
-                v.to_ascii_lowercase()
-                    .contains("application/x-www-form-urlencoded")
-            }) {
-                Value::Object(
-                    url::form_urlencoded::parse(body.as_bytes())
-                        .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
-                        .collect(),
-                )
-            } else {
-                serde_json::from_str(&body).ok()?
-            };
-            lookup(&parsed, &tail.split('.').collect::<Vec<_>>())
-        }
-        "headers" if tail.is_empty() => Some(Value::Object(safe_headers(req))),
-        "headers" => req
-            .headers
-            .get(&tail.to_ascii_lowercase())
-            .map(|v| Value::String(v.clone())),
-        "query" if tail.is_empty() => Some(Value::Object(
-            url::form_urlencoded::parse(safe_query(req).as_bytes())
-                .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
-                .collect(),
-        )),
-        "query" => url::form_urlencoded::parse(req.query.as_bytes())
-            .find(|(k, _)| k == tail)
-            .map(|(_, v)| Value::String(v.into_owned())),
+        "body" => resolve_body(req, tail),
+        "headers" => resolve_header(req, tail),
+        "query" => resolve_query(req, tail),
         "request" if tail.is_empty() => {
             let headers = safe_headers(req)
                 .into_iter()
@@ -140,6 +149,16 @@ fn resolve(req: &PendingWebhook, expression: &str) -> Option<Value> {
                 headers,
                 String::from_utf8_lossy(&req.body)
             )))
+        }
+        "request" => {
+            let (sub_root, sub_tail) = tail.split_once('.').map_or((tail, ""), |x| x);
+            match sub_root {
+                "headers" => resolve_header(req, sub_tail),
+                "query" => resolve_query(req, sub_tail),
+                "body" => resolve_body(req, sub_tail),
+                "path" if sub_tail.is_empty() => Some(Value::String(req.path.clone())),
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -358,5 +377,91 @@ mod tests {
             rendered,
             "x /\u{2060}compact /\u{2060}review\n/\u{2060}exec"
         );
+    }
+
+    #[test]
+    fn dot_path_and_request_header_query_access_redacts_credentials() {
+        let req = PendingWebhook {
+            delivery_id: "d-redact".into(),
+            webhook_id: "w-redact".into(),
+            body: br#"{"event":"push"}"#.to_vec(),
+            headers: [
+                ("authorization".into(), "Bearer raw-auth-secret".into()),
+                ("cookie".into(), "session=raw-cookie-secret".into()),
+                ("x-hub-signature-256".into(), "sha256=raw-sig-secret".into()),
+                ("x-goat-relay-secret".into(), "raw-relay-secret".into()),
+                ("x-event-type".into(), "push".into()),
+            ]
+            .into_iter()
+            .collect(),
+            path: "/v1/hooks/w-redact".into(),
+            query: "api_key=raw-api-key&Token=raw-token-val&API_KEY=raw-upper-key&repo=goat2"
+                .into(),
+            received_at_ms: 0,
+        };
+
+        let secret_expressions = [
+            ("{{headers.authorization}}", "raw-auth-secret"),
+            ("{{headers.Authorization}}", "raw-auth-secret"),
+            ("{{headers.x-hub-signature-256}}", "raw-sig-secret"),
+            ("{{headers.x-goat-relay-secret}}", "raw-relay-secret"),
+            ("{{headers.cookie}}", "raw-cookie-secret"),
+            ("{{headers.authorization.nested}}", "raw-auth-secret"),
+            ("{{query.api_key}}", "raw-api-key"),
+            ("{{query.API_KEY}}", "raw-upper-key"),
+            ("{{query.Token}}", "raw-token-val"),
+            ("{{query.api_key.nested}}", "raw-api-key"),
+            ("{{request.headers.cookie}}", "raw-cookie-secret"),
+            ("{{request.headers.authorization}}", "raw-auth-secret"),
+            ("{{request.query.api_key}}", "raw-api-key"),
+            ("{{request.query.Token}}", "raw-token-val"),
+        ];
+
+        for (expr, secret) in secret_expressions {
+            let (rendered, missing) = render(expr, &req, "f1");
+            assert!(
+                missing.is_empty(),
+                "expression {expr} should resolve to redacted placeholder, got missing={missing:?}"
+            );
+            assert!(
+                rendered.contains("<webhook-data-f1>[redacted]</webhook-data-f1>"),
+                "expression {expr} must return [redacted], got: {rendered}"
+            );
+            assert!(
+                !rendered.contains(secret),
+                "expression {expr} leaked raw secret {secret} in: {rendered}"
+            );
+        }
+
+        // Non-secret headers and query params must still interpolate normally.
+        let (safe_rendered, safe_missing) = render(
+            "{{headers.x-event-type}}|{{query.repo}}|{{request.headers.x-event-type}}|{{request.query.repo}}",
+            &req,
+            "f2",
+        );
+        assert!(
+            safe_missing.is_empty(),
+            "unexpected missing: {safe_missing:?}"
+        );
+        assert!(
+            safe_rendered.contains(
+                "<webhook-data-f2>push</webhook-data-f2>|<webhook-data-f2>goat2</webhook-data-f2>|<webhook-data-f2>push</webhook-data-f2>|<webhook-data-f2>goat2</webhook-data-f2>"
+            ),
+            "non-secret fields must interpolate normally, got: {safe_rendered}"
+        );
+
+        // Filters must also not be able to match raw secret values.
+        let auth_probe = StoredWebhookFilter {
+            path: "headers.authorization".into(),
+            op: StoredWebhookFilterOp::StartsWith,
+            value: Some(Value::String("Bearer raw-auth".into())),
+        };
+        assert_eq!(failed_filter(&[auth_probe], &req), Some(0));
+        let query_probe = StoredWebhookFilter {
+            path: "query.api_key".into(),
+            op: StoredWebhookFilterOp::Equals,
+            value: Some(Value::String("raw-api-key".into())),
+        };
+        assert_eq!(failed_filter(&[query_probe], &req), Some(0));
     }
 }

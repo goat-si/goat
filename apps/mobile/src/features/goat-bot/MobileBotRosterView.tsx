@@ -469,7 +469,7 @@ function MemberRow(props: {
         state={face.state}
         size={40}
         motion={null}
-        emoji={mobileGoatBotMemberPicture(bot)}
+        emoji={bot.avatar ?? mobileGoatBotMemberPicture(bot)}
         accent={goatBotAccent(bot)}
         surface={props.selected === true ? "selected" : "screen"}
       />

@@ -124,6 +124,10 @@ pub struct ThreadSendArgs {
     /// With `waitForReply`: how long to wait, at most 60 000 ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_timeout_ms: Option<u64>,
+    /// Outside-client-only external mailbox peer id (`ext:<tokenId>:<id>`) registered via
+    /// `mailbox.register` so the target GOAT thread can reply back asynchronously.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
 }
 
 /// `thread.send` `mode`: one of the known [goat2_contracts::InputMode] values. The error names no

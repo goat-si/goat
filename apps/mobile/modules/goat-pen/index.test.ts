@@ -133,6 +133,7 @@ import {
   unregisterMediaProxyRoute,
   unregisterPushDevice,
   updateAccountRoomNetworkState,
+  updateActiveAccountRoomsNetworkState,
   upload,
 } from "./index";
 const KEY32 = "A".repeat(43);
@@ -569,6 +570,11 @@ describe("Pen native wrapper", () => {
     await updateAccountRoomNetworkState(roomId, "cellular");
     expect(mock.updateAccountRoomNetworkState).toHaveBeenCalledWith(roomId, "cellular");
 
+    mock.updateAccountRoomNetworkState.mockClear();
+    await updateActiveAccountRoomsNetworkState("wifi");
+    expect(mock.updateAccountRoomNetworkState).toHaveBeenCalledWith(roomId, "wifi");
+    await expect(updateActiveAccountRoomsNetworkState("satellite" as never)).rejects.toThrow(TypeError);
+
     await expect(accountRoomSnapshot(roomId)).resolves.toEqual({
       accountId: "acct_1",
       nodes: [{ nodeId: "n1", online: true, lastSeenMs: 123 }],
@@ -576,6 +582,9 @@ describe("Pen native wrapper", () => {
 
     await stopAccountRoom(roomId);
     expect(mock.stopAccountRoom).toHaveBeenCalledWith(roomId);
+    mock.updateAccountRoomNetworkState.mockClear();
+    await updateActiveAccountRoomsNetworkState("foreground");
+    expect(mock.updateAccountRoomNetworkState).not.toHaveBeenCalled();
     s1.remove(); s2.remove(); s3.remove();
 
     // Late native events after stopAccountRoom must be dropped and never leak into pending buffers.
@@ -627,6 +636,7 @@ describe("Pen native wrapper", () => {
       platform: "ios",
       pushToken: "apns-tok-123",
       environment: "production",
+      entitlement: "",
       timeoutMs: 15000,
     });
 
@@ -642,6 +652,7 @@ describe("Pen native wrapper", () => {
       baseUrl: "http://127.0.0.1:8080",
       accountId: "acct_1",
       deviceId: "dev-1",
+      entitlement: "",
       timeoutMs: 5000,
     });
 
@@ -650,6 +661,35 @@ describe("Pen native wrapper", () => {
     const decoded = await decodeSilentBadgeSync(encoded);
     expect(decoded).toMatchObject({ accountId: "acct_1", unreadCount: 2, needsYouCount: 1, totalCount: 3, silent: true });
     expect(() => encodeSilentBadgeSync({ accountId: "acct_1", unreadCount: -1, needsYouCount: 0, seq: 1, sentAtMs: 1000 })).toThrow(RangeError);
+  });
+
+  it("forwards the relay entitlement on push register and unregister, and rejects a malformed one without echoing it", async () => {
+    const entitlement = "eyJhbGciOiJFZERTQSJ9.eyJhY2NvdW50SWQiOiJhY2N0XzEifQ.c2ln";
+    await registerPushDevice({
+      noiseKey: KEY32,
+      baseUrl: "https://push.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      platform: "android",
+      pushToken: "fcm-tok",
+      entitlement,
+    });
+    expect(mock.registerPushDevice).toHaveBeenLastCalledWith(expect.objectContaining({ entitlement }));
+    await unregisterPushDevice({ noiseKey: KEY32, baseUrl: "https://push.example.com", accountId: "acct_1", deviceId: "dev-1", entitlement });
+    expect(mock.unregisterPushDevice).toHaveBeenLastCalledWith(expect.objectContaining({ entitlement }));
+
+    const secretish = "secret value " + "x".repeat(20);
+    for (const bad of [secretish, "a".repeat(8193), 42 as unknown as string]) {
+      let thrown: unknown;
+      try {
+        registerPushDevice({ noiseKey: KEY32, baseUrl: "https://push.example.com", accountId: "acct_1", deviceId: "dev-1", platform: "ios", pushToken: "t", entitlement: bad });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(TypeError);
+      expect(String(thrown)).not.toContain("secret value");
+      expect(() => unregisterPushDevice({ noiseKey: KEY32, baseUrl: "https://push.example.com", accountId: "acct_1", deviceId: "dev-1", entitlement: bad })).toThrow(TypeError);
+    }
   });
 
   it("bridges sleep ingress key lifecycle, direct open, relay pull/ack/post, and sealing helpers", async () => {

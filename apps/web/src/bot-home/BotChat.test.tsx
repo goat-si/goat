@@ -408,6 +408,43 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     const lastSent = sendFrames.at(-1);
     expect(lastSent?.type === "send_input" ? lastSent.text : null).toBe("안녕하세요");
 
+    // Bot chat triggers: / lists bot commands (no coding-only plan/default/side/fork), and an unknown
+    // /command still goes to the bot as written instead of being refused.
+    const pasteText = (value: string) => {
+      const event = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(event, "clipboardData", {
+        value: {
+          getData: (type: string) => (type === "text/plain" ? value : ""),
+          files: [],
+          items: [],
+          types: ["text/plain"],
+        },
+      });
+      act(() => {
+        textbox!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "v", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+        );
+        textbox!.dispatchEvent(event);
+      });
+    };
+    pasteText("/");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const menuText = document.body.querySelector('[data-composer-trigger-menu], [role="listbox"]')?.textContent ?? "";
+    expect(menuText).toContain("/model");
+    for (const codingOnly of ["/plan", "/default", "/side", "/fork"]) expect(menuText).not.toContain(codingOnly);
+    pasteText("foo");
+    expect(textbox!.textContent).toBe("/foo");
+    await act(async () => {
+      textbox!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    const afterCommand = transport.sent.filter((f) => f.type === "send_input");
+    expect(afterCommand.length).toBe(sentBeforeIme + 2);
+    const commandSent = afterCommand.at(-1);
+    expect(commandSent?.type === "send_input" ? commandSent.text : null).toBe("/foo");
+
     // Stop button is shown while running and dispatches stop_thread
     const stopBtn = host.querySelector<HTMLElement>("[data-bot-stop]");
     expect(stopBtn).not.toBeNull();

@@ -67,6 +67,7 @@ export function DeviceStreamWebView({
     access: props.access,
     platform: props.platform,
     deviceId: props.deviceId,
+    ...(props.physical !== undefined ? { physical: props.physical } : {}),
     colors: props.colors,
   });
   return (

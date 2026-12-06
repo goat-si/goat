@@ -160,6 +160,106 @@ fn readback_unreadable(structured: Option<&Map<String, Value>>) -> bool {
         || string(get(structured, "post_action_readback")) == Some("unreadable")
 }
 
+fn get_u64_field(structured: Option<&Map<String, Value>>, keys: &[&str]) -> Option<u64> {
+    let nested = object(get(structured, "refusal"));
+    for key in keys {
+        if let Some(v) = get(nested, key).and_then(Value::as_u64) {
+            return Some(v);
+        }
+        if let Some(v) = get(structured, key).and_then(Value::as_u64) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn get_str_field<'a>(structured: Option<&'a Map<String, Value>>, keys: &[&str]) -> Option<&'a str> {
+    let nested = object(get(structured, "refusal"));
+    for key in keys {
+        if let Some(v) = string(get(nested, key)) {
+            return Some(v);
+        }
+        if let Some(v) = string(get(structured, key)) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn get_bool_field(structured: Option<&Map<String, Value>>, keys: &[&str]) -> Option<bool> {
+    let nested = object(get(structured, "refusal"));
+    for key in keys {
+        if let Some(v) = get(nested, key).and_then(Value::as_bool) {
+            return Some(v);
+        }
+        if let Some(v) = get(structured, key).and_then(Value::as_bool) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Structured driver refusal & collaborative yield metadata preserved from raw driver replies
+/// (`DF-405` / `KT-BUG-04`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverRefusalMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_code: Option<String>,
+    pub human_yield: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frontmost: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
+}
+
+impl DriverRefusalMetadata {
+    pub fn to_json(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
+/// Extracts preserved collaborative yield / refusal metadata (`driverCode`, `human_yield`,
+/// `frontmost`, `window_scope`, `idle_ms`, `retry_after_ms`) from a driver reply envelope.
+pub fn driver_refusal_metadata(reply: &Value) -> Option<DriverRefusalMetadata> {
+    let structured = driver_payload(reply)?;
+    let raw_driver_code = get_str_field(Some(structured), &["driverCode", "driver_code"])
+        .or_else(|| refusal_code(Some(structured)));
+    let explicit_human_yield =
+        get_bool_field(Some(structured), &["human_yield", "humanYield"]).unwrap_or(false);
+    let human_yield = explicit_human_yield || refusal_code(Some(structured)) == Some("human_yield");
+    let frontmost = get_str_field(
+        Some(structured),
+        &["frontmost", "frontmost_app", "frontmostApp"],
+    )
+    .map(|v| utf16_prefix(&collapse_js_space(v), 120).to_owned());
+    let window_scope = get_str_field(Some(structured), &["window_scope", "windowScope"])
+        .map(|v| utf16_prefix(&collapse_js_space(v), 64).to_owned());
+    let idle_ms = get_u64_field(Some(structured), &["idle_ms", "idleMs"]);
+    let retry_after_ms = get_u64_field(Some(structured), &["retry_after_ms", "retryAfterMs"]);
+    if raw_driver_code.is_none()
+        && !human_yield
+        && frontmost.is_none()
+        && window_scope.is_none()
+        && idle_ms.is_none()
+        && retry_after_ms.is_none()
+    {
+        return None;
+    }
+    Some(DriverRefusalMetadata {
+        driver_code: raw_driver_code.map(|v| utf16_prefix(v, 80).to_owned()),
+        human_yield,
+        frontmost,
+        window_scope,
+        idle_ms,
+        retry_after_ms,
+    })
+}
+
 /// The driver's own effect and code, kept on a failed call's receipt beside GOAT's error code.
 fn driver_evidence(structured: Option<&Map<String, Value>>) -> Vec<String> {
     let mut evidence = Vec::new();
@@ -168,6 +268,39 @@ fn driver_evidence(structured: Option<&Map<String, Value>>) -> Vec<String> {
     }
     if let Some(code) = refusal_code(structured) {
         evidence.push(format!("driver:code={}", utf16_prefix(code, 80)));
+    }
+    if let Some(driver_code) = get_str_field(structured, &["driverCode", "driver_code"])
+        && Some(driver_code) != refusal_code(structured)
+    {
+        evidence.push(format!(
+            "driver:driver_code={}",
+            utf16_prefix(driver_code, 80)
+        ));
+    }
+    if get_bool_field(structured, &["human_yield", "humanYield"]) == Some(true)
+        || refusal_code(structured) == Some("human_yield")
+    {
+        evidence.push("driver:human_yield=true".to_owned());
+    }
+    if let Some(frontmost) =
+        get_str_field(structured, &["frontmost", "frontmost_app", "frontmostApp"])
+    {
+        evidence.push(format!(
+            "driver:frontmost={}",
+            utf16_prefix(&collapse_js_space(frontmost), 120)
+        ));
+    }
+    if let Some(scope) = get_str_field(structured, &["window_scope", "windowScope"]) {
+        evidence.push(format!(
+            "driver:window_scope={}",
+            utf16_prefix(&collapse_js_space(scope), 64)
+        ));
+    }
+    if let Some(idle_ms) = get_u64_field(structured, &["idle_ms", "idleMs"]) {
+        evidence.push(format!("driver:idle_ms={idle_ms}"));
+    }
+    if let Some(retry_after_ms) = get_u64_field(structured, &["retry_after_ms", "retryAfterMs"]) {
+        evidence.push(format!("driver:retry_after_ms={retry_after_ms}"));
     }
     if get(structured, "keys_sent") == Some(&Value::Bool(false)) {
         evidence.push("driver:keys_sent=false".to_owned());
@@ -400,9 +533,7 @@ fn classify_pre_dispatch_refusal_code(
                 "permissionsNotGranted"
             },
         );
-        if code == "automation_not_allowed" || code == "automation_pending" {
-            error.detail = Some(code.to_owned());
-        }
+        error.detail = Some(code.to_owned());
         error.recovery_action = Some(RecoveryAction::AskUser);
         return Some(error);
     }
@@ -671,25 +802,38 @@ fn classify_driver_error(
     {
         return Some(with_refusal(fail_said("unsupported", &said), structured));
     }
-    if driver_code.is_some_and(|c| USER_TYPING_REFUSAL_CODES.contains(&c))
+    let explicit_human_yield = driver_code == Some("human_yield")
+        || get_bool_field(structured, &["human_yield", "humanYield"]) == Some(true);
+    if (explicit_human_yield || driver_code.is_some_and(|c| USER_TYPING_REFUSAL_CODES.contains(&c)))
         && (effect_undefined(structured) || effect_is(structured, "refused"))
     {
         let retry = match get(object(get(structured, "refusal")), "retry_after_ms") {
             Some(v) if !v.is_null() => Some(v),
-            _ => get(structured, "retry_after_ms"),
+            _ => get(structured, "retry_after_ms")
+                .or_else(|| get(object(get(structured, "refusal")), "retryAfterMs"))
+                .or_else(|| get(structured, "retryAfterMs")),
         };
         let delay = match safe_integer(retry).filter(|n| *n >= 0.0) {
             Some(n) => format!("{} ms", js_integer(n)),
             None => "the suggested delay".to_owned(),
         };
+        let code = if explicit_human_yield {
+            "human_yield"
+        } else {
+            "user_interacting"
+        };
         let mut error = with_refusal(
-            fail(
-                "user_interacting",
-                format!("Wait {delay} then observe before acting."),
-            ),
+            fail(code, format!("Wait {delay} then observe before acting.")),
             structured,
         );
+        if error.detail.is_none() {
+            let preserved = get_str_field(structured, &["driverCode", "driver_code"])
+                .or(driver_code)
+                .unwrap_or(code);
+            error.detail = Some(SafeRefusalCode::parse_or_unknown(preserved).into_string());
+        }
         error.refused = Some("targetRefused");
+        error.recovery_action = Some(RecoveryAction::Retry);
         return Some(error);
     }
     // GOAT refused before the driver: keep its reason so the receipt says why.
@@ -864,6 +1008,25 @@ fn classify_driver_error(
                 ),
                 structured,
             ));
+        }
+        if effect_undefined(structured)
+            && !may_have_run()
+            && let Some(raw) = driver_code
+            && raw != "unknown_outcome"
+        {
+            let mut error = with_refusal(fail_said("driver_refused", &said), structured);
+            if error.detail.is_none() {
+                error.detail = Some(SafeRefusalCode::parse_or_unknown(raw).into_string());
+            }
+            if error.recovery_action.is_none() {
+                error.recovery_action = Some(clamp_recovery_action(
+                    Some("refused"),
+                    false,
+                    raw_recovery_action(structured),
+                    Some(raw),
+                ));
+            }
+            return Some(error);
         }
         let mut error = with_refusal(fail_said("downstream_failure", &said), structured);
         let explicit_started_effect = matches!(
@@ -1473,5 +1636,216 @@ mod structured_refusal_tests {
             Some(true),
             "JSON-RPC -32000 error must attach safety.possible_commit = true"
         );
+    }
+
+    #[test]
+    fn human_yield_and_typing_codes_preserve_distinct_metadata_and_soft_yield_retry() {
+        let yield_reply = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": {
+                    "effect": "refused",
+                    "code": "human_yield",
+                    "driverCode": "foreground_window_input_active",
+                    "human_yield": true,
+                    "frontmost": "com.kakao.KakaoTalkMac",
+                    "window_scope": "same_window",
+                    "idle_ms": 420,
+                    "retry_after_ms": 2580
+                }
+            }
+        });
+        let err = driver_error(&yield_reply, Some("click"), None).unwrap();
+        assert_eq!(err.code, "human_yield");
+        assert_ne!(err.code, "user_interacting");
+        assert_eq!(err.refused, Some("targetRefused"));
+        assert_eq!(
+            err.detail.as_deref(),
+            Some("foreground_window_input_active")
+        );
+        assert_eq!(err.recovery_action, Some(RecoveryAction::Retry));
+        assert!(!err.effect_started);
+        assert!(err.next_step.contains("2580 ms"), "{}", err.next_step);
+        assert!(err.evidence.contains(&"driver:code=human_yield".to_owned()));
+        assert!(
+            err.evidence
+                .contains(&"driver:driver_code=foreground_window_input_active".to_owned())
+        );
+        assert!(err.evidence.contains(&"driver:human_yield=true".to_owned()));
+        assert!(
+            err.evidence
+                .contains(&"driver:frontmost=com.kakao.KakaoTalkMac".to_owned())
+        );
+        assert!(
+            err.evidence
+                .contains(&"driver:window_scope=same_window".to_owned())
+        );
+        assert!(err.evidence.contains(&"driver:idle_ms=420".to_owned()));
+        assert!(
+            err.evidence
+                .contains(&"driver:retry_after_ms=2580".to_owned())
+        );
+
+        let meta = driver_refusal_metadata(&yield_reply).expect("structured yield metadata");
+        assert_eq!(
+            meta,
+            DriverRefusalMetadata {
+                driver_code: Some("foreground_window_input_active".into()),
+                human_yield: true,
+                frontmost: Some("com.kakao.KakaoTalkMac".into()),
+                window_scope: Some("same_window".into()),
+                idle_ms: Some(420),
+                retry_after_ms: Some(2580),
+            }
+        );
+        assert_eq!(
+            meta.to_json(),
+            json!({
+                "driverCode": "foreground_window_input_active",
+                "humanYield": true,
+                "frontmost": "com.kakao.KakaoTalkMac",
+                "windowScope": "same_window",
+                "idleMs": 420,
+                "retryAfterMs": 2580
+            })
+        );
+
+        // Distinct legacy typing/foreground codes keep their exact raw code in `detail` + Retry.
+        for code in [
+            "user_actively_typing",
+            "recent_hid_keydown_would_misdirect",
+            "foreground_user_active",
+        ] {
+            let reply = json!({
+                "status": "settled",
+                "result": {
+                    "isError": true,
+                    "structuredContent": {
+                        "effect": "refused",
+                        "code": code,
+                        "frontmost": "com.apple.TextEdit",
+                        "window_scope": "same_window",
+                        "idle_ms": 150,
+                        "retry_after_ms": 1000
+                    }
+                }
+            });
+            let err = driver_error(&reply, Some("type_text"), None).unwrap();
+            assert_eq!(err.code, "user_interacting");
+            assert_eq!(err.detail.as_deref(), Some(code));
+            assert_eq!(err.recovery_action, Some(RecoveryAction::Retry));
+            assert!(
+                err.evidence
+                    .contains(&"driver:window_scope=same_window".to_owned())
+            );
+        }
+
+        // Explicit `human_yield: true` with a distinct driver `code` must preserve
+        // `error.code == "human_yield"` while keeping the distinct raw code in `detail`.
+        let flagged_yield = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": {
+                    "effect": "refused",
+                    "code": "foreground_window_input_active",
+                    "human_yield": true,
+                    "frontmost": "com.apple.Safari",
+                    "window_scope": "same_window",
+                    "idle_ms": 180,
+                    "retry_after_ms": 1500
+                }
+            }
+        });
+        let err = driver_error(&flagged_yield, Some("click"), None)
+            .expect("explicit human_yield flag yields typed error");
+        assert_eq!(err.code, "human_yield");
+        assert_eq!(
+            err.detail.as_deref(),
+            Some("foreground_window_input_active")
+        );
+        assert_eq!(err.recovery_action, Some(RecoveryAction::Retry));
+        let meta = driver_refusal_metadata(&flagged_yield).expect("yield metadata");
+        assert!(meta.human_yield);
+        assert_eq!(
+            meta.driver_code.as_deref(),
+            Some("foreground_window_input_active")
+        );
+        assert_eq!(meta.frontmost.as_deref(), Some("com.apple.Safari"));
+        assert_eq!(meta.idle_ms, Some(180));
+        assert_eq!(meta.retry_after_ms, Some(1500));
+    }
+
+    #[test]
+    fn unclassified_refusal_and_error_codes_preserve_raw_code_and_never_collapse_to_permission_denied()
+     {
+        for raw_code in [
+            "close_button_blocked",
+            "settings_window_modal",
+            "ax_close_failed",
+        ] {
+            // Explicit pre-dispatch refusal (`status: "refused"` or `effect: "refused"`):
+            for payload in [
+                json!({ "status": "refused", "code": raw_code }),
+                json!({ "effect": "refused", "code": raw_code }),
+                json!({ "status": "refused", "refusal": { "code": raw_code } }),
+            ] {
+                let reply = json!({
+                    "status": "settled",
+                    "result": {
+                        "isError": true,
+                        "structuredContent": payload
+                    }
+                });
+                let err = driver_error(&reply, Some("click"), None).unwrap();
+                assert_eq!(err.code, "driver_refused", "{raw_code}");
+                assert_ne!(err.code, "permission_denied", "{raw_code}");
+                assert_eq!(err.detail.as_deref(), Some(raw_code));
+                assert!(!err.effect_started);
+            }
+
+            // Read-only tool (`get_accessibility_tree`) with no `effect` cannot have committed a write:
+            let read_err = driver_error(
+                &json!({
+                    "status": "settled",
+                    "result": {
+                        "isError": true,
+                        "structuredContent": { "code": raw_code }
+                    }
+                }),
+                Some("get_accessibility_tree"),
+                None,
+            )
+            .unwrap();
+            assert_eq!(read_err.code, "driver_refused", "{raw_code}");
+            assert_ne!(read_err.code, "permission_denied", "{raw_code}");
+            assert_eq!(read_err.detail.as_deref(), Some(raw_code));
+            assert!(!read_err.effect_started);
+
+            // Write tool (`click`) with omitted `effect` keeps `downstream_failure` fail-closed
+            // safety while still preserving raw `detail` (never flattening to `permission_denied`).
+            let write_err = driver_error(
+                &json!({
+                    "status": "settled",
+                    "result": {
+                        "isError": true,
+                        "structuredContent": { "code": raw_code }
+                    }
+                }),
+                Some("click"),
+                None,
+            )
+            .unwrap();
+            assert_eq!(write_err.code, "downstream_failure", "{raw_code}");
+            assert_ne!(write_err.code, "permission_denied", "{raw_code}");
+            assert!(
+                write_err
+                    .evidence
+                    .contains(&format!("driver:code={raw_code}")),
+                "{:?}",
+                write_err.evidence
+            );
+        }
     }
 }

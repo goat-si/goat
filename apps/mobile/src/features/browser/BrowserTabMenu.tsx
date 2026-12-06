@@ -15,7 +15,9 @@ import { PREVIEW_VIEWPORT_PRESETS } from "@goat/shared/previewViewport";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { Menu } from "../../components/ui/Menu";
 import { previewEnvironment } from "../../state/preview";
+import { useEnvironmentIsGoat2Pen } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { goat2LiveViewInputCommand } from "./useGoat2LiveView";
 
 const APPEARANCES = [
   { id: "system", title: "System" },
@@ -43,15 +45,19 @@ export function BrowserTabMenu({
   tab,
   streaming,
   onPaste,
+  onHardReload,
 }: {
   readonly environmentId: EnvironmentId;
   readonly tab: PreviewSessionSnapshot;
   readonly streaming: boolean;
   readonly onPaste?: () => void;
+  readonly onHardReload?: () => void;
 }) {
+  const isGoat2 = useEnvironmentIsGoat2Pen(environmentId);
   const adjust = useAtomCommand(previewEnvironment.adjust, "browser tab change");
   const resize = useAtomCommand(previewEnvironment.resize, "browser viewport change");
   const close = useAtomCommand(previewEnvironment.close, "browser tab close");
+  const sendGoat2Input = useAtomCommand(goat2LiveViewInputCommand, { reportFailure: false });
   const canClose = useAtomValue(previewEnvironment.close.permissionAtom(environmentId));
   const target = { threadId: tab.threadId as PreviewAdjustInput["threadId"], tabId: tab.tabId };
   const colorScheme = tab.colorScheme ?? "system";
@@ -60,7 +66,7 @@ export function BrowserTabMenu({
   const zoomTo = (step: -1 | 1) =>
     PREVIEW_ZOOM_LEVELS[
       Math.min(Math.max((zoomIndex < 0 ? 7 : zoomIndex) + step, 0), PREVIEW_ZOOM_LEVELS.length - 1)
-    ]!;
+    ] ?? DEFAULT_PREVIEW_ZOOM_FACTOR;
   const viewportId =
     tab.viewport === undefined || tab.viewport._tag === "fill"
       ? "fill"
@@ -119,12 +125,40 @@ export function BrowserTabMenu({
     closeAction,
   ];
 
+  const goat2Actions: MenuAction[] = [
+    ...(onPaste ? [{ id: "paste", title: "Paste", image: "doc.on.clipboard" }] : []),
+    { id: "hard-reload", title: "Hard reload", image: "arrow.clockwise.circle" },
+  ];
+
   const run = async (change: Omit<PreviewAdjustInput, "threadId" | "tabId">) => {
+    if (isGoat2) return;
     const result = await adjust({ environmentId, input: { ...target, ...change } });
     if (result._tag === "Failure") Dialog.alert("Could not change this browser tab");
   };
 
   const onAction = (id: string) => {
+    if (isGoat2) {
+      if (id === "paste") {
+        onPaste?.();
+        return;
+      }
+      if (id === "hard-reload") {
+        if (onHardReload) {
+          onHardReload();
+        } else {
+          void sendGoat2Input({
+            environmentId,
+            input: {
+              threadId: tab.threadId,
+              surface: "browser",
+              tabId: tab.tabId,
+              event: { type: "reload", ignoreCache: true },
+            },
+          });
+        }
+      }
+      return;
+    }
     if (id === "close") {
       void close({ environmentId, input: target }).then((result) => {
         if (result._tag === "Failure") Dialog.alert("Could not close this browser tab");
@@ -158,11 +192,11 @@ export function BrowserTabMenu({
     <Menu
       // Remount when streaming changes, so an open menu never keeps offering
       // the other state's actions.
-      key={streaming ? "streaming" : "idle"}
+      key={`${isGoat2 ? "goat2" : "v1"}:${streaming ? "streaming" : "idle"}`}
       accessible
       accessibilityLabel="Browser tab options"
       accessibilityRole="button"
-      actions={streaming ? actions : [closeAction]}
+      actions={isGoat2 ? goat2Actions : streaming ? actions : [closeAction]}
       onPressAction={({ nativeEvent }) => onAction(nativeEvent.event)}
     >
       <ControlPill icon="ellipsis" accessibilityLabel="Browser tab options" />

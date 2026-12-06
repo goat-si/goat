@@ -17,6 +17,7 @@ use std::sync::Arc;
 use goat2_engine_api::SessionSpec;
 use sha2::{Digest, Sha256};
 
+use super::grok_slots::{DualSlotStatus, GrokAuthSlot, GrokSlotStore, SlotAuthStatus};
 use crate::flavor::LaunchCommand;
 
 /// v1 `GROK_API_KEY_ENV`.
@@ -39,6 +40,7 @@ pub type StoredApiKey = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 /// written atomically. Values never appear in Debug output, logs, auth state, or errors.
 pub struct GrokAuth {
     credentials_dir: PathBuf,
+    slots: GrokSlotStore,
     verify_endpoint: String,
     flows: Arc<crate::sign_in::SignInFlows>,
 }
@@ -53,11 +55,47 @@ impl std::fmt::Debug for GrokAuth {
 
 impl GrokAuth {
     pub fn new(credentials_dir: PathBuf) -> Self {
+        let slots = GrokSlotStore::new(credentials_dir.join("auth"));
         Self {
             credentials_dir,
+            slots,
             verify_endpoint: XAI_MODELS_URL.to_owned(),
             flows: Arc::default(),
         }
+    }
+
+    /// Build a [GrokAuth] rooted at GOAT 2's data dir:
+    /// - API keys remain under `<data_dir>/providers/grok/<sha256(instance_id)>.key`
+    /// - Dual isolated `GROK_HOME` slots live under `<data_dir>/auth/grok-unified/` and
+    ///   `<data_dir>/auth/grok-legacy-sub/` with isolated store namespaces
+    ///   `goat2.provider.grok.unified.v1` and `goat2.provider.grok.legacy-sub.v1`.
+    pub fn with_data_dir(data_dir: &Path) -> Self {
+        Self {
+            credentials_dir: data_dir.join("providers").join("grok"),
+            slots: GrokSlotStore::under_data_dir(data_dir),
+            verify_endpoint: XAI_MODELS_URL.to_owned(),
+            flows: Arc::default(),
+        }
+    }
+
+    pub fn slots(&self) -> &GrokSlotStore {
+        &self.slots
+    }
+
+    pub fn slot_home(&self, slot: GrokAuthSlot, instance_id: &str) -> PathBuf {
+        self.slots.slot_home(slot, instance_id)
+    }
+
+    pub fn slot_auth_path(&self, slot: GrokAuthSlot, instance_id: &str) -> PathBuf {
+        self.slots.slot_auth_path(slot, instance_id)
+    }
+
+    pub fn slot_status(&self, slot: GrokAuthSlot, instance_id: &str) -> SlotAuthStatus {
+        self.slots.slot_status(slot, instance_id)
+    }
+
+    pub fn dual_slot_status(&self, instance_id: &str) -> DualSlotStatus {
+        self.slots.dual_status(instance_id)
     }
 
     /// Override the xAI verification endpoint (tests pass a local mock HTTP server).

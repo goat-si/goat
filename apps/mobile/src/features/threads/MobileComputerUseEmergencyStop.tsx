@@ -26,11 +26,17 @@ type DynamicClient = Record<string, ((payload?: unknown) => Effect.Effect<unknow
 
 const MOBILE_STOP_REASON = "Emergency stop requested from mobile";
 
+export interface StopHostComputerUseInput {
+  readonly reason?: string;
+  readonly threadId?: string;
+  readonly machine?: { readonly nodeId: string; readonly name: string };
+}
+
 /** Sends `stop_computer_use` to the host. Mobile only supports stopping; desktop resumes. */
 export const stopHostComputerUseCommand = createEnvironmentCommand(connectionAtomRuntime, {
   label: "stop computer use",
   execute: Effect.fn("MobileCua.stopComputerUse")(function* (
-    input: { readonly reason?: string } = {},
+    input: StopHostComputerUseInput = {},
   ) {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const session = yield* SubscriptionRef.get(supervisor.session);
@@ -58,7 +64,12 @@ export const stopHostComputerUseCommand = createEnvironmentCommand(connectionAto
       typeof input.reason === "string" && input.reason.trim().length > 0
         ? input.reason.trim()
         : MOBILE_STOP_REASON;
-    yield* stopMethod({ reason }).pipe(
+    const payload = {
+      reason,
+      ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+      ...(input.machine !== undefined ? { machine: input.machine } : {}),
+    };
+    yield* stopMethod(payload).pipe(
       Effect.mapError((error) =>
         error instanceof Error ? error : new Error("Could not stop computer use."),
       ),

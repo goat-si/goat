@@ -1,18 +1,26 @@
 import { agentName as agentTitleName } from './agentTitle'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { AgentEntry } from './model'
-import type { LogLine, TurnItem, ContentStreamKind } from '../host/wire'
-import { useWebT } from '../i18n/index.ts'
+import type { CommandResult, LogLine, TurnItem, ContentStreamKind } from '../host/wire'
+import { useClient, useHostSelector, useOptionalHostClient, useThread } from '../host/HostProvider.tsx'
+import { INITIAL_COMPUTER_USE_STATE } from '../host/client.ts'
+import { threadKey } from '../host/threadIdentity.ts'
+import { useDesktopAgentCursor } from '../host/useDesktopAgentCursor.ts'
+import { useComposerDock } from '../requests/useDock.tsx'
+import { useWebLocale, useWebT, webT } from '../i18n/index.ts'
+import { useNavigate } from '../v1/seam/npm/tanstack-react-router'
 import { AgentTranscript } from './AgentTranscript'
 import { AgentAvatar } from './AgentAvatar'
 import { AgentRowStatus } from './AgentListRow'
 import {
+  hasActiveComputerUseStrip,
+  ThreadComputerUseStrip,
   V1ComposerEditor,
   V1ProviderSubagentRow,
   V1ThreadComposer,
   type V1ComposerEditorHandle,
 } from '@v1/surfaces'
-import type { ServerProviderEntry, SubagentActivity } from '@goat2/contracts-rs'
+import type { MachineRef, ServerProviderEntry, SubagentActivity } from '@goat2/contracts-rs'
 
 function ArrowLeftIcon() {
   return (
@@ -64,10 +72,210 @@ export function taskTitle(task: string | null): string {
   return title.length > 60 ? `${title.slice(0, 59).trimEnd()}…` : title
 }
 
-export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, onFullView, sendMessage, nativeMain = false, provider = null, agentCount, agentIndex, onPreviousAgent, onNextAgent }: {
-  agent: AgentEntry; visible: boolean; loadDetail: LoadAgentDetail; onBack: () => void; onOpenThread: (threadId: string) => void; onFullView?: () => void; sendMessage?: (threadId: string, text: string) => Promise<void>; nativeMain?: boolean; provider?: ServerProviderEntry | null; agentCount?: number; agentIndex?: number; onPreviousAgent?: (() => void) | undefined; onNextAgent?: (() => void) | undefined
+interface AgentDetailDockedComposerProps {
+  readonly agent: AgentEntry;
+  readonly name: string;
+  readonly childThreadTarget: string;
+  readonly reason: string | null;
+  readonly draft: string;
+  readonly setDraft: (next: string) => void;
+  readonly sending: boolean;
+  readonly sendError: string | null;
+  readonly editorRef: RefObject<V1ComposerEditorHandle | null>;
+  readonly modelMeta: string;
+  readonly canSend: boolean;
+  readonly onSubmitMessage: (text: string) => Promise<void>;
+  readonly onOpenComputerUseSettings?: () => void;
+}
+
+type AgentRemoteCuaCommand =
+  | { readonly type: 'stop_computer_use'; readonly reason?: string; readonly machine: MachineRef }
+  | { readonly type: 'resume_computer_use'; readonly machine: MachineRef };
+
+function AgentDetailDockedComposer({
+  agent,
+  name,
+  childThreadTarget,
+  reason,
+  draft,
+  setDraft,
+  sending,
+  sendError,
+  editorRef,
+  modelMeta,
+  canSend,
+  onSubmitMessage,
+  onOpenComputerUseSettings,
+}: AgentDetailDockedComposerProps) {
+  const tr = useWebT();
+  const locale = useWebLocale();
+  const navigate = useNavigate();
+  const hostClient = useClient();
+  const childThread = useThread(childThreadTarget);
+  const childCard = useHostSelector((s) => s.state.cards[childThreadTarget], Object.is);
+  const computerUseState = useHostSelector((s) => s.computerUseState ?? INITIAL_COMPUTER_USE_STATE, Object.is);
+  const dockThreadId = childCard?.id ?? agent.childThreadId ?? childThreadTarget;
+  const cursorThreadKey = childCard ? threadKey(childCard.id, childCard.machine) : childThreadTarget;
+  const desktopCursor = useDesktopAgentCursor(hostClient, cursorThreadKey);
+  const [cuaError, setCuaError] = useState<string | null>(null);
+  const returningToBotRef = useRef(false);
+  const openComputerUseSettings =
+    onOpenComputerUseSettings ?? (() => { void navigate({ to: '/settings/computer-use' }); });
+  const dock = useComposerDock({
+    threadId: dockThreadId,
+    ...(childCard?.machine ? { machine: childCard.machine } : {}),
+    draftScope: childThreadTarget,
+    openRequests: childThread.openRequests,
+    requestItems: childThread.requestItems,
+    hasOlder: childThread.hasOlder,
+    draft,
+    setDraft,
+    botName: name,
+    onOpenComputerUseSettings: openComputerUseSettings,
+    locale,
+  });
+  const sendCuaControl = (action: 'stop' | 'resume', stopReason?: string): Promise<CommandResult> => {
+    if (childCard?.machine) {
+      const trimmedReason = stopReason !== undefined && stopReason.trim().length > 0 ? stopReason : undefined;
+      const frame: AgentRemoteCuaCommand =
+        action === 'stop'
+          ? { type: 'stop_computer_use', ...(trimmedReason !== undefined ? { reason: trimmedReason } : {}), machine: childCard.machine }
+          : { type: 'resume_computer_use', machine: childCard.machine };
+      return (hostClient as unknown as { command(body: AgentRemoteCuaCommand): Promise<CommandResult> }).command(frame);
+    }
+    return action === 'stop' ? hostClient.stopComputerUse(stopReason) : hostClient.resumeComputerUse();
+  };
+  const showCuaStrip = hasActiveComputerUseStrip({
+    emergencyStopped: computerUseState.emergencyStopped,
+    cursorPhase: desktopCursor?.phase ?? null,
+    cursorTargetId: desktopCursor?.targetId ?? null,
+    cursorNeedsYou: desktopCursor?.needsYou === true,
+    dockState: dock.cuaState,
+  });
+  const handleReturnToBot = async () => {
+    if (returningToBotRef.current) return;
+    returningToBotRef.current = true;
+    setCuaError(null);
+    try {
+      if (dock.resumeComputerUsePause) {
+        await dock.resumeComputerUsePause();
+        return;
+      }
+      const openHandoff = childThread.openRequests.find((req) => req.kind === 'handoff');
+      if (hostClient && openHandoff) {
+        const result = await hostClient.command({
+          type: 'resolve_request',
+          threadId: dockThreadId,
+          requestId: openHandoff.requestId,
+          outcome: 'accept',
+          ...(childCard?.machine ? { machine: childCard.machine } : {}),
+        });
+        if (result.ok) hostClient.clearThreadAgentCursor(cursorThreadKey);
+        else setCuaError(result.error?.message ?? webT('cua.returnToBot.failed', undefined, locale));
+        return;
+      }
+      if (computerUseState.emergencyStopped) {
+        const result = await sendCuaControl('resume');
+        if (result.ok) hostClient?.clearThreadAgentCursor(cursorThreadKey);
+        else setCuaError(result.error?.message ?? webT('cua.returnToBot.failed', undefined, locale));
+        return;
+      }
+      setCuaError(webT('cua.returnToBot.noActiveHandoff', undefined, locale));
+    } finally {
+      returningToBotRef.current = false;
+    }
+  };
+  const submitWithDock = async () => {
+    const text = (editorRef.current?.getValue() ?? draft).trim();
+    const shouldSend = await dock.beforeSend(text);
+    if (!shouldSend) return;
+    await onSubmitMessage(text);
+  };
+  const dockedSendButton = (
+    <button
+      type="button"
+      data-send=""
+      aria-label={tr('agents.detail.send')}
+      disabled={!canSend || dock.inputDisabled}
+      onClick={() => void submitWithDock()}
+      className="cursor-pointer transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
+      style={{
+        alignItems: 'center',
+        backgroundColor: canSend && !dock.inputDisabled ? 'var(--goat2-ink, #0D0D0D)' : 'var(--goat2-primary-disabled, #0D0D0D33)',
+        border: 'none',
+        borderRadius: 9999,
+        display: 'flex',
+        height: 28,
+        justifyContent: 'center',
+        padding: 0,
+        width: 28,
+        flexShrink: 0,
+      }}
+    >
+      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
+  );
+  const errorText = dock.error ?? cuaError ?? sendError;
+  const cuaStrip = showCuaStrip ? (
+    <ThreadComputerUseStrip
+      emergencyStopped={computerUseState.emergencyStopped}
+      emergencyReason={computerUseState.reason}
+      stoppedAt={computerUseState.stoppedAt}
+      cursorPhase={desktopCursor?.phase ?? null}
+      cursorTargetId={desktopCursor?.targetId ?? null}
+      cursorNeedsYou={desktopCursor?.needsYou === true}
+      dockState={dock.cuaState}
+      hasActiveDockDrawer={dock.active !== null}
+      botName={name || desktopCursor?.label || null}
+      onStopComputerUse={(stopReason) => sendCuaControl('stop', stopReason)}
+      onResumeComputerUse={() => sendCuaControl('resume')}
+      onReturnToBot={() => void handleReturnToBot()}
+      {...(dock.resumeComputerUsePause ? { onResumePause: dock.resumeComputerUsePause } : {})}
+      onOpenSettings={openComputerUseSettings}
+      locale={locale}
+    />
+  ) : null;
+  const statusStrip =
+    cuaStrip || errorText ? (
+      <div className="flex w-full flex-col gap-1">
+        {errorText ? <p role="alert" className="px-1 text-xs text-destructive">{errorText}</p> : null}
+        {cuaStrip}
+      </div>
+    ) : undefined;
+  return (
+    <V1ThreadComposer
+      variant="thread"
+      showAttach={false}
+      providerUsage={null}
+      statusStrip={statusStrip}
+      drawer={dock.drawer}
+      input={
+        <V1ComposerEditor
+          ref={editorRef}
+          value={draft}
+          placeholder={dock.placeholder ?? reason ?? tr('agents.detail.messagePlaceholder', { name })}
+          ariaLabel={tr('agents.detail.messageAria', { name })}
+          disabled={Boolean(reason) || dock.inputDisabled}
+          isRunning={agent.lifecycle === 'running' && dock.active !== 'question'}
+          enableInlineChips={false}
+          onChange={dock.onInput}
+          onSubmit={() => void submitWithDock()}
+        />
+      }
+      picker={modelMeta ? <span data-agent-composer-model="" className="min-w-0 truncate text-xs text-muted-foreground">{modelMeta}</span> : null}
+      voice={reason || dock.inputDisabled ? undefined : { scopeKey: `agent:${agent.key}`, disabled: sending, onTranscript: (text) => editorRef.current?.insertTextAtCursor(text) }}
+      send={dock.primary ?? dockedSendButton}
+    />
+  );
+}
+
+export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, onFullView, sendMessage, onOpenComputerUseSettings, nativeMain = false, provider = null, agentCount, agentIndex, onPreviousAgent, onNextAgent }: {
+  agent: AgentEntry; visible: boolean; loadDetail: LoadAgentDetail; onBack: () => void; onOpenThread: (threadId: string) => void; onFullView?: () => void; sendMessage?: (threadId: string, text: string) => Promise<void>; onOpenComputerUseSettings?: () => void; nativeMain?: boolean; provider?: ServerProviderEntry | null; agentCount?: number; agentIndex?: number; onPreviousAgent?: (() => void) | undefined; onNextAgent?: (() => void) | undefined
 }) {
   const tr = useWebT()
+  const hostClient = useOptionalHostClient()
   const [state, setState] = useState<{ kind: 'loading' } | { kind: 'error'; message: string } | AgentDetailData>({ kind: 'loading' })
   const [scrollToEndDock, setScrollToEndDock] = useState<HTMLDivElement | null>(null)
   const [draft, setDraft] = useState('')
@@ -113,8 +321,8 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   const reason = agent.origin === 'provider_native'
     ? (agent.lifecycle === 'done' ? tr('agents.detail.subagentFinished') : tr('agents.detail.cannotMessageYet'))
     : !childThreadTarget || !sendMessage ? tr('agents.detail.messagingUnavailable') : null
-  const submit = async () => {
-    const text = (editorRef.current?.getValue() ?? draft).trim()
+  const submitText = async (rawText?: string) => {
+    const text = (rawText ?? editorRef.current?.getValue() ?? draft).trim()
     if (!text || reason || !childThreadTarget || !sendMessage || sendingRef.current) return
     sendingRef.current = true
     setSending(true)
@@ -129,6 +337,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
     catch (error) { setSendError(error instanceof Error ? error.message : String(error)) }
     finally { sendingRef.current = false; setSending(false) }
   }
+  const submit = () => submitText()
   const showStepper = (agentCount === undefined || agentCount > 1) && (onPreviousAgent !== undefined || onNextAgent !== undefined)
   const canSend = !reason && !sending && draft.trim().length > 0
   const modelMeta = [agent.model, agent.effort].filter(Boolean).join(' · ')
@@ -263,28 +472,46 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
     {/* GOAT 1 shows a provider-native subagent's ProviderSubagentBar where the composer goes (ChatView.tsx:1821-1823,
       * 3680-3700 @ 916b5ccc1b2): it runs on its own and takes no messages. */}
     {!nativeMain && agent.origin !== 'provider_native' && (
-      <V1ThreadComposer
-        variant="thread"
-        showAttach={false}
-        providerUsage={null}
-        statusStrip={composerStatusStrip}
-        input={
-          <V1ComposerEditor
-            ref={editorRef}
-            value={draft}
-            placeholder={reason ?? tr('agents.detail.messagePlaceholder', { name })}
-            ariaLabel={tr('agents.detail.messageAria', { name })}
-            disabled={Boolean(reason)}
-            isRunning={agent.lifecycle === 'running'}
-            enableInlineChips={false}
-            onChange={setDraft}
-            onSubmit={() => void submit()}
-          />
-        }
-        picker={modelMeta ? <span data-agent-composer-model="" className="min-w-0 truncate text-xs text-muted-foreground">{modelMeta}</span> : null}
-        voice={reason ? undefined : { scopeKey: `agent:${agent.key}`, disabled: sending, onTranscript: (text) => editorRef.current?.insertTextAtCursor(text) }}
-        send={sendButton}
-      />
+      hostClient && childThreadTarget ? (
+        <AgentDetailDockedComposer
+          agent={agent}
+          name={name}
+          childThreadTarget={childThreadTarget}
+          reason={reason}
+          draft={draft}
+          setDraft={setDraft}
+          sending={sending}
+          sendError={sendError}
+          editorRef={editorRef}
+          modelMeta={modelMeta}
+          canSend={canSend}
+          onSubmitMessage={submitText}
+          {...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {})}
+        />
+      ) : (
+        <V1ThreadComposer
+          variant="thread"
+          showAttach={false}
+          providerUsage={null}
+          statusStrip={composerStatusStrip}
+          input={
+            <V1ComposerEditor
+              ref={editorRef}
+              value={draft}
+              placeholder={reason ?? tr('agents.detail.messagePlaceholder', { name })}
+              ariaLabel={tr('agents.detail.messageAria', { name })}
+              disabled={Boolean(reason)}
+              isRunning={agent.lifecycle === 'running'}
+              enableInlineChips={false}
+              onChange={setDraft}
+              onSubmit={() => void submit()}
+            />
+          }
+          picker={modelMeta ? <span data-agent-composer-model="" className="min-w-0 truncate text-xs text-muted-foreground">{modelMeta}</span> : null}
+          voice={reason ? undefined : { scopeKey: `agent:${agent.key}`, disabled: sending, onTranscript: (text) => editorRef.current?.insertTextAtCursor(text) }}
+          send={sendButton}
+        />
+      )
     )}
     {(nativeMain || agent.origin === 'provider_native') && <div data-agent-provider-bar="" className={nativeMain ? 'border-t border-border px-4 pb-3' : 'px-3 pb-3'} style={{ containerType: 'inline-size', containerName: 'composer-surface' }}>
       {nativeMain && <p className="px-5 pt-2 text-xs text-muted-foreground">{reason}</p>}

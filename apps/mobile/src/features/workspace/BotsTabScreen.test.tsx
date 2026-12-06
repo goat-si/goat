@@ -2,6 +2,7 @@
 import { act, createContext, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { SHAPES } from "@goat2/bot-face/shapes";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   selectDetail: vi.fn(),
   alert: vi.fn(),
   uuidCount: 0,
+  colorEditable: false,
   readable: true,
   appState: "active",
   navState: { index: 0, routes: [{ key: "workspace" }] } as {
@@ -252,6 +254,7 @@ vi.mock("../goat-bot/useMobileGoatBotHomeMode", () => ({
 }));
 vi.mock("../goat-bot/GoatBotFace", () => ({
   GoatBotFace: () => <span data-testid="goat-bot-face" />,
+  GoatBotFaceAvatar: () => <span data-testid="goat-bot-avatar" />,
 }));
 vi.mock("../goat-bot/useMobileBotRoster", () => ({
   useMobileBotRoster: () => mocks.roster,
@@ -260,7 +263,7 @@ vi.mock("../goat-bot/useMobileBotManage", () => ({
   useMobileBotManage: () => mocks.manage,
 }));
 vi.mock("../goat-bot/useMobileGoatBotMemberModel", () => ({
-  useMobileGoatBotColorEditable: () => false,
+  useMobileGoatBotColorEditable: () => mocks.colorEditable,
 }));
 vi.mock("../goat-bot/MobileNewBotModel", () => ({
   MobileNewBotModel: () => <span data-testid="new-bot-model" />,
@@ -407,6 +410,7 @@ describe("BotsTabScreen live production data", () => {
     mocks.selectDetail.mockReset();
     mocks.alert.mockReset();
     mocks.uuidCount = 0;
+    mocks.colorEditable = false;
     mocks.readable = true;
     mocks.appState = "active";
     mocks.navState = { index: 0, routes: [{ key: "workspace" }] };
@@ -827,9 +831,9 @@ describe("BotsTabScreen live production data", () => {
 
     expect(mocks.manage.create).toHaveBeenCalledTimes(1);
     expect(mocks.manage.create).toHaveBeenCalledWith(
-      { name: "Ops Bot", avatar: null, purpose: "" },
+      { name: "Ops Bot", avatar: expect.any(String), purpose: "" },
       null,
-      "req-1",
+      "req-2",
     );
     expect(mocks.selectDetail).toHaveBeenCalledWith({
       name: "GoatBot",
@@ -837,6 +841,23 @@ describe("BotsTabScreen live production data", () => {
     });
     expect(host.querySelector('button[aria-label="Create"]')).toBeNull();
     expect(mocks.navigate).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("creates with one tap using a preset, colour and inherited model", async () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.colorEditable = true;
+    mocks.manage.create = vi.fn(async () => ({ botId: "bot-new", name: "Scout" }));
+    const { host, unmount } = renderBots();
+    act(() => (host.querySelector('button[aria-label="New bot"]') as HTMLButtonElement).click());
+    await act(async () => (host.querySelector('button[aria-label="Create"]') as HTMLButtonElement).click());
+    const [changes, model] = mocks.manage.create.mock.calls[0]!;
+    expect(Object.hasOwn(SHAPES, changes.avatar)).toBe(true);
+    expect(changes.color).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(model).toBeNull();
+    expect(host.querySelector('button[aria-label="Create"]')).toBeNull();
     unmount();
   });
 
@@ -883,7 +904,7 @@ describe("BotsTabScreen live production data", () => {
     act(() => create().click());
     await act(async () => answers[1]?.("Couldn't reach Mac Studio."));
     const ids = vi.mocked(mocks.manage.create).mock.calls.map((call) => call[2]);
-    expect(ids).toEqual(["req-1", "req-1"]);
+    expect(ids).toEqual(["req-2", "req-2"]);
 
     // A different name is a different request.
     const name = host.querySelector('input[aria-label="Name"]') as HTMLInputElement;
@@ -894,9 +915,9 @@ describe("BotsTabScreen live production data", () => {
     act(() => create().click());
     await act(async () => answers[2]?.({ botId: "bot-docs", name: "Docs Bot" }));
     expect(vi.mocked(mocks.manage.create).mock.calls.map((call) => call[2])).toEqual([
-      "req-1",
-      "req-1",
       "req-2",
+      "req-2",
+      "req-3",
     ]);
     expect(mocks.selectDetail).toHaveBeenCalledWith({
       name: "GoatBot",

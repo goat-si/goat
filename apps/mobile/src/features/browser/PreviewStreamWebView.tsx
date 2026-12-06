@@ -1,7 +1,6 @@
 import { Button } from "../../components/ui/Button";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import * as Dialog from "../../components/ui/Dialog";
-import previewStreamScript from "@goat/mobile-preview-stream";
 import {
   previewStreamControlLabel,
   previewStreamHostSetupMessage,
@@ -10,8 +9,9 @@ import {
   type PreviewStreamFileChooser,
   type PreviewStreamInput,
 } from "@goat/client-runtime/preview/server-browser-stream";
-import type { EnvironmentId, PreviewStreamHostSetup } from "@goat/contracts";
+import type { EnvironmentId, PreviewStreamHostSetup, ThreadId } from "@goat/contracts";
 import {
+  useEffect,
   useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
@@ -20,7 +20,7 @@ import {
   useState,
   type Ref,
 } from "react";
-import { Platform, Pressable, TextInput, View } from "react-native";
+import { Image, Platform, Pressable, TextInput, View } from "react-native";
 import { WebView } from "react-native-webview";
 import * as Clipboard from "expo-clipboard";
 
@@ -29,7 +29,9 @@ import { PdfPreview } from "../../components/PdfPreview";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
 import { beginForegroundHandoff } from "../../lib/foreground-handoff";
 import { usePreviewStreamAccess } from "../../state/preview";
+import { useEnvironmentIsGoat2Pen } from "../../state/session";
 import { previewPromptText } from "./previewPromptText";
+import { useGoat2LiveView } from "./useGoat2LiveView";
 
 import {
   previewStreamDocument,
@@ -113,7 +115,157 @@ function offerDownload(download: PreviewStreamDownload, gt: SafeGTFn) {
 
 const MAX_REFUSALS = 3;
 
+function loadPreviewStreamScript(): string {
+  const loaded: unknown = require("@goat/mobile-preview-stream");
+  if (typeof loaded === "string") return loaded;
+  if (
+    typeof loaded === "object" &&
+    loaded !== null &&
+    "default" in loaded &&
+    typeof loaded.default === "string"
+  ) {
+    return loaded.default;
+  }
+  return "";
+}
+
 export function PreviewStreamWebView(
+  props: Omit<PreviewStreamConfiguration, "access"> &
+    Omit<NativeStreamBridge, "onUnauthorized" | "onRefused"> & {
+      readonly environmentId: EnvironmentId;
+      readonly paused?: boolean;
+    },
+) {
+  const isGoat2 = useEnvironmentIsGoat2Pen(props.environmentId);
+  if (isGoat2) {
+    return <Goat2PreviewStreamView {...props} />;
+  }
+  return <LegacyPreviewStreamWebView {...props} />;
+}
+
+function Goat2PreviewStreamView({
+  ref,
+  ...props
+}: Omit<PreviewStreamConfiguration, "access"> &
+  Omit<NativeStreamBridge, "onUnauthorized" | "onRefused"> & {
+    readonly environmentId: EnvironmentId;
+    readonly paused?: boolean;
+  }) {
+  const gt = useSafeGT();
+  const liveView = useGoat2LiveView({
+    environmentId: props.environmentId,
+    threadId: props.threadId as ThreadId,
+    surface: "browser",
+    tabId: props.tabId,
+    enabled: props.paused !== true,
+  });
+  const onStreamingChange = useEffectEvent((streaming: boolean) => {
+    props.onStreamingChange?.(streaming);
+  });
+  const onViewport = useEffectEvent((viewport: { readonly width: number; readonly height: number }) => {
+    props.onViewport?.(viewport);
+  });
+  const onControl = useEffectEvent((control: PreviewStreamControl | null) => {
+    props.onControl?.(control);
+  });
+  const frameWidth = liveView.frame?.viewportWidth ?? liveView.frame?.width ?? 0;
+  const frameHeight = liveView.frame?.viewportHeight ?? liveView.frame?.height ?? 0;
+  const hasFrame = liveView.frame !== null;
+
+  useEffect(() => {
+    onStreamingChange(hasFrame);
+  }, [hasFrame]);
+
+  useEffect(() => {
+    if (frameWidth > 0 && frameHeight > 0) {
+      onViewport({ width: frameWidth, height: frameHeight });
+    }
+  }, [frameWidth, frameHeight]);
+
+  useEffect(() => {
+    if (liveView.control === null) {
+      onControl(null);
+      return;
+    }
+    const controller =
+      liveView.control.controller === "you"
+        ? "you"
+        : liveView.control.controller === "agent"
+          ? "agent"
+          : "none";
+    onControl({
+      controller,
+      canOperate: liveView.control.canOperate,
+      dialog: null,
+      download: null,
+      fileChooser: null,
+    } as unknown as PreviewStreamControl);
+  }, [liveView.control]);
+
+  const dispatchCommand = (input: PreviewStreamInput) => {
+    if (input.type === "takeControl") {
+      void liveView.takeControl();
+      return;
+    }
+    if (input.type === "releaseControl") {
+      void liveView.releaseControl();
+      return;
+    }
+    if (input.type === "reload") {
+      void liveView.sendInput({ type: "reload" });
+      return;
+    }
+    if (input.type === "history") {
+      void liveView.sendInput({
+        type: "history",
+        direction: input.delta < 0 ? "back" : "forward",
+      });
+      return;
+    }
+    if (input.type === "text" && typeof input.text === "string" && input.text.length > 0) {
+      void liveView.sendInput({ type: "text", text: input.text });
+    }
+  };
+
+  useImperativeHandle(ref, () => ({
+    command: dispatchCommand,
+    paste: () =>
+      void Clipboard.getStringAsync().then(
+        (text) => {
+          if (text) void liveView.sendInput({ type: "text", text });
+        },
+        () => Dialog.alert(gt("Could not read the clipboard")),
+      ),
+    togglePictureInPicture: () => {},
+  }));
+
+  return (
+    <View
+      testID="goat2-preview-stream-view"
+      className="flex-1 items-center justify-center"
+      style={{ backgroundColor: props.background }}
+    >
+      {liveView.frame !== null ? (
+        <Image
+          testID="goat2-preview-stream-image"
+          source={{ uri: `data:${liveView.frame.mime};base64,${liveView.frame.data}` }}
+          resizeMode="contain"
+          style={{ width: "100%", height: "100%" }}
+        />
+      ) : liveView.unavailableReason !== null ? (
+        <AppText testID="goat2-preview-stream-unavailable" className="px-4 text-center text-xs text-foreground-muted">
+          {liveView.unavailableReason === "person_in_control"
+            ? gt("A person is in control")
+            : gt("Browser viewer could not load. Reconnect to try again.")}
+        </AppText>
+      ) : (
+        <AppActivityIndicator colorClassName="accent-icon" />
+      )}
+    </View>
+  );
+}
+
+function LegacyPreviewStreamWebView(
   props: Omit<PreviewStreamConfiguration, "access"> &
     Omit<NativeStreamBridge, "onUnauthorized" | "onRefused"> & {
       readonly environmentId: EnvironmentId;
@@ -312,7 +464,7 @@ function PreviewStreamDocumentView({
   }, []);
   const source = useMemo(
     () => ({
-      html: previewStreamDocument(configuration, previewStreamScript),
+      html: previewStreamDocument(configuration, loadPreviewStreamScript()),
       baseUrl: Platform.OS === "android" ? "https://localhost/" : "file:///",
     }),
     [configuration],

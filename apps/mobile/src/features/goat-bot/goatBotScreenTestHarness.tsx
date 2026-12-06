@@ -7,6 +7,7 @@ import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ComposerEditorProps } from "../../native/GoatComposerEditor";
 import type { GoatBotAttachmentPickTarget } from "./GoatBotComposerAttachments";
 import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
+import type { GoatBotTriggerSources } from "./goatBotComposerTriggers";
 
 // The GoatBotScreen DOM harness: native modules, the session, the list and the composer, mocked
 // once for the screen's appearance and unread suites.
@@ -58,6 +59,9 @@ const screenSession = vi.hoisted(() => ({
   refusedBy: null as string | null,
   // Where Home Settings would move the bot.
   moveTarget: null as { environmentId: string; label: string } | null,
+  // Where an offline GOAT 2 host's bot could switch with one tap, and the switch itself.
+  switchTarget: null as { environmentId: string; label: string } | null,
+  switchBotComputer: vi.fn(),
   // Each task's newest chip in the conversation, which says which questions it took answers to.
   taskChips: new Map() as ReadonlyMap<string, unknown>,
   // The work list the session keeps for its computer and bot, and what Home was handed of it.
@@ -372,6 +376,8 @@ vi.mock("../../native/GoatComposerEditor", async () => {
           value={props.value}
           readOnly={props.readOnly === true || props.editable === false}
           onChange={(event) => props.onChangeText(event.currentTarget.value)}
+          onFocus={props.onFocus}
+          onBlur={props.onBlur}
         />
       );
     },
@@ -731,9 +737,14 @@ vi.mock("./useGoatBotScreenModelPolicy", async (importOriginal) =>
     ? await importOriginal()
     : { useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) },
 );
+// What the box suggests for $ / @ / /: none unless a test sets triggers.sources.
+const triggers = vi.hoisted(() => ({ sources: null as GoatBotTriggerSources | null }));
+vi.mock("./useGoatBotTriggerSources", () => ({ useGoatBotTriggerSources: () => triggers.sources }));
 vi.mock("./useMobileGoatBotHomeSettings", () => ({
   useMobileGoatBotHomeSettings: () => ({
     moveTarget: screenSession.moveTarget,
+    failoverTarget: screenSession.switchTarget,
+    switchBotComputer: screenSession.switchBotComputer,
     error: null,
     busy: false,
     changeHome: () => {},
@@ -856,6 +867,7 @@ export async function render(element: ReactNode) {
 
 export {
   a11y,
+  triggers,
   appearance,
   botEditing,
   chatFiles,

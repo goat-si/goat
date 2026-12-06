@@ -29,6 +29,14 @@ const valid = (snapshot: ReturnType<typeof projectShellSnapshot>) => {
 const iso = (date: DateTime.Utc | null | undefined) => date ? DateTime.formatIso(date) : null;
 
 describe("GOAT 2 shell projection", () => {
+  it("carries GOAT 2 bot identity into the presented source", () => {
+    const cards = [card("thr_abc123", { kind: "bot", botId: "main" }), card("thr_def456", { kind: "bot", botId: "member" })];
+    const snapshot = projectShellSnapshot(cards, [], "host");
+    valid(snapshot);
+    for (const [index, shell] of snapshot.threads.entries()) {
+      expect(presentThreadShell(EnvironmentId.make("env"), shell).source).toMatchObject({ botSession: true, botId: cards[index]!.botId });
+    }
+  });
   describe("cards without a project (goat2_worktree_projects)", () => {
     const main = "/home/ubuntu/Developer/goat2";
     const repo = { repositoryKey: "github.com/goat-si/goat" };

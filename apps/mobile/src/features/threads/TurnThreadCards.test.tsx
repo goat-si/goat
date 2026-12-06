@@ -67,6 +67,7 @@ vi.mock("@goat/client-runtime/goat2/fleet-interest", () => ({
     return () => void (mocks.released += 1);
   },
 }));
+const CC05_UUID = "ea3c9060-f863-4622-b886-8db4bf74a236";
 const SNAPSHOTS = [
   {
     environmentId: "env-hub",
@@ -74,6 +75,7 @@ const SNAPSHOTS = [
     machines: [
       { status: { machine: { nodeId: "node-hub", name: "mbp-hub" }, state: "online" } },
       { status: { machine: { nodeId: "peer-c3", name: "cc-03" }, state: "online" } },
+      { status: { machine: { nodeId: CC05_UUID, name: "cc-05" }, state: "online" } },
     ],
   },
 ];
@@ -174,6 +176,61 @@ describe("mobile turn thread cards", () => {
     await act(async () => root.unmount());
     container.remove();
     expect(mocks.released).toBeGreaterThan(0);
+  });
+
+  it("resolves a peer's Pen 2 node id the fleet does not list through its host label (IMG_3258)", () => {
+    const known = {
+      localNodeId: "node-hub",
+      machines: [{ nodeId: "node-hub", name: "mbp-hub" }, { nodeId: CC05_UUID, name: "cc-05" }, { nodeId: "a", name: "Twin" }, { nodeId: "b", name: "twin" }],
+    };
+    expect(lookupMobileTurnThread({ threadId: "thr_r", host: "cc-05", nodeId: "dkekf3ogccyrvukqhztjz2drwq" }, known, null)).toEqual({
+      threadId: `goat2-remote:${CC05_UUID}:thr_r`,
+      machine: { nodeId: CC05_UUID, name: "cc-05" },
+      ambiguous: false,
+      unknownHost: null,
+    });
+    // A name two machines share still names none of them.
+    expect(lookupMobileTurnThread({ threadId: "thr_r", host: "twin", nodeId: "pen-twin" }, known, null)).toMatchObject({ ambiguous: true, machine: null });
+    // No machine by that name: the node id stays the only lead.
+    expect(lookupMobileTurnThread({ threadId: "thr_r", host: "gone", nodeId: "pen-gone" }, known, null)).toMatchObject({
+      threadId: "goat2-remote:pen-gone:thr_r",
+      machine: { nodeId: "pen-gone", name: "gone" },
+    });
+  });
+
+  it("opens a thread launched on a peer the launch names by Pen 2 id and the fleet by device id (IMG_3258)", async () => {
+    mocks.holds.length = 0;
+    mocks.pushed.length = 0;
+    mocks.kept = raw("call-1", 2, {
+      type: "dynamic_tool", toolName: "goat.goat_call", input: { path: "thread.launch" },
+      output: { threadId: "t-remote", runId: "rr-5", host: "cc-05", peerNodeId: "dkekf3ogccyrvukqhztjz2drwq" },
+    });
+    mocks.shells.set(`env-hub|goat2-remote:${CC05_UUID}:t-remote`, {
+      title: "Lane on cc-05", deletedAt: null, hasPendingApprovals: false, hasPendingUserInput: false,
+      pendingSubagentRequest: null, runtime: { status: "running" }, latestRun: { status: "running" },
+      pendingBackgroundTasks: [], source: { latestAnswerExcerpt: undefined },
+    });
+    const targets = collectFeedTurnThreadTargets(storedFeed());
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    await act(async () =>
+      root.render(
+        <TurnThreadTargetsContext value={targets}>
+          <TurnThreadCards runId={"run-1" as never} environmentId={"env-hub" as never} threadId={"thread-1" as never} />
+        </TurnThreadTargetsContext>,
+      ),
+    );
+    expect(container.textContent).toContain("Lane on cc-05");
+    expect(container.textContent).not.toContain("can't reach it from here right now");
+    expect(mocks.holds).toEqual([["env-hub", { nodeId: CC05_UUID, name: "cc-05" }, "visible", { open: true }]]);
+    await act(async () => container.querySelector<HTMLElement>("button")?.click());
+    expect(mocks.pushed).toEqual([
+      { name: "Thread", params: { environmentId: "env-hub", threadId: `goat2-remote:${CC05_UUID}:t-remote` } },
+    ]);
+    await act(async () => root.unmount());
+    container.remove();
   });
 
   it("keeps TurnThreadTargets map identity stable across unrelated feed updates and skips fleet subscription when empty", async () => {

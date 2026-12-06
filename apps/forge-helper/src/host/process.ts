@@ -113,11 +113,23 @@ async function waitGroupGone(pgid: number): Promise<void> {
   }
 }
 
+type KeyedGate = {
+  semaphore: ReturnType<typeof Semaphore.makeUnsafe>;
+  active: number;
+};
+
+const keyedStores = new WeakMap<object, Map<string, KeyedGate>>();
+
+/** Number of currently tracked keyed concurrency semaphores (0 when idle). */
+export function keyedSemaphoreCount(port: object): number {
+  return keyedStores.get(port)?.size ?? 0;
+}
+
 /** A single instance is shared by the registry. Cancellation holds permits until the child closes. */
 export function makeProcess(hooks?: { beforeHandoff?: (pid: number) => Promise<void> }) {
   const total = Semaphore.makeUnsafe(8);
   const nonGit = Semaphore.makeUnsafe(4);
-  const keyed = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>();
+  const keyed = new Map<string, KeyedGate>();
   const run = (input: SourceControlProcessInput) => {
     const execute = Effect.callback<SourceControlProcessOutput, VcsProcessSpawnError | VcsProcessExitError | VcsProcessTimeoutError | VcsProcessOutputLimitError | VcsProcessOutputReadError | VcsProcessStdinWriteError | VcsProcessMissingExitCodeError>((resume) => {
       const context = safeContext(input);
@@ -251,13 +263,29 @@ export function makeProcess(hooks?: { beforeHandoff?: (pid: number) => Promise<v
     if (input.concurrency) {
       const { key, limit } = input.concurrency;
       if (!Number.isSafeInteger(limit) || limit < 1) return Effect.fail(new VcsProcessSpawnError({ ...safeContext(input), cause: safeCause }));
-      let gate = keyed.get(key);
-      if (!gate) { gate = Semaphore.makeUnsafe(limit); keyed.set(key, gate); }
-      bounded = gate.withPermits(1)(bounded);
+      const inner = bounded;
+      bounded = Effect.acquireUseRelease(
+        Effect.sync(() => {
+          let entry = keyed.get(key);
+          if (!entry) {
+            entry = { semaphore: Semaphore.makeUnsafe(limit), active: 0 };
+            keyed.set(key, entry);
+          }
+          entry.active += 1;
+          return entry;
+        }),
+        (entry) => entry.semaphore.withPermits(1)(inner),
+        (entry) => Effect.sync(() => {
+          entry.active -= 1;
+          if (entry.active <= 0 && keyed.get(key) === entry) keyed.delete(key);
+        }),
+      );
     }
     return bounded;
   };
-  return { run };
+  const port = { run };
+  keyedStores.set(port, keyed);
+  return port;
 }
 
 /** All production host operations, including the GitLab probe, share these limits. */

@@ -25,6 +25,7 @@ import type { GitPreparePullRequestThreadMode } from "./GitPreparePullRequestThr
 import type { GitPullRequestReference } from "./GitPullRequestReference.ts";
 import type { GitRefName } from "./GitRefName.ts";
 import type { GitStackedAction } from "./GitStackedAction.ts";
+import type { GoalControlAction } from "./GoalControlAction.ts";
 import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
 import type { InheritedHistoryCursor } from "./InheritedHistoryCursor.ts";
 import type { InputId } from "./InputId.ts";
@@ -652,6 +653,11 @@ attachments?: Array<ChatAttachmentInput>, mode?: StartMode, workspaceStrategy?: 
  * never by starting a thread without its project.
  */
 projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "stop_held_turn", reqId: string, clientRequestId: string, threadId: ThreadId, nativeTurnId: string,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteMoreThreadCommands`; a host before it refuses the field).
+ */
+machine?: MachineRef, } | { "type": "goal_control", reqId: string, clientRequestId: string, threadId: ThreadId, action: GoalControlAction,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteMoreThreadCommands`; a host before it refuses the field).

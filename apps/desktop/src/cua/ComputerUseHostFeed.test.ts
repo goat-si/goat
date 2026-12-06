@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { describe, it } from "node:test";
-import type { RelaySocket } from "../screen/ScreenRelay.ts";
+import {
+  connectRelayWebSocket,
+  type RelayConnectOptions,
+  type RelaySocket,
+} from "../screen/ScreenRelay.ts";
 import {
   ComputerUseHostFeed,
   HUD_PAUSE_REASON,
@@ -17,6 +22,7 @@ import type { MiniHudState } from "./ComputerUseMiniHud.ts";
 
 interface FakeSocketHarness {
   readonly url: string;
+  readonly headers: Record<string, string> | undefined;
   readonly sent: Array<Record<string, unknown>>;
   closed: boolean;
   readonly socket: RelaySocket;
@@ -40,10 +46,11 @@ function createFeedHarness(opts?: {
   let seq = 1;
 
   const feed = new ComputerUseHostFeed({
-    connect: (url) => {
+    connect: (url, connectOptions?: RelayConnectOptions) => {
       const sent: Array<Record<string, unknown>> = [];
       const harness: FakeSocketHarness = {
         url,
+        headers: connectOptions?.headers,
         sent,
         closed: false,
         socket: {
@@ -280,7 +287,9 @@ describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
     });
     h.feed.updateTarget({ wsUrl: "ws://127.0.0.1:4123/ws", token: "tok+1" });
     const ws = h.sockets[0]!;
-    assert.equal(ws.url, "ws://127.0.0.1:4123/ws?token=tok%2B1");
+    assert.equal(ws.url, "ws://127.0.0.1:4123/ws");
+    assert.equal(new URL(ws.url).searchParams.get("token"), null);
+    assert.equal(ws.headers?.["Authorization"], "Bearer tok+1");
     ws.open();
 
     // Case 1: Desktop target_<hex> with single unambiguous approved app from list_computer_use_apps
@@ -687,5 +696,84 @@ describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
     });
     assert.equal(h.feed.getState().visible, true);
     h.feed.stop();
+  });
+
+  it("strips ?token= from WS URL, passes Authorization Bearer header, and never logs tokens on connect error", () => {
+    const calls: Array<{ url: string; headers: Record<string, string> | undefined }> = [];
+    const logs: string[] = [];
+    const secretToken = "feed-secret-tok+42";
+    const h = createFeedHarness();
+    h.feed.updateTarget({
+      wsUrl: "ws://127.0.0.1:4123/ws?foo=bar&token=stale-query-tok&token=second-stale",
+      token: secretToken,
+    });
+    const ws = h.sockets[0]!;
+    const parsed = new URL(ws.url);
+    assert.equal(parsed.pathname, "/ws");
+    assert.equal(parsed.searchParams.get("foo"), "bar");
+    assert.equal(parsed.searchParams.get("token"), null);
+    assert.equal(ws.url.includes(secretToken), false);
+    assert.equal(ws.url.includes("stale-query-tok"), false);
+    assert.equal(ws.headers?.["Authorization"], `Bearer ${secretToken}`);
+    h.feed.stop();
+
+    const failingFeed = new ComputerUseHostFeed({
+      connect: (url, options?: RelayConnectOptions) => {
+        calls.push({ url, headers: options?.headers });
+        throw new Error(`boom with ${secretToken}`);
+      },
+      onState: () => {},
+      log: (msg) => logs.push(msg),
+      setTimer: () => 1,
+      clearTimer: () => {},
+    });
+    failingFeed.updateTarget({
+      wsUrl: "ws://127.0.0.1:4123/ws?token=must-strip",
+      token: secretToken,
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.url, "ws://127.0.0.1:4123/ws");
+    assert.equal(calls[0]!.headers?.["Authorization"], `Bearer ${secretToken}`);
+    assert.equal(logs.some((line) => line.includes(secretToken)), false);
+    assert.equal(logs.some((line) => line.includes("must-strip")), false);
+    failingFeed.stop();
+  });
+
+  it("sends Authorization Bearer header on real loopback HTTP upgrade without ?token= on the wire", async () => {
+    let receivedUrl: string | undefined;
+    let receivedAuth: string | undefined;
+    const server = createServer();
+    const upgraded = new Promise<void>((resolve) => {
+      server.on("upgrade", (req, sock) => {
+        receivedUrl = req.url;
+        receivedAuth = req.headers.authorization;
+        sock.destroy();
+        resolve();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+
+    const feed = new ComputerUseHostFeed({
+      connect: connectRelayWebSocket,
+      onState: () => {},
+      log: () => {},
+      retryMs: { min: 60_000, max: 60_000 },
+    });
+
+    try {
+      feed.updateTarget({
+        wsUrl: `ws://127.0.0.1:${address.port}/ws?token=must-be-stripped`,
+        token: "cua-feed-wire-token",
+      });
+      await upgraded;
+      assert.equal(receivedUrl, "/ws");
+      assert.equal(receivedUrl?.includes("token"), false);
+      assert.equal(receivedAuth, "Bearer cua-feed-wire-token");
+    } finally {
+      feed.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

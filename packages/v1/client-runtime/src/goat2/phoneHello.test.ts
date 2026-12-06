@@ -27,6 +27,38 @@ describe("readPhoneHello", () => {
 });
 
 import { decodePhoneHello } from "./frames.ts";
+describe("decodePhoneHello reads the optional push advertisement tolerantly", () => {
+  const base = { type: "phone_hello", environmentId: "machine", label: "Machine", phoneId: "abcdefghijklmnopqrstuvwxyz", hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "v" } };
+  it("keeps a push object with string baseUrl and accountId", () => {
+    expect(decodePhoneHello({ ...base, push: { baseUrl: "https://push.example.test", accountId: "acct", extra: 1 } })?.push).toEqual({
+      baseUrl: "https://push.example.test",
+      accountId: "acct",
+    });
+  });
+  it("drops a malformed push and still accepts the hello", () => {
+    for (const push of [null, "https://push.example.test", { baseUrl: 1, accountId: "a" }, { baseUrl: "https://p", accountId: "" }, { baseUrl: "x".repeat(2049), accountId: "a" }]) {
+      const hello = decodePhoneHello({ ...base, push });
+      expect(hello, JSON.stringify(push)).toBeDefined();
+      expect(hello && "push" in hello, JSON.stringify(push)).toBe(false);
+    }
+    expect(decodePhoneHello(base) && "push" in decodePhoneHello(base)!).toBe(false);
+  });
+  it("keeps a well-formed relay entitlement and drops a malformed one without dropping the target", () => {
+    const entitlement = "eyJhbGciOiJFZERTQSJ9.eyJhY2NvdW50SWQiOiJhY2N0In0.c2ln";
+    expect(decodePhoneHello({ ...base, push: { baseUrl: "https://push.example.test", accountId: "acct", entitlement } })?.push).toEqual({
+      baseUrl: "https://push.example.test",
+      accountId: "acct",
+      entitlement,
+    });
+    for (const bad of [1, "", "has space", "a".repeat(8193), "a\nb"]) {
+      expect(decodePhoneHello({ ...base, push: { baseUrl: "https://push.example.test", accountId: "acct", entitlement: bad } })?.push, JSON.stringify(bad)).toEqual({
+        baseUrl: "https://push.example.test",
+        accountId: "acct",
+      });
+    }
+  });
+});
+
 describe("decodePhoneHello follows the host's serde rules", () => {
   const ok = { type: "phone_hello", environmentId: "dev-1.a_b", label: "  Mac Studio\t", phoneId: "abcdefghijklmnopqrstuvwxyz", hello: { protocolVersion: 2, minProtocolVersion: 1, capabilities: ["x"], hostVersion: " 2.0 " }, extra: true };
   it("trims label and hostVersion, ignores unknown fields", () => {

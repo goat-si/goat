@@ -3,14 +3,19 @@
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { ContentStreamKind, LogLine, TurnItem } from "../host/wire.ts";
 import { createBotResultWatermarks, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
-import { fillCopy, useBotHomeCopy } from "./copy.ts";
+import { BotActiveWorkPill } from "./BotActiveWorkPill.tsx";
+import type { BotActiveWorkItem } from "./botActiveWork.ts";
+import { useBotHomeCopy } from "./copy.ts";
+import { useSyncExternalStore } from "react";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+
+const noSubscribe = () => () => {};
 
 export type BotLiveStatus =
   | { readonly kind: "quiet" }
   | { readonly kind: "thinking" }
   | { readonly kind: "working" }
-  | { readonly kind: "wrapping" }
-  | { readonly kind: "background"; readonly count: number };
+  | { readonly kind: "wrapping" };
 
 export interface BotLiveStatusInput {
   readonly fenced?: boolean | undefined;
@@ -18,7 +23,6 @@ export interface BotLiveStatusInput {
   readonly running: boolean;
   readonly hasActiveTool: boolean;
   readonly hasStreamedAssistantText: boolean;
-  readonly backgroundActiveCount: number;
   /** The live run already sent the person its result (botDeliveredResultAt): nothing is left to think about. */
   readonly resultDelivered?: boolean | undefined;
 }
@@ -87,7 +91,6 @@ export function deriveBotLiveStatus(input: BotLiveStatusInput): BotLiveStatus {
     if (input.hasStreamedAssistantText) return { kind: "wrapping" };
     return { kind: "thinking" };
   }
-  if (input.backgroundActiveCount > 0) return { kind: "background", count: input.backgroundActiveCount };
   return { kind: "quiet" };
 }
 
@@ -109,7 +112,25 @@ function TypingDots() {
   );
 }
 
+/** The Active Work pill shows while the bot has running workers, except when the conversation waits on the person (the
+ * ask speaks), the bot is fenced, or the composer's background-work banner already lists that work (the bot is idle). */
+export function showBotActiveWork(input: {
+  readonly count: number;
+  readonly fenced?: boolean | undefined;
+  readonly awaitingUser: boolean;
+  readonly composerShowsBackgroundWork?: boolean | undefined;
+}): boolean {
+  return input.count > 0 && !input.fenced && !input.awaitingUser && !input.composerShowsBackgroundWork;
+}
+
 export interface BotLiveStatusFooterProps extends BotLiveStatusInput {
+  /** The bot's running workers (useBotActiveWork). */
+  readonly activeWork?: readonly BotActiveWorkItem[] | undefined;
+  /** The composer's background-work banner lists the bot's work now, so the pill stays hidden. */
+  readonly composerShowsBackgroundWork?: boolean | undefined;
+  /** Opens one worker by its store key. */
+  readonly onOpenTask?: ((key: string) => void) | undefined;
+  /** Opens the bot's Tasks list (the pill's picker, All tasks). */
   readonly onOpenWork?: (() => void) | undefined;
 }
 
@@ -119,43 +140,34 @@ export function BotLiveStatusFooter({
   running,
   hasActiveTool,
   hasStreamedAssistantText,
-  backgroundActiveCount,
   resultDelivered,
+  activeWork,
+  composerShowsBackgroundWork,
+  onOpenTask,
   onOpenWork,
 }: BotLiveStatusFooterProps) {
   const copy = useBotHomeCopy();
+  const client = useOptionalHostClient();
+  const connection = useSyncExternalStore(client?.subscribe ?? noSubscribe, () => client?.getSnapshot().connection ?? "open");
   const status = deriveBotLiveStatus({
     fenced,
     awaitingUser,
     running,
     hasActiveTool,
     hasStreamedAssistantText,
-    backgroundActiveCount,
     resultDelivered,
   });
-  if (status.kind === "quiet") return null;
+  // While the host is unreachable nothing is known to be working: no busy dots and no worker list that may be stale. The bot chat's status banner
+  // (App.tsx deriveStatusBanners: reconnecting / host disconnected / offline) already says so.
+  if (connection !== "open") return null;
+  const work = activeWork ?? [];
+  const pill =
+    onOpenTask && showBotActiveWork({ count: work.length, fenced, awaitingUser, composerShowsBackgroundWork })
+      ? <BotActiveWorkPill key={work.length > 1 ? "many" : "one"} items={work} onOpenTask={onOpenTask} onOpenWork={onOpenWork} />
+      : null;
+  if (status.kind === "quiet") return pill ? <div className="bot-live-status-wrap bot-live-status-row">{pill}</div> : null;
 
   const reduced = prefersReducedMotion();
-
-  if (status.kind === "background") {
-    const label = fillCopy(copy.liveBackgroundWork, { count: status.count });
-    const ariaLabel = fillCopy(copy.liveBackgroundWorkLabel, { count: status.count });
-    return (
-      <div className="bot-live-status-wrap">
-        <button
-          type="button"
-          className="bot-live-status bot-live-status-button"
-          data-bot-live-status="background"
-          data-reduced-motion={reduced ? "true" : undefined}
-          aria-label={ariaLabel}
-          onClick={onOpenWork}
-        >
-          <TypingDots />
-          <span className="bot-live-status-text">{label}</span>
-        </button>
-      </div>
-    );
-  }
 
   const label =
     status.kind === "working"
@@ -165,7 +177,7 @@ export function BotLiveStatusFooter({
         : copy.liveThinking;
 
   return (
-    <div className="bot-live-status-wrap">
+    <div className="bot-live-status-wrap bot-live-status-row">
       <div
         className="bot-live-status"
         role="status"
@@ -176,6 +188,7 @@ export function BotLiveStatusFooter({
         <TypingDots />
         <span className="bot-live-status-text">{label}</span>
       </div>
+      {pill}
     </div>
   );
 }

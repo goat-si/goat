@@ -1,7 +1,7 @@
 // Unit tests for preview guest keyboard/IME input handling and menu-shortcut routing.
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { AGENT_INPUT_RELEASE_GRACE_MS, createGuestInput, isImeComposingInput } from "./Input.ts";
+import { AGENT_INPUT_RELEASE_GRACE_MS, createGuestInput, HUMAN_INPUT_IDLE_MS, HUMAN_TYPING_IDLE_MS, isImeComposingInput } from "./Input.ts";
 import {
   HUMAN_INPUT_CHANNEL,
   PAGE_UNHANDLED_SHORTCUT_CHANNEL,
@@ -214,24 +214,26 @@ describe("createGuestInput IME protection and shortcut caching", () => {
     humanInput({} as never, { kind: "key", key: "a", code: "KeyA", keyCode: 229 } as never);
     assert.deepEqual(controllers, []);
 
-    // Explicit composition keepalive signals keep controller="human" across long (>750ms)
+    // Explicit composition keepalive signals keep controller="human" across long (3000ms)
     // CJK compositions without re-emitting redundant state changes once already "human".
     humanInput({} as never, { kind: "composition" } as never);
     assert.deepEqual(controllers, ["human"]);
     kit.clock.advance(500);
     humanInput({} as never, { kind: "composition" } as never);
-    kit.clock.advance(500);
+    kit.clock.advance(1_000);
     assert.equal(store.get().get("tab_ipc")?.controller, "human");
     assert.deepEqual(controllers, ["human"]);
-    kit.clock.advance(800);
+    kit.clock.advance(HUMAN_TYPING_IDLE_MS);
     assert.equal(store.get().get("tab_ipc")?.controller, "none");
     assert.deepEqual(controllers, ["human", "none"]);
 
-    // Non-composing key signal cleanly transitions ownership to "human" and times out to "none".
+    // Non-composing key signal cleanly transitions ownership to "human" and times out to "none" after 3000ms typing idle.
     controllers.length = 0;
     humanInput({} as never, { kind: "key", key: "a", code: "KeyA" } as never);
     assert.deepEqual(controllers, ["human"]);
-    kit.clock.advance(750);
+    kit.clock.advance(HUMAN_INPUT_IDLE_MS);
+    assert.equal(store.get().get("tab_ipc")?.controller, "human");
+    kit.clock.advance(HUMAN_TYPING_IDLE_MS - HUMAN_INPUT_IDLE_MS);
     assert.deepEqual(controllers, ["human", "none"]);
 
     detach();
@@ -370,12 +372,15 @@ describe("createGuestInput IME protection and shortcut caching", () => {
     assert.deepEqual(controllers, ["human"]);
     assert.equal(input.isIncidentalHumanInput("tab_agent"), true);
 
-    // Follow-up keyboard input during the episode immediately upgrades to sticky (non-incidental).
+    // Follow-up keyboard input during the episode extends idle to 3000ms (HUMAN_TYPING_IDLE_MS)
+    // while preserving collaborative auto-resume (no forced hand-back unless explicit Take over is invoked).
     humanInput({} as never, { kind: "key", key: "p", code: "KeyP" } as never);
-    assert.equal(input.isIncidentalHumanInput("tab_agent"), false);
+    assert.equal(input.isIncidentalHumanInput("tab_agent"), true);
 
-    // After 750ms idle, controller returns to "none" and incidental flag remains false.
-    kit.clock.advance(750);
+    // Still human after 750ms; returns to "none" after 3000ms typing idle.
+    kit.clock.advance(HUMAN_INPUT_IDLE_MS);
+    assert.equal(store.get().get("tab_agent")?.controller, "human");
+    kit.clock.advance(HUMAN_TYPING_IDLE_MS - HUMAN_INPUT_IDLE_MS);
     assert.deepEqual(controllers, ["human", "none"]);
     assert.equal(input.isIncidentalHumanInput("tab_agent"), false);
 
@@ -393,11 +398,16 @@ describe("createGuestInput IME protection and shortcut caching", () => {
     humanInput({} as never, { kind: "pointer", x: 50, y: 50, button: 0 } as never);
     assert.deepEqual(controllers, ["human"]);
 
-    // 5. Repeated pointer click in the same episode also clears incidental classification; explicit takeover stays sticky.
-    humanInput({} as never, { kind: "pointer", x: 55, y: 55, button: 0 } as never);
-    assert.equal(input.isIncidentalHumanInput("tab_agent"), false);
+    // 5. Explicit Take over immediately marks controller="human", clears incidental flag, and stays sticky
+    // indefinitely until explicitly released via setExplicitHumanTakeover(tabId, false).
     input.setExplicitHumanTakeover("tab_agent", true);
     assert.equal(input.isIncidentalHumanInput("tab_agent"), false);
+    assert.equal(input.isExplicitHumanTakeover("tab_agent"), true);
+    kit.clock.advance(HUMAN_TYPING_IDLE_MS * 3);
+    assert.equal(store.get().get("tab_agent")?.controller, "human");
+    input.setExplicitHumanTakeover("tab_agent", false);
+    assert.equal(input.isExplicitHumanTakeover("tab_agent"), false);
+    assert.equal(store.get().get("tab_agent")?.controller, "none");
 
     detach();
   });

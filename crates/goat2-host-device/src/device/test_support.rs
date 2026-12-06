@@ -971,6 +971,7 @@ pub async fn enable_device_support(service: &DeviceService, agent_access: bool) 
             enabled: Some(true),
             agent_access_enabled: Some(agent_access),
             onboarding_completed: Some(true),
+            block_sensitive_apps: None,
             project_agent_access: None,
         })
         .await

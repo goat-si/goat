@@ -24,11 +24,11 @@ import { keyMachine, resolveLauncherOwnerKey, resolveThreadOpenKey, THREAD_LINK_
 import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, stopParentBackgroundWork, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import { composerStopButtonProps, usePersistentComposerStop } from "./usePersistentComposerStop.ts";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
-import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
+import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
-import type { ThreadCard, TurnItem } from "../host/wire.ts";
+import type { CommandResult, ThreadCard, TurnItem } from "../host/wire.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";
 import { SidebarCardsFlushContext, useSidebarCards } from "./useSidebarCards.ts";
 import { listCardOf, marksOf } from "./listCards.ts";
@@ -42,6 +42,7 @@ import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
 import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } from "../settings/bot/botThreadsVisibility.ts";
 import { BotCodingFold } from "./BotCodingFold.tsx";
+import { useBotCodingFoldKeys } from "./useBotCodingFoldKeys.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -83,7 +84,7 @@ import type { AgentEntry } from "../agents/model.ts";
 import { INITIAL_COMPUTER_USE_STATE, type HostClient } from "../host/client.ts";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { shortcutActionToast } from "@v1/surfaces";
-import { isDesktopComputerUseCursor } from "../host/agentCursor.ts";
+import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
 import { notifyDeleteReceiptsChanged, showThreadDeletedUndoToast } from "@v1/surfaces";
 import { parseStandaloneComposerSlashCommand } from "../v1/seam/composer-logic.ts";
@@ -503,6 +504,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // The list's cards (docs/structure/72): thread cards, not archived ones (bot conversations only when this device opts in),
   // with unread from readState.ts + manual unread.
   const showBotConversations = useShowBotConversationsInThreads();
+  // The "Bots · N running" fold's membership, read by the fold and the list alike (useBotCodingFoldKeys.ts).
+  const botFoldKeys = useBotCodingFoldKeys();
+  const botFoldKeysRef = useRef(botFoldKeys);
+  botFoldKeysRef.current = botFoldKeys;
+  const projectNames = projectNamesOf(hostProjects.projects);
   // A hidden window does not render (the store wakes React only on animation frames), so the cards that change while it
   // is hidden would all be turned into v1 shells in the one draw when it shows again (mesh-30 return phase). While hidden,
   // a card watcher (HostClient.watchCards, woken without animation frames, at most once a second) prepares the shells of
@@ -523,7 +529,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         const shown: Record<string, ThreadCard> = {};
         for (const id of changes.all ? Object.keys(cards) : changes.ids) {
           const card = cards[id];
-          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual, readShowBotConversationsInThreads(), cards);
+          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual, readShowBotConversationsInThreads(), cards, card, botFoldKeysRef.current);
           if (listed !== null) shown[id] = listed;
         }
         prepareThreadShells(shown, cards);
@@ -665,10 +671,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         <ThreadSidebarHeader projects={hostProjects.projects} projectsUnavailable={hostProjects.unavailable} onNewThread={() => { setUi({ threadId: null }); if (sidebarOverlay) onDismissOverlay?.(); }} onOpenThread={open} />
       </V1Boundary>
       {/* D5: every bot's running coding work as one collapsed line above the list (BotCodingFold.tsx). */}
-      <BotCodingFold activeThreadId={ui.threadId} onOpenThread={open} /></>}
+      <BotCodingFold activeThreadId={ui.threadId} foldKeys={botFoldKeys} projectNames={projectNames} onOpenThread={open} /></>}
       list={<><V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflowX: "hidden", overflowY: "auto" }}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
-        <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
+        <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} botFoldKeys={botFoldKeys} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
           sidebarView={effectiveActivityActive ? "activity" : "projects"}
           foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}
           snoozedOpen={ui.snoozedShelfOpen ?? false} onSnoozedOpenChange={(snoozedShelfOpen) => setUi({ snoozedShelfOpen })}
@@ -879,78 +885,43 @@ export function WorkFold({ e, nowIso }: { e: Extract<TranscriptEntry, { kind: "w
 const NO_STREAMING: Readonly<Record<string, string>> = {};
 const NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 
-interface DesktopCursorStatus {
-  readonly targetId: string;
-  readonly phase: AgentCursorPhase;
-  readonly needsYou: boolean;
-  readonly label: string | null;
-}
+type RemoteComputerUseCommand =
+  | { readonly type: "stop_computer_use"; readonly reason?: string; readonly machine: MachineRef }
+  | { readonly type: "resume_computer_use"; readonly machine: MachineRef };
 
-const NOOP_CURSOR_UNSUBSCRIBE = () => {};
-const NOOP_CURSOR_SUBSCRIBE = () => NOOP_CURSOR_UNSUBSCRIBE;
-
-interface ThreadCursorSubscriptionEntry {
-  readonly subscribe: (listener: () => void) => () => void;
-  last: DesktopCursorStatus | null;
-}
-
-const desktopCursorEntries = new WeakMap<HostClient, Map<string, ThreadCursorSubscriptionEntry>>();
-
-function getDesktopCursorEntry(client: HostClient, threadId: string): ThreadCursorSubscriptionEntry {
-  let byThread = desktopCursorEntries.get(client);
-  if (!byThread) {
-    byThread = new Map();
-    desktopCursorEntries.set(client, byThread);
+/**
+ * Stops or resumes Computer Use for either the local host (`machine` absent) or a remote
+ * thread's machine (`machine` forwarded on the wire frame so remote threads never stop the
+ * local gateway host).
+ */
+export function sendComputerUseControl(
+  client: Pick<HostClient, "stopComputerUse" | "resumeComputerUse" | "command">,
+  action: "stop" | "resume",
+  machine?: MachineRef | null,
+  reason?: string,
+): Promise<CommandResult> {
+  if (machine) {
+    const trimmedReason = reason !== undefined && reason.trim().length > 0 ? reason : undefined;
+    const frame: RemoteComputerUseCommand =
+      action === "stop"
+        ? {
+            type: "stop_computer_use",
+            ...(trimmedReason !== undefined ? { reason: trimmedReason } : {}),
+            machine,
+          }
+        : { type: "resume_computer_use", machine };
+    return (
+      client as unknown as {
+        command(body: RemoteComputerUseCommand): Promise<CommandResult>;
+      }
+    ).command(frame);
   }
-  let entry = byThread.get(threadId);
-  if (!entry) {
-    entry = {
-      subscribe: (listener: () => void) => client.subscribeThreadAgentCursor(threadId, listener),
-      last: null,
-    };
-    byThread.set(threadId, entry);
-  }
-  return entry;
-}
-
-function useDesktopAgentCursor(client: HostClient, threadId: string | null): DesktopCursorStatus | null {
-  const entry = threadId ? getDesktopCursorEntry(client, threadId) : null;
-
-  const read = (): DesktopCursorStatus | null => {
-    if (!threadId || !entry) return null;
-    const raw =
-      typeof client.getThreadDesktopAgentCursor === "function"
-        ? client.getThreadDesktopAgentCursor(threadId)
-        : client.getThreadAgentCursor(threadId);
-    if (!raw || !isDesktopComputerUseCursor(raw)) {
-      entry.last = null;
-      return null;
-    }
-    const next: DesktopCursorStatus = {
-      targetId: raw.identity.targetId,
-      phase: raw.phase,
-      needsYou: raw.needsYou === true,
-      label: raw.label ?? null,
-    };
-    const prev = entry.last;
-    if (
-      prev !== null &&
-      prev.targetId === next.targetId &&
-      prev.phase === next.phase &&
-      prev.needsYou === next.needsYou &&
-      prev.label === next.label
-    ) {
-      return prev;
-    }
-    entry.last = next;
-    return next;
-  };
-
-  return useSyncExternalStore(entry ? entry.subscribe : NOOP_CURSOR_SUBSCRIBE, read, () => null);
+  return action === "stop" ? client.stopComputerUse(reason) : client.resumeComputerUse();
 }
 
 export async function executeReturnToBotAction(args: {
   readonly cardId: string | null;
+  readonly cursorThreadKey?: string | null;
   readonly resumeComputerUsePause?: (() => void | Promise<void>) | undefined;
   readonly openHandoffRequestId: string | null;
   readonly emergencyStopped: boolean;
@@ -966,21 +937,22 @@ export async function executeReturnToBotAction(args: {
   readonly setError: (message: string | null) => void;
   readonly translate: (key: "cua.returnToBot.failed" | "cua.returnToBot.noActiveHandoff") => string;
 }): Promise<void> {
+  const cursorKey = args.cursorThreadKey !== undefined ? args.cursorThreadKey : args.cardId;
   if (args.resumeComputerUsePause) {
     await args.resumeComputerUsePause();
     return;
   }
   if (args.cardId && args.openHandoffRequestId) {
     const result = await args.resolveHandoff(args.cardId, args.openHandoffRequestId);
-    if (result.ok) {
-      args.clearThreadAgentCursor(args.cardId);
+    if (result.ok && cursorKey) {
+      args.clearThreadAgentCursor(cursorKey);
     }
     return;
   }
   if (args.emergencyStopped) {
     const result = await args.resumeComputerUse();
-    if (result.ok && args.cardId) {
-      args.clearThreadAgentCursor(args.cardId);
+    if (result.ok && cursorKey) {
+      args.clearThreadAgentCursor(cursorKey);
     } else if (!result.ok) {
       args.setError((result.error?.message ? localizeHostError(result.error.message) : null) ?? args.translate("cua.returnToBot.failed"));
     }
@@ -999,17 +971,25 @@ const REMOTE_FORWARDED_WRITES = new Set<string>(["stop_thread", "change_thread",
 
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = Object.freeze({});
 
+// Project titles by id for the bot fold's rows, one map per projects feed.
+const projectNameMaps = new WeakMap<ReadonlyArray<{ id: string; title: string }>, Readonly<Record<string, string>>>();
+function projectNamesOf(projects: ReadonlyArray<{ id: string; title: string }>): Readonly<Record<string, string>> {
+  let names = projectNameMaps.get(projects);
+  if (!names) { names = Object.fromEntries(projects.map((p) => [p.id, p.title])); projectNameMaps.set(projects, names); }
+  return names;
+}
+
 /** The sidebar list with its own cards subscription (PERF-P0-05): a card change re-renders the list, not ThreadMode. */
-function ThreadSidebarCards({ ui, manualUnread, showBotConversations, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean }) {
+function ThreadSidebarCards({ ui, manualUnread, showBotConversations, botFoldKeys, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean; botFoldKeys: ReadonlySet<string> }) {
   // GOAT 1 quiet shells (quietCards.ts): a running thread's routine frame keeps the cards the sidebar has.
   const client = useClient();
-  const visualInputs: unknown[] = [ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations];
+  const visualInputs: unknown[] = [ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations, botFoldKeys];
   for (const [key, value] of Object.entries(props)) {
     if (typeof value !== "function") visualInputs.push(key, value);
   }
   const { cards, flush, project } = useSidebarCards(client, visualInputs);
   // Read state is decided on the live cards whenever the list is derived (a read mark, a non-quiet frame).
-  const listCards = useMemo(() => project(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards), [cards, client, project, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
+  const listCards = useMemo(() => project(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards, botFoldKeys), [cards, client, project, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations, botFoldKeys]);
   return <SidebarCardsFlushContext.Provider value={flush}><ThreadSidebarList cards={listCards} {...props} /></SidebarCardsFlushContext.Provider>;
 }
 
@@ -1094,6 +1074,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const [error, setError] = useState<string | null>(null);
   const [handoffFeedback, setHandoffFeedback] = useState<{ threadId: string; result: WorktreeMcpHandoffResult } | null>(null);
   const [stoppingHeldTurn, setStoppingHeldTurn] = useState(false);
+  const [goalControlPending, setGoalControlPending] = useState(false);
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const [checkoutBranchState, setCheckoutBranchState] = useState<{ readonly cwd: string; readonly branch: string | null } | null>(null);
   const [restoringBranch, setRestoringBranch] = useState(false);
@@ -1149,7 +1130,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   }, [client, localBranchCwd, card?.workspace?.branch, snap.connection]);
   const currentCheckoutBranch =
     localBranchCwd !== null && checkoutBranchState?.cwd === localBranchCwd ? checkoutBranchState.branch : null;
-  const desktopCursor = useDesktopAgentCursor(client, card?.id ?? null);
+  const desktopCursor = useDesktopAgentCursor(client, viewId);
   const outbox = useMemo(
     () =>
       card
@@ -1329,6 +1310,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const showCuaStrip = hasActiveComputerUseStrip({
     emergencyStopped: snap.computerUseState.emergencyStopped,
     cursorPhase: desktopCursor?.phase ?? null,
+    cursorTargetId: desktopCursor?.targetId ?? null,
     cursorNeedsYou: desktopCursor?.needsYou === true,
     dockState: dock.cuaState,
   });
@@ -1342,13 +1324,14 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         : undefined;
       await executeReturnToBotAction({
         cardId: card?.id ?? null,
+        cursorThreadKey: viewId,
         resumeComputerUsePause: dock.resumeComputerUsePause,
         openHandoffRequestId: openHandoff?.requestId ?? null,
         emergencyStopped: snap.computerUseState.emergencyStopped,
         resolveHandoff: (threadId, requestId) =>
           run({ type: "resolve_request", threadId, requestId, outcome: "accept", ...(card?.machine ? { machine: card.machine } : {}) }),
-        resumeComputerUse: () => client.resumeComputerUse(),
-        clearThreadAgentCursor: (threadId) => client.clearThreadAgentCursor(threadId),
+        resumeComputerUse: () => sendComputerUseControl(client, "resume", card?.machine),
+        clearThreadAgentCursor: (threadKey) => client.clearThreadAgentCursor(threadKey),
         setError,
         translate: (key) => webT(key, undefined, locale),
       });
@@ -1796,10 +1779,25 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       if (mounted.current) setStoppingBackgroundWork(false);
     }
   };
-  const handleSendGoalCommand = async (text: string, failureMessage: string) => {
-    if (!card) return;
-    const sent = await followUp(card, text);
-    if (!sent && mounted.current) setError(failureMessage);
+  const handleGoalControl = async (action: import("@goat2/contracts-rs").GoalControlAction, failureMessage: string) => {
+    if (!card || goalControlPending) return;
+    setGoalControlPending(true);
+    try {
+      const r = await run({
+        type: "goal_control",
+        threadId: card.id,
+        action,
+        ...(card.machine ? { machine: card.machine } : {}),
+      });
+      if (!mounted.current) return;
+      if (!r.ok) {
+        setError(r.error?.message || failureMessage);
+      } else {
+        setError(null);
+      }
+    } finally {
+      if (mounted.current) setGoalControlPending(false);
+    }
   };
   const handleRestoreBranch = (branch: string) => {
     if (!localBranchCwd || restoringBranch) return;
@@ -1922,11 +1920,13 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 emergencyReason={snap.computerUseState.reason}
                 stoppedAt={snap.computerUseState.stoppedAt}
                 cursorPhase={desktopCursor?.phase ?? null}
+                cursorTargetId={desktopCursor?.targetId ?? null}
                 cursorNeedsYou={desktopCursor?.needsYou === true}
                 dockState={dock.cuaState}
+                hasActiveDockDrawer={dock.active !== null}
                 botName={bot?.name ?? desktopCursor?.label ?? null}
-                onStopComputerUse={(reason) => client.stopComputerUse(reason)}
-                onResumeComputerUse={() => client.resumeComputerUse()}
+                onStopComputerUse={(reason) => sendComputerUseControl(client, "stop", card?.machine, reason)}
+                onResumeComputerUse={() => sendComputerUseControl(client, "resume", card?.machine)}
                 onReturnToBot={handleReturnToBot}
                 {...(dock.resumeComputerUsePause ? { onResumePause: dock.resumeComputerUsePause } : {})}
                 {...(onOpenComputerUseSettings ? { onOpenSettings: onOpenComputerUseSettings } : {})}
@@ -1963,7 +1963,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 restoringBranch={restoringBranch}
                 onOpenThread={onStarted}
                 onStopBackgroundWork={handleStopBackgroundWork}
-                onSendGoalCommand={handleSendGoalCommand}
+                goalControlPending={goalControlPending}
+                onGoalControl={handleGoalControl}
                 onRestoreBranch={handleRestoreBranch}
                 attachedAbove={queuedBanner}
                 {...(remoteLocked ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}

@@ -30,6 +30,7 @@ import type { GitPreparePullRequestThreadResult } from "./GitPreparePullRequestT
 import type { GitPullResult } from "./GitPullResult.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
+import type { GoalControlResult } from "./GoalControlResult.ts";
 import type { InputId } from "./InputId.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
@@ -300,6 +301,10 @@ stopAgents?: Array<StopAgentResult>,
  * Result of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
  */
 stopHeldTurnOutcome?: StopHeldTurnOutcome,
+/**
+ * Result of `goal_control`: updated native thread goal and clear flag.
+ */
+goalControl?: GoalControlResult,
 /**
  * Result of `memory_list_files`.
  */

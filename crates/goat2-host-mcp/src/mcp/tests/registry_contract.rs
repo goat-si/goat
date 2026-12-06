@@ -295,6 +295,7 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             | "queue.edit"
             | "queue.reorder"
             | "ssh.thread_launch"
+            | "mailbox.send"
                 if mode == Some("key") && e.get("keyRequired").is_none() => {}
             "handoff.create" | "origin.report"
                 if mode == Some("domain") && e.get("keyRequired").is_none() => {}
@@ -307,6 +308,8 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             | "queue.cancel"
             | "queue.resume"
             | "device.close"
+            | "mailbox.register"
+            | "mailbox.close"
                 if mode.is_none() => {}
             // v1 declares discard idempotent by state (entries/attachment.ts:42-43 @916b5ccc1b2):
             // a repeat finds the upload discarded and changes nothing.

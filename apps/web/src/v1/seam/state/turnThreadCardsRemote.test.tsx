@@ -260,6 +260,31 @@ describe("turn thread cards for a thread on another machine", () => {
     expect(interestFrames(sent).some((frame) => frame.includes("peer-b") && frame.includes("visible"))).toBe(true);
   });
 
+  it("opens a card whose launch names the peer by a Pen 2 id the cards hold under another id, by its host label", () => {
+    // Field P0 (IMG_3258): thread.launch returns the peer's Pen 2 node id; the host relays cc-05 under its device id.
+    const cc05 = { nodeId: "ea3c9060-f863-4622-b886-8db4bf74a236", name: "cc-05" };
+    const lane = card("t-cc05", "Lane on cc-05", { machine: cc05, status: "running" });
+    const { container, onOpenThread } = renderCards([lane], [
+      { threadId: "t-cc05", title: "Lane", via: "launch", host: "cc-05", nodeId: "dkekf3ogccyrvukqhztjz2drwq" },
+    ]);
+    expect(container.textContent).not.toContain("can't reach it from here right now");
+    const button = container.querySelector<HTMLButtonElement>("button");
+    expect(button?.textContent).toContain("Lane on cc-05");
+    act(() => button!.click());
+    expect(onOpenThread.mock.calls).toEqual([[threadKey("t-cc05", cc05)]]);
+  });
+
+  it("names no machine when a Pen 2 id is unknown and two machines share its host label", () => {
+    const onStudio = card("t-dup", "Studio copy", { machine: STUDIO });
+    const onMini = card("t-x", "Mini thread", { machine: { nodeId: "peer-c", name: "mac studio" } });
+    const { container, onOpenThread } = renderCards([onStudio, onMini], [
+      { threadId: "t-dup", title: "Which studio", via: "launch", host: "Mac Studio", nodeId: "pen-unknown" },
+    ]);
+    expect(container.querySelectorAll("button")).toHaveLength(0);
+    expect(container.textContent).toContain("On Mac Studio · more than one machine has that name");
+    expect(onOpenThread).not.toHaveBeenCalled();
+  });
+
   it("names no machine when two machines share the host label", () => {
     const onStudio = card("t-dup", "Studio copy", { machine: STUDIO });
     const onMini = card("t-x", "Mini thread", { machine: { nodeId: "peer-c", name: "mac studio" } });

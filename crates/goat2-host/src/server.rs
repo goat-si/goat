@@ -883,9 +883,10 @@ async fn start_inner(
                 }
             }),
         )
-        .merge(crate::auth::ws_ticket::router(
+        .merge(crate::auth::ws_ticket::router_with_guard(
             ui_token.clone(),
             ws_tickets.clone(),
+            http_guard.clone(),
         ))
         .merge(crate::ws::router_with_tickets(
             Arc::new(host.clone()),
@@ -912,9 +913,17 @@ async fn start_inner(
             ui_token.clone(),
             http_guard.clone(),
         ))
+        .merge(goat2_host_ws::auth_routing_router(
+            (Arc::new(host.clone()), host.inner.settings.clone()),
+            (data_dir.clone(), ui_token.clone(), http_guard.clone()),
+        ))
         .merge(crate::assets::router(host.inner.assets.clone()))
         .merge(crate::assets::upload_router(host.inner.uploads.clone()))
-        .merge(code_cell_scripts_router(host.clone(), http_guard.clone()));
+        .merge(code_cell_scripts_router(host.clone(), http_guard.clone()))
+        .merge(crate::control::repl::router(
+            host.clone(),
+            http_guard.clone(),
+        ));
     let app = match (host.inner.remote_links.get(), overflow) {
         (Some(links), Some(overflow)) => app.merge(crate::remote_links::debug_router(
             links.clone(),

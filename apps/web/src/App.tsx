@@ -11,6 +11,8 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "./paper/parts.tsx";
 import { shallowEqual, useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
+import { INITIAL_COMPUTER_USE_STATE } from "./host/client.ts";
+import { useDesktopAgentCursor } from "./host/useDesktopAgentCursor.ts";
 import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, type BotRowData, type HostState } from "./host/store.ts";
@@ -32,6 +34,7 @@ import { botChatRows } from "./bot-home/botChatRows.ts";
 import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "./bot-home/BotChatPolish.tsx";
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "./bot-home/BotEmptyState.tsx";
 import { BotLiveStatusFooter, botDeliveredResultAt, hasActiveBotTool, hasStreamedBotAssistantText } from "./bot-home/BotLiveStatusFooter.tsx";
+import { useBotActiveWork } from "./bot-home/botActiveWork.ts";
 import { hasVisibleBotChatActivity } from "./bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
@@ -46,7 +49,7 @@ import { RailThreadsButton } from "./shell/RailThreadsButton.tsx";
 import { RailDestinationTooltip } from "./shell/RailDestinationTooltip.tsx";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
-import { ThreadMode } from "./threads/ThreadMode.tsx";
+import { ThreadMode, executeReturnToBotAction, sendComputerUseControl } from "./threads/ThreadMode.tsx";
 import { QueuedMessages } from "./threads/QueuedMessages.tsx";
 import { PressureHoldBanner } from "./threads/PressureHoldBanner.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
@@ -55,7 +58,7 @@ import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "./bot-home/SplitThreadLayout.tsx";
 import { restoreSplitFocus } from "./bot-home/splitFocus.ts";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { cardActiveRun, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, hasActiveComputerUseStrip, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, ThreadComputerUseStrip, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { useAgents } from "./agents/useAgents.ts";
 import { composerStopButtonProps, usePersistentComposerStop } from "./threads/usePersistentComposerStop.ts";
 import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts";
@@ -87,6 +90,26 @@ import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecov
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { DevImportOfferBanner } from "./onboarding/DevImportOfferBanner.tsx";
 import { FirstRunIdentityGate } from "./onboarding/FirstRunIdentityGate.tsx";
+import { CloudAuthGate, shouldShowCloudAuthGate } from "./auth/CloudAuthGate.tsx";
+import { configureCloudAccountFakeScene, isAuthGateFakeScene, useCloudAccountStore } from "./auth/cloudAccountClient.ts";
+import { configureFleetRuntimeFakeMode } from "./fleet/fleetRuntimeClient.ts";
+import { configureRemoteMcpFakeMode } from "./fleet/remoteMcpClient.ts";
+import {
+  configureHostedFakeScene,
+  extractAndStripPairingFragment,
+  isHostedBrowserOrigin,
+  isHostedFakeScene,
+  resolveRuntimeSurfaceProfile,
+  useHostedWorkspaceStore,
+} from "./hosted/hostedRuntime.ts";
+import { HostedConnectionPill, HostedHostSwitcher, PrimaryHubOfflineBanner } from "./hosted/HostedConnectionPill.tsx";
+import {
+  AllHostsOfflineScreen,
+  HostedSessionRevokedDialog,
+  HostedTierGatedScreen,
+} from "./hosted/AllHostsOfflineScreen.tsx";
+import { MobileHandoffBanner } from "./hosted/MobileHandoffBanner.tsx";
+import { MobileLiteWorkspace } from "./hosted/MobileLiteWorkspace.tsx";
 import { CodeJoinGate } from "./onboarding/CodeJoinGate.tsx";
 import { CodeJoinDock } from "./onboarding/CodeJoinDock.tsx";
 import { useRemoteReadSync } from "./threads/useRemoteReadSync.ts";
@@ -113,9 +136,31 @@ function railTrigger(original: P.El, trigger: P.El): P.El {
 /** A rail bot's badge: the open items waiting on the person in its session thread (docs/structure/71 §5, per request). */
 const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
 
+export function applyHostedOriginSceneGate(scene: string | null, hostedOrigin = isHostedBrowserOrigin()): string | null {
+  if (hostedOrigin) {
+    extractAndStripPairingFragment();
+    return null;
+  }
+  if (isAuthGateFakeScene(scene)) {
+    configureCloudAccountFakeScene(scene);
+    configureFleetRuntimeFakeMode(scene === "fleet-unified");
+  }
+  if (scene === "fleet-remote-mcp") {
+    configureFleetRuntimeFakeMode(true);
+    configureRemoteMcpFakeMode(true, "active");
+  } else if (scene === "fleet-unified") {
+    configureRemoteMcpFakeMode(true, "off");
+  }
+  if (isHostedFakeScene(scene)) {
+    configureHostedFakeScene(scene);
+  }
+  return scene;
+}
+
 export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
   useDesktopStrings();
-  if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
+  const effectiveScene = applyHostedOriginSceneGate(scene);
+  if (effectiveScene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
   // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
   // Thread notifications run in every mode too (P5-N; v1 starts them at app start).
   // Built-in browser tabs are hosted once at the app root (P3-B; v1 mounts ElectronBrowserHost at its root): a tab's
@@ -126,7 +171,7 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
     {/* v1 routes/__root.tsx:273-274: keep disk and cleanup notices mounted in every mode. */}
     <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /></V1Boundary>
     <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><LazyRouteBoundary route="browser-host"><Suspense fallback={null}><Goat2BrowserHost /><LazyRouteLoaded route="browser-host" /></Suspense></LazyRouteBoundary></V1Boundary>
-    <Workspace ui={store} scene={scene} /></V1AppRootOverlay></WithProviders>;
+    <Workspace ui={store} scene={effectiveScene} /></V1AppRootOverlay></WithProviders>;
 }
 
 function ProjectCloneMount() {
@@ -345,23 +390,37 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   ) : demo ? (
     <span data-demo-tag="" title={webT("app.demoTooltip")} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span>
   ) : null;
-  const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = false) => (
-    <TopBar
-      lights={lights}
-      sidebarOpen={modeHasSidebar && responsiveSidebar.effectiveOpen}
-      sidebarToggleDisabled={!modeHasSidebar}
-      expandedWithSidebar={expandedWithSidebar}
-      showBell={showBell}
-      bellCount={globalNeedsYouCount}
-      onToggleSidebar={toggleModeSidebar}
-      onOpenGoat={openGoatHome}
-      onToggleActivity={toggleSidebarActivity}
-      activityActive={sidebarActivity.activityActive}
-      activityShortcutLabel={sidebarActivityShortcutLabel}
-      title={title}
-      actions={actions}
-    />
-  );
+  const hostedSnap = useHostedWorkspaceStore();
+  const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = false) => {
+    const mergedActions = hostedSnap.active ? (
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <HostedHostSwitcher hosts={hostedSnap.hosts} activeNodeId={hostedSnap.activeNodeId} />
+        <HostedConnectionPill
+          path={hostedSnap.path}
+          relayHost={hostedSnap.relayHost}
+          activeNodeId={hostedSnap.activeNodeId}
+        />
+        {actions}
+      </div>
+    ) : actions;
+    return (
+      <TopBar
+        lights={lights}
+        sidebarOpen={modeHasSidebar && responsiveSidebar.effectiveOpen}
+        sidebarToggleDisabled={!modeHasSidebar}
+        expandedWithSidebar={expandedWithSidebar}
+        showBell={showBell}
+        bellCount={globalNeedsYouCount}
+        onToggleSidebar={toggleModeSidebar}
+        onOpenGoat={openGoatHome}
+        onToggleActivity={toggleSidebarActivity}
+        activityActive={sidebarActivity.activityActive}
+        activityShortcutLabel={sidebarActivityShortcutLabel}
+        title={title}
+        actions={mergedActions}
+      />
+    );
+  };
   const botTopBar = renderTopBar(
     bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
     <P.TopActions split={btn(webT("split.open"), () => { splitOriginMessage.current = document.activeElement?.closest<HTMLElement>("[data-message-id]")?.dataset.messageId ?? null; setSplitDialog(true); }, { "data-split-opener": "" })} share={hiddenProps("share")} stamp={stamp}
@@ -932,6 +991,53 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       </>
     );
   }
+  const [authGateDismissed, setAuthGateDismissed] = useState(false);
+  const isForcedAuthGate = scene === "auth-gate" || scene === "auth-gate-device" || scene === "auth-gate-waitlist";
+  const authGateEligible = (!client.getSnapshot().demo && !scene) || isForcedAuthGate;
+  const cloudAccountSnap = useCloudAccountStore(authGateEligible);
+  const authGateBlocking =
+    !authGateDismissed && authGateEligible && shouldShowCloudAuthGate(cloudAccountSnap, isForcedAuthGate);
+
+  const runtimeProfile = resolveRuntimeSurfaceProfile({ isDesktopElectron: desktop });
+  const showHostedMobileHandoff =
+    hostedSnap.active &&
+    hostedSnap.gate === "ready" &&
+    (scene === "hosted-mobile-handoff" ||
+      (scene !== "hosted-workspace" && runtimeProfile === "web-mobile-lite" && hostedSnap.mobileView === "handoff"));
+  const showHostedMobileLite =
+    hostedSnap.active &&
+    hostedSnap.gate === "ready" &&
+    (scene === "hosted-mobile-lite" ||
+      (scene !== "hosted-workspace" && runtimeProfile === "web-mobile-lite" && hostedSnap.mobileView === "lite"));
+  const hostedFullScreenOverlay: ReactNode = !hostedSnap.active
+    ? null
+    : hostedSnap.gate === "session_revoked"
+      ? (
+        <HostedSessionRevokedDialog
+          activeNodeId={hostedSnap.activeNodeId}
+          onSignInAgain={() => setAuthGateDismissed(false)}
+        />
+      )
+      : hostedSnap.gate === "tier_gated"
+        ? <HostedTierGatedScreen activeNodeId={hostedSnap.activeNodeId} />
+        : hostedSnap.gate === "all_offline"
+          ? <AllHostsOfflineScreen hosts={hostedSnap.hosts} retrying={hostedSnap.retrying} />
+          : showHostedMobileHandoff
+            ? <MobileHandoffBanner activeNodeId={hostedSnap.activeNodeId} />
+            : showHostedMobileLite
+              ? (
+                <MobileLiteWorkspace
+                  path={hostedSnap.path}
+                  relayHost={hostedSnap.relayHost}
+                  activeNodeId={hostedSnap.activeNodeId}
+                  hosts={hostedSnap.hosts}
+                  threads={hostedSnap.liteThreads}
+                  approvals={hostedSnap.liteApprovals}
+                />
+              )
+              : null;
+  const workspaceBlocked = authGateBlocking || hostedFullScreenOverlay !== null;
+
   return (
     <div
       data-desktop={desktop ? "" : undefined}
@@ -946,18 +1052,49 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         ["--workspace-collapsed-brand-inline-size" as string]: "0px",
       }}
     >
-      {ui.mode === "settings"
-        ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
-        : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
-      {!scene ? <DevImportOfferBanner /> : null}
-      {!scene ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
-      {!scene ? <CodeJoinGate /> : null}
-      {!scene ? <CodeJoinDock /> : null}
-      {returnBot && (ui.mode === "settings" || ui.mode === "routines")
-        ? <BotReturnBanner bot={returnBot} onReturn={() => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null })} onDismiss={() => setUi({ returnTo: null })} />
-        : null}
+      <div
+        data-shell-workspace=""
+        inert={workspaceBlocked}
+        aria-hidden={workspaceBlocked || undefined}
+        style={{
+          height: "100%",
+          display: workspaceBlocked ? "none" : hostedSnap.active ? "flex" : undefined,
+          flexDirection: hostedSnap.active ? "column" : undefined,
+        }}
+      >
+        {hostedSnap.active && hostedSnap.gate === "ready" ? (
+          <PrimaryHubOfflineBanner
+            hosts={hostedSnap.hosts}
+            activeNodeId={hostedSnap.activeNodeId}
+            retrying={hostedSnap.retrying}
+          />
+        ) : null}
+        <div style={hostedSnap.active ? { flex: 1, minHeight: 0, position: "relative" } : { display: "contents" }}>
+          {ui.mode === "settings"
+            ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
+            : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
+        </div>
+        {!scene ? <DevImportOfferBanner /> : null}
+        {!scene ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
+        {!scene ? <CodeJoinGate /> : null}
+        {!scene ? <CodeJoinDock /> : null}
+        {returnBot && (ui.mode === "settings" || ui.mode === "routines")
+          ? <BotReturnBanner bot={returnBot} onReturn={() => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null })} onDismiss={() => setUi({ returnTo: null })} />
+          : null}
+        {commandPalette}
+      </div>
+      {!authGateBlocking && hostedFullScreenOverlay ? (
+        <div data-hosted-overlay-scroll="" style={{ height: "100%", overflowY: "auto" }}>
+          {hostedFullScreenOverlay}
+        </div>
+      ) : null}
+      {authGateEligible && !authGateDismissed ? (
+        <CloudAuthGate
+          forceVisible={isForcedAuthGate}
+          onUnlocked={() => setAuthGateDismissed(true)}
+        />
+      ) : null}
       <WorkspaceCardSync ui={ui} setUi={setUi} rows={rows} />
-      {commandPalette}
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sharedSidebarWidth.probe}
       </V1Boundary>
@@ -1072,6 +1209,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   }));
   const botAgentThreadKey = bot.card ? threadKey(bot.card.id, bot.card.machine) : bot.threadId;
   const agents = useAgents(client, botAgentThreadKey);
+  const activeWork = useBotActiveWork(botAgentThreadKey);
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const thread = useThread(bot.threadId);
   const view = useThreadView(bot.threadId);
@@ -1120,6 +1258,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   // Needs-you dock (docs/structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
   const dock = useComposerDock({
     threadId: bot.threadId,
+    ...(bot.card?.machine ? { machine: bot.card.machine } : {}),
     // Kept answers belong to this bot's thread on its machine (its answers still route as before).
     draftScope: bot.threadId && bot.card?.machine ? `${bot.card.machine.nodeId}:${bot.threadId}` : bot.threadId,
     openRequests: thread.openRequests,
@@ -1128,6 +1267,38 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     draft,
     setDraft,
     suspended: editing !== null,
+    botName: bot.name,
+    ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
+  });
+  const locale = useWebLocale();
+  const computerUseState = useHostSelector((s) => s.computerUseState ?? INITIAL_COMPUTER_USE_STATE, Object.is);
+  const botCursorThreadKey = bot.threadId ? threadKey(bot.threadId, bot.card?.machine) : null;
+  const desktopCursor = useDesktopAgentCursor(client, botCursorThreadKey);
+  const openHandoffRequestId = useMemo(
+    () => thread.openRequests.find((r) => r.kind === "handoff")?.requestId ?? null,
+    [thread.openRequests],
+  );
+  const handleReturnToBot = useCallback(async () => {
+    await executeReturnToBotAction({
+      cardId: bot.threadId,
+      cursorThreadKey: botCursorThreadKey,
+      resumeComputerUsePause: dock.resumeComputerUsePause,
+      openHandoffRequestId,
+      emergencyStopped: computerUseState.emergencyStopped,
+      resolveHandoff: (threadId, requestId) =>
+        client.command({ type: "resolve_request", threadId, requestId, outcome: "accept", ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }),
+      resumeComputerUse: () => sendComputerUseControl(client, "resume", bot.card?.machine),
+      clearThreadAgentCursor: (key) => client.clearThreadAgentCursor(key),
+      setError,
+      translate: (key) => webTForLocale(key, undefined, locale),
+    });
+  }, [bot.card?.machine, bot.threadId, botCursorThreadKey, client, computerUseState.emergencyStopped, dock.resumeComputerUsePause, locale, openHandoffRequestId]);
+  const showCuaStrip = hasActiveComputerUseStrip({
+    emergencyStopped: computerUseState.emergencyStopped,
+    cursorPhase: desktopCursor?.phase ?? null,
+    cursorTargetId: desktopCursor?.targetId ?? null,
+    cursorNeedsYou: desktopCursor?.needsYou === true,
+    dockState: dock.cuaState,
   });
   const modelSelection = bot.card?.engine.modelSelection ?? DEFAULT_SELECTION;
   const engineProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId) ?? null;
@@ -1138,7 +1309,6 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const providerCwd = effectiveThreadCwd(bot.card);
   const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
   const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
-  const locale = useWebLocale();
   const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale)
     : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)
     : modelChangePending(bot.threadId ?? `bot:${bot.botId}`) ? webTForLocale("context.waitModel", undefined, locale)
@@ -1196,23 +1366,28 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       setStoppingBackgroundWork(false);
     }
   };
-  const handleSendGoalCommand = async (text: string, failureMessage: string) => {
-    if (!bot.card || !bot.threadId) return;
-    if (welcome.isBlocked()) {
-      if (welcome.kind === "preference") setConfirmModel({ draftSignature: draftSignature(), sendAfter: false });
-      else setModelPickerNonce((n) => n + 1);
-      setError(failureMessage);
-      return;
+  const [goalControlPending, setGoalControlPending] = useState(false);
+  const handleGoalControl = async (
+    action: import("@goat2/contracts-rs").GoalControlAction,
+    failureMessage: string,
+  ) => {
+    if (!bot.card || !bot.threadId || goalControlPending) return;
+    setGoalControlPending(true);
+    try {
+      const r = await runCommand({
+        type: "goal_control",
+        threadId: bot.threadId,
+        action,
+        ...(bot.card.machine ? { machine: bot.card.machine } : {}),
+      });
+      if (!r.ok) {
+        setError(r.error?.message || failureMessage);
+      } else {
+        setError(null);
+      }
+    } finally {
+      setGoalControlPending(false);
     }
-    if (modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) {
-      setError(failureMessage);
-      return;
-    }
-    client.sendMessage(
-      { threadId: bot.threadId, botId: bot.botId, ...(bot.card.machine ? { machine: bot.card.machine } : {}) },
-      text,
-      followUpModeOf(bot.card, { followUpBehavior, running }),
-    );
   };
   // A steer on its way into the running turn shows in the timeline with its Steer marker, not in the queue banner
   // (host/steerHandoff.ts).
@@ -1346,6 +1521,27 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     composer.clearAfterSend(snapshot.text, snapshot.largePastes);
     if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
   };
+  // A live-html visual's follow-up button (goat-viz followUp) sends its prompt to the bot, as the mobile bot chat does
+  // (GoatBotScreen.tsx onVisualFollowUp). While the bot cannot take a plain message (no model chosen, a model change
+  // pending, the dock holding drafts, a question or approval open in the dock, a queued message being edited) the
+  // prompt joins the composer after any text already there, so neither it nor the person's draft is lost.
+  const sendVisualFollowUp = ({ prompt }: { readonly prompt: string }) => {
+    const text = prompt.trim();
+    if (!text || fenced) return;
+    if (welcome.isBlocked() || modelDock.holdsDraft || dock.active !== null || editing !== null || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) {
+      const draft = (inputRef.current?.getValue() ?? "").trimEnd();
+      if (editing !== null) setEditingDraft(draft ? `${draft}\n${text}` : text);
+      else dock.onInput(draft ? `${draft}\n${text}` : text);
+      requestAnimationFrame(() => inputRef.current?.focusAtEnd());
+      return;
+    }
+    setError(null);
+    client.sendMessage(
+      bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId },
+      text,
+      followUpModeOf(bot.card, { followUpBehavior, running }),
+    );
+  };
 
   // Fallback Paper transcript only when the bot has no thread/view yet (e.g. cold offline before first bot thread).
   const fallbackTranscript = () => {
@@ -1387,6 +1583,13 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   // Worker threads are listed in the right panel (Tasks), not in the chat (owner 2026-11-30).
   const botThreadId = bot.threadId;
   const startingTurn = !fenced && (thread.starting.length > 0 || hasActiveOutbox);
+  // Active Work pill: the bot's running workers, unless the composer's background-work banner (same inputs as
+  // V1ThreadComposerBannerStack below) already lists them while the bot is idle: a running worker is a subagent task
+  // there, and subagents hold the idle turn, so "holds" is exactly "the banner shows that work".
+  const composerShowsBackgroundWork =
+    activeWork.length > 0 && bot.card && botAgentThreadKey && view
+      ? pendingBackgroundWorkHoldsTurn({ parentThreadId: botAgentThreadKey, cards: effectiveBotCards, parentCard: bot.card, agents: agents.entries, runningItems: fenced ? BOT_NO_RUNNING : view.running, isParentRunning: running, fenced })
+      : false;
   const showEmptyState = isBotChatEmpty({
     hasThread: botThreadId !== null,
     caughtUp: view?.caughtUp === true,
@@ -1452,6 +1655,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
           starting={startingTurn}
           locale={locale}
           rowsFilter={botChatRows}
+          onVisualFollowUp={fenced ? undefined : sendVisualFollowUp}
           footer={
             <BotLiveStatusFooter
               fenced={fenced}
@@ -1460,7 +1664,9 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
               hasActiveTool={hasActiveBotTool(fenced ? BOT_NO_RUNNING : view.running, startingTurn ? null : deliveredResultAt)}
               hasStreamedAssistantText={hasStreamedBotAssistantText(fenced ? BOT_NO_STREAMING : view.streaming, view.streamKinds)}
               resultDelivered={!startingTurn && deliveredResultAt !== null}
-              backgroundActiveCount={agents.counts.running}
+              activeWork={activeWork}
+              composerShowsBackgroundWork={composerShowsBackgroundWork}
+              onOpenTask={onOpenTask}
               onOpenWork={onOpenWork}
             />
           }
@@ -1647,6 +1853,27 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
         {editing === null ? <BotReplyChip polish={polish} /> : null}
         <V1ThreadComposer
           variant="bot"
+          statusStrip={
+            showCuaStrip ? (
+              <ThreadComputerUseStrip
+                emergencyStopped={computerUseState.emergencyStopped}
+                emergencyReason={computerUseState.reason}
+                stoppedAt={computerUseState.stoppedAt}
+                cursorPhase={desktopCursor?.phase ?? null}
+                cursorTargetId={desktopCursor?.targetId ?? null}
+                cursorNeedsYou={desktopCursor?.needsYou === true}
+                dockState={dock.cuaState}
+                hasActiveDockDrawer={dock.active !== null}
+                botName={bot.name}
+                onStopComputerUse={(reason) => sendComputerUseControl(client, "stop", bot.card?.machine, reason)}
+                onResumeComputerUse={() => sendComputerUseControl(client, "resume", bot.card?.machine)}
+                onReturnToBot={handleReturnToBot}
+                {...(dock.resumeComputerUsePause ? { onResumePause: dock.resumeComputerUsePause } : {})}
+                {...(onOpenComputerUseSettings ? { onOpenSettings: onOpenComputerUseSettings } : {})}
+                locale={locale}
+              />
+            ) : undefined
+          }
           bannerDock={
             bot.card && botAgentThreadKey && view ? (
               <V1ThreadComposerBannerStack
@@ -1676,7 +1903,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
                 restoringBranch={false}
                 onOpenThread={onOpenTask}
                 onStopBackgroundWork={handleStopBackgroundWork}
-                onSendGoalCommand={handleSendGoalCommand}
+                goalControlPending={goalControlPending}
+                onGoalControl={handleGoalControl}
                 onRestoreBranch={BOT_NOOP_RESTORE}
                 attachedAbove={queueBanner}
               />

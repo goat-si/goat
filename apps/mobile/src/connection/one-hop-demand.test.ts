@@ -2,15 +2,13 @@ import { EnvironmentId } from "@goat/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { resolveMobileMaxConcurrentConnections } from "./governor-instance";
+import { HUB_FAILBACK_STABLE_MS, HUB_FAILOVER_GRACE_MS } from "./hubFailover";
 import {
-  MOBILE_ENTRY_FAILOVER_FAILURES,
   bootEntryHostId,
   createMobileOneHopDemand,
-  isEntryUnreachable,
   isMobileOneHopDemandEnabled,
   orderEntryCandidates,
   orderTargetsForEntryHost,
-  selectEntryEnvironment,
 } from "./one-hop-demand";
 
 const id = (name: string) => EnvironmentId.make(name);
@@ -73,37 +71,7 @@ describe("entry host selection", () => {
     ).toEqual([d, a, b]);
   });
 
-  it("keeps a healthy entry, moves past a failed one, and stays put when all failed", () => {
-    const candidates = [a, b, c];
-    expect(selectEntryEnvironment({ candidates, failedIds: new Set(), currentEntryId: null })).toBe(a);
-    // Sticky while healthy: a working failover host is not dropped to retry Home.
-    expect(selectEntryEnvironment({ candidates, failedIds: new Set(), currentEntryId: b })).toBe(b);
-    expect(selectEntryEnvironment({ candidates, failedIds: new Set([a]), currentEntryId: a })).toBe(b);
-    expect(
-      selectEntryEnvironment({ candidates, failedIds: new Set([a, b, c]), currentEntryId: c }),
-    ).toBe(c);
-    expect(selectEntryEnvironment({ candidates: [], failedIds: new Set(), currentEntryId: a })).toBe(
-      null,
-    );
-  });
-
-  it("counts an entry unreachable only while the phone is online", () => {
-    const base = { desired: true, network: "online" as const, attempt: 0 };
-    expect(isEntryUnreachable({ ...base, phase: "connecting" })).toBe(false);
-    expect(
-      isEntryUnreachable({ ...base, phase: "backoff", attempt: MOBILE_ENTRY_FAILOVER_FAILURES - 1 }),
-    ).toBe(false);
-    expect(
-      isEntryUnreachable({ ...base, phase: "backoff", attempt: MOBILE_ENTRY_FAILOVER_FAILURES }),
-    ).toBe(true);
-    expect(isEntryUnreachable({ ...base, phase: "blocked" })).toBe(true);
-    expect(
-      isEntryUnreachable({ ...base, network: "offline", phase: "backoff", attempt: 9 }),
-    ).toBe(false);
-    expect(isEntryUnreachable({ ...base, desired: false, phase: "blocked" })).toBe(false);
-  });
-
-  it("fails over on report, remembers the connected entry, and restarts at a new Home", () => {
+  it("fails over after the grace, remembers the connected entry, fails back, and restarts at a new Home", () => {
     const written: Array<EnvironmentId> = [];
     let home: EnvironmentId | null = a;
     const demand = createMobileOneHopDemand({
@@ -115,21 +83,40 @@ describe("entry host selection", () => {
     demand.subscribe(() => {
       changes += 1;
     });
-    expect(demand.selectEntry([a, b, c])).toBe(a);
-    demand.reportEntryState(a, { desired: true, network: "online", phase: "blocked", attempt: 1 });
-    expect(changes).toBe(1);
-    expect(demand.selectEntry([a, b, c])).toBe(b);
-    // A report for an environment that is no longer the entry changes nothing.
-    demand.reportEntryState(a, { desired: true, network: "online", phase: "blocked", attempt: 2 });
-    expect(changes).toBe(1);
-    demand.reportEntryState(b, { desired: true, network: "online", phase: "connected", attempt: 0 });
-    expect(written).toEqual([b]);
+    const online = { desired: true, network: "online" as const };
+    expect(demand.selectEntry([a, b, c], 0)).toBe(a);
+    demand.reportEntryState(a, { ...online, phase: "connected" }, 0);
+    expect(written).toEqual([a]);
+    demand.reportEntryState(a, { ...online, phase: "blocked" }, 1_000);
+    demand.tick(1_000 + HUB_FAILOVER_GRACE_MS - 1);
+    expect(demand.selectEntry([a, b, c], 1_000 + HUB_FAILOVER_GRACE_MS - 1)).toBe(a);
+    const before = changes;
+    expect(demand.nextDeadlineMs(1_000)).toBe(1_000 + HUB_FAILOVER_GRACE_MS);
+    demand.tick(1_000 + HUB_FAILOVER_GRACE_MS);
+    expect(changes).toBe(before + 1);
+    expect(demand.selectEntry([a, b, c], 1_000 + HUB_FAILOVER_GRACE_MS)).toBe(b);
+    expect(demand.hubFailover()).toMatchObject({
+      preferredHubId: a,
+      activeHubId: b,
+      failedOver: true,
+      failoverReason: "preferred-unreachable",
+    });
+    // Failover reads the entry host and the preferred hub, nothing else.
+    expect(demand.watchedEntryIds()).toEqual([b, a]);
+    demand.reportEntryState(b, { ...online, phase: "connected" }, 12_000);
+    expect(written).toEqual([a, b]);
     // Back online: failure marks clear, but the healthy failover host stays the entry.
-    demand.resetEntryFailures();
-    expect(demand.selectEntry([a, b, c])).toBe(b);
+    demand.resetEntryFailures(13_000);
+    expect(demand.selectEntry([a, b, c], 13_000)).toBe(b);
+    // The standby connecting does not make it the preferred hub: Home comes back once stable.
+    demand.reportEntryState(a, { ...online, phase: "connected" }, 20_000);
+    demand.tick(20_000 + HUB_FAILBACK_STABLE_MS);
+    expect(demand.selectEntry([a, b, c], 20_000 + HUB_FAILBACK_STABLE_MS)).toBe(a);
+    expect(demand.hubFailover().failedOver).toBe(false);
+    expect(demand.watchedEntryIds()).toEqual([a]);
     home = c;
     demand.setHome(c);
-    expect(demand.selectEntry([a, b, c])).toBe(c);
+    expect(demand.selectEntry([a, b, c], 40_000)).toBe(c);
   });
 
   it("boots on the stored hub when it is on, else on the last active entry", () => {

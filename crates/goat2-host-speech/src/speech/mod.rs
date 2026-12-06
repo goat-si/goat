@@ -45,6 +45,9 @@ pub const SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES: usize = 22 * 1024 * 1024;
 /// Maximum number of concurrent in-flight `POST /api/speech/transcribe` requests.
 pub const SPEECH_HTTP_TRANSCRIBE_MAX_CONCURRENT: usize = 4;
 
+/// Maximum number of concurrent active `/ws/speech/{session_id}` sessions.
+pub const SPEECH_WS_MAX_CONCURRENT: usize = 4;
+
 /// Safe relative models directory label returned by HTTP speech endpoints (never leaks host paths).
 pub const SPEECH_MODELS_RELATIVE_DIR: &str = "speech/models";
 
@@ -193,10 +196,19 @@ impl SpeechBackend for LocalRelaySpeechBackend {
     }
 }
 
+/// Reason a WebSocket speech session registration was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionRegisterError {
+    ShuttingDown,
+    Duplicate,
+    Busy,
+}
+
 /// RAII guard unregistering a speech WebSocket session on drop and notifying shutdown waiters.
 pub struct ActiveSessionGuard {
     service: Arc<SpeechService>,
     session_id: String,
+    ws_permit: Option<OwnedSemaphorePermit>,
 }
 
 impl Drop for ActiveSessionGuard {
@@ -209,6 +221,8 @@ impl Drop for ActiveSessionGuard {
         sessions.remove(&self.session_id);
         let empty = sessions.is_empty();
         drop(sessions);
+        // Release any WS concurrency permit before waking waiters so capacity is immediately usable.
+        let _ = self.ws_permit.take();
         if empty {
             self.service.sessions_empty_notify.notify_waiters();
         }
@@ -225,10 +239,13 @@ pub struct SpeechService {
     models: ModelDownloadManager,
     fallback: AccelerationStateMachine,
     settings: RwLock<SpeechSettings>,
+    /// Serializes settings disk persistence without holding `settings` across filesystem I/O.
+    settings_io_lock: Mutex<()>,
     download_state: Mutex<management::DownloadState>,
     model_source: RwLock<Arc<dyn ModelByteSource>>,
     backend: RwLock<Option<Arc<dyn SpeechBackend>>>,
     http_transcribe_semaphore: Arc<Semaphore>,
+    ws_session_semaphore: Arc<Semaphore>,
     shutdown_tx: watch::Sender<bool>,
     high_water_bytes: AtomicUsize,
 }
@@ -296,6 +313,7 @@ impl SpeechService {
             sessions_empty_notify: Notify::new(),
             models,
             settings: RwLock::new(settings),
+            settings_io_lock: Mutex::new(()),
             download_state: Mutex::new(management::DownloadState::default()),
             model_source: RwLock::new(Arc::new(management::HttpsSource)),
             fallback,
@@ -303,6 +321,7 @@ impl SpeechService {
             http_transcribe_semaphore: Arc::new(Semaphore::new(
                 SPEECH_HTTP_TRANSCRIBE_MAX_CONCURRENT,
             )),
+            ws_session_semaphore: Arc::new(Semaphore::new(SPEECH_WS_MAX_CONCURRENT)),
             shutdown_tx,
             high_water_bytes: AtomicUsize::new(0),
         })
@@ -411,8 +430,12 @@ impl SpeechService {
     }
 
     pub fn save_settings(&self, settings: SpeechSettings) -> std::io::Result<()> {
-        let mut current = self.settings.write().unwrap_or_else(|p| p.into_inner());
+        let _io_guard = self
+            .settings_io_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         settings.save(&self.data_dir)?;
+        let mut current = self.settings.write().unwrap_or_else(|p| p.into_inner());
         *current = settings;
         Ok(())
     }
@@ -461,6 +484,35 @@ impl SpeechService {
         Some(ActiveSessionGuard {
             service: self.clone(),
             session_id,
+            ws_permit: None,
+        })
+    }
+
+    /// Registers a `/ws/speech/{session_id}` session bounded by [SPEECH_WS_MAX_CONCURRENT].
+    pub fn try_register_ws_session(
+        self: &Arc<Self>,
+        session_id: String,
+    ) -> Result<ActiveSessionGuard, SessionRegisterError> {
+        let mut sessions = self
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if self.is_shutting_down() {
+            return Err(SessionRegisterError::ShuttingDown);
+        }
+        if sessions.contains(&session_id) {
+            return Err(SessionRegisterError::Duplicate);
+        }
+        let permit = self
+            .ws_session_semaphore
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| SessionRegisterError::Busy)?;
+        sessions.insert(session_id.clone());
+        Ok(ActiveSessionGuard {
+            service: self.clone(),
+            session_id,
+            ws_permit: Some(permit),
         })
     }
 

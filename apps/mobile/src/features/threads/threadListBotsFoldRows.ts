@@ -58,8 +58,44 @@ export function sameBotsFoldRows(
       return (
         rowKey(thread) === rowKey(other) &&
         left.title === right.title &&
-        left.machine === right.machine
+        left.machine === right.machine &&
+        thread.source.botId === other.source.botId &&
+        thread.source.activeRunId === other.source.activeRunId &&
+        thread.source.launchedBy?.threadId === other.source.launchedBy?.threadId &&
+        thread.source.launchedBy?.environmentId === other.source.launchedBy?.environmentId &&
+        thread.lineage.parentThreadId === other.lineage.parentThreadId &&
+        thread.lineage.relationshipToParent === other.lineage.relationshipToParent
       );
     })
   );
+}
+
+/** Resolve a dispatching bot by its identity or the first known ancestor session. */
+export function dispatchingBot(
+  thread: EnvironmentThreadShell,
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  bots: ReadonlyArray<import("@goat/contracts").BotProfile>,
+): import("@goat/contracts").BotProfile | null {
+  const main = bots.find((bot) => bot.role === "main" || bot.botId === "main") ?? null;
+  const byKey = new Map(threads.map((entry) => [rowKey(entry), entry]));
+  const seen = new Set<string>();
+  const pending: Array<{ environment: string; id: string }> = [
+    { environment: thread.environmentId, id: thread.id },
+  ];
+  for (let step = 0; step < 32 && pending.length > 0; step++) {
+    const { environment, id } = pending.shift()!;
+    const key = `${environment}:${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const current = byKey.get(key) ?? (step === 0 ? thread : undefined);
+    const bot = bots.find((entry) => current?.source.botId === entry.botId)
+      ?? bots.find((entry) => entry.environmentId === environment && entry.sessionThreadId === id);
+    if (bot) return bot;
+    if (!current) continue;
+    const launcher = current.source.launchedBy;
+    if (launcher?.threadId) pending.push({ environment: launcher.environmentId ?? current.environmentId, id: launcher.threadId });
+    if (current.lineage.relationshipToParent === "subagent" && current.lineage.parentThreadId)
+      pending.push({ environment: current.environmentId, id: current.lineage.parentThreadId });
+  }
+  return main;
 }

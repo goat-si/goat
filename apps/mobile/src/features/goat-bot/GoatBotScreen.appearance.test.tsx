@@ -7,6 +7,8 @@ import {
 } from "@goat/client-runtime/goatBot";
 import { expect, it, vi } from "vite-plus/test";
 
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
+
 import {
   a11y,
   appearance,
@@ -162,7 +164,7 @@ it("keeps Send in place, as a coding thread does, and enables it only once there
   await view.unmount();
 });
 
-it("puts the bot's model in the composer, opening a member's menu even when it cannot change", async () => {
+it("disables the model control when the bot's model cannot change", async () => {
   const select = vi.fn();
   models.main = {
     label: "gpt-6-luna",
@@ -198,8 +200,8 @@ it("puts the bot's model in the composer, opening a member's menu even when it c
   const member = await render(<GoatBotScreen visible member={scout} />);
   const memberPill = member.container.querySelector('[aria-label="Scout model: claude-opus"]');
   expect(memberPill?.textContent).toBe("claude-opus");
-  expect(memberPill?.hasAttribute("disabled")).toBe(false);
-  expect(memberPill?.closest('[data-box="model-menu"]')).not.toBeNull();
+  expect(memberPill?.hasAttribute("disabled")).toBe(true);
+  expect(memberPill?.closest('[data-box="model-menu"]')).toBeNull();
   await member.unmount();
   models.main = null;
   models.member = null;
@@ -604,8 +606,8 @@ it("keeps the mic and Send in the toolbar row beside the real model pill with a 
     // The second row: + and the model on the left, then the mic and Send as one fixed group.
     const trailing = send?.parentElement;
     const row = trailing?.parentElement;
-    const menu = row?.querySelector('[data-box="model-menu"]');
-    const pill = menu?.querySelector('[aria-label="GOAT Bot model"]');
+    const pill = row?.querySelector('[aria-label="GOAT Bot model"]');
+    const menu = pill?.parentElement;
     expect(pill?.textContent).toContain("a-very-long-provider");
     // The menu gives way in the row; GoatBotModelPill.test pins the capped, one-line name inside.
     expect(JSON.parse(menu?.getAttribute("data-style") ?? "null")).toMatchObject({
@@ -750,6 +752,24 @@ it("redraws messages already shown when the member's color changes", async () =>
   }
 });
 
+it("removes starter chips as soon as the first user message appears", async () => {
+  Object.assign(screenSession, { rows: [], availability: "ready", historyLoading: false, homeConnected: true, canSend: true });
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    expect(view.container.querySelector('[aria-label="Research & summarize"]')).not.toBeNull();
+    screenSession.rows = [{
+      kind: "user", id: "first", text: "Hello", attachments: [], createdAt: "2026-11-11T10:00:00Z",
+      firstInGroup: true, groupPosition: "single", sendKey: null, requestKey: null,
+      delivery: { state: "sent" }, showReceipt: false,
+    } as unknown as GoatBotRow];
+    await view.rerender(<GoatBotScreen visible />);
+    expect(view.container.querySelector('[aria-label="Research & summarize"]')).toBeNull();
+  } finally {
+    screenSession.rows = [];
+    await view.unmount();
+  }
+});
+
 it("tells loading, offline, a failure and an empty chat apart, inviting a message only when one can be read and sent (UX-STATE-01)", async () => {
   const emptyChat = async (state: Partial<typeof screenSession>) => {
     Object.assign(screenSession, { rows: [], ...state });
@@ -763,8 +783,11 @@ it("tells loading, offline, a failure and an empty chat apart, inviting a messag
   };
   const invite = "Ask GOAT Bot for anything";
   try {
+    const connecting = await emptyChat({ availability: "connecting", historyLoading: true });
+    expect(connecting.loading).toBe(false);
+    expect(connecting.text).toContain("Connecting to machine…");
+    expect(connecting.text).not.toContain(invite);
     for (const state of [
-      { availability: "connecting" },
       { availability: "ready", historyLoading: true },
     ]) {
       const shown = await emptyChat(state);

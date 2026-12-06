@@ -222,11 +222,17 @@ impl SlackAuthGuard {
         self.writes_since_maintenance.store(0, Ordering::Relaxed);
     }
 
-    fn maybe_maintain_locked(&self, conn: &Connection) {
+    fn maybe_maintain_locked(&self, conn: &Connection, now_ms: Option<u64>) {
         let prev = self
             .writes_since_maintenance
             .fetch_add(1, Ordering::Relaxed);
         if prev + 1 >= super::SLACK_MAINTENANCE_WRITE_INTERVAL {
+            if let Some(now_ms) = now_ms {
+                let _ = conn.execute(
+                    "DELETE FROM slack_link_codes WHERE expires_at_ms <= ?1 OR consumed_at_ms IS NOT NULL",
+                    params![now_ms.min(i64::MAX as u64) as i64],
+                );
+            }
             super::maintain_sqlite(conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, false);
             self.writes_since_maintenance.store(0, Ordering::Relaxed);
         }
@@ -295,7 +301,7 @@ impl SlackAuthGuard {
                 linked_at_ms.min(i64::MAX as u64) as i64
             ],
         )?;
-        self.maybe_maintain_locked(&conn);
+        self.maybe_maintain_locked(&conn, Some(linked_at_ms));
         Ok(())
     }
 
@@ -316,7 +322,7 @@ impl SlackAuthGuard {
             params![connection_id.trim(), team_id.trim(), slack_user_id.trim()],
         )?;
         if removed > 0 {
-            self.maybe_maintain_locked(&conn);
+            self.maybe_maintain_locked(&conn, None);
         }
         Ok(removed > 0)
     }
@@ -461,7 +467,7 @@ impl SlackAuthGuard {
                 expires_at_ms.min(i64::MAX as u64) as i64,
             ],
         )?;
-        self.maybe_maintain_locked(&conn);
+        self.maybe_maintain_locked(&conn, Some(now_ms));
         Ok(IssuedLinkCode {
             code,
             runtime_mode_ceiling: effective_ceiling,
@@ -563,7 +569,7 @@ impl SlackAuthGuard {
             ],
         )?;
         tx.commit()?;
-        self.maybe_maintain_locked(&conn);
+        self.maybe_maintain_locked(&conn, Some(now_ms));
         Ok(RedeemLinkOutcome::Linked { goat_account_id })
     }
 

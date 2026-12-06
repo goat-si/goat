@@ -64,6 +64,7 @@ export function useComposerDock(input: {
   );
   const dock = useV1RequestDock({
     threadId,
+    ...(input.machine ? { machine: input.machine } : {}),
     // A remote thread's id can repeat on another machine: its typed answers are kept under both (node id, stable).
     draftScope: input.draftScope ?? (threadId !== null && input.machine ? `${input.machine.nodeId}:${threadId}` : threadId),
     openRequests: input.openRequests,

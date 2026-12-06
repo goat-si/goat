@@ -3,7 +3,7 @@ import { EnvironmentId, RunId, ThreadId } from "@goat/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../test-fixtures";
-import { runningBotCodingThreads, sameBotsFoldRows } from "./threadListBotsFoldRows";
+import { dispatchingBot, runningBotCodingThreads, sameBotsFoldRows } from "./threadListBotsFoldRows";
 
 const environmentId = EnvironmentId.make("environment-1");
 
@@ -91,5 +91,34 @@ describe("sameBotsFoldRows", () => {
     expect(sameBotsFoldRows(before, [{ ...before[0]!, title: "Renamed" }])).toBe(false);
     expect(sameBotsFoldRows(before, [...before, thread("b", "coding")])).toBe(false);
     expect(sameBotsFoldRows(before, [thread("b", "coding")])).toBe(false);
+  });
+});
+
+
+describe("dispatchingBot", () => {
+  const bots = [
+    { botId: "main", role: "main", name: "Goat", environmentId, sessionThreadId: "thr_main" },
+    { botId: "member", role: "member", name: "Mina", environmentId, sessionThreadId: "thr_member" },
+  ] as unknown as ReadonlyArray<import("@goat/contracts").BotProfile>;
+  it("resolves own bot, an unloaded launcher session, and the main fallback", () => {
+    const work = thread("work", "coding");
+    const direct = { ...work, source: { ...work.source, botId: "member" } };
+    expect(dispatchingBot(direct, [direct], bots)?.name).toBe("Mina");
+    const remote = { ...direct, environmentId: EnvironmentId.make("remote") };
+    expect(dispatchingBot(remote, [remote], bots)?.name).toBe("Mina");
+    const child = { ...work, lineage: { ...work.lineage, relationshipToParent: "subagent" as const, parentThreadId: ThreadId.make("thr_member") } };
+    expect(dispatchingBot(child, [child], bots)?.name).toBe("Mina");
+    const launched = { ...remote, source: { ...remote.source, botId: undefined, launchedBy: {
+      kind: "launch" as const, threadId: ThreadId.make("thr_member"), environmentId,
+      environmentLabel: null, threadTitle: null, via: "ssh_thread_launch" as const,
+    } } };
+    expect(dispatchingBot(launched, [launched], bots)?.name).toBe("Mina");
+    expect(dispatchingBot(work, [work], bots)?.name).toBe("Goat");
+    expect(dispatchingBot(work, [work], [])).toBeNull();
+  });
+  it("terminates cycles", () => {
+    const one = thread("one", "coding");
+    const cycle = { ...one, lineage: { ...one.lineage, relationshipToParent: "subagent" as const, parentThreadId: one.id } };
+    expect(dispatchingBot(cycle, [cycle], bots)?.name).toBe("Goat");
   });
 });

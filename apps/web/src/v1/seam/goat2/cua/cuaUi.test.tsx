@@ -13,7 +13,6 @@ import {
   ComputerUseApprovalDock,
   ComputerUseApprovalReceipt,
   ComputerUseEscStopHistoryLine,
-  ComputerUseEscStopNotice,
   ComputerUsePermissionDock,
   ComputerUseResumeDock,
   ComputerUseStatusPill,
@@ -145,30 +144,24 @@ describe("ComputerUseStatusPill", () => {
   });
 });
 
-describe("Physical Esc emergency stop notice, history line, and hook", () => {
-  it("renders Esc stop notice and single-line history record with explicit-only Resume", async () => {
+describe("Physical Esc emergency stop history line and hook", () => {
+  it("renders single-line Esc stop history record with explicit-only Resume", async () => {
     const onResume = vi.fn();
     const { container, root } = await render(
-      <div>
-        <ComputerUseEscStopNotice onResume={onResume} targetSummary="Notes" locale="en" />
-        <ComputerUseEscStopHistoryLine
-          targetSummary="Notes"
-          timestampLabel="14:02"
-          onResume={onResume}
-          locale="en"
-        />
-      </div>,
+      <ComputerUseEscStopHistoryLine
+        targetSummary="Notes"
+        timestampLabel="14:02"
+        onResume={onResume}
+        locale="en"
+      />,
     );
 
-    expect(container.querySelector('[data-cua-esc-stop-headline=""]')?.textContent).toBe(
-      "Stopped computer use (Esc)",
-    );
     expect(container.querySelector('[data-cua-esc-history-line=""]')?.textContent).toContain(
       "Stopped computer use (Esc) · Notes",
     );
     expect(onResume).not.toHaveBeenCalled();
 
-    const resumeBtn = container.querySelector<HTMLButtonElement>('button[data-cua-esc-resume=""]');
+    const resumeBtn = container.querySelector<HTMLButtonElement>('button[data-cua-esc-history-resume=""]');
     expect(resumeBtn?.disabled).toBe(false);
     act(() => {
       resumeBtn!.click();
@@ -178,15 +171,21 @@ describe("Physical Esc emergency stop notice, history line, and hook", () => {
     // Resuming state disables the button and shows Resuming…
     await act(async () => {
       root.render(
-        <ComputerUseEscStopNotice onResume={onResume} resuming locale="en" />,
+        <ComputerUseEscStopHistoryLine
+          targetSummary="Notes"
+          timestampLabel="14:02"
+          onResume={onResume}
+          resuming
+          locale="en"
+        />,
       );
     });
-    const busyBtn = container.querySelector<HTMLButtonElement>('button[data-cua-esc-resume=""]');
+    const busyBtn = container.querySelector<HTMLButtonElement>('button[data-cua-esc-history-resume=""]');
     expect(busyBtn?.disabled).toBe(true);
     expect(busyBtn?.textContent).toBe("Resuming…");
   });
 
-  it("handles active-session Escape without stealing Escape from inputs/modals or when inactive", async () => {
+  it("handles active-session Escape without stealing Escape from inputs/modals or listening to dead host events", async () => {
     const onStop = vi.fn();
     function Harness({ active }: { readonly active: boolean }) {
       useEscEmergencyStop({ active, onEmergencyStop: onStop });
@@ -235,13 +234,15 @@ describe("Physical Esc emergency stop notice, history line, and hook", () => {
     act(() => {
       surfaceBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
+    expect(onStop).toHaveBeenCalledTimes(1);
     expect(onStop).toHaveBeenCalledWith("keyboard");
 
-    // Host CustomEvent triggers emergency stop immediately.
+    // Dead CUA_EMERGENCY_STOP_EVENT listener is removed: host state flows through HostSnapshot.
+    onStop.mockClear();
     act(() => {
       window.dispatchEvent(new CustomEvent(CUA_EMERGENCY_STOP_EVENT));
     });
-    expect(onStop).toHaveBeenCalledWith("host");
+    expect(onStop).not.toHaveBeenCalled();
   });
 });
 
@@ -827,5 +828,111 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
     });
     expect(onStop).toHaveBeenCalledTimes(1);
     expect(onStop).toHaveBeenCalledWith("Stopped computer use (Esc)");
+  });
+
+  it("suppresses duplicate Resume and Open settings buttons when hasActiveDockDrawer is true", async () => {
+    const onStop = vi.fn();
+    const onResume = vi.fn();
+    const onResumePause = vi.fn();
+    const onOpenSettings = vi.fn();
+
+    const { container, root } = await render(
+      <ThreadComputerUseStrip
+        emergencyStopped={false}
+        dockState="permission_needed"
+        hasActiveDockDrawer={true}
+        onStopComputerUse={onStop}
+        onResumeComputerUse={onResume}
+        onOpenSettings={onOpenSettings}
+        locale="en"
+      />,
+    );
+    expect(container.querySelector('[data-cua-status-pill="permission_needed"]')).not.toBeNull();
+    expect(container.querySelector('[data-cua-open-settings-pill=""]')).toBeNull();
+
+    await act(async () => {
+      root.render(
+        <ThreadComputerUseStrip
+          emergencyStopped={false}
+          dockState="human_paused"
+          hasActiveDockDrawer={true}
+          onStopComputerUse={onStop}
+          onResumeComputerUse={onResume}
+          onResumePause={onResumePause}
+          locale="en"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-cua-status-pill="private_paused"]')).not.toBeNull();
+    expect(container.querySelector('[data-cua-human-resume=""]')).toBeNull();
+
+    // Without an active drawer below it, the cap still offers Resume.
+    await act(async () => {
+      root.render(
+        <ThreadComputerUseStrip
+          emergencyStopped={false}
+          dockState="human_paused"
+          hasActiveDockDrawer={false}
+          onStopComputerUse={onStop}
+          onResumeComputerUse={onResume}
+          onResumePause={onResumePause}
+          locale="en"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-cua-human-resume=""]')).not.toBeNull();
+  });
+
+  it("guards Escape against open popovers and CJK IME while honoring Cmd+. / Ctrl+. panic-stop unconditionally", async () => {
+    const onStop = vi.fn();
+    function Harness() {
+      useEscEmergencyStop({ active: true, onEmergencyStop: onStop, capture: true });
+      return (
+        <div>
+          <input data-testid="field" />
+          <div data-slot="popover-popup">
+            <button type="button" data-testid="inside-pop">Item</button>
+          </div>
+        </div>
+      );
+    }
+    const { container } = await render(<Harness />);
+
+    // Open popover blocks plain Escape even when focus is on body.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(onStop).not.toHaveBeenCalled();
+
+    // Focus inside popover blocks plain Escape.
+    const popBtn = container.querySelector<HTMLButtonElement>('[data-testid="inside-pop"]')!;
+    act(() => {
+      popBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(onStop).not.toHaveBeenCalled();
+
+    // Unconditional Cmd+. and Ctrl+. fire even while focused inside an input and with an open popover.
+    const input = container.querySelector<HTMLInputElement>('[data-testid="field"]')!;
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "Period", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onStop).toHaveBeenCalledTimes(1);
+    act(() => {
+      popBtn.dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "Period", ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onStop).toHaveBeenCalledTimes(2);
+
+    // Removing the popover lets plain Escape trigger stop, except during IME composition.
+    container.querySelector('[data-slot="popover-popup"]')!.remove();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true, cancelable: true }));
+    });
+    expect(onStop).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(onStop).toHaveBeenCalledTimes(3);
   });
 });

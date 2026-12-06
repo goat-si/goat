@@ -232,4 +232,160 @@ describe("InboxBridge local and remote watches", () => {
     container.remove();
     client.close();
   });
+
+  it("subscribes to SubscribeInbox (acceptParts), drops local per-thread watch cap, reassembles split snapshots, and cleans up on reconnect/unmount (B-F09)", () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    transport.open();
+    const cardsSub = transport.sent.find(
+      (f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards",
+    )!;
+    for (let i = 0; i < 210; i++) {
+      transport.emit({
+        type: "card_changed",
+        subId: cardsSub.subId,
+        card: makeCard(`local-${i}`, i + 1, { status: "needs_you", openAsks: 1 }),
+      });
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(InboxBridge),
+        }),
+      );
+    });
+
+    const inboxSubs = () =>
+      transport.sent.filter(
+        (f): f is Extract<ClientFrame, { type: "subscribe_inbox" }> => f.type === "subscribe_inbox",
+      );
+    expect(inboxSubs()).toHaveLength(1);
+    expect(inboxSubs()[0]).toMatchObject({ type: "subscribe_inbox", acceptParts: true });
+    const firstInboxSubId = inboxSubs()[0]!.subId;
+
+    // Deliver a 2-part split snapshot with 210 items including a parent-routed item
+    const makeInboxItem = (index: number) => ({
+      id: `pending:local-${index}:req-${index}`,
+      source: "pending_request" as const,
+      kind: "question" as const,
+      counted: index > 0,
+      dock: { threadId: `local-${index}`, requestId: `req-${index}` },
+      from: { threadId: `local-${index}`, threadTitle: `Local ${index}` },
+      title: `Question ${index}`,
+      context: "",
+      options: [],
+      recommended: null,
+      expiresAt: null,
+      status: "open" as const,
+      answer: null,
+      answeredBy: null,
+      createdAt: "2026-12-06T01:00:00Z",
+      updatedAt: "2026-12-06T01:00:00Z",
+      humanRequired: index > 0,
+      routedTo: (index === 0 ? "parent" : "person") as "parent" | "person",
+      pending: { threadId: `local-${index}`, requestId: `req-${index}`, questions: [] },
+    });
+    const part0 = Array.from({ length: 105 }, (_, i) => makeInboxItem(i));
+    const part1 = Array.from({ length: 105 }, (_, i) => makeInboxItem(i + 105));
+
+    act(() => {
+      transport.emit({
+        type: "inbox",
+        subId: firstInboxSubId,
+        items: part0,
+        part: { snapshotId: "snap-1", index: 0, last: false },
+      });
+    });
+    // Not committed until last part arrives
+    expect((published.last as { inbox?: { loaded: boolean } } | null)?.inbox).toBeNull();
+
+    act(() => {
+      transport.emit({
+        type: "inbox",
+        subId: firstInboxSubId,
+        items: part1,
+        part: { snapshotId: "snap-1", index: 1, last: true },
+      });
+    });
+
+    const source = published.last as NonNullable<PublishedSource> & {
+      inbox?: { loaded: boolean; items: ReadonlyArray<{ routedTo?: string }> } | null;
+    };
+    expect(source.inbox?.loaded).toBe(true);
+    expect(source.inbox?.items).toHaveLength(210);
+    expect(source.inbox?.items[0]?.routedTo).toBe("parent");
+    // Local threads are served by SubscribeInbox — zero local waiting or unwatched cap loss
+    expect(source.waiting).toEqual([]);
+    expect(source.unwatched ?? []).toEqual([]);
+
+    // Reconnect re-subscribes cleanly with a new subId
+    act(() => {
+      transport.state = "closed";
+      for (const cb of (transport as unknown as { states: Set<(s: ConnectionState) => void> }).states) cb("closed");
+      transport.open();
+    });
+    expect(inboxSubs()).toHaveLength(2);
+    const secondInboxSubId = inboxSubs()[1]!.subId;
+    expect(secondInboxSubId).not.toBe(firstInboxSubId);
+
+    // Unmount sends unsubscribe for the active inbox subscription
+    act(() => {
+      root.unmount();
+    });
+    expect(transport.sent).toContainEqual({ type: "unsubscribe", subId: secondInboxSubId });
+    container.remove();
+    client.close();
+  });
+
+  it("resyncs SubscribeInbox on out-of-order split part or store_error and falls back cleanly on not_available", () => {
+    vi.useFakeTimers();
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    transport.open();
+
+    const received: Array<{ loaded: boolean; unavailable: string | null; count: number }> = [];
+    const stop = client.watchInbox((feed) => {
+      received.push({ loaded: feed.loaded, unavailable: feed.unavailable, count: feed.items.length });
+    });
+
+    const inboxSubs = () =>
+      transport.sent.filter(
+        (f): f is Extract<ClientFrame, { type: "subscribe_inbox" }> => f.type === "subscribe_inbox",
+      );
+    expect(inboxSubs()).toHaveLength(1);
+    const sub1 = inboxSubs()[0]!.subId;
+
+    // Out-of-order split part (index 1 without index 0) triggers bounded resync
+    transport.emit({
+      type: "inbox",
+      subId: sub1,
+      items: [],
+      part: { snapshotId: "bad-snap", index: 1, last: true },
+    });
+    expect(transport.sent).toContainEqual({ type: "unsubscribe", subId: sub1 });
+    vi.advanceTimersByTime(30);
+    expect(inboxSubs()).toHaveLength(2);
+    const sub2 = inboxSubs()[1]!.subId;
+
+    // store_error triggers bounded resync
+    transport.emit({ type: "error", subId: sub2, code: "store_error", message: "transient" });
+    vi.advanceTimersByTime(60);
+    expect(inboxSubs()).toHaveLength(3);
+    const sub3 = inboxSubs()[2]!.subId;
+
+    // not_available publishes unavailable once and stops retrying
+    transport.emit({ type: "error", subId: sub3, code: "not_available", message: "older host" });
+    vi.advanceTimersByTime(500);
+    expect(inboxSubs()).toHaveLength(3);
+    expect(received.at(-1)).toEqual({ loaded: false, unavailable: "older host", count: 0 });
+
+    stop();
+    client.close();
+    vi.useRealTimers();
+  });
 });

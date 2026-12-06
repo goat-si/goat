@@ -86,8 +86,108 @@ pub fn require_goat2_helper_features(hello: &HelperHello) -> Result<(), String> 
     ))
 }
 
-/// Fixed bundle directory name for managed helper installs.
-pub const MANAGED_HELPER_APP_NAME: &str = "GOAT Computer Use.app";
+/// Historical v1/early-v2 bundle directory name retired by `DF-703`; retained solely for
+/// safe upgrade cleanup of stale copies under `<dataDir>/computer-use-helper/`.
+pub const LEGACY_MANAGED_HELPER_APP_NAME: &str = "GOAT Computer Use.app";
+
+/// Opt-in environment variable to force legacy managed-copy installation for packaged hosts.
+/// By default (`DF-703`), valid Developer ID bundled helpers inside `Contents/Helpers/` run in
+/// place (`HelperSource::Bundled`) without duplicating into `<dataDir>/computer-use-helper/`.
+pub const FORCE_MANAGED_HELPER_COPY_ENV: &str = "GOAT2_CUA_MANAGED_HELPER_COPY";
+
+/// Derives the managed helper `.app` directory name dynamically from `CFBundleDisplayName + ".app"`
+/// (`DF-703`), falling back to the source bundle's filename and finally the channel display name.
+pub fn helper_app_dir_name(display_name: Option<&str>, source: &Path, bundle_id: &str) -> String {
+    if let Some(name) = display_name.and_then(super::permissions::sanitize_helper_app_dir_name) {
+        return name;
+    }
+    if let Some(file_name) = source
+        .file_name()
+        .and_then(OsStr::to_str)
+        .filter(|name| name.ends_with(".app"))
+        .and_then(super::permissions::sanitize_helper_app_dir_name)
+    {
+        return file_name;
+    }
+    format!("{}.app", super::driver::helper_display_name(bundle_id))
+}
+
+/// Safe upgrade cleanup hook (`DF-703`): removes stale legacy `<root>/GOAT Computer Use.app`
+/// and obsolete `generations/` entries containing legacy copies when no helper process or peer
+/// lock holds `<root>`. Refuses symlinked roots/directories, never removes sibling files or
+/// current-format bundles inside a generation directory, and never creates `<root>`.
+pub fn cleanup_legacy_managed_helper(root: &Path, busy: bool, ops: &dyn InstallerOps) -> bool {
+    if !is_real_directory(root) || busy || ops.is_busy() {
+        return false;
+    }
+    if inspect_helper_peer_lock_with(root, |pid| ops.is_process_alive(pid), || ops.boot_time_ms())
+        .is_some()
+    {
+        return false;
+    }
+    let mut cleaned = false;
+    let legacy_active = root.join(LEGACY_MANAGED_HELPER_APP_NAME);
+    if let Ok(meta) = std::fs::symlink_metadata(&legacy_active) {
+        let removed = if !meta.file_type().is_symlink() && meta.file_type().is_dir() {
+            std::fs::remove_dir_all(&legacy_active).is_ok()
+        } else {
+            std::fs::remove_file(&legacy_active).is_ok()
+        };
+        if removed {
+            cleaned = true;
+        }
+    }
+    let generations = root.join("generations");
+    if is_real_directory(&generations)
+        && let Ok(entries) = std::fs::read_dir(&generations)
+    {
+        let mut remaining = 0usize;
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                remaining += 1;
+                continue;
+            };
+            if !ft.is_dir() || ft.is_symlink() {
+                remaining += 1;
+                continue;
+            }
+            let path = entry.path();
+            let legacy_gen = path.join(LEGACY_MANAGED_HELPER_APP_NAME);
+            let mut removed_legacy = false;
+            if let Ok(meta) = std::fs::symlink_metadata(&legacy_gen) {
+                let removed = if !meta.file_type().is_symlink() && meta.file_type().is_dir() {
+                    std::fs::remove_dir_all(&legacy_gen).is_ok()
+                } else {
+                    std::fs::remove_file(&legacy_gen).is_ok()
+                };
+                if removed {
+                    cleaned = true;
+                    removed_legacy = true;
+                }
+            }
+            // Only remove the generation directory itself when it is now completely empty so
+            // sibling files or current-format bundles are always preserved.
+            if !removed_legacy || std::fs::remove_dir(&path).is_err() {
+                remaining += 1;
+            }
+        }
+        if remaining == 0 && std::fs::remove_dir(&generations).is_ok() {
+            cleaned = true;
+        }
+    }
+    cleaned
+}
+
+fn force_managed_helper_copy_from_env() -> bool {
+    std::env::var(FORCE_MANAGED_HELPER_COPY_ENV)
+        .ok()
+        .is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
 
 /// Subdirectory under the host's data dir holding GOAT 2's managed helper and rollback generations.
 pub const MANAGED_HELPER_DIR: &str = "computer-use-helper";
@@ -437,7 +537,7 @@ pub fn acquire_helper_peer_lock(
     })
 }
 
-fn deferred_by_peer_note(holder: &HelperPeerLockHolder) -> String {
+fn deferred_by_peer_note(app_name: &str, holder: &HelperPeerLockHolder) -> String {
     let mut details = Vec::new();
     if let Some(owner) = holder.owner.as_deref() {
         details.push(owner.to_owned());
@@ -450,9 +550,7 @@ fn deferred_by_peer_note(holder: &HelperPeerLockHolder) -> String {
     } else {
         format!(" ({})", details.join(", "))
     };
-    format!(
-        "Deferred updating {MANAGED_HELPER_APP_NAME} because an active peer{who} holds its lock."
-    )
+    format!("Deferred updating {app_name} because an active peer{who} holds its lock.")
 }
 
 fn combine_optional_notes(a: Option<String>, b: Option<String>) -> Option<String> {
@@ -1183,6 +1281,9 @@ pub trait InstallerOps: Send + Sync {
     async fn bundle_version(&self, _bundle: &Path) -> Option<String> {
         None
     }
+    async fn bundle_display_name(&self, _bundle: &Path) -> Option<String> {
+        None
+    }
     fn allow_downgrade(&self) -> bool {
         std::env::var(ALLOW_HELPER_DOWNGRADE_ENV)
             .ok()
@@ -1239,6 +1340,13 @@ impl InstallerOps for MacInstallerOps {
     async fn bundle_version(&self, bundle: &Path) -> Option<String> {
         let bundle = bundle.to_path_buf();
         tokio::task::spawn_blocking(move || super::permissions::read_bundle_short_version(&bundle))
+            .await
+            .ok()
+            .flatten()
+    }
+    async fn bundle_display_name(&self, bundle: &Path) -> Option<String> {
+        let bundle = bundle.to_path_buf();
+        tokio::task::spawn_blocking(move || super::permissions::read_bundle_display_name(&bundle))
             .await
             .ok()
             .flatten()
@@ -1528,6 +1636,7 @@ async fn active_is_current(
 async fn keep_active_if_current(
     ops: &dyn InstallerOps,
     input: &HelperInstallInput,
+    app_name: &str,
     active: PathBuf,
     note: Option<String>,
 ) -> HelperInstallResult {
@@ -1543,10 +1652,117 @@ async fn keep_active_if_current(
             path: input.source.clone(),
             source: HelperSource::Bundled,
             note: Some(format!(
-                "Using GOAT 2's bundled {MANAGED_HELPER_APP_NAME}; the installed one failed its check ({why})."
+                "Using GOAT 2's bundled {app_name}; the installed one failed its check ({why})."
             )),
         },
     }
+}
+
+/// Verified bundled helper outcome shared by [resolve_packaged_helper_with_preverified] (bundled
+/// in-place 1st priority, `DF-703`) and [install_managed_helper_with_preverified] (managed-copy
+/// fallback).
+struct VerifiedBundledSource {
+    app_sig: CodeSignatureInfo,
+    source_sig: CodeSignatureInfo,
+    required_req: Option<String>,
+    app_name: String,
+    gatekeeper_note: Option<String>,
+}
+
+async fn verify_bundled_source(
+    input: &HelperInstallInput,
+    ops: &dyn InstallerOps,
+    preverified: PreverifiedSignatures,
+) -> Result<VerifiedBundledSource, String> {
+    let display_name = ops.bundle_display_name(&input.source).await;
+    let app_name = helper_app_dir_name(display_name.as_deref(), &input.source, &input.bundle_id);
+
+    // 1. Verify host app's signature under GOAT's Team-ID policy:
+    //    - Release/nightly apps ALWAYS require Developer ID team U9ATA49N28.
+    //    - Dev apps signed with a Team ID MUST be U9ATA49N28 (arbitrary third-party teams refused).
+    //    - Unsigned/unreadable host apps fail closed.
+    let app_sig = match preverified.app_sig {
+        Some(sig) => sig,
+        None => ops
+            .signature(&input.app)
+            .await
+            .ok_or_else(|| format!("Could not verify GOAT 2 code signature for {app_name}."))?,
+    };
+    if !super::permissions::GOAT_APP_BUNDLE_IDS.contains(&app_sig.bundle_id.as_str()) {
+        return Err(format!(
+            "GOAT 2 host bundle '{}' is not an allowed GOAT app bundle for {app_name}.",
+            app_sig.bundle_id
+        ));
+    }
+    if let Err(refusal) =
+        evaluate_goat_signature(&app_sig, None, BundleTrustMode::AllowAdHocDevOnly)
+    {
+        return Err(format!(
+            "GOAT 2 host bundle failed signature verification for {app_name}: {refusal}."
+        ));
+    }
+
+    // 2. Verify the bundled source helper against the policy derived from the enclosing app:
+    let trust_mode = mode_for_enclosing_app(Some(&app_sig));
+    let source_sig = match preverified.source_sig {
+        Some(sig) => sig,
+        None => ops.signature(&input.source).await.ok_or_else(|| {
+            format!(
+                "{app_name} in GOAT 2 has no readable code signature for {}.",
+                input.bundle_id
+            )
+        })?,
+    };
+    if !super::permissions::helper_matches_app_channel(&app_sig.bundle_id, &source_sig.bundle_id) {
+        return Err(format!(
+            "{app_name} bundle '{}' does not match host app channel '{}'.",
+            source_sig.bundle_id, app_sig.bundle_id
+        ));
+    }
+    let required_req = required_goat_requirement(&source_sig, Some(&input.bundle_id), trust_mode)
+        .map_err(|refusal| {
+        format!(
+            "{app_name} in GOAT 2 failed signature policy for {}: {refusal}.",
+            input.bundle_id
+        )
+    })?;
+
+    if let Some(ref req) = required_req {
+        let already_verified =
+            preverified.source_verified_requirement.as_ref() == Some(&Some(req.clone()));
+        if !already_verified && !ops.satisfies(&input.source, req).await {
+            return Err(format!(
+                "{app_name} in GOAT 2 failed designated requirement check for team {GOAT_DEVELOPER_ID_TEAM}."
+            ));
+        }
+    }
+
+    let policy = ops.gatekeeper_policy();
+    let assessment = ops
+        .assess_gatekeeper(&input.source, &source_sig, trust_mode)
+        .await
+        .classify_for_policy(&source_sig, policy);
+    let gatekeeper_note = assessment.diagnostic_note(&input.bundle_id);
+    if assessment.is_blocking(&input.bundle_id, policy) {
+        return Err(gatekeeper_note.unwrap_or_else(|| "Gatekeeper rejected the helper".into()));
+    }
+    if let Some(note) = &gatekeeper_note
+        && super::permissions::should_log_gatekeeper_warning(&source_sig.cdhash)
+    {
+        if matches!(assessment, GatekeeperAssessment::Advisory { .. }) {
+            tracing::info!(target: "goat2_host::cua::helper", "{note}");
+        } else {
+            tracing::warn!(target: "goat2_host::cua::helper", "{note}");
+        }
+    }
+
+    Ok(VerifiedBundledSource {
+        app_sig,
+        source_sig,
+        required_req,
+        app_name,
+        gatekeeper_note,
+    })
 }
 
 /// Pre-verified signature metadata carried over from [super::driver::find_bundled_helper_with_sigs]
@@ -1580,118 +1796,18 @@ pub(crate) async fn install_managed_helper_with_preverified(
     ops: &dyn InstallerOps,
     preverified: PreverifiedSignatures,
 ) -> HelperInstallResult {
-    // 1. Verify host app's signature under GOAT's Team-ID policy:
-    //    - Release/nightly apps ALWAYS require Developer ID team U9ATA49N28.
-    //    - Dev apps signed with a Team ID MUST be U9ATA49N28 (arbitrary third-party teams refused).
-    //    - Unsigned/unreadable host apps fail closed.
-    let app_sig = match preverified.app_sig {
-        Some(sig) => sig,
-        None => match ops.signature(&input.app).await {
-            Some(sig) => sig,
-            None => {
-                return HelperInstallResult::Unusable {
-                    message: format!(
-                        "Could not verify GOAT 2 code signature for {MANAGED_HELPER_APP_NAME}."
-                    ),
-                };
-            }
-        },
+    let verified = match verify_bundled_source(input, ops, preverified).await {
+        Ok(v) => v,
+        Err(message) => return HelperInstallResult::Unusable { message },
     };
-    if !super::permissions::GOAT_APP_BUNDLE_IDS.contains(&app_sig.bundle_id.as_str()) {
-        return HelperInstallResult::Unusable {
-            message: format!(
-                "GOAT 2 host bundle '{}' is not an allowed GOAT app bundle for {MANAGED_HELPER_APP_NAME}.",
-                app_sig.bundle_id
-            ),
-        };
-    }
-    if let Err(refusal) =
-        evaluate_goat_signature(&app_sig, None, BundleTrustMode::AllowAdHocDevOnly)
-    {
-        return HelperInstallResult::Unusable {
-            message: format!(
-                "GOAT 2 host bundle failed signature verification for {MANAGED_HELPER_APP_NAME}: {refusal}."
-            ),
-        };
-    }
+    let VerifiedBundledSource {
+        app_sig,
+        source_sig,
+        required_req,
+        app_name,
+        gatekeeper_note,
+    } = verified;
 
-    // 2. Verify the bundled source helper against the policy derived from the enclosing app:
-    //    - Helper bundle ID must match the enclosing app's channel (a release/nightly app never
-    //      accepts a `.dev` helper even if Developer ID signed).
-    //    - Non-dev helpers ALWAYS require Developer ID team U9ATA49N28.
-    //    - Dev signed mode (enclosing app signed with U9ATA49N28) ALWAYS refuses ad-hoc helpers.
-    //    - Any helper carrying a Team ID MUST be U9ATA49N28 (arbitrary third-party teams refused).
-    let trust_mode = mode_for_enclosing_app(Some(&app_sig));
-    let source_sig = match preverified.source_sig {
-        Some(sig) => sig,
-        None => match ops.signature(&input.source).await {
-            Some(sig) => sig,
-            None => {
-                return HelperInstallResult::Unusable {
-                    message: format!(
-                        "{MANAGED_HELPER_APP_NAME} in GOAT 2 has no readable code signature for {}.",
-                        input.bundle_id
-                    ),
-                };
-            }
-        },
-    };
-    if !super::permissions::helper_matches_app_channel(&app_sig.bundle_id, &source_sig.bundle_id) {
-        return HelperInstallResult::Unusable {
-            message: format!(
-                "{MANAGED_HELPER_APP_NAME} bundle '{}' does not match host app channel '{}'.",
-                source_sig.bundle_id, app_sig.bundle_id
-            ),
-        };
-    }
-    let required_req = match required_goat_requirement(
-        &source_sig,
-        Some(&input.bundle_id),
-        trust_mode,
-    ) {
-        Ok(req) => req,
-        Err(refusal) => {
-            return HelperInstallResult::Unusable {
-                message: format!(
-                    "{MANAGED_HELPER_APP_NAME} in GOAT 2 failed signature policy for {}: {refusal}.",
-                    input.bundle_id
-                ),
-            };
-        }
-    };
-
-    if let Some(ref req) = required_req {
-        let already_verified =
-            preverified.source_verified_requirement.as_ref() == Some(&Some(req.clone()));
-        if !already_verified && !ops.satisfies(&input.source, req).await {
-            return HelperInstallResult::Unusable {
-                message: format!(
-                    "{MANAGED_HELPER_APP_NAME} in GOAT 2 failed designated requirement check for team {GOAT_DEVELOPER_ID_TEAM}."
-                ),
-            };
-        }
-    }
-
-    let policy = ops.gatekeeper_policy();
-    let assessment = ops
-        .assess_gatekeeper(&input.source, &source_sig, trust_mode)
-        .await
-        .classify_for_policy(&source_sig, policy);
-    let gatekeeper_note = assessment.diagnostic_note(&input.bundle_id);
-    if assessment.is_blocking(&input.bundle_id, policy) {
-        return HelperInstallResult::Unusable {
-            message: gatekeeper_note.unwrap_or_else(|| "Gatekeeper rejected the helper".into()),
-        };
-    }
-    if let Some(note) = &gatekeeper_note
-        && super::permissions::should_log_gatekeeper_warning(&source_sig.cdhash)
-    {
-        if matches!(assessment, GatekeeperAssessment::Advisory { .. }) {
-            tracing::info!(target: "goat2_host::cua::helper", "{note}");
-        } else {
-            tracing::warn!(target: "goat2_host::cua::helper", "{note}");
-        }
-    }
     // Ad-hoc `.dev` host apps run their verified bundled `.dev` helper in place.
     if app_sig.team_id.is_none() {
         return HelperInstallResult::Found {
@@ -1706,7 +1822,7 @@ pub(crate) async fn install_managed_helper_with_preverified(
         return HelperInstallResult::Unusable {
             message: format!(
                 "Invalid signing team or bundle id for {} ({}).",
-                MANAGED_HELPER_APP_NAME, input.bundle_id
+                app_name, input.bundle_id
             ),
         };
     };
@@ -1720,15 +1836,15 @@ pub(crate) async fn install_managed_helper_with_preverified(
     let Some(wanted) = wanted.filter(|_| source_ok) else {
         return HelperInstallResult::Unusable {
             message: format!(
-                "{MANAGED_HELPER_APP_NAME} in GOAT 2 is not signed by team {team} as {} with the pinned driver.",
+                "{app_name} in GOAT 2 is not signed by team {team} as {} with the pinned driver.",
                 input.bundle_id
             ),
         };
     };
 
-    let active = input.root.join(MANAGED_HELPER_APP_NAME);
+    let active = input.root.join(&app_name);
     let generations = input.root.join("generations");
-    let bundle_of = |generation: &str| generations.join(generation).join(MANAGED_HELPER_APP_NAME);
+    let bundle_of = |generation: &str| generations.join(generation).join(&app_name);
 
     let check_valid_active = || async {
         if !is_real_directory(&active) {
@@ -1786,7 +1902,7 @@ pub(crate) async fn install_managed_helper_with_preverified(
             if let Err(why) = active_is_current(ops, &active, &input.bundle_id).await {
                 return HelperInstallResult::Unusable {
                     message: format!(
-                        "Refused helper downgrade from {floor} to {source_version}, and the installed {MANAGED_HELPER_APP_NAME} failed its check ({why})."
+                        "Refused helper downgrade from {floor} to {source_version}, and the installed {app_name} failed its check ({why})."
                     ),
                 };
             }
@@ -1800,7 +1916,7 @@ pub(crate) async fn install_managed_helper_with_preverified(
         }
         return HelperInstallResult::Unusable {
             message: format!(
-                "Refused helper downgrade from {floor} to {source_version} for {MANAGED_HELPER_APP_NAME}."
+                "Refused helper downgrade from {floor} to {source_version} for {app_name}."
             ),
         };
     }
@@ -1815,16 +1931,18 @@ pub(crate) async fn install_managed_helper_with_preverified(
             };
         }
         if busy_now() || read_generation_link(&input.root, "rejected").as_deref() == Some(&wanted) {
-            return keep_active_if_current(ops, input, active, gatekeeper_note.clone()).await;
+            return keep_active_if_current(ops, input, &app_name, active, gatekeeper_note.clone())
+                .await;
         }
         if let Some(holder) = check_peer_lock() {
             return keep_active_if_current(
                 ops,
                 input,
+                &app_name,
                 active,
                 combine_optional_notes(
                     gatekeeper_note.clone(),
-                    Some(deferred_by_peer_note(&holder)),
+                    Some(deferred_by_peer_note(&app_name, &holder)),
                 ),
             )
             .await;
@@ -1843,7 +1961,7 @@ pub(crate) async fn install_managed_helper_with_preverified(
         return HelperInstallResult::Found {
             path: input.source.clone(),
             source: HelperSource::Bundled,
-            note: Some(deferred_by_peer_note(&holder)),
+            note: Some(deferred_by_peer_note(&app_name, &holder)),
         };
     }
 
@@ -1872,7 +1990,7 @@ pub(crate) async fn install_managed_helper_with_preverified(
     }
     let _staging_guard = StagingGuard(staging_dir.clone());
 
-    let staged = staging_dir.join(MANAGED_HELPER_APP_NAME);
+    let staged = staging_dir.join(&app_name);
     if let Err(err) = ops.copy_bundle(&input.source, &staged).await {
         return HelperInstallResult::Found {
             path: input.source.clone(),
@@ -1912,7 +2030,7 @@ pub(crate) async fn install_managed_helper_with_preverified(
     // or another GOAT 2 process may have started during slow ditto/codesign/probe staging.
     if busy_now() {
         return if running.is_some() {
-            keep_active_if_current(ops, input, active, None).await
+            keep_active_if_current(ops, input, &app_name, active, None).await
         } else {
             HelperInstallResult::Found {
                 path: input.source.clone(),
@@ -1925,9 +2043,9 @@ pub(crate) async fn install_managed_helper_with_preverified(
         };
     }
     if let Some(holder) = check_peer_lock() {
-        let note = Some(deferred_by_peer_note(&holder));
+        let note = Some(deferred_by_peer_note(&app_name, &holder));
         return if running.is_some() {
-            keep_active_if_current(ops, input, active, note).await
+            keep_active_if_current(ops, input, &app_name, active, note).await
         } else {
             HelperInstallResult::Found {
                 path: input.source.clone(),
@@ -1945,6 +2063,7 @@ pub(crate) async fn install_managed_helper_with_preverified(
             return keep_active_if_current(
                 ops,
                 input,
+                &app_name,
                 active,
                 Some(format!(
                     "Kept existing installed helper; could not archive previous generation ({err})."
@@ -1981,6 +2100,7 @@ pub(crate) async fn install_managed_helper_with_preverified(
             return keep_active_if_current(
                 ops,
                 input,
+                &app_name,
                 active,
                 Some(format!(
                     "Kept existing installed helper; atomic swap failed ({err})."
@@ -2037,7 +2157,7 @@ pub(crate) async fn install_managed_helper_with_preverified(
                 return HelperInstallResult::Found {
                     path: active,
                     source: HelperSource::Installed,
-                    note: Some(deferred_by_peer_note(&holder)),
+                    note: Some(deferred_by_peer_note(&app_name, &holder)),
                 };
             }
             match move_bundle(&active, &bundle_of(&wanted)) {
@@ -2087,6 +2207,11 @@ pub(crate) async fn install_managed_helper_with_preverified(
                 }
             }
         }
+    }
+
+    // Safe upgrade cleanup: remove stale legacy `GOAT Computer Use.app` if distinct from `app_name`.
+    if app_name != LEGACY_MANAGED_HELPER_APP_NAME {
+        let _ = cleanup_legacy_managed_helper(&input.root, busy_now(), ops);
     }
 
     let _ = write_generation_link(&input.root, "rejected", None);
@@ -2341,7 +2466,7 @@ pub(crate) fn collect_resolution_fingerprints(
         add(app.join("Contents").join("Helpers"));
     }
     let managed_root = data_dir.join(MANAGED_HELPER_DIR);
-    let active = managed_root.join(MANAGED_HELPER_APP_NAME);
+    let legacy_active = managed_root.join(LEGACY_MANAGED_HELPER_APP_NAME);
     add(managed_root.clone());
     add(managed_root.join(HELPER_PEER_LOCKS_DIR));
     add(managed_root.join(HELPER_VERSION_FLOOR_FILE));
@@ -2356,9 +2481,23 @@ pub(crate) fn collect_resolution_fingerprints(
     for p in &paths {
         fps.push(PathStatFingerprint::capture(p));
     }
-    push_bundle_fingerprints(&mut fps, &active);
+    if legacy_active.exists() {
+        push_bundle_fingerprints(&mut fps, &legacy_active);
+    }
     if let Some(source) = source_bundle {
         push_bundle_fingerprints(&mut fps, source);
+        let bundle_id = resolved
+            .helper
+            .helper
+            .as_ref()
+            .map(|h| h.bundle_id.as_str())
+            .unwrap_or("");
+        let display_name = super::permissions::read_bundle_display_name(source);
+        let active_name = helper_app_dir_name(display_name.as_deref(), source, bundle_id);
+        let managed_active = managed_root.join(&active_name);
+        if managed_active != legacy_active && managed_active.exists() {
+            push_bundle_fingerprints(&mut fps, &managed_active);
+        }
     }
     if let Some(helper) = resolved.helper.helper.as_ref() {
         push_bundle_fingerprints(&mut fps, &helper.app);
@@ -3574,56 +3713,98 @@ pub(crate) async fn resolve_packaged_helper_with_preverified(
     let mut notes = Vec::new();
 
     if let Some(bundled) = input.bundled {
+        let managed_root = input.data_dir.join(MANAGED_HELPER_DIR);
         let install_input = HelperInstallInput {
             app: input.app_bundle,
             source: bundled.app.clone(),
             bundle_id: bundled.bundle_id.clone(),
-            root: input.data_dir.join(MANAGED_HELPER_DIR),
+            root: managed_root.clone(),
             busy: input.busy,
         };
-        match install_managed_helper_with_preverified(&install_input, installer_ops, preverified)
+        // `DF-703`: a valid bundled helper inside `Contents/Helpers/GOAT 2 Computer Use*.app`
+        // runs directly in place (`HelperSource::Bundled`) without duplicating into
+        // `<dataDir>/computer-use-helper/generations/`. Managed copy is reserved for headless /
+        // explicit opt-in fallback.
+        if !force_managed_helper_copy_from_env() {
+            match verify_bundled_source(&install_input, installer_ops, preverified).await {
+                Ok(verified) => {
+                    if verified.app_sig.team_id.is_some()
+                        && (!is_valid_cdhash(&verified.source_sig.cdhash)
+                            || !installer_ops.driver_version_ok(&install_input.source).await)
+                    {
+                        notes.push(format!(
+                            "{} in GOAT 2 is not signed by team {} as {} with the pinned driver.",
+                            verified.app_name, GOAT_DEVELOPER_ID_TEAM, install_input.bundle_id
+                        ));
+                    } else {
+                        let _ =
+                            cleanup_legacy_managed_helper(&managed_root, input.busy, installer_ops);
+                        if let Some(note) = verified.gatekeeper_note {
+                            notes.push(note);
+                        }
+                        let diagnostic_reason = (!notes.is_empty()).then(|| notes.join("; "));
+                        return HelperResolution {
+                            helper: Some(HelperApp {
+                                source: HelperSource::Bundled,
+                                ..bundled
+                            }),
+                            diagnostic_reason,
+                        };
+                    }
+                }
+                Err(message) => notes.push(message),
+            }
+        } else {
+            match install_managed_helper_with_preverified(
+                &install_input,
+                installer_ops,
+                preverified,
+            )
             .await
-        {
-            HelperInstallResult::Found { path, source, note } => {
-                if let Some(note) = note {
-                    notes.push(note);
-                }
-                let diagnostic_reason = (!notes.is_empty()).then(|| notes.join("; "));
-                if path == bundled.app {
-                    return HelperResolution {
-                        helper: Some(HelperApp { source, ..bundled }),
-                        diagnostic_reason,
-                    };
-                }
-                if let Some(executable) = installer_ops.resolve_executable(&path).await {
+            {
+                HelperInstallResult::Found { path, source, note } => {
+                    if let Some(note) = note {
+                        notes.push(note);
+                    }
+                    let diagnostic_reason = (!notes.is_empty()).then(|| notes.join("; "));
+                    if path == bundled.app {
+                        return HelperResolution {
+                            helper: Some(HelperApp { source, ..bundled }),
+                            diagnostic_reason,
+                        };
+                    }
+                    if let Some(executable) = installer_ops.resolve_executable(&path).await {
+                        return HelperResolution {
+                            helper: Some(HelperApp {
+                                app: path,
+                                executable,
+                                bundle_id: bundled.bundle_id,
+                                source,
+                            }),
+                            diagnostic_reason,
+                        };
+                    }
+                    // Unexpected missing executable after install: fall back to bundled helper.
+                    notes.push(
+                        "installed helper executable was missing; fell back to bundled helper"
+                            .into(),
+                    );
                     return HelperResolution {
                         helper: Some(HelperApp {
-                            app: path,
-                            executable,
-                            bundle_id: bundled.bundle_id,
-                            source,
+                            source: HelperSource::Bundled,
+                            ..bundled
                         }),
-                        diagnostic_reason,
+                        diagnostic_reason: Some(notes.join("; ")),
                     };
                 }
-                // Unexpected missing executable after install: fall back to bundled helper.
-                notes.push(
-                    "installed helper executable was missing; fell back to bundled helper".into(),
-                );
-                return HelperResolution {
-                    helper: Some(HelperApp {
-                        source: HelperSource::Bundled,
-                        ..bundled
-                    }),
-                    diagnostic_reason: Some(notes.join("; ")),
-                };
+                HelperInstallResult::Unusable { message } => notes.push(message),
             }
-            HelperInstallResult::Unusable { message } => notes.push(message),
         }
     } else {
-        notes.push(format!(
-            "GOAT 2 is missing its bundled {MANAGED_HELPER_APP_NAME} helper in Contents/Helpers; reinstall a complete GOAT 2 build."
-        ));
+        notes.push(
+            "GOAT 2 is missing its bundled GOAT 2 Computer Use helper in Contents/Helpers; reinstall a complete GOAT 2 build."
+                .into(),
+        );
     }
 
     HelperResolution {
@@ -3984,17 +4165,28 @@ mod tests {
                 .get(&Self::read_meta(bundle)?.cdhash)
                 .cloned()
         }
+        async fn bundle_display_name(&self, bundle: &Path) -> Option<String> {
+            super::super::permissions::read_bundle_display_name(bundle)
+        }
         fn allow_downgrade(&self) -> bool {
             self.downgrade_override.load(Ordering::SeqCst)
         }
 
         async fn signature(&self, bundle: &Path) -> Option<CodeSignatureInfo> {
-            if bundle.file_name().is_some_and(|n| n == "GOAT 2 (Dev).app") {
-                return Some(CodeSignatureInfo {
-                    bundle_id: "si.goat.goat2.dev".into(),
-                    cdhash: "app001".into(),
-                    team_id: self.app_team.clone(),
-                });
+            if let Some(name) = bundle.file_name().and_then(OsStr::to_str) {
+                let app_bundle_id = match name {
+                    "GOAT 2 (Dev).app" => Some("si.goat.goat2.dev"),
+                    "GOAT 2 (Nightly).app" => Some("si.goat.goat2.nightly"),
+                    "GOAT 2.app" => Some("si.goat.goat2"),
+                    _ => None,
+                };
+                if let Some(bundle_id) = app_bundle_id {
+                    return Some(CodeSignatureInfo {
+                        bundle_id: bundle_id.into(),
+                        cdhash: "app001".into(),
+                        team_id: self.app_team.clone(),
+                    });
+                }
             }
             let meta = Self::read_meta(bundle)?;
             Some(CodeSignatureInfo {
@@ -4142,7 +4334,7 @@ mod tests {
         assert!(
             matches!(install_managed_helper(&input, &ops).await, HelperInstallResult::Unusable { message } if message.contains("Refused helper downgrade"))
         );
-        let active = root.join(MANAGED_HELPER_APP_NAME);
+        let active = root.join(helper_app_dir_name(None, &source, bundle_id));
         FakeInstallerOps::write_fake_bundle(&active, &make("gen2aaa"));
         ops.versions
             .lock()
@@ -4208,8 +4400,9 @@ mod tests {
         let app = dir.path().join("GOAT 2 (Dev).app");
         let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
         let root = dir.path().join("userdata/computer-use-helper");
-        let active = root.join(MANAGED_HELPER_APP_NAME);
         let bundle_id = "si.goat.goat2.dev.computer-use";
+        let app_name = helper_app_dir_name(None, &source, bundle_id);
+        let active = root.join(&app_name);
         let meta = |cdhash: &str| FakeBundleMeta {
             cdhash: cdhash.into(),
             team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
@@ -4261,9 +4454,7 @@ mod tests {
         );
         // A grant-loss rollback leaves the rejected build in generations/ and links it.
         FakeInstallerOps::write_fake_bundle(
-            &root
-                .join("generations/new2bbb")
-                .join(MANAGED_HELPER_APP_NAME),
+            &root.join("generations/new2bbb").join(&app_name),
             &meta("new2bbb"),
         );
         write_generation_link(&root, "rejected", Some("new2bbb")).unwrap();
@@ -4286,8 +4477,8 @@ mod tests {
         let app = dir.path().join("GOAT 2 (Dev).app");
         let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
         let root = dir.path().join("userdata/computer-use-helper");
-        let active = root.join(MANAGED_HELPER_APP_NAME);
         let bundle_id = "si.goat.goat2.dev.computer-use";
+        let active = root.join(helper_app_dir_name(None, &source, bundle_id));
 
         // Gen 1: signed by U9ATA49N28, holds both grants.
         FakeInstallerOps::write_fake_bundle(
@@ -4520,8 +4711,8 @@ mod tests {
         let app = dir.path().join("GOAT 2 (Dev).app");
         let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
         let root = dir.path().join("userdata/computer-use-helper");
-        let active = root.join(MANAGED_HELPER_APP_NAME);
         let bundle_id = "si.goat.goat2.dev.computer-use";
+        let active = root.join(helper_app_dir_name(None, &source, bundle_id));
 
         // Install gen1 first.
         FakeInstallerOps::write_fake_bundle(
@@ -5202,7 +5393,7 @@ sys.stdout.flush()
                 ..
             }
         ));
-        let active = root.join(MANAGED_HELPER_APP_NAME);
+        let active = root.join(helper_app_dir_name(None, &source_v1, bundle_id));
         assert_eq!(
             FakeInstallerOps::read_meta(&active).unwrap().cdhash,
             "aabb01"
@@ -5607,7 +5798,7 @@ for line in sys.stdin:
     {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join(MANAGED_HELPER_DIR);
-        let installed_app_path = root.join(MANAGED_HELPER_APP_NAME);
+        let installed_app_path = root.join("GOAT 2 Computer Use (Dev).app");
         std::fs::create_dir_all(&installed_app_path).unwrap();
         let bundle_id = "si.goat.goat2.dev.computer-use";
         let manifest = dir.path().join("manifest.yaml");
@@ -5755,5 +5946,231 @@ for line in sys.stdin:
         );
         lease_a.close().await;
         assert_eq!(sib_manager.active_claims(bundle_id).await, 0);
+    }
+
+    #[tokio::test]
+    async fn packaged_developer_id_nightly_runs_bundled_in_place_without_creating_managed_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Nightly).app");
+        let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Nightly).app");
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "nightlygen1".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        std::fs::write(
+            source.join("Contents/Info.plist"),
+            r#"<plist><dict><key>CFBundleDisplayName</key><string>GOAT 2 Computer Use (Nightly)</string></dict></plist>"#,
+        )
+        .unwrap();
+        let bundled = HelperApp {
+            app: source.clone(),
+            executable: source.join("Contents/MacOS/GOAT Computer Use"),
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            source: HelperSource::Bundled,
+        };
+        let data = dir.path().join("data");
+        let resolution = resolve_packaged_helper(
+            PackagedHelperInput {
+                app_bundle: app,
+                bundled: Some(bundled),
+                data_dir: &data,
+                busy: false,
+            },
+            &FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM)),
+        )
+        .await;
+        let helper = resolution
+            .helper
+            .expect("Developer ID nightly bundled helper must resolve");
+        assert_eq!(helper.source, HelperSource::Bundled);
+        assert_eq!(helper.app, source);
+        assert_eq!(resolution.diagnostic_reason, None);
+        assert!(
+            !data.join(MANAGED_HELPER_DIR).exists(),
+            "packaged Developer ID build must NOT copy into <dataDir>/computer-use-helper/"
+        );
+    }
+
+    #[tokio::test]
+    async fn managed_copy_fallback_uses_cfbundle_display_name_not_legacy_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Nightly).app");
+        let source = app.join("Contents/Helpers/HelperSource.app");
+        let root = dir.path().join("userdata/computer-use-helper");
+        let bundle_id = "si.goat.goat2.nightly.computer-use";
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "nightlycopy1".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: bundle_id.into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        std::fs::write(
+            source.join("Contents/Info.plist"),
+            r#"<plist><dict><key>CFBundleDisplayName</key><string>GOAT 2 Computer Use (Nightly)</string></dict></plist>"#,
+        )
+        .unwrap();
+        let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
+        let result = install_managed_helper(
+            &HelperInstallInput {
+                app,
+                source,
+                bundle_id: bundle_id.into(),
+                root: root.clone(),
+                busy: false,
+            },
+            &ops,
+        )
+        .await;
+        let expected = root.join("GOAT 2 Computer Use (Nightly).app");
+        assert_eq!(
+            result,
+            HelperInstallResult::Found {
+                path: expected.clone(),
+                source: HelperSource::Installed,
+                note: None,
+            }
+        );
+        assert!(expected.is_dir());
+        assert!(
+            !root.join(LEGACY_MANAGED_HELPER_APP_NAME).exists(),
+            "managed copy must not create legacy GOAT Computer Use.app"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn safe_upgrade_cleanup_removes_legacy_helper_only_when_unlocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(MANAGED_HELPER_DIR);
+        let legacy_active = root.join(LEGACY_MANAGED_HELPER_APP_NAME);
+        let legacy_gen = root
+            .join("generations/oldgen1")
+            .join(LEGACY_MANAGED_HELPER_APP_NAME);
+        std::fs::create_dir_all(&legacy_active).unwrap();
+        std::fs::create_dir_all(&legacy_gen).unwrap();
+        let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
+
+        // Busy -> must NOT clean up.
+        assert!(!cleanup_legacy_managed_helper(&root, true, &ops));
+        assert!(legacy_active.exists());
+
+        // Active peer lock -> must NOT clean up.
+        let mut peer_guard = acquire_helper_peer_lock(&root, None, Some("active-peer")).unwrap();
+        assert!(!cleanup_legacy_managed_helper(&root, false, &ops));
+        assert!(legacy_active.exists());
+        peer_guard.release();
+
+        // Unlocked and idle -> legacy copy and legacy-only generations are cleaned safely.
+        assert!(cleanup_legacy_managed_helper(&root, false, &ops));
+        assert!(!legacy_active.exists());
+        assert!(!root.join("generations").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn safe_upgrade_cleanup_blocks_symlinks_and_preserves_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
+
+        // 1. Symlinked root must be refused without touching the target directory.
+        let outside = dir.path().join("outside-target");
+        std::fs::create_dir_all(outside.join(LEGACY_MANAGED_HELPER_APP_NAME)).unwrap();
+        let symlink_root = dir.path().join("symlink-root");
+        std::os::unix::fs::symlink(&outside, &symlink_root).unwrap();
+        assert!(!cleanup_legacy_managed_helper(&symlink_root, false, &ops));
+        assert!(outside.join(LEGACY_MANAGED_HELPER_APP_NAME).is_dir());
+
+        // 2. Real root with a symlinked generation entry AND a generation dir containing both a
+        // legacy bundle and a sibling bundle: symlink target must stay untouched, sibling must
+        // stay untouched, and ONLY the legacy bundle inside the real generation dir is removed.
+        let root = dir.path().join(MANAGED_HELPER_DIR);
+        let generations = root.join("generations");
+        let symlink_gen_target = dir.path().join("escaped-gen");
+        std::fs::create_dir_all(symlink_gen_target.join(LEGACY_MANAGED_HELPER_APP_NAME)).unwrap();
+        std::fs::create_dir_all(&generations).unwrap();
+        std::os::unix::fs::symlink(&symlink_gen_target, generations.join("escape-link")).unwrap();
+
+        let mixed_gen = generations.join("mixed-gen");
+        let legacy_in_mixed = mixed_gen.join(LEGACY_MANAGED_HELPER_APP_NAME);
+        let sibling_bundle = mixed_gen.join("GOAT 2 Computer Use (Nightly).app");
+        std::fs::create_dir_all(&legacy_in_mixed).unwrap();
+        std::fs::create_dir_all(&sibling_bundle).unwrap();
+        std::fs::write(sibling_bundle.join("keep.txt"), "keep").unwrap();
+
+        assert!(cleanup_legacy_managed_helper(&root, false, &ops));
+        assert!(
+            !legacy_in_mixed.exists(),
+            "legacy bundle inside real generation dir should be removed"
+        );
+        assert!(
+            sibling_bundle.join("keep.txt").is_file(),
+            "sibling bundle inside generation dir must be preserved"
+        );
+        assert!(
+            symlink_gen_target
+                .join(LEGACY_MANAGED_HELPER_APP_NAME)
+                .is_dir(),
+            "symlinked generation target outside root must never be traversed or deleted"
+        );
+    }
+
+    #[tokio::test]
+    async fn packaged_developer_id_bundled_fast_path_rejects_invalid_cdhash() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2.app");
+        let source = app.join("Contents/Helpers/GOAT 2 Computer Use.app");
+        let bundle_id = "si.goat.goat2.computer-use";
+        FakeInstallerOps::write_fake_bundle(
+            &app,
+            &FakeBundleMeta {
+                cdhash: "deadbeef01".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: "si.goat.goat2".into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "not-a-valid-hex-cdhash!".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: bundle_id.into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let bundled = HelperApp {
+            app: source.clone(),
+            executable: source.join("Contents/MacOS/GOAT Computer Use"),
+            bundle_id: bundle_id.into(),
+            source: HelperSource::Bundled,
+        };
+        let data = dir.path().join("data");
+        let resolution = resolve_packaged_helper(
+            PackagedHelperInput {
+                app_bundle: app,
+                bundled: Some(bundled),
+                data_dir: &data,
+                busy: false,
+            },
+            &FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM)),
+        )
+        .await;
+        assert!(
+            resolution.helper.is_none(),
+            "Developer ID bundled fast-path must fail closed when cdhash is invalid"
+        );
+        assert!(resolution.diagnostic_reason.is_some());
     }
 }

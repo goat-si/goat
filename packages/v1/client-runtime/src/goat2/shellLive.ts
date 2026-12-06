@@ -4,6 +4,8 @@ import type { OrchestrationProjectShell } from "@goat/contracts";
 import type { DecisionItem, ThreadCard } from "@goat2/contracts-rs";
 import { DateTime } from "effect";
 
+import { makeLauncherOwnerIndex, type LauncherOwnerIndex, type LocalLauncherIds } from "./launcherOwner.ts";
+
 export function valuesEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
@@ -68,6 +70,8 @@ export const isPromiseLike = <T>(value: unknown): value is PromiseLike<T> =>
 export interface RemoteMachineScope {
   readonly cards: (nodeId: string) => ReadonlyMap<string, ThreadCard>;
   readonly inbox: (nodeId: string) => ReadonlyArray<DecisionItem>;
+  /** Which machine holds a card's launcher (launcherOwner.ts), over the same cards. */
+  readonly launchers: LauncherOwnerIndex;
 }
 
 const EMPTY_CARDS: ReadonlyMap<string, ThreadCard> = new Map();
@@ -76,10 +80,12 @@ const EMPTY_INBOX: ReadonlyArray<DecisionItem> = [];
 export function makeRemoteMachineScope(
   byKey: ReadonlyMap<string, ThreadCard>,
   inbox: ReadonlyArray<DecisionItem>,
+  local: LocalLauncherIds = {},
 ): RemoteMachineScope {
   let cardsByNode: Map<string, Map<string, ThreadCard>> | undefined;
   let inboxByNode: Map<string, Array<DecisionItem>> | undefined;
   return {
+    launchers: makeLauncherOwnerIndex(byKey.values(), local),
     cards: (nodeId) => {
       if (cardsByNode === undefined) {
         cardsByNode = new Map();

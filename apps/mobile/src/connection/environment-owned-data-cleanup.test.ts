@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   bot: vi.fn(),
   forget: vi.fn(),
   penAddrs: vi.fn(),
+  penPush: vi.fn(),
 }));
 vi.mock("../state/thread-outbox-removal", () => ({ clearThreadOutboxEnvironment: state.outbox }));
 vi.mock("../state/use-composer-drafts", () => ({ clearComposerDraftsEnvironment: state.drafts }));
@@ -26,6 +27,9 @@ vi.mock("../features/goat-bot/useMobileGoatBotSession", () => ({
 }));
 vi.mock("@goat/client-runtime/goatBot", () => ({ forgetNewBotEnvironment: state.forget }));
 vi.mock("./penDirectAddrs", () => ({ forgetPenDirectAddrsForEnvironment: state.penAddrs }));
+vi.mock("../features/agent-awareness/penPushRuntime", () => ({
+  forgetPenPushEnvironment: state.penPush,
+}));
 import { layerEnvironmentOwnedDataCleanup } from "./environment-owned-data-cleanup";
 
 it.effect("isolates failures and waits for the other environment clears", () => {
@@ -44,6 +48,7 @@ it.effect("isolates failures and waits for the other environment clears", () => 
   state.errors.mockReturnValueOnce(undefined);
   state.forget.mockReturnValueOnce(undefined);
   state.penAddrs.mockResolvedValueOnce(undefined);
+  state.penPush.mockResolvedValueOnce(undefined);
   return Effect.gen(function* () {
     const cleanup = yield* Persistence.EnvironmentOwnedDataCleanup;
     const fiber = yield* Effect.forkChild(cleanup.clear(EnvironmentId.make("env")));
@@ -55,6 +60,8 @@ it.effect("isolates failures and waits for the other environment clears", () => 
     expect(state.forget).toHaveBeenCalledWith("env");
     // Unpairing drops the direct addresses the machine's node told this phone.
     expect(state.penAddrs).toHaveBeenCalledWith("env");
+    // ...and unregisters this phone's push token from that machine's push account.
+    expect(state.penPush).toHaveBeenCalledWith("env");
     expect(warnings).toHaveLength(2);
   }).pipe(Effect.provide(Layer.merge(layerEnvironmentOwnedDataCleanup, logger)));
 });
@@ -74,6 +81,7 @@ it.effect("times out a hung clear without preventing other clears", () => {
   state.errors.mockReturnValueOnce(undefined);
   state.forget.mockReturnValueOnce(undefined);
   state.penAddrs.mockResolvedValueOnce(undefined);
+  state.penPush.mockResolvedValueOnce(undefined);
   return Effect.gen(function* () {
     const cleanup = yield* Persistence.EnvironmentOwnedDataCleanup;
     const fiber = yield* Effect.forkChild(cleanup.clear(EnvironmentId.make("env-timeout")));

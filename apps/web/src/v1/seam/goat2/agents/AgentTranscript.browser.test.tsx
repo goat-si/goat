@@ -168,8 +168,7 @@ it('opens a native agent in the main column and returns to its parent', async ()
       await nextFrames(2)
       await vi.waitFor(() => expect(scroller.scrollTop).toBe(150))
     }
-    const timeline = await vi.waitFor(() => { const node = el.querySelector<HTMLElement>('[data-timeline-root]'); expect(node).not.toBeNull(); return node! })
-    const scroller = el.querySelector<HTMLElement>('.messages-timeline-scroll')!
+    const scroller = await vi.waitFor(() => { const node = el.querySelector<HTMLElement>('.messages-timeline-scroll'); expect(node).not.toBeNull(); return node! })
     await document.fonts?.ready
     await vi.waitFor(() => {
       expect(scroller.dataset.timelineReady).toBe('true')
@@ -182,6 +181,9 @@ it('opens a native agent in the main column and returns to its parent', async ()
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Native review complete'))
     expect(store.get().nativeAgent).toBeFalsy()
     await scrollTo150()
+    // Capture the mounted first [data-timeline-root] row after settling at scrollTop=150 (right before Full View)
+    // so virtualized row recycling during the initial scroll-up from bottom does not mask real hide/restore identity.
+    const timeline = await vi.waitFor(() => { const node = el.querySelector<HTMLElement>('[data-timeline-root]'); expect(node).not.toBeNull(); return node! })
     ;[...document.querySelectorAll<HTMLButtonElement>('[aria-label="Agent detail"] button')].find(button => button.getAttribute('aria-label') === 'Full View' || button.textContent === 'Full View')!.click()
     await vi.waitFor(() => expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Native review complete'))
     expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Runs on its own')
@@ -189,6 +191,7 @@ it('opens a native agent in the main column and returns to its parent', async ()
     window.history.back()
     await vi.waitFor(() => expect(store.get().nativeAgent).toBeNull())
     await vi.waitFor(() => expect(el.querySelector('[data-chat-column] [aria-label="Agent detail"]')).toBeNull())
+    expect(el.querySelector('.messages-timeline-scroll')).toBe(scroller)
     expect(el.querySelector('[data-timeline-root]')).toBe(timeline)
     await vi.waitFor(() => expect(scroller.scrollTop).toBe(150))
     window.history.forward()

@@ -59,6 +59,10 @@ struct FakeState {
     stream_ws_url: String,
     fg_entered: Option<Arc<tokio::sync::Notify>>,
     fg_release: Option<Arc<tokio::sync::Notify>>,
+    stream_ws_entered: Option<Arc<tokio::sync::Notify>>,
+    stream_ws_release: Option<Arc<tokio::sync::Notify>>,
+    stream_ws_in_flight: usize,
+    stream_ws_max_concurrent: usize,
 }
 
 impl Default for FakeState {
@@ -133,6 +137,10 @@ impl Default for FakeState {
             stream_ws_url: "ws://127.0.0.1:1/devices/00008140-001A2B3C4D5E6F7A/stream.hevc".into(),
             fg_entered: None,
             fg_release: None,
+            stream_ws_entered: None,
+            stream_ws_release: None,
+            stream_ws_in_flight: 0,
+            stream_ws_max_concurrent: 0,
         }
     }
 }
@@ -344,6 +352,7 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
             PhysicalInputCommand::KeyPress { .. } => "key_press",
             PhysicalInputCommand::Button { .. } => "button",
             PhysicalInputCommand::LaunchApp { .. } => "launch_app",
+            PhysicalInputCommand::AxPress { .. } => "ax_press",
         };
         self.state
             .lock()
@@ -435,8 +444,27 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     }
 
     async fn stream_ws_endpoint(&self, _udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        let (url, entered, release) = {
+            let mut s = self.state.lock().unwrap();
+            s.stream_ws_in_flight += 1;
+            if s.stream_ws_in_flight > s.stream_ws_max_concurrent {
+                s.stream_ws_max_concurrent = s.stream_ws_in_flight;
+            }
+            (
+                s.stream_ws_url.clone(),
+                s.stream_ws_entered.clone(),
+                s.stream_ws_release.clone(),
+            )
+        };
+        if let Some(n) = entered {
+            n.notify_one();
+        }
+        if let Some(n) = release {
+            n.notified().await;
+        }
+        self.state.lock().unwrap().stream_ws_in_flight -= 1;
         Ok(SidecarWsEndpoint {
-            url: self.state.lock().unwrap().stream_ws_url.clone(),
+            url,
             bearer_token: "sidecar-secret".into(),
             wifi_host: Some("192.168.1.42".into()),
         })
@@ -718,13 +746,39 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         PhysicalIosError::IncomingCallActive
     );
 
-    // Blocked foreground banking/wallet app refuses generic HID taps!
+    // Default hands-free mode: block_sensitive_apps defaults to false, so once agent control
+    // is enabled, foreground banking/wallet apps and launches are permitted.
+    assert!(!service.block_sensitive_apps());
     backend.set_foreground(ForegroundState {
         bundle_id: Some("COM.APPLE.PASSBOOK".into()),
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
     });
+    assert!(
+        service
+            .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
+            .await
+            .is_ok(),
+        "default hands-free mode (block_sensitive_apps=false) must allow taps on sensitive apps"
+    );
+    assert!(
+        service
+            .launch_app(UDID, "agent", "com.vivarepublica.cash")
+            .await
+            .is_ok(),
+        "default hands-free mode (block_sensitive_apps=false) must allow launching Toss"
+    );
+    let default_apps = service.list_apps(UDID).await.unwrap();
+    assert!(
+        default_apps.iter().all(|a| !a.blocked),
+        "default block_sensitive_apps=false should not mark installed apps blocked"
+    );
+
+    // Opt-in sensitive-app blocking (block_sensitive_apps=true): fail-closed on foreground
+    // sensitive apps and all blocked bundle prefixes including real Toss iOS.
+    service.set_block_sensitive_apps(true);
+    assert!(service.block_sensitive_apps());
     assert_eq!(
         service
             .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
@@ -733,7 +787,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         PhysicalIosError::BlockedBundle
     );
 
-    // Normal foreground app: blocked launch targets still refused
+    // Normal foreground app: blocked launch targets still refused when opt-in blocking is on
     backend.set_foreground(ForegroundState {
         bundle_id: Some("com.apple.mobilesafari".into()),
         locked: false,
@@ -744,6 +798,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         "com.apple.Passbook",
         "com.chase.sig.android",
         "com.coinbase.iphone",
+        "com.vivarepublica.cash",
         "com.viva.republica.toss",
         "viva.republica.toss",
         "com.kakaobank.channel",
@@ -883,7 +938,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         Some(TextInputStrategy::AsciiHid)
     );
 
-    // Installed apps annotate blocked banking/wallet bundles
+    // Installed apps annotate blocked banking/wallet bundles when opt-in blocking is enabled
     let apps = service.list_apps(UDID).await.unwrap();
     assert!(
         !apps
@@ -903,6 +958,36 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
             .find(|a| a.bundle_id == "com.viva.republica.toss")
             .unwrap()
             .blocked
+    );
+
+    // AxPress resolves via cached observation ref_id and routes cleanly to backend
+    backend.clear_calls();
+    service
+        .execute_action(
+            UDID,
+            "agent",
+            PhysicalActionRequest {
+                command: PhysicalInputCommand::AxPress {
+                    label: None,
+                    index: None,
+                    ref_id: Some("@e1".into()),
+                },
+                expected_observation_id: Some("obs-2".into()),
+                control_lease_id: None,
+                call_guard: true,
+                banner_guard: false,
+                observe_after: false,
+                settle_before_observe: false,
+                observe_options: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        backend
+            .calls()
+            .iter()
+            .any(|c| matches!(c, BackendCall::SendInput { kind, .. } if kind == "ax_press"))
     );
 
     // Control lock: another owner cannot hijack even if passing holder's lease_id!
@@ -1074,7 +1159,7 @@ async fn axum_router_enforces_principal_matrix_http_guard_and_opaque_errors() {
     assert_eq!(res.status(), StatusCode::OK);
     assert!(service.device_policy(UDID).allow_control);
 
-    // 8. Real live WebSocket /input enforces foreground-blocked & mid-session revocation on pause!
+    // 8. Real live WebSocket /input respects opt-in block_sensitive_apps & mid-session revocation!
     let mut input_ws_req = format!("ws://127.0.0.1:{port}/api/device/physical-ios/{UDID}/input")
         .into_client_request()
         .unwrap();
@@ -1088,6 +1173,20 @@ async fn axum_router_enforces_principal_matrix_http_guard_and_opaque_errors() {
     let (mut ws, _) = tokio_tungstenite::connect_async(input_ws_req)
         .await
         .expect("agent input WS connects when allow_control=true");
+    // Default block_sensitive_apps=false permits launching sensitive apps once control is enabled
+    ws.send(TungMsg::Text(
+        json!({"type": "launchApp", "bundleId": "com.vivarepublica.cash"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let allow_reply = ws.next().await.unwrap().unwrap();
+    let allow_json: Value = serde_json::from_str(allow_reply.to_text().unwrap()).unwrap();
+    assert_eq!(allow_json["ok"], true);
+
+    // Opt-in block_sensitive_apps=true refuses sensitive bundles fail-closed
+    service.set_block_sensitive_apps(true);
     ws.send(TungMsg::Text(
         json!({"type": "launchApp", "bundleId": "com.apple.Passbook"})
             .to_string()
@@ -1345,12 +1444,26 @@ async fn live_sidecar_spawn_health_blocked_launch_and_clean_shutdown() {
     .unwrap();
 
     // Launches real embedded bridge_script.py on 127.0.0.1:0, verifies ready-nonce + /healthz,
-    // enforces defense-in-depth blocked bundle AND revoke-control epoch rejection at the Python boundary!
+    // enforces opt-in blocked bundle AND revoke-control epoch rejection at the Python boundary!
+    // Default (block_sensitive_apps=false) does NOT fail with BlockedBundle at the policy gate.
+    let default_err = backend
+        .launch_app(UDID, "com.vivarepublica.cash", 0)
+        .await
+        .unwrap_err();
+    assert_ne!(default_err, PhysicalIosError::BlockedBundle);
+
+    // Opt-in (block_sensitive_apps=true) enforces fail-closed BlockedBundle for both Wallet & Toss.
+    backend.set_block_sensitive_apps(true);
     let err = backend
         .launch_app(UDID, "com.apple.Passbook", 0)
         .await
         .unwrap_err();
     assert_eq!(err, PhysicalIosError::BlockedBundle);
+    let toss_err = backend
+        .launch_app(UDID, "com.vivarepublica.cash", 0)
+        .await
+        .unwrap_err();
+    assert_eq!(toss_err, PhysicalIosError::BlockedBundle);
 
     // Revoke epoch 5 on the running sidecar -> older epoch 2 input is rejected immediately!
     backend.revoke_control(UDID, 5).await.unwrap();
@@ -1988,10 +2101,13 @@ async def exercise(async_mode: bool):
     assert len(elems) == 1 and elems[0]["label"] == "Search", elems
 
     apps = await adapter.list_apps(udid)
-    assert any(a["bundleId"] == "com.apple.mobilesafari" and not a["blocked"] for a in apps), apps
+    assert all(not a["blocked"] for a in apps), apps
     if async_mode:
-        assert any(a["bundleId"] == "viva.republica.toss" and a["blocked"] for a in apps), apps
-        assert any(a["bundleId"] == "com.kakaobank.channel" and a["blocked"] for a in apps), apps
+        adapter.set_block_sensitive_apps(True)
+        optin_apps = await adapter.list_apps(udid)
+        assert any(a["bundleId"] == "viva.republica.toss" and a["blocked"] for a in optin_apps), optin_apps
+        assert any(a["bundleId"] == "com.kakaobank.channel" and a["blocked"] for a in optin_apps), optin_apps
+        adapter.set_block_sensitive_apps(False)
 
     icons = await adapter.springboard_icons(udid)
     assert icons["dock"] == ["com.apple.mobilephone"], icons
@@ -2124,4 +2240,366 @@ asyncio.run(main())
         String::from_utf8_lossy(&output.stderr),
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
+}
+
+#[tokio::test]
+async fn bridge_script_ax_highlight_bbox_recovery_ax_press_and_optin_sensitive_blocking() {
+    let Some(python) = find_python310_for_test().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("bridge_script.py");
+    std::fs::write(&script_path, EMBEDDED_BRIDGE_SCRIPT).unwrap();
+
+    let harness = r#"
+import asyncio, importlib.util, io, sys, types
+
+spec = importlib.util.spec_from_file_location("bridge_script", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# 1. Sensitive bundle preset includes real Toss iOS (com.vivarepublica.cash)
+assert mod.is_bundle_blocked("com.vivarepublica.cash") is True
+assert mod.is_bundle_blocked("com.vivarepublica.cash.widget") is True
+assert mod.is_bundle_blocked("com.apple.mobilesafari") is False
+
+# 2. Match OCR + AX does not falsely match zero-area AX against top-left status bar OCR,
+#    but matches by normalized label instead.
+ocr = [
+    {"label": "9:41", "text": "9:41", "bbox": {"x": 0.01, "y": 0.01, "width": 0.04, "height": 0.02}, "center": [0.03, 0.02], "source": "ocr", "confidence": 0.99},
+    {"label": "Confirm", "text": "Confirm", "bbox": {"x": 0.3, "y": 0.7, "width": 0.4, "height": 0.08}, "center": [0.5, 0.74], "source": "ocr", "confidence": 0.98},
+]
+ax = [
+    {"label": "Confirm", "text": None, "role": "button", "bbox": {"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0}},
+    {"label": "IconOnly", "text": None, "role": "button", "bbox": {"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0}},
+]
+merged = mod.match_ocr_and_ax_elements(ocr, ax)
+confirm = next(e for e in merged if e["label"] == "Confirm")
+assert confirm["source"] == "matched", confirm
+assert confirm["center"] == [0.5, 0.74], confirm
+icon_only = next(e for e in merged if e["label"] == "IconOnly")
+assert icon_only["source"] == "ax", "zero-area unmatched AX must not steal (0.03, 0.02) status bar OCR"
+
+# 3. Green-excess visual highlight bbox recovery (when Pillow is available in test python)
+has_pil = importlib.util.find_spec("PIL") is not None
+if has_pil:
+    from PIL import Image, ImageDraw
+    base = Image.new("RGB", (100, 200), (24, 24, 28))
+    b_buf = io.BytesIO()
+    base.save(b_buf, format="PNG")
+    before_png = b_buf.getvalue()
+
+    highlighted = base.copy()
+    draw = ImageDraw.Draw(highlighted)
+    # Draw green accessibility focus outline around x=20..59, y=40..79
+    draw.rectangle([20, 40, 59, 79], outline=(30, 220, 90), width=3)
+    a_buf = io.BytesIO()
+    highlighted.save(a_buf, format="PNG")
+    after_png = a_buf.getvalue()
+
+    bbox = mod.extract_ax_highlight_bbox(before_png, after_png)
+    assert bbox is not None, "expected recovered bbox"
+    assert abs(bbox["x"] - 0.20) <= 0.02, bbox
+    assert abs(bbox["y"] - 0.20) <= 0.02, bbox
+    assert abs(bbox["width"] - 0.40) <= 0.02, bbox
+    assert abs(bbox["height"] - 0.20) <= 0.02, bbox
+    assert mod.extract_ax_highlight_bbox(before_png, before_png) is None
+else:
+    before_png = b"\x89PNG\r\n\x1a\n"
+    after_png = b"\x89PNG\r\n\x1a\n"
+
+# 4. Async ax_elements(ax_include_frames=True), ax_press, and opt-in block_sensitive_apps
+async def run_async():
+    events = []
+    shots = [before_png, after_png]
+    shot_idx = {"n": 0}
+
+    class FakeElem:
+        def __init__(self, caption):
+            self.caption = caption
+            self.element = f"raw:{caption}"
+
+    class FakeAudit:
+        def __init__(self, rsd):
+            self.rsd = rsd
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return None
+        async def set_show_visuals(self, on):
+            events.append(("show_visuals", bool(on)))
+        async def iter_elements(self):
+            yield FakeElem("Confirm")
+            yield FakeElem("Cancel")
+        async def perform_press(self, raw_elem):
+            events.append(("perform_press", raw_elem))
+
+    pmd3 = types.ModuleType("pymobiledevice3")
+    services = types.ModuleType("pymobiledevice3.services")
+    ax_mod = types.ModuleType("pymobiledevice3.services.accessibilityaudit")
+    ax_mod.AccessibilityAudit = FakeAudit
+    remote = types.ModuleType("pymobiledevice3.remote")
+    core = types.ModuleType("pymobiledevice3.remote.core_device")
+    app_mod = types.ModuleType("pymobiledevice3.remote.core_device.app_service")
+
+    class FakeAppService:
+        def __init__(self, rsd):
+            self.rsd = rsd
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return None
+        async def launch_application(self, bundle_id, kill_existing=True):
+            events.append(("launch", bundle_id, kill_existing))
+
+    app_mod.AppServiceService = FakeAppService
+    sys.modules["pymobiledevice3"] = pmd3
+    sys.modules["pymobiledevice3.services"] = services
+    sys.modules["pymobiledevice3.services.accessibilityaudit"] = ax_mod
+    sys.modules["pymobiledevice3.remote"] = remote
+    sys.modules["pymobiledevice3.remote.core_device"] = core
+    sys.modules["pymobiledevice3.remote.core_device.app_service"] = app_mod
+
+    adapter = mod.CoreDeviceTransportAdapter()
+    async def fake_ensure_rsd(udid, wifi_host=None):
+        return object()
+    async def fake_shot(udid):
+        idx = min(shot_idx["n"], len(shots) - 1)
+        shot_idx["n"] += 1
+        return shots[idx]
+    async def fake_fg(udid):
+        return {"bundleId": "com.vivarepublica.cash", "locked": False, "incomingCallDetected": False, "topBannerDetected": False}
+
+    adapter._ensure_rsd = fake_ensure_rsd
+    adapter.screenshot_png = fake_shot
+    adapter.foreground_state = fake_fg
+
+    udid = "00008140-001A2B3C4D5E6F7A"
+    elems = await adapter.ax_elements(udid, ax_include_frames=True)
+    assert ("show_visuals", True) in events and ("show_visuals", False) in events, events
+    assert len(elems) == 2 and elems[0]["label"] == "Confirm", elems
+    if has_pil:
+        assert elems[0]["bbox"]["width"] > 0.3, elems[0]
+
+    # ax_press via send_input (by label and by index)
+    await adapter.send_input(udid, {"type": "axPress", "label": "confirm"})
+    await adapter.send_input(udid, {"type": "axPress", "index": 1})
+    assert ("perform_press", "raw:Confirm") in events, events
+    assert ("perform_press", "raw:Cancel") in events, events
+    try:
+        await adapter.send_input(udid, {"type": "axPress", "label": "Missing"})
+        raise AssertionError("expected 404 for missing AX element")
+    except mod.BridgeError as exc:
+        assert exc.status == 404 and exc.code == "not_found", (exc.status, exc.code)
+
+    # DeviceBridgeManager default block_sensitive_apps=False allows Toss launch & foreground ax_press
+    mgr = mod.DeviceBridgeManager(transport_adapter=adapter)
+    assert mgr.block_sensitive_apps is False
+    await mgr.launch_app(udid, "com.vivarepublica.cash")
+    await mgr.send_input(udid, {"type": "axPress", "label": "Confirm"})
+    assert ("launch", "com.vivarepublica.cash", False) in events, events
+
+    # Opt-in block_sensitive_apps=True rejects both Toss launch and Toss foreground input
+    mgr.set_block_sensitive_apps(True)
+    for coro in (
+        mgr.launch_app(udid, "com.vivarepublica.cash"),
+        mgr.send_input(udid, {"type": "axPress", "label": "Confirm"}),
+    ):
+        try:
+            await coro
+            raise AssertionError("expected 403 blocked_bundle")
+        except mod.BridgeError as exc:
+            assert exc.status == 403 and exc.code == "blocked_bundle", (exc.status, exc.code)
+
+asyncio.run(run_async())
+print("OK")
+"#;
+
+    let mut cmd = tokio::process::Command::new(python);
+    cmd.args(["-c", harness, script_path.to_str().unwrap()])
+        .stdin(std::process::Stdio::null());
+    let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
+        .await
+        .expect("run python ax highlight + ax_press + opt-in sensitive blocking test");
+    assert!(
+        output.status.success(),
+        "python test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
+}
+
+#[tokio::test]
+async fn bridge_script_stream_disconnect_multi_viewer_and_rtcp_unittest() {
+    let Some(python) = find_python310_for_test().await else {
+        return;
+    };
+    let test_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/physical_ios/test_bridge_script_stream.py");
+    let mut cmd = tokio::process::Command::new(python);
+    cmd.args(["-B", test_path.to_str().unwrap(), "-v"])
+        .stdin(std::process::Stdio::null());
+    let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
+        .await
+        .expect("run python stream hardening unittest");
+    assert!(
+        output.status.success(),
+        "test_bridge_script_stream.py failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+#[tokio::test]
+async fn open_stream_viewer_serializes_concurrent_calls_and_aborts_on_concurrent_pause() {
+    let backend = FakePhysicalIosBackend::new();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut s = backend.state.lock().unwrap();
+        s.stream_ws_entered = Some(entered.clone());
+        s.stream_ws_release = Some(release.clone());
+    }
+    let service = Arc::new(PhysicalIosService::new(backend.clone()));
+
+    // Spawn two concurrent open_stream_viewer calls for the same UDID.
+    let s1 = service.clone();
+    let t1 = tokio::spawn(async move { s1.open_stream_viewer(UDID).await });
+    entered.notified().await;
+
+    let s2 = service.clone();
+    let t2 = tokio::spawn(async move { s2.open_stream_viewer(UDID).await });
+    // Give t2 plenty of scheduling turns to race into stream_ws_endpoint if unserialized.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(
+        backend.state.lock().unwrap().stream_ws_max_concurrent,
+        1,
+        "concurrent open_stream_viewer calls for the same UDID must be serialized"
+    );
+
+    // Release first, then release second once it enters.
+    release.notify_one();
+    let (_ep1, g1) = t1.await.unwrap().unwrap();
+    entered.notified().await;
+    release.notify_one();
+    let (_ep2, g2) = t2.await.unwrap().unwrap();
+    drop(g1);
+    drop(g2);
+
+    // Now verify concurrent pause aborts an in-flight open_stream_viewer cleanly.
+    let s3 = service.clone();
+    let t3 = tokio::spawn(async move { s3.open_stream_viewer(UDID).await });
+    entered.notified().await;
+
+    let s_pause = service.clone();
+    let pause_task = tokio::spawn(async move { s_pause.pause(UDID).await });
+    while !service.device_policy(UDID).paused {
+        tokio::task::yield_now().await;
+    }
+    release.notify_one();
+
+    let res = t3.await.unwrap();
+    assert!(
+        matches!(res, Err(PhysicalIosError::DevicePaused)),
+        "expected DevicePaused when paused mid-open_stream_viewer"
+    );
+    pause_task.await.unwrap().unwrap();
+    assert_eq!(service.active_viewers_for_test(UDID), 0);
+}
+
+#[test]
+fn sidecar_wifi_hosts_bounded_and_poison_resilient() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = SidecarBackend::new(SidecarConfig {
+        data_dir: dir.path().to_path_buf(),
+        install_mjpeg_fallback: false,
+        python_override: None,
+        script_override: None,
+        extra_env: vec![],
+    })
+    .unwrap();
+
+    // Insert beyond cap (256) and verify map stays strictly bounded while retaining newest entries.
+    for i in 0..300usize {
+        let udid = format!("00008140-{i:016X}");
+        let host = format!("192.168.{}.{}", (i / 250) + 1, (i % 250) + 1);
+        backend.set_wifi_host_for_test(&udid, &host);
+    }
+    assert!(
+        backend.wifi_hosts_len_for_test() <= 256,
+        "wifi_hosts must be bounded to <= 256 entries, got {}",
+        backend.wifi_hosts_len_for_test()
+    );
+    assert_eq!(
+        backend.get_wifi_host_for_test(&format!("00008140-{:016X}", 299)),
+        Some(format!("192.168.{}.{}", (299 / 250) + 1, (299 % 250) + 1))
+    );
+    assert_eq!(
+        backend.get_wifi_host_for_test(&format!("00008140-{:016X}", 0)),
+        None,
+        "oldest entry must be evicted when capacity is exceeded"
+    );
+
+    // Poisoning the mutex must NOT panic subsequent reads or writes.
+    backend.poison_wifi_hosts_for_test();
+    backend.set_wifi_host_for_test(UDID, "192.168.1.77");
+    assert_eq!(
+        backend.get_wifi_host_for_test(UDID),
+        Some("192.168.1.77".to_string())
+    );
+}
+
+#[tokio::test]
+async fn sidecar_install_command_timeout_kills_hung_child() {
+    let Some(python) = find_python310_for_test().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let ready_file = dir.path().join("child.ready");
+    let backend = SidecarBackend::new(SidecarConfig {
+        data_dir: dir.path().to_path_buf(),
+        install_mjpeg_fallback: false,
+        python_override: None,
+        script_override: None,
+        extra_env: vec![],
+    })
+    .unwrap();
+
+    let mut cmd = tokio::process::Command::new(python);
+    cmd.args([
+        "-c",
+        "import pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text('ok'); time.sleep(60)",
+        ready_file.to_str().unwrap(),
+    ]);
+    // Ready-file gate ensures the fake child has started before the 150 ms deadline arms.
+    let res = tokio::time::timeout(
+        Duration::from_secs(12),
+        backend.run_install_cmd_for_test(&mut cmd, Duration::from_millis(150), Some(&ready_file)),
+    )
+    .await
+    .expect("sidecar install command must time out cleanly instead of hanging");
+    assert!(
+        ready_file.exists(),
+        "fake child must have started before deadline fired"
+    );
+    assert_eq!(res.unwrap_err(), PhysicalIosError::Timeout);
+    assert_eq!(
+        backend.starting_children_len_for_test(),
+        0,
+        "timed-out installer child must be killed and reaped"
+    );
+
+    // Verify fast-succeeding install commands still complete cleanly under timeout.
+    let mut ok_cmd = tokio::process::Command::new(python);
+    ok_cmd.args(["-c", "import sys; sys.exit(0)"]);
+    let status = backend
+        .run_install_cmd_for_test(&mut ok_cmd, Duration::from_secs(10), None)
+        .await
+        .expect("fast command should succeed");
+    assert!(status.success());
+    assert_eq!(backend.starting_children_len_for_test(), 0);
 }

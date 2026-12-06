@@ -31,7 +31,11 @@ import {
   type BundleSnapshot,
   type ValidateFeedUrlOptions,
 } from "./updateIntegrity.ts";
-export { validateFeedUrl, type ValidateFeedUrlOptions } from "./updateIntegrity.ts";
+export {
+  MAX_UPDATE_MANIFEST_BYTES,
+  validateFeedUrl,
+  type ValidateFeedUrlOptions,
+} from "./updateIntegrity.ts";
 import type {
   DownloadedUpdateInfo,
   UpdateInfo,

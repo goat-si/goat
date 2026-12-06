@@ -23,8 +23,8 @@ import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environm
 import { cardShell } from "../goat2/sidebar/cardShell";
 import { cardNeedsYouCount } from "../../../requests/needsYouCount.ts";
 import { threadKey } from "../../../host/threadIdentity.ts";
-import { inboxSourceAtom, type Goat2InboxThread } from "../goat2/inbox/source";
-import { goat2InboxFeed, inboxDockRequests } from "../goat2/inbox/feed";
+import { inboxSourceAtom } from "../goat2/inbox/source";
+import { goat2InboxFeed, inboxHasHostThread, inboxPendingRequestsForThread } from "../goat2/inbox/feed";
 
 const entry: ConnectionCatalogEntry = {
   target: { _tag: "PrimaryConnectionTarget", label: GOAT2_ENVIRONMENT_LABEL },
@@ -68,24 +68,13 @@ const threadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> 
   return shells;
 });
 
-// One v1 request list per loaded thread object, so an unchanged thread keeps its list (and v1's items keep theirs).
-const pendingByThread = new WeakMap<Goat2InboxThread, PendingThreadRequests>();
 const pendingFamily = Atom.family((threadId: string) =>
-  Atom.make((get): PendingThreadRequests | null => {
-    const thread = get(inboxSourceAtom).threads[threadId];
-    if (!thread) return null;
-    let pending = pendingByThread.get(thread);
-    if (!pending) {
-      const dock = inboxDockRequests(thread);
-      pending = { approvals: dock.approvals, userInputs: dock.userInputs };
-      pendingByThread.set(thread, pending);
-    }
-    return pending;
-  }),
+  Atom.make((get): PendingThreadRequests | null => inboxPendingRequestsForThread(get(inboxSourceAtom), threadId)),
 );
 const statusFamily = Atom.family((threadId: string) =>
   Atom.make((get): EnvironmentThreadStatus => {
     const source = get(inboxSourceAtom);
+    if (inboxHasHostThread(source, threadId)) return "live";
     if (!source.cards[threadId]) return "deleted";
     const thread = source.threads[threadId];
     if (thread) return thread.caughtUp ? "live" : "synchronizing";

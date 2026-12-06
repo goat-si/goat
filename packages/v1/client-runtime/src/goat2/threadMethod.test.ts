@@ -2476,6 +2476,63 @@ describe("subscribeGoat2Thread provider switch lock on resume", () => {
     });
   });
 
+  it("routes goat2.goalControl to non-chat goal_control wire command for resume, pause, and clear", async () => {
+    const methods = registerGoat2Methods();
+    const goalControl = methods["goat2.goalControl"];
+    expect(goalControl).toBeDefined();
+
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "goal_control") {
+          if (frame.action === "clear") {
+            return {
+              type: "command_result",
+              ok: true,
+              value: { threadId: frame.threadId, goalControl: { cleared: true } },
+            };
+          }
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              threadId: frame.threadId,
+              goalControl: {
+                goal: {
+                  objective: "Ship 1-click goal controls",
+                  status: frame.action === "pause" ? "paused" : "active",
+                },
+                cleared: false,
+              },
+            },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+    });
+
+    const [paused, resumed, cleared] = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const p = yield* goalControl!(wire, { threadId: "t-1", action: "pause" });
+          const r = yield* goalControl!(wire, { threadId: "t-1", action: "resume" });
+          const c = yield* goalControl!(wire, { threadId: "t-1", action: "clear" });
+          return [p, r, c] as const;
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+
+    expect(paused).toMatchObject({ cleared: false, goal: { status: "paused" } });
+    expect(resumed).toMatchObject({ cleared: false, goal: { status: "active" } });
+    expect(cleared).toEqual({ cleared: true });
+
+    const sentGoalControls = host.sent.filter((f) => f.type === "goal_control");
+    expect(sentGoalControls).toHaveLength(3);
+    expect(sentGoalControls.map((f) => f.action)).toEqual(["pause", "resume", "clear"]);
+    // Never sends a chat message (send_input).
+    expect(host.sent.some((f) => f.type === "send_input")).toBe(false);
+  });
+
   it("emits live screen_cell completions in log-seq order (even with host ordinal 0) and registers screen_cell image attachment threads across live and resumed streams", async () => {
     const cursorStore = createGoat2ThreadCursorStore();
     const host1 = makeHostDouble({

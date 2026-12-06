@@ -24,6 +24,9 @@ pub const DEFAULT_MAX_ATTEMPTS: u32 = 5;
 pub const DEFAULT_BASE_BACKOFF_MS: u64 = 1_000;
 /// Default exponential retry backoff cap (60 seconds).
 pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
+/// Default retention window for terminal outbox rows (`delivered`, `failed`, `dead_letter`,
+/// `ambiguous`): 7 days in milliseconds.
+pub const SLACK_OUTBOX_TERMINAL_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Retry and backoff policy for [`SlackOutboxLedger`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,14 +143,35 @@ impl SlackOutboxLedger {
         self.writes_since_maintenance.store(0, Ordering::Relaxed);
     }
 
-    fn maybe_maintain_locked(&self, conn: &Connection) {
+    fn maybe_maintain_locked(&self, conn: &Connection, now_ms: Option<u64>) {
         let prev = self
             .writes_since_maintenance
             .fetch_add(1, Ordering::Relaxed);
         if prev + 1 >= super::SLACK_MAINTENANCE_WRITE_INTERVAL {
+            if let Some(cutoff) =
+                now_ms.and_then(|n| n.checked_sub(SLACK_OUTBOX_TERMINAL_RETENTION_MS))
+            {
+                let _ = prune_terminal_locked(conn, cutoff);
+            }
             super::maintain_sqlite(conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, false);
             self.writes_since_maintenance.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// Deletes terminal outbox rows (`delivered`, `failed`, `dead_letter`, `ambiguous`) whose
+    /// `updated_at_ms <= older_than_ms` while preserving active (`pending`, `in_flight`) rows.
+    /// Returns the number of rows deleted.
+    pub fn prune_terminal(&self, older_than_ms: u64) -> Result<usize, OutboxError> {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let removed = prune_terminal_locked(&conn, older_than_ms)?;
+        if removed > 0 {
+            super::maintain_sqlite(&conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, false);
+            self.writes_since_maintenance.store(0, Ordering::Relaxed);
+        }
+        Ok(removed)
     }
 
     /// Returns the highest persisted lease fence across all Slack connections (`0` when empty).
@@ -183,7 +207,7 @@ impl SlackOutboxLedger {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_and_advance_fence(&tx, connection_id, lease_seq)?;
         tx.commit()?;
-        self.maybe_maintain_locked(&conn);
+        self.maybe_maintain_locked(&conn, None);
         Ok(())
     }
 
@@ -261,7 +285,7 @@ impl SlackOutboxLedger {
             slack_message_ts: None,
         };
         tx.commit()?;
-        self.maybe_maintain_locked(&conn);
+        self.maybe_maintain_locked(&conn, Some(now_ms));
         Ok(OutboxEnqueueOutcome {
             entry,
             created: true,
@@ -321,7 +345,7 @@ impl SlackOutboxLedger {
         }
         tx.commit()?;
         if !claimed.is_empty() {
-            self.maybe_maintain_locked(&conn);
+            self.maybe_maintain_locked(&conn, Some(now_ms));
         }
         Ok(claimed)
     }
@@ -361,7 +385,7 @@ impl SlackOutboxLedger {
         let updated =
             fetch_by_id(&tx, outbox_id)?.ok_or_else(|| OutboxError::NotFound(outbox_id.into()))?;
         tx.commit()?;
-        self.maybe_maintain_locked(&conn);
+        self.maybe_maintain_locked(&conn, Some(now_ms));
         Ok(updated)
     }
 
@@ -422,7 +446,7 @@ impl SlackOutboxLedger {
         let updated =
             fetch_by_id(&tx, outbox_id)?.ok_or_else(|| OutboxError::NotFound(outbox_id.into()))?;
         tx.commit()?;
-        self.maybe_maintain_locked(&conn);
+        self.maybe_maintain_locked(&conn, Some(now_ms));
         Ok(updated)
     }
 
@@ -462,7 +486,7 @@ impl SlackOutboxLedger {
         let updated =
             fetch_by_id(&tx, outbox_id)?.ok_or_else(|| OutboxError::NotFound(outbox_id.into()))?;
         tx.commit()?;
-        self.maybe_maintain_locked(&conn);
+        self.maybe_maintain_locked(&conn, Some(now_ms));
         Ok(updated)
     }
 
@@ -502,7 +526,7 @@ impl SlackOutboxLedger {
         let updated =
             fetch_by_id(&tx, outbox_id)?.ok_or_else(|| OutboxError::NotFound(outbox_id.into()))?;
         tx.commit()?;
-        self.maybe_maintain_locked(&conn);
+        self.maybe_maintain_locked(&conn, Some(now_ms));
         Ok(updated)
     }
 
@@ -538,7 +562,7 @@ impl SlackOutboxLedger {
         )?;
         tx.commit()?;
         if changed > 0 {
-            self.maybe_maintain_locked(&conn);
+            self.maybe_maintain_locked(&conn, Some(now_ms));
         }
         Ok(changed)
     }
@@ -607,10 +631,21 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_slack_outbox_due
             ON slack_outbox (connection_id, status, next_attempt_at_ms);
+        CREATE INDEX IF NOT EXISTS idx_slack_outbox_terminal_updated
+            ON slack_outbox (status, updated_at_ms);
         CREATE TABLE IF NOT EXISTS slack_outbox_fences (
             connection_id TEXT PRIMARY KEY,
             highest_lease_seq INTEGER NOT NULL
         );",
+    )
+}
+
+fn prune_terminal_locked(conn: &Connection, older_than_ms: u64) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        "DELETE FROM slack_outbox
+         WHERE status IN ('delivered', 'failed', 'dead_letter', 'ambiguous')
+           AND updated_at_ms <= ?1",
+        params![u64_to_i64(older_than_ms)],
     )
 }
 

@@ -185,6 +185,46 @@ describe("assetUrl safety & minting", () => {
     expect(result?.url).toContain("/api/assets/remote");
     expect(workspaceAssetUrl).toHaveBeenCalledWith("/repo", "image.png", { threadId: "t-remote", machine });
   });
+
+  it("BD-217: mints local media-file outside current thread cwd against another registered local workspace root", async () => {
+    const workspaceAssetUrl = vi.fn(async (cwd: string, relPath: string) => {
+      if (cwd === "/workspace/notes" && relPath === "captures/shot.png") {
+        return {
+          ok: true,
+          value: { assetUrl: { relativeUrl: "/api/assets/cross-project", expiresAt: 9_999_999 } },
+        };
+      }
+      return { ok: false, code: "not_found" };
+    });
+    const client = {
+      getSnapshot: () => ({
+        state: {
+          cards: {
+            "t-goat": { id: "t-goat", engine: { cwd: "/workspace/app" } },
+            "t-notes": { id: "t-notes", engine: { cwd: "/workspace/notes" } },
+          },
+        },
+      }),
+      workspaceAssetUrl,
+    } as unknown as HostClient;
+
+    const result = await mintAssetResourceUrl(
+      client,
+      {
+        _tag: "media-file",
+        threadId: "t-goat" as never,
+        path: "/workspace/notes/captures/shot.png",
+      },
+      { threadId: "t-goat", cwd: "/workspace/app" },
+    );
+
+    expect(result?.url).toContain("/api/assets/cross-project");
+    expect(workspaceAssetUrl).toHaveBeenCalledWith(
+      "/workspace/notes",
+      "captures/shot.png",
+      undefined,
+    );
+  });
 });
 
 describe("ChatMarkdownDirectMedia & ExpandedImageDialog", () => {

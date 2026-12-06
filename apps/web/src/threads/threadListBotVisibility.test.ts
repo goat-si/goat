@@ -55,7 +55,15 @@ describe("Threads list and a bot's child threads (S2c-web, D5)", () => {
     expect(Object.keys(listCardsOf(family, ui, new Set())).sort()).toEqual(["t-coding-done", "t-coding-done-sub", "t-user", "t-user-child"]);
   });
 
-  it("lists every one of them when this device shows bot conversations", () => {
-    expect(Object.keys(listCardsOf(family, ui, new Set(), true)).sort()).toEqual(Object.keys(family).sort());
+  it("lists every one of them when this device shows bot conversations, except what the fold shows", () => {
+    // The fold still draws running coding work, so the list leaves it (and its subagents) to the fold: never in both.
+    const inFold = new Set(["t-coding-live", "t-coding-live-sub"]);
+    expect(Object.keys(listCardsOf(family, ui, new Set(), true)).sort()).toEqual(Object.keys(family).filter((k) => !inFold.has(k)).sort());
+    // A thread the fold holds between two turns stays with the fold too.
+    const held = { ...family, "t-coding-done": card("t-coding-done", "user", { botWorkKind: "coding", launchedBy: launchedBy("t-bot") }) };
+    const shown = Object.keys(listCardsOf(held, ui, new Set(), true, held, new Set(["t-coding-done"])));
+    expect(shown).not.toContain("t-coding-done");
+    expect(shown).not.toContain("t-coding-done-sub");
+    expect(shown).toContain("t-coding-live");
   });
 });

@@ -318,6 +318,23 @@ export async function mintAssetResourceUrl(
     if (resource.hostOnly || !scope.threadId?.trim()) return null;
     const absPath = resolveSafeAbsoluteMediaPath(resource.path);
     if (!absPath) return null;
+    // BD-217: If an absolute local image/media path lies inside another registered local project/workspace
+    // root (outside the current thread's cwd), mint it against that matching workspace root first.
+    if (!card?.machine) {
+      const candidateRoots = new Set<string>();
+      for (const other of Object.values(cards)) {
+        if (other.machine) continue;
+        const otherCwd = effectiveThreadCwd(other);
+        if (otherCwd) candidateRoots.add(otherCwd);
+      }
+      const bestRoot = [...candidateRoots]
+        .filter((root) => root !== cwd && resolveSafeWorkspaceRelativePath(absPath, root) !== null)
+        .sort((a, b) => b.length - a.length)[0];
+      if (bestRoot) {
+        const crossProject = await mintWorkspaceAssetUrl(client, bestRoot, absPath);
+        if (crossProject) return crossProject;
+      }
+    }
     const result = await client.workspaceAssetUrl(cwd, absPath, scope);
     if (!result.ok) return null;
     const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;

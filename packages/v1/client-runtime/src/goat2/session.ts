@@ -59,9 +59,12 @@ import {
 import { registerGoat2BotMethods } from "./botMethods.ts";
 import { registerGoat2BotChannelMethods } from "./botChannelMethods.ts";
 import { registerGoat2BotModelPolicyMethods } from "./botModelPolicyMethods.ts";
+import { readGoat2ComputerUseHistory } from "./computerUseHistoryMethod.ts";
+import { bindGoat2DeviceHttpContext, registerGoat2DeviceMethods } from "./deviceMethods.ts";
 import { registerGoat2GitMethods } from "./gitMethods.ts";
 import { beginGitTextGeneration, clearGitTextGeneration, setGitTextGeneration } from "./gitTextGeneration.ts";
 import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
+import { registerGoat2LiveViewMethods } from "./liveViewMethods.ts";
 import { registerGoat2MediaMethods } from "./mediaMethods.ts";
 import { registerGoat2MemoryMethods } from "./memoryMethods.ts";
 import { registerGoat2PrMethods } from "./prMethods.ts";
@@ -82,7 +85,8 @@ import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { FleetInterestSession } from "./fleetInterest.ts";
 import { followGoat2Fleet } from "./fleetFeed.ts";
 import { reconcileGoat2PhoneScopes } from "./phonePolicy.ts";
-import type { HostFrame } from "./frames.ts";
+import { wireThread } from "./remoteThreadIdentity.ts";
+import type { CommandBody, HostFrame } from "./frames.ts";
 import {
   makeGoat2Wire,
   Goat2CommandError,
@@ -269,10 +273,25 @@ export function setGoat2MachineInterest(wire: Wire, input: SetGoat2MachineIntere
 export interface StopGoat2ComputerUseInput {
   readonly reason?: string;
   readonly clientRequestId?: string;
+  readonly threadId?: string;
+  readonly machine?: MachineRef;
 }
 
 export interface ResumeGoat2ComputerUseInput {
   readonly clientRequestId?: string;
+  readonly threadId?: string;
+  readonly machine?: MachineRef;
+}
+
+function resolveComputerUseMachine(
+  wire: Wire,
+  input: { readonly threadId?: string; readonly machine?: MachineRef },
+): MachineRef | undefined {
+  if (input.machine !== undefined) return input.machine;
+  if (typeof input.threadId === "string" && input.threadId.length > 0) {
+    return wireThread(input.threadId, wire).machine;
+  }
+  return undefined;
 }
 
 export function stopGoat2ComputerUse(wire: Wire, input: StopGoat2ComputerUseInput = {}) {
@@ -280,18 +299,24 @@ export function stopGoat2ComputerUse(wire: Wire, input: StopGoat2ComputerUseInpu
     typeof input.reason === "string" && input.reason.trim().length > 0
       ? input.reason.trim()
       : undefined;
+  const machine = resolveComputerUseMachine(wire, input);
   return wire.command(
     {
       type: "stop_computer_use",
       ...(reason !== undefined ? { reason } : {}),
-    },
+      ...(machine !== undefined ? { machine } : {}),
+    } as CommandBody,
     input.clientRequestId !== undefined ? { clientRequestId: input.clientRequestId } : undefined,
   );
 }
 
 export function resumeGoat2ComputerUse(wire: Wire, input: ResumeGoat2ComputerUseInput = {}) {
+  const machine = resolveComputerUseMachine(wire, input);
   return wire.command(
-    { type: "resume_computer_use" },
+    {
+      type: "resume_computer_use",
+      ...(machine !== undefined ? { machine } : {}),
+    } as CommandBody,
     input.clientRequestId !== undefined ? { clientRequestId: input.clientRequestId } : undefined,
   );
 }
@@ -680,6 +705,8 @@ export const registerGoat2ComputerUseMethods = () => ({
     resumeGoat2ComputerUse(wire, (input ?? {}) as ResumeGoat2ComputerUseInput),
   [WS_METHODS.serverCheckComputerUse]: (wire: Wire) => checkGoat2ComputerUse(wire),
   [WS_METHODS.computerUseApps]: (wire: Wire) => listGoat2ComputerUseApps(wire),
+  [WS_METHODS.computerUseHistory]: (wire: Wire, input: unknown) =>
+    readGoat2ComputerUseHistory(wire, input),
   [WS_METHODS.computerUseStatusChanges]: (wire: Wire) =>
     Stream.suspend(() => {
       let revision = 0;
@@ -727,6 +754,8 @@ export const goat2Methods: Record<
   registerGoat2Methods(),
   registerGoat2MachineMethods(),
   registerGoat2ComputerUseMethods(),
+  registerGoat2DeviceMethods(),
+  registerGoat2LiveViewMethods(),
   registerGoat2SkillsMethods(),
   registerGoat2MemoryLibraryMethods(),
   registerGoat2UsageMethods(),
@@ -772,6 +801,10 @@ export const makeGoat2RpcSession = (
       ...(newId ? { newId } : {}),
       ...(options.silenceTimeoutMs === undefined ? {} : { silenceTimeoutMs: options.silenceTimeoutMs }),
       hostNodeId: target.nodeId,
+    });
+    bindGoat2DeviceHttpContext(wire, {
+      httpBaseUrl: connection.httpBaseUrl,
+      httpAuthorization: connection.httpAuthorization,
     });
     const penSocket = socket as Goat2PenSocketLike;
     const mapError = (error: { code?: number; reason?: string; message?: string }) => {
@@ -986,6 +1019,16 @@ export const makeGoat2RpcSession = (
             yield* write(() =>
               service.noteMachineSession(target.nodeId, target.phoneKeyRef, h.phoneId),
             );
+            const notePushTarget = service.notePushTarget;
+            if (notePushTarget !== undefined) {
+              yield* Effect.tryPromise(() =>
+                notePushTarget(h.environmentId, target.phoneKeyRef, h.push ?? null),
+              ).pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("Could not hand the machine's push target over", cause),
+                ),
+              );
+            }
           }),
         ),
         Effect.catch(() => Effect.void),

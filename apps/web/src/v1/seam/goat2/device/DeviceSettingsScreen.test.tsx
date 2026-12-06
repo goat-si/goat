@@ -369,4 +369,69 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
     expect(remoteContainer.querySelector("[data-physical-devices-list]")).toBeNull();
     expect(physicalFetches).toBe(0);
   });
+
+  it("renders opt-in Block sensitive apps toggle defaulting OFF and sends blockSensitiveApps via /api/device/configure", async () => {
+    let blockSensitiveApps = false;
+    const configureBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/device-hub/ticket")) {
+        return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
+      }
+      if (url.endsWith("/api/device/physical-ios/devices")) {
+        return Response.json({ devices: [] });
+      }
+      if (url.endsWith("/api/device/configure")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        configureBodies.push(body);
+        if (typeof body.blockSensitiveApps === "boolean") {
+          blockSensitiveApps = body.blockSensitiveApps;
+        }
+      }
+      return Response.json({
+        ...makeState({ agentAccessEnabled: true }),
+        blockSensitiveApps,
+      });
+    }) as typeof fetch;
+
+    const container = mountScreen();
+    const isSwitchDisabled = (el: HTMLElement) =>
+      el.hasAttribute("disabled") ||
+      el.getAttribute("aria-disabled") === "true" ||
+      el.hasAttribute("data-disabled");
+
+    const { row, toggle } = await vi.waitFor(() => {
+      const found = container.querySelector<HTMLElement>("#device-block-sensitive-apps");
+      expect(found).not.toBeNull();
+      const sw = found!.querySelector<HTMLElement>('[role="switch"]');
+      expect(sw).not.toBeNull();
+      expect(isSwitchDisabled(sw!)).toBe(false);
+      return { row: found!, toggle: sw! };
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(row.textContent).toContain("Allowed by default");
+    expect(row.textContent).toContain("Apps are allowed by default");
+
+    await act(async () => {
+      toggle.click();
+    });
+    await vi.waitFor(() => {
+      expect(configureBodies).toContainEqual({ blockSensitiveApps: true });
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(row.textContent).toContain("Blocking enabled");
+    });
+
+    // Read-only scope disables the opt-in switch even after state loads.
+    cleanup?.();
+    cleanup = null;
+    grantSettings = false;
+    const readOnlyContainer = mountScreen();
+    const disabledSwitch = await vi.waitFor(() => {
+      expect(readOnlyContainer.textContent).toContain("Blocking enabled");
+      const found = readOnlyContainer.querySelector<HTMLElement>('#device-block-sensitive-apps [role="switch"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(isSwitchDisabled(disabledSwitch)).toBe(true);
+  });
 });

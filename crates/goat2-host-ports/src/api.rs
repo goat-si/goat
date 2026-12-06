@@ -662,6 +662,36 @@ pub trait WsHost: Send + Sync + 'static {
             "Remote branch listing is not available on this host",
         ))
     }
+    /// Current Remote MCP Connect status, settings, tunnel state, and active grant metadata.
+    async fn remote_mcp_status(&self) -> Result<serde_json::Value, RemoteMcpHttpError> {
+        Err(RemoteMcpHttpError::not_supported())
+    }
+    /// Update opt-in Remote MCP settings (`enabled`, `defaultScope`, `gatewayUrl`) and reconcile
+    /// the outbound WebSocket tunnel immediately.
+    async fn remote_mcp_update_settings(
+        &self,
+        _body: serde_json::Value,
+    ) -> Result<serde_json::Value, RemoteMcpHttpError> {
+        Err(RemoteMcpHttpError::not_supported())
+    }
+    /// Mint a new Remote MCP grant via `auth.trygoat.ai` and return `{ grant, token }` once.
+    async fn remote_mcp_create_grant(
+        &self,
+        _body: serde_json::Value,
+    ) -> Result<serde_json::Value, RemoteMcpHttpError> {
+        Err(RemoteMcpHttpError::not_supported())
+    }
+    /// Revoke a single Remote MCP grant via `auth.trygoat.ai`.
+    async fn remote_mcp_revoke_grant(
+        &self,
+        _grant_id: &str,
+    ) -> Result<serde_json::Value, RemoteMcpHttpError> {
+        Err(RemoteMcpHttpError::not_supported())
+    }
+    /// Revoke all Remote MCP grants for this host and immediately tear down any active tunnel.
+    async fn remote_mcp_revoke_all(&self) -> Result<serde_json::Value, RemoteMcpHttpError> {
+        Err(RemoteMcpHttpError::not_supported())
+    }
 }
 /// `html.render` / `html_render` (Part 12 Visualize, Clean-Slate):
 /// exactly one of `html` (fragment <= 256 KiB) and `path` (full-access threads only).
@@ -918,6 +948,66 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "the reply inbox is not available on this host",
+            false,
+        )
+    }
+    async fn mailbox_register(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::MailboxRegisterArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "external mailboxes are not available on this host",
+            false,
+        )
+    }
+    async fn mailbox_send(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::MailboxSendArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "external mailboxes are not available on this host",
+            false,
+        )
+    }
+    async fn mailbox_read(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::MailboxReadArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "external mailboxes are not available on this host",
+            false,
+        )
+    }
+    async fn mailbox_wait(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::MailboxWaitArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "external mailboxes are not available on this host",
+            false,
+        )
+    }
+    async fn mailbox_close(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::MailboxCloseArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "external mailboxes are not available on this host",
             false,
         )
     }

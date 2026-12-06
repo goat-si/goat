@@ -89,3 +89,28 @@ test("byte limits and non-image MIME prevent native decoding", async () => {
   assert.equal((await f.run(`data:text/plain;base64,${png.toString("base64")}`)).kind, "none");
   assert.equal(f.counts().nativeCalls, 0);
 });
+
+test("returns none without throwing when webContents is destroyed between favicon candidates", async () => {
+  let destroyed = false;
+  const session = {
+    isPersistent: () => false,
+    fetch: async () => {
+      destroyed = true;
+      return new Response(null, { status: 404 });
+    },
+  };
+  const webContents = {
+    isDestroyed: () => destroyed,
+    get session() {
+      if (destroyed) throw new TypeError("Object has been destroyed");
+      return session;
+    },
+  } as unknown as Electron.WebContents;
+  const result = await captureFavicon({
+    webContents,
+    pageUrl: "https://page.example/",
+    candidates: ["https://icons.example/missing-1.png", "https://icons.example/missing-2.png"],
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(result, { kind: "none" });
+});

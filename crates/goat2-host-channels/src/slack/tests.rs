@@ -2161,3 +2161,289 @@ fn slack_state_sqlite_migrates_legacy_auto_vacuum_none_to_incremental_and_preser
     assert_eq!(conns.len(), 1);
     assert_eq!(conns[0].connection_id, "conn-legacy");
 }
+
+#[test]
+fn slack_store_periodic_maintenance_prunes_expired_dedup_link_codes_and_old_terminal_outbox() {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("slack");
+    let secrets_dir = dir.path().join("secrets");
+    let db_path = state_dir.join("state.sqlite");
+    let backend = Arc::new(InMemoryControlLeaseBackend::new());
+    let mgr = SlackChannelManager::open_at(&state_dir, &secrets_dir, backend).unwrap();
+
+    configure_ready_connection(&mgr, "slack-maint", None);
+    let started = mgr.start_connection("slack-maint", "mac-1", T0).unwrap();
+    let lease_seq = started.lease.as_ref().unwrap().lease_seq;
+
+    let t_future = T0 + 8 * DAY_MS;
+
+    // 1. Dedup keys: one expired (at T0, TTL 24h) and one live (at t_future).
+    mgr.dedup()
+        .check_and_record("slack-maint", Some("Ev_EXPIRED"), None, T0)
+        .unwrap();
+    mgr.dedup()
+        .check_and_record("slack-maint", Some("Ev_LIVE"), None, t_future)
+        .unwrap();
+
+    // 2. Link codes: one expired (at T0, TTL 60s) and one live (at t_future, TTL 60s).
+    mgr.issue_link_code("slack-maint", "acct-old", T0, 60_000)
+        .unwrap();
+    let live_code = mgr
+        .issue_link_code("slack-maint", "acct-live", t_future, 60_000)
+        .unwrap();
+    // Re-insert an expired link code directly because issue_link_code prunes on insert.
+    {
+        let raw = rusqlite::Connection::open(&db_path).unwrap();
+        raw.execute(
+            "INSERT INTO slack_link_codes (
+                code_hash, connection_id, goat_account_id, runtime_mode_ceiling,
+                created_at_ms, expires_at_ms, consumed_at_ms
+             ) VALUES ('deadbeef_expired_hash', 'slack-maint', 'acct-old', 'approval-required', ?1, ?2, NULL)",
+            rusqlite::params![T0 as i64, (T0 + 60_000) as i64],
+        )
+        .unwrap();
+    }
+
+    let addr = goat2_contracts::ReplyAddress {
+        channel_id: "C_MAINT".into(),
+        thread_ts: Some("1700000000.000100".into()),
+        team_id: Some("T_TEST".into()),
+        reply_broadcast: false,
+    };
+
+    // 3. Outbox rows:
+    // - old delivered, old dead_letter, old ambiguous (all at T0 -> >7d old at t_future)
+    // - old pending (at T0 -> MUST BE RETAINED even if >7d old)
+    // - recent delivered (at t_future - 10_000 -> MUST BE RETAINED)
+    let old_delivered = mgr
+        .outbox()
+        .enqueue(
+            OutboxEnqueueRequest {
+                connection_id: "slack-maint".into(),
+                idempotency_key: "k-old-delivered".into(),
+                lease_seq,
+                reply_address: addr.clone(),
+                text: "old delivered".into(),
+                max_attempts: None,
+            },
+            T0,
+        )
+        .unwrap()
+        .entry;
+    mgr.outbox()
+        .claim_due("slack-maint", lease_seq, T0, 1)
+        .unwrap();
+    mgr.outbox()
+        .mark_delivered(&old_delivered.outbox_id, lease_seq, "1700000000.0001", T0)
+        .unwrap();
+
+    let old_dead = mgr
+        .outbox()
+        .enqueue(
+            OutboxEnqueueRequest {
+                connection_id: "slack-maint".into(),
+                idempotency_key: "k-old-dead".into(),
+                lease_seq,
+                reply_address: addr.clone(),
+                text: "old dead".into(),
+                max_attempts: Some(1),
+            },
+            T0,
+        )
+        .unwrap()
+        .entry;
+    mgr.outbox()
+        .claim_due("slack-maint", lease_seq, T0, 1)
+        .unwrap();
+    let dead_entry = mgr
+        .outbox()
+        .mark_retryable_failure(
+            &old_dead.outbox_id,
+            lease_seq,
+            "rate_limited",
+            None,
+            &[],
+            T0,
+        )
+        .unwrap();
+    assert_eq!(dead_entry.status, SlackOutboxStatus::DeadLetter);
+
+    let old_failed = mgr
+        .outbox()
+        .enqueue(
+            OutboxEnqueueRequest {
+                connection_id: "slack-maint".into(),
+                idempotency_key: "k-old-failed".into(),
+                lease_seq,
+                reply_address: addr.clone(),
+                text: "old failed".into(),
+                max_attempts: None,
+            },
+            T0,
+        )
+        .unwrap()
+        .entry;
+    mgr.outbox()
+        .claim_due("slack-maint", lease_seq, T0, 1)
+        .unwrap();
+    let failed_entry = mgr
+        .outbox()
+        .mark_permanent_failure(
+            &old_failed.outbox_id,
+            lease_seq,
+            "channel_not_found",
+            &[],
+            T0,
+        )
+        .unwrap();
+    assert_eq!(failed_entry.status, SlackOutboxStatus::Failed);
+
+    let old_ambig = mgr
+        .outbox()
+        .enqueue(
+            OutboxEnqueueRequest {
+                connection_id: "slack-maint".into(),
+                idempotency_key: "k-old-ambig".into(),
+                lease_seq,
+                reply_address: addr.clone(),
+                text: "old ambig".into(),
+                max_attempts: None,
+            },
+            T0,
+        )
+        .unwrap()
+        .entry;
+    mgr.outbox()
+        .claim_due("slack-maint", lease_seq, T0, 1)
+        .unwrap();
+    mgr.outbox()
+        .mark_ambiguous(&old_ambig.outbox_id, lease_seq, "timeout", &[], T0)
+        .unwrap();
+
+    let recent_delivered = mgr
+        .outbox()
+        .enqueue(
+            OutboxEnqueueRequest {
+                connection_id: "slack-maint".into(),
+                idempotency_key: "k-recent-delivered".into(),
+                lease_seq,
+                reply_address: addr.clone(),
+                text: "recent delivered".into(),
+                max_attempts: None,
+            },
+            t_future - 10_000,
+        )
+        .unwrap()
+        .entry;
+    mgr.outbox()
+        .claim_due("slack-maint", lease_seq, t_future - 10_000, 1)
+        .unwrap();
+    mgr.outbox()
+        .mark_delivered(
+            &recent_delivered.outbox_id,
+            lease_seq,
+            "1700000000.0002",
+            t_future - 10_000,
+        )
+        .unwrap();
+
+    let old_pending = mgr
+        .outbox()
+        .enqueue(
+            OutboxEnqueueRequest {
+                connection_id: "slack-maint".into(),
+                idempotency_key: "k-old-pending".into(),
+                lease_seq,
+                reply_address: addr,
+                text: "still pending".into(),
+                max_attempts: None,
+            },
+            T0,
+        )
+        .unwrap()
+        .entry;
+
+    // Production heartbeat path: renew_lease at t_future (using a fresh lease acquired at t_future - 1_000).
+    let restarted = mgr
+        .start_connection("slack-maint", "mac-1", t_future - 1_000)
+        .unwrap();
+    let seq2 = restarted.lease.as_ref().unwrap().lease_seq;
+    let renewed = mgr
+        .renew_lease("slack-maint", "mac-1", seq2, t_future)
+        .unwrap();
+    assert!(matches!(renewed, SlackLeaseRenewOutcome::Renewed(_)));
+
+    // Verify expired rows were pruned and active/live rows were preserved.
+    let raw = rusqlite::Connection::open(&db_path).unwrap();
+    let dedup_total: i64 = raw
+        .query_row("SELECT COUNT(*) FROM slack_dedup_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(dedup_total, 1, "expired dedup key must be pruned");
+    assert_eq!(
+        mgr.dedup()
+            .check_duplicate("slack-maint", Some("Ev_LIVE"), None, None, t_future)
+            .unwrap(),
+        Some(DedupMatchKind::EventId)
+    );
+
+    let link_code_total: i64 = raw
+        .query_row("SELECT COUNT(*) FROM slack_link_codes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(link_code_total, 1, "expired link code must be pruned");
+    assert!(!live_code.code.is_empty());
+
+    let remaining = mgr.outbox().list_by_connection("slack-maint").unwrap();
+    let remaining_ids: Vec<&str> = remaining.iter().map(|e| e.outbox_id.as_str()).collect();
+    assert_eq!(
+        remaining.len(),
+        2,
+        "only old pending + recent delivered outbox rows should remain: {remaining_ids:?}"
+    );
+    assert!(remaining_ids.contains(&old_pending.outbox_id.as_str()));
+    assert!(remaining_ids.contains(&recent_delivered.outbox_id.as_str()));
+
+    // Verify prune_and_maintain directly reports exact counts and never prunes in_flight rows.
+    let in_flight_entry = mgr
+        .outbox()
+        .enqueue(
+            OutboxEnqueueRequest {
+                connection_id: "slack-maint".into(),
+                idempotency_key: "k-old-in-flight".into(),
+                lease_seq: seq2,
+                reply_address: goat2_contracts::ReplyAddress {
+                    channel_id: "C_MAINT".into(),
+                    thread_ts: Some("1700000000.000100".into()),
+                    team_id: Some("T_TEST".into()),
+                    reply_broadcast: false,
+                },
+                text: "in flight".into(),
+                max_attempts: None,
+            },
+            T0,
+        )
+        .unwrap()
+        .entry;
+    // Claim both old_pending and k-old-in-flight so k-old-in-flight is in_flight at T0.
+    let claimed = mgr.outbox().claim_due("slack-maint", seq2, T0, 10).unwrap();
+    assert!(
+        claimed
+            .iter()
+            .any(|e| e.outbox_id == in_flight_entry.outbox_id)
+    );
+    let report = mgr
+        .prune_and_maintain(t_future + 10 * DAY_MS, true)
+        .unwrap();
+    // recent_delivered is now >7d old so it is pruned; Ev_LIVE dedup + live_code are now expired.
+    assert_eq!(report.dedup_pruned, 1);
+    assert_eq!(report.link_codes_pruned, 1);
+    assert_eq!(report.outbox_pruned, 1);
+    assert_eq!(
+        mgr.outbox()
+            .get(&in_flight_entry.outbox_id)
+            .unwrap()
+            .expect("in_flight row must not be pruned")
+            .status,
+        SlackOutboxStatus::InFlight
+    );
+}

@@ -23,11 +23,12 @@ export function respond(options: {
   readonly psk: (payload: Record<string, unknown>) => Uint8Array | undefined;
   readonly random: Random;
   readonly payload2?: Uint8Array;
+  readonly proto?: string | undefined;
 }): ResponderAnswer {
   const { kind, localStatic, message1 } = options;
   if (message1[0] !== kind) throw new PenError("kind-mismatch", "message 1 has another kind byte");
   const state = new SymmetricState(protocolName(kind));
-  state.mixHash(prologue(options.nodeId, kind));
+  state.mixHash(prologue(options.nodeId, kind, options.proto));
   state.mixHash(localStatic.publicKey);
   const body = message1.subarray(1);
   const remoteEphemeral = body.subarray(0, KEY_LENGTH);

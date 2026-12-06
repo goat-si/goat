@@ -338,3 +338,149 @@ fn a_lease_lost_mid_batch_leaves_unsent_replies_pending_for_the_next_holder() {
         .unwrap();
     assert_eq!(flushed.len(), 2);
 }
+
+#[test]
+fn permanent_delivery_error_code_redacts_dynamic_signing_secret_in_memory_and_sqlite() {
+    use std::sync::Arc;
+
+    use goat2_contracts::{BotId, SlackBotBinding, SlackChannelScope};
+
+    use super::config_store::SlackConfigStore;
+    use super::lease::InMemoryControlLeaseBackend;
+    use super::tests_support::fake_token;
+    use super::{SlackChannelManager, SlackConfigureRequest, SlackCredentialsUpdate};
+
+    let (dir, mgr) = new_test_manager();
+    let dynamic_signing_secret = ["sig", "vault", "9182736455", "leakcheck"].join("-");
+    let conn_id = "slack-redact-code";
+
+    mgr.configure_connection(
+        SlackConfigureRequest {
+            connection_id: conn_id.into(),
+            enabled: true,
+            credentials: Some(SlackCredentialsUpdate {
+                app_token: Some(fake_token(
+                    "xapp",
+                    "1-A0123456789-9999999999999-abcdef1234567890",
+                )),
+                bot_token: Some(fake_token(
+                    "xoxb",
+                    "123456789012-1234567890123-SecretBotTokenVal",
+                )),
+                signing_secret: Some(dynamic_signing_secret.clone()),
+                clear_credentials: false,
+            }),
+            team_id: Some("T01234567".into()),
+            bot_user_id: Some("U0BOT".into()),
+            auth_mode: None,
+            unlinked_runtime_mode_ceiling: None,
+            channel_scope: Some(SlackChannelScope::Listed),
+            allowed_channel_ids: Some(vec!["C01234567".into()]),
+            bot_bindings: Some(vec![SlackBotBinding {
+                channel_id: "C01234567".into(),
+                bot_id: BotId::from("bot-ops"),
+            }]),
+        },
+        T0,
+    )
+    .expect("configure connection");
+
+    let started = mgr.start_connection(conn_id, "mac-1", T0).unwrap();
+    let seq = started.lease.unwrap().lease_seq;
+    mgr.enqueue_reply(
+        conn_id,
+        "mac-1",
+        seq,
+        "reply-perm-redact",
+        sample_reply_address(),
+        "hello",
+        T0 + 1,
+    )
+    .unwrap();
+
+    let leaked_code = format!("invalid_auth:{dynamic_signing_secret}");
+    let leaked_message = format!("slack rejected request with {dynamic_signing_secret}");
+    let flushed = mgr
+        .flush_outbox(conn_id, "mac-1", seq, T0 + 2, 10, |_| {
+            SlackDeliveryResult::PermanentError {
+                code: leaked_code.clone(),
+                message: leaked_message.clone(),
+            }
+        })
+        .unwrap();
+    assert_eq!(flushed.len(), 1);
+    assert_eq!(flushed[0].status, SlackOutboxStatus::Failed);
+    let outbox_err = flushed[0].last_error.as_deref().unwrap_or_default();
+    assert!(
+        !outbox_err.contains(&dynamic_signing_secret),
+        "outbox last_error leaked signing secret: {outbox_err}"
+    );
+
+    let replacement = goat2_secret_redaction::replacement();
+
+    // 1. In-memory connection view must have signing_secret redacted from last_delivery_error.code.
+    let in_memory = mgr
+        .get_connection(conn_id, T0 + 3)
+        .unwrap()
+        .expect("connection exists");
+    let mem_code = in_memory
+        .last_delivery_error
+        .as_ref()
+        .expect("last_delivery_error recorded")
+        .code
+        .as_str();
+    assert!(
+        !mem_code.contains(&dynamic_signing_secret),
+        "in-memory last_delivery_error.code leaked signing secret: {mem_code}"
+    );
+    assert!(
+        mem_code.contains(replacement),
+        "in-memory last_delivery_error.code missing redaction marker: {mem_code}"
+    );
+
+    // 2. Persisted SQLite config store must also store only the redacted code.
+    let sqlite_path = dir.path().join("channels/slack/state.sqlite");
+    let store = SlackConfigStore::open(&sqlite_path).unwrap();
+    let persisted = store
+        .load_all()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.connection_id == conn_id)
+        .expect("persisted connection row");
+    let persisted_code = persisted
+        .last_delivery_error
+        .as_ref()
+        .expect("persisted last_delivery_error")
+        .code
+        .as_str();
+    assert!(
+        !persisted_code.contains(&dynamic_signing_secret),
+        "persisted SQLite last_delivery_error.code leaked signing secret: {persisted_code}"
+    );
+    assert!(
+        persisted_code.contains(replacement),
+        "persisted SQLite last_delivery_error.code missing redaction marker: {persisted_code}"
+    );
+
+    // 3. Reloading a fresh SlackChannelManager from disk preserves the redacted error.
+    let reloaded = SlackChannelManager::open_at(
+        dir.path().join("channels/slack"),
+        dir.path().join("secrets"),
+        Arc::new(InMemoryControlLeaseBackend::new()),
+    )
+    .unwrap();
+    let reloaded_cfg = reloaded
+        .get_connection(conn_id, T0 + 4)
+        .unwrap()
+        .expect("reloaded connection");
+    let reloaded_code = reloaded_cfg
+        .last_delivery_error
+        .as_ref()
+        .expect("reloaded last_delivery_error")
+        .code
+        .as_str();
+    assert!(
+        !reloaded_code.contains(&dynamic_signing_secret),
+        "reloaded last_delivery_error.code leaked signing secret: {reloaded_code}"
+    );
+}

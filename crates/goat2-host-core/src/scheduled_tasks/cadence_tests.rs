@@ -1055,3 +1055,115 @@ fn rows_and_json_from_before_timing_and_nothing_to_do_still_read() {
         window("09:00", "17:00", Some("UTC"), true)
     );
 }
+
+#[tokio::test]
+async fn ticker_loop_backs_off_on_claim_error_and_empty_due_claim_and_wakes_on_notify_or_shutdown()
+{
+    let (dir, host, _fake) = open_host(true).await;
+    let thread = start_user_thread(&host, "ticker-backoff").await;
+    let svc = host.scheduled_tasks();
+
+    let created = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: HOUR as u64,
+            },
+            Some(thread.as_str()),
+        ))
+        .unwrap();
+    let task_id = created.scheduled_task_id;
+    let db_path = dir.path().join("scheduled-tasks.sqlite");
+
+    // Part 1: claim_due_tasks SQLite error must back off instead of hot-spinning.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        conn.execute(
+            "UPDATE scheduled_tasks SET next_run_at_ms = ?1 WHERE id = ?2",
+            rusqlite::params![now_ms - 1_000, &task_id],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_claim_test BEFORE UPDATE ON scheduled_tasks
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected claim failure');
+             END;",
+        )
+        .unwrap();
+    }
+
+    svc.reset_tick_claim_attempts_for_test();
+    svc.poke();
+    tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+    let error_attempts = svc.tick_claim_attempts_for_test();
+    assert!(
+        (1..=2).contains(&error_attempts),
+        "ticker_loop must back off on claim_due_tasks error instead of hot-spinning, got {error_attempts} attempts in 160ms"
+    );
+
+    // Dropping the trigger and poking the ticker must wake immediately (not wait out full backoff)
+    // and claim + advance the task.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("DROP TRIGGER fail_claim_test;").unwrap();
+    }
+    let poke_start = std::time::Instant::now();
+    svc.poke();
+    let mut advanced = false;
+    for _ in 0..50 {
+        if let Some(task) = svc.get_task(&task_id).unwrap()
+            && task
+                .next_run_at_ms
+                .is_some_and(|next| next > chrono::Utc::now().timestamp_millis())
+        {
+            advanced = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        advanced,
+        "poking ticker after clearing error must advance due task"
+    );
+    assert!(
+        poke_start.elapsed() < std::time::Duration::from_millis(500),
+        "notify wakeup took too long: {:?}",
+        poke_start.elapsed()
+    );
+
+    // Part 2: empty claim when next_ms <= now_ms (overdue beyond grace + pinned due timestamp)
+    // must also back off instead of hot-spinning, and still wake immediately on shutdown.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "UPDATE scheduled_tasks SET next_run_at_ms = 1 WHERE id = ?1",
+            rusqlite::params![&task_id],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER pin_overdue_test AFTER UPDATE ON scheduled_tasks
+             WHEN NEW.next_run_at_ms > 1
+             BEGIN
+                 UPDATE scheduled_tasks SET next_run_at_ms = 1 WHERE id = NEW.id;
+             END;",
+        )
+        .unwrap();
+    }
+
+    svc.reset_tick_claim_attempts_for_test();
+    svc.poke();
+    tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+    let empty_attempts = svc.tick_claim_attempts_for_test();
+    assert!(
+        (1..=2).contains(&empty_attempts),
+        "ticker_loop must back off on empty due claim instead of hot-spinning, got {empty_attempts} attempts in 160ms"
+    );
+
+    let shutdown_start = std::time::Instant::now();
+    host.shutdown().await;
+    assert!(
+        shutdown_start.elapsed() < std::time::Duration::from_millis(500),
+        "shutdown during ticker backoff should wake immediately, took {:?}",
+        shutdown_start.elapsed()
+    );
+}

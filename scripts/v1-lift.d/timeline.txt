@@ -35,7 +35,7 @@ adapted:apps/web/src/components/chat/AssistantCitationSource.tsx 202808069ca38a0
 apps/web/src/components/chat/WorktreeSetupCard.tsx
 apps/web/src/components/pullRequest/pullRequestIcons.tsx
 apps/web/src/lib/sentFromNavigation.ts
-apps/web/src/env.ts
+adapted:apps/web/src/env.ts 0f8cd6cdbabee3406e1af0ede905c68e1c6fc8bed216b7b58ae26cfc8ac01cd6  # GOAT 2 (FA-P0-2): detect window.goat2Desktop alongside window.desktopBridge
 pkg:@goat/client-runtime/state/thread-checkpoints
 pkg:@goat/client-runtime/state/turn-item-presentation
 pkg:@goat/client-runtime/state/command-output

@@ -1,5 +1,13 @@
 import type { GoatBotGroupPosition, GoatBotRow } from "@goat/client-runtime/goatBot";
 
+export function goatBotRenderKey(row: { readonly kind: string; readonly id: string; readonly renderKey?: string }): string {
+  return row.kind === "bot" ? (row.renderKey ?? row.id) : row.id;
+}
+
+export function goatBotVisualScope(row: { readonly id: string; readonly renderKey?: string }): string {
+  return `goat-bot:${row.renderKey ?? row.id}`;
+}
+
 type ContentRow = Exclude<GoatBotRow, { kind: "day" }>;
 
 /**

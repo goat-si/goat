@@ -1909,6 +1909,7 @@ const __cursor = (() => {
   return Object.freeze(obj);
 })();
 const __screen = { values: __values, state: __guestState, cursor: __cursor,
+  sleep: (ms) => __sleep(ms),
   get debug() { return __debug; }, set debug(value) { __debug = value === true; },
   discover: async () => {
     const result = { apps: [], windows: [], tabs: [], unavailable: {} };
@@ -1977,4 +1978,5 @@ for (const key of Object.keys(__screen)) {
   }
 }
 globalThis.screen = Object.freeze(__screen);
+globalThis.sleep = Object.freeze((ms) => __publicResult(__sleep(ms)));
 globalThis.console = Object.freeze({ log: (...args) => __log(args.map(String).join(' ')) });
