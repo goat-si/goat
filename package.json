@@ -6,7 +6,7 @@
     "dev:web": "pnpm --filter @goat2/web dev",
     "dev:desktop": "pnpm --filter @goat2/desktop dev",
     "typecheck": "pnpm -r --workspace-concurrency 4 typecheck",
-    "check:ratchets": "node scripts/check-ratchets.ts && node --test tools/oxlint-plugin-goat2/index.test.js && pnpm lint",
+    "check:ratchets": "node scripts/check-ratchets.ts && node --test tools/oxlint-plugin-goat2/index.test.js scripts/oxlint-baseline-guard.test.mjs && pnpm lint",
     "check:i18n": "node scripts/check-web-i18n.ts",
     "lint": "node scripts/lint.mjs",
     "lint:lower": "node scripts/lint.mjs --lower"
