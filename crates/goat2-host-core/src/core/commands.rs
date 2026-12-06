@@ -7699,6 +7699,13 @@ async fn execute_7(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             })
         }
         Command::ProviderAuthLogout { instance_id, .. } => {
+            if host
+                .inner
+                .providers
+                .can_logout_instance(instance_id.as_str())
+            {
+                host.stop_sessions_for_instance(instance_id.as_str()).await;
+            }
             let state = host
                 .inner
                 .providers

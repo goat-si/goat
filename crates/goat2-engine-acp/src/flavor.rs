@@ -987,13 +987,31 @@ pub trait AcpFlavor: Send + Sync + 'static {
     ) {
         self.session_started(setup, resumed, agent_version);
     }
+    /// Variant of [Self::session_started_with_logout] carrying the provider instance id so flavors
+    /// that cache account/model state can publish live changes.
+    fn session_started_for_instance(
+        &self,
+        _instance_id: &str,
+        setup: &SessionSetup,
+        resumed: bool,
+        agent_version: Option<&str>,
+        can_logout: bool,
+    ) {
+        self.session_started_with_logout(setup, resumed, agent_version, can_logout);
+    }
     /// A live session's config options changed (`config_option_update`). v1 Antigravity
     /// `onConfigOptionsUpdated` (AntigravityProvider.ts:574-597).
     fn config_options_updated(&self, _options: &[Value]) {}
+    fn config_options_updated_for_instance(&self, _instance_id: &str, options: &[Value]) {
+        self.config_options_updated(options);
+    }
     fn available_commands_updated(&self, _instance_id: &str, _commands: &[Value]) {}
     /// The agent asked the person to sign in. v1 Antigravity `onAuthRequired`
     /// (AntigravityProvider.ts:687-698, 760).
     fn sign_in_required(&self) {}
+    fn sign_in_required_for_instance(&self, _instance_id: &str) {
+        self.sign_in_required();
+    }
     /// What this flavor's sessions showed about the account since the factory was built, for a
     /// probe that does not start the agent itself. None: nothing seen (or not tracked).
     fn observed_account(&self) -> Option<ObservedAccount> {

@@ -497,7 +497,7 @@ impl AntigravityProfile {
 
 /// v1 `removedEnvironmentKeys` (:65-86): inherited variables that would pick another credential,
 /// profile or browser.
-pub const REMOVED_ENVIRONMENT_KEYS: [&str; 19] = [
+pub const REMOVED_ENVIRONMENT_KEYS: [&str; 20] = [
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "GOOGLE_APPLICATION_CREDENTIALS",
@@ -511,6 +511,7 @@ pub const REMOVED_ENVIRONMENT_KEYS: [&str; 19] = [
     "AGY_ACP_ENABLE_OAUTH",
     "GEMINI_HOME",
     "AGY_ACP_FORCE_FILE_STORAGE",
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
     "AGY_CLI_DISABLE_AUTO_UPDATE",
     "ANTIGRAVITY_HARNESS_PATH",
     "BROWSER",
@@ -565,7 +566,7 @@ pub fn antigravity_environment(
         "GEMINI_HOME".to_owned(),
         profile.gemini_home.display().to_string(),
     ));
-    if auth.auth_method == AntigravityAuthMethod::OauthPersonal {
+    if auth.auth_method.uses_browser() {
         let ssh = base_env
             .get("SSH_CONNECTION")
             .filter(|v| !v.is_empty())
@@ -573,6 +574,13 @@ pub fn antigravity_environment(
             .unwrap_or_else(|| "127.0.0.1 0 127.0.0.1 0".to_owned());
         set.push(("SSH_CONNECTION".to_owned(), ssh));
     }
+    // agy 1.5.25 checks `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` to bypass macOS Keychain / Linux
+    // gnome-keyring unconditionally (on macOS, `SSH_CONNECTION` alone is ignored whenever the
+    // login keychain is unlocked). Keep `AGY_ACP_FORCE_FILE_STORAGE` for older runtimes too.
+    set.push((
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_owned(),
+        "1".to_owned(),
+    ));
     set.push(("AGY_ACP_FORCE_FILE_STORAGE".to_owned(), "1".to_owned()));
     set.push(("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned()));
     set.push(("BROWSER".to_owned(), profile.browser_command.clone()));
@@ -589,6 +597,59 @@ pub fn antigravity_environment(
         set.push(("TMPDIR".to_owned(), temp));
     }
     AntigravityEnvironment { remove, set }
+}
+
+/// Relative paths under `<profile>/antigravity-acp` where `agy` and the legacy ACP harness persist
+/// OAuth tokens and cached auth state.
+const PROFILE_SIGN_IN_FILES: [&str; 4] = [
+    "antigravity-oauth-token",
+    "acp_token.json",
+    "acp_auth_state.json",
+    "cache/acp-auth-state.json",
+];
+
+/// Best-effort removal of local OAuth token and auth-state files inside a GOAT 2-managed
+/// Antigravity profile so sign-out cannot leave stale credentials behind even if ACP `logout`
+/// fails, times out, or is unsupported. Never follows symlinks.
+pub fn clear_profile_sign_in_files(profile: &Path) -> usize {
+    if profile.as_os_str().is_empty() {
+        return 0;
+    }
+    if std::fs::symlink_metadata(profile)
+        .map(|m| m.file_type().is_symlink() || !m.is_dir())
+        .unwrap_or(true)
+    {
+        return 0;
+    }
+    let acp_dir = profile.join("antigravity-acp");
+    if std::fs::symlink_metadata(&acp_dir)
+        .map(|m| m.file_type().is_symlink() || !m.is_dir())
+        .unwrap_or(true)
+    {
+        return 0;
+    }
+    let mut removed = 0;
+    for rel in PROFILE_SIGN_IN_FILES {
+        let path = acp_dir.join(rel);
+        if let Some(parent) = path.parent()
+            && parent != acp_dir
+            && std::fs::symlink_metadata(parent)
+                .map(|m| m.file_type().is_symlink() || !m.is_dir())
+                .unwrap_or(true)
+        {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// v1 `buildAntigravityAcpSpawnInput` arguments (:524-539): the `agy` CLI serves ACP through
@@ -869,5 +930,76 @@ mod tests {
             std::fs::read_to_string(profile.acp_directory.join("antigravity-oauth-token")).unwrap(),
             "signed in"
         );
+    }
+
+    #[test]
+    fn antigravity_environment_forces_cli_file_token_storage_and_browser_ssh_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = AntigravityProfile::new(dir.path(), String::new());
+        let base_env = HashMap::from([
+            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "0".into()),
+            ("GEMINI_API_KEY".into(), "leaked".into()),
+        ]);
+        for method in [
+            AntigravityAuthMethod::OauthPersonal,
+            AntigravityAuthMethod::OauthBusiness,
+        ] {
+            let auth = AntigravityAuthConfig {
+                auth_method: method,
+                ..Default::default()
+            };
+            let env = antigravity_environment(&profile, &base_env, &auth, None);
+            assert!(
+                env.remove
+                    .iter()
+                    .any(|k| k == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+            );
+            let set: HashMap<_, _> = env.set.into_iter().collect();
+            assert_eq!(
+                set.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                    .map(String::as_str),
+                Some("1")
+            );
+            assert_eq!(
+                set.get("AGY_ACP_FORCE_FILE_STORAGE").map(String::as_str),
+                Some("1")
+            );
+            assert_eq!(
+                set.get("SSH_CONNECTION").map(String::as_str),
+                Some("127.0.0.1 0 127.0.0.1 0")
+            );
+        }
+    }
+
+    #[test]
+    fn clear_profile_sign_in_files_removes_local_tokens_and_ignores_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let acp = profile.join("antigravity-acp");
+        let cache = acp.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let tok = acp.join("antigravity-oauth-token");
+        let legacy = acp.join("acp_token.json");
+        let state = cache.join("acp-auth-state.json");
+        let keep = acp.join("settings.json");
+        std::fs::write(&tok, "secret").unwrap();
+        std::fs::write(&legacy, "legacy").unwrap();
+        std::fs::write(&state, "{}").unwrap();
+        std::fs::write(&keep, "{}").unwrap();
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside");
+            std::fs::write(&outside, "keep-me").unwrap();
+            std::os::unix::fs::symlink(&outside, acp.join("acp_auth_state.json")).unwrap();
+            assert_eq!(clear_profile_sign_in_files(&profile), 3);
+            assert!(outside.exists());
+            assert!(acp.join("acp_auth_state.json").symlink_metadata().is_ok());
+        }
+        #[cfg(not(unix))]
+        assert_eq!(clear_profile_sign_in_files(&profile), 3);
+        assert!(!tok.exists());
+        assert!(!legacy.exists());
+        assert!(!state.exists());
+        assert!(keep.exists());
     }
 }

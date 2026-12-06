@@ -6258,6 +6258,48 @@ impl Host {
         stopped
     }
 
+    /// Interrupt active runs and shut down warm engine sessions bound to `instance_id` before
+    /// signing that provider instance out, preventing live agent processes (e.g. `agy acp`) from
+    /// refreshing and rewriting stale OAuth credentials back onto disk after logout.
+    pub async fn stop_sessions_for_instance(&self, instance_id: &str) -> usize {
+        let mut live: std::collections::HashSet<ThreadId> = self
+            .inner
+            .sessions
+            .lock()
+            .expect("sessions")
+            .keys()
+            .cloned()
+            .collect();
+        live.extend(self.inner.actors.lock().expect("actors").keys().cloned());
+        let threads: Vec<ThreadId> = live
+            .into_iter()
+            .filter(|id| {
+                self.inner
+                    .store
+                    .card(id)
+                    .is_some_and(|c| c.engine.provider_instance_id.as_str() == instance_id)
+            })
+            .collect();
+        if threads.is_empty() {
+            return 0;
+        }
+        let deadline = tokio::time::Instant::now() + self.inner.opts.restart_stale_deadline;
+        let mut asks = tokio::task::JoinSet::new();
+        for id in threads {
+            let (tx, rx) = oneshot::channel();
+            if self.send_if_live(&id, actor::Msg::StopForProviderLogout(tx)) {
+                asks.spawn(tokio::time::timeout_at(deadline, rx));
+            }
+        }
+        let mut stopped = 0;
+        while let Some(answer) = asks.join_next().await {
+            if matches!(answer, Ok(Ok(Ok(true)))) {
+                stopped += 1;
+            }
+        }
+        stopped
+    }
+
     /// Sample every live engine group once (idle-stopped processes have no session).
     pub fn sample_memory(&self) {
         self.sample_memory_with_snapshot(read_os_group_rss_snapshot);

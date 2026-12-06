@@ -346,6 +346,7 @@ fn antigravity_factory_inner(
             base_env: None,
         }),
         auth_resolver,
+        custom_binary: antigravity_bin.is_some(),
         ..Antigravity::default()
     };
     // A background model catalog check that ended changed the instance's row: the host probes

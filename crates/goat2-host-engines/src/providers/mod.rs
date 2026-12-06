@@ -1426,6 +1426,23 @@ impl Providers {
         host.track(&task);
     }
 
+    pub fn can_logout_instance(&self, instance_id: &str) -> bool {
+        let Ok((instance, _)) = self.lookup(instance_id) else {
+            return false;
+        };
+        let probe_can_logout = self
+            .state
+            .lock()
+            .expect("providers")
+            .probes
+            .get(instance_id)
+            .and_then(|p| p.auth.can_logout);
+        if probe_can_logout == Some(true) {
+            return true;
+        }
+        probe_can_logout != Some(false) && instance.driver == "antigravity"
+    }
+
     pub async fn auth_logout(
         &self,
         host: &dyn ProvidersHost,

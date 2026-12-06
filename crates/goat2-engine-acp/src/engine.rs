@@ -199,6 +199,9 @@ pub struct AcpEngineFactory {
     mcp_bridge: Option<McpBridgeCommand>,
     /// A provider probe: never sign in when the agent asks (v1 probe.ts `authenticateOnAuthRequired: false`).
     probe: bool,
+    /// Suppress per-session/per-config-option instance notifications (used by `catalog_check`,
+    /// which runs eager sign-in without `for_probe()` and notifies once on completion).
+    suppress_instance_notifications: bool,
     /// Ephemeral read-only text generation: cancel permissions, decline elicitations, and refuse
     /// client fs/terminal/extension tool requests.
     text_generation: bool,
@@ -238,6 +241,7 @@ impl AcpEngineFactory {
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             mcp_bridge: McpBridgeCommand::locate(),
             probe: false,
+            suppress_instance_notifications: false,
             text_generation: false,
             probe_config: Arc::default(),
             deferred_finalize: DEFERRED_FINALIZE_DEBOUNCE,
@@ -258,6 +262,14 @@ impl AcpEngineFactory {
     pub fn with_write_hook(mut self, hook: WriteHook) -> Self {
         self.write_hook = Some(hook);
         self
+    }
+
+    /// Return a clone whose disposable sessions keep eager sign-in (`probe = false`) while
+    /// suppressing per-step instance notifications (e.g. `catalog_check` notifies once at the end).
+    pub(crate) fn suppressing_instance_notifications(&self) -> Self {
+        let mut copy = self.clone();
+        copy.suppress_instance_notifications = true;
+        copy
     }
 
     /// Run `run` right after `initialize` (v1 provider-acp-registry auth.ts: the sign-in runtime).
@@ -766,6 +778,8 @@ struct Shared {
     advertised: watch::Sender<u64>,
     /// A provider probe (see [AcpEngineFactory::for_probe]).
     probe: bool,
+    /// Suppress per-step instance notifications (see [AcpEngineFactory::suppressing_instance_notifications]).
+    suppress_instance_notifications: bool,
     /// Ephemeral read-only text generation (see [AcpEngineFactory::for_text_generation]).
     text_generation: bool,
     /// A probe's URL sign-ins go here (see [AcpEngineFactory::with_url_auth]).
@@ -1355,7 +1369,12 @@ impl Shared {
     }
 
     fn auth_required(&self, url: Option<String>, message: Option<String>) {
-        self.flavor.sign_in_required();
+        if self.probe || self.suppress_instance_notifications {
+            self.flavor.sign_in_required();
+        } else {
+            self.flavor
+                .sign_in_required_for_instance(&self.provider_instance_key);
+        }
         let turn_id = self
             .state
             .lock()
@@ -1542,6 +1561,7 @@ impl Shared {
             .flatten();
         let mut counts_as_activity = true;
         let mut out = Vec::new();
+        let mut updated_config_options: Option<Vec<Value>> = None;
         {
             let mut guard = self.state.lock().expect("state");
             let state = &mut *guard;
@@ -1605,7 +1625,7 @@ impl Shared {
                             {
                                 state.config_options = options.clone();
                                 state.config_options_from_update = true;
-                                flavor.config_options_updated(options);
+                                updated_config_options = Some(options.clone());
                             }
                             self.advertised.send_modify(|n| *n += 1);
                         }
@@ -1747,6 +1767,14 @@ impl Shared {
                         .projector
                         .background_task(&task_id, status, None, &mut out);
                 }
+            }
+        }
+        if let Some(options) = updated_config_options {
+            if self.probe || self.suppress_instance_notifications {
+                self.flavor.config_options_updated(&options);
+            } else {
+                self.flavor
+                    .config_options_updated_for_instance(&self.provider_instance_key, &options);
             }
         }
         for event in out {
@@ -3764,7 +3792,14 @@ impl Shared {
                         })?;
                     if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
                         self.state.lock().expect("state").config_options = options.clone();
-                        self.flavor.config_options_updated(options);
+                        if self.probe || self.suppress_instance_notifications {
+                            self.flavor.config_options_updated(options);
+                        } else {
+                            self.flavor.config_options_updated_for_instance(
+                                &self.provider_instance_key,
+                                options,
+                            );
+                        }
                     }
                 }
                 ModelWrite::SetModel { model_id, meta } => {
@@ -3895,7 +3930,14 @@ impl Shared {
             Ok(response) => {
                 if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
                     self.state.lock().expect("state").config_options = options.clone();
-                    self.flavor.config_options_updated(options);
+                    if self.probe || self.suppress_instance_notifications {
+                        self.flavor.config_options_updated(options);
+                    } else {
+                        self.flavor.config_options_updated_for_instance(
+                            &self.provider_instance_key,
+                            options,
+                        );
+                    }
                 }
                 Ok(())
             }
@@ -6048,6 +6090,7 @@ impl AcpEngineFactory {
             advertised: watch::channel(0).0,
             mcp_over_acp: OnceLock::new(),
             probe: self.probe,
+            suppress_instance_notifications: self.suppress_instance_notifications,
             text_generation: self.text_generation,
             url_auth: self.url_auth.clone(),
             url_auth_waits: Mutex::new(Vec::new()),
@@ -6889,12 +6932,22 @@ impl AcpEngineFactory {
                 .then(|| preamble_parts.join("\n\n"));
             opened
         };
-        flavor.session_started_with_logout(
-            &opened,
-            resume_id.is_some(),
-            init.agent_version.as_deref(),
-            init.auth_logout,
-        );
+        if shared.probe || shared.suppress_instance_notifications {
+            flavor.session_started_with_logout(
+                &opened,
+                resume_id.is_some(),
+                init.agent_version.as_deref(),
+                init.auth_logout,
+            );
+        } else {
+            flavor.session_started_for_instance(
+                &shared.provider_instance_key,
+                &opened,
+                resume_id.is_some(),
+                init.agent_version.as_deref(),
+                init.auth_logout,
+            );
+        }
         // Commands can arrive before session/new completes. Publish again after the account
         // becomes visible to probes so an early refresh cannot lose the advertisement.
         let commands = shared
@@ -7447,6 +7500,7 @@ mod protocol_v2_tests {
             advertised: watch::channel(0).0,
             mcp_over_acp: OnceLock::new(),
             probe: false,
+            suppress_instance_notifications: false,
             text_generation: false,
             url_auth: None,
             url_auth_waits: Mutex::new(Vec::new()),

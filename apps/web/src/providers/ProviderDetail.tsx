@@ -375,6 +375,8 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
     body = <Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void acceptUrl()} disabled={act.busy !== null}>{tr("providers.auth.continue")}</Button>}>{tr("providers.auth.notSignedIn")}</Row>;
   } else if (a.status === "unauthenticated") {
     body = <Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button> : null}>{flow?.phase === "failed" ? (flow.message ?? tr("providers.auth.failed")) : tr("providers.auth.notSignedIn")}</Row>;
+  } else if (a.status === "unknown" && canAuth && e.driver === "antigravity" && e.enabled && e.probe.installed && e.probe.status !== "error" && e.probe.status !== "disabled") {
+    body = <Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button>}>{flow?.phase === "failed" ? (flow.message ?? tr("providers.auth.failed")) : (e.probe.message ?? tr("providers.auth.notSignedIn"))}</Row>;
   } else {
     const routed = routedVia(e);
     body = <Row label={tr("providers.auth.account")}>{routed ? tr("providers.auth.routedNoSignIn", { endpoint: routed }) : e.driver === "omo" ? tr("providers.auth.usesPi") : tr("providers.auth.usesOwn")}</Row>;

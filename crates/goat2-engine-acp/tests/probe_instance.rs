@@ -247,19 +247,22 @@ async fn the_probe_and_a_session_find_agy_the_same_way() {
     let cwd = dir.path().join("work");
     let with_agy = dir.path().join("bin");
     let without_agy = dir.path().join("empty-bin");
-    for folder in [&cwd, &with_agy, &without_agy] {
+    let empty_home = dir.path().join("home");
+    for folder in [&cwd, &with_agy, &without_agy, &empty_home] {
         std::fs::create_dir_all(folder).unwrap();
     }
     std::os::unix::fs::symlink(MOCK, with_agy.join("agy")).unwrap();
     let factory = AcpEngineFactory::new(Arc::new(antigravity("agy", &dir.path().join("profile"))));
+    let home_str = empty_home.to_str().unwrap();
 
     for (path, found) in [(&with_agy, true), (&without_agy, false)] {
         let path = path.to_str().unwrap();
+        let env = [("PATH", path), ("HOME", home_str)];
         let probe = factory
-            .probe_instance(&target(Some(launch(None, &[("PATH", path)])), None))
+            .probe_instance(&target(Some(launch(None, &env)), None))
             .await
             .unwrap();
-        let mut spec = antigravity_session(&cwd, None, &[("PATH", path)]);
+        let mut spec = antigravity_session(&cwd, None, &env);
         spec.instance
             .as_mut()
             .and_then(|instance| instance.launch.as_mut())

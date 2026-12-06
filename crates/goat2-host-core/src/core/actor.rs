@@ -885,6 +885,9 @@ pub enum Msg {
     /// P5-W A4: stop a warm idle engine session before restoring or rebinding a worktree so the
     /// next turn never runs inside an old or deleted folder. Refused if the thread is not idle.
     StopIdleForWorkspace(Option<u64>, Reply<()>),
+    /// Interrupt any active run, hold queued follow-ups, and tear down the live engine process so
+    /// a provider sign-out cannot race with an in-flight token refresh.
+    StopForProviderLogout(oneshot::Sender<bool>),
     /// One run, fenced ([Host::interrupt_thread] or internal cascading `stop_agents`):
     /// interrupts the active run when it is `run_id` (or any active run when `run_id` is none);
     /// with `cascade` = false (MCP `thread.interrupt`), wait-mode children are released rather than
@@ -1116,6 +1119,7 @@ impl std::fmt::Debug for Msg {
             Msg::ProviderWaitCheck => "provider_wait_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
             Msg::StopIdleForWorkspace(_, _) => "stop_idle_for_workspace",
+            Msg::StopForProviderLogout(_) => "stop_for_provider_logout",
             Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
             Msg::WithdrawMemory => "withdraw_memory",
@@ -2093,6 +2097,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::Promote(reply) => drop(reply.send(Err(gone()))),
         Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Delete(reply) => drop(reply.send(Err(gone()))),
+        Msg::StopForProviderLogout(reply) => drop(reply.send(false)),
         Msg::StartQueued(_, reply) => drop(reply.send(Err(gone()))),
         _ => {}
     }
@@ -3469,6 +3474,33 @@ impl Actor {
                     }
                     let _ = reply.send(Ok(()));
                 }
+            }
+            Msg::StopForProviderLogout(reply) => {
+                let had_active = !matches!(self.phase, Phase::Idle);
+                let had_session = self.session.is_some() || had_active;
+                let had_queued = !self.pending().is_empty();
+                // Hold the queue before ending the active run so `finish_run`'s `maybe_start()`
+                // cannot immediately admit a queued follow-up and respawn the provider session.
+                if had_active || had_queued {
+                    self.set_held(true);
+                }
+                match self.phase {
+                    Phase::Running(_) => {
+                        self.finish_run(
+                            RunOutcome::Interrupted,
+                            Some("provider signed out".to_owned()),
+                        )
+                        .await;
+                    }
+                    Phase::WaitingPermit | Phase::Starting(_) => {
+                        let _ = self.stop(true).await;
+                    }
+                    Phase::Idle => {}
+                }
+                if self.session.is_some() {
+                    self.stop_session("provider signed out").await;
+                }
+                let _ = reply.send(had_session);
             }
             Msg::RestartIfStale(reply) => {
                 // Busy threads are skipped: the check in on_permit catches them before their

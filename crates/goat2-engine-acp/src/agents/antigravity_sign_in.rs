@@ -218,7 +218,21 @@ pub async fn logout(
         run_on_agent(&factory, &logout_target, &cwd, &BTreeMap::new(), run, None),
     )
     .await;
-    let outcome = outcome.map_err(|_| EngineError::Unavailable(LOGOUT_TIMED_OUT.to_owned()))?;
+    // Always wipe local profile OAuth token files even if ACP logout timed out, failed, or was
+    // unsupported so stale credentials cannot survive sign-out and silently re-authenticate.
+    let cleared_files = super::antigravity_auth::clear_profile_sign_in_files(&profile);
+    let outcome = match outcome {
+        Ok(result) => result,
+        Err(_) => {
+            if cleared_files > 0 {
+                accounts.sign_in_required(&profile);
+            } else {
+                accounts.credentials_changed(&profile);
+            }
+            accounts.notify(&instance_of(&factory, &config));
+            return Err(EngineError::Unavailable(LOGOUT_TIMED_OUT.to_owned()));
+        }
+    };
     match outcome {
         Ok(Some(SignInOutcome::SignedOut)) => {
             accounts.sign_in_required(&profile);
@@ -236,9 +250,23 @@ pub async fn logout(
             })
         }
         Ok(Some(SignInOutcome::LogoutUnsupported)) => {
+            if cleared_files > 0 {
+                accounts.sign_in_required(&profile);
+            } else {
+                accounts.credentials_changed(&profile);
+            }
+            accounts.notify(&instance_of(&factory, &config));
             Err(EngineError::Unavailable(LOGOUT_UNSUPPORTED.to_owned()))
         }
-        Ok(_) | Err(_) => Err(EngineError::Unavailable(LOGOUT_FAILED.to_owned())),
+        Ok(_) | Err(_) => {
+            if cleared_files > 0 {
+                accounts.sign_in_required(&profile);
+            } else {
+                accounts.credentials_changed(&profile);
+            }
+            accounts.notify(&instance_of(&factory, &config));
+            Err(EngineError::Unavailable(LOGOUT_FAILED.to_owned()))
+        }
     }
 }
 
