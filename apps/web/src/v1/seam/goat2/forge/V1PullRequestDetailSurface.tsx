@@ -28,6 +28,7 @@ import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { machineForNode, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { useWebT, webT as translate, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { PullRequestTitleEditor } from "../../../components/pullRequest/PullRequestTitleEditor";
 import { PullRequestComposer } from "../../../components/pullRequest/PullRequestComposer";
@@ -258,6 +259,8 @@ export function V1PullRequestDetailSurface({
     resolve: (threadId, resolved) => discussion.resolve({ threadId, resolved }),
   };
 
+  const safeSummaryUrl = summary ? safeHttpUrl(summary.url) : null;
+
   return (
     <PullRequestDiscussionContext value={controls}>
     <PullRequestReviewContext value={review}>
@@ -294,9 +297,9 @@ export function V1PullRequestDetailSurface({
           <div className="flex shrink-0 items-center gap-1">
             {summary ? <Tooltip><TooltipTrigger render={<Button size="xs" variant="outline" aria-label={webT("pullRequestPanel.checkout")} disabled={!available("git_prepare_pull_request_thread") || !cwd || !threadId || !canWriteSource || !checkout.canStart} onClick={() => setCheckoutScope(actionScopeKey)} />}><GitBranchIcon aria-hidden className="size-3.5" /><span>{webT("pullRequestPanel.checkout")}</span></TooltipTrigger><TooltipPopup>{!available("git_prepare_pull_request_thread") ? webT("pullRequestPanel.checkoutUnavailable") : !checkout.canStart ? webT("pullRequestPanel.modelUnavailable") : webT("pullRequestPanel.checkoutPr")}</TooltipPopup></Tooltip> : null}
             {activeDetail ? <PrMergeBox key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} setSelected={(method) => setMergeSelection({ scope: actionScopeKey, method })} /> : null}
-            {summary ? (
+            {summary && safeSummaryUrl ? (
               <a
-                href={summary.url}
+                href={safeSummaryUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label={webT("pulls.openExternalAria", { number: reference.number, host: reference.host })}
@@ -352,18 +355,20 @@ export function V1PullRequestDetailSurface({
 
             <V1PullRequestDetailMeta summary={summary} />
 
-            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-              <a
-                href={summary.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-pr-detail-open-external=""
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <ExternalLinkIcon aria-hidden className="size-3" />
-                <span>{webT("threadPr.openOnHost", { host: summary.host })}</span>
-              </a>
-            </div>
+            {safeSummaryUrl ? (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <a
+                  href={safeSummaryUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-pr-detail-open-external=""
+                  className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <ExternalLinkIcon aria-hidden className="size-3" />
+                  <span>{webT("threadPr.openOnHost", { host: summary.host })}</span>
+                </a>
+              </div>
+            ) : null}
           </>
         ) : null}
 

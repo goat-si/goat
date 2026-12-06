@@ -18,6 +18,7 @@ import { ExternalLinkIcon, SearchIcon } from "~/components/solar";
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { serverEnvironment } from "../../state/server";
+import { safeHttpUrl } from "../../seam/goat2/safeHttpUrl";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Alert, AlertDescription } from "../ui/alert";
@@ -283,7 +284,7 @@ function AcpRegistryAgentRow({
   readonly onAdd: (agent: AcpRegistrySearchAgent) => void;
 }) {
   const progressLabel = agent.distribution === "binary" ? "Downloading" : "Preparing";
-  const aboutUrl = agent.website || agent.repository;
+  const aboutUrl = safeHttpUrl(agent.website) ?? safeHttpUrl(agent.repository);
   return (
     <article className="min-w-0 py-2.5">
       <div className="flex min-w-0 items-center justify-between gap-3">

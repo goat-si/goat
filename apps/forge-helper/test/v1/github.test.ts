@@ -49,6 +49,34 @@ test("check-run pages retain stable IDs, actors, timestamps and conclusions", ()
     assert.throws(() => parseCheckRunPage(invalid), { code: "transport" });
   }
 });
+test("check-run pages strip unsafe html_url schemes and credentials while preserving http(s)", () => {
+  const base = { node_id: "CR_1", name: "ci", app: { slug: "actions" }, status: "completed", conclusion: "success",
+    started_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:01:00Z" };
+  const unsafe = [
+    "javascript:alert(1)",
+    "JAVASCRIPT:alert(1)",
+    "java\tscript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "file:///etc/passwd",
+    "tel:123",
+    "https://user:pass@evil.example/run/1",
+    "https://user@evil.example/run/1",
+    "https://example.test/run/1\r\nX-Injected: 1",
+    "https://example.test/run 1",
+  ];
+  for (const [idx, badUrl] of unsafe.entries()) {
+    const parsed = parseCheckRunPage(JSON.stringify({ check_runs: [{ ...base, node_id: `CR_BAD_${idx}`, html_url: badUrl }] }));
+    assert.equal(parsed[0]?.url, null, `expected unsafe check html_url to be stripped: ${badUrl}`);
+  }
+  const safeUrls = [
+    "https://github.com/goat-si/goat/actions/runs/42",
+    "http://git.internal:8080/ci/run/9",
+  ];
+  for (const [idx, goodUrl] of safeUrls.entries()) {
+    const parsed = parseCheckRunPage(JSON.stringify({ check_runs: [{ ...base, node_id: `CR_OK_${idx}`, html_url: goodUrl }] }));
+    assert.equal(parsed[0]?.url, goodUrl, `expected safe check html_url to be preserved: ${goodUrl}`);
+  }
+});
 test("activity tails preserve truncation and reject repeated or incomplete pages", async () => {
   const comment = (id: string) => ({ id, author: null, body: id, createdAt: "2026-01-01T00:00:00Z", url: null });
   const initial = { comments: [], commentsTruncated: true, reviewThreadsTruncated: false, commentCount: 2,

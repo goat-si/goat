@@ -16,6 +16,7 @@ import { CopyIcon } from "~/components/solar";
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { isWebUrl } from "../../browser/webUrl";
+import { safeHttpUrl } from "../../seam/goat2/safeHttpUrl";
 import { ensureLocalApi } from "../../localApi";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -252,12 +253,16 @@ export function ProviderAuthenticationSection({
             </>
           ) : null}
           <>
-            {needsExternalSetup && provider.setup?.documentationUrl ? (
+            {needsExternalSetup && safeHttpUrl(provider.setup?.documentationUrl) ? (
               <Button
                 size="sm"
                 variant="outline"
                 render={
-                  <a href={provider.setup.documentationUrl} target="_blank" rel="noreferrer" />
+                  <a
+                    href={safeHttpUrl(provider.setup?.documentationUrl) ?? undefined}
+                    target="_blank"
+                    rel="noreferrer"
+                  />
                 }
               >
                 {gt("Open docs")}

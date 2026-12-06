@@ -18,6 +18,7 @@ import { PinnedGitHubCredential } from "../../v1/packages/source-control-github/
 import { normalizeDestination } from "../host/index.ts";
 import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestActivity, type PullRequestKey } from "../protocol.ts";
 import { toDetail, toSummary } from "./mapping.ts";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
 import { failClosedPermissions, pullRequestHoldReason } from "../pr-writes.ts";
@@ -42,7 +43,7 @@ export function parseCheckRunPage(body: string): PullRequestActivity["checkRuns"
     const app = row.app as { slug?: unknown; name?: unknown } | null | undefined;
     const author = typeof app?.slug === "string" ? app.slug : typeof app?.name === "string" ? app.name : null;
     return { id: row.node_id.trim(), name: row.name.trim(), author, status: row.status.trim(),
-      conclusion: row.conclusion, startedAt: row.started_at, completedAt: row.completed_at, url: row.html_url };
+      conclusion: row.conclusion, startedAt: row.started_at, completedAt: row.completed_at, url: safeHttpUrl(row.html_url) };
   });
 }
 

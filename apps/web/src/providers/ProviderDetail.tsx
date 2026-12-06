@@ -12,6 +12,7 @@ import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTE
 import { CodeModeSection } from "./CodeModeSection.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { getWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
+import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
 
@@ -966,7 +967,8 @@ const HOME_KEYS: Readonly<Record<string, string>> = { codex: "homePath", claudeA
 /** Opens an http(s) sign-in or docs link in the system browser (the desktop shell's window-open handler). The wire's
  * SignInUrl scheme check is case-insensitive, so this one is too. */
 export function openUrl(url: string) {
-  if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener,noreferrer");
+  const safe = safeHttpUrl(url);
+  if (safe) window.open(safe, "_blank", "noopener,noreferrer");
 }
 
 function clockTime(iso: string) {
