@@ -155,7 +155,7 @@ export const createTabLife = (deps: {
     paintWatches.delete(id);
   };
   const activeDownloadCounts = new Map<number, number>();
-  const downloadListeners = new Map<number, { readonly wc: Electron.WebContents; readonly listener: (event: Electron.Event, item: Electron.DownloadItem, downloadWebContents: Electron.WebContents) => void }>();
+  const downloadListeners = new Map<number, { readonly session: Electron.Session; readonly listener: (event: Electron.Event, item: Electron.DownloadItem, downloadWebContents: Electron.WebContents) => void }>();
 
   const withTabLifecycleLock = async <A>(tabId: string, work: () => Promise<A>): Promise<A> => {
     const lifecycle = tabLifecycleLocks.get(tabId) ?? { lock: new AsyncLock(), users: 0 };
@@ -236,19 +236,20 @@ export const createTabLife = (deps: {
   };
   const cleanupDownloadListener = (webContentsId: number): void => {
     const download = downloadListeners.get(webContentsId);
-    if (download) { download.wc.session.off("will-download", download.listener); void releaseEphemeralGuest(download.wc.session, webContentsId).catch((error) => port.log(`browser session release failed: ${String(error)}`)); }
-    downloadListeners.delete(webContentsId);
-    activeDownloadCounts.delete(webContentsId);
+    try {
+      if (!download) return;
+      try { download.session.off("will-download", download.listener); } catch (e) { port.log(`download listener detach failed: ${String(e)}`); }
+      try { void releaseEphemeralGuest(download.session, webContentsId).catch((e) => port.log(`browser session release failed: ${String(e)}`)); } catch (e) { port.log(`browser session release failed: ${String(e)}`); }
+    } finally { downloadListeners.delete(webContentsId); activeDownloadCounts.delete(webContentsId); }
   };
   const detachListeners = (webContentsId: number): void => {
-    disposePaintWatch(webContentsId);
-    cleanupDownloadListener(webContentsId);
+    try { disposePaintWatch(webContentsId); } catch { /* destroyed */ }
+    try { cleanupDownloadListener(webContentsId); } catch { /* destroyed */ }
     const managed = attached.get(webContentsId);
     attached.delete(webContentsId);
-    if (managed) {
-      managed.cancelFaviconCapture();
-      managed.dispose();
-    }
+    if (!managed) return;
+    try { managed.cancelFaviconCapture(); } catch { /* ignore */ }
+    try { managed.dispose(); } catch { /* destroyed */ }
   };
   const detachGuest = (webContentsId: number): Promise<void> =>
     Promise.all([control.detachControlSession(webContentsId), detachListeners(webContentsId)]).then(
@@ -422,7 +423,7 @@ export const createTabLife = (deps: {
       store.emitIfCurrent(tabId, state);
     };
     const dispose = () => {
-      detachLifecycle();
+      try { detachLifecycle(); } catch { /* destroyed guest */ }
       try {
         cancelFaviconCapture();
         popups?.dispose();
@@ -438,10 +439,8 @@ export const createTabLife = (deps: {
         wc.off("dom-ready", restoreRecordingCursor);
         wc.off("did-fail-load", failed as never);
         wc.off("audio-state-changed", audioStateChanged);
-      } catch {
-        // v1: attempt({ operation: "detachListeners" }).pipe(Effect.ignore).
-      }
-      detachInput?.();
+      } catch { /* v1: attempt({ operation: "detachListeners" }).pipe(Effect.ignore). */ }
+      finally { try { detachInput?.(); } catch { /* destroyed */ } }
     };
     try {
       attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
@@ -774,11 +773,12 @@ export const createTabLife = (deps: {
   // URL tabs can paint before registerWebview; set the background at attach time.
   const prepareWebview = async (wc: Electron.WebContents): Promise<void> => {
     const webContentsId = wc.id;
-    trackEphemeralGuest(wc.session, webContentsId);
+    const session = wc.session;
+    trackEphemeralGuest(session, webContentsId);
     try { if (typeof wc.setBackgroundThrottling === "function") wc.setBackgroundThrottling(true); } catch { /* destroyed guest */ }
     ensurePaintWatch(wc);
     const previousDownload = downloadListeners.get(webContentsId);
-    if (previousDownload) previousDownload.wc.session.off("will-download", previousDownload.listener);
+    if (previousDownload) { try { previousDownload.session.off("will-download", previousDownload.listener); } catch { /* destroyed */ } }
     const willDownload = (
       _event: Electron.Event,
       item: Electron.DownloadItem,
@@ -799,26 +799,25 @@ export const createTabLife = (deps: {
         if (currentTabId) syncTabDownloading(currentTabId, wc, next > 0);
       });
     };
-    downloadListeners.set(webContentsId, { wc, listener: willDownload });
-    wc.session.on("will-download", willDownload);
+    downloadListeners.set(webContentsId, { session, listener: willDownload });
+    session.on("will-download", willDownload);
     wc.on("did-start-navigation", (event) => {
       if (event.isMainFrame && !event.isSameDocument) guestLoadFailures.delete(webContentsId);
     });
     wc.on("did-fail-load", (_event, code, description, validatedUrl, isMainFrame) => {
       if (code === -3 || !isMainFrame) return;
-      guestLoadFailures.set(webContentsId, {
-        url: validatedUrl || wc.getURL(),
-        code,
-        description,
-      });
+      guestLoadFailures.set(webContentsId, { url: validatedUrl || wc.getURL(), code, description });
     });
     const onDestroyed = () => {
-      if (downloadListeners.get(webContentsId)?.listener === willDownload) cleanupDownloadListener(webContentsId);
-      disposePaintWatch(webContentsId);
-      guestLoadFailures.delete(webContentsId);
-      const tabId = store.tabIdForWebContents(webContentsId);
-      if (tabId) void detachDestroyedWebContents(tabId, webContentsId).catch(() => undefined);
-      void control.detachControlSession(webContentsId);
+      try { if (downloadListeners.get(webContentsId)?.listener === willDownload) cleanupDownloadListener(webContentsId); }
+      catch (e) { port.log(`download listener cleanup failed on destroy: ${String(e)}`); }
+      finally {
+        try { disposePaintWatch(webContentsId); } catch { /* destroyed */ }
+        guestLoadFailures.delete(webContentsId);
+        const tabId = store.tabIdForWebContents(webContentsId);
+        if (tabId) void detachDestroyedWebContents(tabId, webContentsId).catch(() => undefined);
+        try { void Promise.resolve(control.detachControlSession(webContentsId)).catch(() => undefined); } catch { /* destroyed */ }
+      }
     };
     wc.on("destroyed", onDestroyed);
     try {

@@ -92,9 +92,39 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const OPAQUE_DESKTOP_TARGET_PATTERN = /^(?:target_[0-9a-f]+|window:\d+)$/iu;
 
 /**
+ * Parses a 4-tuple JSON-array `runtimeTabId` string emitted by `AutomationPorts.ts` / `tabs.rs`,
+ * e.g. `["goat2-local","thr_123",null,"<tabId>"]`, `["goat2-local","thr_123","epoch","<tabId>"]`,
+ * or `["tab", ...]`. Returns the inner tab id (element 3) when valid, else undefined.
+ */
+function parseBrowserRuntimeTabTuple(trimmed: string): string | undefined {
+  if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 4) return undefined;
+  const [part0, part1, part2, part3] = parsed;
+  if (
+    typeof part0 !== "string" ||
+    part0.trim().length === 0 ||
+    typeof part1 !== "string" ||
+    part1.trim().length === 0 ||
+    (part2 !== null && (typeof part2 !== "string" || part2.trim().length === 0)) ||
+    typeof part3 !== "string" ||
+    part3.trim().length === 0
+  ) {
+    return undefined;
+  }
+  return part3.trim();
+}
+
+/**
  * Returns true when a targetId belongs to a browser tab / page surface rather than a desktop app.
- * Real host browser tab cursors use bare UUIDs (`AutomationPorts.ts:241`, `tabs.rs:198`), whereas
- * desktop cursors use `target_<hex>` (`child.rs:1390`) or `window:<id>` (`engine.rs:883`).
+ * Real host browser tab cursors use 4-tuple JSON-array `runtimeTabId` strings (`AutomationPorts.ts:213`,
+ * `tabs.rs:254`) or bare UUIDs, whereas desktop cursors use `target_<hex>` (`child.rs:1390`) or
+ * `window:<id>` (`engine.rs:883`).
  */
 export function isBrowserTabTargetId(
   targetId: string | null | undefined,
@@ -105,6 +135,7 @@ export function isBrowserTabTargetId(
   if (trimmed.length === 0) return false;
   if (knownBrowserTabIds?.has(trimmed)) return true;
   if (UUID_PATTERN.test(trimmed)) return true;
+  if (parseBrowserRuntimeTabTuple(trimmed) !== undefined) return true;
   const normalized = trimmed.toLowerCase();
   return (
     normalized === "tab" ||
@@ -226,6 +257,8 @@ export function extractTabIdFromTargetId(
   const trimmed = targetId.trim();
   if (!trimmed) return undefined;
   if (knownBrowserTabIds?.has(trimmed) || UUID_PATTERN.test(trimmed)) return trimmed;
+  const tupleTabId = parseBrowserRuntimeTabTuple(trimmed);
+  if (tupleTabId !== undefined) return tupleTabId;
   const match = /^(?:tab|browser|page|webview)[:_-](.+)$/iu.exec(trimmed);
   return match?.[1]?.trim() || undefined;
 }

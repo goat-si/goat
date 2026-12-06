@@ -67,17 +67,30 @@ export const createPreviewPopupLifecycle = (
   const dispose = () => {
     if (disposed) return;
     disposed = true;
-    owner.off("destroyed", dispose);
-    owner.off("did-navigate", resetBudget);
-    owner.off("did-create-window", rootWindowCreated);
-    if (!owner.isDestroyed()) owner.setWindowOpenHandler(() => ({ action: "deny" }));
-    pending.clear();
-    // Destroy bypasses page beforeunload handlers when the owning tab is gone.
-    for (const [window, detach] of windows) {
-      detach();
-      if (!window.isDestroyed()) window.destroy();
+    try {
+      owner.off("destroyed", dispose);
+      owner.off("did-navigate", resetBudget);
+      owner.off("did-create-window", rootWindowCreated);
+      if (!owner.isDestroyed()) owner.setWindowOpenHandler(() => ({ action: "deny" }));
+    } catch {
+      // Ignore teardown errors when owner WebContents is already destroyed.
+    } finally {
+      pending.clear();
+      // Destroy bypasses page beforeunload handlers when the owning tab is gone.
+      for (const [window, detach] of windows) {
+        try {
+          detach();
+        } catch {
+          // Ignore listener detach errors on destroyed popup WebContents/BrowserWindow.
+        }
+        try {
+          if (!window.isDestroyed()) window.destroy();
+        } catch {
+          // Ignore destroy errors if popup window already closed.
+        }
+      }
+      windows.clear();
     }
-    windows.clear();
   };
   const resetBudget = () => {
     creations = 0;
@@ -153,16 +166,27 @@ export const createPreviewPopupLifecycle = (
       if (!isBlankPopupUrl(url) && !popupWebOrigin(url)) event.preventDefault();
     };
     const closed = () => {
-      detach();
-      windows.delete(window);
-      pending.delete(contents);
+      try {
+        detach();
+      } finally {
+        windows.delete(window);
+        pending.delete(contents);
+      }
     };
     const detach = () => {
-      contents.off("will-navigate", blockUnsafeNavigation);
-      contents.off("will-redirect", blockUnsafeNavigation);
-      contents.off("did-create-window", childCreated);
-      contents.off("before-input-event", input);
-      window.off("closed", closed);
+      try {
+        contents.off("will-navigate", blockUnsafeNavigation);
+        contents.off("will-redirect", blockUnsafeNavigation);
+        contents.off("did-create-window", childCreated);
+        contents.off("before-input-event", input);
+      } catch {
+        // Ignore teardown errors when popup WebContents is already destroyed.
+      }
+      try {
+        window.off("closed", closed);
+      } catch {
+        // Ignore teardown errors when popup BrowserWindow is already destroyed.
+      }
     };
     windows.set(window, detach);
     contents.setIgnoreMenuShortcuts(true);

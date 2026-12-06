@@ -57,6 +57,7 @@ import {
   type CdpLease,
   createBoundedQueue,
   createReceiptLedger,
+  deadlineClock,
   relayDeadlinePassed,
   DispatchExpiredError,
   newAutomationEpoch,
@@ -294,8 +295,13 @@ export function createAutomationPorts(deps: {
   readonly now?: () => number;
   /** How long openAgentTab waits for the guest before answering unknown (the open still settles when it attaches). */
   readonly openWaitMs?: number;
+  /** Bounded wait after guest attach for the initial navigation to commit before settling openAgentTab (DF-804). */
+  readonly openCommitWaitMs?: number;
 }) {
   const openWaitMs = deps.openWaitMs ?? 30_000;
+  const openCommitWaitMs = Math.max(0, deps.openCommitWaitMs ?? 5_000);
+  const isInitialNavSettled = (state: DesktopPreviewTabState | null): boolean =>
+    state !== null && (state.navStatus.kind === "Success" || state.navStatus.kind === "LoadFailed");
   const epoch = deps.epoch ?? newAutomationEpoch();
   const now = deps.now ?? Date.now;
   const newTabId = deps.newTabId ?? (() => crypto.randomUUID());
@@ -390,6 +396,8 @@ export function createAutomationPorts(deps: {
   const listeners = new Set<(event: AutomationEvent, threadKey: string) => void>();
   /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();
+  /** Attached opens waiting for initial navigation commit / loading guard readiness (DF-804). */
+  const pendingInitialCommits = new Map<string, () => void>();
   let destroyed = false;
   const liveControls = new Set<ReturnType<typeof createAutomationLiveControl>>();
   const clearLiveControlTab = (runtimeTabId: string) => {
@@ -431,10 +439,9 @@ export function createAutomationPorts(deps: {
       emit(runtimeTabId, tab, state, "closed");
       agentTabs.delete(runtimeTabId);
       const settle = pendingOpens.get(runtimeTabId);
-      if (settle) {
-        pendingOpens.delete(runtimeTabId);
-        settle(tab);
-      }
+      if (settle) { pendingOpens.delete(runtimeTabId); settle(tab); }
+      const settleCommit = pendingInitialCommits.get(runtimeTabId);
+      if (settleCommit) { pendingInitialCommits.delete(runtimeTabId); settleCommit(); }
       return;
     }
     // The live indicator delimits input episodes; sticky ownership persists after idle.
@@ -485,9 +492,10 @@ export function createAutomationPorts(deps: {
     }
     if (tab.webContentsId !== null) {
       const settle = pendingOpens.get(runtimeTabId);
-      if (settle) {
-        pendingOpens.delete(runtimeTabId);
-        settle(tab);
+      if (settle) { pendingOpens.delete(runtimeTabId); settle(tab); }
+      if (isInitialNavSettled(state)) {
+        const settleCommit = pendingInitialCommits.get(runtimeTabId);
+        if (settleCommit) { pendingInitialCommits.delete(runtimeTabId); settleCommit(); }
       }
     }
   });
@@ -639,6 +647,7 @@ export function createAutomationPorts(deps: {
           threadLedger().settleOpen(requestId, expired);
           return expired;
         }
+        const startedAt = deadlineClock();
         let timer: ReturnType<typeof setTimeout> | undefined;
         const waited = await Promise.race([
           opened,
@@ -657,6 +666,15 @@ export function createAutomationPorts(deps: {
           }
           // Created but not attached yet: unknown; the open still settles when it attaches (no second tab on a retry).
           return { kind: "unknown", requestId, reason: "lost_channel" };
+        }
+        if (!waited.closed && !destroyed && !disposed && !isInitialNavSettled(deps.tabs.state(runtimeTabId))) {
+          const left = Math.min(openCommitWaitMs, Math.max(0, openWaitMs - Math.max(0, deadlineClock() - startedAt)), deadlineAt === undefined ? openCommitWaitMs : Math.max(0, Math.floor(deadlineAt - deadlineClock()) - 500));
+          if (left > 0) {
+            let commitTimer: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([new Promise<void>((r) => pendingInitialCommits.set(runtimeTabId, r)), new Promise<void>((r) => (commitTimer = setTimeout(r, left)))]);
+            clearTimeout(commitTimer);
+            pendingInitialCommits.delete(runtimeTabId);
+          }
         }
         const ref = refOf(runtimeTabId, waited);
         return waited.closed ? { kind: "unknown", requestId, ref, at: now(), reason: "not_in_ledger" } : ref;
@@ -970,14 +988,8 @@ export function createAutomationPorts(deps: {
       pendingLogs.clear();
       offTabs();
       listeners.clear();
-      for (const [runtimeTabId, settle] of [...pendingOpens]) {
-        pendingOpens.delete(runtimeTabId);
-        const tab = agentTabs.get(runtimeTabId);
-        if (tab) {
-          tab.closed = true;
-          settle(tab);
-        }
-      }
+      for (const [runtimeTabId, settle] of [...pendingOpens]) { pendingOpens.delete(runtimeTabId); const tab = agentTabs.get(runtimeTabId); if (tab) { tab.closed = true; settle(tab); } }
+      for (const [runtimeTabId, settleCommit] of [...pendingInitialCommits]) { pendingInitialCommits.delete(runtimeTabId); settleCommit(); }
     },
   };
 }

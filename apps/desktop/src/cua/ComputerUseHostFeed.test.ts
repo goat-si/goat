@@ -159,6 +159,26 @@ describe("ComputerUseHostFeed helpers", () => {
     assert.equal(isBrowserTabTargetId("app:Calculator"), false);
     assert.equal(isBrowserTabTargetId(""), false);
 
+    // DF-503: 4-tuple JSON-array runtimeTabId strings emitted by AutomationPorts.ts / tabs.rs
+    const runtimeTupleNullEpoch = JSON.stringify(["goat2-local", "thr_123", null, tabUuid]);
+    const runtimeTupleWithEpoch = JSON.stringify(["goat2-local", "thr_123", "epoch-9", "tab-42"]);
+    const runtimeTupleTabPrefix = JSON.stringify(["tab", "env1", null, "tab-99"]);
+    assert.equal(isBrowserTabTargetId(runtimeTupleNullEpoch), true);
+    assert.equal(extractTabIdFromTargetId(runtimeTupleNullEpoch), tabUuid);
+    assert.equal(extractAppFromTargetId(runtimeTupleNullEpoch), undefined);
+    assert.equal(isBrowserTabTargetId(runtimeTupleWithEpoch), true);
+    assert.equal(extractTabIdFromTargetId(runtimeTupleWithEpoch), "tab-42");
+    assert.equal(isBrowserTabTargetId(runtimeTupleTabPrefix), true);
+    assert.equal(extractTabIdFromTargetId(runtimeTupleTabPrefix), "tab-99");
+    // Malformed / non-4-tuple JSON arrays must not misclassify as browser tabs
+    assert.equal(isBrowserTabTargetId("[]"), false);
+    assert.equal(isBrowserTabTargetId('["a","b"]'), false);
+    assert.equal(isBrowserTabTargetId("[1,2,3,4]"), false);
+    assert.equal(isBrowserTabTargetId('["","thr",null,"tab-1"]'), false);
+    assert.equal(isBrowserTabTargetId('["env","thr",null,""]'), false);
+    assert.equal(isBrowserTabTargetId('["env","thr",123,"tab-1"]'), false);
+    assert.equal(isBrowserTabTargetId("[not-json"), false);
+
     // Never derive app names from opaque desktop target ids or numeric window ids
     assert.equal(extractAppFromTargetId("target_0123456789abcdef0123456789abcdef"), undefined);
     assert.equal(extractAppFromTargetId("window:4711"), undefined);
@@ -386,6 +406,50 @@ describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
     assert.equal(await h.feed.takeOver(), true);
     assert.deepEqual(h.focusedApps, []);
     assert.deepEqual(h.focusedTabs, [{ threadId: "t-browser", tabId: tabUuid }]);
+    h.feed.stop();
+  });
+
+  it("DF-503 regression: classifies 4-tuple JSON-array runtimeTabId cursor as browser without desktop takeover", async () => {
+    const innerTabId = "550e8400-e29b-41d4-a716-446655440000";
+    const runtimeTabId = JSON.stringify(["goat2-local", "t-browser-tuple", null, innerTabId]);
+    const h = createFeedHarness({
+      approvedAppsByThread: { "t-browser-tuple": ["Finder"] },
+    });
+    h.feed.updateTarget({ wsUrl: "ws://127.0.0.1:4123/ws", token: "tok" });
+    const ws = h.sockets[0]!;
+    ws.open();
+
+    ws.receive({
+      type: "card_changed",
+      subId: "cua-hud-cards",
+      card: { id: "t-browser-tuple", title: "Browser session", status: "running", activeRunId: "r1", archivedAt: null, updatedAt: "2026-12-06T12:00:01Z" },
+    });
+    ws.receive({
+      type: "agent_cursor",
+      subId: "cua-hud-thread:t-browser-tuple",
+      threadId: "t-browser-tuple",
+      snapshot: {
+        identity: {
+          environmentId: "goat2-local",
+          runId: "r1",
+          turnId: "u1",
+          targetId: runtimeTabId,
+          generation: 1,
+          sequence: 1,
+        },
+        phase: "acting",
+      },
+    });
+    await flushMicrotasks();
+
+    assert.equal(h.feed.getState().visible, true);
+    assert.equal(h.feed.getState().targetKind, "browser");
+    assert.equal(h.feed.getState().targetAppName, undefined);
+    assert.equal(h.feed.getState().targetTabId, innerTabId);
+    assert.ok(!ws.sent.some((f) => f.type === "list_computer_use_apps"));
+    assert.equal(await h.feed.takeOver(), true);
+    assert.deepEqual(h.focusedApps, []);
+    assert.deepEqual(h.focusedTabs, [{ threadId: "t-browser-tuple", tabId: innerTabId }]);
     h.feed.stop();
   });
 

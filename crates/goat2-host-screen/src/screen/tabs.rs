@@ -49,6 +49,16 @@ const TRUNCATED_ELEMENT_NAME_MAX_JSON_BYTES: usize = 256;
 /// Byte overhead of the `{"v":...}` result wrapper checked by the screen cell against `return_bytes`.
 const RESULT_WRAPPER_BYTES: usize = r#"{"v":}"#.len();
 
+/// Bounded per-attempt response timeout for `list_tabs` so a stalled preview relay never hangs
+/// until the 30s outer cell deadline (`DF-804`).
+const LIST_TABS_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+/// Maximum attempts for read-only `list_tabs` (initial attempt + 1 clean recovery retry).
+const LIST_TABS_MAX_ATTEMPTS: usize = 2;
+/// Minimum remaining cell budget required to attempt a `list_tabs` recovery retry.
+const LIST_TABS_RETRY_MIN_REMAINING: std::time::Duration = std::time::Duration::from_millis(250);
+/// Outer backstop grace past an RPC deadline in case a `TabPort` implementation hangs.
+const RELAY_TIMEOUT_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// One rendered element row retained from a tab's latest observation for safe diffing.
 #[derive(Clone)]
 struct StoredTabObservationRow {
@@ -941,52 +951,10 @@ async fn send_and_unwrap(
     send_and_unwrap_with_upload_roots(port, thread, request, deadline, effecting, &[]).await
 }
 
-async fn send_and_unwrap_with_upload_roots(
-    port: &dyn TabPort,
-    thread: &goat2_contracts::ThreadId,
-    request: ScreenTabRequest,
-    deadline: Instant,
+fn unwrap_tab_outcome(
+    outcome: ScreenTabOutcome,
     effecting: bool,
-    upload_roots: &[std::path::PathBuf],
 ) -> Result<OkReply, (Value, bool)> {
-    let outcome = match port
-        .send_with_upload_roots(thread, request, deadline, upload_roots)
-        .await
-    {
-        TabSend::Unavailable => return Err((unavailable(), false)),
-        TabSend::NotSent => {
-            return Err((
-                refused(
-                    "not_sent",
-                    "The tab request was not sent: the cell's deadline passed or the desktop reattached first; nothing was sent.",
-                    "Run the step again if the cell has time left.",
-                ),
-                false,
-            ));
-        }
-        TabSend::NoAnswer => {
-            return Err(if effecting {
-                (
-                    possibly_landed(
-                        "unknown_outcome",
-                        "The desktop did not answer; the tab request may have taken effect.",
-                        "Observe the tab before retrying; never resend blindly.",
-                    ),
-                    true,
-                )
-            } else {
-                (
-                    refused(
-                        "no_answer",
-                        "The desktop did not answer this read.",
-                        "Read the tab again.",
-                    ),
-                    false,
-                )
-            });
-        }
-        TabSend::Answered(outcome) => outcome,
-    };
     match outcome {
         // A refusal whose receipt says the request was dispatched (or is unknown) contradicts
         // itself: never nothing-sent.
@@ -1051,6 +1019,165 @@ async fn send_and_unwrap_with_upload_roots(
             )
         }),
     }
+}
+
+async fn send_list_tabs_bounded(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    deadline: Instant,
+) -> Result<OkReply, (Value, bool)> {
+    for attempt in 0..LIST_TABS_MAX_ATTEMPTS {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(if attempt == 0 {
+                (
+                    refused(
+                        "not_sent",
+                        "The tab request was not sent: the cell's deadline passed before sending; nothing was sent.",
+                        "Run the step again if the cell has time left.",
+                    ),
+                    false,
+                )
+            } else {
+                (
+                    refused(
+                        "no_answer",
+                        "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
+                        "Check that the GOAT desktop app is responsive, then retry listTabs().",
+                    ),
+                    false,
+                )
+            });
+        }
+        let attempt_deadline = deadline.min(now + LIST_TABS_ATTEMPT_TIMEOUT);
+        let send_result = match tokio::time::timeout_at(
+            attempt_deadline + RELAY_TIMEOUT_GRACE,
+            port.send_with_upload_roots(
+                thread,
+                ScreenTabRequest::ListTabs {},
+                attempt_deadline,
+                &[],
+            ),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => TabSend::NoAnswer,
+        };
+        match send_result {
+            TabSend::Unavailable => return Err((unavailable(), false)),
+            TabSend::Answered(outcome) => return unwrap_tab_outcome(outcome, false),
+            TabSend::NotSent => {
+                let can_retry = attempt + 1 < LIST_TABS_MAX_ATTEMPTS
+                    && deadline.saturating_duration_since(Instant::now())
+                        >= LIST_TABS_RETRY_MIN_REMAINING;
+                if can_retry {
+                    continue;
+                }
+                return Err(if attempt == 0 {
+                    (
+                        refused(
+                            "not_sent",
+                            "The tab request was not sent: the cell's deadline passed or the desktop reattached first; nothing was sent.",
+                            "Run the step again if the cell has time left.",
+                        ),
+                        false,
+                    )
+                } else {
+                    (
+                        refused(
+                            "no_answer",
+                            "The desktop preview relay stopped answering list_tabs within the bounded response timeout.",
+                            "Check that the GOAT desktop app is responsive, then retry listTabs().",
+                        ),
+                        false,
+                    )
+                });
+            }
+            TabSend::NoAnswer => {
+                let can_retry = attempt + 1 < LIST_TABS_MAX_ATTEMPTS
+                    && deadline.saturating_duration_since(Instant::now())
+                        >= LIST_TABS_RETRY_MIN_REMAINING;
+                if can_retry {
+                    continue;
+                }
+                return Err((
+                    refused(
+                        "no_answer",
+                        "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
+                        "Check that the GOAT desktop app is responsive, then retry listTabs().",
+                    ),
+                    false,
+                ));
+            }
+        }
+    }
+    Err((
+        refused(
+            "no_answer",
+            "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
+            "Check that the GOAT desktop app is responsive, then retry listTabs().",
+        ),
+        false,
+    ))
+}
+
+async fn send_and_unwrap_with_upload_roots(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    request: ScreenTabRequest,
+    deadline: Instant,
+    effecting: bool,
+    upload_roots: &[std::path::PathBuf],
+) -> Result<OkReply, (Value, bool)> {
+    if matches!(request, ScreenTabRequest::ListTabs {}) {
+        return send_list_tabs_bounded(port, thread, deadline).await;
+    }
+    let send_result = match tokio::time::timeout_at(
+        deadline + RELAY_TIMEOUT_GRACE,
+        port.send_with_upload_roots(thread, request, deadline, upload_roots),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => TabSend::NoAnswer,
+    };
+    let outcome = match send_result {
+        TabSend::Unavailable => return Err((unavailable(), false)),
+        TabSend::NotSent => {
+            return Err((
+                refused(
+                    "not_sent",
+                    "The tab request was not sent: the cell's deadline passed or the desktop reattached first; nothing was sent.",
+                    "Run the step again if the cell has time left.",
+                ),
+                false,
+            ));
+        }
+        TabSend::NoAnswer => {
+            return Err(if effecting {
+                (
+                    possibly_landed(
+                        "unknown_outcome",
+                        "The desktop did not answer; the tab request may have taken effect.",
+                        "Observe the tab before retrying; never resend blindly.",
+                    ),
+                    true,
+                )
+            } else {
+                (
+                    refused(
+                        "no_answer",
+                        "The desktop did not answer this read.",
+                        "Read the tab again.",
+                    ),
+                    false,
+                )
+            });
+        }
+        TabSend::Answered(outcome) => outcome,
+    };
+    unwrap_tab_outcome(outcome, effecting)
 }
 
 fn safe_observe_total_chars(return_bytes: usize) -> u32 {
@@ -8048,5 +8175,109 @@ mod tests {
             store.note_for("https://tiny-reply.example").map(|n| n.text),
             Some("saved despite tiny reply cap".to_owned())
         );
+    }
+
+    #[tokio::test]
+    async fn df804_list_tabs_fast_fails_within_bounded_timeout_instead_of_hanging_30s() {
+        tokio::time::pause();
+        let relay = relay();
+        // Fake desktop that accepts list_tabs frames (written = true) but never answers.
+        let _desktop = FakeDesktop::attach(&relay, |_request| None);
+        let mut bindings_inner = crate::screen::child::Bindings::default();
+        bindings_inner.turn = "turn-df804".to_owned();
+        let tabs = std::sync::Mutex::new(bindings_inner);
+        let images = std::sync::Mutex::new(Vec::new());
+        let start = tokio::time::Instant::now();
+        let ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "r1",
+            turn_id: "turn-df804",
+            cell_id: "c1",
+            call_id: 1,
+            deadline: start + std::time::Duration::from_secs(30),
+            return_bytes: 16_384,
+            image_bytes: 1_048_576,
+            cursor_phases: None,
+            secret_requests: None,
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
+            site_notes: None,
+        };
+        let (body, may_have_landed) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::ListTabs,
+            &json!({"method": "list_tabs", "args": [{}]}),
+            &tabs,
+            &images,
+        )
+        .await;
+        let elapsed = start.elapsed();
+        assert!(!may_have_landed);
+        assert_eq!(body["error"]["code"], json!("no_answer"));
+        assert_eq!(body["error"]["effectStarted"], json!(false));
+        assert!(
+            elapsed < std::time::Duration::from_secs(15),
+            "list_tabs must fast-fail well before 30s outer deadline, took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn df804_list_tabs_recovers_on_retry_after_transient_relay_stall() {
+        tokio::time::pause();
+        let relay = relay();
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts_cb = attempts.clone();
+        // First list_tabs attempt hangs (returns None -> times out at bounded attempt timeout);
+        // second attempt succeeds cleanly and returns the tab list.
+        let _desktop = FakeDesktop::attach(&relay, move |request| match request {
+            ScreenTabRequest::ListTabs {} => {
+                if attempts_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    None
+                } else {
+                    Some(ok(Some(
+                        json!({"tabs": [{"tabId": "tab-recovered", "url": "https://example.test/"}]}),
+                    )))
+                }
+            }
+            _ => None,
+        });
+        let mut bindings_inner = crate::screen::child::Bindings::default();
+        bindings_inner.turn = "turn-df804-retry".to_owned();
+        let tabs = std::sync::Mutex::new(bindings_inner);
+        let images = std::sync::Mutex::new(Vec::new());
+        let start = tokio::time::Instant::now();
+        let ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "r1",
+            turn_id: "turn-df804-retry",
+            cell_id: "c1",
+            call_id: 1,
+            deadline: start + std::time::Duration::from_secs(30),
+            return_bytes: 16_384,
+            image_bytes: 1_048_576,
+            cursor_phases: None,
+            secret_requests: None,
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
+            site_notes: None,
+        };
+        let (body, may_have_landed) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::ListTabs,
+            &json!({"method": "list_tabs", "args": [{}]}),
+            &tabs,
+            &images,
+        )
+        .await;
+        assert!(!may_have_landed);
+        assert_eq!(
+            body["result"]["v"]["tabs"][0]["tabId"],
+            json!("tab-recovered"),
+            "list_tabs should recover on retry: {body}"
+        );
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(start.elapsed() < std::time::Duration::from_secs(15));
     }
 }

@@ -27,7 +27,7 @@ const state = (tabId: string, over: Partial<DesktopPreviewTabState> = {}): Deskt
     ...over,
   }) as DesktopPreviewTabState;
 
-function harness(openWaitMs = 1000) {
+function harness(openWaitMs = 1000, openCommitWaitMs = 5_000) {
   const tabs = new Map<string, DesktopPreviewTabState>();
   const listeners = new Set<(id: string, s: DesktopPreviewTabState) => void>();
   const calls: string[] = [];
@@ -51,6 +51,7 @@ function harness(openWaitMs = 1000) {
     epoch: "0".repeat(32),
     newTabId: () => `tab${++next}`,
     openWaitMs,
+    openCommitWaitMs,
     renderer: {
       open: (request) => {
         if (rendererLate) return false;
@@ -103,7 +104,7 @@ function harness(openWaitMs = 1000) {
   const attach = (webContentsId = 7, over: Partial<DesktopPreviewTabState> = {}) => {
     const request = opens.at(-1) as { threadKey: string; tabId: string; url: string };
     const id = runtimeTabIdFor(request.threadKey, request.tabId) as string;
-    set(id, state(id, { webContentsId, navStatus: { kind: "Loading", url: request.url, title: "" }, ...over }));
+    set(id, state(id, { webContentsId, navStatus: { kind: "Success", url: request.url, title: "" }, ...over }));
     return id;
   };
   const cdpEvent = (method: string, params: unknown) => {
@@ -137,7 +138,7 @@ test("relay owner frames never contain page metadata for any source or controlle
   h.setSources(echoPage("field-secret"));
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
-  const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/private", title: "Private" } });
+  const runtime = h.attach(7, { navStatus: { kind: "Success", url: "https://example.com/private", title: "Private" } });
   await opening;
   await flush();
   h.setSources({ ...echoPage("field-secret"), cookies: [], cookiesComplete: false });
@@ -168,7 +169,7 @@ test("cookie source failure withholds metadata while retaining the agent owner",
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
   const secret = "cookie-secret-79";
-  h.attach(7, { navStatus: { kind: "Loading", url: `https://example.com/${secret}`, title: secret } });
+  h.attach(7, { navStatus: { kind: "Success", url: `https://example.com/${secret}`, title: secret } });
   await opening;
   await flush();
   const reports = events.filter((event) => event.kind === "state" && event.controller === "agent");
@@ -200,7 +201,7 @@ test("owner reports omit page secrets even when collection is unavailable", asyn
   h.setSources(echoPage(secret));
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
-  const runtime = h.attach(7, { navStatus: { kind: "Loading", url: `https://example.com/${secret}`, title: secret } });
+  const runtime = h.attach(7, { navStatus: { kind: "Success", url: `https://example.com/${secret}`, title: secret } });
   await opening;
   await flush();
   assert.ok(events.some((event) => event.kind === "state" && event.controller === "agent"));
@@ -227,7 +228,7 @@ test("takeover and guest replacement never produce owner metadata", async () => 
     h.setSources(new Promise((resolve) => { release = resolve; }));
     const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
     await flush();
-    const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/", title: "Example" } });
+    const runtime = h.attach(7, { navStatus: { kind: "Success", url: "https://example.com/", title: "Example" } });
     await opening;
     const current = h.tabs.get(runtime) as DesktopPreviewTabState;
     h.set(runtime, mode === "human" ? { ...current, controller: "human" } : { ...current, webContentsId: 8 });
@@ -247,7 +248,7 @@ test("agent and human ownership reports omit navigation metadata", async () => {
   port.subscribe((event) => events.push(event));
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
-  const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/", title: "Example" } });
+  const runtime = h.attach(7, { navStatus: { kind: "Success", url: "https://example.com/", title: "Example" } });
   await opening;
   await flush();
   const agent = events.find((event) => event.kind === "state" && event.controller === "agent") as AutomationEvent & { title?: string; url?: string };
@@ -400,7 +401,8 @@ test("state events go only to the thread's subscribers; an old port's dispose ne
   old.dispose();
   const opening = fresh.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
-  h.attach();
+  const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/", title: "" } });
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Success", url: "https://example.com/", title: "Example" } });
   await opening;
   await flush();
   assert.equal(seen.old?.length, 0);
@@ -873,4 +875,32 @@ test("a renderer request main dropped as past its deadline answers refused expir
   const close = await port.closeAgentTab(id(3), ref, { deadlineAt: deadlineClock() + 60_000 });
   assert.deepEqual([close.kind, (close as { reason?: string }).reason], ["refused", "expired"]);
   assert.equal(h.opens.length, 1, "only the first open reached the renderer");
+});
+
+test("DF-804: openAgentTab waits for initial navigation commit before settling and bounds persistent loads", async () => {
+  const h = harness(1_000, 5_000);
+  const port = h.ports.portFor(THREAD);
+  let settled = false;
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/app" }).then((res) => {
+    settled = true;
+    return res;
+  });
+  await flush();
+  const runtime = h.attach(71, { navStatus: { kind: "Loading", url: "https://example.com/app", title: "" } });
+  await flush();
+  assert.equal(settled, false, "openAgentTab must wait for initial navigation commit while still Loading");
+
+  h.set(runtime, state(runtime, { webContentsId: 71, navStatus: { kind: "Success", url: "https://example.com/app", title: "App" } }));
+  const ref = (await opening) as AgentTabRef;
+  assert.equal(settled, true);
+  assert.deepEqual(ref, { threadId: THREAD, tabId: runtime, generation: 1 });
+
+  // Bounded wait when a page stays Loading past openCommitWaitMs: must still settle with ref, not unknown.
+  const slow = harness(5_000, 25);
+  const slowPort = slow.ports.portFor(THREAD);
+  const slowOpening = slowPort.openAgentTab({ requestId: id(2), url: "https://example.com/slow" });
+  await flush();
+  const slowRuntime = slow.attach(72, { navStatus: { kind: "Loading", url: "https://example.com/slow", title: "" } });
+  const slowRef = (await slowOpening) as AgentTabRef;
+  assert.deepEqual(slowRef, { threadId: THREAD, tabId: slowRuntime, generation: 1 });
 });
