@@ -1180,7 +1180,9 @@ func (d *Daemon) AccountRedeemEarlyAccessCode(ctx context.Context, code, loginUR
 	if err != nil {
 		return login.EarlyAccessStatus{}, fmt.Errorf("daemon: invalid login url: %w", err)
 	}
-	res, err := login.New(validatedURL).RedeemEarlyAccessCode(ctx, d.id, normalized, d.now())
+	acctID := strings.TrimSpace(d.AccountStatus().AccountID)
+	bearer := d.entitlementToken()
+	res, err := login.New(validatedURL).RedeemEarlyAccessCode(ctx, d.id, acctID, bearer, normalized, d.now())
 	if err != nil {
 		return login.EarlyAccessStatus{}, err
 	}

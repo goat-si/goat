@@ -16,6 +16,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/login"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/state"
 )
 
@@ -292,6 +293,17 @@ func (l *loginRun) saveLogin(meshID string) error {
 	return l.st.WriteJSON(loginFile, loginState{LoginURL: l.lc.URL, Sub: l.tok.Account.Sub, Email: l.tok.Account.Email, MeshID: meshID}, 0o600)
 }
 
+func (l *loginRun) relayContext(ctx context.Context) context.Context {
+	tok := ""
+	if l.tok != nil {
+		tok = strings.TrimSpace(l.tok.Entitlement)
+	}
+	if tok == "" {
+		tok = daemon.LoadEntitlementToken(l.st)
+	}
+	return relay.WithEntitlement(ctx, tok)
+}
+
 // join asks, joins the offered mesh through the first member to answer, syncs and starts the node.
 func (l *loginRun) join(ctx context.Context) error {
 	offer := l.tok.Mesh
@@ -305,12 +317,13 @@ func (l *loginRun) join(ctx context.Context) error {
 	if !confirm(l.stdout, l.yes, fmt.Sprintf("Join it as %s? Every machine in it gets full access to this one, and this one to them.", l.name)) {
 		return errors.New("nothing changed")
 	}
-	s, err := l.joinLoop(ctx, offer)
+	dialCtx := l.relayContext(ctx)
+	s, err := l.joinLoop(dialCtx, offer)
 	if err != nil {
 		return err
 	}
 	self := ident.B64.EncodeToString(l.id.SignPub)
-	taken, others, err := daemon.FinishJoin(ctx, l.relays, l.id, s, l.tok.Mesh.Members, l.tok.Assertion)
+	taken, others, err := daemon.FinishJoin(dialCtx, l.relays, l.id, s, l.tok.Mesh.Members, l.tok.Assertion)
 	if err != nil {
 		return err
 	}
@@ -347,9 +360,10 @@ func (l *loginRun) join(ctx context.Context) error {
 // joinLoop runs the account join, retrying every 5 s while no member is online, and waits up to
 // 30 minutes for a member's approval when the mesh is locked.
 func (l *loginRun) joinLoop(ctx context.Context, offer *login.OfferedMesh) (*mesh.Store, error) {
+	dialCtx := l.relayContext(ctx)
 	said := false
 	for {
-		out, by, err := daemon.AccountJoin(ctx, l.relays, l.id, l.name, l.tok.Assertion, offer.Members)
+		out, by, err := daemon.AccountJoin(dialCtx, l.relays, l.id, l.name, l.tok.Assertion, offer.Members)
 		var refused *mesh.RefusedError
 		switch {
 		case errors.Is(err, daemon.ErrNoMemberOnline):
@@ -362,7 +376,7 @@ func (l *loginRun) joinLoop(ctx context.Context, offer *login.OfferedMesh) (*mes
 			}
 		case errors.As(err, &refused) && refused.Reason == "already a member":
 			for _, m := range offer.Members {
-				if s, err := daemon.SyncApproved(ctx, l.relays, l.id, m, offer.MeshID); err == nil {
+				if s, err := daemon.SyncApproved(dialCtx, l.relays, l.id, m, offer.MeshID); err == nil {
 					return s, nil
 				}
 			}
@@ -372,7 +386,7 @@ func (l *loginRun) joinLoop(ctx context.Context, offer *login.OfferedMesh) (*mes
 		case out.MeshID != offer.MeshID:
 			return nil, fmt.Errorf("member %s offered mesh %s, but the account is registered with %s", by.Name, out.MeshID, offer.MeshID)
 		case out.QueuedID != "":
-			return l.waitApproval(ctx, out, by)
+			return l.waitApproval(dialCtx, out, by)
 		default:
 			return mesh.CheckJoined(nil, l.id, out.MeshID, out.Records)
 		}
@@ -385,6 +399,7 @@ func (l *loginRun) joinLoop(ctx context.Context, offer *login.OfferedMesh) (*mes
 }
 
 func (l *loginRun) waitApproval(ctx context.Context, out mesh.AccountOutcome, by login.OfferedMember) (*mesh.Store, error) {
+	dialCtx := l.relayContext(ctx)
 	fmt.Fprintf(l.stdout, "the mesh is locked: request %s is queued on %s\n  this machine's fingerprint: %s\n  on %s run: goat2-pen approve '%s'\n",
 		out.QueuedID, out.QueuedBy, ident.Fingerprint(l.id.NoisePub), out.QueuedBy, ident.Fingerprint(l.id.NoisePub))
 	deadline := time.Now().Add(loginPatience)
@@ -394,7 +409,7 @@ func (l *loginRun) waitApproval(ctx context.Context, out mesh.AccountOutcome, by
 			return nil, ctx.Err()
 		case <-retryAfter(loginRetry):
 		}
-		s, err := daemon.SyncApproved(ctx, l.relays, l.id, by, out.MeshID)
+		s, err := daemon.SyncApproved(dialCtx, l.relays, l.id, by, out.MeshID)
 		if err == nil {
 			return s, nil
 		}

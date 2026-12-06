@@ -133,6 +133,29 @@ describe("EarlyAccessRedeemCard", () => {
     expect(container.querySelector("form")).toBeNull();
   });
 
+  it("fails closed to Waitlist when goat-cloud returns status=active with tier=waitlist and relayAllowed=false", () => {
+    const onRedeem = vi.fn();
+    const container = mount(
+      <EarlyAccessRedeemCard
+        earlyAccess={{
+          status: "active",
+          tier: "waitlist",
+          relayAllowed: false,
+          maxHosts: 0,
+          maxPhones: 0,
+          allowProxy: false,
+          monthlyCapBytes: null,
+        }}
+        onRedeemCode={onRedeem}
+      />,
+    );
+    expect(container.querySelector("[data-early-access-badge='waitlist']")).not.toBeNull();
+    expect(container.querySelector("[data-early-access-tier='waitlist']")).not.toBeNull();
+    expect(container.querySelector("[data-early-access-active-summary]")).toBeNull();
+    expect(container.querySelector("[data-early-access-quota]")).toBeNull();
+    expect(container.querySelector("[data-early-access-code-input]")).not.toBeNull();
+  });
+
   it("renders Pro tier split host/phone usage counts accurately", () => {
     const container = mount(
       <EarlyAccessRedeemCard

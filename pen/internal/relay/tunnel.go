@@ -104,7 +104,10 @@ func tunnelHTTPClient() *http.Client {
 	if TLSConfig != nil {
 		tr.TLSClientConfig = TLSConfig
 	}
-	return &http.Client{Transport: tr}
+	return &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport:     tr,
+	}
 }
 
 func (t *Tunnels) idleClose() time.Duration {

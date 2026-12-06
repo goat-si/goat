@@ -61,7 +61,10 @@ func newRelayClient(dial func(ctx context.Context, network, addr string) (net.Co
 	if dial != nil {
 		t.DialContext = dial
 	}
-	return &http.Client{Transport: t}
+	return &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport:     t,
+	}
 }
 
 func dialWSWith(ctx context.Context, wsURL string, client *http.Client) (*websocket.Conn, error) {
@@ -72,7 +75,10 @@ func dialWSWithHeaders(ctx context.Context, wsURL string, client *http.Client, h
 	if client == nil {
 		client = relayHTTP
 		if TLSConfig != nil {
-			client = &http.Client{Transport: &http.Transport{TLSClientConfig: TLSConfig, DisableKeepAlives: true}}
+			client = &http.Client{
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+				Transport:     &http.Transport{TLSClientConfig: TLSConfig, DisableKeepAlives: true},
+			}
 		}
 	}
 	opts := &websocket.DialOptions{CompressionMode: websocket.CompressionDisabled, HTTPClient: client}

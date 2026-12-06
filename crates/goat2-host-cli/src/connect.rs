@@ -1586,10 +1586,19 @@ async fn execute_login(
     serialize_login_start(&start, &login_secrets)
 }
 
-fn parse_early_access_state(val: Option<&Value>) -> EarlyAccessState {
+fn parse_early_access_state(
+    val: Option<&Value>,
+    relay_allowed: bool,
+    redeemed: bool,
+) -> EarlyAccessState {
+    if !relay_allowed {
+        return EarlyAccessState::Waitlist;
+    }
     match val.and_then(Value::as_str).unwrap_or("") {
         "early_access" | "earlyAccess" => EarlyAccessState::EarlyAccess,
         "active" => EarlyAccessState::Active,
+        "" if redeemed => EarlyAccessState::EarlyAccess,
+        "" => EarlyAccessState::EarlyAccess,
         _ => EarlyAccessState::Waitlist,
     }
 }
@@ -1651,11 +1660,15 @@ async fn execute_redeem(
     if let Some(raw_ent) = val.get("entitlement").and_then(Value::as_str) {
         secrets.push(raw_ent.to_owned());
     }
-    let status = parse_early_access_state(val.get("status"));
     let relay_allowed = val
         .get("relayAllowed")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let redeemed = val
+        .get("redeemed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let status = parse_early_access_state(val.get("status"), relay_allowed, redeemed);
     let tier = parse_entitlement_tier(val.get("tier"));
     let max_hosts = val
         .get("maxHosts")
@@ -3914,10 +3927,11 @@ mod tests {
         assert!(msg.contains("200 GiB/mo"), "{msg}");
 
         // Ultra tier code unlocks 100 hosts, unlimited phones, unlimited relay, and no proxy.
+        // Also verifies canonical goat-cloud payload without a "status" field (redeemed: true).
         let (pen_ultra, _) = MockPen::new(|req| {
             assert_eq!(req["code"], "GOAT-ULTR-9999");
             Ok(json!({
-                "status": "early_access",
+                "redeemed": true,
                 "relayAllowed": true,
                 "tier": "ultra",
                 "maxHosts": 100,

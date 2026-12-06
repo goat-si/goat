@@ -68,8 +68,7 @@ const (
 	appleSignInPrefix       = "pen-login/1 apple-signin"
 	deleteAccountPrefix     = "pen-login/1 delete-account"
 	linkIdentityPrefix      = "pen-login/1 link-identity"
-	redeemEarlyAccessPrefix = "pen-login/1 redeem-early-access"
-	earlyAccessStatusPrefix = "pen-login/1 early-access-status"
+	redeemEarlyAccessPrefix = "pen-login/1 early-access-redeem"
 	// AssertionLifetime is exp - iat.
 	AssertionLifetime = 600 * time.Second
 	// Skew is the clock difference a member tolerates on iat and exp.
@@ -203,15 +202,14 @@ func ValidEarlyAccessCode(code string) bool {
 }
 
 // RedeemEarlyAccessMessage is what a POST /v1/early-access/redeem proof signs; ts is in milliseconds.
-func RedeemEarlyAccessMessage(code string, ts uint64) []byte {
-	c := NormalizeEarlyAccessCode(code)
-	m := append([]byte(redeemEarlyAccessPrefix), c...)
+// Matches goat-cloud/src/crypto.ts redeemEarlyAccessMessage byte-for-byte:
+// "pen-login/1 early-access-redeem" || accountID || 0x00 || sha256(normalizedCode) || uint64BE(ts).
+func RedeemEarlyAccessMessage(accountID, code string, ts uint64) []byte {
+	sum := sha256.Sum256([]byte(NormalizeEarlyAccessCode(code)))
+	m := append([]byte(redeemEarlyAccessPrefix), accountID...)
+	m = append(m, 0)
+	m = append(m, sum[:]...)
 	return binary.BigEndian.AppendUint64(m, ts)
-}
-
-// EarlyAccessStatusMessage is what a GET /v1/early-access/status proof signs; ts is in milliseconds.
-func EarlyAccessStatusMessage(ts uint64) []byte {
-	return binary.BigEndian.AppendUint64([]byte(earlyAccessStatusPrefix), ts)
 }
 
 // AssertionBody is an assertion's signed content.

@@ -84,6 +84,12 @@ func TestDaemonRedeemEarlyAccessCodePersistsEntitlementAndConnectsUplink(t *test
 	}
 
 	lt.RegisterNode("acct_ea_daemon_1", meshID, id, "a")
+	lt.RegisterBearerToken("waitlist-jwt-initial", "acct_ea_daemon_1")
+	d.SetLocalAccountState(&LocalAccountState{
+		AccountID: "acct_ea_daemon_1",
+		LoginURL:  lt.URL,
+	})
+	d.SetEntitlementToken("waitlist-jwt-initial")
 	lt.AddEarlyAccessCode(logintest.EarlyAccessCode{
 		Code:        "GOAT-EA01-9999",
 		MaxUses:     1,

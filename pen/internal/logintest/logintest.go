@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,6 +71,7 @@ type Server struct {
 	deletingAccts map[string]bool
 	eaCodes       map[string]*EarlyAccessCode
 	eaAccounts    map[string]login.EarlyAccessStatus
+	eaTokens      map[string]string // bearer token -> accountID
 	started       chan Device
 	forgot        chan string
 	deleted       chan string
@@ -87,7 +87,8 @@ func New() *Server {
 		used: map[string]bool{}, names: map[string]string{}, appleTokens: map[string]login.Account{},
 		deletedAccts: map[string]bool{}, deletingAccts: map[string]bool{},
 		eaCodes: map[string]*EarlyAccessCode{}, eaAccounts: map[string]login.EarlyAccessStatus{},
-		started: make(chan Device, 64), forgot: make(chan string, 64), deleted: make(chan string, 64),
+		eaTokens: map[string]string{},
+		started:  make(chan Device, 64), forgot: make(chan string, 64), deleted: make(chan string, 64),
 		attempts: make(chan int, 64)}
 }
 
@@ -298,7 +299,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.forget(w, body)
 	case "/v1/early-access/redeem":
-		s.redeemEarlyAccess(w, body)
+		s.redeemEarlyAccess(w, r, body)
 	default:
 		http.NotFound(w, r)
 	}
@@ -742,12 +743,28 @@ func (s *Server) accountForSignerLocked(byID string) string {
 	return ""
 }
 
-func (s *Server) redeemEarlyAccess(w http.ResponseWriter, r interface{ Read([]byte) (int, error) }) {
+// RegisterBearerToken associates a bearer entitlement token with accountID for early-access endpoints.
+func (s *Server) RegisterBearerToken(token, accountID string) {
+	s.mu.Lock()
+	s.eaTokens[strings.TrimSpace(token)] = strings.TrimSpace(accountID)
+	s.mu.Unlock()
+}
+
+func extractBearer(r *http.Request) string {
+	h := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
+		return strings.TrimSpace(h[7:])
+	}
+	return ""
+}
+
+func (s *Server) redeemEarlyAccess(w http.ResponseWriter, req *http.Request, r interface{ Read([]byte) (int, error) }) {
 	var in struct {
-		Code  string `json:"code"`
-		By    string `json:"by"`
-		TS    uint64 `json:"ts"`
-		Proof string `json:"proof"`
+		Code      string `json:"code"`
+		AccountID string `json:"accountId"`
+		By        string `json:"by"`
+		TS        uint64 `json:"ts"`
+		Proof     string `json:"proof"`
 	}
 	if !decode(r, &in) {
 		reply(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
@@ -755,26 +772,43 @@ func (s *Server) redeemEarlyAccess(w http.ResponseWriter, r interface{ Read([]by
 	}
 	normalized := login.NormalizeEarlyAccessCode(in.Code)
 	if !login.ValidEarlyAccessCode(normalized) {
-		reply(w, http.StatusBadRequest, map[string]string{"error": "invalid_code"})
+		reply(w, http.StatusBadRequest, map[string]string{"error": "invalid_code_format"})
 		return
 	}
-	by, err1 := ident.DecodeKey(in.By)
-	proof, err2 := ident.B64.DecodeString(in.Proof)
 	now := s.now()
-	skew := now.Sub(time.UnixMilli(int64(in.TS)))
-	if err1 != nil || err2 != nil || skew > login.ForgetWindow || skew < -login.ForgetWindow ||
-		!ed25519.Verify(by, login.RedeemEarlyAccessMessage(normalized, in.TS), proof) {
-		reply(w, http.StatusUnauthorized, map[string]string{"error": "bad_proof"})
-		return
-	}
-	byID := ident.NodeID(by)
+	bearer := extractBearer(req)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	acctID := s.accountForSignerLocked(byID)
-	if acctID == "" {
-		reply(w, http.StatusForbidden, map[string]string{"error": "unknown_account"})
+
+	var acctID string
+	if bearer != "" {
+		acctID = s.eaTokens[bearer]
+		if acctID == "" {
+			reply(w, http.StatusUnauthorized, map[string]string{"error": "invalid_bearer"})
+			return
+		}
+	} else if in.AccountID != "" && in.By != "" && in.TS != 0 && in.Proof != "" {
+		by, err1 := ident.DecodeKey(in.By)
+		proof, err2 := ident.B64.DecodeString(in.Proof)
+		skew := now.Sub(time.UnixMilli(int64(in.TS)))
+		if err1 != nil || err2 != nil || skew > login.ForgetWindow || skew < -login.ForgetWindow ||
+			!ed25519.Verify(by, login.RedeemEarlyAccessMessage(in.AccountID, normalized, in.TS), proof) {
+			reply(w, http.StatusBadRequest, map[string]string{"error": "bad_proof_or_stale_ts"})
+			return
+		}
+		byID := ident.NodeID(by)
+		ownerAcct := s.accountForSignerLocked(byID)
+		if ownerAcct == "" || ownerAcct != in.AccountID {
+			reply(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+			return
+		}
+		acctID = ownerAcct
+	} else {
+		reply(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
+
 	entry := s.eaCodes[normalized]
 	if entry == nil {
 		reply(w, http.StatusNotFound, map[string]string{"error": "invalid_code"})
@@ -801,47 +835,79 @@ func (s *Server) redeemEarlyAccess(w http.ResponseWriter, r interface{ Read([]by
 	if ent == "" {
 		ent = s.entitlement
 	}
+	if ent != "" {
+		s.eaTokens[ent] = acctID
+	}
+	var capGib *int
+	if entry.CapBytes > 0 {
+		v := int(entry.CapBytes >> 30)
+		capGib = &v
+	}
+	unmetered := strings.EqualFold(entry.Tier, "ultra")
+	rate := 2
+	switch strings.ToLower(entry.Tier) {
+	case "pro":
+		rate = 8
+	case "ultra":
+		rate = 16
+	}
 	st := login.EarlyAccessStatus{
-		Status:       "early_access",
-		RelayAllowed: true,
-		Tier:         entry.Tier,
-		MaxHosts:     entry.MaxHosts,
-		MaxPhones:    entry.MaxPhones,
-		AllowProxy:   entry.AllowProxy,
-		CapBytes:     entry.CapBytes,
-		RedeemedAt:   now.UnixMilli(),
-		Entitlement:  ent,
+		Redeemed:       true,
+		AccountID:      acctID,
+		RelayAllowed:   true,
+		Tier:           entry.Tier,
+		CapGibPerMonth: capGib,
+		CapBytes:       entry.CapBytes,
+		Unmetered:      unmetered,
+		MaxHosts:       entry.MaxHosts,
+		MaxPhones:      entry.MaxPhones,
+		AllowProxy:     false,
+		MaxRateMibS:    rate,
+		RedeemedAt:     now.UnixMilli(),
+		Entitlement:    ent,
 	}
 	s.eaAccounts[acctID] = st
+	// Match goat-cloud POST /v1/early-access/redeem canonical JSON (no "status" field).
 	reply(w, http.StatusOK, st)
 }
 
 func (s *Server) earlyAccessStatus(w http.ResponseWriter, r *http.Request) {
-	by, err1 := ident.DecodeKey(r.Header.Get("X-Pen-By"))
-	ts, err2 := strconv.ParseUint(r.Header.Get("X-Pen-Ts"), 10, 64)
-	proof, err3 := ident.B64.DecodeString(r.Header.Get("X-Pen-Proof"))
-	now := s.now()
-	skew := now.Sub(time.UnixMilli(int64(ts)))
-	if err1 != nil || err2 != nil || err3 != nil || skew > login.ForgetWindow || skew < -login.ForgetWindow ||
-		!ed25519.Verify(by, login.EarlyAccessStatusMessage(ts), proof) {
-		reply(w, http.StatusUnauthorized, map[string]string{"error": "bad_proof"})
+	bearer := extractBearer(r)
+	if bearer == "" {
+		reply(w, http.StatusUnauthorized, map[string]string{"error": "missing_bearer"})
 		return
 	}
-	byID := ident.NodeID(by)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	acctID := s.accountForSignerLocked(byID)
+	acctID := s.eaTokens[bearer]
 	if acctID == "" {
-		reply(w, http.StatusNotFound, map[string]string{"error": "account_not_found"})
+		reply(w, http.StatusUnauthorized, map[string]string{"error": "invalid_bearer"})
 		return
+	}
+	activeHosts := 0
+	if e := s.registry[acctID]; e != nil {
+		activeHosts = len(e.nodes)
 	}
 	if st, ok := s.eaAccounts[acctID]; ok {
-		reply(w, http.StatusOK, st)
+		resp := st
+		resp.Status = "active"
+		resp.Redeemed = false
+		resp.Entitlement = ""
+		resp.ActiveHosts = activeHosts
+		reply(w, http.StatusOK, resp)
 		return
 	}
+	// Match goat-cloud GET /v1/early-access/status for a signed-in waitlist account:
+	// account.status is "active", tier is "waitlist", relayAllowed is false.
+	zero := 0
 	reply(w, http.StatusOK, login.EarlyAccessStatus{
-		Status:       "waitlist",
+		AccountID:    acctID,
+		Status:       "active",
+		Tier:         "waitlist",
 		RelayAllowed: false,
-		Tier:         "free",
+		MaxHosts:     &zero,
+		MaxPhones:    &zero,
+		AllowProxy:   false,
+		ActiveHosts:  activeHosts,
 	})
 }

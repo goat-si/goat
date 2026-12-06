@@ -59,12 +59,11 @@ export function isValidEarlyAccessCode(raw: string): boolean {
 
 function isUnlockedStatus(summary: EarlyAccessSummary | null | undefined): boolean {
   if (!summary) return false;
-  return (
-    summary.relayAllowed ||
-    summary.status === "early_access" ||
-    summary.status === "earlyAccess" ||
-    summary.status === "active"
-  );
+  // Fail closed: goat-cloud GET /v1/early-access/status returns { status: "active", tier: "waitlist",
+  // relayAllowed: false } for signed-in waitlist accounts (and relayAllowed: false when admin disables relay).
+  if (summary.relayAllowed !== true) return false;
+  if (summary.tier === "waitlist") return false;
+  return true;
 }
 
 function tierBadgeKey(tier: EarlyAccessTier | null | undefined, unlocked: boolean): WebTranslationKey {

@@ -175,3 +175,41 @@ func TestTunnelAttachesEntitlementHeaderOnProbeAndOpen(t *testing.T) {
 		}
 	}
 }
+
+func TestDialRefusesRedirectAndNeverForwardsEntitlement(t *testing.T) {
+	var mu sync.Mutex
+	var targetAuth string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		targetAuth = r.Header.Get("Authorization")
+		mu.Unlock()
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+		if err == nil {
+			ws.CloseNow()
+		}
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	id, err := ident.Generate(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if c, err := relay.Dial(relay.WithEntitlement(ctx, "secret-ent-must-not-redirect"), redirector.URL, id.NodeID()); err == nil {
+		c.Close(wire.CodeNormal)
+		t.Fatal("relay.Dial followed HTTP 307 redirect, want error")
+	}
+	mu.Lock()
+	got := targetAuth
+	mu.Unlock()
+	if got != "" {
+		t.Fatalf("redirect target received Authorization %q, want empty", got)
+	}
+}
