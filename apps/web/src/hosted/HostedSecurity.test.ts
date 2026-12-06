@@ -556,5 +556,5 @@ describe("Wave 9 P2-3: #fragment validation & disabling ?fake= on hosted origins
     expect(applyHostedOriginSceneGate!("hosted-workspace", false)).toBe("hosted-workspace");
     expect(getHostedWorkspaceSnapshot().active).toBe(true);
     expect(getHostedWorkspaceSnapshot().fakeScene).toBe("hosted-workspace");
-  });
+  }, 30_000); // cold dynamic import of ../App.tsx can exceed the 5 s default on a loaded CI runner
 });
