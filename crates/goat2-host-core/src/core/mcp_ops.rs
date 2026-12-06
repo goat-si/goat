@@ -2178,6 +2178,64 @@ impl Host {
         }
     }
 
+    async fn wait_started_child(
+        &self,
+        caller: &Caller,
+        child: &ThreadId,
+        timeout: Duration,
+        mut rx: tokio::sync::oneshot::Receiver<ChildOutcome>,
+        promotion: tokio::sync::oneshot::Receiver<super::wait_promotion::PromotionSignal>,
+    ) -> SurfaceResult {
+        let parked = self.park_caller(caller);
+        let mut promoted = None;
+        let waited = tokio::select! {
+            biased;
+            result = tokio::time::timeout(timeout, &mut rx) => {
+                drop(rx);
+                if result.is_err() { self.prune_waiters(child); }
+                Some(result)
+            },
+            signal = promotion => match signal {
+                Ok(signal) => {
+                    let waiters = self.inner.waiters.lock().expect("waiters");
+                    match rx.try_recv() {
+                        Ok(outcome) => Some(Ok(Ok(outcome))),
+                        Err(_) => {
+                            drop(rx);
+                            drop(waiters);
+                            self.prune_waiters(child);
+                            self.detach_wait_mode_child(&caller.run_id, child);
+                            promoted = Some(signal);
+                            None
+                        }
+                    }
+                }
+                Err(_) => Some(tokio::time::timeout(timeout, rx).await),
+            },
+        };
+        if let Some(parked) = parked {
+            parked.resume().await;
+        }
+        if let Some(signal) = promoted {
+            return SurfaceResult::ok(json!({
+                "released": "promoted_to_background", "backgroundReason": "queued_follow_up",
+                "triggerInputId": signal.trigger_input_id, "childThreadId": child,
+                "childStillRunning": self.runtime_of(child).is_some_and(|rt| rt.busy),
+                "next": "A new message from the person arrived, so this wait moved to the background while the child keeps running. Answer the person's new message now; the child's result will wake this thread when it finishes.",
+            }));
+        }
+        match waited.expect("promotion returned above") {
+            Ok(Ok(outcome)) => {
+                SurfaceResult::ok(json!({"released":"completed", "result":outcome_json(&outcome)}))
+            }
+            Ok(Err(_)) => SurfaceResult::ok(json!({"released":"cancelled"})),
+            Err(_) => {
+                self.prune_waiters(child);
+                SurfaceResult::ok(json!({"released":"timeout", "waitTimedOut":true}))
+            }
+        }
+    }
+
     async fn continue_child_round(
         &self,
         caller: &Caller,
@@ -2440,7 +2498,16 @@ impl Host {
         let wait = args.mode == Some(StartMode::Wait);
         let rx = wait.then(|| {
             self.record_wait_mode(&caller.run_id, &child.id);
-            self.add_waiter(&child.id, caller.run_id.clone())
+            let (guard, promotion) = self.register_inflight_wait(
+                &caller.thread_id,
+                &caller.run_id,
+                super::wait_promotion::InflightWaitKind::StartWait,
+            );
+            (
+                self.add_waiter(&child.id, caller.run_id.clone()),
+                guard,
+                promotion,
+            )
         });
         let input = NewInput {
             context_records: Vec::new(),
@@ -2488,7 +2555,7 @@ impl Host {
                 StartMode::Async
             }),
         );
-        let Some(rx) = rx else {
+        let Some((rx, _guard, promotion)) = rx else {
             return SurfaceResult::ok(json!({
                 "started": started,
                 "reviewRound": review_round,
@@ -2499,33 +2566,14 @@ impl Host {
         let timeout = args
             .timeout_ms
             .map_or(max, |ms| Duration::from_millis(ms.min(60_000)).min(max));
-        let parked = self.park_caller(caller);
-        let waited = tokio::time::timeout(timeout, rx).await;
-        if let Some(parked) = parked {
-            parked.resume().await;
+        let mut result = self
+            .wait_started_child(caller, &child.id, timeout, rx, promotion)
+            .await;
+        if let SurfaceResult::Ok { value, .. } = &mut result {
+            value["started"] = started;
+            value["reviewRound"] = review_round;
         }
-        if waited.is_err() {
-            self.prune_waiters(&child.id);
-        }
-        match waited {
-            Ok(Ok(outcome)) => SurfaceResult::ok(json!({
-                "started": started,
-                "reviewRound": review_round,
-                "released": "completed",
-                "result": outcome_json(&outcome),
-            })),
-            Ok(Err(_)) => SurfaceResult::ok(json!({
-                "started": started,
-                "reviewRound": review_round,
-                "released": "cancelled",
-            })),
-            Err(_) => SurfaceResult::ok(json!({
-                "started": started,
-                "reviewRound": review_round,
-                "released": "timeout",
-                "waitTimedOut": true,
-            })),
-        }
+        result
     }
 }
 
@@ -5618,7 +5666,16 @@ impl McpHost for Host {
         // wait-mode child until it ends, even if the wait times out.
         let rx = wait.then(|| {
             self.record_wait_mode(&caller.run_id, &child.id);
-            self.add_waiter(&child.id, caller.run_id.clone())
+            let (guard, promotion) = self.register_inflight_wait(
+                &caller.thread_id,
+                &caller.run_id,
+                super::wait_promotion::InflightWaitKind::StartWait,
+            );
+            (
+                self.add_waiter(&child.id, caller.run_id.clone()),
+                guard,
+                promotion,
+            )
         });
         let input = NewInput {
             context_records: Vec::new(),
@@ -5674,7 +5731,7 @@ impl McpHost for Host {
                 StartMode::Async
             }),
         );
-        let Some(rx) = rx else {
+        let Some((rx, _guard, promotion)) = rx else {
             return SurfaceResult::ok(json!({
                 "started": started,
                 "next": "The child's result wakes this thread when it finishes; do not poll.",
@@ -5685,23 +5742,13 @@ impl McpHost for Host {
         let timeout = args
             .timeout_ms
             .map_or(max, |ms| Duration::from_millis(ms.min(60_000)).min(max));
-        let parked = self.park_caller(caller);
-        let waited = tokio::time::timeout(timeout, rx).await;
-        if let Some(parked) = parked {
-            parked.resume().await;
+        let mut result = self
+            .wait_started_child(caller, &child.id, timeout, rx, promotion)
+            .await;
+        if let SurfaceResult::Ok { value, .. } = &mut result {
+            value["started"] = started;
         }
-        if waited.is_err() {
-            self.prune_waiters(&child.id);
-        }
-        match waited {
-            Ok(Ok(outcome)) => SurfaceResult::ok(
-                json!({ "started": started, "released": "completed", "result": outcome_json(&outcome) }),
-            ),
-            Ok(Err(_)) => SurfaceResult::ok(json!({ "started": started, "released": "cancelled" })),
-            Err(_) => SurfaceResult::ok(
-                json!({ "started": started, "released": "timeout", "waitTimedOut": true }),
-            ),
-        }
+        result
     }
 
     async fn thread_send(&self, caller: &Caller, mut args: ThreadSendArgs) -> SurfaceResult {
@@ -13596,6 +13643,74 @@ mod mcp3b_contract_tests {
         };
         assert_eq!(value["released"], "promoted_to_background");
         assert_eq!(value["triggerInputId"], ack.input_id.as_str());
+        let args = ThreadWaitArgs {
+            thread_id: target.clone(),
+            timeout_ms: Some(10_000),
+            host: None,
+            run_id: None,
+            until_delegated_work_settled: None,
+            after_seq: Some(0),
+            input_id: None,
+            return_reply: Some(true),
+        };
+        let mut reply = Box::pin(host.thread_wait_reply(&caller, args));
+        let mut run = Box::pin(host.wait_run_end(&caller, &target, None, Some(10_000)));
+        assert!(futures_util::poll!(&mut reply).is_pending());
+        assert!(futures_util::poll!(&mut run).is_pending());
+        let ack = ask(&host, &bot, |tx| {
+            Msg::Input(input("steer", InputSource::User, InputMode::Steer), tx)
+        })
+        .await
+        .unwrap();
+        for result in [
+            tokio::time::timeout(Duration::from_secs(1), &mut run)
+                .await
+                .unwrap(),
+            tokio::time::timeout(Duration::from_secs(1), &mut reply)
+                .await
+                .unwrap(),
+        ] {
+            let SurfaceResult::Ok { value, .. } = result else {
+                panic!("wait failed")
+            };
+            assert_eq!(value["released"], "promoted_to_background");
+            assert_eq!(value["triggerInputId"], ack.input_id.as_str());
+        }
+        let args: crate::api::ThreadStartMcpInput =
+            serde_json::from_value(json!({"task":"child task", "mode":"wait"})).unwrap();
+        let mut start = Box::pin(host.thread_start(&caller, args));
+        let child = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                assert!(
+                    futures_util::poll!(&mut start).is_pending(),
+                    "start returned before promotion"
+                );
+                if let Some(child) = host.wait_mode_children(&caller.run_id).first() {
+                    break child.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("child wait registered");
+        ask(&host, &bot, |tx| {
+            Msg::Input(
+                input("start-followup", InputSource::User, InputMode::Followup),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value, .. } =
+            tokio::time::timeout(Duration::from_secs(1), &mut start)
+                .await
+                .expect("start wait promoted")
+        else {
+            panic!("start wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert_eq!(value["childThreadId"], child.as_str());
+        assert!(!host.wait_mode_children(&caller.run_id).contains(&child));
         host.shutdown().await;
     }
 
