@@ -1,3 +1,5 @@
+import { setSideChatDraftChips, useSideChatDraftChips } from "../sideChat/sideChatDrafts.ts";
+import type { ComposerDraftChips } from "./composerDraftChips.ts";
 // Unified thread composer state hook combining persistent drafts, large-paste chips,
 // ArrowUp/ArrowDown sent prompt history, and Prompt Stash for GOAT 2's ThreadColumn.
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -14,6 +16,7 @@ import {
   getComposerDraft,
   setComposerDraft,
   setComposerDraftContextRecords,
+  setComposerDraftChips,
   useComposerDraft,
 } from "./composerDraftStore.ts";
 import {
@@ -50,6 +53,8 @@ export interface ThreadComposerState {
   readonly setLargePastes: (next: ReadonlyArray<LargePasteChip>) => void;
   readonly contextRecords: ReadonlyArray<ComposerContextRecord>;
   readonly setContextRecords: (next: ReadonlyArray<ComposerContextRecord>) => void;
+  readonly draftChips?: ComposerDraftChips | undefined;
+  readonly setDraftChips: (chips: ComposerDraftChips) => void;
   readonly hasContent: boolean;
   readonly handleLargePaste: (pastedText: string) => void;
   readonly removeLargePaste: (chipId: string) => void;
@@ -100,6 +105,7 @@ export function useThreadComposerState(input: {
   const draftKey = sideChatDraft ? null : (explicitDraftKey ?? composerDraftKeyForThread(threadId));
   const historyScopeKey = explicitDraftKey ?? threadId;
   const persisted = useComposerDraft(draftKey);
+  const sideDraftChips = useSideChatDraftChips(sideChatDraft ? threadId : null);
   const [sidePastes, setSidePastes] = useState<ReadonlyArray<LargePasteChip>>([]);
   const [sideContextRecords, setSideContextRecords] = useState<
     ReadonlyArray<ComposerContextRecord>
@@ -125,6 +131,8 @@ export function useThreadComposerState(input: {
   suspendedRef.current = suspended;
   const timelineRef = useRef(timelinePrompts);
   timelineRef.current = timelinePrompts;
+
+  const setDraftChips = (chips: ComposerDraftChips) => { if (sideChatDraft && threadId) setSideChatDraftChips(threadId, draftRef.current, chips); else if (draftKey !== null) setComposerDraftChips(draftKey, chips); };
 
   const setContextRecords = (next: ReadonlyArray<ComposerContextRecord>) => {
     const pruned = pruneStaleTabContextRecords(draftRef.current, next);
@@ -474,6 +482,8 @@ export function useThreadComposerState(input: {
     setLargePastes,
     contextRecords,
     setContextRecords,
+    draftChips: sideChatDraft ? sideDraftChips : persisted.draftChips,
+    setDraftChips,
     hasContent,
     handleLargePaste,
     removeLargePaste,

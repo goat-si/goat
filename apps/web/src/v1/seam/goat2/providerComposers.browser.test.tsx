@@ -72,10 +72,9 @@ it.each(["thread", "bot"] as const)("%s composer refreshes the selected instance
     });
     const sends = fake.received.filter((frame) => frame.type === "send_input" || frame.type === "start_thread").length;
     await userEvent.click(providerSkill);
-    await vi.waitFor(() => expect(editor.textContent).toBe("$workspace-skill "));
-    expect(editor.querySelector('[data-composer-skill-chip="true"]')).toBeNull();
+    await vi.waitFor(() => expect(editor.querySelector('[data-composer-skill-chip="true"]')).not.toBeNull());
     expect(fake.received.filter((frame) => frame.type === "send_input" || frame.type === "start_thread")).toHaveLength(sends);
-    await userEvent.keyboard("{Control>}a{/Control}{Backspace}");
+    await userEvent.keyboard("{Meta>}a{/Meta}{Backspace}");
     await userEvent.keyboard("/skill:workspace");
     const globalSkill = await vi.waitFor(() => {
       const item = document.querySelector<HTMLElement>('[data-composer-item-id="skill:catalog:codex:workspace-skill"]');
@@ -85,7 +84,7 @@ it.each(["thread", "bot"] as const)("%s composer refreshes the selected instance
     await userEvent.click(globalSkill);
     await vi.waitFor(() => expect(editor.querySelector('[data-composer-skill-chip="true"]')).not.toBeNull());
     expect(fake.received.filter((frame) => frame.type === "send_input" || frame.type === "start_thread")).toHaveLength(sends);
-    await userEvent.keyboard("{Control>}a{/Control}{Backspace}");
+    await userEvent.keyboard("{Meta>}a{/Meta}{Backspace}");
     await userEvent.keyboard("/workspace");
     await vi.waitFor(() => {
       const element = document.querySelector<HTMLElement>('[data-composer-item-id="provider-slash-command:codex:workspace-review"]');

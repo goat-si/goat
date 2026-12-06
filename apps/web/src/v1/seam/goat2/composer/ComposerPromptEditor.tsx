@@ -1,3 +1,4 @@
+import { extractDraftChips, pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 // TipTap rich composer editor for GOAT 2 threads (W5-S1).
 // Adapted from GOAT v1 apps/web/src/components/ComposerPromptEditorTiptap.tsx (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
@@ -95,6 +96,9 @@ export interface ComposerPromptEditorProps {
   readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
   readonly className?: string;
   readonly onChange: (nextValue: string) => void;
+  readonly draftIdentity?: string | null | undefined;
+  readonly draftChips?: ComposerDraftChips | undefined;
+  readonly onDraftChipsChange?: ((chips: ComposerDraftChips) => void) | undefined;
   readonly onContextRecordsChange?: (records: ReadonlyArray<ComposerContextRecord>) => void;
   readonly onSubmit: (options?: { readonly alternateModifier?: boolean }) => void;
   readonly onHistoryNavigate?: (direction: "backward" | "forward") => boolean;
@@ -192,6 +196,9 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       extraExtensions,
       largePastes = [],
       contextRecords,
+      draftChips,
+      draftIdentity,
+      onDraftChipsChange,
       className,
       onChange,
       onContextRecordsChange,
@@ -218,6 +225,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     const lastSerializedRef = useRef(value);
     const lastContextRecordsRef = useRef<ReadonlyArray<ComposerContextRecord>>(contextRecords ?? []);
     const syncingExternalRef = useRef(false);
+    const lastDraftIdentityRef = useRef(draftIdentity);
     const lastMenuEnterPickAtRef = useRef(0);
 
     const extensions = useMemo(
@@ -239,6 +247,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       sendShortcut,
       macPlatform,
       contextRecords,
+      draftChips,
+      onDraftChipsChange,
       onChange,
       onContextRecordsChange,
       onSubmit,
@@ -259,6 +269,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       sendShortcut,
       macPlatform,
       contextRecords,
+      draftChips,
+      onDraftChipsChange,
       onChange,
       onContextRecordsChange,
       onSubmit,
@@ -275,6 +287,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       () =>
         parseMarkdownToTiptapContent(value, richText, {
           parseChips: hasChipExtensions,
+          ...pruneDraftChips(value, draftChips),
           ...(contextRecords && contextRecords.length > 0 ? { tabRecords: contextRecords } : {}),
         }),
       // Only evaluated when the editor instance mounts or recreates on richText/extensions toggle.
@@ -501,6 +514,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             lastSerializedRef.current = serialized;
             cb.onChange(serialized);
           }
+          cb.onDraftChipsChange?.(extractDraftChips(updated.state.doc));
           const liveRecords = extractContextRecordsFromTipTapDoc(updated.state.doc);
           if (!areContextRecordsEqual(liveRecords, lastContextRecordsRef.current)) {
             lastContextRecordsRef.current = liveRecords;
@@ -557,6 +571,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     // Sync external value updates (thread switch, clear on send, quote-reply, Ask insert, history, stash).
     useEffect(() => {
       if (!editor || editor.isDestroyed) return;
+      const identityChanged = lastDraftIdentityRef.current !== draftIdentity;
+      lastDraftIdentityRef.current = draftIdentity;
       const currentSerialized = serializeComposerDoc(editor.state.doc, richText);
       const savedRecords =
         contextRecords && contextRecords.length > 0
@@ -581,7 +597,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           }
           return false;
         });
-      if (value === currentSerialized && !needsRecordRehydration) {
+      if (value === currentSerialized && !needsRecordRehydration && !identityChanged) {
         lastSerializedRef.current = value;
         lastContextRecordsRef.current = liveRecords;
         return;
@@ -590,6 +606,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       try {
         const nextDoc = parseMarkdownToTiptapContent(value, richText, {
           parseChips: hasChipExtensions,
+          ...pruneDraftChips(value, !identityChanged && value === currentSerialized ? extractDraftChips(editor.state.doc) : draftChips),
           ...(savedRecords && savedRecords.length > 0 ? { tabRecords: savedRecords } : {}),
         });
         editor.commands.setContent(nextDoc, { emitUpdate: false });
@@ -599,7 +616,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         syncingExternalRef.current = false;
       }
       callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
-    }, [editor, value, richText, hasChipExtensions, contextRecords]);
+    }, [editor, value, richText, hasChipExtensions, contextRecords, draftChips, draftIdentity]);
 
     useImperativeHandle(
       ref,
@@ -734,6 +751,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
               markdown.length > 0 ? callbacksRef.current.contextRecords : undefined;
             const nextDoc = parseMarkdownToTiptapContent(markdown, callbacksRef.current.richText, {
               parseChips: callbacksRef.current.hasChipExtensions,
+              ...pruneDraftChips(markdown, extractDraftChips(editor.state.doc)),
               ...(savedRecords && savedRecords.length > 0 ? { tabRecords: savedRecords } : {}),
             });
             editor.commands.setContent(nextDoc, { emitUpdate: false });

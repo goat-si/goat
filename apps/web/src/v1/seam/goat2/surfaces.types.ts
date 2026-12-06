@@ -1,3 +1,4 @@
+export interface V1ComposerDraftChips { readonly pullRequestChips: ReadonlyArray<{ readonly tabId: string; readonly title: string; readonly url: string; readonly source: string; readonly isPullRequest?: boolean }>; readonly skillChips: ReadonlyArray<{ readonly name: string; readonly label: string; readonly source: string }> }
 // The typed boundary between GOAT 2 code and the lifted v1 tree (@v1/surfaces). GOAT 2's tsconfig resolves @v1/surfaces
 // to this file, so its typecheck never walks v1 internals (v1 needs its own compiler options); vite resolves it to
 // surfaces.ts, and tsconfig.v1.json checks that surfaces.ts implements exactly these declarations. Declarations only,
@@ -1230,6 +1231,9 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
     readonly className?: string;
     readonly onChange: (nextValue: string) => void;
+    readonly draftIdentity?: string | null | undefined;
+    readonly draftChips?: V1ComposerDraftChips | undefined;
+    readonly onDraftChipsChange?: ((chips: V1ComposerDraftChips) => void) | undefined;
     readonly onContextRecordsChange?: (records: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>) => void;
     readonly onSubmit: (options?: { readonly alternateModifier?: boolean }) => void;
     readonly onHistoryNavigate?: (direction: "backward" | "forward") => boolean;
@@ -1354,6 +1358,8 @@ export declare function useV1ThreadComposerState(input: {
   readonly largePastes: ReadonlyArray<V1LargePasteChip>;
   readonly setLargePastes: (next: ReadonlyArray<V1LargePasteChip>) => void;
   readonly contextRecords: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
+  readonly draftChips?: V1ComposerDraftChips | undefined;
+  readonly setDraftChips: (chips: V1ComposerDraftChips) => void;
   readonly setContextRecords: (next: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>) => void;
   readonly hasContent: boolean;
   readonly handleLargePaste: (pastedText: string) => void;

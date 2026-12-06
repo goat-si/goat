@@ -378,8 +378,8 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
       ],
       providerDriver: "codex",
     });
-    expect(merged.find((skill) => skill.name === "shared")).toMatchObject({ pickBehavior: "provider-text", path: "/provider/shared" });
-    expect(merged.find((skill) => skill.name === "remote")?.pickBehavior).toBe("provider-text");
+    expect(merged.find((skill) => skill.name === "shared")).toMatchObject({ pickBehavior: "skill-chip", path: "/provider/shared" });
+    expect(merged.find((skill) => skill.name === "remote")?.pickBehavior).toBe("skill-chip");
   });
 
   it("Golden #8: Identical contentHash across harnesses is NOT duplicated in Zone 2 and promotes into Zone 1 with active harness badge when switching threads", () => {

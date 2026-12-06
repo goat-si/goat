@@ -40,8 +40,7 @@ async function pickSkills(page: Page) {
       await expect(global).toBeVisible();
       await (origin === "provider" ? provider : global).click();
       if (origin === "provider") {
-        await expect(editor).toHaveText("$review ");
-        await expect(editor.locator('[data-composer-skill-chip="true"]')).toHaveCount(0);
+        await expect(editor.locator('[data-composer-skill-chip="true"]')).toHaveCount(1);
       } else {
         await expect(editor.locator('[data-composer-skill-chip="true"]')).toHaveCount(1);
       }

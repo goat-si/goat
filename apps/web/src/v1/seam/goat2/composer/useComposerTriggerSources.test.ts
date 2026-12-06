@@ -114,13 +114,13 @@ function makeProviderSkill(
 }
 
 describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/delivery gating", () => {
-  it("retains provider text behavior through a nonempty catalog", () => {
+  it("inserts provider skills as chips through a nonempty catalog", () => {
     const items = buildSkillTriggerItems({
       globalSkills: [], disabledGlobalSkills: [], disabledBuiltInSkills: [], query: "remote",
       catalogSkills: [{ name: "local", source: "workspace", path: "/repo/local" }],
       providerSkills: [{ name: "remote", path: "acp://skill/remote", enabled: true }], providerDriver: "codex",
     });
-    expect(items.find((item) => item.kind === "skill" && item.name === "remote")).toMatchObject({ pickBehavior: "provider-text" });
+    expect(items.find((item) => item.kind === "skill" && item.name === "remote")).toMatchObject({ pickBehavior: "skill-chip" });
   });
   const globalSkills: GlobalSkillEntry[] = [
     {
