@@ -3135,3 +3135,267 @@ async fn headless_host_with_zero_subscribers_skips_probes_and_work_links_until_s
     assert_eq!(pen.interest_level(&fleet_dev(1)), MachineInterest::Summary);
     pen.stop();
 }
+
+#[tokio::test(start_paused = true)]
+async fn sync_resizes_dial_gate_for_100_machine_fleet_and_shrinks_back() {
+    let remote_links = RemoteLinks::new();
+    assert_eq!(
+        remote_links.gate().capacity(),
+        goat2_mesh::connect::DIAL_SLOTS
+    );
+    let bindings = Arc::new(Bindings::in_memory());
+    for i in 1..=100 {
+        bindings
+            .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
+            .unwrap();
+    }
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+
+    let fleet_100: Vec<SnapshotMember> = (1..=100).map(|i| member(&fleet_node(i))).collect();
+    pen.sync(&fleet_100);
+    let want_100 = goat2_mesh::connect::slots_for_mesh_size(100);
+    assert_eq!(want_100, 7);
+    assert_eq!(
+        remote_links.gate().capacity(),
+        want_100,
+        "sync(100 peers) must resize DialGate to slots_for_mesh_size(100)"
+    );
+
+    let mut slots = Vec::new();
+    for _ in 0..want_100 {
+        slots.push(
+            tokio::time::timeout(
+                Duration::from_millis(10),
+                remote_links.gate().admit(DialRank::Direct),
+            )
+            .await
+            .expect("resized gate admits 7 concurrent slots"),
+        );
+    }
+    assert_eq!(remote_links.gate().in_flight(), want_100);
+    drop(slots);
+
+    // Shrinking back to 4 peers shrinks the DialGate back to DIAL_SLOTS (4).
+    pen.sync(&fleet_100[..4]);
+    assert_eq!(
+        remote_links.gate().capacity(),
+        goat2_mesh::connect::DIAL_SLOTS
+    );
+    pen.stop();
+}
+
+#[tokio::test(start_paused = true)]
+async fn member_probe_ranks_known_relayed_peer_behind_direct_peer() {
+    struct RecordingOpenTransport {
+        opened: Arc<Mutex<Vec<String>>>,
+        notify: Arc<tokio::sync::Notify>,
+    }
+
+    impl PeerTransport for RecordingOpenTransport {
+        fn open(&self, target: ServiceTarget) -> TransportFuture {
+            let opened = self.opened.clone();
+            let notify = self.notify.clone();
+            Box::pin(async move {
+                opened.lock().unwrap().push(target.node_id);
+                notify.notify_waiters();
+                Err(LinkError::Refused)
+            })
+        }
+    }
+
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(RecordingOpenTransport {
+            opened: opened.clone(),
+            notify: notify.clone(),
+        }),
+        "self".into(),
+        remote_links.clone(),
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+
+    // Record A as relayed, then disconnect it: its relayed rank hint must survive disconnect.
+    pen.record_connection_path(A, true, Some("https://relay.example".into()));
+    pen.record_connection_disconnected(A);
+    assert_eq!(pen.dial_rank_for_node(A), DialRank::Relayed);
+    assert_eq!(pen.dial_rank_for_node(B), DialRank::Direct);
+
+    // Hold all 4 DialGate slots so both unbound member probes queue behind the gate.
+    let mut held = Vec::new();
+    for _ in 0..goat2_mesh::connect::DIAL_SLOTS {
+        held.push(remote_links.gate().admit(DialRank::Direct).await);
+    }
+
+    // Queue A (Relayed) FIRST, then B (Direct) SECOND.
+    pen.sync(&[member(A)]);
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    pen.sync(&[member(A), member(B)]);
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+
+    // Release one slot: B (Direct) must preempt A (Relayed) even though A queued earlier.
+    drop(held.pop());
+    tokio::time::timeout(Duration::from_millis(100), async {
+        while opened.lock().unwrap().is_empty() {
+            notify.notified().await;
+        }
+    })
+    .await
+    .expect("direct probe wakes on first freed slot");
+    assert_eq!(
+        opened.lock().unwrap()[0],
+        B,
+        "direct probe B must be admitted ahead of known-relayed probe A"
+    );
+    drop(held);
+    pen.stop();
+}
+
+#[tokio::test(start_paused = true)]
+async fn member_probe_times_out_on_hung_dial_and_hung_read_hello() {
+    #[derive(Clone, Copy)]
+    enum HangMode {
+        DialPath,
+        ReadHello,
+    }
+
+    struct HangOnceThenHelloTransport {
+        mode: HangMode,
+        attempts: Arc<std::sync::atomic::AtomicUsize>,
+        device: String,
+    }
+
+    impl PeerTransport for HangOnceThenHelloTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+            let mode = self.mode;
+            let device = self.device.clone();
+            Box::pin(async move {
+                if attempt == 0 && matches!(mode, HangMode::DialPath) {
+                    return futures_util::future::pending().await;
+                }
+                let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(server_io).await else {
+                        return;
+                    };
+                    if attempt == 0 && matches!(mode, HangMode::ReadHello) {
+                        // Complete WS upgrade, then hang forever before sending MeshHello.
+                        let _ = futures_util::future::pending::<()>().await;
+                        return;
+                    }
+                    let h = hello(&device);
+                    let frame = HostFrame::MeshHello {
+                        hello: h.hello,
+                        machine: h.machine,
+                    };
+                    let _ = ws
+                        .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+                        .await;
+                    let _ = futures_util::future::pending::<()>().await;
+                });
+                Ok(Box::pin(client_io) as PeerIo)
+            })
+        }
+    }
+
+    for (mode, dev) in [
+        (HangMode::DialPath, "device-hung-dial"),
+        (HangMode::ReadHello, "device-hung-hello"),
+    ] {
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let bindings = Arc::new(Bindings::in_memory());
+        let pen = PenLinks::with_transport(
+            Arc::new(HangOnceThenHelloTransport {
+                mode,
+                attempts: attempts.clone(),
+                device: dev.to_owned(),
+            }),
+            "self".into(),
+            RemoteLinks::new(),
+            bindings.clone(),
+            Arc::new(IdentityAlerts::default()),
+            None,
+        );
+        pen.sync(&[member(A)]);
+
+        // Advance past OPEN_MACHINE_TIMEOUT (10s) plus the first retry backoff (up to 2s).
+        for _ in 0..30 {
+            if bindings.device_of(A).as_deref() == Some(dev) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        assert!(
+            attempts.load(Ordering::SeqCst) >= 2,
+            "hung probe ({dev}) must time out at OPEN_MACHINE_TIMEOUT and retry"
+        );
+        assert_eq!(
+            bindings.device_of(A).as_deref(),
+            Some(dev),
+            "retry after hung probe timeout ({dev}) must bind the member"
+        );
+        pen.stop();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn member_probe_initial_jitter_is_bounded_and_interruptible_on_stop() {
+    assert_eq!(member_probe_initial_jitter(1, 1.0), Duration::ZERO);
+    assert_eq!(member_probe_initial_jitter(3, 1.0), Duration::ZERO);
+    assert_eq!(
+        member_probe_initial_jitter(4, 1.0),
+        goat2_mesh::link::FIRST_DIAL_JITTER
+    );
+    assert_eq!(
+        member_probe_initial_jitter(16, 0.5),
+        goat2_mesh::link::FIRST_DIAL_JITTER * 2
+    );
+    assert_eq!(
+        member_probe_initial_jitter(100, 1.0),
+        goat2_mesh::link::FIRST_DIAL_JITTER * 16
+    );
+    assert_eq!(member_probe_initial_jitter(100, f64::NAN), Duration::ZERO);
+
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    struct CountingTransport(Arc<std::sync::atomic::AtomicUsize>);
+    impl PeerTransport for CountingTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(LinkError::Refused) })
+        }
+    }
+
+    let pen = PenLinks::with_transport(
+        Arc::new(CountingTransport(attempts.clone())),
+        "self".into(),
+        RemoteLinks::new(),
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    let fleet_64: Vec<SnapshotMember> = (1..=64).map(|i| member(&fleet_node(i))).collect();
+    pen.sync(&fleet_64);
+    // Stop immediately before the 0..4s jitter window elapses; stopped probes must not dial.
+    pen.stop();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        0,
+        "stop() must interrupt initial probe jitter without dialing"
+    );
+}

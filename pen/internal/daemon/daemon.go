@@ -42,6 +42,8 @@ type Options struct {
 	SyncEvery time.Duration
 	// PushConcurrency caps concurrent member pushes (DefaultPushConcurrency when <= 0).
 	PushConcurrency int
+	// MaxDeliveries caps concurrent in-flight service deliveries (default 512, clamped to [1, 1024]).
+	MaxDeliveries int
 	// PushTimeout bounds one push to a member (30 s); a push that runs out of it marks the member
 	// offline.
 	PushTimeout time.Duration
@@ -430,6 +432,7 @@ func New(opt Options) (*Daemon, error) {
 		versions: versions, inviteWait: map[string]chan joinOutcome{}, stopCh: make(chan struct{}), reach: make(chan struct{}, 1),
 	}
 	d.svc.onPhones = opt.PhoneSlots
+	d.svc.maxDeliveries = clampMaxDeliveries(opt.MaxDeliveries)
 	switch opt.SSHUser {
 	case "":
 		d.sshUser = LoginUser()
