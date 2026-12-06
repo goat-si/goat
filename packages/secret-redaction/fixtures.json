@@ -715,6 +715,334 @@
     {
       "input": "CMD --TOKEN abc\tnext",
       "output": "CMD --TOKEN [REDACTED]\tnext"
+    },
+    {
+      "inputParts": ["gl", "pat-", "1234567890abcdefghij"],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": ["https://oauth2:", "gl", "pat-", "1234567890abcdefghij.01.123456789@gitlab.com/org/repo.git"],
+      "output": "https://oauth2:[REDACTED]@gitlab.com/org/repo.git"
+    },
+    {
+      "inputParts": ["deploy ", "gl", "dt-", "1234567890abcdefghij."],
+      "output": "deploy [REDACTED]."
+    },
+    {
+      "inputParts": ["runner ", "gl", "rt-", "1234567890abcdefghij ok"],
+      "output": "runner [REDACTED] ok"
+    },
+    {
+      "inputParts": ["ci ", "gl", "cbt-", "64_1234567890abcdefghij ok"],
+      "output": "ci [REDACTED] ok"
+    },
+    {
+      "inputParts": ["oauth ", "gl", "oas-", "1234567890abcdefghij ok"],
+      "output": "oauth [REDACTED] ok"
+    },
+    {
+      "inputParts": ["trigger ", "gl", "ptt-", "1234567890abcdefghij ok"],
+      "output": "trigger [REDACTED] ok"
+    },
+    {
+      "inputParts": ["foo_", "gl", "pat-", "1234567890abcdefghij and ", "gl", "pat-", "short"],
+      "outputParts": ["foo_", "gl", "pat-", "1234567890abcdefghij and ", "gl", "pat-", "short"]
+    },
+    {
+      "inputParts": ["key ", "xa", "i-", "AbCdEfGhIjKlMnOpQrSt123456 ok"],
+      "output": "key [REDACTED] ok"
+    },
+    {
+      "inputParts": ["goat-", "xa", "i-prompt-12345678901234567890 and ", "xa", "i-short"],
+      "outputParts": ["goat-", "xa", "i-prompt-12345678901234567890 and ", "xa", "i-short"]
+    },
+    {
+      "inputParts": ["https://generativelanguage.googleapis.com/v1/models?key=", "AI", "za", "SyDaGmWKa4JsXZ-HjUFqISLan0912345678"],
+      "output": "https://generativelanguage.googleapis.com/v1/models?key=[REDACTED]"
+    },
+    {
+      "inputParts": ["oauth ", "ya", "29.", "a0AfH6SMBxYz1234567890abcdef."],
+      "output": "oauth [REDACTED]."
+    },
+    {
+      "inputParts": ["oauth ", "ya", "29.", "c.b0AXv0zTP1234567890abcdef done"],
+      "output": "oauth [REDACTED] done"
+    },
+    {
+      "inputParts": ["AI", "zaShort and ", "ya", "29.short"],
+      "outputParts": ["AI", "zaShort and ", "ya", "29.short"]
+    },
+    {
+      "inputParts": ["xa", "pp-", "1-A0123456789-1234567890123-abcdef0123456789"],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": ["xo", "xe.", "xo", "xp-", "1-MyToken1234567890abcdef"],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": ["xo", "xe.", "xo", "xb-", "1-MyToken1234567890abcdef"],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": ["xo", "xe-", "1-MyRefresh1234567890abcdef"],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": ["xo", "xc-", "1234567890-1234567890-abcdef123456"],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": ["App-Level Token (", "xa", "pp-) and Bot Token (", "xo", "xb-)"],
+      "outputParts": ["App-Level Token (", "xa", "pp-) and Bot Token (", "xo", "xb-)"]
+    },
+    {
+      "inputParts": ["client ", "goat", "_mcp_", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcde ok"],
+      "output": "client [REDACTED] ok"
+    },
+    {
+      "inputParts": ["share https://share.goat.example/s/", "g2", "s1.", "ey", "J2IjoxfQ.dGVzdHNpZ25hdHVyZQ."],
+      "output": "share https://share.goat.example/s/[REDACTED]."
+    },
+    {
+      "inputParts": ["g2", "s1.", "a.b"],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "tools ",
+        "goat",
+        "_mcp_server_list ",
+        "goat",
+        "_mcp_server_status ",
+        "goat",
+        "_mcp_approval_boundary and ",
+        "g2",
+        "s1.<payload>.<tag>"
+      ],
+      "outputParts": [
+        "tools ",
+        "goat",
+        "_mcp_server_list ",
+        "goat",
+        "_mcp_server_status ",
+        "goat",
+        "_mcp_approval_boundary and ",
+        "g2",
+        "s1.<payload>.<tag>"
+      ]
+    },
+    {
+      "inputParts": [
+        "key:\n-----BE",
+        "GIN RSA PRI",
+        "VATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg\n9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7o4==\n-----EN",
+        "D RSA PRI",
+        "VATE KEY-----\ndone"
+      ],
+      "output": "key:\n[REDACTED]\ndone"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN OPENSSH PRI",
+        "VATE KEY-----\r\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==\r\n-----EN",
+        "D OPENSSH PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN RSA PRI",
+        "VATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\n-----EN",
+        "D RSA PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN ENCRYPTED PRI",
+        "VATE KEY-----\nMIIFLTBXBgkqhkiG9w0BBQ0wSjApBgkqhkiG9w0BBQwwHAQIp0==\n-----EN",
+        "D ENCRYPTED PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nVersion: GnuPG v2\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "{\"content\":\"-----BE",
+        "GIN PRI",
+        "VATE KEY-----\\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\\n-----EN",
+        "D PRI",
+        "VATE KEY-----\"}"
+      ],
+      "output": "{\"content\":\"[REDACTED]\"}"
+    },
+    {
+      "inputParts": [
+        "truncated:\n-----BE",
+        "GIN EC PRI",
+        "VATE KEY-----\nMHcCAQEEIP6rG4k9L2m8N0pQ3rS5tU7vW9xY1zA2bC4dE6fG8hI0\nNextLine"
+      ],
+      "output": "truncated:\n[REDACTED]\nNextLine"
+    },
+    {
+      "inputParts": [
+        "Missing -----BE",
+        "GIN PRI",
+        "VATE KEY-----\nAborting"
+      ],
+      "output": "Missing [REDACTED]\nAborting"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----EN",
+        "D CERTIFICATE-----"
+      ],
+      "outputParts": [
+        "-----BE",
+        "GIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----EN",
+        "D CERTIFICATE-----"
+      ]
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----EN",
+        "D PUBLIC KEY-----"
+      ],
+      "outputParts": [
+        "-----BE",
+        "GIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----EN",
+        "D PUBLIC KEY-----"
+      ]
+    },
+    {
+      "inputParts": ["sts ", "AS", "IA", "IOSFODNN7EXAMPLE ok"],
+      "output": "sts [REDACTED] ok"
+    },
+    {
+      "inputParts": ["stripe ", "sk", "_live_", "1234567890abcdefghij1234 and ", "rk", "_live_", "1234567890abcdefghij1234"],
+      "output": "stripe [REDACTED] and [REDACTED]"
+    },
+    {
+      "inputParts": ["hf ", "h", "f_", "AbCdEfGhIjKlMnOpQrStUvWxYz12345678 ok"],
+      "output": "hf [REDACTED] ok"
+    },
+    {
+      "inputParts": ["npm ", "np", "m_", "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890 ok"],
+      "output": "npm [REDACTED] ok"
+    },
+    {
+      "inputParts": ["pypi ", "py", "pi-", "AgEIcHlwaS5vcmcCJDEyMzQ1Njc4OTBhYmNkZWY ok"],
+      "output": "pypi [REDACTED] ok"
+    },
+    {
+      "inputParts": ["groq ", "gs", "k_", "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890abcdef ok"],
+      "output": "groq [REDACTED] ok"
+    },
+    {
+      "inputParts": ["pplx ", "pp", "lx-", "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890abcdef ok"],
+      "output": "pplx [REDACTED] ok"
+    },
+    {
+      "inputParts": ["linear ", "lin", "_api_", "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890 ok"],
+      "output": "linear [REDACTED] ok"
+    },
+    {
+      "inputParts": [
+        "AS",
+        "IA_PACIFIC_REGION_2026 ",
+        "np",
+        "m_config_offline ",
+        "np",
+        "m_registry_base_url ",
+        "h",
+        "f_model_cache_directory_path ",
+        "sk",
+        "_test_",
+        "1234567890abcdefghij1234"
+      ],
+      "outputParts": [
+        "AS",
+        "IA_PACIFIC_REGION_2026 ",
+        "np",
+        "m_config_offline ",
+        "np",
+        "m_registry_base_url ",
+        "h",
+        "f_model_cache_directory_path ",
+        "sk",
+        "_test_",
+        "1234567890abcdefghij1234"
+      ]
+    },
+    {
+      "input": "sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 uuid 550e8400-e29b-41d4-a716-446655440000 b64 SGVsbG8gd29ybGQgdGhpcyBpcyBhIG5vcm1hbCBiYXNlNjQgc25pcHBldA==",
+      "output": "sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 uuid 550e8400-e29b-41d4-a716-446655440000 b64 SGVsbG8gd29ybGQgdGhpcyBpcyBhIG5vcm1hbCBiYXNlNjQgc25pcHBldA=="
+    },
+    {
+      "input": "curl -H 'x: bearer abcdefgh12345678'",
+      "output": "curl -H 'x: bearer [REDACTED]'"
+    },
+    {
+      "input": "curl -H 'x: BEARER abcdefghijklmnop'",
+      "output": "curl -H 'x: BEARER [REDACTED]'"
+    },
+    {
+      "input": "curl -H 'x: Basic dXNlcjpwYXNz'",
+      "output": "curl -H 'x: Basic [REDACTED]'"
+    },
+    {
+      "input": "curl -H 'x: basic dXNlcjpwYXNz'",
+      "output": "curl -H 'x: basic [REDACTED]'"
+    },
+    {
+      "input": "curl -H 'x: BASIC YWJjZGVmZ2g='",
+      "output": "curl -H 'x: BASIC [REDACTED]'"
+    },
+    {
+      "input": "curl -H 'x: basic abcdefgh12345678'",
+      "output": "curl -H 'x: basic [REDACTED]'"
+    },
+    {
+      "input": "In Basic Information and basic implementation or basic configuration",
+      "output": "In Basic Information and basic implementation or basic configuration"
+    },
+    {
+      "inputParts": ["jwe ", "ey", "JhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.OKOawDo13gRp2ojaHV7L.48V1_ALb6US04U3b.5eym8TW_c8SuK0lt.XFBoMYUZodetZdvTiFvSkQ end"],
+      "output": "jwe [REDACTED] end"
+    },
+    {
+      "inputParts": ["jwe ", "ey", "JhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..48V1_ALb6US04U3b.5eym8TW_c8SuK0lt.XFBoMYUZodetZdvTiFvSkQ."],
+      "output": "jwe [REDACTED]."
+    },
+    {
+      "inputParts": ["ey", "JhbGciOiJkaXIifQ..iv.ct.tag"],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": ["id ", "ey", "JhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl. Done."],
+      "output": "id [REDACTED]. Done."
+    },
+    {
+      "inputParts": ["ey", "Jaaaaa.."],
+      "outputParts": ["ey", "Jaaaaa.."]
     }
   ],
   "diagnosticTexts": [

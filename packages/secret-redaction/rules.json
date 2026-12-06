@@ -48,7 +48,7 @@
     {
       "id": "json-secret-pair",
       "kind": "named",
-      "pattern": "(\"((?:[^\"\\\\]|\\\\[^\\r\\n])*)\"[ \\t\\r\\n]*:[ \\t\\r\\n]*)(?:\"(?:[^\"\\\\]|\\\\[^\\r\\n])*\"|-?[0-9][0-9.eE+-]*)",
+      "pattern": "(\"((?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n]){1,128})\"[ \\t\\r\\n]{0,64}:[ \\t\\r\\n]{0,64})(?:\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|-?[0-9][0-9.eE+-]{0,64})",
       "flags": "",
       "nameGroup": 2,
       "keep": [
@@ -81,9 +81,36 @@
       "separator": ""
     },
     {
-      "id": "bearer-basic",
+      "id": "pem-private-key-block",
       "kind": "regex",
-      "pattern": "(^|[^A-Za-z0-9_])(Bearer|Basic)[ \\t]+[A-Za-z0-9_.~+/-]{8,}=*",
+      "pattern": "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n \\t])+(?:[A-Za-z0-9+/=]+|(?:Proc-Type|DEK-Info|Version|Hash|Charset|Comment):[^\\r\\n\\\\]{0,128}))*(?:\\\\r\\\\n|\\\\n|[\\r\\n \\t])+-----END (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----",
+      "flags": "",
+      "keep": [],
+      "separator": ""
+    },
+    {
+      "id": "pem-private-key-header",
+      "kind": "regex",
+      "pattern": "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])+[ \\t]{0,16}[A-Za-z0-9+/=]{32,})*",
+      "flags": "",
+      "keep": [],
+      "separator": ""
+    },
+    {
+      "id": "bearer-auth",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])(Bearer)[ \\t]+[A-Za-z0-9_.~+/-]{8,}=*",
+      "flags": "i",
+      "keep": [
+        1,
+        2
+      ],
+      "separator": " "
+    },
+    {
+      "id": "basic-auth",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])([Bb][Aa][Ss][Ii][Cc])[ \\t]+(?:[0-9_.~+/-][A-Za-z0-9_.~+/-]{7,}=*|[A-Za-z][A-Z0-9_.~+/-][A-Za-z0-9_.~+/-]{6,}=*|[A-Za-z][a-z][A-Z0-9_.~+/-][A-Za-z0-9_.~+/-]{5,}=*|[A-Za-z][a-z]{2}[A-Z0-9_.~+/-][A-Za-z0-9_.~+/-]{4,}=*|[A-Za-z][a-z]{3}[A-Z0-9_.~+/-][A-Za-z0-9_.~+/-]{3,}=*|[A-Za-z][a-z]{4}[A-Z0-9_.~+/-][A-Za-z0-9_.~+/-]{2,}=*|[A-Za-z][a-z]{5}[A-Z0-9_.~+/-][A-Za-z0-9_.~+/-]+=*|[A-Za-z][a-z]{6}[A-Z0-9_.~+/-][A-Za-z0-9_.~+/-]*=*|[A-Za-z][a-z]{7,}(?:=[=]*|[A-Z0-9_.~+/-][A-Za-z0-9_.~+/-]*=*))",
       "flags": "",
       "keep": [
         1,
@@ -94,7 +121,7 @@
     {
       "id": "jwt",
       "kind": "regex",
-      "pattern": "(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}",
+      "pattern": "(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\\.(?:[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]{2,}|[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,})",
       "flags": "",
       "keep": [
         1
@@ -132,9 +159,69 @@
       "separator": ""
     },
     {
+      "id": "gitlab-token",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_-])gl(?:pat|dt|rt|cbt|oas|ptt)-[A-Za-z0-9_-]{20,}(?:\\.[A-Za-z0-9_-]+)*",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "xai-api-key",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_-])xai-[A-Za-z0-9_-]{20,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "google-api-key",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "google-oauth-token",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_-])ya29\\.(?:[0-9A-Za-z_-]{1,8}\\.)?[0-9A-Za-z_-]{20,}(?:\\.[0-9A-Za-z_-]+)*",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
       "id": "slack-token",
       "kind": "regex",
-      "pattern": "(^|[^A-Za-z0-9_])xox[abprs]-[A-Za-z0-9-]{10,}",
+      "pattern": "(^|[^A-Za-z0-9_])(?:(?:xoxe\\.)?xox[abceprs]|xapp)-[A-Za-z0-9-]{10,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "goat-mcp-token",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])goat_mcp_[A-Za-z0-9_-]{20,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "goat-share-token",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_-])g2s1\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
       "flags": "",
       "keep": [
         1
@@ -144,7 +231,77 @@
     {
       "id": "aws-access-key",
       "kind": "regex",
-      "pattern": "(^|[^A-Za-z0-9])AKIA[0-9A-Z]{16}",
+      "pattern": "(^|[^A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "stripe-key",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])(?:sk|rk)_live_[A-Za-z0-9]{20,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "huggingface-token",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])hf_[A-Za-z0-9]{20,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "npm-token",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])npm_[A-Za-z0-9]{20,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "pypi-token",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_-])pypi-[A-Za-z0-9_-]{20,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "groq-api-key",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])gsk_[A-Za-z0-9]{20,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "perplexity-api-key",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_-])pplx-[A-Za-z0-9]{20,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "linear-api-key",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])lin_api_[A-Za-z0-9]{20,}",
       "flags": "",
       "keep": [
         1
