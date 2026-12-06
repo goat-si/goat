@@ -634,7 +634,7 @@ mod tests {
         let id = super::super::decisions::item_id(&worker.id, &request);
         assert_eq!(routed_to(&host, &id, false).0, DecisionRoute::Parent);
         assert!(recorded.lock().unwrap().is_empty());
-        let changed: goat2_contracts::ThreadChanged =
+        let changed: Box<goat2_contracts::ThreadChanged> =
             serde_json::from_value(serde_json::json!({"archivedAt":"2026-01-01T00:00:00Z"}))
                 .unwrap();
         host.append(&parent, vec![LogEvent::ThreadChanged(changed.clone())])
@@ -682,7 +682,7 @@ mod tests {
         let id = super::super::decisions::item_id(&worker.id, &request);
         assert_eq!(routed_to(&host, &id, false).0, DecisionRoute::Parent);
         assert!(recorded.lock().unwrap().is_empty());
-        let changed: goat2_contracts::ThreadChanged =
+        let changed: Box<goat2_contracts::ThreadChanged> =
             serde_json::from_value(serde_json::json!({"runtimeMode":"approval-required"})).unwrap();
         host.append(&parent, vec![LogEvent::ThreadChanged(changed.clone())])
             .unwrap();
