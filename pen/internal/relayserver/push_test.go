@@ -987,3 +987,47 @@ func TestPushPruneKeepsDeviceWhenTombstonesFull(t *testing.T) {
 		t.Fatalf("pruned without a tombstone: %+v", st)
 	}
 }
+
+// P1-1: POST /v1/push/notify enforces pre-auth per-source IP rate limiting before JSON/signature
+// verification so unauthenticated callers cannot flood CPU, while legitimate host bursts succeed.
+func TestPushNotifyPreAuthSourceRateLimit(t *testing.T) {
+	e := newPushEnv(t, relayserver.PushConfig{}, false)
+	body := []byte(`{"accountId":"acct_push_1","eventId":"ev-flood","kind":"needs_you","tsMs":1,"pubKey":"bad","signature":"bad"}`)
+	got429 := false
+	for i := 0; i < 150; i++ {
+		req, err := http.NewRequest(http.MethodPost, e.url+"/v1/push/notify", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if ra := resp.Header.Get("Retry-After"); ra != "1" {
+				t.Fatalf("429 Retry-After = %q, want 1", ra)
+			}
+			got429 = true
+			break
+		}
+	}
+	if !got429 {
+		t.Fatal("POST /v1/push/notify accepted 150 unauthenticated requests without returning 429")
+	}
+
+	// Zero UX friction: a legitimate host firing a full DefaultPushHostBurst (50) on a fresh relay
+	// is never blocked by the pre-auth source limiter.
+	e2 := newPushEnv(t, relayserver.PushConfig{DeviceBurst: 100}, false)
+	phone, host := newIdent(t), newIdent(t)
+	registerDevice(t, e2, phone, "dev-burst", "ios", iosToken)
+	hostEnt := e2.ent(acct, host.NodeID(), "uplink")
+	for i := 0; i < relayserver.DefaultPushHostBurst; i++ {
+		q := signedNotify(host, acct, "burst-ev-"+strconv.Itoa(i), relayserver.PushKindNeedsYou, nil, nil, nil, now())
+		code, res := e2.notify(q, hostEnt)
+		if code != http.StatusAccepted || res.Accepted != 1 {
+			t.Fatalf("legitimate burst notify %d: code=%d res=%+v, want 202 accepted=1", i, code, res)
+		}
+	}
+}

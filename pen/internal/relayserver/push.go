@@ -44,6 +44,8 @@ const (
 	DefaultPushDeviceBurst          = 10
 	DefaultPushHostRate             = 10 // notify requests per second per signing host key
 	DefaultPushHostBurst            = 50
+	DefaultPushNotifySourceRate     = 30  // pre-auth notify requests per second per source address
+	DefaultPushNotifySourceBurst    = 100 // pre-auth notify burst per source address (fits HostBurst + NAT)
 	DefaultPushWorkers              = 8
 	DefaultPushQueue                = 4096
 	DefaultPushSendTimeout          = 15 * time.Second
@@ -85,17 +87,19 @@ type PushConfig struct {
 	MaxDevices           int
 	// CoalesceWindow merges bot_reply notifications to one device inside this window (the first
 	// rings at once, the latest of the rest rings when the window ends). needs_you never waits.
-	CoalesceWindow time.Duration
-	NeedsYouTTL    time.Duration
-	BotReplyTTL    time.Duration
-	DeviceRate     float64
-	DeviceBurst    float64
-	HostRate       float64
-	HostBurst      float64
-	Workers        int
-	QueueSize      int
-	SendTimeout    time.Duration
-	DedupeEntries  int
+	CoalesceWindow    time.Duration
+	NeedsYouTTL       time.Duration
+	BotReplyTTL       time.Duration
+	DeviceRate        float64
+	DeviceBurst       float64
+	HostRate          float64
+	HostBurst         float64
+	NotifySourceRate  float64
+	NotifySourceBurst float64
+	Workers           int
+	QueueSize         int
+	SendTimeout       time.Duration
+	DedupeEntries     int
 	// CompactEvery is how many journal entries trigger a snapshot rewrite (default 1024).
 	CompactEvery int
 	// SaveEvery is how often expired tombstones are swept and counters logged (default 2s).
@@ -186,26 +190,41 @@ type PushService struct {
 	// startMs fences out requests signed before this service started (see above).
 	startMs int64
 
+	// Lock hierarchy (strict DAG, never invert):
+	//   sourceMu (leaf — protects srcs, notifySrcs)
+	//   journalMu -> mu (serializes journal appends & store compaction; mu held only for memory ops)
+	//   seenIOMu  -> mu (serializes seen appends & seen compaction; mu held only for memory ops)
+	sourceMu   sync.Mutex
+	srcs       map[string]*pushBucket
+	notifySrcs map[string]*pushBucket
+
+	journalMu sync.Mutex
+	journal   *os.File
+	journaled int
+	// journalSize is the journal's last known-good length; a failed append is cut back to it.
+	journalSize   int64
+	journalBroken bool
+
+	seenIOMu sync.Mutex
+	// seenFile keeps notify dedupe entries (fixed 24-byte records) so a replay stays a duplicate
+	// across a restart; seenRecords counts the records it holds; seenSize is its good length.
+	seenFile    *os.File
+	seenRecords int
+	seenSize    int64
+	seenBroken  bool
+
+	// Optional test hooks (nil in production).
+	writeAtomicHook func(path string, b []byte) error
+	openSeenHook    func(path string) (*os.File, error)
+
 	mu        sync.Mutex
 	closed    bool
 	devices   map[pushKey]*pushDevice
 	byAccount map[string]map[string]*pushDevice
 	tombs     map[pushKey]pushTomb
 	hosts     map[string]*pushBucket
-	srcs      map[string]*pushBucket
 	seen      map[[16]byte]time.Time
 	seenOrder [][16]byte
-	journal   *os.File
-	journaled int
-	// journalSize is the journal's last known-good length; a failed append is cut back to it.
-	journalSize int64
-	// seenFile keeps notify dedupe entries (fixed 24-byte records) so a replay stays a duplicate
-	// across a restart; seenRecords counts the records it holds; seenSize is its good length.
-	seenFile    *os.File
-	seenRecords int
-	seenSize    int64
-	// storeBroken, once a failed write cannot be undone, refuses every change until restart.
-	storeBroken bool
 
 	jobs     chan pushJob
 	stop     chan struct{}
@@ -246,6 +265,12 @@ func NewPushService(c PushConfig) (*PushService, error) {
 	deff(&c.DeviceBurst, DefaultPushDeviceBurst)
 	deff(&c.HostRate, DefaultPushHostRate)
 	deff(&c.HostBurst, DefaultPushHostBurst)
+	if c.NotifySourceRate <= 0 {
+		c.NotifySourceRate = max(DefaultPushNotifySourceRate, c.HostRate)
+	}
+	if c.NotifySourceBurst <= 0 {
+		c.NotifySourceBurst = max(DefaultPushNotifySourceBurst, c.HostBurst)
+	}
 	if c.CoalesceWindow == 0 {
 		c.CoalesceWindow = DefaultPushCoalesceWindow
 	}
@@ -268,15 +293,16 @@ func NewPushService(c PushConfig) (*PushService, error) {
 		}
 	}
 	p := &PushService{
-		c:         c,
-		devices:   map[pushKey]*pushDevice{},
-		byAccount: map[string]map[string]*pushDevice{},
-		tombs:     map[pushKey]pushTomb{},
-		hosts:     map[string]*pushBucket{},
-		srcs:      map[string]*pushBucket{},
-		seen:      map[[16]byte]time.Time{},
-		jobs:      make(chan pushJob, c.QueueSize),
-		stop:      make(chan struct{}),
+		c:          c,
+		devices:    map[pushKey]*pushDevice{},
+		byAccount:  map[string]map[string]*pushDevice{},
+		tombs:      map[pushKey]pushTomb{},
+		hosts:      map[string]*pushBucket{},
+		srcs:       map[string]*pushBucket{},
+		notifySrcs: map[string]*pushBucket{},
+		seen:       map[[16]byte]time.Time{},
+		jobs:       make(chan pushJob, c.QueueSize),
+		stop:       make(chan struct{}),
 	}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	if c.StorePath != "" {
@@ -284,20 +310,22 @@ func NewPushService(c PushConfig) (*PushService, error) {
 			return nil, err
 		}
 		// Fold the journal into a fresh snapshot now: this also proves both files are writable.
-		p.mu.Lock()
-		err := p.openJournalLocked()
+		p.journalMu.Lock()
+		err := p.openJournalIOLocked()
 		if err == nil {
-			err = p.compactLocked()
+			err = p.compactStoreIOLocked()
 		}
+		p.journalMu.Unlock()
 		if err == nil {
+			p.seenIOMu.Lock()
 			err = p.loadSeen()
+			if err == nil {
+				err = p.compactSeenIOLocked()
+			}
+			p.seenIOMu.Unlock()
 		}
-		if err == nil {
-			err = p.compactSeenLocked()
-		}
-		p.mu.Unlock()
 		if err != nil {
-			p.closeJournal()
+			p.closeFiles()
 			return nil, fmt.Errorf("relayserver: push store %s: %w", c.StorePath, err)
 		}
 	}
@@ -358,10 +386,20 @@ func (p *PushService) Close() error {
 		p.cancel()
 		p.wg.Wait()
 		if p.c.StorePath != "" {
-			p.mu.Lock()
-			err = p.compactLocked()
-			p.mu.Unlock()
-			p.closeJournal()
+			p.journalMu.Lock()
+			err = p.compactStoreIOLocked()
+			if p.journal != nil {
+				p.journal.Close()
+				p.journal = nil
+			}
+			p.journalMu.Unlock()
+
+			p.seenIOMu.Lock()
+			if p.seenFile != nil {
+				p.seenFile.Close()
+				p.seenFile = nil
+			}
+			p.seenIOMu.Unlock()
 		}
 	})
 	return err
@@ -387,48 +425,61 @@ type pushRegistration struct {
 func (p *PushService) register(r pushRegistration) (int64, error) {
 	now := p.now()
 	k := pushKey{r.account, r.device}
+	p.journalMu.Lock()
+	defer p.journalMu.Unlock()
+
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return 0, errPushClosed
 	}
-	if d := p.devices[k]; d != nil {
-		if d.owner != r.owner {
+	existing := p.devices[k]
+	if existing != nil {
+		if existing.owner != r.owner {
+			p.mu.Unlock()
 			return 0, errPushHijack
 		}
-		if r.tsMs <= d.lastTs {
+		if r.tsMs <= existing.lastTs {
+			p.mu.Unlock()
 			return 0, errPushStale
 		}
-		at := now.UnixMilli()
-		if err := p.appendLocked(pushJournalEntry{Op: "put", AccountID: r.account, DeviceID: r.device, Platform: r.platform,
-			Environment: r.env, PushToken: r.token, SignPub: rawURLB64.EncodeToString([]byte(r.owner)), LastTsMs: r.tsMs,
-			RegisteredAtMs: at}); err != nil {
-			return 0, err
+	} else {
+		if t, ok := p.tombs[k]; ok && now.Before(t.until) && r.tsMs <= t.lastTs {
+			p.mu.Unlock()
+			return 0, errPushStale
 		}
-		d.platform, d.env, d.token, d.lastTs = r.platform, r.env, r.token, r.tsMs
-		d.registeredMs = at
-		p.maybeCompactLocked()
-		return d.registeredMs, nil
+		if len(p.byAccount[r.account]) >= p.c.MaxDevicesPerAccount {
+			p.mu.Unlock()
+			return 0, errPushAccountFull
+		}
+		if len(p.devices) >= p.c.MaxDevices {
+			p.mu.Unlock()
+			return 0, errPushFull
+		}
 	}
-	if t, ok := p.tombs[k]; ok && now.Before(t.until) && r.tsMs <= t.lastTs {
-		return 0, errPushStale
-	}
-	if len(p.byAccount[r.account]) >= p.c.MaxDevicesPerAccount {
-		return 0, errPushAccountFull
-	}
-	if len(p.devices) >= p.c.MaxDevices {
-		return 0, errPushFull
-	}
+	p.mu.Unlock()
+
 	at := now.UnixMilli()
-	if err := p.appendLocked(pushJournalEntry{Op: "put", AccountID: r.account, DeviceID: r.device, Platform: r.platform,
-		Environment: r.env, PushToken: r.token, SignPub: rawURLB64.EncodeToString([]byte(r.owner)), LastTsMs: r.tsMs,
-		RegisteredAtMs: at}); err != nil {
+	if err := p.appendJournalIOLocked(pushJournalEntry{
+		Op: "put", AccountID: r.account, DeviceID: r.device, Platform: r.platform,
+		Environment: r.env, PushToken: r.token, SignPub: rawURLB64.EncodeToString([]byte(r.owner)),
+		LastTsMs: r.tsMs, RegisteredAtMs: at,
+	}); err != nil {
 		return 0, err
 	}
-	d := &pushDevice{key: k, platform: r.platform, env: r.env, token: r.token, owner: r.owner, lastTs: r.tsMs, registeredMs: at}
-	p.putLocked(d)
-	p.maybeCompactLocked()
-	return d.registeredMs, nil
+
+	p.mu.Lock()
+	if existing != nil {
+		existing.platform, existing.env, existing.token, existing.lastTs = r.platform, r.env, r.token, r.tsMs
+		existing.registeredMs = at
+	} else {
+		d := &pushDevice{key: k, platform: r.platform, env: r.env, token: r.token, owner: r.owner, lastTs: r.tsMs, registeredMs: at}
+		p.putLocked(d)
+	}
+	p.mu.Unlock()
+
+	p.maybeCompactStoreIOLocked()
+	return at, nil
 }
 
 // putLocked installs d, replacing any registration or tombstone for its key.
@@ -466,32 +517,46 @@ func (p *PushService) dropLocked(d *pushDevice) {
 func (p *PushService) unregister(account, device, owner string, tsMs int64) error {
 	now := p.now()
 	k := pushKey{account, device}
+	p.journalMu.Lock()
+	defer p.journalMu.Unlock()
+
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return errPushClosed
 	}
 	d := p.devices[k]
 	if d == nil {
+		p.mu.Unlock()
 		return errPushNotFound
 	}
 	if d.owner != owner {
+		p.mu.Unlock()
 		return errPushHijack
 	}
 	if tsMs <= d.lastTs {
+		p.mu.Unlock()
 		return errPushStale
 	}
 	if !p.tombRoomLocked(k, now) {
+		p.mu.Unlock()
 		return errPushFull
 	}
+	p.mu.Unlock()
+
 	until := now.Add(pushTombstoneTTL)
-	if err := p.appendLocked(pushJournalEntry{Op: "del", AccountID: account, DeviceID: device, LastTsMs: tsMs,
-		UntilMs: until.UnixMilli()}); err != nil {
+	if err := p.appendJournalIOLocked(pushJournalEntry{
+		Op: "del", AccountID: account, DeviceID: device, LastTsMs: tsMs, UntilMs: until.UnixMilli(),
+	}); err != nil {
 		return err
 	}
+
+	p.mu.Lock()
 	p.dropLocked(d)
 	p.tombs[k] = pushTomb{lastTs: tsMs, until: until}
-	p.maybeCompactLocked()
+	p.mu.Unlock()
+
+	p.maybeCompactStoreIOLocked()
 	return nil
 }
 
@@ -511,10 +576,17 @@ func (p *PushService) tombRoomLocked(k pushKey, now time.Time) bool {
 
 // prune removes k when the gateway reported token dead and k still holds that token.
 func (p *PushService) prune(k pushKey, token string) {
+	p.journalMu.Lock()
+	defer p.journalMu.Unlock()
+
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
 	d := p.devices[k]
 	if d == nil || d.token != token {
+		p.mu.Unlock()
 		return
 	}
 	// A pruned device leaves a tombstone with its last timestamp, durably, so its older registers
@@ -522,23 +594,44 @@ func (p *PushService) prune(k pushKey, token string) {
 	// next delivery fails again) rather than forgetting the timestamp.
 	now := p.now()
 	until := now.Add(pushTombstoneTTL)
-	if !p.tombRoomLocked(k, now) || p.appendLocked(pushJournalEntry{Op: "del", AccountID: k.account, DeviceID: k.device,
-		LastTsMs: d.lastTs, UntilMs: until.UnixMilli()}) != nil {
+	if !p.tombRoomLocked(k, now) {
+		p.mu.Unlock()
 		p.failed.Add(1)
 		return
 	}
+	lastTs := d.lastTs
+	p.mu.Unlock()
+
+	if p.appendJournalIOLocked(pushJournalEntry{
+		Op: "del", AccountID: k.account, DeviceID: k.device, LastTsMs: lastTs, UntilMs: until.UnixMilli(),
+	}) != nil {
+		p.failed.Add(1)
+		return
+	}
+
+	p.mu.Lock()
 	p.dropLocked(d)
-	p.tombs[k] = pushTomb{lastTs: d.lastTs, until: until}
+	p.tombs[k] = pushTomb{lastTs: lastTs, until: until}
+	p.mu.Unlock()
+
 	p.pruned.Add(1)
-	p.maybeCompactLocked()
+	p.maybeCompactStoreIOLocked()
 }
 
 // allowSource rate-limits register/unregister requests per source address.
 func (p *PushService) allowSource(src string) bool {
 	now := p.now()
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.sourceMu.Lock()
+	defer p.sourceMu.Unlock()
 	return takeKeyed(p.srcs, src, now, 1, 20, maxPushSrcBuckets)
+}
+
+// allowNotifySource rate-limits pre-auth notify requests per source address.
+func (p *PushService) allowNotifySource(src string) bool {
+	now := p.now()
+	p.sourceMu.Lock()
+	defer p.sourceMu.Unlock()
+	return takeKeyed(p.notifySrcs, src, now, p.c.NotifySourceRate, p.c.NotifySourceBurst, maxPushSrcBuckets)
 }
 
 // takeKeyed takes one token from m[key], creating it; a full map first drops idle (full)
@@ -641,12 +734,17 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 	var res PushNotifyResult
 	now := p.now()
 	msg := p.message(n)
+
+	p.seenIOMu.Lock()
+	defer p.seenIOMu.Unlock()
+
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return res, errPushClosed
 	}
 	if !takeKeyed(p.hosts, n.host, now, p.c.HostRate, p.c.HostBurst, maxPushHostBuckets) {
+		p.mu.Unlock()
 		p.hostLimited.Add(1)
 		return res, errPushHostLimited
 	}
@@ -673,6 +771,7 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 		}
 	}
 	if len(p.seen)+fresh > p.c.DedupeEntries {
+		p.mu.Unlock()
 		return PushNotifyResult{}, errPushBusy
 	}
 	// Plan every device first, make the new dedupe entries durable with one write, then act: an
@@ -714,18 +813,26 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 		room--
 		plan = append(plan, step{d, dk, false})
 	}
+	p.mu.Unlock()
+
 	if len(plan) > 0 {
 		keys := make([][16]byte, len(plan))
 		for i, st := range plan {
 			keys[i] = st.key
 		}
-		if err := p.appendSeenLocked(keys, now.Add(pushDedupeTTL)); err != nil {
+		if err := p.appendSeenIOLocked(keys, now.Add(pushDedupeTTL)); err != nil {
 			return PushNotifyResult{}, err
 		}
 	}
+
+	p.mu.Lock()
 	for _, st := range plan {
 		p.markLocked(st.key, now)
 		d := st.d
+		if p.closed || p.devices[d.key] != d {
+			res.Unavailable++
+			continue
+		}
 		if st.coalesce {
 			m := msg
 			d.pending = &m
@@ -745,7 +852,14 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 		}
 		res.Accepted++
 	}
-	p.maybeCompactSeenLocked()
+	needCompactSeen := p.c.StorePath != "" && p.seenRecords >= 2*len(p.seen)+p.c.CompactEvery
+	p.mu.Unlock()
+
+	if needCompactSeen {
+		if err := p.compactSeenIOLocked(); err != nil {
+			p.saveFailures.Add(1)
+		}
+	}
 	return res, nil
 }
 
@@ -896,7 +1010,14 @@ type pushJournalEntry struct {
 
 func (p *PushService) journalPath() string { return p.c.StorePath + ".journal" }
 
-func (p *PushService) openJournalLocked() error {
+func (p *PushService) writeAtomic(path string, b []byte) error {
+	if p.writeAtomicHook != nil {
+		return p.writeAtomicHook(path, b)
+	}
+	return writeFileAtomic(path, b)
+}
+
+func (p *PushService) openJournalIOLocked() error {
 	f, err := os.OpenFile(p.journalPath(), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
@@ -914,26 +1035,29 @@ func (p *PushService) openJournalLocked() error {
 	return nil
 }
 
-func (p *PushService) closeJournal() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+func (p *PushService) closeFiles() {
+	p.journalMu.Lock()
 	if p.journal != nil {
 		p.journal.Close()
 		p.journal = nil
 	}
+	p.journalMu.Unlock()
+
+	p.seenIOMu.Lock()
 	if p.seenFile != nil {
 		p.seenFile.Close()
 		p.seenFile = nil
 	}
+	p.seenIOMu.Unlock()
 }
 
-// appendLocked makes e durable before the caller applies and acknowledges it. Without a store it
-// does nothing; on a write failure the change must not be applied (errPushStore, answered 503).
-func (p *PushService) appendLocked(e pushJournalEntry) error {
+// appendJournalIOLocked makes e durable before the caller applies and acknowledges it. Without a
+// store it does nothing; on a write failure the change must not be applied (errPushStore, 503).
+func (p *PushService) appendJournalIOLocked(e pushJournalEntry) error {
 	if p.c.StorePath == "" {
 		return nil
 	}
-	if p.journal == nil {
+	if p.journalBroken || p.journal == nil {
 		return errPushStore
 	}
 	b, err := json.Marshal(e)
@@ -941,15 +1065,12 @@ func (p *PushService) appendLocked(e pushJournalEntry) error {
 		return errPushStore
 	}
 	b = append(b, '\n')
-	if p.storeBroken {
-		return errPushStore
-	}
 	if _, err := p.journal.Write(b); err != nil {
-		p.rollbackLocked(p.journal, p.journalSize)
+		p.rollbackJournalIOLocked()
 		return errPushStore
 	}
 	if err := p.journal.Sync(); err != nil {
-		p.rollbackLocked(p.journal, p.journalSize)
+		p.rollbackJournalIOLocked()
 		return errPushStore
 	}
 	p.journalSize += int64(len(b))
@@ -957,46 +1078,64 @@ func (p *PushService) appendLocked(e pushJournalEntry) error {
 	return nil
 }
 
-// rollbackLocked cuts f back to its last known-good size after a failed append, so a partial
-// record can never swallow a later one. If that fails too, the store refuses every change.
-func (p *PushService) rollbackLocked(f *os.File, size int64) {
+// rollbackJournalIOLocked cuts the journal back to its last known-good size after a failed append,
+// so a partial record can never swallow a later one. If that fails too, the store refuses changes.
+func (p *PushService) rollbackJournalIOLocked() {
 	p.saveFailures.Add(1)
-	if f.Truncate(size) != nil || f.Sync() != nil {
-		p.storeBroken = true
+	if p.journal.Truncate(p.journalSize) != nil || p.journal.Sync() != nil {
+		p.journalBroken = true
 	}
 }
 
-// maybeCompactLocked rewrites the snapshot once the journal is long. It runs after the change
-// that grew the journal is applied, so the snapshot holds it before the journal is emptied.
-func (p *PushService) maybeCompactLocked() {
+func (p *PushService) rollbackSeenIOLocked() {
+	p.saveFailures.Add(1)
+	if p.seenFile.Truncate(p.seenSize) != nil || p.seenFile.Sync() != nil {
+		p.seenBroken = true
+	}
+}
+
+// maybeCompactStoreIOLocked rewrites the snapshot once the journal is long. It runs outside p.mu
+// (holding only journalMu) after the change that grew the journal is applied, so the snapshot
+// holds it before the journal is emptied without stalling concurrent notify/rate-limit calls.
+func (p *PushService) maybeCompactStoreIOLocked() {
 	if p.c.StorePath == "" || p.journaled < p.c.CompactEvery {
 		return
 	}
-	if err := p.compactLocked(); err != nil {
+	if err := p.compactStoreIOLocked(); err != nil {
 		// The journal still holds every change; compaction is retried at the next entry.
 		p.saveFailures.Add(1)
 	}
 }
 
-// compactLocked writes the whole state as a new snapshot (atomically), then empties the journal.
-// A crash between the two leaves a journal whose replay over the new snapshot is a no-op.
-func (p *PushService) compactLocked() error {
-	f := pushStoreFile{V: pushStoreVersion, Devices: make([]pushStoreDevice, 0, len(p.devices)),
-		Tombstones: make([]pushStoreTombstone, 0, len(p.tombs))}
+// compactStoreIOLocked snapshots in-memory state briefly under p.mu, then marshals, writes the
+// snapshot atomically, and empties the journal completely outside p.mu.
+func (p *PushService) compactStoreIOLocked() error {
+	p.mu.Lock()
+	f := pushStoreFile{
+		V:          pushStoreVersion,
+		Devices:    make([]pushStoreDevice, 0, len(p.devices)),
+		Tombstones: make([]pushStoreTombstone, 0, len(p.tombs)),
+	}
 	for _, d := range p.devices {
-		f.Devices = append(f.Devices, pushStoreDevice{AccountID: d.key.account, DeviceID: d.key.device, Platform: d.platform,
-			Environment: d.env, PushToken: d.token, SignPub: rawURLB64.EncodeToString([]byte(d.owner)), LastTsMs: d.lastTs,
-			RegisteredAtMs: d.registeredMs})
+		f.Devices = append(f.Devices, pushStoreDevice{
+			AccountID: d.key.account, DeviceID: d.key.device, Platform: d.platform,
+			Environment: d.env, PushToken: d.token, SignPub: rawURLB64.EncodeToString([]byte(d.owner)),
+			LastTsMs: d.lastTs, RegisteredAtMs: d.registeredMs,
+		})
 	}
 	for k, t := range p.tombs {
-		f.Tombstones = append(f.Tombstones, pushStoreTombstone{AccountID: k.account, DeviceID: k.device, LastTsMs: t.lastTs,
-			UntilMs: t.until.UnixMilli()})
+		f.Tombstones = append(f.Tombstones, pushStoreTombstone{
+			AccountID: k.account, DeviceID: k.device, LastTsMs: t.lastTs,
+			UntilMs: t.until.UnixMilli(),
+		})
 	}
+	p.mu.Unlock()
+
 	b, err := json.Marshal(f)
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(p.c.StorePath, b); err != nil {
+	if err := p.writeAtomic(p.c.StorePath, b); err != nil {
 		return err
 	}
 	if p.journal != nil {
@@ -1016,13 +1155,49 @@ const pushSeenRecord = 24 // 16-byte dedupe key + 8-byte big-endian expiry (unix
 
 func (p *PushService) seenPath() string { return p.c.StorePath + ".seen" }
 
-// appendSeenLocked makes dedupe entries durable before the notify that adds them is answered.
-func (p *PushService) appendSeenLocked(keys [][16]byte, exp time.Time) error {
+func (p *PushService) openSeenIOLocked() error {
+	var (
+		f   *os.File
+		err error
+	)
+	if p.openSeenHook != nil {
+		f, err = p.openSeenHook(p.seenPath())
+	} else {
+		f, err = os.OpenFile(p.seenPath(), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	}
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	p.seenFile = f
+	p.seenSize = fi.Size()
+	p.seenRecords = int(fi.Size() / pushSeenRecord)
+	return nil
+}
+
+// appendSeenIOLocked makes dedupe entries durable before the notify that adds them is answered.
+// If seenFile is nil after a transient reopen failure, it lazily reopens seenPath so the service
+// recovers automatically instead of remaining wedged at HTTP 503.
+func (p *PushService) appendSeenIOLocked(keys [][16]byte, exp time.Time) error {
 	if p.c.StorePath == "" {
 		return nil
 	}
-	if p.storeBroken || p.seenFile == nil {
+	if p.seenBroken {
 		return errPushStore
+	}
+	if p.seenFile == nil {
+		if err := p.openSeenIOLocked(); err != nil {
+			p.saveFailures.Add(1)
+			return errPushStore
+		}
 	}
 	b := make([]byte, 0, len(keys)*pushSeenRecord)
 	for _, k := range keys {
@@ -1030,11 +1205,11 @@ func (p *PushService) appendSeenLocked(keys [][16]byte, exp time.Time) error {
 		b = binary.BigEndian.AppendUint64(b, uint64(exp.UnixMilli()))
 	}
 	if _, err := p.seenFile.Write(b); err != nil {
-		p.rollbackLocked(p.seenFile, p.seenSize)
+		p.rollbackSeenIOLocked()
 		return errPushStore
 	}
 	if err := p.seenFile.Sync(); err != nil {
-		p.rollbackLocked(p.seenFile, p.seenSize)
+		p.rollbackSeenIOLocked()
 		return errPushStore
 	}
 	p.seenSize += int64(len(b))
@@ -1042,17 +1217,10 @@ func (p *PushService) appendSeenLocked(keys [][16]byte, exp time.Time) error {
 	return nil
 }
 
-func (p *PushService) maybeCompactSeenLocked() {
-	if p.c.StorePath == "" || p.seenRecords < 2*len(p.seen)+p.c.CompactEvery {
-		return
-	}
-	if err := p.compactSeenLocked(); err != nil {
-		p.saveFailures.Add(1)
-	}
-}
-
-// compactSeenLocked rewrites the dedupe file with the live entries only and reopens it.
-func (p *PushService) compactSeenLocked() error {
+// compactSeenIOLocked snapshots live dedupe entries briefly under p.mu, rewrites the dedupe file
+// atomically outside p.mu, and reopens it.
+func (p *PushService) compactSeenIOLocked() error {
+	p.mu.Lock()
 	b := make([]byte, 0, len(p.seenOrder)*pushSeenRecord)
 	n := 0
 	for _, k := range p.seenOrder {
@@ -1064,19 +1232,21 @@ func (p *PushService) compactSeenLocked() error {
 		b = binary.BigEndian.AppendUint64(b, uint64(exp.UnixMilli()))
 		n++
 	}
-	if err := writeFileAtomic(p.seenPath(), b); err != nil {
+	p.mu.Unlock()
+
+	if err := p.writeAtomic(p.seenPath(), b); err != nil {
 		return err
 	}
 	if p.seenFile != nil {
 		p.seenFile.Close()
 		p.seenFile = nil
 	}
-	f, err := os.OpenFile(p.seenPath(), os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		// Every later notify fails closed (errPushStore) until the file can be opened.
+	if err := p.openSeenIOLocked(); err != nil {
+		// Transient reopen failure leaves seenFile == nil (not seenBroken), so subsequent notify
+		// calls lazily reopen seenPath once the condition clears.
 		return err
 	}
-	p.seenFile, p.seenSize, p.seenRecords = f, int64(len(b)), n
+	p.seenSize, p.seenRecords = int64(len(b)), n
 	return nil
 }
 

@@ -993,3 +993,96 @@ func TestAccountRoomBroadcastEnforcesQuotaForUltraTier(t *testing.T) {
 		t.Fatalf("ultra account-room quota stats = %+v, want FrameRejects=1", st)
 	}
 }
+
+// P0-1: A node-scoped entitlement JWT (ent.NodeID != "") MUST bind the account-room WebSocket
+// handshake signPub to ent.NodeID so a compromised host token cannot spoof arbitrary peer identities
+// or saturate account room snapshot slots, while account-wide phone/owner tokens (NodeID == "")
+// continue to work cleanly.
+func TestAccountRoomNodeScopedJWTBindsSignPub(t *testing.T) {
+	pub, priv := genEd25519(t)
+	lv, clk := meterLive(t, 1<<20)
+	lv.s.Entitlements = &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.trygoat.ai",
+		Now:    clk.Now,
+	}
+	lv.s.RequireEntitlement = true
+
+	const acctID = "acct_node_bind_p0"
+	hostID := newID(t)
+	spoofID := newID(t)
+	phoneID := newID(t)
+
+	signTok := func(nodeID string) string {
+		t.Helper()
+		tok, err := SignEntitlement(priv, "k1", Entitlement{
+			AccountID:    acctID,
+			NodeID:       nodeID,
+			Tier:         "pro",
+			RelayAllowed: true,
+			Scopes:       []string{"uplink", "client", "control", "account_room"},
+			IssuedAt:     clk.Now().Unix(),
+			ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
+			Issuer:       "https://auth.trygoat.ai",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+
+	nodeScopedTok := signTok(hostID.NodeID())
+	accountWideTok := signTok("")
+
+	tag := make([]byte, 32)
+	tag[0] = 0x77
+	origin, _ := wire.RelayOrigin(lv.url)
+
+	handshake := func(tok string, peer *ident.Identity) *websocket.Conn {
+		t.Helper()
+		ws, _, err := dialWSRaw(t, lv.url, "/v1/account-room/"+acctID,
+			http.Header{"Authorization": []string{"Bearer " + tok}})
+		if err != nil {
+			t.Fatalf("account-room dial failed: %v", err)
+		}
+		t.Cleanup(func() { ws.CloseNow() })
+		ctx, cancel := context.WithTimeout(context.Background(), failsafe)
+		defer cancel()
+		_, ch, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatalf("read challenge: %v", err)
+		}
+		sig := ed25519.Sign(peer.SignPriv, AccountRoomChallengeMessage(origin, acctID, ch))
+		ans := append(append(append([]byte(nil), peer.SignPub...), sig...), tag...)
+		if err := ws.Write(ctx, websocket.MessageBinary, ans); err != nil {
+			t.Fatalf("write handshake answer: %v", err)
+		}
+		return ws
+	}
+
+	// 1. Node-scoped JWT presenting mismatched spoofID MUST be rejected with 4403 (CodeRelayAuth).
+	wsSpoof := handshake(nodeScopedTok, spoofID)
+	if got := readClose(t, wsSpoof); got != int(wire.CodeRelayAuth) {
+		t.Fatalf("spoofed signPub with node-scoped JWT closed with %d, want %d", got, wire.CodeRelayAuth)
+	}
+
+	// 2. Node-scoped JWT presenting matching hostID MUST succeed.
+	wsHost := handshake(nodeScopedTok, hostID)
+	ctx, cancel := context.WithTimeout(context.Background(), failsafe)
+	defer cancel()
+	if err := wsHost.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
+		t.Fatalf("matching host ping write: %v", err)
+	}
+	if _, pong, err := wsHost.Read(ctx); err != nil || string(pong) != "pong" {
+		t.Fatalf("matching host ping read: %q %v", pong, err)
+	}
+
+	// 3. Account-wide phone/owner JWT (NodeID == "") presenting phoneID MUST still succeed.
+	wsPhone := handshake(accountWideTok, phoneID)
+	if err := wsPhone.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
+		t.Fatalf("account-wide phone ping write: %v", err)
+	}
+	if _, pong, err := wsPhone.Read(ctx); err != nil || string(pong) != "pong" {
+		t.Fatalf("account-wide phone ping read: %q %v", pong, err)
+	}
+}
