@@ -265,4 +265,26 @@ describe("mobile turn thread cards", () => {
       await act(async () => root.unmount());
     }
   });
+
+  it("P2-11: normalizes whitespace-only host labels to null so blank-named machines are never matched", () => {
+    const known = {
+      localNodeId: "node-hub",
+      machines: [
+        { nodeId: "node-hub", name: "mbp-hub" },
+        { nodeId: "peer-blank", name: "   " },
+      ],
+    };
+    expect(lookupMobileTurnThread({ threadId: "t", host: "   ", nodeId: "pen-other" }, known, null)).toEqual({
+      threadId: "goat2-remote:pen-other:t",
+      machine: { nodeId: "pen-other", name: "pen-other" },
+      ambiguous: false,
+      unknownHost: null,
+    });
+    expect(lookupMobileTurnThread({ threadId: "t", host: "   ", nodeId: null }, known, null)).toEqual({
+      threadId: "t",
+      machine: null,
+      ambiguous: false,
+      unknownHost: "   ",
+    });
+  });
 });

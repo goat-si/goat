@@ -100,7 +100,7 @@ export interface LauncherParentRef {
 /**
  * What a change in the held cards (`changed`: cards that just arrived, still in `cards`, or just left, no longer in
  * it) can move. ownerOf reads which machines hold a launcher's thread id and which machines hold any card, so: the
- * remote cards launched by a changed card's thread id, and those whose launcher machine is a node that just got its
+ * cards launched by a changed card's thread id, and those whose launcher machine is a node that just got its
  * first card or lost its last. Every row each of them may have been or now be placed under is named (here, the
  * machine its host named, every machine holding that thread id), so old and new owners both read it again.
  */
@@ -123,7 +123,7 @@ export function launcherChange(
   const parents: LauncherParentRef[] = [];
   for (const card of held) {
     const launcher = card.launchedBy;
-    if (!card.machine || !launcher?.threadId) continue;
+    if (!launcher?.threadId) continue;
     const env = launcher.environmentId?.trim() || null;
     if (!ids.has(launcher.threadId) && (env === null || !flipped.has(env))) continue;
     children.push(card);

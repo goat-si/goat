@@ -193,9 +193,10 @@ export function indexActiveBackgroundChildren(
   cards: Iterable<ThreadCard>,
   localNodeId?: string,
   launchers?: LauncherOwnerIndex,
+  environmentId?: string,
 ): Map<string, Array<PendingBackgroundSubagentTask>> {
   const allCards = Array.isArray(cards) ? cards : [...cards];
-  const owners = launchers ?? makeLauncherOwnerIndex(allCards, { hostNodeId: localNodeId });
+  const owners = launchers ?? makeLauncherOwnerIndex(allCards, { hostNodeId: localNodeId, environmentId });
   const byParent = new Map<string, Array<PendingBackgroundSubagentTask>>();
   for (const candidate of allCards) {
     if (!isActiveChildBackgroundCard(candidate)) continue;
@@ -231,10 +232,11 @@ function pendingBackgroundTasksFor(
   byId: ReadonlyMap<string, ThreadCard>,
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
   localNodeId?: string,
+  environmentId?: string,
 ): ReadonlyArray<PendingBackgroundSubagentTask> {
   // Match GOAT 1 orchestrationV2PendingBackgroundWork: hide background-work rows while the parent itself is running.
   if (hasActiveParentRun(card)) return [];
-  return withCountedChildren(card, childTasksFor(card, byId, activeChildrenByParent, localNodeId));
+  return withCountedChildren(card, childTasksFor(card, byId, activeChildrenByParent, localNodeId, environmentId));
 }
 
 /** The host counts its running children (card.children.running) even when it has not sent their cards (a peer's
@@ -258,6 +260,7 @@ function childTasksFor(
   byId: ReadonlyMap<string, ThreadCard>,
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
   localNodeId?: string,
+  environmentId?: string,
 ): ReadonlyArray<PendingBackgroundSubagentTask> {
   const parentLookupKey = card.machine
     ? encodeRemoteMachineThreadId(card.machine.nodeId, card.id)
@@ -266,7 +269,7 @@ function childTasksFor(
     return activeChildrenByParent.get(parentLookupKey) ?? [];
   }
   const parentNodeId = card.machine?.nodeId ?? null;
-  const owners = makeLauncherOwnerIndex(byId.values(), { hostNodeId: localNodeId });
+  const owners = makeLauncherOwnerIndex(byId.values(), { hostNodeId: localNodeId, environmentId });
   const tasks: Array<PendingBackgroundSubagentTask> = [];
   for (const candidate of byId.values()) {
     if (!isActiveChildBackgroundCard(candidate)) continue;
@@ -297,6 +300,7 @@ function shell(
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
   localNodeId?: string,
   realProjects: Iterable<PlaceableProject> = [],
+  environmentId?: string,
 ) {
   // M-B map B: a fence stops even a same-sequence live card; future statuses are idle.
   const timing = card as ThreadCard & { createdAt?: string | null; latestUserMessageAt?: string | null };
@@ -379,7 +383,7 @@ function shell(
     activityRunStartedAt: card.fenced ? null : date(card.activeRunStartedAt),
     latestRunCompletedAt: date(card.latestRunCompletedAt), status,
     goal,
-    pendingBackgroundTasks: pendingBackgroundTasksFor(card, byId, activeChildrenByParent, localNodeId),
+    pendingBackgroundTasks: pendingBackgroundTasksFor(card, byId, activeChildrenByParent, localNodeId, environmentId),
     pendingRuntimeRequest:
       item && item.dock?.requestId && kind
         ? {
@@ -406,13 +410,11 @@ function shell(
 
 // M-B map B/G: synthetic folder IDs cannot be used as real project command targets.
 export function projectShellSnapshot(cards: readonly ThreadCard[], projects: readonly Project[], environmentId: string, inbox: readonly DecisionItem[] = [], localNodeId?: string): OrchestrationV2ShellSnapshot {
-  // M-B map I: the environment scopes the caller's cache; cardSeq alone is not a resume token.
-  void environmentId;
   const candidates = cards.filter((card) => !card.machine);
   const byCandidateId = new Map(candidates.map((card) => [card.id, card]));
-  const candidateChildren = indexActiveBackgroundChildren(cards, localNodeId);
+  const candidateChildren = indexActiveBackgroundChildren(cards, localNodeId, undefined, environmentId);
   const local = candidates.filter((card) => {
-    try { shell(card, byCandidateId, inbox, candidateChildren, localNodeId); return true; }
+    try { shell(card, byCandidateId, inbox, candidateChildren, localNodeId, [], environmentId); return true; }
     catch { reportSkipped(card); return false; }
   });
   const real = projects.filter((project) => !project.deletedAt).flatMap((project) => {
@@ -435,19 +437,21 @@ export function projectShellSnapshot(cards: readonly ThreadCard[], projects: rea
   const localChildren = indexActiveBackgroundChildren(
     [...local, ...cards.filter((card) => Boolean(card.machine))],
     localNodeId,
+    undefined,
+    environmentId,
   );
-  const threads = local.map((card) => shell(card, byId, inbox, localChildren, localNodeId, real));
+  const threads = local.map((card) => shell(card, byId, inbox, localChildren, localNodeId, real, environmentId));
   return { // v1 origin/dev apps/server/src/orchestration-v2/ProjectionStore.ts:926.
   schemaVersion: 2, snapshotSequence: local.reduce((n, card) => Math.max(n, card.cardSeq), 0), projects: [...real, ...synthetic], threads: threads.filter((thread) => thread.archivedAt === null), archivedThreads: threads.filter((thread) => thread.archivedAt !== null) };
 }
 
 // M-B map B: same-sequence refreshes still yield updates; remote cards never move the local cursor.
-export function applyCardChanged(card: ThreadCard, cards: readonly ThreadCard[] = [card], inbox: readonly DecisionItem[] = [], localNodeId?: string): OrchestrationV2ShellStreamItem | null {
+export function applyCardChanged(card: ThreadCard, cards: readonly ThreadCard[] = [card], inbox: readonly DecisionItem[] = [], localNodeId?: string, environmentId?: string): OrchestrationV2ShellStreamItem | null {
   if (card.machine) return null;
   try {
     const byId = new Map(cards.filter((c) => !c.machine).map((c) => [c.id, c]));
-    const activeChildren = indexActiveBackgroundChildren(cards, localNodeId);
-    return { kind: "thread.updated", sequence: card.cardSeq, location: card.archivedAt ? "archive" : "active", thread: shell(card, byId, inbox, activeChildren, localNodeId) };
+    const activeChildren = indexActiveBackgroundChildren(cards, localNodeId, undefined, environmentId);
+    return { kind: "thread.updated", sequence: card.cardSeq, location: card.archivedAt ? "archive" : "active", thread: shell(card, byId, inbox, activeChildren, localNodeId, [], environmentId) };
   }
   catch { reportSkipped(card); return null; }
 }
@@ -464,9 +468,10 @@ export function projectThreadShell(
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
   localNodeId?: string,
   realProjects: Iterable<PlaceableProject> = [],
+  environmentId?: string,
 ): OrchestrationV2ThreadShell | null {
   if (card.machine) return null;
-  try { return shell(card, byId, inbox, activeChildrenByParent, localNodeId, realProjects); } catch { reportSkipped(card); return null; }
+  try { return shell(card, byId, inbox, activeChildrenByParent, localNodeId, realProjects, environmentId); } catch { reportSkipped(card); return null; }
 }
 /** The folder project a card joins: null when it has a project or a registered project holds its checkout. */
 export const folderProjectIdOf = (card: ThreadCard, realProjects: Iterable<PlaceableProject> = []): string | null =>
