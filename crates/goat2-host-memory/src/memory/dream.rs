@@ -345,6 +345,7 @@ pub enum VerificationFailure {
     ContainsSecret { rules: Vec<String> },
     UngroundedNumericLiteral { literal: String },
     UngroundedPathOrIdentifier { token: String },
+    UngroundedUrl { url: String },
     InsufficientGrounding { matched: usize, total: usize },
     PolarityMismatch,
 }
@@ -387,6 +388,13 @@ pub fn verify_candidate_against_turns(
     let src_neutral = neutralize_memory_tags(&source_turn.text);
     let cand_lower: String = cand_neutral.nfc().collect::<String>().to_lowercase();
     let src_lower: String = src_neutral.nfc().collect::<String>().to_lowercase();
+
+    let source_urls = extract_url_tokens(&src_lower);
+    for url in extract_url_tokens(&cand_lower) {
+        if !source_urls.contains(&url) {
+            return Err(VerificationFailure::UngroundedUrl { url });
+        }
+    }
 
     // 1. Strict numeric literal grounding: zero invented numbers allowed.
     let src_numbers = extract_numeric_literals(&src_lower);
@@ -2743,6 +2751,27 @@ fn extract_numeric_literals(lower: &str) -> BTreeSet<String> {
         }
     }
     nums
+}
+
+fn extract_url_tokens(lower: &str) -> BTreeSet<String> {
+    const SCHEMES: [&str; 5] = ["http://", "https://", "ws://", "wss://", "ftp://"];
+    let mut urls = BTreeSet::new();
+    for (start, _) in lower.char_indices() {
+        if SCHEMES
+            .iter()
+            .any(|scheme| lower[start..].starts_with(scheme))
+        {
+            let token = lower[start..].split_whitespace().next().unwrap_or("");
+            let token = token.trim_end_matches(|c: char| {
+                matches!(
+                    c,
+                    ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '>' | '`'
+                )
+            });
+            urls.insert(token.to_owned());
+        }
+    }
+    urls
 }
 
 fn extract_path_or_file_tokens(lower: &str) -> Vec<String> {
@@ -5602,6 +5631,48 @@ mod tests {
     use chrono::TimeZone;
     use goat2_memory::ForgetRequest;
     use tempfile::TempDir;
+
+    #[test]
+    fn url_tokens_include_embedded_schemes_and_trim_punctuation() {
+        let urls = extract_url_tokens(
+            "see (<https://example.com/a>), wss://example.org/socket! ftp://host/file.",
+        );
+        assert_eq!(
+            urls,
+            [
+                "ftp://host/file",
+                "https://example.com/a",
+                "wss://example.org/socket"
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+        );
+    }
+
+    #[test]
+    fn verifier_rejects_ungrounded_url() {
+        let turn = user_turn(1, "t", "Always use https://example.com/a for docs.");
+        let candidate = CandidateFact {
+            fact_id: "f".into(),
+            text: "Always use https://example.com/b for docs.".into(),
+            subject: "docs".into(),
+            polarity_negative: false,
+            scope: MemoryScope::User,
+            project_key: None,
+            thread_id: "thread".into(),
+            source_turn_id: "t".into(),
+            source_seq: 1,
+            is_correction: false,
+            pinned: false,
+        };
+        assert_eq!(
+            verify_candidate_against_turns(&candidate, &[&turn], 0.0),
+            Err(VerificationFailure::UngroundedUrl {
+                url: "https://example.com/b".into()
+            })
+        );
+    }
 
     fn test_now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap()
