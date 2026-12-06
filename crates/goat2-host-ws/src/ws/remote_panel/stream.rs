@@ -10,7 +10,7 @@ use goat2_contracts::{
     LiveViewControlState, LiveViewController, MachineRef, PreviewFrameSurface, ThreadId,
 };
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
@@ -26,11 +26,50 @@ use crate::ws::peer::{
 use crate::ws::peer_open::{OpenRefusal, open_capable};
 use crate::ws::{Sub, Tx, WsHost, error, send};
 
-type TerminalInputMap =
-    Arc<Mutex<HashMap<(String, String), (String, mpsc::UnboundedSender<ClientFrame>)>>>;
+/// Bounded FIFO queue capacity for remote terminal input/resize frames per active stream.
+pub(super) const REMOTE_TERMINAL_CMD_QUEUE_CAP: usize = 256;
+/// Bounded FIFO queue capacity for remote live-view control/input frames per active stream
+/// (matches `LIVE_VIEW_CONTROL_QUEUE_CAP` in `ws/mod.rs`).
+pub(super) const REMOTE_LIVE_VIEW_CMD_QUEUE_CAP: usize = 64;
+
+#[derive(Clone)]
+struct PreviewCommandTx {
+    queue: mpsc::Sender<ClientFrame>,
+    /// 1-slot priority channel so explicit `LiveViewReleaseControl` ("Give back") is never
+    /// dropped or silently lied about when the 64-slot input queue is saturated.
+    priority_release: Arc<Mutex<Option<ClientFrame>>>,
+    priority_notify: Arc<Notify>,
+}
+
+type TerminalInputMap = Arc<Mutex<HashMap<(String, String), (String, mpsc::Sender<ClientFrame>)>>>;
 type PreviewControlKey = (String, String, PreviewFrameSurface);
-type PreviewControlEntry = (String, mpsc::UnboundedSender<ClientFrame>);
+type PreviewControlEntry = (String, PreviewCommandTx);
 type PreviewControlMap = Arc<Mutex<HashMap<PreviewControlKey, Vec<PreviewControlEntry>>>>;
+
+enum TerminalQueueSend {
+    Sent,
+    Full,
+    NoStream,
+}
+
+fn try_send_terminal_command(
+    conn: &RemotePanelConn,
+    key: &(String, String),
+    peer_frame: ClientFrame,
+) -> TerminalQueueSend {
+    let guard = conn
+        .terminal_inputs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let Some((_, sender)) = guard.get(key) else {
+        return TerminalQueueSend::NoStream;
+    };
+    match sender.try_send(peer_frame) {
+        Ok(()) => TerminalQueueSend::Sent,
+        Err(mpsc::error::TrySendError::Full(_)) => TerminalQueueSend::Full,
+        Err(mpsc::error::TrySendError::Closed(_)) => TerminalQueueSend::NoStream,
+    }
+}
 
 /// Per-UI-connection remote panel subscription registry (terminal streams, workspace watches, PR leases, live-view control).
 #[derive(Default)]
@@ -39,7 +78,7 @@ pub(crate) struct RemotePanelConn {
     terminal_sub_keys: HashMap<String, (String, String)>,
     preview_controls: PreviewControlMap,
     preview_sub_keys: HashMap<String, PreviewControlKey>,
-    workspace_updates: HashMap<String, (String, mpsc::UnboundedSender<ClientFrame>)>,
+    workspace_updates: HashMap<String, (String, watch::Sender<Option<ClientFrame>>)>,
 }
 
 impl RemotePanelConn {
@@ -109,25 +148,76 @@ fn route_remote_live_view_control(
     // Defer capability gating (`MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL`) to `forward_panel_stream`
     // right after `open_capable` finishes, so pipelined take-control requests during handshake
     // never race to a false `remote_outdated` refusal (P1-4).
-    if sender.send(peer_frame).is_err() {
-        if !silent_when_absent {
-            send(
-                tx,
-                HostFrame::command_err(
-                    req_id,
-                    CommandError {
-                        code: AgentSurfaceErrorCode::Unavailable,
-                        reason: "remote_unreachable".into(),
-                        message: format!("{} live view stream closed", machine_label(machine)),
-                        retryable: false,
-                        details: None,
-                    },
-                ),
-            );
+    match sender.queue.try_send(peer_frame) {
+        Ok(()) => true,
+        Err(mpsc::error::TrySendError::Full(frame)) => {
+            if matches!(frame, ClientFrame::LiveViewReleaseControl { .. }) {
+                let prev = {
+                    let mut slot = sender
+                        .priority_release
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if sender.queue.is_closed() {
+                        return false;
+                    }
+                    slot.replace(frame)
+                };
+                sender.priority_notify.notify_one();
+                if let Some(prev) = prev
+                    && let Some(prev_req_id) = extract_live_view_req_id(&prev)
+                {
+                    send(
+                        tx,
+                        HostFrame::command_err(
+                            prev_req_id.to_owned(),
+                            CommandError {
+                                code: AgentSurfaceErrorCode::Unavailable,
+                                reason: "overloaded".into(),
+                                message: "Live-view input queue is full; slow down.".into(),
+                                retryable: false,
+                                details: None,
+                            },
+                        ),
+                    );
+                }
+                return true;
+            }
+            if !silent_when_absent {
+                send(
+                    tx,
+                    HostFrame::command_err(
+                        req_id,
+                        CommandError {
+                            code: AgentSurfaceErrorCode::Unavailable,
+                            reason: "overloaded".into(),
+                            message: "Live-view input queue is full; slow down.".into(),
+                            retryable: false,
+                            details: None,
+                        },
+                    ),
+                );
+            }
+            false
         }
-        return false;
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            if !silent_when_absent {
+                send(
+                    tx,
+                    HostFrame::command_err(
+                        req_id,
+                        CommandError {
+                            code: AgentSurfaceErrorCode::Unavailable,
+                            reason: "remote_unreachable".into(),
+                            message: format!("{} live view stream closed", machine_label(machine)),
+                            retryable: false,
+                            details: None,
+                        },
+                    ),
+                );
+            }
+            false
+        }
     }
-    true
 }
 
 pub(super) fn machine_label(machine: &MachineRef) -> &str {
@@ -197,27 +287,35 @@ pub(in crate::ws) fn handle_ui_frame(
                 machine: None,
             };
             let key = (machine.node_id.clone(), terminal_id.clone());
-            let sent = conn
-                .terminal_inputs
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(&key)
-                .is_some_and(|(_, sender)| sender.send(peer_frame.clone()).is_ok());
-            if !sent {
-                // Standalone input before `subscribe_terminal` (or when no stream is open) falls
-                // back to `/mesh/rpc`, matching GOAT 1 `state/terminal.ts:103-112` and local host.
-                let (host, tx) = (host.clone(), tx.clone());
-                goat2_host_mesh::caller_authority::spawn(async move {
-                    if let Err(err) = Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await {
-                        error(
-                            &tx,
-                            None,
-                            None,
-                            "terminal_error",
-                            format!("{terminal_id}: {}", err.message),
-                        );
-                    }
-                });
+            match try_send_terminal_command(conn, &key, peer_frame.clone()) {
+                TerminalQueueSend::Sent => {}
+                TerminalQueueSend::Full => {
+                    error(
+                        tx,
+                        None,
+                        None,
+                        "terminal_error",
+                        format!("{terminal_id}: remote terminal input queue is full; slow down"),
+                    );
+                }
+                TerminalQueueSend::NoStream => {
+                    // Standalone input before `subscribe_terminal` (or when no stream is open) falls
+                    // back to `/mesh/rpc`, matching GOAT 1 `state/terminal.ts:103-112` and local host.
+                    let (host, tx) = (host.clone(), tx.clone());
+                    goat2_host_mesh::caller_authority::spawn(async move {
+                        if let Err(err) =
+                            Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await
+                        {
+                            error(
+                                &tx,
+                                None,
+                                None,
+                                "terminal_error",
+                                format!("{terminal_id}: {}", err.message),
+                            );
+                        }
+                    });
+                }
             }
             None
         }
@@ -246,25 +344,33 @@ pub(in crate::ws) fn handle_ui_frame(
                 machine: None,
             };
             let key = (machine.node_id.clone(), terminal_id.clone());
-            let sent = conn
-                .terminal_inputs
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(&key)
-                .is_some_and(|(_, sender)| sender.send(peer_frame.clone()).is_ok());
-            if !sent {
-                let (host, tx) = (host.clone(), tx.clone());
-                goat2_host_mesh::caller_authority::spawn(async move {
-                    if let Err(err) = Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await {
-                        error(
-                            &tx,
-                            None,
-                            None,
-                            "terminal_error",
-                            format!("{terminal_id}: {}", err.message),
-                        );
-                    }
-                });
+            match try_send_terminal_command(conn, &key, peer_frame.clone()) {
+                TerminalQueueSend::Sent => {}
+                TerminalQueueSend::Full => {
+                    error(
+                        tx,
+                        None,
+                        None,
+                        "terminal_error",
+                        format!("{terminal_id}: remote terminal input queue is full; slow down"),
+                    );
+                }
+                TerminalQueueSend::NoStream => {
+                    let (host, tx) = (host.clone(), tx.clone());
+                    goat2_host_mesh::caller_authority::spawn(async move {
+                        if let Err(err) =
+                            Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await
+                        {
+                            error(
+                                &tx,
+                                None,
+                                None,
+                                "terminal_error",
+                                format!("{terminal_id}: {}", err.message),
+                            );
+                        }
+                    });
+                }
             }
             None
         }
@@ -289,7 +395,7 @@ pub(in crate::ws) fn handle_ui_frame(
             };
             conn.unsubscribe(&sub_id);
             subs.remove(&sub_id);
-            let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+            let (cmd_tx, cmd_rx) = mpsc::channel(REMOTE_TERMINAL_CMD_QUEUE_CAP);
             let key = (machine.node_id.clone(), terminal_id.clone());
             conn.terminal_sub_keys.insert(sub_id.clone(), key.clone());
             conn.terminal_inputs
@@ -317,7 +423,7 @@ pub(in crate::ws) fn handle_ui_frame(
                     machine,
                     cleanup_sub_id.clone(),
                     initial,
-                    Some(cmd_rx),
+                    Some(StreamCommands::Terminal(cmd_rx)),
                     StreamKind::Terminal,
                 )
                 .await;
@@ -355,13 +461,13 @@ pub(in crate::ws) fn handle_ui_frame(
             };
             if let Some((node_id, sender)) = conn.workspace_updates.get(&sub_id)
                 && node_id == &machine.node_id
-                && sender.send(peer_frame.clone()).is_ok()
+                && sender.send(Some(peer_frame.clone())).is_ok()
             {
                 return None;
             }
             conn.unsubscribe(&sub_id);
             subs.remove(&sub_id);
-            let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+            let (cmd_tx, cmd_rx) = watch::channel(None);
             conn.workspace_updates
                 .insert(sub_id.clone(), (machine.node_id.clone(), cmd_tx));
             let sub_tx = tx.for_subscription();
@@ -375,7 +481,7 @@ pub(in crate::ws) fn handle_ui_frame(
                     machine,
                     id,
                     peer_frame,
-                    Some(cmd_rx),
+                    Some(StreamCommands::Workspace(cmd_rx)),
                     StreamKind::Workspace,
                 )
                 .await;
@@ -419,7 +525,9 @@ pub(in crate::ws) fn handle_ui_frame(
                 stream_kind,
                 StreamKind::Preview | StreamKind::BrowserPreview
             ) {
-                let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+                let (cmd_tx, cmd_rx) = mpsc::channel(REMOTE_LIVE_VIEW_CMD_QUEUE_CAP);
+                let priority_release = Arc::new(Mutex::new(None));
+                let priority_notify = Arc::new(Notify::new());
                 let key = (
                     machine.node_id.clone(),
                     thread_id.as_str().to_owned(),
@@ -431,8 +539,22 @@ pub(in crate::ws) fn handle_ui_frame(
                     .unwrap_or_else(|p| p.into_inner())
                     .entry(key.clone())
                     .or_default()
-                    .push((sub_id.clone(), cmd_tx));
-                (Some(cmd_rx), Some(key))
+                    .push((
+                        sub_id.clone(),
+                        PreviewCommandTx {
+                            queue: cmd_tx,
+                            priority_release: priority_release.clone(),
+                            priority_notify: priority_notify.clone(),
+                        },
+                    ));
+                (
+                    Some(StreamCommands::Preview {
+                        queue: cmd_rx,
+                        priority_release,
+                        priority_notify,
+                    }),
+                    Some(key),
+                )
             } else {
                 (None, None)
             };
@@ -1072,10 +1194,80 @@ fn is_allowed_remote_live_view_value(
     control_ok && stripped == CommandValue::default()
 }
 
+enum StreamCommands {
+    Terminal(mpsc::Receiver<ClientFrame>),
+    Workspace(watch::Receiver<Option<ClientFrame>>),
+    Preview {
+        queue: mpsc::Receiver<ClientFrame>,
+        priority_release: Arc<Mutex<Option<ClientFrame>>>,
+        priority_notify: Arc<Notify>,
+    },
+}
+
+impl StreamCommands {
+    async fn recv(&mut self) -> Option<ClientFrame> {
+        match self {
+            Self::Terminal(rx) => rx.recv().await,
+            Self::Workspace(rx) => loop {
+                if rx.changed().await.is_err() {
+                    return None;
+                }
+                if let Some(frame) = rx.borrow_and_update().clone() {
+                    return Some(frame);
+                }
+            },
+            Self::Preview {
+                queue,
+                priority_release,
+                priority_notify,
+            } => loop {
+                let notified = priority_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if let Some(frame) = priority_release
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+                {
+                    return Some(frame);
+                }
+                tokio::select! {
+                    biased;
+                    () = &mut notified => continue,
+                    cmd = queue.recv() => return cmd,
+                }
+            },
+        }
+    }
+
+    fn drain_live_view_req_ids(&mut self, pending_reqs: &mut HashSet<String>) {
+        if let Self::Preview {
+            queue,
+            priority_release,
+            ..
+        } = self
+        {
+            if let Some(cmd) = priority_release
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+                && let Some(req_id) = extract_live_view_req_id(&cmd)
+            {
+                pending_reqs.insert(req_id.to_owned());
+            }
+            while let Ok(cmd) = queue.try_recv() {
+                if let Some(req_id) = extract_live_view_req_id(&cmd) {
+                    pending_reqs.insert(req_id.to_owned());
+                }
+            }
+        }
+    }
+}
+
 fn drain_failed_live_view_reqs(
     tx: &Tx,
     pending_reqs: &mut HashSet<String>,
-    commands: &mut Option<mpsc::UnboundedReceiver<ClientFrame>>,
+    commands: &mut Option<StreamCommands>,
     subscribed_thread_id: Option<&ThreadId>,
     kind: StreamKind,
     code: &str,
@@ -1084,12 +1276,8 @@ fn drain_failed_live_view_reqs(
     if !matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview) {
         return;
     }
-    if let Some(rx) = commands.as_mut() {
-        while let Ok(cmd) = rx.try_recv() {
-            if let Some(req_id) = extract_live_view_req_id(&cmd) {
-                pending_reqs.insert(req_id.to_owned());
-            }
-        }
+    if let Some(cmds) = commands.as_mut() {
+        cmds.drain_live_view_req_ids(pending_reqs);
     }
     let unbounded = tx.unbounded();
     for req_id in pending_reqs.drain() {
@@ -1135,7 +1323,7 @@ async fn forward_panel_stream(
     machine: MachineRef,
     sub_id: String,
     initial: ClientFrame,
-    mut commands: Option<mpsc::UnboundedReceiver<ClientFrame>>,
+    mut commands: Option<StreamCommands>,
     kind: StreamKind,
 ) {
     // A remote preview fails closed: on any loss of the stream this host first wipes the picture
@@ -1162,7 +1350,7 @@ async fn forward_panel_stream(
     let fail = |code: &str,
                 message: String,
                 pending_reqs: &mut HashSet<String>,
-                cmds: &mut Option<mpsc::UnboundedReceiver<ClientFrame>>| {
+                cmds: &mut Option<StreamCommands>| {
         if let Some(relay) = preview.as_ref() {
             relay.fail_closed(&tx.unbounded());
         }
@@ -1463,4 +1651,429 @@ async fn forward_panel_stream(
         }
     }
     let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use goat2_contracts::{LiveViewInputEvent, PreviewFrameSurface, ThreadId};
+    use goat2_host_peer::rpc::{OpenedPeerStream, RemoteDialError};
+    use tokio::sync::{Notify, broadcast, mpsc};
+
+    use super::*;
+    use crate::api::{BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive};
+
+    struct StallingDialer {
+        gate: Arc<Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl PeerDialer for StallingDialer {
+        async fn open_rpc_stream(&self, _host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            self.gate.notified().await;
+            Err(RemoteDialError::Unreachable("offline".into()))
+        }
+    }
+
+    struct RemotePanelTestHost {
+        dialer: Arc<dyn PeerDialer>,
+        rpc_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl WsHost for RemotePanelTestHost {
+        fn ui_token(&self) -> String {
+            "tok".into()
+        }
+        fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
+            unimplemented!("not used in stream queue tests")
+        }
+        fn bots(&self) -> Vec<BotProfile> {
+            Vec::new()
+        }
+        fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+            broadcast::channel(1).1
+        }
+        fn watch_thread(
+            &self,
+            _thread_id: &ThreadId,
+        ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+            (broadcast::channel(1).1, Vec::new())
+        }
+        fn live_streams(&self, _thread_id: &ThreadId, _streams: &[u64]) -> HashSet<u64> {
+            HashSet::new()
+        }
+        fn running_items(&self, _thread_id: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
+            Vec::new()
+        }
+        fn item_is_running(
+            &self,
+            _thread_id: &ThreadId,
+            _item: &Arc<goat2_contracts::TurnItem>,
+        ) -> bool {
+            false
+        }
+        async fn command(&self, _command: Command) -> CommandReply {
+            unimplemented!("not used")
+        }
+        fn serve_card(&self, card: goat2_contracts::ThreadCard) -> goat2_contracts::ThreadCard {
+            card
+        }
+        fn peer_dialer(&self) -> Option<Arc<dyn PeerDialer>> {
+            Some(self.dialer.clone())
+        }
+        async fn remote_panel_rpc(
+            &self,
+            machine: &MachineRef,
+            _frame: ClientFrame,
+        ) -> Result<(Value, MachineRef), CommandError> {
+            self.rpc_calls.fetch_add(1, Ordering::SeqCst);
+            Ok((Value::Null, machine.clone()))
+        }
+    }
+
+    fn remote_machine() -> MachineRef {
+        serde_json::from_value(serde_json::json!({
+            "nodeId": "device-remote-1",
+            "name": "Remote Box"
+        }))
+        .expect("machine ref")
+    }
+
+    #[tokio::test]
+    async fn remote_terminal_input_queue_overflow_returns_terminal_error_without_rpc_fallback() {
+        let gate = Arc::new(Notify::new());
+        let rpc_calls = Arc::new(AtomicUsize::new(0));
+        let host: Arc<dyn WsHost> = Arc::new(RemotePanelTestHost {
+            dialer: Arc::new(StallingDialer { gate: gate.clone() }),
+            rpc_calls: rpc_calls.clone(),
+        });
+        let (raw_tx, mut rx) = mpsc::unbounded_channel();
+        let tx = Tx::new(raw_tx, 1 << 20);
+        let mut conn = RemotePanelConn::default();
+        let mut subs = HashMap::new();
+        let machine = remote_machine();
+        let thread_id = ThreadId::from("thr-term-1");
+
+        handle_ui_frame(
+            ClientFrame::SubscribeTerminal {
+                sub_id: "sub-term-1".into(),
+                terminal_id: "term-1".into(),
+                after: None,
+                cols: 80,
+                rows: 24,
+                thread_id: Some(thread_id.clone()),
+                machine: Some(machine.clone()),
+            },
+            &host,
+            &tx,
+            &mut conn,
+            &mut subs,
+        );
+
+        for i in 0..300 {
+            handle_ui_frame(
+                ClientFrame::TerminalInput {
+                    terminal_id: "term-1".into(),
+                    data: format!("k{i}"),
+                    thread_id: Some(thread_id.clone()),
+                    machine: Some(machine.clone()),
+                },
+                &host,
+                &tx,
+                &mut conn,
+                &mut subs,
+            );
+        }
+
+        // Let any accidental fallback tasks settle.
+        tokio::task::yield_now().await;
+
+        let mut overflow_errors = 0usize;
+        while let Ok(tagged) = rx.try_recv() {
+            let v: Value = serde_json::from_str(&tagged.into_text()).expect("json frame");
+            if v["type"] == "error" && v["code"] == "terminal_error" {
+                let msg = v["message"].as_str().unwrap_or("");
+                assert!(msg.contains("queue is full"), "unexpected error: {v}");
+                overflow_errors += 1;
+            }
+        }
+        assert_eq!(
+            overflow_errors,
+            300 - 256,
+            "expected bounded terminal queue (cap 256) to reject excess inputs"
+        );
+        assert_eq!(
+            rpc_calls.load(Ordering::SeqCst),
+            0,
+            "full terminal stream queue must NOT fall back to spawning remote_panel_rpc"
+        );
+        subs.clear();
+        gate.notify_waiters();
+    }
+
+    #[tokio::test]
+    async fn remote_live_view_input_queue_overflow_returns_overloaded() {
+        let gate = Arc::new(Notify::new());
+        let rpc_calls = Arc::new(AtomicUsize::new(0));
+        let host: Arc<dyn WsHost> = Arc::new(RemotePanelTestHost {
+            dialer: Arc::new(StallingDialer { gate: gate.clone() }),
+            rpc_calls,
+        });
+        let (raw_tx, mut rx) = mpsc::unbounded_channel();
+        let tx = Tx::new(raw_tx, 1 << 20);
+        let mut conn = RemotePanelConn::default();
+        let mut subs = HashMap::new();
+        let machine = remote_machine();
+        let thread_id = ThreadId::from("thr-lv-1");
+
+        handle_ui_frame(
+            ClientFrame::SubscribePreviewFrames {
+                sub_id: "sub-lv-1".into(),
+                thread_id: thread_id.clone(),
+                machine: Some(machine.clone()),
+                surface: Some(PreviewFrameSurface::Browser),
+                tab_id: None,
+                bundle_id: None,
+                target: None,
+                max_width: None,
+                frame_interval_ms: None,
+            },
+            &host,
+            &tx,
+            &mut conn,
+            &mut subs,
+        );
+
+        for i in 0..80 {
+            handle_ui_frame(
+                ClientFrame::LiveViewInput {
+                    req_id: format!("req-in-{i}"),
+                    thread_id: thread_id.clone(),
+                    machine: Some(machine.clone()),
+                    surface: PreviewFrameSurface::Browser,
+                    tab_id: None,
+                    event: LiveViewInputEvent::Probe { x: 1, y: 1 },
+                },
+                &host,
+                &tx,
+                &mut conn,
+                &mut subs,
+            );
+        }
+
+        let mut overloaded = 0usize;
+        while let Ok(tagged) = rx.try_recv() {
+            let v: Value = serde_json::from_str(&tagged.into_text()).expect("json frame");
+            if v["type"] == "command_result"
+                && v["ok"] == false
+                && v["error"]["reason"] == "overloaded"
+            {
+                overloaded += 1;
+            }
+        }
+        assert_eq!(
+            overloaded,
+            80 - 64,
+            "expected bounded live-view queue (cap 64) to reject excess inputs with overloaded"
+        );
+        subs.clear();
+        gate.notify_waiters();
+    }
+
+    #[tokio::test]
+    async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_workspace_coalescing()
+     {
+        // 1. TerminalResize overflow on full bounded queue returns terminal_error with 0 RPC fallback.
+        let gate = Arc::new(Notify::new());
+        let rpc_calls = Arc::new(AtomicUsize::new(0));
+        let host: Arc<dyn WsHost> = Arc::new(RemotePanelTestHost {
+            dialer: Arc::new(StallingDialer { gate: gate.clone() }),
+            rpc_calls: rpc_calls.clone(),
+        });
+        let (raw_tx, mut rx) = mpsc::unbounded_channel();
+        let tx = Tx::new(raw_tx, 1 << 20);
+        let mut conn = RemotePanelConn::default();
+        let mut subs = HashMap::new();
+        let machine = remote_machine();
+        let thread_id = ThreadId::from("thr-bounds-2");
+
+        handle_ui_frame(
+            ClientFrame::SubscribeTerminal {
+                sub_id: "sub-term-2".into(),
+                terminal_id: "term-2".into(),
+                after: None,
+                cols: 80,
+                rows: 24,
+                thread_id: Some(thread_id.clone()),
+                machine: Some(machine.clone()),
+            },
+            &host,
+            &tx,
+            &mut conn,
+            &mut subs,
+        );
+        for _ in 0..REMOTE_TERMINAL_CMD_QUEUE_CAP {
+            handle_ui_frame(
+                ClientFrame::TerminalInput {
+                    terminal_id: "term-2".into(),
+                    data: "a".into(),
+                    thread_id: Some(thread_id.clone()),
+                    machine: Some(machine.clone()),
+                },
+                &host,
+                &tx,
+                &mut conn,
+                &mut subs,
+            );
+        }
+        handle_ui_frame(
+            ClientFrame::TerminalResize {
+                terminal_id: "term-2".into(),
+                cols: 120,
+                rows: 40,
+                thread_id: Some(thread_id.clone()),
+                machine: Some(machine.clone()),
+            },
+            &host,
+            &tx,
+            &mut conn,
+            &mut subs,
+        );
+        tokio::task::yield_now().await;
+        let tagged = rx.try_recv().expect("resize overflow error");
+        let v: Value = serde_json::from_str(&tagged.into_text()).expect("json");
+        assert_eq!(v["type"], "error");
+        assert_eq!(v["code"], "terminal_error");
+        assert!(
+            v["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("queue is full")
+        );
+        assert_eq!(rpc_calls.load(Ordering::SeqCst), 0);
+
+        // 2. LiveViewReleaseControl on saturated 64-slot queue uses priority slot and delivers ahead of inputs.
+        let (cmd_tx, cmd_rx) = mpsc::channel(REMOTE_LIVE_VIEW_CMD_QUEUE_CAP);
+        let priority_release = Arc::new(Mutex::new(None));
+        let priority_notify = Arc::new(Notify::new());
+        let key = (
+            machine.node_id.clone(),
+            thread_id.as_str().to_owned(),
+            PreviewFrameSurface::Browser,
+        );
+        conn.preview_controls
+            .lock()
+            .unwrap()
+            .entry(key.clone())
+            .or_default()
+            .push((
+                "sub-lv-prio".into(),
+                PreviewCommandTx {
+                    queue: cmd_tx,
+                    priority_release: priority_release.clone(),
+                    priority_notify: priority_notify.clone(),
+                },
+            ));
+        for i in 0..REMOTE_LIVE_VIEW_CMD_QUEUE_CAP {
+            assert!(route_remote_live_view_control(
+                &conn,
+                &tx,
+                &machine,
+                format!("in-{i}"),
+                key.clone(),
+                ClientFrame::LiveViewInput {
+                    req_id: format!("in-{i}"),
+                    thread_id: thread_id.clone(),
+                    machine: None,
+                    surface: PreviewFrameSurface::Browser,
+                    tab_id: None,
+                    event: LiveViewInputEvent::Probe { x: 1, y: 1 },
+                },
+                false,
+            ));
+        }
+        assert!(
+            route_remote_live_view_control(
+                &conn,
+                &tx,
+                &machine,
+                "rel-prio".into(),
+                key.clone(),
+                ClientFrame::LiveViewReleaseControl {
+                    req_id: "rel-prio".into(),
+                    client_request_id: "cid-rel-prio".into(),
+                    thread_id: thread_id.clone(),
+                    machine: None,
+                    surface: PreviewFrameSurface::Browser,
+                    tab_id: None,
+                },
+                true,
+            ),
+            "explicit release must succeed via 1-slot priority channel on full queue"
+        );
+        let mut cmds = StreamCommands::Preview {
+            queue: cmd_rx,
+            priority_release,
+            priority_notify,
+        };
+        let first = cmds.recv().await.expect("priority release frame");
+        assert_eq!(extract_live_view_req_id(&first), Some("rel-prio"));
+
+        // A second priority release after the first was consumed must NOT emit a spurious error for the first.
+        assert!(route_remote_live_view_control(
+            &conn,
+            &tx,
+            &machine,
+            "rel-prio-2".into(),
+            key.clone(),
+            ClientFrame::LiveViewReleaseControl {
+                req_id: "rel-prio-2".into(),
+                client_request_id: "cid-rel-prio-2".into(),
+                thread_id: thread_id.clone(),
+                machine: None,
+                surface: PreviewFrameSurface::Browser,
+                tab_id: None,
+            },
+            true,
+        ));
+        assert!(
+            rx.try_recv().is_err(),
+            "consumed priority release must not trigger spurious overloaded error on next release"
+        );
+        let second = cmds.recv().await.expect("second priority release frame");
+        assert_eq!(extract_live_view_req_id(&second), Some("rel-prio-2"));
+
+        // 3. Remote SubscribeWorkspace updates coalesce in O(1) watch slot to the latest folder set.
+        let (ws_tx, ws_rx) = watch::channel(None);
+        conn.workspace_updates
+            .insert("sub-ws-1".into(), (machine.node_id.clone(), ws_tx));
+        for i in 0..500 {
+            handle_ui_frame(
+                ClientFrame::SubscribeWorkspace {
+                    sub_id: "sub-ws-1".into(),
+                    cwd: "/repo".into(),
+                    directories: vec![format!("dir-{i}")],
+                    thread_id: Some(thread_id.clone()),
+                    machine: Some(machine.clone()),
+                },
+                &host,
+                &tx,
+                &mut conn,
+                &mut subs,
+            );
+        }
+        let mut ws_cmds = StreamCommands::Workspace(ws_rx);
+        let latest = ws_cmds.recv().await.expect("coalesced workspace update");
+        match latest {
+            ClientFrame::SubscribeWorkspace { directories, .. } => {
+                assert_eq!(directories, vec!["dir-499"]);
+            }
+            other => panic!("expected SubscribeWorkspace, got {other:?}"),
+        }
+
+        subs.clear();
+        gate.notify_waiters();
+    }
 }

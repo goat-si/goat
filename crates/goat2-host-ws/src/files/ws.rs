@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use goat2_contracts::{ClientFrame, CommandError, CommandValue, HostFrame, ThreadId, limits};
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::{Change, FilesService};
@@ -19,8 +19,8 @@ pub(crate) type Tx = mpsc::UnboundedSender<crate::ws::Tagged>;
 /// checkout or build touches many folders at once).
 const COALESCE: Duration = Duration::from_millis(100);
 
-/// A running workspace subscription's queue of folder sets.
-type Updates = mpsc::UnboundedSender<(String, Vec<String>)>;
+/// A running workspace subscription's bounded latest-only folder-set slot (O(1) memory).
+type Updates = watch::Sender<Option<(String, Vec<String>)>>;
 
 /// Per-connection workspace subscriptions: `subId` -> the running subscription's update queue.
 #[derive(Default)]
@@ -521,14 +521,15 @@ pub(crate) fn handle(
                 .get(&sub_id)
                 .filter(|(_, live)| live.load(Ordering::SeqCst))
             {
-                Some((running, _)) => match running.send(update) {
+                Some((running, _)) => match running.send(Some(update)) {
                     Ok(()) => return None,
-                    Err(mpsc::error::SendError(update)) => update,
+                    Err(watch::error::SendError(Some(update))) => update,
+                    Err(watch::error::SendError(None)) => unreachable!(),
                 },
                 None => update,
             };
-            let (updates_tx, updates_rx) = mpsc::unbounded_channel();
-            let _ = updates_tx.send(update);
+            let (updates_tx, updates_rx) = watch::channel(None);
+            let _ = updates_tx.send(Some(update));
             let live = Arc::new(AtomicBool::new(true));
             conn.subs.insert(sub_id.clone(), (updates_tx, live.clone()));
             let out = SubTx {
@@ -551,7 +552,7 @@ pub(crate) fn handle(
 async fn run(
     service: Arc<FilesService>,
     sub_id: String,
-    mut updates: mpsc::UnboundedReceiver<(String, Vec<String>)>,
+    mut updates: watch::Receiver<Option<(String, Vec<String>)>>,
     tx: SubTx,
 ) {
     let (sub, mut changes) = service.hub.subscribe();
@@ -601,10 +602,14 @@ async fn run(
                     tx.send(HostFrame::WorkspaceChanged { sub_id: sub_id.clone(), directories: Vec::new(), overflow: Some(true) });
                 }
             }
-            update = updates.recv() => {
-                let Some(mut update) = update else { break };
-                // Only the newest set matters.
-                while let Ok(newer) = updates.try_recv() { update = newer; }
+            changed = updates.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                // Only the newest set matters; the watch slot retains at most one pending set.
+                let Some(update) = updates.borrow_and_update().clone() else {
+                    continue;
+                };
                 // Names already asked for in this workspace: a name new to the set is reported as watched
                 // even when its folder's watch already ran under another spelling, so the client reads it.
                 let asked_before: Vec<String> = match &current {
@@ -803,6 +808,150 @@ mod tests {
             rels(&[".", "a/.."]),
             "refused as a listing refuses them"
         );
+    }
+
+    #[tokio::test]
+    async fn subscribe_workspace_updates_coalesce_in_bounded_slot_without_losing_final_state() {
+        use std::sync::Arc;
+        use std::time::Duration;
+        use tokio::sync::{broadcast, mpsc};
+
+        use crate::api::{
+            BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost,
+        };
+
+        struct FilesTestHost {
+            files: Arc<super::FilesService>,
+        }
+
+        #[async_trait::async_trait]
+        impl WsHost for FilesTestHost {
+            fn ui_token(&self) -> String {
+                "tok".into()
+            }
+            fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
+                unimplemented!("not used in files ws test")
+            }
+            fn bots(&self) -> Vec<BotProfile> {
+                Vec::new()
+            }
+            fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+                broadcast::channel(1).1
+            }
+            fn watch_thread(
+                &self,
+                _thread_id: &goat2_contracts::ThreadId,
+            ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+                (broadcast::channel(1).1, Vec::new())
+            }
+            fn live_streams(
+                &self,
+                _thread_id: &goat2_contracts::ThreadId,
+                _streams: &[u64],
+            ) -> std::collections::HashSet<u64> {
+                std::collections::HashSet::new()
+            }
+            fn running_items(
+                &self,
+                _thread_id: &goat2_contracts::ThreadId,
+            ) -> Vec<Arc<goat2_contracts::TurnItem>> {
+                Vec::new()
+            }
+            fn item_is_running(
+                &self,
+                _thread_id: &goat2_contracts::ThreadId,
+                _item: &Arc<goat2_contracts::TurnItem>,
+            ) -> bool {
+                false
+            }
+            async fn command(&self, _command: Command) -> CommandReply {
+                unimplemented!("not used")
+            }
+            fn serve_card(&self, card: goat2_contracts::ThreadCard) -> goat2_contracts::ThreadCard {
+                card
+            }
+            fn files(&self) -> Arc<super::FilesService> {
+                self.files.clone()
+            }
+        }
+
+        let work = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::create_dir_all(root.join("dir-0")).unwrap();
+        std::fs::create_dir_all(root.join("dir-199")).unwrap();
+        let cwd = root.to_str().unwrap().to_owned();
+
+        let files = super::FilesService::new(crate::files::watch::NotifyBackend::factory());
+        let host: Arc<dyn WsHost> = Arc::new(FilesTestHost { files });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut conn = super::Conn::default();
+        let mut handles = Vec::new();
+        let mut spawn_sub = |_id: String, handle: tokio::task::JoinHandle<()>, _live| {
+            handles.push(handle);
+        };
+
+        // Rapidly burst 200 SubscribeWorkspace updates on the same sub_id before the task runs.
+        for i in 0..200 {
+            let dir = if i == 199 {
+                "dir-199".to_owned()
+            } else {
+                "dir-0".to_owned()
+            };
+            let rest = super::handle(
+                goat2_contracts::ClientFrame::SubscribeWorkspace {
+                    sub_id: "sub-ws-burst".into(),
+                    cwd: cwd.clone(),
+                    directories: vec![dir],
+                    thread_id: None,
+                    machine: None,
+                },
+                &host,
+                &tx,
+                &mut conn,
+                &mut spawn_sub,
+            );
+            assert!(rest.is_none());
+        }
+        assert_eq!(
+            handles.len(),
+            1,
+            "updates must reuse single subscription task"
+        );
+
+        // The bounded watch slot retains only the latest folder set (O(1) memory).
+        let (slot_tx, _) = conn.subs.get("sub-ws-burst").expect("active sub");
+        assert_eq!(
+            *slot_tx.borrow(),
+            Some((cwd.clone(), vec!["dir-199".to_owned()]))
+        );
+
+        // Consumer must converge to watching the final directory (`dir-199`).
+        let mut saw_final = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+                Ok(Some((val, _))) => {
+                    if val["type"] == "workspace_watching"
+                        && val["subId"] == "sub-ws-burst"
+                        && val["directories"]
+                            .as_array()
+                            .is_some_and(|dirs| dirs.iter().any(|d| d == "dir-199"))
+                    {
+                        saw_final = true;
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        assert!(
+            saw_final,
+            "coalesced bounded workspace updates must not lose final watched directory"
+        );
+
+        for h in handles {
+            h.abort();
+        }
     }
 }
 
