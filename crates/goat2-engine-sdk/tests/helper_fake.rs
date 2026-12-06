@@ -998,6 +998,14 @@ async fn external_mcp_servers_reach_helper_and_skip_builtin_goat() {
             .await,
     );
     let text = final_text(&until_finished(&mut handle).await);
+    assert!(
+        !text.contains("fake-sdk-12345"),
+        "stdio secret leaked: {text}"
+    );
+    assert!(
+        !text.contains("fake-sdk-67890"),
+        "http secret leaked: {text}"
+    );
     let payload: serde_json::Value = serde_json::from_str(
         text.strip_prefix("external-mcp: ")
             .expect("external-mcp prefix"),
@@ -1012,14 +1020,14 @@ async fn external_mcp_servers_reach_helper_and_skip_builtin_goat() {
                 "transport": "stdio",
                 "command": "npx",
                 "args": ["-y", "@mcp/fs"],
-                "env": { "API_KEY": "sk-fake-sdk-12345" }
+                "env": { "API_KEY": "[REDACTED]" }
             },
             {
                 "name": "linear",
                 "providerName": "linear_goat",
                 "transport": "http",
                 "url": "https://mcp.linear.app/sse",
-                "headers": { "Authorization": "Bearer fake-sdk-67890" }
+                "headers": { "Authorization": "[REDACTED]" }
             }
         ])
     );

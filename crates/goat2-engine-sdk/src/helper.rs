@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::catalog::ProbeCatalogUpdate;
+use crate::helper_redaction::{HelperEventRedactor, HelperRedaction};
 use crate::jsonl::{CallError, Connection, Dialect, Inbound, RemoteError};
 use crate::process::{ChildProcess, Launch, group_rss_bytes_of};
 
@@ -505,6 +506,7 @@ impl EngineFactory for HelperFactory {
                     })?,
             );
         }
+        let redaction = Arc::new(HelperRedaction::from_spec(&spec));
         let (mut process, client, mut inbound) =
             self.spawn(Some(PathBuf::from(&spec.engine.cwd)))?;
         let pgid = process.pid();
@@ -533,9 +535,9 @@ impl EngineFactory for HelperFactory {
                 }
             },
             Err(error) => {
-                let sign_in = reported_sign_in(&mut inbound);
+                let sign_in = reported_sign_in(&mut inbound, &redaction);
                 process.shutdown().await;
-                return Err(match (sign_in, start_error(error)) {
+                return Err(match (sign_in, start_error(error, &redaction)) {
                     (
                         Some(message),
                         EngineError::StartFailed(reason) | EngineError::Unavailable(reason),
@@ -558,6 +560,7 @@ impl EngineFactory for HelperFactory {
             ordinal: AtomicU32::new(0),
             logs: Arc::clone(&logs),
             steers: steers.clone(),
+            redactor: HelperEventRedactor::new(Arc::clone(&redaction)),
         };
         tokio::spawn(translator.run(inbound, events_tx));
         let session = HelperSession {
@@ -568,6 +571,7 @@ impl EngineFactory for HelperFactory {
             pgid,
             logs,
             steers,
+            redaction,
             gate,
             send_gate_support: self.send_gate_support(),
         };
@@ -748,7 +752,7 @@ impl EngineFactory for HelperFactory {
                 return Err(auth_error(error));
             }
         };
-        let initial: ProviderAuthState = match serde_json::from_value(value) {
+        let mut initial: ProviderAuthState = match serde_json::from_value(value) {
             Ok(state) => state,
             Err(error) => {
                 let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
@@ -759,6 +763,7 @@ impl EngineFactory for HelperFactory {
                 )));
             }
         };
+        scrub_auth_state(&mut initial);
 
         if is_terminal_auth_phase(&initial.phase) {
             let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
@@ -824,7 +829,11 @@ impl EngineFactory for HelperFactory {
             .call("auth.cancel", params, SHUTDOWN_TIMEOUT)
             .await
             .ok()
-            .and_then(|value| serde_json::from_value::<ProviderAuthState>(value).ok());
+            .and_then(|value| serde_json::from_value::<ProviderAuthState>(value).ok())
+            .map(|mut state| {
+                scrub_auth_state(&mut state);
+                state
+            });
         let cancelled = rpc_state.unwrap_or_else(|| {
             terminal_auth_state(
                 &target.instance_id,
@@ -853,8 +862,11 @@ impl EngineFactory for HelperFactory {
         client.connection.close_input().await;
         process.shutdown().await;
         let value = answer.map_err(auth_error)?;
-        serde_json::from_value(value)
-            .map_err(|error| EngineError::Transport(format!("invalid auth.logout result: {error}")))
+        let mut state: ProviderAuthState = serde_json::from_value(value).map_err(|error| {
+            EngineError::Transport(format!("invalid auth.logout result: {error}"))
+        })?;
+        scrub_auth_state(&mut state);
+        Ok(state)
     }
 }
 
@@ -893,6 +905,7 @@ impl HelperFactory {
         server_password: Option<&str>,
         cwd: Option<&Path>,
     ) -> Result<(ProbeOutcome, ProbeCatalogUpdate), EngineError> {
+        let redaction = HelperRedaction::from_server_password(server_password, home);
         let (mut process, client, _inbound) = self.spawn(None)?;
         let mut params = self.probe_params(instance_id, home, launch, server_url, server_password);
         if let Some(cwd) = cwd {
@@ -924,7 +937,10 @@ impl HelperFactory {
                     serde_json::from_value(value).map_err(|error| {
                         EngineError::Transport(format!("invalid probe result: {error}"))
                     })?;
-                let result = sanitize_probe_result(result);
+                let mut result = sanitize_probe_result(result);
+                redaction.scrub_opt_string(&mut result.message);
+                redaction.scrub_opt_string(&mut result.auth.endpoint);
+                redaction.scrub_opt_string(&mut result.auth.label);
                 let reported = match reported {
                     Some(raw) => Some(
                         serde_json::from_value::<ProviderCapabilities>(raw).map_err(|error| {
@@ -974,9 +990,9 @@ impl HelperFactory {
             Err(CallError::Remote(RemoteError { code, message }))
                 if code.as_deref() == Some("unavailable") =>
             {
-                Err(EngineError::Unavailable(message))
+                Err(EngineError::Unavailable(redaction.scrub_text(&message)))
             }
-            Err(error) => Err(start_error(error)),
+            Err(error) => Err(start_error(error, &redaction)),
         }
     }
 
@@ -985,6 +1001,10 @@ impl HelperFactory {
         target: &ProviderTarget,
         request: goat2_engine_api::TextGenerationRequest,
     ) -> Result<Value, EngineError> {
+        let redaction = HelperRedaction::from_server_password(
+            target.server_password.as_deref(),
+            target.home.as_deref(),
+        );
         let (mut process, client, _inbound) = self.spawn(None)?;
         let params = self.generate_text_params(target, &request);
         let answer = client.call("generate_text", params, request.timeout).await;
@@ -1002,26 +1022,29 @@ impl HelperFactory {
                         self.engine.wire_name()
                     ))
                 }),
-            Err(CallError::Remote(RemoteError { code, message })) => match code.as_deref() {
-                Some("unsupported") => Err(EngineError::Unsupported(message)),
-                Some("unavailable") => Err(EngineError::Unavailable(message)),
-                Some("start_failed") => Err(EngineError::StartFailed(message)),
-                Some("refused") => {
-                    let lower = message.to_ascii_lowercase();
-                    let reason = if lower.contains("quota")
-                        || lower.contains("usage")
-                        || lower.contains("rate limit")
-                    {
-                        goat2_engine_api::RefusalReason::Quota
-                    } else if lower.contains("permission") || lower.contains("forbidden") {
-                        goat2_engine_api::RefusalReason::Permission
-                    } else {
-                        goat2_engine_api::RefusalReason::Auth
-                    };
-                    Err(EngineError::Refused { reason, message })
+            Err(CallError::Remote(RemoteError { code, message })) => {
+                let message = redaction.scrub_text(&message);
+                match code.as_deref() {
+                    Some("unsupported") => Err(EngineError::Unsupported(message)),
+                    Some("unavailable") => Err(EngineError::Unavailable(message)),
+                    Some("start_failed") => Err(EngineError::StartFailed(message)),
+                    Some("refused") => {
+                        let lower = message.to_ascii_lowercase();
+                        let reason = if lower.contains("quota")
+                            || lower.contains("usage")
+                            || lower.contains("rate limit")
+                        {
+                            goat2_engine_api::RefusalReason::Quota
+                        } else if lower.contains("permission") || lower.contains("forbidden") {
+                            goat2_engine_api::RefusalReason::Permission
+                        } else {
+                            goat2_engine_api::RefusalReason::Auth
+                        };
+                        Err(EngineError::Refused { reason, message })
+                    }
+                    _ => Err(EngineError::Transport(message)),
                 }
-                _ => Err(EngineError::Transport(message)),
-            },
+            }
             Err(CallError::Timeout(_)) => Err(EngineError::Transport(format!(
                 "{} text generation timed out.",
                 self.engine.wire_name()
@@ -1030,9 +1053,9 @@ impl HelperFactory {
                 "{} engine helper exited before answering.",
                 self.engine.wire_name()
             ))),
-            Err(other @ (CallError::SendRefused | CallError::NotSent(_))) => {
-                Err(EngineError::Transport(other.to_string()))
-            }
+            Err(other @ (CallError::SendRefused | CallError::NotSent(_))) => Err(
+                EngineError::Transport(redaction.scrub_text(&other.to_string())),
+            ),
         }
     }
 }
@@ -1092,21 +1115,30 @@ fn terminal_auth_state(
     }
 }
 
+fn scrub_auth_state(state: &mut ProviderAuthState) {
+    HelperRedaction::default().scrub_opt_string(&mut state.message);
+}
+
 fn auth_error(error: CallError) -> EngineError {
+    let redaction = HelperRedaction::default();
     match error {
-        CallError::Remote(RemoteError { code, message }) => match code.as_deref() {
-            Some("unsupported") => EngineError::Unsupported(message),
-            Some("unavailable") => EngineError::Unavailable(message),
-            _ => EngineError::StartFailed(message),
-        },
-        CallError::Transport(reason) => {
-            EngineError::Transport(format!("engine helper exited before answering: {reason}"))
+        CallError::Remote(RemoteError { code, message }) => {
+            let message = redaction.scrub_text(&message);
+            match code.as_deref() {
+                Some("unsupported") => EngineError::Unsupported(message),
+                Some("unavailable") => EngineError::Unavailable(message),
+                _ => EngineError::StartFailed(message),
+            }
         }
+        CallError::Transport(reason) => EngineError::Transport(format!(
+            "engine helper exited before answering: {}",
+            redaction.scrub_text(&reason)
+        )),
         CallError::Timeout(after) => {
             EngineError::Transport(format!("engine helper did not answer within {after:?}"))
         }
         other @ (CallError::SendRefused | CallError::NotSent(_)) => {
-            EngineError::Transport(other.to_string())
+            EngineError::Transport(redaction.scrub_text(&other.to_string()))
         }
     }
 }
@@ -1277,12 +1309,13 @@ async fn watch_helper_auth(
                 if let Some(event) = record.get("event")
                     && event.get("type").and_then(Value::as_str) == Some("auth_state")
                     && let Some(raw_state) = event.get("state")
-                    && let Ok(state) =
+                    && let Ok(mut state) =
                         serde_json::from_value::<ProviderAuthState>(raw_state.clone())
                 {
                     if state.flow_id.as_deref() != Some(flow.id.as_str()) {
                         continue;
                     }
+                    scrub_auth_state(&mut state);
                     let terminal = is_terminal_auth_phase(&state.phase);
                     flow.publish(state);
                     if terminal {
@@ -1315,7 +1348,10 @@ async fn watch_helper_auth(
 /// initialize failed. The reader forwards events in stdout order and resolves the failed call only
 /// after them, so it is already queued. A failed start has no event stream, so the host learns
 /// that sign-in is needed only from the start failure.
-fn reported_sign_in(inbound: &mut mpsc::UnboundedReceiver<Inbound>) -> Option<String> {
+fn reported_sign_in(
+    inbound: &mut mpsc::UnboundedReceiver<Inbound>,
+    redaction: &HelperRedaction,
+) -> Option<String> {
     let mut found = None;
     while let Ok(message) = inbound.try_recv() {
         if let Inbound::Record(record) = message
@@ -1325,7 +1361,13 @@ fn reported_sign_in(inbound: &mut mpsc::UnboundedReceiver<Inbound>) -> Option<St
             let text = event
                 .get("message")
                 .and_then(Value::as_str)
-                .map(|text| text.chars().take(200).collect::<String>())
+                .map(|text| {
+                    redaction
+                        .scrub_text(text)
+                        .chars()
+                        .take(200)
+                        .collect::<String>()
+                })
                 .filter(|text| !text.trim().is_empty())
                 .unwrap_or_else(|| "sign-in required".into());
             found = Some(text);
@@ -1334,25 +1376,32 @@ fn reported_sign_in(inbound: &mut mpsc::UnboundedReceiver<Inbound>) -> Option<St
     found
 }
 
-fn start_error(error: CallError) -> EngineError {
+fn start_error(error: CallError, redaction: &HelperRedaction) -> EngineError {
     match error {
-        CallError::Remote(RemoteError { code, message }) => match code.as_deref() {
-            Some("unavailable") => EngineError::Unavailable(message),
-            _ => EngineError::StartFailed(message),
-        },
+        CallError::Remote(RemoteError { code, message }) => {
+            let message = redaction.scrub_text(&message);
+            match code.as_deref() {
+                Some("unavailable") => EngineError::Unavailable(message),
+                _ => EngineError::StartFailed(message),
+            }
+        }
         CallError::Transport(reason) => {
             // The helper died before answering (usually Node missing a module or a bad entry
             // path). Its stderr is never quoted: it can carry prompts, tokens or launch
             // environment values no scrub reliably recognises, and the host stores reasons.
-            EngineError::StartFailed(format!("engine helper exited before answering: {reason}"))
+            EngineError::StartFailed(format!(
+                "engine helper exited before answering: {}",
+                redaction.scrub_text(&reason)
+            ))
         }
         CallError::Timeout(after) => {
             EngineError::StartFailed(format!("engine did not start within {after:?}"))
         }
         CallError::SendRefused => EngineError::NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN.into()),
-        CallError::NotSent(reason) => {
-            EngineError::StartFailed(format!("engine helper was not initialized: {reason}"))
-        }
+        CallError::NotSent(reason) => EngineError::StartFailed(format!(
+            "engine helper was not initialized: {}",
+            redaction.scrub_text(&reason)
+        )),
     }
 }
 
@@ -1437,6 +1486,8 @@ struct HelperSession {
     /// Some when the engine takes unread steers back if the helper dies (initialize answered
     /// unreadSteersCancelledOnExit): accepted steers are recorded for [Translator::cancel_unread].
     steers: Option<Arc<Mutex<SteerLedger>>>,
+    /// Per-session Rust-side secret redactor applied to RPC replies, errors, logs, and events.
+    redaction: Arc<HelperRedaction>,
 }
 
 /// Sent and accepted steers per turn and the inputs the helper already settled with steer_updated. A
@@ -1525,7 +1576,10 @@ fn settings_json(settings: &TurnSettings) -> Value {
 
 /// Map a `turn.start` / `turn.continue` answer. A request the helper rejected outright never
 /// reached the engine (Declined); a transport failure may have (Unknown).
-fn turn_start_result(answer: Result<Value, CallError>) -> TurnStartResult {
+fn turn_start_result(
+    answer: Result<Value, CallError>,
+    redaction: &HelperRedaction,
+) -> TurnStartResult {
     match answer {
         Ok(result) => match status_reason(&result) {
             (status, _) if status == "accepted" => {
@@ -1538,22 +1592,28 @@ fn turn_start_result(answer: Result<Value, CallError>) -> TurnStartResult {
                     },
                 }
             }
-            (status, reason) if status == "declined" => TurnStartResult::Declined { reason },
-            (status, reason) if status == "refused_unowned" => {
-                TurnStartResult::RefusedUnowned { reason }
-            }
-            (_, reason) => TurnStartResult::Unknown { reason },
+            (status, reason) if status == "declined" => TurnStartResult::Declined {
+                reason: redaction.scrub_text(&reason),
+            },
+            (status, reason) if status == "refused_unowned" => TurnStartResult::RefusedUnowned {
+                reason: redaction.scrub_text(&reason),
+            },
+            (_, reason) => TurnStartResult::Unknown {
+                reason: redaction.scrub_text(&reason),
+            },
         },
         Err(CallError::Remote(remote)) => TurnStartResult::Declined {
-            reason: remote.message,
+            reason: redaction.scrub_text(&remote.message),
         },
         // P0-01.8: refused by the send gate, or never written: nothing reached the helper.
         Err(CallError::SendRefused) => TurnStartResult::Declined {
             reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
         },
-        Err(CallError::NotSent(reason)) => TurnStartResult::Declined { reason },
+        Err(CallError::NotSent(reason)) => TurnStartResult::Declined {
+            reason: redaction.scrub_text(&reason),
+        },
         Err(error) => TurnStartResult::Unknown {
-            reason: error.to_string(),
+            reason: redaction.scrub_text(&error.to_string()),
         },
     }
 }
@@ -1658,10 +1718,10 @@ fn status_reason(result: &Value) -> (String, String) {
     (status, reason)
 }
 
-fn transport_error(error: CallError) -> EngineError {
+fn transport_error(error: CallError, redaction: &HelperRedaction) -> EngineError {
     match error {
-        CallError::Remote(remote) => EngineError::Transport(remote.message),
-        other => EngineError::Transport(other.to_string()),
+        CallError::Remote(remote) => EngineError::Transport(redaction.scrub_text(&remote.message)),
+        other => EngineError::Transport(redaction.scrub_text(&other.to_string())),
     }
 }
 
@@ -1702,6 +1762,7 @@ impl EngineSession for HelperSession {
             self.client
                 .call_maybe_gated("turn.start", params, gate, CALL_TIMEOUT)
                 .await,
+            &self.redaction,
         )
     }
 
@@ -1720,6 +1781,7 @@ impl EngineSession for HelperSession {
             self.client
                 .call("turn.continue", params, CALL_TIMEOUT)
                 .await,
+            &self.redaction,
         )
     }
 
@@ -1756,22 +1818,28 @@ impl EngineSession for HelperSession {
         {
             Ok(result) => match status_reason(&result) {
                 (status, _) if status == "accepted" => SteerResult::Accepted,
-                (status, reason) if status == "declined" => SteerResult::Declined { reason },
-                (status, reason) if status == "refused_unowned" => {
-                    SteerResult::RefusedUnowned { reason }
-                }
-                (_, reason) => SteerResult::Unknown { reason },
+                (status, reason) if status == "declined" => SteerResult::Declined {
+                    reason: self.redaction.scrub_text(&reason),
+                },
+                (status, reason) if status == "refused_unowned" => SteerResult::RefusedUnowned {
+                    reason: self.redaction.scrub_text(&reason),
+                },
+                (_, reason) => SteerResult::Unknown {
+                    reason: self.redaction.scrub_text(&reason),
+                },
             },
             Err(CallError::Remote(remote)) => SteerResult::Declined {
-                reason: remote.message,
+                reason: self.redaction.scrub_text(&remote.message),
             },
             // Refused by the send gate, or never written: nothing reached the helper.
             Err(CallError::SendRefused) => SteerResult::Declined {
                 reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
             },
-            Err(CallError::NotSent(reason)) => SteerResult::Declined { reason },
+            Err(CallError::NotSent(reason)) => SteerResult::Declined {
+                reason: self.redaction.scrub_text(&reason),
+            },
             Err(error) => SteerResult::Unknown {
-                reason: error.to_string(),
+                reason: self.redaction.scrub_text(&error.to_string()),
             },
         };
         // A refused steer never reached the engine. Accepted and unknown ones stay: the engine
@@ -1793,7 +1861,7 @@ impl EngineSession for HelperSession {
             .call("turn.interrupt", json!({ "turnId": turn_id }), CALL_TIMEOUT)
             .await
             .map(|_| ())
-            .map_err(transport_error)
+            .map_err(|error| transport_error(error, &self.redaction))
     }
 
     /// P0-01.8: `session.withdraw_memory` with `replacement` (the session's instructions built
@@ -1817,7 +1885,7 @@ impl EngineSession for HelperSession {
             )
             .await
             .map(|_| ())
-            .map_err(transport_error)
+            .map_err(|error| transport_error(error, &self.redaction))
     }
 
     /// `session.set_config`: engines without an in-session switch answer `unsupported`.
@@ -1835,9 +1903,11 @@ impl EngineSession for HelperSession {
             Err(CallError::Remote(RemoteError { code, message }))
                 if code.as_deref() == Some("unsupported") =>
             {
-                Err(EngineError::Unsupported(message))
+                Err(EngineError::Unsupported(
+                    self.redaction.scrub_text(&message),
+                ))
             }
-            Err(error) => Err(transport_error(error)),
+            Err(error) => Err(transport_error(error, &self.redaction)),
         }
     }
 
@@ -1861,7 +1931,7 @@ impl EngineSession for HelperSession {
             )
             .await
             .map(|_| ())
-            .map_err(transport_error)
+            .map_err(|error| transport_error(error, &self.redaction))
     }
 
     fn group_rss_bytes(&self) -> Option<u64> {
@@ -1895,6 +1965,7 @@ struct Translator {
     ordinal: AtomicU32,
     logs: Arc<Mutex<VecDeque<String>>>,
     steers: Option<Arc<Mutex<SteerLedger>>>,
+    redactor: HelperEventRedactor,
 }
 
 impl Translator {
@@ -1954,7 +2025,7 @@ impl Translator {
     }
 
     async fn run(
-        self,
+        mut self,
         mut inbound: mpsc::UnboundedReceiver<Inbound>,
         events: mpsc::UnboundedSender<EngineEvent>,
     ) {
@@ -1969,8 +2040,10 @@ impl Translator {
                                     exited = true;
                                     self.cancel_unread(&events);
                                 }
-                                self.observe(&event);
-                                let _ = events.send(event);
+                                for scrubbed in self.redactor.apply(event) {
+                                    self.observe(&scrubbed);
+                                    let _ = events.send(scrubbed);
+                                }
                             }
                             Err(problem) => self.remember(format!("dropped event: {problem}")),
                         }
@@ -1983,7 +2056,10 @@ impl Translator {
                 Inbound::Closed(reason) => {
                     if !exited {
                         self.cancel_unread(&events);
-                        let _ = events.send(EngineEvent::Exited { reason });
+                        for scrubbed in self.redactor.apply(EngineEvent::Exited { reason }) {
+                            self.observe(&scrubbed);
+                            let _ = events.send(scrubbed);
+                        }
                     }
                     return;
                 }
@@ -1992,6 +2068,7 @@ impl Translator {
     }
 
     fn remember(&self, line: String) {
+        let line = self.redactor.scrub_text(&line);
         if let Ok(mut logs) = self.logs.lock() {
             if logs.len() == LOG_TAIL_LINES {
                 logs.pop_front();
@@ -2604,5 +2681,87 @@ mod auth_tests {
         }
         let non_helper = HelperFactory::fake(EngineDriver::Codex, launch);
         assert!(!non_helper.screen_approval_identity());
+    }
+
+    #[test]
+    fn translator_remember_scrubs_internal_logs() {
+        let secret = ["goat", "log", "secret", "canary", "77665544"].join("-");
+        let redaction = Arc::new(HelperRedaction::from_server_password(Some(&secret), None));
+        let logs = Arc::new(Mutex::new(VecDeque::new()));
+        let translator = Translator {
+            thread_id: ThreadId::from("thr-log-test"),
+            instance_id: ProviderInstanceId::from("opencode"),
+            engine_ref: "eng-1".into(),
+            ordinal: AtomicU32::new(0),
+            logs: Arc::clone(&logs),
+            steers: None,
+            redactor: HelperEventRedactor::new(redaction),
+        };
+        translator.remember(format!("warn: failed connecting with {secret}"));
+        let stored = logs.lock().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert!(
+            !stored[0].contains(&secret),
+            "secret leaked into logs: {}",
+            stored[0]
+        );
+        assert!(
+            stored[0].contains("[redacted]"),
+            "expected redaction marker: {}",
+            stored[0]
+        );
+    }
+
+    #[test]
+    fn scrub_auth_state_and_workspace_preparation_log_redact_secrets() {
+        let secret = ["Bearer", "auth_canary_token_9876543210"].join(" ");
+        let mut auth = terminal_auth_state(
+            &ProviderInstanceId::from("cursor"),
+            Some("flow-1".into()),
+            ProviderAuthPhase::Failed,
+            &format!("login failed: Authorization: {secret}"),
+        );
+        scrub_auth_state(&mut auth);
+        let msg = auth.message.as_deref().unwrap_or("");
+        assert!(
+            !msg.contains("auth_canary_token_9876543210"),
+            "auth message leaked: {msg}"
+        );
+
+        let pw = ["prep", "log", "canary", "55443322"].join("-");
+        let redaction = HelperRedaction::from_server_password(Some(&pw), None);
+        let mut item: TurnItem = serde_json::from_value(json!({
+            "id": "prep-1",
+            "threadId": "thr-1",
+            "runId": null,
+            "ordinal": 1,
+            "providerThreadId": "eng-1",
+            "providerTurnId": "t1",
+            "nativeItemRef": { "driver": "opencode", "nativeId": null, "strength": "none" },
+            "parentItemId": null,
+            "status": "failed",
+            "title": null,
+            "startedAt": null,
+            "completedAt": "2026-12-06T00:00:00Z",
+            "updatedAt": "2026-12-06T00:00:00Z",
+            "type": "workspace_preparation",
+            "error": format!("err {pw}"),
+            "canRetry": false,
+            "log": format!("step output leaked {pw}")
+        }))
+        .unwrap();
+        redaction.scrub_turn_item(&mut item);
+        match &item.body {
+            goat2_contracts::TurnItemBody::WorkspacePreparation { error, log, .. } => {
+                assert!(!error.contains(&pw), "error leaked: {error}");
+                let log = log.as_deref().unwrap_or("");
+                assert!(!log.contains(&pw), "log leaked: {log}");
+                assert!(
+                    log.contains("[redacted]"),
+                    "expected redaction marker in log: {log}"
+                );
+            }
+            other => panic!("expected WorkspacePreparation, got {other:?}"),
+        }
     }
 }

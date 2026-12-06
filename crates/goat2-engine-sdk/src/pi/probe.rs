@@ -3,6 +3,7 @@ use super::session::{PiProfile, base_launch, spawn};
 use crate::catalog::{
     ProbeCatalog, ProbeCatalogUpdate, ProviderSkill, ProviderSlashCommand, SlashCommandInput,
 };
+use crate::process::{ChildProcess, Launch};
 use goat2_contracts::{
     ModelCapabilities, ProviderOptionChoice, ProviderOptionDescriptor, ProviderProbeResult,
     ServerProviderAuth, ServerProviderAuthStatus, ServerProviderCli, ServerProviderModel,
@@ -10,7 +11,8 @@ use goat2_contracts::{
 };
 use goat2_engine_api::EngineError;
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::Path, time::Duration};
+use std::{collections::HashSet, path::Path, process::ExitStatus, time::Duration};
+use tokio::io::AsyncReadExt;
 
 /// v1 status.ts:77 `PI_RPC_DISCOVERY_TIMEOUT_MS`.
 const PI_RPC_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -161,6 +163,91 @@ pub(crate) fn version_from_streams(stdout: &[u8], stderr: &[u8]) -> Option<Strin
     parse_cli_version(&err)
 }
 
+enum VersionProbeOutput {
+    Missing,
+    Completed {
+        status: ExitStatus,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+    },
+}
+
+/// Run `<binary> --version` inside its own process group (`ChildProcess`), draining stdout and
+/// stderr with a 64 KiB memory cap per stream so runaway output or hanging descendants cannot OOM
+/// or escape teardown on timeout.
+async fn run_version_probe(
+    binary: &Path,
+    env: &std::collections::BTreeMap<String, String>,
+    timeout: Duration,
+) -> Result<VersionProbeOutput, EngineError> {
+    let mut launch = Launch::new(binary).arg("--version").without_host_identity();
+    launch.env_remove_prefixes.push("CODEX_".into());
+    // The instance's own environment (EngineFactory::probe_instance), filtered against host keys.
+    launch.env_set.extend(
+        env.iter()
+            .filter(|(k, _)| {
+                !k.starts_with("GOAT_")
+                    && !k.starts_with("T3CODE_")
+                    && !k.starts_with("CODEX_")
+                    && !goat2_engine_api::process::is_host_runtime_env_key(k)
+                    && !k.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
+            })
+            .map(|(k, v)| (k.into(), v.into())),
+    );
+    launch.kill_grace = Duration::from_millis(500);
+    let mut child = match ChildProcess::spawn(&launch) {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(VersionProbeOutput::Missing);
+        }
+        Err(e) => return Err(EngineError::Unavailable(e.to_string())),
+    };
+    child.take_stdin();
+    let stdout_pipe = child.take_stdout();
+    let read_and_wait = async {
+        let mut stdout_buf = Vec::new();
+        let read_stdout = async {
+            if let Some(mut stdout) = stdout_pipe {
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match stdout.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let remaining = MAX_VERSION_SCAN_BYTES.saturating_sub(stdout_buf.len());
+                            if remaining > 0 {
+                                stdout_buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        let ((), status) = tokio::join!(read_stdout, child.wait());
+        status.map(|status| (status, stdout_buf))
+    };
+    let (status, stdout) = match tokio::time::timeout(timeout, read_and_wait).await {
+        Ok(Ok(done)) => {
+            // Reap/kill any stray descendants and join ChildProcess's 64 KiB bounded stderr tail.
+            child.shutdown().await;
+            done
+        }
+        Ok(Err(e)) => {
+            child.terminate_group().await;
+            return Err(EngineError::Unavailable(e.to_string()));
+        }
+        Err(_) => {
+            child.terminate_group().await;
+            return Err(EngineError::Transport("Pi version probe timed out".into()));
+        }
+    };
+    let stderr = child.stderr_tail().into_bytes();
+    Ok(VersionProbeOutput::Completed {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// The machine probe. Its lists come from `get_commands`; a failed command read lists only
 /// /compact (status.ts:211-213,296,312-313), a missing CLI reports none.
 pub(super) async fn probe(
@@ -169,27 +256,6 @@ pub(super) async fn probe(
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<(ProviderProbeResult, ProbeCatalogUpdate), EngineError> {
     let checked_at = super::events::now();
-    let mut command = tokio::process::Command::new(binary);
-    command.arg("--version").kill_on_drop(true);
-    goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
-    for (key, _) in std::env::vars_os() {
-        let key_text = key.to_string_lossy();
-        if key_text.starts_with("GOAT_")
-            || key_text.starts_with("T3CODE_")
-            || key_text.starts_with("CODEX_")
-        {
-            command.env_remove(key);
-        }
-    }
-    // The instance's own environment (EngineFactory::probe_instance), as its sessions get it.
-    command.envs(env);
-    goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
-    let output = tokio::time::timeout(
-        Duration::from_secs(10),
-        goat2_engine_api::spawn_guard::tokio_output(&mut command),
-    )
-    .await
-    .map_err(|_| EngineError::Transport("Pi version probe timed out".into()))?;
     let auth_unknown = || ServerProviderAuth {
         status: ServerProviderAuthStatus::Unknown,
         auth_type: None,
@@ -202,35 +268,38 @@ pub(super) async fn probe(
         endpoint: None,
         action: None,
     };
-    let output = match output {
-        Ok(output) => output,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let missing = ProviderProbeResult {
-                slash_commands: None,
-                skills: None,
-                installed: false,
-                version: None,
-                installed_version: None,
-                cli: Some(ServerProviderCli::Missing),
-                binary_path: trim_non_empty(&binary.display().to_string()),
-                status: ServerProviderState::Error,
-                auth: auth_unknown(),
-                models: vec![default_model(profile)],
-                checked_at,
-                message: Some(format!("{} executable not found", profile.binary())),
-            };
-            return Ok((missing, ProbeCatalogUpdate::Unchanged));
-        }
-        Err(e) => return Err(EngineError::Unavailable(e.to_string())),
-    };
-    if !output.status.success() {
+    let (status, stdout, stderr) =
+        match run_version_probe(binary, env, Duration::from_secs(10)).await? {
+            VersionProbeOutput::Missing => {
+                let missing = ProviderProbeResult {
+                    slash_commands: None,
+                    skills: None,
+                    installed: false,
+                    version: None,
+                    installed_version: None,
+                    cli: Some(ServerProviderCli::Missing),
+                    binary_path: trim_non_empty(&binary.display().to_string()),
+                    status: ServerProviderState::Error,
+                    auth: auth_unknown(),
+                    models: vec![default_model(profile)],
+                    checked_at,
+                    message: Some(format!("{} executable not found", profile.binary())),
+                };
+                return Ok((missing, ProbeCatalogUpdate::Unchanged));
+            }
+            VersionProbeOutput::Completed {
+                status,
+                stdout,
+                stderr,
+            } => (status, stdout, stderr),
+        };
+    if !status.success() {
         return Err(EngineError::Unavailable(format!(
-            "{} version command failed ({})",
-            profile.binary(),
-            output.status
+            "{} version command failed ({status})",
+            profile.binary()
         )));
     }
-    let version = version_from_streams(&output.stdout, &output.stderr);
+    let version = version_from_streams(&stdout, &stderr);
     let (mut child, client, _inbound) = spawn(&discovery_launch(binary, profile, env))?;
     let inventory = async {
         let state = client.call(json!({"type":"get_state"})).await?;
@@ -750,5 +819,107 @@ mod tests {
             );
             assert_eq!(options.len(), 2);
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn version_probe_runs_in_its_own_process_group() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("goat2-pi-probe-pgid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("pgid.txt");
+        let script = dir.join("fake-pi");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\npgid=$(ps -o pgid= -p $$ | tr -d ' ')\nprintf '%s:%s' \"$$\" \"$pgid\" > '{}'\nexit 3\n",
+                out.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = probe(&script, PiProfile::Pi, &std::collections::BTreeMap::new()).await;
+        let recorded = std::fs::read_to_string(&out).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        let (pid, pgid) = recorded
+            .split_once(':')
+            .expect("script should record pid:pgid");
+        assert_eq!(
+            pid, pgid,
+            "pi --version probe must run in its own process group (pid={pid}, pgid={pgid})"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn version_probe_bounds_stdout_stderr_and_kills_process_group_on_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("goat2-pi-probe-bounded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Oversized stdout (> 64 KiB) and stderr (> 64 KiB) stay capped at 64 KiB without SIGPIPE.
+        let flood = dir.join("flood-pi");
+        std::fs::write(
+            &flood,
+            "#!/bin/sh\nprintf '0.73.1\\n'\ndd if=/dev/zero bs=1024 count=200 2>/dev/null | tr '\\0' 'x'\ndd if=/dev/zero bs=1024 count=200 2>/dev/null | tr '\\0' 'y' >&2\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&flood, std::fs::Permissions::from_mode(0o755)).unwrap();
+        match run_version_probe(&flood, &Default::default(), Duration::from_secs(5))
+            .await
+            .unwrap()
+        {
+            VersionProbeOutput::Completed {
+                status,
+                stdout,
+                stderr,
+            } => {
+                assert!(status.success());
+                assert_eq!(stdout.len(), MAX_VERSION_SCAN_BYTES);
+                assert!(stderr.len() <= MAX_VERSION_SCAN_BYTES);
+                assert_eq!(
+                    version_from_streams(&stdout, &stderr).as_deref(),
+                    Some("0.73.1")
+                );
+            }
+            VersionProbeOutput::Missing => panic!("expected Completed"),
+        }
+
+        // 2. Hanging probe with a background descendant kills the whole process group on timeout.
+        let child_pid_tmp = dir.join("child.pid.tmp");
+        let child_pid_file = dir.join("child.pid");
+        let hang = dir.join("hang-pi");
+        std::fs::write(
+            &hang,
+            format!(
+                "#!/bin/sh\nsleep 30 &\nprintf '%s' \"$!\" > '{}' && mv '{}' '{}'\nwait\n",
+                child_pid_tmp.display(),
+                child_pid_tmp.display(),
+                child_pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = run_version_probe(&hang, &Default::default(), Duration::from_millis(500))
+            .await
+            .err()
+            .expect("expected timeout");
+        assert!(err.to_string().contains("timed out"), "{err}");
+        let pid_str = std::fs::read_to_string(&child_pid_file)
+            .expect("hanging probe script must record descendant pid before timeout");
+        let desc_pid = pid_str
+            .trim()
+            .parse::<libc::pid_t>()
+            .expect("recorded descendant pid must be a valid integer");
+        // SAFETY: signal 0 existence probe only.
+        let alive = unsafe { libc::kill(desc_pid, 0) } == 0;
+        assert!(
+            !alive,
+            "descendant pid {desc_pid} must be killed on probe timeout"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -27,6 +27,9 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     "GOAT2_SPEECH_HELPER_ENTRY",
     "GOAT2_SPEECH_HELPER_NODE",
     "GOAT2_SPEECH_HELPER_RUN_AS_NODE",
+    "GOAT2_BROWSER_HELPER_ENTRY",
+    "GOAT2_BROWSER_HELPER_NODE",
+    "GOAT2_BROWSER_HELPER_RUN_AS_NODE",
     "GOAT2_CUA_HELPER",
     "GOAT2_CUA_DRIVER",
 ];
@@ -673,6 +676,10 @@ mod tests {
             "GOAT2_SPEECH_HELPER_ENTRY",
             "GOAT2_SPEECH_HELPER_NODE",
             "GOAT2_SPEECH_HELPER_RUN_AS_NODE",
+            "GOAT2_BROWSER_HELPER_ENTRY",
+            "goat2_browser_helper_entry",
+            "GOAT2_BROWSER_HELPER_NODE",
+            "GOAT2_BROWSER_HELPER_RUN_AS_NODE",
             "GOAT2_CUA_HELPER",
             "GOAT2_CUA_DRIVER",
         ] {
@@ -697,10 +704,12 @@ mod tests {
     fn scrub_host_runtime_env_strips_inherited_goat2_host_vars_from_child() {
         let mut cmd = std::process::Command::new("/bin/sh");
         cmd.arg("-c").arg(
-            "printf '[%s][%s][%s][%s][%s][%s][%s]' \
+            "printf '[%s][%s][%s][%s][%s][%s][%s][%s][%s][%s]' \
              \"${GOAT2_DATA_DIR:-}\" \"${GOAT2_HOST_PORT:-}\" \"${GOAT2_HOST_OWNER:-}\" \
              \"${GOAT2_APP_OWNER_ID:-}\" \"${GOAT2_ENGINE_HELPER_ENTRY:-}\" \
-             \"${GOAT2_FORGE_HELPER_ENTRY:-}\" \"${ELECTRON_RUN_AS_NODE:-}\"",
+             \"${GOAT2_FORGE_HELPER_ENTRY:-}\" \"${GOAT2_BROWSER_HELPER_ENTRY:-}\" \
+             \"${GOAT2_BROWSER_HELPER_NODE:-}\" \"${GOAT2_BROWSER_HELPER_RUN_AS_NODE:-}\" \
+             \"${ELECTRON_RUN_AS_NODE:-}\"",
         );
         // Simulate an enclosing GOAT 2 session before scrubbing.
         cmd.env("GOAT2_DATA_DIR", "/tmp/live-goat2")
@@ -709,10 +718,13 @@ mod tests {
             .env("GOAT2_APP_OWNER_ID", "live-owner")
             .env("GOAT2_ENGINE_HELPER_ENTRY", "/app/engine.js")
             .env("GOAT2_FORGE_HELPER_ENTRY", "/app/forge.js")
+            .env("GOAT2_BROWSER_HELPER_ENTRY", "/app/browser-helper.js")
+            .env("GOAT2_BROWSER_HELPER_NODE", "/app/Electron")
+            .env("GOAT2_BROWSER_HELPER_RUN_AS_NODE", "1")
             .env("ELECTRON_RUN_AS_NODE", "1");
         scrub_host_runtime_env(&mut cmd);
         let out = cmd.output().expect("spawn sh");
         assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "[][][][][][][]");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "[][][][][][][][][][]");
     }
 }

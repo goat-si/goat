@@ -50,6 +50,8 @@ function buildComputerUseInstructions(): string {
 const COMPUTER_USE_INSTRUCTIONS = buildComputerUseInstructions();
 const SCREEN_CODE_INSTRUCTIONS = "<screen_code>\ngoat_screen_run runs one JavaScript cell on screen.tab() and screen.app() targets; its first result or goat_describe lists the API.\n</screen_code>";
 const PROTOCOL = "2025-06-18";
+const MAX_STDIO_LINE_BYTES = 16 * 1024 * 1024;
+const MAX_TOOLS_LIST_PAGES = 100;
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE_CHANGE_TOOLS = new Set(["edit","write"]);
 const OMO_SPAWN_TOOLS = new Set(["subagent","task","team_create","workpool","workflow"]);
@@ -275,15 +277,19 @@ function createHttpMcpClient(endpoint: string, extraHeaders: Record<string, stri
     async listTools(signal?: AbortSignal) {
       const tools: McpTool[] = [];
       let cursor: string | undefined;
-      do {
+      const seenCursors = new Set<string>();
+      for (let page = 0; page < MAX_TOOLS_LIST_PAGES; page++) {
         const result = (await request(
           "tools/list",
           cursor === undefined ? {} : { cursor },
           signal,
         )) as { tools?: McpTool[]; nextCursor?: string } | undefined;
         tools.push(...(result?.tools ?? []));
-        cursor = result?.nextCursor;
-      } while (cursor);
+        const nextCursor = result?.nextCursor;
+        if (!nextCursor || seenCursors.has(nextCursor)) break;
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
+      }
       return tools;
     },
     async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
@@ -302,22 +308,42 @@ function createMcpClient(endpoint: string, token: string) {
 type StdioMcpSpec = { command: string; args: string[]; env: Record<string, string> };
 
 /** A newline-delimited JSON-RPC client for a stdio MCP server, started on first use. */
-function createStdioMcpClient(
+export function createStdioMcpClient(
   spec: StdioMcpSpec,
   options?: { readonly label?: string; readonly stripGoatEnv?: boolean },
 ) {
   const label = options?.label ?? "Cua Driver";
   let nextId = 1;
   let child: ChildProcess | undefined;
+  let startPromise: Promise<void> | undefined;
+  let generation = 0;
   const waiting = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
 
   const failAll = (error: Error) => {
     for (const pending of waiting.values()) pending.reject(error);
     waiting.clear();
   };
+  const handleLine = (line: string) => {
+    if (!line.trim()) return;
+    let message: JsonRpcResponse;
+    try {
+      message = JSON.parse(line) as JsonRpcResponse;
+    } catch {
+      return;
+    }
+    const pending = typeof message.id === "number" ? waiting.get(message.id) : undefined;
+    if (pending === undefined) return;
+    waiting.delete(message.id as number);
+    if (message.error) pending.reject(new Error(message.error.message ?? "MCP error"));
+    else pending.resolve(message.result);
+  };
   const start = async () => {
+    const startGeneration = generation;
     // Loaded on first use, so sessions without computer use never touch it.
     const { spawn } = await import("node:child_process");
+    if (startGeneration !== generation) {
+      throw new Error(`${label} stopped. Call the tool again to start a new session.`);
+    }
     const baseEnv: Record<string, string | undefined> = options?.stripGoatEnv
       ? Object.fromEntries(
           Object.entries(process.env).filter(
@@ -329,26 +355,49 @@ function createStdioMcpClient(
       env: { ...baseEnv, ...spec.env },
       stdio: ["pipe", "pipe", "ignore"],
     });
+    current.stdin?.on("error", () => {});
     child = current;
     let buffer = "";
+    let bufferBytes = 0;
+    let discardingOversizedLine = false;
     current.stdout?.setEncoding("utf8");
     current.stdout?.on("data", (chunk: string) => {
-      buffer += chunk;
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        let message: JsonRpcResponse;
-        try {
-          message = JSON.parse(line) as JsonRpcResponse;
-        } catch {
+      let offset = 0;
+      while (offset < chunk.length) {
+        const newlineIdx = chunk.indexOf("\n", offset);
+        if (discardingOversizedLine) {
+          if (newlineIdx === -1) return;
+          discardingOversizedLine = false;
+          buffer = "";
+          bufferBytes = 0;
+          offset = newlineIdx + 1;
           continue;
         }
-        const pending = typeof message.id === "number" ? waiting.get(message.id) : undefined;
-        if (pending === undefined) continue;
-        waiting.delete(message.id as number);
-        if (message.error) pending.reject(new Error(message.error.message ?? "MCP error"));
-        else pending.resolve(message.result);
+        if (newlineIdx === -1) {
+          const segment = offset === 0 ? chunk : chunk.slice(offset);
+          const segmentBytes = Buffer.byteLength(segment, "utf8");
+          if (bufferBytes + segmentBytes > MAX_STDIO_LINE_BYTES) {
+            buffer = "";
+            bufferBytes = 0;
+            discardingOversizedLine = true;
+            return;
+          }
+          buffer += segment;
+          bufferBytes += segmentBytes;
+          return;
+        }
+        const segment = chunk.slice(offset, newlineIdx);
+        const segmentBytes = Buffer.byteLength(segment, "utf8");
+        offset = newlineIdx + 1;
+        if (bufferBytes + segmentBytes > MAX_STDIO_LINE_BYTES) {
+          buffer = "";
+          bufferBytes = 0;
+          continue;
+        }
+        const line = buffer.length > 0 ? buffer + segment : segment;
+        buffer = "";
+        bufferBytes = 0;
+        handleLine(line);
       }
     });
     // Only the current driver's exit fails calls: a replaced one's late exit
@@ -361,16 +410,60 @@ function createStdioMcpClient(
     current.on("exit", stopped);
     current.on("error", stopped);
   };
-  const request = async (method: string, params?: unknown, signal?: AbortSignal) => {
-    if (child === undefined) await start();
-    return new Promise<unknown>((resolve, reject) => {
-      const id = nextId++;
-      waiting.set(id, { resolve, reject });
-      signal?.addEventListener("abort", () => {
-        if (waiting.delete(id)) reject(new Error("Aborted"));
+  const ensureStarted = (): Promise<void> => {
+    if (child !== undefined) return Promise.resolve();
+    if (startPromise === undefined) {
+      const pending = start().finally(() => {
+        if (startPromise === pending) startPromise = undefined;
       });
-      child?.stdin?.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-    });
+      startPromise = pending;
+    }
+    return startPromise;
+  };
+  const request = async (method: string, params?: unknown, signal?: AbortSignal) => {
+    if (signal?.aborted) {
+      return Promise.reject(new Error("Aborted"));
+    }
+    await ensureStarted();
+    if (signal?.aborted) {
+      return Promise.reject(new Error("Aborted"));
+    }
+    let onAbort: (() => void) | undefined;
+    try {
+      return await new Promise<unknown>((resolve, reject) => {
+        const current = child;
+        if (current === undefined || current.stdin === null) {
+          reject(new Error(`${label} stopped. Call the tool again to start a new session.`));
+          return;
+        }
+        const id = nextId++;
+        waiting.set(id, { resolve, reject });
+        if (signal !== undefined) {
+          onAbort = () => {
+            if (waiting.delete(id)) reject(new Error("Aborted"));
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+        try {
+          current.stdin.write(
+            JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n",
+            (error) => {
+              if (error && waiting.delete(id)) {
+                reject(error instanceof Error ? error : new Error(String(error)));
+              }
+            },
+          );
+        } catch (error) {
+          if (waiting.delete(id)) {
+            reject(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
+      });
+    } finally {
+      if (signal !== undefined && onAbort !== undefined) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    }
   };
   const notify = (method: string, params?: unknown) => {
     child?.stdin?.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
@@ -389,15 +482,19 @@ function createStdioMcpClient(
     async listTools(signal?: AbortSignal) {
       const tools: McpTool[] = [];
       let cursor: string | undefined;
-      do {
+      const seenCursors = new Set<string>();
+      for (let page = 0; page < MAX_TOOLS_LIST_PAGES; page++) {
         const result = (await request(
           "tools/list",
           cursor === undefined ? {} : { cursor },
           signal,
         )) as { tools?: McpTool[]; nextCursor?: string } | undefined;
         tools.push(...(result?.tools ?? []));
-        cursor = result?.nextCursor;
-      } while (cursor);
+        const nextCursor = result?.nextCursor;
+        if (!nextCursor || seenCursors.has(nextCursor)) break;
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
+      }
       return tools;
     },
     async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
@@ -406,6 +503,8 @@ function createStdioMcpClient(
       return request("tools/call", { name, arguments: args }, signal);
     },
     close() {
+      generation += 1;
+      startPromise = undefined;
       const current = child;
       child = undefined;
       current?.kill();
