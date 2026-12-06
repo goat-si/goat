@@ -16,6 +16,8 @@ import {
 import {
   createCapabilityChipAttrs,
   unescapeReadableLinkLabel,
+  type SkillChipAttrs,
+  type TabChipAttrs,
 } from "./composerChipNodes.tsx";
 import { matchTabRecordForMarkdownLink } from "./composerContextRecords.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -268,7 +270,7 @@ const INLINE_EMPHASIS_PATTERN =
 // 2. Model mentions: model:<instanceId>/<modelSlug>
 // 3. Skill mentions: $goat:<folder> or message-invocable built-ins ($goat-discipline, $goat-docs) ONLY
 const INLINE_CHIP_PATTERN =
-  /(?<!!)\[((?:\\.|[^\]\n])+?)\]\(([^\s)\n]+)\)|(?:^|[\s(["'])(model:([A-Za-z0-9._-]+)\/([A-Za-z0-9._:@-]+))(?=$|[\s.,;:!?)}\]"'])|(?:^|[\s(["'])(\$(goat:[A-Za-z0-9][A-Za-z0-9._-]*|goat-discipline|goat-docs))(?=$|[\s.,;:!?)}\]"'])/g;
+  /(?<!!)\[((?:\\.|[^\]\n])+?)\]\(([^\s)\n]+)\)|(?:^|[\s(["'])(model:([A-Za-z0-9._-]+)\/([A-Za-z0-9._:@-]+))(?=$|[\s.,;:!?)}\]"'])|(?:^|[\s(["'])(\$([A-Za-z0-9][A-Za-z0-9._:-]*))(?=$|[\s.,;:!?)}\]"'])/g;
 
 function parseEmphasisToJson(text: string, richText: boolean): JSONContent[] {
   if (text.length === 0) return [];
@@ -306,6 +308,7 @@ function tryChipFromMarkdownLink(
   href: string,
   fullMatch: string,
   tabRecords?: ReadonlyArray<ComposerContextRecord>,
+  pullRequestChips?: ReadonlyArray<TabChipAttrs>,
 ): JSONContent | null {
   if (href.startsWith("goat-context://")) return null;
   // Turn capability chip: [@Browser](capability:browser) or [@Computer](capability:computer-use)
@@ -378,6 +381,8 @@ function tryChipFromMarkdownLink(
       };
     }
   }
+  const pr = pullRequestChips?.find((chip) => chip.source === fullMatch && chip.isPullRequest);
+  if (pr) return { type: "composer-tab", attrs: { ...pr } };
   // Saved @tab chip rehydration when matching structured sidecar tabRecords exist (preserves tabId & mentionId).
   const matchedTab = matchTabRecordForMarkdownLink(rawLabel, href, fullMatch, tabRecords);
   if (matchedTab) {
@@ -419,6 +424,7 @@ function parseNonCodeSegment(
   richText: boolean,
   parseChips: boolean,
   tabRecords?: ReadonlyArray<ComposerContextRecord>,
+  preserved?: ParseMarkdownOptions,
 ): JSONContent[] {
   if (text.length === 0) return [];
   if (!parseChips) {
@@ -443,7 +449,7 @@ function parseNonCodeSegment(
       if (match.index > 0 && text[match.index - 1] === "!") {
         continue;
       }
-      const chip = tryChipFromMarkdownLink(linkLabel, linkHref, full, tabRecords);
+      const chip = tryChipFromMarkdownLink(linkLabel, linkHref, full, tabRecords, preserved?.pullRequestChips);
       if (chip) {
         if (match.index > cursor) {
           nodes.push(...parseEmphasisToJson(text.slice(cursor, match.index), richText));
@@ -474,6 +480,8 @@ function parseNonCodeSegment(
     }
 
     if (skillSource !== undefined && skillName !== undefined) {
+      const savedSkill = preserved?.skillChips?.find((chip) => chip.source === skillSource && chip.name === skillName);
+      if (!savedSkill && !/^(?:goat:[A-Za-z0-9][A-Za-z0-9._-]*|goat-discipline|goat-docs)$/.test(skillName)) continue;
       const tokenOffset = full.length - skillSource.length;
       const tokenStart = match.index + tokenOffset;
       if (tokenStart > cursor) {
@@ -483,7 +491,7 @@ function parseNonCodeSegment(
         type: "composer-skill",
         attrs: {
           name: skillName,
-          label: skillName,
+          label: savedSkill?.label ?? skillName,
           source: skillSource,
         },
       });
@@ -501,6 +509,7 @@ function parseInlineMarkdownToJson(
   richText: boolean,
   parseChips = false,
   tabRecords?: ReadonlyArray<ComposerContextRecord>,
+  preserved?: ParseMarkdownOptions,
 ): JSONContent[] {
   if (text.length === 0) return [];
   if (!richText && !parseChips) {
@@ -513,7 +522,7 @@ function parseInlineMarkdownToJson(
   while ((match = INLINE_CODE_PATTERN.exec(text)) !== null) {
     if (match.index > cursor) {
       nodes.push(
-        ...parseNonCodeSegment(text.slice(cursor, match.index), richText, parseChips, tabRecords),
+        ...parseNonCodeSegment(text.slice(cursor, match.index), richText, parseChips, tabRecords, preserved),
       );
     }
     const token = match[0];
@@ -526,7 +535,7 @@ function parseInlineMarkdownToJson(
     cursor = match.index + token.length;
   }
   if (cursor < text.length) {
-    nodes.push(...parseNonCodeSegment(text.slice(cursor), richText, parseChips, tabRecords));
+    nodes.push(...parseNonCodeSegment(text.slice(cursor), richText, parseChips, tabRecords, preserved));
   }
   return nodes;
 }
@@ -536,8 +545,9 @@ function paragraphNode(
   richText: boolean,
   parseChips: boolean,
   tabRecords?: ReadonlyArray<ComposerContextRecord>,
+  preserved?: ParseMarkdownOptions,
 ): JSONContent {
-  const content = parseInlineMarkdownToJson(text, richText, parseChips, tabRecords);
+  const content = parseInlineMarkdownToJson(text, richText, parseChips, tabRecords, preserved);
   return content.length > 0 ? { type: "paragraph", content } : { type: "paragraph" };
 }
 
@@ -550,6 +560,8 @@ export interface ParseMarkdownOptions {
   readonly parseChips?: boolean;
   /** Optional saved structured tab records used to rehydrate `[title](url)` back into `composer-tab` nodes. */
   readonly tabRecords?: ReadonlyArray<ComposerContextRecord>;
+  readonly pullRequestChips?: ReadonlyArray<TabChipAttrs>;
+  readonly skillChips?: ReadonlyArray<SkillChipAttrs>;
 }
 
 /**
@@ -598,7 +610,7 @@ export function parseMarkdownToTiptapContent(
           continue;
         }
       }
-      plainBlocks.push(paragraphNode(line, false, true, tabRecords));
+      plainBlocks.push(paragraphNode(line, false, true, tabRecords, options));
       idx += 1;
     }
     return {
@@ -648,7 +660,7 @@ export function parseMarkdownToTiptapContent(
     const headingMatch = /^(#{1,6}) (.*)$/.exec(line);
     if (headingMatch) {
       const level = headingMatch[1]!.length;
-      const content = parseInlineMarkdownToJson(headingMatch[2]!, true, parseChips, tabRecords);
+      const content = parseInlineMarkdownToJson(headingMatch[2]!, true, parseChips, tabRecords, options);
       blocks.push({
         type: "heading",
         attrs: { level },
@@ -667,7 +679,7 @@ export function parseMarkdownToTiptapContent(
       }
       blocks.push({
         type: "blockquote",
-        content: quoteLines.map((qLine) => paragraphNode(qLine, true, parseChips, tabRecords)),
+        content: quoteLines.map((qLine) => paragraphNode(qLine, true, parseChips, tabRecords, options)),
       });
       continue;
     }
@@ -677,7 +689,7 @@ export function parseMarkdownToTiptapContent(
       const items: JSONContent[] = [];
       while (i < lines.length && /^[-*+] /.test(lines[i]!)) {
         const itemText = lines[i]!.replace(/^[-*+] /, "");
-        items.push({ type: "listItem", content: [paragraphNode(itemText, true, parseChips, tabRecords)] });
+        items.push({ type: "listItem", content: [paragraphNode(itemText, true, parseChips, tabRecords, options)] });
         i += 1;
       }
       blocks.push({ type: "bulletList", content: items });
@@ -692,14 +704,14 @@ export function parseMarkdownToTiptapContent(
       while (i < lines.length) {
         const m = /^(\d+)\. (.*)$/.exec(lines[i]!);
         if (!m) break;
-        items.push({ type: "listItem", content: [paragraphNode(m[2]!, true, parseChips, tabRecords)] });
+        items.push({ type: "listItem", content: [paragraphNode(m[2]!, true, parseChips, tabRecords, options)] });
         i += 1;
       }
       blocks.push({ type: "orderedList", attrs: { start }, content: items });
       continue;
     }
 
-    blocks.push(paragraphNode(line, true, parseChips, tabRecords));
+    blocks.push(paragraphNode(line, true, parseChips, tabRecords, options));
     i += 1;
   }
 

@@ -1688,6 +1688,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
           input={
             <V1ComposerEditor
+              draftIdentity={`bot:${bot.botId}:${editing ?? "draft"}`}
               ref={inputRef}
               value={activeDraft}
               placeholder={dock.placeholder ?? webTForLocale("agents.detail.messageAria", { name: bot.name }, locale)}
@@ -1695,7 +1696,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
               disabled={dock.inputDisabled}
               isRunning={running && editing === null && dock.active !== "question"}
               largePastes={editing !== null ? [] : composer.largePastes}
-              {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords } : {})}
+              {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords, draftChips: composer.draftChips, onDraftChipsChange: composer.setDraftChips } : {})}
               onChange={editing !== null ? setEditingDraft : (text) => { dock.onInput(text); workspaceCommands.refresh(); }}
               onSubmit={(opts) => void send(opts)}
               onTriggerEvent={triggers.onTriggerEvent}
