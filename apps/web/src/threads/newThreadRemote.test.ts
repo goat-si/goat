@@ -17,6 +17,21 @@ describe("remote new-thread selection", () => {
     expect(startableSelection(picked.selection, remote, null).ok).toBe(false);
   });
 
+  it("preserves a compatible current or saved model when switching to a remote machine whose catalog offers it", () => {
+    const remote = demoProviderEntries("2026-12-01T00:00:00Z");
+    const validOnBoth = { instanceId: "codex", model: "gpt-6.1-sol" };
+    // While the remote catalog is still loading, block (never trust the local pick yet).
+    expect(selectionForMachine({ machine: ":0", selection: validOnBoth }, "studio:1", null, true)).toBeNull();
+    // Once the remote catalog arrives with codex/gpt-6.1-sol enabled, preserve it instead of dropping to Choose a model.
+    expect(selectionForMachine({ machine: ":0", selection: validOnBoth }, "studio:1", remote, true)).toEqual(validOnBoth);
+    // Also preserve a saved default when nothing was explicitly picked locally.
+    expect(selectionForMachine(null, "studio:1", remote, true, validOnBoth)).toEqual(validOnBoth);
+    // Drop a saved default that is unavailable on the remote machine.
+    expect(selectionForMachine(null, "studio:1", remote, true, { instanceId: "local-only", model: "missing" })).toBeNull();
+    // Fall back to a startable saved default when a prior machine's picked model is unavailable on the next machine.
+    expect(selectionForMachine({ machine: "other:0", selection: { instanceId: "other-only", model: "missing" } }, "studio:1", remote, true, validOnBoth)).toEqual(validOnBoth);
+  });
+
   it("opens only a card published for the selected remote machine", () => {
     const remote = { nodeId: "studio", name: "Studio" };
     const card = { machine: remote } as ThreadCard;

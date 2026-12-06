@@ -1186,7 +1186,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   // A draft starts without a model until a person or project supplies one.
   const [pickedNewSelection, setPickedNewSelection] = useState<{ machine: string; selection: Selection } | null>(null); const selectionMachine = newTarget.selectionMachineKey; const setNewSelection = (selection: Selection | null) => setPickedNewSelection(selection ? { machine: selectionMachine, selection } : null);
   const savedDefault = useWelcomeDefault();
-  const newSelection = selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null) ?? (newTarget.machine ? null : savedDefault);
+  const newSelection = selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null, savedDefault) ?? (newTarget.machine ? null : savedDefault);
   const displayedSelection = card ? modelChange.selection ?? card.engine.modelSelection : newSelection;
   const usage = useProviderUsage(displayedSelection);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;

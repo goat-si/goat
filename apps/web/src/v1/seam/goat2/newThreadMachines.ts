@@ -6,7 +6,7 @@
 // (online/offline, busy, health) and recent picks; those follow the phone's shared Fleet Switcher Sheet
 // (apps/mobile/src/features/fleet/fleetModel.ts: search on name and id, Recent capped at 5, a list sorted by reachability).
 // Status comes from the host's fleet feed only (FleetMachine: state, the host's work counters, its HostSample).
-import type { FleetMachine, FleetSnapshot, MachineRef, MachineState } from "@goat2/contracts-rs";
+import type { FleetMachine, FleetSnapshot, MachineRef, MachineState, Project as WireProject } from "@goat2/contracts-rs";
 
 /** The phone's Recent cap (fleetModel.ts MAX_RECENT_MACHINES). */
 export const MAX_RECENT_NEW_THREAD_MACHINES = 5;
@@ -149,10 +149,13 @@ export function recordRecentNewThreadMachine(key: string): string[] {
   return next;
 }
 
+/** Minimal project metadata cached per machine so the picker can display titles and check active-project parity. */
+export type MachineProjectSummary = Pick<WireProject, "id" | "title" | "workspaceRoot" | "repositoryIdentity" | "archivedAt" | "deletedAt">;
+
 /** A machine's projects as the picker shows them (from get_machine_new_thread_options, this machine from its own feed). */
 export type MachineProjectsEntry =
   | { readonly status: "loading"; readonly at: number }
-  | { readonly status: "ready"; readonly at: number; readonly titles: ReadonlyArray<string> }
+  | { readonly status: "ready"; readonly at: number; readonly titles: ReadonlyArray<string>; readonly projects?: ReadonlyArray<MachineProjectSummary> }
   | { readonly status: "error"; readonly at: number };
 
 /** A machine's list is asked again after this long (the host answers live; a project added there shows on the next open). */
@@ -183,7 +186,7 @@ export function projectTitles(projects: ReadonlyArray<{ readonly title: string; 
   return projects.filter((p) => !p.archivedAt && !p.deletedAt).map((p) => p.title);
 }
 
-type ProjectsAnswer = ReadonlyArray<{ readonly title: string; readonly archivedAt?: string | null; readonly deletedAt?: string | null }> | null;
+type ProjectsAnswer = ReadonlyArray<MachineProjectSummary> | null;
 interface ProjectsRequest {
   readonly machine: MachineRef;
   readonly loading: MachineProjectsEntry;
@@ -208,7 +211,7 @@ function pumpProjectsQueue(): void {
       pumpProjectsQueue();
     };
     request.fetchProjects(request.machine).then(
-      (projects) => finish(projects === null ? { status: "error", at: request.now() } : { status: "ready", at: request.now(), titles: projectTitles(projects) }),
+      (projects) => finish(projects === null ? { status: "error", at: request.now() } : { status: "ready", at: request.now(), titles: projectTitles(projects), projects: projects.filter((p) => !p.archivedAt && !p.deletedAt) }),
       () => finish({ status: "error", at: request.now() }),
     );
   }

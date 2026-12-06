@@ -15,6 +15,11 @@ async function openNewThread(page: Page) {
 
 test("Run on lists every machine with its status, opens from the keyboard and switches the draft to the picked machine", async ({ page }) => {
   await openNewThread(page);
+  // Pick a model once on This machine; switching to Mac Studio and cc-01 must keep it instead of dropping to Choose a model.
+  await page.getByRole("button", { name: /^New thread model:/ }).click();
+  await page.locator("[data-model-row]").first().click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: /^New thread model:/ })).not.toContainText("Choose a model");
   await page.locator("[data-new-thread-toolbar]").screenshot({ path: SHOTS + "/after-toolbar.png" });
 
   await page.getByLabel("Message", { exact: true }).click();
@@ -35,9 +40,13 @@ test("Run on lists every machine with its status, opens from the keyboard and sw
   await page.screenshot({ path: SHOTS + "/after-search.png" });
   await page.locator('[data-machine-row="studio-node"]').click();
   await expect(page.locator("[data-new-thread-toolbar]").getByLabel("Run on")).toHaveText("Mac Studio");
-  // The draft now offers that machine's projects and stays in goat, the same repository there.
-  await expect(page.getByLabel("Project", { exact: true }).locator("option")).toContainText(["goat", "remote-api"]);
-  await expect(page.getByLabel("Project", { exact: true })).toHaveValue("goat");
+  // The draft keeps GOAT 1's styled DraftHeroHeadline in goat, preserves the picked model, and offers that machine's projects.
+  await expect(page.locator("[data-draft-project-trigger]")).toHaveText("goat");
+  await expect(page.getByRole("button", { name: /^New thread model:/ })).not.toContainText("Choose a model");
+  await page.locator("[data-draft-project-trigger]").click();
+  await expect(page.getByRole("option", { name: "goat" })).toBeVisible();
+  await expect(page.getByRole("option", { name: "remote-api" })).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.screenshot({ path: SHOTS + "/after-picked.png" });
 
   // Recent picks sit at the top next time.

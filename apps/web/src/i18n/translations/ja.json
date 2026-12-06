@@ -5307,6 +5307,7 @@
   "newThread.machine.projectsLoading": "プロジェクトを読み込み中…",
   "newThread.machine.noProjects": "プロジェクトなし",
   "newThread.machine.moreProjects": "他 {count} 件",
+  "newThread.machine.startsWithoutProject": "{project} なしで開始",
   "sidebar.topBar.toggleSidebar": "サイドバーを切り替え",
   "sidebar.topBar.toggleMainSidebar": "メインサイドバーを切り替え",
   "sidebar.topBar.toggleMainSidebarTooltip": "メインサイドバーを切り替え（⌘B）",

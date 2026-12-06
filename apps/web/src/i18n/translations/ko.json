@@ -5307,6 +5307,7 @@
   "newThread.machine.projectsLoading": "프로젝트 불러오는 중…",
   "newThread.machine.noProjects": "프로젝트 없음",
   "newThread.machine.moreProjects": "외 {count}개",
+  "newThread.machine.startsWithoutProject": "{project} 없이 시작",
   "sidebar.topBar.toggleSidebar": "사이드바 전환",
   "sidebar.topBar.toggleMainSidebar": "메인 사이드바 전환",
   "sidebar.topBar.toggleMainSidebarTooltip": "메인 사이드바 전환 (⌘B)",

@@ -5307,6 +5307,7 @@
   "newThread.machine.projectsLoading": "Projekte werden geladen…",
   "newThread.machine.noProjects": "Keine Projekte",
   "newThread.machine.moreProjects": "+{count} weitere",
+  "newThread.machine.startsWithoutProject": "Startet ohne {project}",
   "sidebar.topBar.toggleSidebar": "Seitenleiste ein-/ausblenden",
   "sidebar.topBar.toggleMainSidebar": "Hauptseitenleiste ein-/ausblenden",
   "sidebar.topBar.toggleMainSidebarTooltip": "Hauptseitenleiste ein-/ausblenden (⌘B)",

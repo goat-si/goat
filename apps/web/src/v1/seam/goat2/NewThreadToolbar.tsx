@@ -8,6 +8,7 @@
 import { EnvironmentId, ProjectId } from "@goat/contracts";
 import { BranchToolbar } from "../../components/BranchToolbar";
 import { BranchToolbarBranchSelector } from "../../components/BranchToolbarBranchSelector";
+import { BranchToolbarEnvModeSelector } from "../../components/BranchToolbarEnvModeSelector";
 import { ComposerSurface } from "../../components/chat/ComposerSurface";
 import type { EnvironmentOption } from "../../components/BranchToolbar.logic";
 import type { DraftId } from "../composerDraftStore";
@@ -32,20 +33,29 @@ export function NewThreadToolbar() {
   const environments: ReadonlyArray<EnvironmentOption> = [
     { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" },
   ];
+  const remoteOffersWorktree = draft.machine !== null && project.id !== GOAT2_SCRATCH_PROJECT_ID && draft.worktreeProjectIds.includes(project.id);
   return (
     <div data-new-thread-toolbar="" className="pointer-events-auto">
       <ComposerSurface.ContextStrip className="flex-wrap gap-1 text-xs font-normal text-foreground/70 dark:text-muted-foreground">
       {hostClient ? <NewThreadMachinePicker /> : null}
-      {draft.machine ? project.id !== GOAT2_SCRATCH_PROJECT_ID ? <><label className="text-xs text-muted-foreground">{t("newThread.workspaceLabel")} <select aria-label={t("newThread.workspaceLabel")} value={draft.workspace.envMode} onChange={(event) => chooseNewThreadEnvMode(event.target.value as "local" | "worktree")} className="rounded border bg-background px-1 py-0.5 text-foreground"><option value="local">{t("newThread.currentWorkspace")}</option><option value="worktree" disabled={!draft.worktreeProjectIds.includes(project.id)}>{t("newThread.newWorktree")}</option></select></label>{draft.workspace.envMode === "worktree" ? <BranchToolbarBranchSelector
-        environmentId={EnvironmentId.make(draft.machine.nodeId)}
-        threadId={GOAT2_NEW_THREAD_DRAFT_ID as ThreadId}
-        draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
-        envLocked={false}
-        effectiveEnvModeOverride="worktree"
-        startFromOrigin={draft.workspace.startFromOrigin}
-        onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
-        className="min-w-0 flex-initial"
-      /> : null}</> : null : missingProject ? (
+      {draft.machine ? remoteOffersWorktree ? <>
+        <BranchToolbarEnvModeSelector
+          envLocked={false}
+          effectiveEnvMode={draft.workspace.envMode}
+          activeWorktreePath={null}
+          onEnvModeChange={chooseNewThreadEnvMode}
+        />
+        {draft.workspace.envMode === "worktree" ? <BranchToolbarBranchSelector
+          environmentId={EnvironmentId.make(draft.machine.nodeId)}
+          threadId={GOAT2_NEW_THREAD_DRAFT_ID as ThreadId}
+          draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
+          envLocked={false}
+          effectiveEnvModeOverride="worktree"
+          startFromOrigin={draft.workspace.startFromOrigin}
+          onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
+          className="min-w-0 flex-initial"
+        /> : null}
+      </> : null : missingProject ? (
         <span role="status" className="text-sm text-muted-foreground">{t("newThread.projectDetailsUnavailable")}</span>
       ) : <div className="contents [&>[data-slot=composer-context-strip]]:contents [&>[data-slot=composer-context-strip]]:before:hidden"><BranchToolbar
         environmentId={GOAT2_ENVIRONMENT_ID}

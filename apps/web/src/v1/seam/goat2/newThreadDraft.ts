@@ -263,6 +263,20 @@ export function draftProjects(s: NewThreadDraftState = state): ReadonlyArray<Env
 export function useListedProjects(): ReadonlyArray<EnvironmentProject> {
   return useSyncExternalStore(subscribe, listedProjects, listedProjects);
 }
+export function projectMatchesActiveDraft(
+  activeProject: Pick<EnvironmentProject, "id" | "workspaceRoot" | "repositoryIdentity"> | null,
+  projects: ReadonlyArray<Pick<WireProject, "id" | "workspaceRoot" | "repositoryIdentity" | "archivedAt" | "deletedAt">>,
+): boolean {
+  if (!activeProject || activeProject.id === GOAT2_SCRATCH_PROJECT_ID) return true;
+  const carry: CarriedProject = {
+    repositoryKey: repositoryKeyOf(activeProject.repositoryIdentity),
+    folder: folderNameOf(activeProject.workspaceRoot),
+    envMode: "local",
+    startFromOrigin: false,
+    explicit: false,
+  };
+  return matchCarriedProject(carry, projects as ReadonlyArray<WireProject>) !== null;
+}
 export function setGoat2HostProjects(projects: ReadonlyArray<WireProject>, unavailable: string | null = null) {
   const changed = projects !== localProjects || unavailable !== localUnavailable;
   localProjects = projects; localUnavailable = unavailable;
@@ -289,8 +303,9 @@ export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey:
   const before = newThreadProject(state).id;
   // A project chosen by hand replaces the one a machine switch was carrying.
   carriedProject = null;
-  if (!state.machine || !keepMachine) writePersistedLastUsedProjectId(projectRef.projectId);
-  const next = { ...state, ...(!keepMachine && state.machine ? { machine: null, machineRevision: state.machineRevision + 1, hostProjects: localProjects, remoteProviders: null, worktreeProjectIds: [], projectsUnavailable: localUnavailable } : {}), projectId: projectRef.projectId, logicalProjectKey };
+  const keep = keepMachine || (state.machine !== null && projectRef.environmentId === state.machine.nodeId);
+  if (!state.machine || !keep) writePersistedLastUsedProjectId(projectRef.projectId);
+  const next = { ...state, ...(!keep && state.machine ? { machine: null, machineRevision: state.machineRevision + 1, hostProjects: localProjects, remoteProviders: null, worktreeProjectIds: [], projectsUnavailable: localUnavailable } : {}), projectId: projectRef.projectId, logicalProjectKey };
   const after = newThreadProject(next);
   if (after.id === before && next.machine?.nodeId === state.machine?.nodeId) {
     set(next);
@@ -358,7 +373,8 @@ export function newThreadProject(s: NewThreadDraftState = state): EnvironmentPro
     if (restored) return restored;
   }
   const newest = projects.filter((p) => p.id !== GOAT2_SCRATCH_PROJECT_ID).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-  return newest ?? GOAT2_SCRATCH_PROJECT;
+  const scratch = projects.find((p) => p.id === GOAT2_SCRATCH_PROJECT_ID) ?? GOAT2_SCRATCH_PROJECT;
+  return newest ?? scratch;
 }
 export function localNewThreadProject(): EnvironmentProject {
   return state.machine ? newThreadProject({ ...state, machine: null, hostProjects: localProjects, projectId: localDraftTarget?.projectId ?? null }) : newThreadProject();

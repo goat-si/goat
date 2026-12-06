@@ -5307,6 +5307,7 @@
   "newThread.machine.projectsLoading": "Cargando proyectos…",
   "newThread.machine.noProjects": "Sin proyectos",
   "newThread.machine.moreProjects": "+{count} más",
+  "newThread.machine.startsWithoutProject": "Empieza sin {project}",
   "sidebar.topBar.toggleSidebar": "Mostrar u ocultar barra lateral",
   "sidebar.topBar.toggleMainSidebar": "Mostrar u ocultar la barra lateral principal",
   "sidebar.topBar.toggleMainSidebarTooltip": "Mostrar u ocultar la barra lateral principal (⌘B)",
