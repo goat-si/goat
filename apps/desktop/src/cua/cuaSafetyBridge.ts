@@ -73,6 +73,7 @@ export interface CuaSafetyBridge {
   reconcileIdleState(): boolean;
   updateHost(target: CuaHostTarget | null): void;
   invalidateReadiness(): Promise<void>;
+  emergencyStop(reason?: string): Promise<boolean>;
   checkPermissionGrant(permission: "accessibility" | "screen-recording"): Promise<boolean>;
   snapshot(): {
     readonly activity: CuaActivityState;
@@ -276,8 +277,8 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     target: CuaHostTarget,
     path: string,
     body?: Record<string, unknown>,
-  ): Promise<void> => {
-    if (disposed) return;
+  ): Promise<boolean> => {
+    if (disposed) return false;
     try {
       const headers: Record<string, string> = { Authorization: `Bearer ${target.token}` };
       const init: RequestInit = { method: "POST", headers };
@@ -286,9 +287,14 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
         init.body = JSON.stringify(body);
       }
       const res = await fetchFn(`http://127.0.0.1:${target.port}${path}`, init);
-      if (!res.ok) log(`cua-safety: POST ${path} returned ${res.status}`);
+      if (!res.ok) {
+        log(`cua-safety: POST ${path} returned ${res.status}`);
+        return false;
+      }
+      return true;
     } catch (error) {
       if (!disposed) log(`cua-safety: POST ${path} failed: ${String(error)}`);
+      return false;
     }
   };
 
@@ -657,8 +663,23 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       );
     },
 
-    invalidateReadiness(): Promise<void> {
-      return host === null ? Promise.resolve() : postTo(host, "/lifecycle/cua/invalidate-readiness");
+    async invalidateReadiness(): Promise<void> {
+      if (host !== null) await postTo(host, "/lifecycle/cua/invalidate-readiness");
+    },
+
+    /** B-F13: Direct HTTP emergency stop via /lifecycle/cua/emergency-stop (no redundant WS feed). */
+    async emergencyStop(reason = EMERGENCY_STOP_REASON): Promise<boolean> {
+      const target = host;
+      if (disposed || target === null) return false;
+      const ok = await postTo(target, "/lifecycle/cua/emergency-stop", { reason });
+      if (ok) {
+        unregisterEscape();
+        setActivity({ ...activity, active: false, emergencyStopped: true });
+        sessionLockGuard.setWatching(false);
+        deps.powerGuard.set(POWER_HOLD_KEY, null, POWER_HOLD_OWNER);
+        updateCapability(false);
+      }
+      return ok;
     },
 
     async checkPermissionGrant(permission: "accessibility" | "screen-recording"): Promise<boolean> {

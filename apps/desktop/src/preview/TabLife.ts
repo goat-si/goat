@@ -15,6 +15,7 @@ import { createManagedPopupRegistry, createPreviewPopupLifecycle, previewWindowO
 import type { DesktopPreviewNavStatus, DesktopPreviewOpenLinkEvent, DesktopPreviewTabDefaults, DesktopPreviewTabState, PreviewAutomationLoadError } from "./previewContracts.ts";
 import * as PreviewNavigation from "./previewNavigation.ts";
 import { deadlineClock, DispatchExpiredError } from "./automation/AutomationPort.ts";
+import { attachAgentRedirectEgressGuard } from "./automation/egressGuard.ts";
 import type { PreviewPort } from "./previewPort.ts";
 import { normalizePreviewUrl } from "./previewUrl.ts";
 import { DEFAULT_ZOOM_FACTOR, normalizeZoomFactor, nextZoomLevel, ZOOM_EPSILON } from "./previewZoom.ts";
@@ -108,6 +109,7 @@ export const createTabLife = (deps: {
   readonly createManagedPopupHost?: PreviewPopupLifecycleOptions["createManagedHost"];
   readonly isAgentTab?: (tabId: string) => boolean;
   readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
+  readonly onGuestPromptReset?: (webContentsId: number) => void;
 }) => {
   const { port, store, control, input } = deps;
   const popupRegistry = deps.popupRegistry ?? createManagedPopupRegistry();
@@ -782,6 +784,7 @@ export const createTabLife = (deps: {
       return;
     }
     jsDialogs.install(wc, { isAgentOrBackground: () => { const id = store.tabIdForWebContents(webContentsId); return id !== null ? isAgentOrBackgroundFor(id, wc) : false; }, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
+    attachAgentRedirectEgressGuard(wc, () => { const id = store.tabIdForWebContents(webContentsId); return id !== null && deps.isAgentTab?.(id) === true; }, (_u, reason) => port.log(`Blocked agent redirect/navigation egress. webContentsId=${webContentsId} reason=${reason}`));
     trackEphemeralGuest(session, webContentsId);
     try { if (typeof wc.setBackgroundThrottling === "function") wc.setBackgroundThrottling(true); } catch { /* destroyed guest */ }
     ensurePaintWatch(wc);
@@ -810,7 +813,7 @@ export const createTabLife = (deps: {
     downloadListeners.set(webContentsId, { session, listener: willDownload });
     session.on("will-download", willDownload);
     wc.on("did-start-navigation", (event) => {
-      if (event.isMainFrame && !event.isSameDocument) guestLoadFailures.delete(webContentsId);
+      if (event.isMainFrame && !event.isSameDocument) { guestLoadFailures.delete(webContentsId); deps.onGuestPromptReset?.(webContentsId); }
     });
     wc.on("did-fail-load", (_event, code, description, validatedUrl, isMainFrame) => {
       if (code === -3 || !isMainFrame) return;
@@ -822,6 +825,7 @@ export const createTabLife = (deps: {
       finally {
         try { disposePaintWatch(webContentsId); } catch { /* destroyed */ }
         guestLoadFailures.delete(webContentsId);
+        deps.onGuestPromptReset?.(webContentsId);
         const tabId = store.tabIdForWebContents(webContentsId);
         if (tabId) void detachDestroyedWebContents(tabId, webContentsId).catch(() => undefined);
         try { void Promise.resolve(control.detachControlSession(webContentsId)).catch(() => undefined); } catch { /* destroyed */ }

@@ -68,6 +68,7 @@ export const createPreviewManager = (
     readonly artifacts?: PreviewArtifactPort;
     readonly backgroundThrottling?: BackgroundThrottlingController;
     readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
+    readonly onGuestPromptReset?: (webContentsId: number) => void;
   },
 ) => {
   let currentMainWindow: Electron.BrowserWindow | undefined;
@@ -100,6 +101,7 @@ export const createPreviewManager = (
     mainWindow: () => currentMainWindow,
     isAgentTab: (tabId) => automation.isAgentTab(tabId),
     ...(options?.onPersonDialog ? { onPersonDialog: options.onPersonDialog } : {}),
+    ...(options?.onGuestPromptReset ? { onGuestPromptReset: options.onGuestPromptReset } : {}),
   });
   const annotation = createAnnotationCapture({
     port,
@@ -218,6 +220,7 @@ export const createPreviewManager = (
     };
   });
   const automation = createAutomationPorts({
+    egress: { dnsCheck: true },
     tabs: {
       state: (tabId) => {
         const stored = store.get().get(tabId);

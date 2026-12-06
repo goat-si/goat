@@ -92,6 +92,59 @@ export function isHumanTakeoverActive(page: PageLike): boolean {
   return takeoverByPage.get(page)?.active === true;
 }
 
+const LIVE_FRAME_MIN_WIDTH = 16;
+const LIVE_FRAME_MAX_WIDTH = 960;
+const LIVE_FRAME_DEFAULT_QUALITY = 70;
+const LIVE_FRAME_MAX_BYTES = 256 * 1024;
+
+export async function executeLiveFrameCapture(input: {
+  readonly page: PageLike;
+  readonly request: Readonly<Record<string, unknown>>;
+  readonly timeoutMs: number;
+  readonly isSecretFenced: boolean;
+  readonly fitsValueBudget: (value: unknown) => boolean;
+  readonly isRedactionError: (err: unknown) => boolean;
+}): Promise<ScreenTabOutcome> {
+  const { page, request, timeoutMs, isSecretFenced, fitsValueBudget, isRedactionError } = input;
+  const maxWidth = request["maxWidth"];
+  const quality = request["quality"];
+  const allowHumanOwner = request["allowHumanOwner"];
+  if (
+    (maxWidth !== undefined && (typeof maxWidth !== "number" || !Number.isSafeInteger(maxWidth) || maxWidth < LIVE_FRAME_MIN_WIDTH || maxWidth > LIVE_FRAME_MAX_WIDTH)) ||
+    (quality !== undefined && (typeof quality !== "number" || !Number.isSafeInteger(quality) || quality < 1 || quality > 100)) ||
+    (allowHumanOwner !== undefined && typeof allowHumanOwner !== "boolean")
+  ) {
+    return { kind: "refused", reason: "params_not_allowed" };
+  }
+  if (typeof page.screenshotLiveFrame !== "function") return { kind: "refused", reason: "unsupported_op" };
+  if (isSecretFenced) return { kind: "refused", reason: "redaction_refused" };
+  try {
+    const capturedAt = Date.now();
+    const captured = await page.screenshotLiveFrame(timeoutMs, {
+      maxWidth: typeof maxWidth === "number" ? maxWidth : LIVE_FRAME_MAX_WIDTH,
+      quality: typeof quality === "number" ? quality : LIVE_FRAME_DEFAULT_QUALITY,
+      maxBytes: LIVE_FRAME_MAX_BYTES,
+    });
+    if (captured.jpeg.byteLength < 2 || captured.jpeg[0] !== 0xff || captured.jpeg[1] !== 0xd8) {
+      return { kind: "refused", reason: "unavailable" };
+    }
+    if (captured.jpeg.byteLength > LIVE_FRAME_MAX_BYTES) return { kind: "refused", reason: "image_too_large" };
+    const vp = page.viewportSize();
+    const value = {
+      mimeType: "image/jpeg",
+      base64: captured.jpeg.toString("base64"),
+      width: captured.width,
+      height: captured.height,
+      viewportWidth: vp.width,
+      viewportHeight: vp.height,
+      capturedAt,
+    };
+    return fitsValueBudget(value) ? { kind: "ok", value } : { kind: "refused", reason: "image_too_large" };
+  } catch (err) {
+    return { kind: "refused", reason: isRedactionError(err) ? "redaction_refused" : "unavailable" };
+  }
+}
+
 /** Editing command mapping (GOAT 1 `ServerBrowserViewerInput.ts:30-49`). */
 export function editingCommand(key: string, modifiers: number): { readonly commands: ReadonlyArray<string> } | null {
   const modifier = modifiers & 0b0111;

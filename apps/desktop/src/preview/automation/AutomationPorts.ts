@@ -29,6 +29,7 @@ import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { createAutomationPopupActions } from "./AutomationPopupBridge.ts";
+import { checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
 import {
   admitLeaseCall,
   AUTOMATION_PORT_VERSION,
@@ -223,6 +224,7 @@ export function createAutomationPorts(deps: {
   readonly openWaitMs?: number;
   /** Bounded wait after guest attach for the initial navigation to commit before settling openAgentTab (DF-804). */
   readonly openCommitWaitMs?: number;
+  readonly egress?: AgentEgressOptions;
 }) {
   const openWaitMs = deps.openWaitMs ?? 30_000;
   const openCommitWaitMs = Math.max(0, deps.openCommitWaitMs ?? 5_000);
@@ -517,15 +519,7 @@ export function createAutomationPorts(deps: {
         return threadLedger().settle(requestId, { kind: "unknown", requestId, ref, at: now(), reason: "lost_channel" });
       }
     };
-    /** The URL as the tab will load it, or a refusal (nothing sent). */
-    const checkUrl = (url: string): AutomationRefusal | null => {
-      try {
-        normalizePreviewUrl(url);
-        return null;
-      } catch {
-        return refusal("params_not_allowed", "The URL is not one the browser opens.");
-      }
-    };
+    const needsDnsCheck = deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined;
     const notYet = (what: string) => refusal("method_not_allowed", `${what} is not available on this desktop build yet.`);
     const liveControl = createAutomationLiveControl({
       threadKey,
@@ -563,8 +557,9 @@ export function createAutomationPorts(deps: {
       async openAgentTab({ requestId, url, deadlineAt }) {
         if (disposed || destroyed) return refusal("disconnected", "This automation port was disposed.");
         if (relayDeadlinePassed(requestId, deadlineAt)) return refusal("expired", "The deadline passed before the browser acted.");
-        const badUrl = checkUrl(url);
-        if (badUrl) return badUrl;
+        const checkedUrl = checkAgentUrlSync(url, deps.egress);
+        if ("kind" in checkedUrl) return checkedUrl;
+        if (needsDnsCheck) { const dnsBad = await checkAgentUrlDns(checkedUrl.normalized, deps.egress); if (dnsBad) return dnsBad; }
         const reservation = threadLedger().reserveOpen(requestId, url);
         if (reservation.kind === "refused") return reservation.receipt;
         if (reservation.kind === "unknown") return reservation.receipt;
@@ -657,8 +652,9 @@ export function createAutomationPorts(deps: {
       async navigate(requestId, ref, url, options) {
         const checked = live(ref);
         if ("kind" in checked) return checked;
-        const badUrl = checkUrl(url);
-        if (badUrl) return badUrl;
+        const checkedUrl = checkAgentUrlSync(url, deps.egress);
+        if ("kind" in checkedUrl) return checkedUrl;
+        if (needsDnsCheck) { const dnsBad = await checkAgentUrlDns(checkedUrl.normalized, deps.egress); if (dnsBad) return dnsBad; }
         const deadlineAt = options?.deadlineAt;
         return effect(
           requestId,

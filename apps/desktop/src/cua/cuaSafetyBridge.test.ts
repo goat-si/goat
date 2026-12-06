@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { DesktopPowerGuard } from "../app/DesktopPowerGuard.ts";
 import {
@@ -882,6 +883,73 @@ describe("cuaSafetyBridge", () => {
         body: undefined,
       },
     ]);
+
+    bridge.dispose();
+  });
+
+  it("B-F13: emergencyStop routes tray stop via HTTP /lifecycle/cua/emergency-stop and main.ts no longer constructs ComputerUseHostFeed", async () => {
+    const powerMonitor = makeFakePowerMonitor();
+    const globalShortcut = makeFakeGlobalShortcut();
+    const { guard } = makeFakePowerGuard();
+    const ndjson = makeControllableNdjsonStream();
+    const posts: Array<{ path: string; auth: string | null; body: unknown }> = [];
+    let stopStatus = 200;
+
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      const headers = new Headers(init?.headers);
+      if (url.pathname === "/lifecycle/cua/events") {
+        return new Response(ndjson.stream, { status: 200 });
+      }
+      posts.push({
+        path: url.pathname,
+        auth: headers.get("authorization"),
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      return new Response(JSON.stringify({ ok: stopStatus < 300 }), { status: stopStatus });
+    };
+
+    const bridge = createCuaSafetyBridge({
+      powerMonitor,
+      globalShortcut,
+      powerGuard: guard,
+      fetch: fakeFetch,
+      platform: "darwin",
+    });
+
+    // No host -> returns false without throwing.
+    assert.equal(await bridge.emergencyStop("Stopped from desktop tray"), false);
+
+    bridge.updateHost({ port: 3873, token: "tok-tray" });
+    await flushMicrotasks();
+    posts.length = 0;
+
+    ndjson.pushState({ active: true, emergencyStopped: false, sessionLocked: false, escapeTapAvailable: false });
+    await flushMicrotasks();
+    assert.equal(bridge.snapshot().escapeRegistered, true);
+    assert.equal(guard.activeMode(), "prevent-display-sleep");
+
+    // 200 OK -> posts /lifecycle/cua/emergency-stop and clears local guards.
+    assert.equal(await bridge.emergencyStop("Stopped from desktop tray"), true);
+    assert.deepEqual(posts, [
+      {
+        path: "/lifecycle/cua/emergency-stop",
+        auth: "Bearer tok-tray",
+        body: { reason: "Stopped from desktop tray" },
+      },
+    ]);
+    assert.equal(bridge.snapshot().activity.emergencyStopped, true);
+    assert.equal(bridge.snapshot().escapeRegistered, false);
+    assert.equal(guard.activeMode(), null);
+
+    // Non-2xx returns false so caller can fall back cleanly.
+    stopStatus = 503;
+    assert.equal(await bridge.emergencyStop("Stopped from desktop tray"), false);
+
+    // Regression: main.ts must not instantiate redundant ComputerUseHostFeed WS.
+    const mainSource = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
+    assert.equal(mainSource.includes("new ComputerUseHostFeed"), false, "main.ts must not construct ComputerUseHostFeed");
+    assert.equal(mainSource.includes("cuaSafetyBridge.emergencyStop"), true, "main.ts must route tray stop via cuaSafetyBridge");
 
     bridge.dispose();
   });

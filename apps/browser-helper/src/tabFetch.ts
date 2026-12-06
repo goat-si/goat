@@ -70,6 +70,7 @@ export interface TabFetchContext {
   readonly allowLoopbackEgress: boolean;
   readonly remainingMs: () => number;
   readonly fitsValueBudget: (value: unknown) => boolean;
+  readonly extraSecrets?: ReadonlyArray<string>;
 }
 
 export async function executeTabFetch(
@@ -169,7 +170,15 @@ export async function executeTabFetch(
   }
   const rec = val as Record<string, unknown>;
   const dynamicSecrets = (await ctx.page.collectDynamicSecrets?.().catch(() => undefined)) ?? undefined;
-  const dynamicRedactor = dynamicSecrets ? createDynamicSecretRedactor(dynamicSecrets) : undefined;
+  const extraSecrets = ctx.extraSecrets ?? [];
+  const mergedSnapshot =
+    dynamicSecrets || extraSecrets.length > 0
+      ? {
+          cookies: dynamicSecrets?.cookies ?? [],
+          sensitiveValues: [...(dynamicSecrets?.sensitiveValues ?? []), ...extraSecrets],
+        }
+      : undefined;
+  const dynamicRedactor = mergedSnapshot ? createDynamicSecretRedactor(mergedSnapshot) : undefined;
   const scrubText = (s: string): string => redactText(s, dynamicRedactor);
   const scrubUrl = (s: string): string => redactUrl(s, dynamicRedactor);
 

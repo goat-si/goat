@@ -62,6 +62,7 @@ export interface PageLike {
   onRequestFailed(handler: (info: PageRequestFailedInfo) => void): void;
   onDialog(handler: (dialog: PageDialogHandle) => void): void;
   onMainFrameNavigated(handler: (url: string) => void): void;
+  onDocumentReplaced?(handler: () => void): void;
   onClose(handler: () => void): void;
 
   collectObservationDraft(input: {
@@ -508,6 +509,10 @@ function wrapPlaywrightPage(
           handler(frame.url());
         }
       });
+    },
+    onDocumentReplaced(handler) {
+      // domcontentloaded fires strictly on cross-document loads/reloads, never on #hash or pushState.
+      page.on("domcontentloaded", handler);
     },
     onClose(handler) {
       page.on("close", handler);

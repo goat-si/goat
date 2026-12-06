@@ -595,6 +595,7 @@ describe("TabManager", () => {
     });
     expect(typeRes.outcome).toEqual({ kind: "unknown", reason: "lost_channel" });
     page.mouseClickHook = null;
+    await manager.handleTabRequest({ id: "p1-obs-1", threadKey: "env:t1", request: { op: "observe", tabRef } });
 
     // click: deadline expires after scrollIntoView (getElementCenterByBackendId) -> unknown/lost_channel
     page.getElementCenterHook = () => {
@@ -608,6 +609,7 @@ describe("TabManager", () => {
     });
     expect(clickRes.outcome).toEqual({ kind: "unknown", reason: "lost_channel" });
     page.getElementCenterHook = null;
+    await manager.handleTabRequest({ id: "p1-obs-2", threadKey: "env:t1", request: { op: "observe", tabRef } });
 
     // evaluate: passes full remaining budget (> 5s) and timeout returns unknown/lost_channel
     let observedEvalTimeout = 0;
@@ -624,6 +626,7 @@ describe("TabManager", () => {
     expect(observedEvalTimeout).toBe(12_000);
     expect(evalTimeoutRes.outcome).toEqual({ kind: "unknown", reason: "lost_channel" });
     page.evaluateHook = null;
+    await manager.handleTabRequest({ id: "p1-obs-3", threadKey: "env:t1", request: { op: "observe", tabRef } });
 
     // history: same-document pushState updates history; goBack returning false + URL change succeeds;
     // goBack returning false with unchanged URL returns unknown/lost_channel (never refused)

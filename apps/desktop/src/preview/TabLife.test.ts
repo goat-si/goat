@@ -559,3 +559,37 @@ it("prepareWebview returns cleanly when guest WebContents is already destroyed b
   });
   await assert.doesNotReject(() => manager.prepareWebview(guest.webContents as never));
 });
+
+it("#602 polish: onGuestPromptReset fires on main-frame cross-doc navigation and guest destroy (never same-document)", async () => {
+  const { createTabLife, createTabStore } = await import("./TabLife.ts");
+  const { makeTestPort } = await import("../test-fixtures/previewTestkit.ts");
+  const kit = makeTestPort();
+  const store = createTabStore(kit.port);
+  const resetCalls: number[] = [];
+  const life = createTabLife({
+    port: kit.port,
+    store,
+    control: {
+      ensureControlSession: async () => {},
+      detachControlSession: async () => {},
+    } as never,
+    input: { attach: () => () => {} } as never,
+    screencast: {
+      keepFrameCaptureWebContentsUnthrottled: async () => {},
+      restoreRecordingCursor: async () => {},
+      withIdleSession: async (_id: string, run: (s: never) => Promise<unknown>) => run({} as never),
+    } as never,
+    mainWindow: () => undefined,
+    onGuestPromptReset: (webContentsId) => resetCalls.push(webContentsId),
+  });
+  const guest = makeListenedWebContents(215);
+  kit.setFromId((id) => (id === 215 ? guest.webContents : undefined));
+  await life.prepareWebview(guest.webContents as never);
+  (guest.listeners.get("did-start-navigation") as ((ev: { isMainFrame: boolean; isSameDocument: boolean }) => void) | undefined)?.({ isMainFrame: true, isSameDocument: true });
+  (guest.listeners.get("did-start-navigation") as ((ev: { isMainFrame: boolean; isSameDocument: boolean }) => void) | undefined)?.({ isMainFrame: false, isSameDocument: false });
+  assert.deepEqual(resetCalls, []);
+  (guest.listeners.get("did-start-navigation") as ((ev: { isMainFrame: boolean; isSameDocument: boolean }) => void) | undefined)?.({ isMainFrame: true, isSameDocument: false });
+  assert.deepEqual(resetCalls, [215]);
+  guest.listeners.get("destroyed")?.();
+  assert.deepEqual(resetCalls, [215, 215]);
+});

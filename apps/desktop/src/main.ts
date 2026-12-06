@@ -15,11 +15,6 @@ import {
   openSystemSettings,
 } from "./permissions/systemSettings.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
-import {
-  activateDesktopApp,
-  ComputerUseHostFeed,
-  type ComputerUseHostTarget,
-} from "./cua/ComputerUseHostFeed.ts";
 // GOAT 2 Electron shell (docs/structure/10_processes.md): main owns windows only. It attaches to this
 // machine's running goat2-host (host.json, one server per machine: PRD /lifecycle) or starts one as
 // a separate process group, restarts it on crash, and ends it with its whole group on quit when the
@@ -307,6 +302,7 @@ const previewManager = createPreviewManager(
   },
   {
     backgroundThrottling,
+    onGuestPromptReset: (webContentsId) => promptBridge.cancelForWebContents(webContentsId),
     onPersonDialog: ({ webContentsId, tabId, dialog: info, answer }) => {
       if (info.type === "prompt") {
         // B-P0-2: Route user-owned window.prompt() to the renderer input dialog bridge;
@@ -366,30 +362,6 @@ const screenRelay = createScreenRelay({
   machine: hostname(),
   log,
 });
-const cuaHostFeed = new ComputerUseHostFeed({
-  connect: connectRelayWebSocket,
-  onState: () => {},
-  focusTargetApp: (appName) =>
-    activateDesktopApp(appName, { platform: process.platform, env: process.env, log }),
-  focusBrowserTab: (target) => {
-    if (target.threadId) {
-      pickTrayAction({
-        kind: "open-thread",
-        threadId: target.threadId,
-        ...(target.tabId ? { tabId: target.tabId } : {}),
-      });
-    } else {
-      activateTrayWindow();
-    }
-  },
-  log,
-});
-
-function cuaHostTarget(state: HostState): ComputerUseHostTarget | null {
-  const wsUrl = state.announce?.wsUrl;
-  if (!hostReady(state) || !wsUrl || !state.token) return null;
-  return { wsUrl, token: state.token };
-}
 /** The relay credential read for one server start (host.json is read once per start, not per state change). */
 let relayCredential: { readonly start: string; readonly credential: string | null } | null = null;
 /**
@@ -547,7 +519,6 @@ const supervisor = new HostSupervisor({
         ? { port: state.announce?.port ?? HOST_PORT, token: state.token }
         : null,
     );
-    cuaHostFeed.updateTarget(cuaHostTarget(state));
     runningWorkAdapterRef?.notifyHostStateChange();
   },
 });
@@ -703,7 +674,6 @@ const trayPicks = createTrayPicks<TrayAction, TrayRenderer>(IPC_CHANNELS.TRAY_AC
       ...fallbackMenu,
       computerUse: decorateTrayComputerUse(fallbackMenu.computerUse ?? null),
     });
-    cuaHostFeed.updateTrayHint(fallbackMenu.computerUse ?? null);
     return;
   }
   const decorated = decorateTrayComputerUse(lastActiveTrayComputerUse);
@@ -713,7 +683,6 @@ const trayPicks = createTrayPicks<TrayAction, TrayRenderer>(IPC_CHANNELS.TRAY_AC
     recentThreads: [],
     ...(decorated ? { computerUse: decorated } : {}),
   });
-  cuaHostFeed.updateTrayHint(lastActiveTrayComputerUse);
 });
 const trayRenderers = new WeakMap<Electron.WebContents, { isDestroyed(): boolean; send(channel: string, action: TrayAction): void }>();
 let desktopTray: ReturnType<typeof installDesktopTray> | undefined;
@@ -770,12 +739,18 @@ ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
     ...menu,
     computerUse: decorateTrayComputerUse(menu.computerUse ?? null),
   });
-  cuaHostFeed.updateTrayHint(menu.computerUse ?? null);
 });
 
 async function stopAllComputerUseFromMain(): Promise<StopComputerUseOutcome> {
-  const target = resolveHostEmergencyStopTarget(supervisor.state, () => readHostRecord(DATA_DIR));
-  const outcome = await stopComputerUseOnHost({ target, log });
+  // B-F13: Route tray emergency stop through cuaSafetyBridge HTTP (/lifecycle/cua/emergency-stop)
+  // first; fall back to direct host WS stop only if the bridge has no attached host.
+  const bridgeStopped = await cuaSafetyBridge.emergencyStop("Stopped from desktop tray");
+  const outcome: StopComputerUseOutcome = bridgeStopped
+    ? { ok: true }
+    : await stopComputerUseOnHost({
+        target: resolveHostEmergencyStopTarget(supervisor.state, () => readHostRecord(DATA_DIR)),
+        log,
+      });
   if (outcome.ok) {
     lastActiveTrayComputerUse = null;
     if (liveAppWindows().length === 0) {
@@ -1715,9 +1690,8 @@ if (!app.requestSingleInstanceLock()) {
           if (liveAppWindows().length > 0) {
             pickTrayAction({ kind: 'stop-all-computer-use' });
           } else {
-            void cuaHostFeed.stopAll('Stopped from desktop tray').then((ok) => {
-              if (ok) {
-                lastActiveTrayComputerUse = null;
+            void stopAllComputerUseFromMain().then((outcome) => {
+              if (outcome.ok) {
                 desktopTray?.updateComputerUse(null);
               } else {
                 pickTrayAction({ kind: 'stop-all-computer-use' });
@@ -1882,7 +1856,6 @@ app.on("will-quit", (event) => {
   browserDownloads.dispose();
   macSnapShotIpc.dispose();
   localPreviewProtocol.revokeAll();
-  cuaHostFeed.stop();
   if (previewClosedForQuit) {
     desktopUpdaterBackend.dispose();
     return;

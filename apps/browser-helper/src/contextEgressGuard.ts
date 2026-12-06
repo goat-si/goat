@@ -193,7 +193,8 @@ export async function createGuardedPlaywrightContext(
   const pagesWithLoopbackHistory = new WeakSet<Page>();
   const authorizedLoopbackPorts = new Set<number>();
   let inFlightLoopbackNavs = 0;
-  let pendingHelperNewPages = 0;
+  const helperCreatedPages = new WeakSet<Page>();
+  const inFlightHelperPages = new Set<Promise<void>>();
   let context: BrowserContext | null = null;
 
   const hasAuthorizedLoopbackInContext = (): boolean => {
@@ -518,14 +519,16 @@ export async function createGuardedPlaywrightContext(
   };
 
   // Automatically guard page-created popups (window.open / target="_blank"); closes popup on failure.
-  // Helper-created pages go through createHelperPage() so only page-initiated popups fire onPopupPage.
+  // Distinguishes helper-created pages via exact object identity + opener() check (no counter race).
   activeContext.on("page", (popup) => {
-    if (pendingHelperNewPages > 0) {
-      pendingHelperNewPages -= 1;
-      void attachPageGuard(popup, false);
-      return;
-    }
-    void attachPageGuard(popup, true).then(() => {
+    const guardPromise = attachPageGuard(popup, true);
+    void (async () => {
+      const opener = typeof popup.opener === "function" ? await popup.opener().catch(() => null) : null;
+      if (opener === null && inFlightHelperPages.size > 0) {
+        await Promise.all([...inFlightHelperPages]);
+      }
+      if (helperCreatedPages.has(popup)) return;
+      await guardPromise;
       if (!guardClosed && !popup.isClosed()) {
         try {
           onPopupPage?.(popup);
@@ -533,20 +536,25 @@ export async function createGuardedPlaywrightContext(
           // Popup observer failure must never leave guard listeners broken.
         }
       }
-    });
+    })();
   });
 
   return {
     context: activeContext,
     agentNavPages,
     async createHelperPage() {
-      pendingHelperNewPages += 1;
+      let settled: () => void = () => undefined;
+      const inflight = new Promise<void>((resolve) => {
+        settled = resolve;
+      });
+      inFlightHelperPages.add(inflight);
       let page: Page;
       try {
         page = await activeContext.newPage();
-      } catch (err) {
-        pendingHelperNewPages = Math.max(0, pendingHelperNewPages - 1);
-        throw err;
+        helperCreatedPages.add(page);
+      } finally {
+        inFlightHelperPages.delete(inflight);
+        settled();
       }
       await attachPageGuard(page, false);
       return page;

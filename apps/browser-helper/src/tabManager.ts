@@ -29,6 +29,7 @@ import {
 } from "./pageAdapter.ts";
 import { isHumanTakeoverActive } from "./liveControl.ts";
 import { ThreadReceiptLedger } from "./receiptLedger.ts";
+import { TabGuardStore } from "./tabGuards.ts";
 import {
   EFFECTING_OPS,
   KNOWN_OPS,
@@ -168,6 +169,7 @@ export class TabManager {
   private readonly contexts = new Map<string, BrowserContextLike>();
   private readonly pendingContexts = new Map<string, Promise<BrowserContextLike>>();
   private readonly tabs = new Map<string, ManagedTab>();
+  private readonly guards = new TabGuardStore();
   private readonly closedTabs = new Map<string, { readonly threadKey: string; readonly generation: number }>();
   private readonly receiptLedger = new ThreadReceiptLedger();
   private pendingOpensTotal = 0;
@@ -598,6 +600,7 @@ export class TabManager {
     this.contexts.clear();
     this.pendingContexts.clear();
     this.receiptLedger.retireAllContexts();
+    this.guards.clearAll();
     cleanupAllUploadStaging();
   }
   private async ensureContext(browser: BrowserLike, threadKey: string): Promise<BrowserContextLike> {
@@ -711,6 +714,7 @@ export class TabManager {
       };
       this.wirePageEvents(tab);
       this.tabs.set(tabId, tab);
+      this.guards.registerTab(tabId, threadKey);
       tabCreated = true;
       releaseSlot();
     } finally {
@@ -803,6 +807,7 @@ export class TabManager {
         tab.historyIndex = tab.history.length - 1;
       }
     });
+    tab.page.onDocumentReplaced?.(() => { this.guards.onDocumentReplaced(tab.tabId, { forceCrossDoc: true }); });
     tab.page.onClose(() => {
       if (!tab.closed) {
         void this.closeTabInternal(tab).then(() => {
@@ -816,6 +821,7 @@ export class TabManager {
     tab.closed = true;
     cleanupTabUploadStaging(tab.tabId);
     this.tabs.delete(tab.tabId);
+    this.guards.deleteTab(tab.tabId);
     this.rememberClosedTab(tab.tabId, tab.threadKey, tab.generation);
     const dialog = tab.pendingDialog;
     tab.pendingDialog = null;
@@ -833,7 +839,7 @@ export class TabManager {
         await ctx.close().catch(() => undefined);
       }
       if (!this.contexts.has(threadKey) && !this.pendingContexts.has(threadKey)) {
-        this.receiptLedger.retireContext(threadKey);
+        this.receiptLedger.retireContext(threadKey); this.guards.clearThread(threadKey);
       }
     }
   }
@@ -851,6 +857,7 @@ export class TabManager {
     this.contexts.clear();
     this.pendingContexts.clear();
     this.receiptLedger.retireAllContexts();
+    this.guards.clearAll();
     cleanupAllUploadStaging();
     if (active) {
       await active.close().catch(() => undefined);
@@ -871,7 +878,7 @@ export class TabManager {
       loading: tab.navPhase === "loading",
       canGoBack: tab.historyIndex > 0,
       canGoForward: tab.historyIndex < tab.history.length - 1,
-      controller: "agent",
+      controller: isHumanTakeoverActive(tab.page) ? "human" : this.guards.controllerOf(tab.tabId),
       navPhase: tab.navPhase,
       surfaceGeneration: tab.surfaceGeneration,
       kept: tab.kept,
@@ -947,16 +954,16 @@ export class TabManager {
     };
     this.wirePageEvents(tab);
     this.tabs.set(tabId, tab);
+    this.guards.registerTab(tabId, threadKey);
     void page.title().then((title) => { if (!tab.closed && title) tab.lastTitle = title; }).catch(() => undefined);
   }
   private toLiveTabHandle(tab: ManagedTab): LiveTabHandle {
-    const wallNow = this.wallNow;
+    const { wallNow, guards, allowLoopbackEgress } = this;
     const buildSummary = () => this.buildSummary(tab);
-    const allowLoopbackEgress = this.allowLoopbackEgress;
     return {
       ref: { threadId: tab.threadKey, tabId: tab.tabId, generation: tab.generation },
-      page: tab.page,
-      allowLoopbackEgress,
+      page: tab.page, allowLoopbackEgress, guards,
+      bumpSurfaceGeneration() { tab.surfaceGeneration += 1; },
       get surfaceGeneration() { return tab.surfaceGeneration; },
       get navPhase() { return tab.navPhase; },
       get canGoBack() { return tab.historyIndex > 0; },
@@ -973,8 +980,7 @@ export class TabManager {
         if (title !== undefined) tab.lastTitle = title;
       },
       recordNavigation(url) {
-        tab.surfaceGeneration += 1; tab.history = tab.history.slice(0, tab.historyIndex + 1);
-        tab.history.push(url);
+        tab.surfaceGeneration += 1; tab.history = tab.history.slice(0, tab.historyIndex + 1); tab.history.push(url);
         if (tab.history.length > 512) tab.history.shift();
         tab.historyIndex = tab.history.length - 1;
       },
