@@ -1,5 +1,4 @@
-// Direct widget keyboard & text input for unfocused embedded <webview> guests (BD-207).
-// Ported from Orca (guest-key-event-plan.ts + guest-direct-key-input.ts) and GOAT 1 (GuestInput.ts:96-115,420-454):
+// Direct widget keyboard & text input for unfocused embedded <webview> guests (BD-207; GOAT 1 GuestInput.ts:96-115,420-454):
 // Root CDP Input.dispatchKeyEvent / Input.insertText follow window focus and are dropped on an
 // unfocused <webview>. Routing main/same-origin frame keys through webContents.sendInputEvent with
 // skipIfUnhandled: true (and rawKeyDown -> char("\r") -> keyUp for Enter) submits forms cleanly

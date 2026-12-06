@@ -469,6 +469,7 @@ export const createPreviewManager = (
     setZoomFactor: tabs.setZoomFactor,
     hardReload: tabs.hardReload,
     setAudioMuted: tabs.setAudioMuted,
+    setColorScheme: tabs.setColorScheme,
     setExplicitHumanTakeover: async (tabId: string, active: boolean): Promise<void> => {
       input.setExplicitHumanTakeover(tabId, active);
     },

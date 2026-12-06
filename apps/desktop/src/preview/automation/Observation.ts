@@ -43,7 +43,7 @@ export interface ObservedFrame {
   readonly name?: string;
   readonly id?: string;
   readonly bounds?: Rect;
-  /** Aside-style stitched frame alias (e.g. "f1") for observed safe cross-origin OOPIFs. */
+  /** Stitched frame alias (e.g. "f1") for observed safe cross-origin OOPIFs. */
   readonly frameAlias?: string;
   readonly omitted?: Extract<OmitReason, "cross_origin" | "unresolved">;
 }
@@ -80,7 +80,7 @@ export interface ObservedElement {
   readonly level?: number;
   readonly bounds?: Rect;
   readonly clip?: Rect;
-  /** Aside-style stitched OOPIF element ref (e.g. "f1e42"). */
+  /** Stitched OOPIF element ref (e.g. "f1e42"). */
   readonly stitchedRef?: string;
   readonly omitted?: OmitReason;
 }
@@ -686,7 +686,7 @@ export function logsSlots(logs: Logs): Slot[] {
 }
 
 // BD-201: Safe non-sensitive cross-origin OOPIF observation (GOAT 1 BrowserFrameSessionRegistry caps +
-// Aside f<n>e<m> stitching) with strict fail-closed exclusion of auth/payment/password-manager/fenced origins.
+// f<n>e<m> frame stitching) with strict fail-closed exclusion of auth/payment/password-manager/fenced origins.
 export const OOPIF_MIN_EDGE = 10;
 export const OOPIF_MAX_IFRAMES = 100;
 export const OOPIF_MAX_DEPTH = 5;

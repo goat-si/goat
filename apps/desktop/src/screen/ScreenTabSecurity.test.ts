@@ -141,6 +141,7 @@ test("R1-P1-1 & R2-P1-1: fillSecret fences evaluate/screenshot across fragment/2
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const loaderIds = new Map<string, string | null>();
   let evalCalls = 0;
+  let fetchCalls = 0;
   let captureCalls = 0;
   let lastCaptureOpts: { readonly filledSecrets?: ReadonlyArray<string> } | undefined;
   let nextTab = 0;
@@ -177,6 +178,10 @@ test("R1-P1-1 & R2-P1-1: fillSecret fences evaluate/screenshot across fragment/2
       evaluateExpression: async () => {
         evalCalls += 1;
         return { value: "eval-ok" };
+      },
+      fetchInTab: async (_id, url) => {
+        fetchCalls += 1;
+        return { kind: "ok", url, status: 200, ok: true, contentType: "text/plain", text: "fetched-ok", truncated: false };
       },
       captureRedactedPng: async (_id, opts) => {
         captureCalls += 1;
@@ -217,15 +222,24 @@ test("R1-P1-1 & R2-P1-1: fillSecret fences evaluate/screenshot across fragment/2
   assert.deepEqual(evalExfil, { kind: "refused", reason: "redaction_refused" });
   assert.equal(evalCalls, 0);
 
-  // Repro 2b: screenshot (capturePng) and capture() are REFUSED with redaction_refused, zero pixels captured!
+  // Repro 2b: screenshot (capturePng), capture(), and in-page fetch are REFUSED with redaction_refused!
   assert.deepEqual(
     await serveRequest(port, reqId(5), { op: "screenshot", tabRef: ref1 }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  assert.deepEqual(
+    await serveRequest(port, reqId(55), { op: "fetch", tabRef: ref1, url: "https://app.example.test/api" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  assert.deepEqual(
+    await serveRequest(port, reqId(56), { op: "fetch", tabRef: ref2, url: "https://app.example.test/api" }, 60_000, () => 0),
     { kind: "refused", reason: "redaction_refused" },
   );
   const captureBlocked = await port.capture(reqId(6), ref1);
   assert.equal(captureBlocked.receipt.kind, "refused");
   assert.equal(captureBlocked.receipt.reason, "redaction_refused");
   assert.equal(captureCalls, 0);
+  assert.equal(fetchCalls, 0);
 
   // Sibling tab on the same (threadKey, origin) is also fenced while ref1 holds its document!
   assert.deepEqual(
@@ -273,6 +287,10 @@ test("R1-P1-1 & R2-P1-1: fillSecret fences evaluate/screenshot across fragment/2
   const evalAfterNav = await serveRequest(port, reqId(8), { op: "evaluate", tabRef: ref1, expression: "1+1" }, 60_000, () => 0);
   assert.equal(evalAfterNav.kind, "ok");
   assert.equal(evalCalls, 1);
+
+  const fetchAfterNav = await serveRequest(port, reqId(88), { op: "fetch", tabRef: ref1, url: "https://app.example.test/api" }, 60_000, () => 0);
+  assert.equal(fetchAfterNav.kind, "ok");
+  assert.equal(fetchCalls, 1);
 
   // Screenshot after committed cross-doc navigation succeeds AND forwards filledSecrets for CaptureRedaction!
   const shotAfterNav = await serveRequest(port, reqId(9), { op: "screenshot", tabRef: ref1 }, 60_000, () => 0);

@@ -185,7 +185,7 @@ export async function createGuardedPlaywrightContext(
   options: {
     readonly viewport: { readonly width: number; readonly height: number };
     readonly allowLoopback: boolean;
-    readonly onPopupPage?: (popup: Page) => void;
+    readonly onPopupPage?: (popup: Page, opener?: Page | null) => void;
   },
 ): Promise<GuardedContextHandle> {
   const { allowLoopback, onPopupPage } = options;
@@ -531,7 +531,7 @@ export async function createGuardedPlaywrightContext(
       await guardPromise;
       if (!guardClosed && !popup.isClosed()) {
         try {
-          onPopupPage?.(popup);
+          onPopupPage?.(popup, opener);
         } catch {
           // Popup observer failure must never leave guard listeners broken.
         }

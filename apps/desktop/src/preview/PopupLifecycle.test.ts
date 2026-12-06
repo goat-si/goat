@@ -64,7 +64,7 @@ function makeFakeWebContents(id: number, initialUrl: string): FakeWebContents {
   return wc;
 }
 
-describe("BD-210: decideBrowserWindowOpenRequest (Paseo classifier)", () => {
+describe("BD-210: decideBrowserWindowOpenRequest (window-open classifier)", () => {
   it("classifies geometry/popup-feature requests and POST opens as popups", () => {
     assert.deepEqual(
       decideBrowserWindowOpenRequest({
@@ -142,7 +142,7 @@ describe("BD-210: decideBrowserWindowOpenRequest (Paseo classifier)", () => {
 });
 
 describe("BD-210: createPreviewPopupLifecycle managed adoption & orphan cleanup", () => {
-  it("uses Synara createWindow for agent/background tabs with show:false, preserves options.webContents, and registers with openerTabId", () => {
+  it("uses createWindow for agent/background tabs with show:false, preserves options.webContents, and registers with openerTabId", () => {
     const owner = makeFakeWebContents(10, "https://postcode.map.kakao.com/guide");
     const childWc = makeFakeWebContents(20, "https://postcode.map.daum.net/search");
     const registry = createManagedPopupRegistry();

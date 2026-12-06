@@ -130,7 +130,7 @@ export interface PageLike {
 
 export interface BrowserContextLike {
   newPage(): Promise<PageLike>;
-  onPopup?(handler: (popup: PageLike) => void): void;
+  onPopup?(handler: (popup: PageLike, opener?: PageLike | null) => void): void;
   close(): Promise<void>;
 }
 
@@ -870,12 +870,15 @@ function wrapPlaywrightPage(
 function wrapPlaywrightContext(
   guarded: GuardedContextHandle,
   viewport: { readonly width: number; readonly height: number },
-  popupHandlers: Set<(popup: PageLike) => void>,
+  popupHandlers: Set<(popup: PageLike, opener?: PageLike | null) => void>,
+  wrappedPages: WeakMap<Page, PageLike>,
 ): BrowserContextLike {
   return {
     async newPage() {
       const page = await guarded.createHelperPage();
-      return wrapPlaywrightPage(page, guarded.context, viewport, guarded);
+      const wrapped = wrapPlaywrightPage(page, guarded.context, viewport, guarded);
+      wrappedPages.set(page, wrapped);
+      return wrapped;
     },
     onPopup(handler) {
       popupHandlers.add(handler);
@@ -891,17 +894,20 @@ function wrapPlaywrightBrowser(browser: Browser): BrowserLike {
   return {
     async newContext(options) {
       const allowLoopback = options.allowLoopbackEgress ?? true;
-      const popupHandlers = new Set<(popup: PageLike) => void>();
+      const popupHandlers = new Set<(popup: PageLike, opener?: PageLike | null) => void>();
+      const wrappedPages = new WeakMap<Page, PageLike>();
       let guardedRef: GuardedContextHandle | null = null;
       const guarded = await createGuardedPlaywrightContext(browser, {
         viewport: options.viewport,
         allowLoopback,
-        onPopupPage: (popup) => {
+        onPopupPage: (popup, opener) => {
           if (!guardedRef || popupHandlers.size === 0) return;
           const wrapped = wrapPlaywrightPage(popup, guardedRef.context, options.viewport, guardedRef);
+          wrappedPages.set(popup, wrapped);
+          const wrappedOpener = opener ? (wrappedPages.get(opener) ?? null) : null;
           for (const handler of [...popupHandlers]) {
             try {
-              handler(wrapped);
+              handler(wrapped, wrappedOpener);
             } catch {
               // Ignore listener errors so remaining handlers still see the popup.
             }
@@ -909,7 +915,7 @@ function wrapPlaywrightBrowser(browser: Browser): BrowserLike {
         },
       });
       guardedRef = guarded;
-      return wrapPlaywrightContext(guarded, options.viewport, popupHandlers);
+      return wrapPlaywrightContext(guarded, options.viewport, popupHandlers, wrappedPages);
     },
     async close() {
       await browser.close();

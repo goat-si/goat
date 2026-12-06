@@ -1,8 +1,7 @@
 // Lifted from GOAT v1 apps/desktop/src/preview/PopupLifecycle.ts:1-198 @ 916b5ccc1b2,
-// extended for BD-210 with Synara's createWindow managed popup adoption and Paseo's window-open classifier.
+// extended for BD-210 with createWindow managed popup adoption and window-open classification.
 /**
- * Popup adoption/navigation policy informed by Synara's browserManager.ts,
- * browserSessionPolicy.ts, and Paseo's window-open.ts.
+ * Popup adoption and window-open navigation policy for embedded preview tabs.
  *
  * MIT License
  * Copyright (c) 2026 T3 Tools Inc.
@@ -144,7 +143,7 @@ export type BrowserWindowOpenDecision =
   | { readonly kind: "workspace-tab"; readonly url: string };
 
 /**
- * Paseo-derived window.open classifier: distinguishes real script/POST popups that
+ * Window-open classifier: distinguishes real script/POST popups that
  * require `window.opener`/`postMessage`/POST preservation from ordinary new tabs.
  */
 export function decideBrowserWindowOpenRequest(input: {
@@ -247,7 +246,7 @@ export interface PreviewPopupLifecycleOptions {
   /** Registry exposing managed child popups to listTabs()/tab(). */
   readonly registry?: ManagedPopupRegistry;
   /**
-   * Synara-style createWindow host factory: receives Electron's BrowserWindowConstructorOptions
+   * Managed `createWindow` host factory: receives Electron's BrowserWindowConstructorOptions
    * (including runtime options.webContents preserving window.opener/postMessage/POST) and returns the host.
    */
   readonly createManagedHost?: (

@@ -77,7 +77,7 @@ export interface BrowserActionSnapshot {
   readonly activeElement?: BrowserActionActiveElementSnapshot | null;
 }
 
-/** Bounded post-action settle grace (ms) per Orca runWithActionEffects / GOAT 1 clickEffect. */
+/** Bounded post-action settle grace (ms) matching GOAT 1 clickEffect settle timing. */
 export const POST_ACTION_SETTLE_MS = 50;
 const POST_ACTION_DEADLINE_HEADROOM_MS = 5;
 

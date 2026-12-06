@@ -291,4 +291,44 @@ describe("preview ipc", () => {
     stop();
     assert.equal(downloadListeners.size, 0);
   });
+
+  it("wires setColorScheme IPC validation, state updates, and CDP Emulation.setEmulatedMedia (incl. system reset)", async () => {
+    const { manager, invoke, setFromId, appContents } = setup();
+    const payloadError = { _tag: "PreviewIpcPayloadError" };
+    await assert.rejects(invoke("desktop:preview-set-color-scheme", { tabId: " ", colorScheme: "dark" }), payloadError);
+    await assert.rejects(invoke("desktop:preview-set-color-scheme", { tabId: "tab_cs", colorScheme: "sepia" }), payloadError);
+    await assert.rejects(invoke("desktop:preview-set-color-scheme", { tabId: "tab_cs" }), payloadError);
+
+    const states: string[] = [];
+    manager.subscribeStateChanges((tabId, state) => {
+      if (tabId === "tab_cs") states.push(state.colorScheme);
+    });
+    const guest = makeTestPreviewWebContents(55, appContents);
+    setFromId((id) => (id === 55 ? guest : null));
+
+    await invoke("desktop:preview-create-tab", { tabId: "tab_cs" });
+    // Pre-register update persists in store and applies on registerWebview.
+    await invoke("desktop:preview-set-color-scheme", { tabId: "tab_cs", colorScheme: "dark" });
+    await invoke("desktop:preview-register-webview", { tabId: "tab_cs", webContentsId: 55 });
+
+    const mediaCalls = () =>
+      calls(guest.debugger.sendCommand).filter((args) => args[0] === "Emulation.setEmulatedMedia");
+    assert.deepEqual(mediaCalls(), [
+      ["Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] }],
+    ]);
+
+    // No-op when unchanged.
+    await invoke("desktop:preview-set-color-scheme", { tabId: "tab_cs", colorScheme: "dark" });
+    assert.equal(mediaCalls().length, 1);
+
+    // Live updates to light, then system reset ("" clears emulation override).
+    await invoke("desktop:preview-set-color-scheme", { tabId: "tab_cs", colorScheme: "light" });
+    await invoke("desktop:preview-set-color-scheme", { tabId: "tab_cs", colorScheme: "system" });
+    assert.deepEqual(mediaCalls(), [
+      ["Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] }],
+      ["Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] }],
+      ["Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "" }] }],
+    ]);
+    assert.deepEqual(states.slice(-3), ["dark", "light", "system"]);
+  });
 });

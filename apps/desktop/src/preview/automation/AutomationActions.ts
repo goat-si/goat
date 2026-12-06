@@ -864,60 +864,50 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
         return refusal("params_not_allowed", "fetch maxChars must be a positive integer.");
       }
       let parsed: URL;
-      try {
-        parsed = new URL(url);
-      } catch {
-        return refusal("params_not_allowed", "fetch url must be a valid http(s) URL.");
-      }
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        return refusal("params_not_allowed", "fetch url must use http or https.");
-      }
-      if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
-        return refusal("expired", "The deadline passed before the browser acted.");
-      }
+      try { parsed = new URL(url); } catch { return refusal("params_not_allowed", "fetch url must be a valid http(s) URL."); }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return refusal("params_not_allowed", "fetch url must use http or https.");
+      if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) return refusal("expired", "The deadline passed before the browser acted.");
       if (!ctx.tabs.fetchInTab) return refusal("unavailable", "fetch is not wired on this desktop build.");
-      const preRefresh = await refreshSecrets(ref);
-      if (preRefresh) return preRefresh;
-      const remainingMs =
-        options?.deadlineAt !== undefined ? Math.max(100, Math.floor(options.deadlineAt - deadlineClock())) : MAX_FETCH_TIMEOUT_MS;
-      const fetched = await ctx.tabs.fetchInTab(ref.tabId, parsed.toString(), {
-        format,
-        timeoutMs: Math.min(MAX_FETCH_TIMEOUT_MS, remainingMs),
-      });
-      if (fetched === "params_not_allowed") return refusal("params_not_allowed", "fetch url is not allowed.");
-      if (fetched === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
-      if (fetched === "expired") return refusal("expired", "The fetch request timed out.");
-      if (fetched === "unavailable") return refusal("unavailable", "The fetch request could not be completed.");
-      if (fetched === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
-      const postRefresh = await refreshSecrets(ref);
-      if (postRefresh) return postRefresh;
-      if (fetched.kind === "fetch_error") {
-        const masked = maskAndAdmitStrings(
-          ctx.sessions,
-          ctx.threadKey,
-          [parsed.toString()],
-          DEFAULT_OBSERVATION_LIMITS.maxUrlChars,
-          DEFAULT_OBSERVATION_LIMITS.maxUrlChars,
-        );
+      const initialOrigin = liveOriginOf(checked.state, checked.tab.url);
+      return ctx.fence.withOriginGate(ctx.threadKey, initialOrigin, async () => {
+        const gated = ctx.live(ref);
+        if ("kind" in gated) return gated;
+        const gatedOrigin = liveOriginOf(gated.state, gated.tab.url);
+        if (gatedOrigin !== initialOrigin) return refusal("unavailable", "The tab navigated to a different origin before fetch ran; retry the call.");
+        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, gatedOrigin, readDoc, historyWired)) {
+          return refusal("redaction_refused", "fetch is unavailable after filling a secret until the filled page navigates to a new document or closes.");
+        }
+        const preRefresh = await refreshSecrets(ref);
+        if (preRefresh) return preRefresh;
+        const remainingMs = options?.deadlineAt !== undefined ? Math.max(100, Math.floor(options.deadlineAt - deadlineClock())) : MAX_FETCH_TIMEOUT_MS;
+        const fetchFn = ctx.tabs.fetchInTab;
+        if (!fetchFn) return refusal("unavailable", "fetch is not wired on this desktop build.");
+        const fetched = await fetchFn(ref.tabId, parsed.toString(), { format, timeoutMs: Math.min(MAX_FETCH_TIMEOUT_MS, remainingMs) });
+        if (fetched === "params_not_allowed") return refusal("params_not_allowed", "fetch url is not allowed.");
+        if (fetched === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+        if (fetched === "expired") return refusal("expired", "The fetch request timed out.");
+        if (fetched === "unavailable") return refusal("unavailable", "The fetch request could not be completed.");
+        if (fetched === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
+        const postLive = ctx.live(ref);
+        if ("kind" in postLive) return postLive;
+        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(postLive.state, postLive.tab.url), readDoc, historyWired)) {
+          return refusal("redaction_refused", "fetch is unavailable after filling a secret until the filled page navigates to a new document or closes.");
+        }
+        const postRefresh = await refreshSecrets(ref);
+        if (postRefresh) return postRefresh;
+        if (fetched.kind === "fetch_error") {
+          const masked = maskAndAdmitStrings(ctx.sessions, ctx.threadKey, [parsed.toString()], DEFAULT_OBSERVATION_LIMITS.maxUrlChars, DEFAULT_OBSERVATION_LIMITS.maxUrlChars);
+          if ("kind" in masked) return masked;
+          return { url: masked[0] ?? "", status: 0, ok: false, contentType: "", format, text: "", truncated: false, detail: fetched.detail };
+        }
+        const cap = options?.maxChars ?? DEFAULT_OBSERVATION_LIMITS.maxTextChars;
+        const masked = maskAndAdmitStrings(ctx.sessions, ctx.threadKey, [fetched.url, fetched.contentType, fetched.text], Math.max(DEFAULT_OBSERVATION_LIMITS.maxUrlChars, cap), Math.max(DEFAULT_OBSERVATION_LIMITS.maxTextChars, cap + DEFAULT_OBSERVATION_LIMITS.maxUrlChars));
         if ("kind" in masked) return masked;
-        return { url: masked[0] ?? "", status: 0, ok: false, contentType: "", format, text: "", truncated: false, detail: fetched.detail };
-      }
-      const cap = options?.maxChars ?? DEFAULT_OBSERVATION_LIMITS.maxTextChars;
-      const masked = maskAndAdmitStrings(
-        ctx.sessions,
-        ctx.threadKey,
-        [fetched.url, fetched.contentType, fetched.text],
-        Math.max(DEFAULT_OBSERVATION_LIMITS.maxUrlChars, cap),
-        Math.max(DEFAULT_OBSERVATION_LIMITS.maxTextChars, cap + DEFAULT_OBSERVATION_LIMITS.maxUrlChars),
-      );
-      if ("kind" in masked) return masked;
-      let text = masked[2] ?? "";
-      let truncated = fetched.truncated;
-      if (options?.maxChars !== undefined && text.length > options.maxChars) {
-        text = text.slice(0, options.maxChars);
-        truncated = true;
-      }
-      return { url: masked[0] ?? "", status: fetched.status, ok: fetched.ok, contentType: masked[1] ?? "", format, text, truncated };
+        let text = masked[2] ?? "";
+        let truncated = fetched.truncated;
+        if (options?.maxChars !== undefined && text.length > options.maxChars) { text = text.slice(0, options.maxChars); truncated = true; }
+        return { url: masked[0] ?? "", status: fetched.status, ok: fetched.ok, contentType: masked[1] ?? "", format, text, truncated };
+      });
     },
 
     async matchElementValue(ref, backendNodeId, expectedValue) {

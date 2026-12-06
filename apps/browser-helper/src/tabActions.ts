@@ -83,6 +83,8 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "verify_state",
   "list_tabs",
   "select_tab",
+  "list_popups",
+  "adopt_popup",
   "status",
   "read_page",
   "fetch",
@@ -953,7 +955,10 @@ async function dispatchTabOpCore(
     }
 
     case "fetch": {
-      return executeTabFetch(
+      if (tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url()))) {
+        return refused("redaction_refused");
+      }
+      const res = await executeTabFetch(
         {
           page: tab.page,
           allowLoopbackEgress: tab.allowLoopbackEgress ?? true,
@@ -963,6 +968,10 @@ async function dispatchTabOpCore(
         },
         request,
       );
+      if (res.kind === "ok" && tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url()))) {
+        return refused("redaction_refused");
+      }
+      return res;
     }
 
     case "fill_secret":

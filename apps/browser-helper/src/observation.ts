@@ -86,6 +86,9 @@ export interface AgentTabSummary {
   readonly surfaceGeneration: number;
   readonly kept: boolean;
   readonly keptReason?: string;
+  readonly isPopup?: boolean;
+  readonly openerTabId?: string;
+  readonly adopted?: boolean;
 }
 
 export type OmitReason = "sensitive" | "cross_origin" | "closed_shadow" | "unresolved" | "cap" | "strict";

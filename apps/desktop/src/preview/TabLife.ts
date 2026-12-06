@@ -12,7 +12,7 @@ import type { GuestInput } from "./Input.ts";
 import { loadUrlAllowingRedirects, stopLoad } from "./loadUrlAllowingRedirects.ts";
 import { attempt, attemptPromise, PreviewOperationError, PreviewTabNotFoundError, PreviewWebContentsNotFoundError, PreviewWebviewNotInitializedError } from "./ManagerErrors.ts";
 import { createManagedPopupRegistry, createPreviewPopupLifecycle, isBlankPopupUrl, previewWindowOpenAction, type ManagedPopupHost, type ManagedPopupRegistry, type ManagedPopupWindowOptions, type PreviewPopupLifecycleOptions } from "./PopupLifecycle.ts";
-import type { DesktopPreviewNavStatus, DesktopPreviewOpenLinkEvent, DesktopPreviewTabDefaults, DesktopPreviewTabState, PreviewAutomationLoadError } from "./previewContracts.ts";
+import type { DesktopPreviewColorScheme, DesktopPreviewNavStatus, DesktopPreviewOpenLinkEvent, DesktopPreviewTabDefaults, DesktopPreviewTabState, PreviewAutomationLoadError } from "./previewContracts.ts";
 import * as PreviewNavigation from "./previewNavigation.ts";
 import { deadlineClock, DispatchExpiredError } from "./automation/AutomationPort.ts";
 import { canonicalLoopbackOrigin, checkAgentPopupOpenUrl, createWebContentsEgressRegistry, type AgentEgressOptions } from "./automation/egressGuard.ts";
@@ -937,6 +937,13 @@ export const createTabLife = (deps: {
     });
   };
 
+  const setColorScheme = async (tabId: string, colorScheme: DesktopPreviewColorScheme): Promise<void> => {
+    const tab = store.get().get(tabId);
+    if (!tab || tab.colorScheme === colorScheme) return;
+    store.update(tabId, { colorScheme });
+    const wc = tab.webContentsId != null ? port.fromId(tab.webContentsId) : null;
+    if (wc && !wc.isDestroyed()) await control.applyColorScheme(tabId, wc);
+  };
   return {
     createTab,
     closeTab,
@@ -965,6 +972,7 @@ export const createTabLife = (deps: {
     resetZoom: (tabId: string) => applyZoom(tabId, () => DEFAULT_ZOOM_FACTOR),
     setZoomFactor: (tabId: string, zoomFactor: number) => applyZoom(tabId, () => normalizeZoomFactor(zoomFactor)),
     setAudioMuted,
+    setColorScheme,
     answerJavaScriptDialog: (tabId: string, answer: JavaScriptDialogAnswer): boolean => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.answer(id, answer) : false; },
     hasOpenDialog: (tabId: string): boolean => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.hasOpen(id) : false; },
     observedDialog: (tabId: string) => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.observedDialog(id) : null; },

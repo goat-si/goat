@@ -394,7 +394,7 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
         });
         assert.equal(filled.outcome.kind, "ok");
 
-        // Same-document #hash navigation MUST keep evaluate, screenshot, and live_frame refused.
+        // Same-document #hash navigation MUST keep evaluate, screenshot, live_frame, and fetch refused.
         const hashNav = await manager.handleTabRequest({
           id: "hc-hash-nav",
           threadKey: "env:hc-fence",
@@ -402,44 +402,28 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
         });
         assert.equal(hashNav.outcome.kind, "ok");
 
-        for (const [id, op] of [
-          ["hc-eval-hash", "evaluate"],
-          ["hc-shot-hash", "screenshot"],
-          ["hc-frame-hash", "live_frame"],
-        ] as const) {
-          const req = op === "evaluate" ? { op, tabRef, expression: "document.getElementById('pw').value" } : { op, tabRef };
+        for (const [id, op] of [["hc-eval-hash", "evaluate"], ["hc-shot-hash", "screenshot"], ["hc-frame-hash", "live_frame"], ["hc-fetch-hash", "fetch"]] as const) {
+          const req = op === "evaluate" ? { op, tabRef, expression: "document.getElementById('pw').value" } : op === "fetch" ? { op, tabRef, url: `${origin}/next` } : { op, tabRef };
           const res = await manager.handleTabRequest({ id, threadKey: "env:hc-fence", request: req });
           assert.deepEqual(res.outcome, { kind: "refused", reason: "redaction_refused" }, `${op} must remain fenced after #hash`);
         }
 
         // Same-document history.pushState via in-page button click MUST ALSO keep fence active!
-        const pushClick = await manager.handleTabRequest({
-          id: "hc-push-click",
-          threadKey: "env:hc-fence",
-          request: { op: "click", tabRef, target: { kind: "selector", selector: "#push-btn" } },
-        });
-        assert.equal(pushClick.outcome.kind, "ok");
-        const evalAfterPush = await manager.handleTabRequest({
-          id: "hc-eval-push",
-          threadKey: "env:hc-fence",
-          request: { op: "evaluate", tabRef, expression: "document.getElementById('pw').value" },
-        });
-        assert.deepEqual(evalAfterPush.outcome, { kind: "refused", reason: "redaction_refused" }, "evaluate must remain fenced after history.pushState");
+        assert.equal((await manager.handleTabRequest({ id: "hc-push-click", threadKey: "env:hc-fence", request: { op: "click", tabRef, target: { kind: "selector", selector: "#push-btn" } } })).outcome.kind, "ok");
+        assert.deepEqual(
+          (await manager.handleTabRequest({ id: "hc-eval-push", threadKey: "env:hc-fence", request: { op: "evaluate", tabRef, expression: "document.getElementById('pw').value" } })).outcome,
+          { kind: "refused", reason: "redaction_refused" },
+          "evaluate must remain fenced after history.pushState",
+        );
 
         // Real cross-document navigation clears the fence cleanly.
-        const nextNav = await manager.handleTabRequest({
-          id: "hc-next-nav",
-          threadKey: "env:hc-fence",
-          request: { op: "navigate", tabRef, url: `${origin}/next` },
-        });
-        assert.equal(nextNav.outcome.kind, "ok");
-        const evalAfterCrossDoc = await manager.handleTabRequest({
-          id: "hc-eval-next",
-          threadKey: "env:hc-fence",
-          request: { op: "evaluate", tabRef, expression: "document.getElementById('ok').textContent" },
-        });
+        assert.equal((await manager.handleTabRequest({ id: "hc-next-nav", threadKey: "env:hc-fence", request: { op: "navigate", tabRef, url: `${origin}/next` } })).outcome.kind, "ok");
+        const evalAfterCrossDoc = await manager.handleTabRequest({ id: "hc-eval-next", threadKey: "env:hc-fence", request: { op: "evaluate", tabRef, expression: "document.getElementById('ok').textContent" } });
         assert.equal(evalAfterCrossDoc.outcome.kind, "ok");
         assert.deepEqual(evalAfterCrossDoc.outcome.value, { result: "fresh-doc" });
+        const fetchAfterCrossDoc = await manager.handleTabRequest({ id: "hc-fetch-next", threadKey: "env:hc-fence", request: { op: "fetch", tabRef, url: `${origin}/next`, format: "text" } });
+        assert.equal(fetchAfterCrossDoc.outcome.kind, "ok");
+        assert.ok(String((fetchAfterCrossDoc.outcome.value as { text?: string }).text ?? "").includes("fresh-doc"));
 
         // Re-fill on /login in a fresh context (since hc-eval-next tainted env:hc-fence on origin), verify fenced, then reload clears the fence cleanly.
         const opened2 = await manager.handleTabRequest({

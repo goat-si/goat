@@ -71,6 +71,7 @@ describe("preload W2-H preview bridges", () => {
     await preview.clearCache({ environmentId: "local", incognito: true });
     await preview.downloads.list();
     await preview.downloads.cancel("dl_1");
+    await preview.setColorScheme("tab_1", "dark");
 
     assert.deepEqual(structuredClone(invokes), [
       {
@@ -92,6 +93,10 @@ describe("preload W2-H preview bridges", () => {
       {
         channel: "desktop:preview-download-cancel",
         args: [{ downloadId: "dl_1" }],
+      },
+      {
+        channel: "desktop:preview-set-color-scheme",
+        args: [{ tabId: "tab_1", colorScheme: "dark" }],
       },
     ]);
 

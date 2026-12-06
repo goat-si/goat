@@ -1,8 +1,8 @@
 // Browser User-Agent identity & low-entropy client hints on the browser partition (lane P3-B; BD-202).
-// - Global Clean Chromium UA via app.userAgentFallback (ported from GOAT 1 / T3 Code BrowserSession.ts:89-111,662-670):
+// - Global Clean Chromium UA via app.userAgentFallback (GOAT 1 BrowserSession.ts:89-111,662-670):
 //   strips GOAT* app tokens and Electron/* globally (including Web Workers so Turnstile 600010 never disagrees),
 //   while keeping honest Chromium brands (NO "Google Chrome" spoofing).
-// - Google Sign-In exception (ported from Orca browser-site-user-agent.ts:12-43):
+// - Google Sign-In exception:
 //   accounts.google.com and accounts.youtube.com (plus their subresources via referrer) retain Electron's own
 //   identity (without app token) because Google rejects sign-in claiming another browser.
 // - Electron allows one onBeforeSendHeaders listener per session: this is the browser partition's only one.
@@ -53,7 +53,7 @@ export const electronIdentityUserAgent = (nativeUserAgent: string): string =>
   stripAppToken(nativeUserAgent);
 
 /**
- * Clean reduced Chromium User-Agent on this engine (GOAT 1 / T3 Code BrowserSession.ts:107-111):
+ * Clean reduced Chromium User-Agent on this engine (GOAT 1 BrowserSession.ts:107-111):
  * strips both app (`GOAT*`) and `Electron/*` tokens, with NO `"Google Chrome"` brand spoofing.
  */
 export const chromeUserAgent = (nativeUserAgent: string, chromeVersion: string): string => {
@@ -78,7 +78,7 @@ export interface GlobalBrowserUserAgentResult {
 }
 
 /**
- * Applies GOAT 1 / T3 Code global Clean UA via `app.userAgentFallback` (so Web Workers & all browser partitions
+ * Applies GOAT 1 global Clean UA via `app.userAgentFallback` (so Web Workers & all browser partitions
  * agree), pinning `defaultSession` first so the host app window retains its native UA, and captures the
  * Electron identity for Google Sign-In hosts. Idempotent across repeated calls.
  */

@@ -30,6 +30,7 @@ import {
 import { isHumanTakeoverActive } from "./liveControl.ts";
 import { ThreadReceiptLedger } from "./receiptLedger.ts";
 import { TabGuardStore } from "./tabGuards.ts";
+import { handleAdoptPopup, handleListPopups, resolveOpenerTabId, scrubPopupUrl } from "./tabPopups.ts";
 import {
   EFFECTING_OPS,
   KNOWN_OPS,
@@ -114,6 +115,9 @@ interface ManagedTab {
   droppedLogs: number;
   lastUsedAt: number;
   closed: boolean;
+  isPopup?: boolean;
+  openerTabId?: string;
+  adopted?: boolean;
   opChain: Promise<void>;
 }
 function isAgentTabRef(value: unknown): value is AgentTabRef {
@@ -435,15 +439,11 @@ export class TabManager {
     deadline: number,
     requestUploadRoots?: ReadonlyArray<string>,
   ): Promise<TabRequestResult> {
-    if (op === "open") {
-      return this.handleOpen(requestId, threadKey, request, deadline);
-    }
-    if (op === "list_tabs") {
-      return { outcome: await this.handleListTabs(threadKey) };
-    }
-    if (op === "select_tab") {
-      return { outcome: await this.handleSelectTab(threadKey, request) };
-    }
+    if (op === "open") return this.handleOpen(requestId, threadKey, request, deadline);
+    if (op === "list_tabs") return { outcome: await this.handleListTabs(threadKey) };
+    if (op === "select_tab") return { outcome: await this.handleSelectTab(threadKey, request) };
+    if (op === "list_popups") return { outcome: await handleListPopups(this.popupOpsDeps(), threadKey, request) };
+    if (op === "adopt_popup") return { outcome: await handleAdoptPopup(this.popupOpsDeps(), threadKey, request) };
     const rawRef = request["tabRef"];
     if (!isAgentTabRef(rawRef)) {
       return { outcome: refused("params_not_allowed") };
@@ -617,9 +617,7 @@ export class TabManager {
         }
         this.contexts.set(threadKey, created);
         this.receiptLedger.markThreadActive(threadKey);
-        created.onPopup?.((popupPage) => {
-          this.registerPopupPage(threadKey, popupPage);
-        });
+        created.onPopup?.((popupPage, openerPage) => this.registerPopupPage(threadKey, popupPage, openerPage));
         return created;
       })
       .finally(() => {
@@ -690,27 +688,10 @@ export class TabManager {
       const tabId = `tab-${this.epoch.slice(0, 8)}-${this.nextTabSeq}`;
       this.nextTabSeq += 1;
       tab = {
-        tabId,
-        threadKey,
-        generation: 1,
-        page,
-        surfaceGeneration: 1,
-        navPhase: "loading",
-        lastUrl: url,
-        lastTitle: "",
-        history: [url],
-        historyIndex: 0,
-        navigatingByHelper: true,
-        kept: false,
-        keptAt: 0,
-        keptReason: undefined,
-        pendingDialog: null,
-        logs: [],
-        nextLogSeq: 1,
-        droppedLogs: 0,
-        lastUsedAt: this.wallNow(),
-        closed: false,
-        opChain: Promise.resolve(),
+        tabId, threadKey, generation: 1, page, surfaceGeneration: 1, navPhase: "loading",
+        lastUrl: url, lastTitle: "", history: [url], historyIndex: 0, navigatingByHelper: true,
+        kept: false, keptAt: 0, keptReason: undefined, pendingDialog: null,
+        logs: [], nextLogSeq: 1, droppedLogs: 0, lastUsedAt: this.wallNow(), closed: false, opChain: Promise.resolve(),
       };
       this.wirePageEvents(tab);
       this.tabs.set(tabId, tab);
@@ -873,7 +854,7 @@ export class TabManager {
     tab.lastTitle = rawTitle;
     return {
       tabId: tab.tabId,
-      url: redactUrl(rawUrl),
+      url: tab.isPopup ? scrubPopupUrl(rawUrl) : redactUrl(rawUrl),
       title: redactText(rawTitle),
       loading: tab.navPhase === "loading",
       canGoBack: tab.historyIndex > 0,
@@ -883,6 +864,16 @@ export class TabManager {
       surfaceGeneration: tab.surfaceGeneration,
       kept: tab.kept,
       ...(tab.keptReason !== undefined ? { keptReason: tab.keptReason } : {}),
+      ...(tab.isPopup ? { isPopup: true, adopted: tab.adopted === true } : {}),
+      ...(tab.openerTabId !== undefined ? { openerTabId: tab.openerTabId } : {}),
+    };
+  }
+  private popupOpsDeps() {
+    return {
+      tabs: this.tabs,
+      wallNow: this.wallNow,
+      buildSummary: (tab: ManagedTab) => this.buildSummary(tab),
+      secretsForThread: (threadKey: string) => this.guards.secretsForThread(threadKey),
     };
   }
   private async handleListTabs(threadKey: string): Promise<ScreenTabOutcome> {
@@ -929,6 +920,7 @@ export class TabManager {
       chosen ??= partial;
     }
     if (!chosen) return refused("tab_closed");
+    if (chosen.tab.isPopup) chosen.tab.adopted = true;
     chosen.tab.lastUsedAt = this.wallNow();
     return {
       kind: "ok",
@@ -936,12 +928,13 @@ export class TabManager {
       value: { owner: threadKey, url: chosen.summary.url, title: chosen.summary.title },
     };
   }
-  private registerPopupPage(threadKey: string, page: PageLike): void {
+  private registerPopupPage(threadKey: string, page: PageLike, openerPage?: PageLike | null): void {
     if (this.disposed || page.isClosed()) return;
     if (this.tabs.size + this.pendingOpensTotal >= this.maxTabsTotal || this.countTabsForThread(threadKey) + (this.pendingOpensByThread.get(threadKey) ?? 0) >= this.maxTabsPerThread) {
       void page.close().catch(() => undefined);
       return;
     }
+    const openerTabId = resolveOpenerTabId(this.tabs.values(), threadKey, openerPage);
     const tabId = `tab-${this.epoch.slice(0, 8)}-${this.nextTabSeq}`;
     this.nextTabSeq += 1;
     const initialUrl = page.url() || "about:blank";
@@ -950,7 +943,8 @@ export class TabManager {
       lastUrl: initialUrl, lastTitle: "", history: [initialUrl], historyIndex: 0,
       navigatingByHelper: false, kept: false, keptAt: 0, keptReason: undefined,
       pendingDialog: null, logs: [], nextLogSeq: 1, droppedLogs: 0,
-      lastUsedAt: this.wallNow(), closed: false, opChain: Promise.resolve(),
+      lastUsedAt: this.wallNow(), closed: false, isPopup: true, adopted: false,
+      ...(openerTabId !== undefined ? { openerTabId } : {}), opChain: Promise.resolve(),
     };
     this.wirePageEvents(tab);
     this.tabs.set(tabId, tab);

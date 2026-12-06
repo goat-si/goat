@@ -212,7 +212,7 @@ export const createGuestInput = (deps: {
   // Bounded per-tab queue of recently dispatched remote live-view CDP inputs so their async
   // guestPreload HUMAN_INPUT_CHANNEL echoes are absorbed without misclassifying them as local desktop takeovers.
   const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>();
-  // Per-tab agent CDP/widget input injection state (BD-208: Orca depth counter + Synara release grace & echo queue).
+  // Per-tab agent CDP/widget input injection state (BD-208: nested injection depth counter + post-release grace & echo queue).
   const agentInjectionDepthByTab = new Map<string, number>();
   const agentGraceByTab = new Map<string, { expiresAt: number; kind: AgentInputKind }>();
   const agentEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>();

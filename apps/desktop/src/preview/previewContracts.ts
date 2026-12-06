@@ -338,6 +338,7 @@ export interface DesktopPreviewBridge {
   setZoomFactor: (tabId: string, zoomFactor: number) => Promise<void>;
   hardReload: (tabId: string) => Promise<void>;
   setAudioMuted: (tabId: string, audioMuted: boolean) => Promise<void>;
+  setColorScheme: (tabId: string, colorScheme: DesktopPreviewColorScheme) => Promise<void>;
   setExplicitHumanTakeover?: (tabId: string, active: boolean) => Promise<void>;
   openDevTools: (tabId: string) => Promise<void>;
   findInPage: (input: DesktopPreviewFindInput) => Promise<void>;

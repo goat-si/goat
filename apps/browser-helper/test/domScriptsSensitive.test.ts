@@ -228,7 +228,7 @@ describe("BD-203: DOM_OBSERVE_SCRIPT Korean sensitive fields, CSS masking, label
     expect(result.elements[2]?.name).toBe("검색어");
   });
 
-  it("detects Luhn-valid payment card numbers in unlabeled text/contenteditable fields (Aside Stage 4) without flagging non-Luhn numbers", () => {
+  it("detects Luhn-valid payment card numbers in unlabeled text/contenteditable fields (Stage 4) without flagging non-Luhn numbers", () => {
     const result = runDomObserve([
       {
         tagName: "input",

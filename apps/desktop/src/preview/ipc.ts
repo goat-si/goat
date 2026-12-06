@@ -344,6 +344,17 @@ const handlers = (
       },
     ],
     [
+      Channels.PREVIEW_SET_COLOR_SCHEME_CHANNEL,
+      (payload) => {
+        const channel = Channels.PREVIEW_SET_COLOR_SCHEME_CHANNEL;
+        const input = record(channel, payload);
+        const colorScheme = input["colorScheme"];
+        if (typeof colorScheme !== "string" || !COLOR_SCHEMES.has(colorScheme))
+          throw new PreviewIpcPayloadError(channel, "colorScheme must be system, light or dark");
+        return manager.setColorScheme(tabIdOf(channel, input), colorScheme as DesktopPreviewColorScheme);
+      },
+    ],
+    [
       Channels.PREVIEW_SET_EXPLICIT_HUMAN_TAKEOVER_CHANNEL,
       (payload) => {
         const channel = Channels.PREVIEW_SET_EXPLICIT_HUMAN_TAKEOVER_CHANNEL;

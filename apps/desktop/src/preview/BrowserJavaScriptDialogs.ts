@@ -1,5 +1,5 @@
 // Isolated JavaScript dialog handling for embedded <webview> guests (BD-209).
-// Ported from Orca's installBrowserJavaScriptDialogs (browser-javascript-dialogs.ts:81-139):
+// Intercepts Electron's `-run-dialog` / `-cancel-dialogs` / `will-prevent-unload` lifecycle directly:
 // Electron's default `-run-dialog` listener displays an app-modal OS sheet over the parent
 // BrowserWindow and stalls navigation/agent turns. Removing it and owning `-run-dialog` /
 // `-cancel-dialogs` / `will-prevent-unload` keeps background & agent tabs 100% non-blocking:

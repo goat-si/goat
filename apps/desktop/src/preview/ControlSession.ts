@@ -17,6 +17,7 @@ import {
   PreviewOperationError,
 } from "./ManagerErrors.ts";
 import * as PreviewNavigation from "./previewNavigation.ts";
+import type { DesktopPreviewColorScheme } from "./previewContracts.ts";
 import type { PreviewPort } from "./previewPort.ts";
 import type { TabStore } from "./TabLife.ts";
 
@@ -174,6 +175,18 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
       return control;
     });
 
+  const sendColorScheme = (
+    tabId: string,
+    wc: Electron.WebContents,
+    control: BrowserControlSession,
+    colorScheme: DesktopPreviewColorScheme,
+  ) =>
+    attemptPromise({ operation: "applyColorScheme", tabId, webContentsId: wc.id }, () =>
+      control.debugger.sendCommand("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-color-scheme", value: colorScheme === "system" ? "" : colorScheme }],
+      }),
+    );
+
   // The scheme is read after the session attaches so a concurrent color-scheme change is not
   // overwritten with a stale snapshot. Failures are ignored (v1).
   const restoreControlSession = async (tabId: string, wc: Electron.WebContents): Promise<void> => {
@@ -187,19 +200,24 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
         return;
       }
       if (afterAttach.colorScheme !== "system") {
-        await attemptPromise({ operation: "applyColorScheme", tabId, webContentsId: wc.id }, () =>
-          control.debugger.sendCommand("Emulation.setEmulatedMedia", {
-            features: [
-              {
-                name: "prefers-color-scheme",
-                value: afterAttach.colorScheme,
-              },
-            ],
-          }),
-        );
+        await sendColorScheme(tabId, wc, control, afterAttach.colorScheme);
       }
     } catch {
       // v1 restoreControlSession: (effect) => effect.pipe(Effect.ignore).
+    }
+  };
+
+  const applyColorScheme = async (tabId: string, wc: Electron.WebContents): Promise<void> => {
+    try {
+      if (wc.isDestroyed() || lifecycle.get(wc.id)?.pending) return;
+      const beforeAttach = store.get().get(tabId);
+      if (beforeAttach?.webContentsId !== wc.id) return;
+      const control = sessions.get(wc.id) ?? (await ensureControlSession(wc));
+      const afterAttach = store.get().get(tabId);
+      if (afterAttach?.webContentsId !== wc.id) return;
+      await sendColorScheme(tabId, wc, control, afterAttach.colorScheme);
+    } catch {
+      // DevTools open, guest destroyed, or debugger unavailable; restoreControlSession re-applies on recovery.
     }
   };
 
@@ -335,6 +353,7 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
     ensureControlSession,
     detachControlSession,
     restoreControlSession,
+    applyColorScheme,
     leaveBusyPage,
     openDevTools,
     setTabHidden,
