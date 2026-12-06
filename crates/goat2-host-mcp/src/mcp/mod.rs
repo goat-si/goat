@@ -547,6 +547,19 @@ pub(crate) fn check_outside_client_policy(
     Ok(())
 }
 
+/// Captures both `ACTIVE_OUTSIDE_CLIENT` and `ACTIVE_REMOTE_MCP` task-locals from the current
+/// task and binds them around a future before it crosses a `tokio::spawn` boundary.
+fn scope_spawned_caller_context<F: std::future::Future>(
+    fut: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let outside_client = crate::auth::active_outside_client();
+    let remote_mcp = crate::auth::active_remote_mcp();
+    crate::auth::ACTIVE_REMOTE_MCP.scope(
+        remote_mcp,
+        crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_client, fut),
+    )
+}
+
 fn redact_surface_result_client_tokens(result: &mut SurfaceResult) {
     match result {
         SurfaceResult::Ok { value, meta, .. } => {
@@ -1750,29 +1763,25 @@ impl Service {
             let svc = self.clone();
             let path = path.to_owned();
             let principal = caller.thread_id.to_string();
-            let outside_client = crate::auth::active_outside_client();
+            let scoped = scope_spawned_caller_context(async move {
+                let result = dispatch(
+                    &svc,
+                    &caller,
+                    screen_capable,
+                    code_mode_exposed,
+                    &path,
+                    args,
+                    e,
+                )
+                .await;
+                if let Some(permit) = permit {
+                    settle_circuit_permit(permit, &result);
+                }
+                result
+            });
             return self
                 .operations
-                .start(kind, &principal, self.host.clone(), settled, async move {
-                    let result = crate::auth::ACTIVE_OUTSIDE_CLIENT
-                        .scope(
-                            outside_client,
-                            dispatch(
-                                &svc,
-                                &caller,
-                                screen_capable,
-                                code_mode_exposed,
-                                &path,
-                                args,
-                                e,
-                            ),
-                        )
-                        .await;
-                    if let Some(permit) = permit {
-                        settle_circuit_permit(permit, &result);
-                    }
-                    result
-                })
+                .start(kind, &principal, self.host.clone(), settled, scoped)
                 .await;
         }
         let result = run_guarded_call(breaker, path, &args, || {
@@ -1801,6 +1810,7 @@ impl Service {
             .scope(outside_client, self.call_inner(breaker, grant, path, args))
             .await;
         redact_surface_result_client_tokens(&mut result);
+        remote_mcp_policy::redact_surface_result_remote_tokens(&mut result);
         result
     }
     async fn call_inner(
@@ -3396,6 +3406,7 @@ impl Service {
                         )
                         .await;
                     redact_surface_result_client_tokens(&mut result);
+                    remote_mcp_policy::redact_surface_result_remote_tokens(&mut result);
                     let settle = if let Some(mut operation) = operation {
                         // Publish the accepted handle immediately; keep the durable reservation and
                         // the in-process replay until the work supplies a final observation.
@@ -3499,8 +3510,7 @@ impl Service {
                         tx.send_replace(Some(result));
                     }
                 };
-                let outside_client = crate::auth::active_outside_client();
-                let run_keyed = crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_client, run_keyed);
+                let run_keyed = scope_spawned_caller_context(run_keyed);
                 if let Some(ctx) = active_code_cell {
                     tokio::spawn(code_run::ACTIVE_CODE_CELL_CALL.scope(ctx, run_keyed));
                 } else {
@@ -3842,6 +3852,7 @@ impl ServerHandler for CircuitGuardedService {
                 let caller = host.caller(&grant).await.map_err(surface_to_mcp)?;
                 let mut raw = host.thread_replies_read(&caller, thread).await;
                 redact_surface_result_client_tokens(&mut raw);
+                remote_mcp_policy::redact_surface_result_remote_tokens(&mut raw);
                 match raw {
                     SurfaceResult::Ok { value, .. } => Ok(value),
                     SurfaceResult::Error { error } => Err(surface_to_mcp(error)),
