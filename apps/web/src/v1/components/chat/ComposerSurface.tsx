@@ -13,6 +13,8 @@ function Shell({
       data-with-context={contextStrip || undefined}
       className={cn(
         "@container/composer-surface group/composer-surface relative isolate mx-auto w-full max-w-(--chat-content-max-width)",
+        // GOAT 1's inset for banners attached above the card (ComposerBanner.Attachment width; the dock sets it to 0).
+        "[--chat-composer-drawer-inset:1.375rem]",
         className,
       )}
       {...props}
@@ -27,7 +29,9 @@ function Host({ className, ...props }: ComponentProps<"div">) {
       className={cn(
         "relative z-10 w-full rounded-[14px] border border-(--border-bevel-inner) bg-(--surface-bevel-inner)",
         "shadow-[inset_0_1px_0_var(--bevel-highlight),var(--composer-float)]",
-        "group-has-data-[composer-banner-surface=attached]/composer-surface:shadow-none",
+        // GOAT 1 parity: with a banner attached above (queue, goal, tasks) the card moves to Main, so the banner sits
+        // on top of the card instead of inside it and the card keeps its height.
+        "group-has-data-[composer-banner-surface=attached]/composer-surface:border-transparent group-has-data-[composer-banner-surface=attached]/composer-surface:bg-transparent group-has-data-[composer-banner-surface=attached]/composer-surface:shadow-none",
         className,
       )}
       {...props}
@@ -41,6 +45,8 @@ function Main({ className, ...props }: ComponentProps<"div">) {
       data-chat-composer-main-surface="true"
       className={cn(
         "group relative z-10 rounded-[14px]",
+        // The same single-layer card as Host; the 1px rim is a ring so moving the card does not shift layout.
+        "group-has-data-[composer-banner-surface=attached]/composer-surface:bg-(--surface-bevel-inner) group-has-data-[composer-banner-surface=attached]/composer-surface:shadow-[0_0_0_1px_var(--border-bevel-inner),inset_0_1px_0_var(--bevel-highlight),var(--composer-float)]",
         "group-has-data-[composer-banner-surface=attached]/composer-surface:**:data-[chat-composer-mobile-collapsed=true]:min-h-[calc(1rem+1px)]",
         className,
       )}

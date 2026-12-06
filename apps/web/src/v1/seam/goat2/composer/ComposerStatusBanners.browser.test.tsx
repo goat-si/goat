@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import "../../../../app.css";
 import "../../../index.css";
@@ -12,6 +12,11 @@ import { demoWorld } from "../../../../host/demoWorld.ts";
 import { blankCard, FakeHost, item, line } from "../../../../host/fakeHost.ts";
 import type { Transport } from "../../../../host/transport.ts";
 import { ThreadColumn } from "../../../../threads/ThreadMode.tsx";
+import { __resetComposerDraftStoreForTests } from "./composerDraftStore.ts";
+
+// Drafts live in a module-level store keyed by thread, so a draft typed in one test would carry into the next test
+// that mounts the same thread (a running thread with a draft shows Send in place of Stop).
+afterEach(() => __resetComposerDraftStoreForTests({ clearStorage: true }));
 
 const AT = "2026-12-03T08:00:00.000Z";
 
