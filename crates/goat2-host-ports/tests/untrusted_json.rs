@@ -1,4 +1,5 @@
 use goat2_host_ports::untrusted::*;
+use goat2_host_testkit as _;
 
 #[test]
 fn lower_json_neutralizes_strings_without_crossing_fields() {
