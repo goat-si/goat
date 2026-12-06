@@ -23,6 +23,10 @@ const (
 	// DefaultMaxWSTicketsPerAccount caps unexpired in-memory WS tickets per account so one account
 	// cannot exhaust the global table and DoS other accounts.
 	DefaultMaxWSTicketsPerAccount = 64
+	// DefaultWSTicketRatePerIP and DefaultWSTicketBurstPerIP bound pre-auth POST /v2/ws-ticket
+	// requests per source IP before Ed25519 signature verification or JSON decoding.
+	DefaultWSTicketRatePerIP  = 30.0
+	DefaultWSTicketBurstPerIP = 100.0
 	// WSTunnelSubprotocol is the sole WebSocket subprotocol echoed on browser /v2/tunnel upgrades.
 	WSTunnelSubprotocol = "pen-v2"
 	// WSTicketSubprotocolPrefix prefixes the single-use opaque ticket in Sec-WebSocket-Protocol.
@@ -32,6 +36,7 @@ const (
 	wsTicketBytes         = 32
 	maxWSTicketBodyBytes  = 4096
 	maxWSTicketTokenChars = 256
+	maxWSTicketSrcBuckets = 16384
 )
 
 // DefaultWSTicketAllowedOrigins lists the production and nightly browser workspace origins allowed
@@ -75,6 +80,35 @@ func (s *Server) maxWSTickets() int {
 
 func (s *Server) maxWSTicketsPerAccount() int {
 	return orDefault(s.MaxWSTicketsPerAccount, DefaultMaxWSTicketsPerAccount)
+}
+
+func (s *Server) wsTicketRatePerIP() float64 {
+	if s.WSTicketRatePerIP > 0 {
+		return s.WSTicketRatePerIP
+	}
+	return DefaultWSTicketRatePerIP
+}
+
+func (s *Server) wsTicketBurstPerIP() float64 {
+	if s.WSTicketBurstPerIP > 0 {
+		return s.WSTicketBurstPerIP
+	}
+	return DefaultWSTicketBurstPerIP
+}
+
+// allowWSTicketSource enforces pre-auth per-source-IP token-bucket rate limiting on
+// POST /v2/ws-ticket before Bearer Ed25519 verification or JSON body decoding.
+func (s *Server) allowWSTicketSource(r *http.Request) bool {
+	src := s.clientSourceKey(r)
+	now := s.entitlementNow()
+	rate := s.wsTicketRatePerIP()
+	burst := s.wsTicketBurstPerIP()
+	s.wsTicketSrcMu.Lock()
+	defer s.wsTicketSrcMu.Unlock()
+	if s.wsTicketSrcs == nil {
+		s.wsTicketSrcs = make(map[string]*pushBucket)
+	}
+	return takeKeyed(s.wsTicketSrcs, src, now, rate, burst, maxWSTicketSrcBuckets)
 }
 
 func (s *Server) wsTicketAllowedOrigins() []string {
@@ -244,6 +278,9 @@ func (s *Server) consumeWSTicket(r *http.Request, rawTicket, nodeID string) (*En
 	if entry.ent == nil || !entry.ent.CanRelay() || entry.ent.HasForbiddenProxyClaim() {
 		return nil, wire.CodeRelayAuth, "ws ticket entitlement denied"
 	}
+	if entry.ent.NodeID != "" && entry.ent.NodeID != nodeID {
+		return nil, wire.CodeRelayAuth, "entitlement node mismatch"
+	}
 	if s.Entitlements != nil && s.Entitlements.isRevokedAt(entry.ent, now) {
 		return nil, wire.CodeRelayAuth, "relay entitlement revoked"
 	}
@@ -287,6 +324,11 @@ func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST, OPTIONS")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.allowWSTicketSource(r) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
 	if r.URL.RawQuery != "" {
@@ -358,6 +400,10 @@ func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ident.ValidNodeID(req.NodeID) {
 		http.Error(w, "bad node id", http.StatusBadRequest)
+		return
+	}
+	if ent.NodeID != "" && ent.NodeID != req.NodeID {
+		http.Error(w, "entitlement node mismatch", http.StatusForbidden)
 		return
 	}
 

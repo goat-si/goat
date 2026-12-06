@@ -127,6 +127,10 @@ type Server struct {
 	MaxWSTickets int
 	// MaxWSTicketsPerAccount bounds unexpired in-memory WS tickets per account (0 defaults to DefaultMaxWSTicketsPerAccount).
 	MaxWSTicketsPerAccount int
+	// WSTicketRatePerIP and WSTicketBurstPerIP rate-limit pre-auth POST /v2/ws-ticket requests per
+	// source IP before token verification (0 defaults to DefaultWSTicketRatePerIP / DefaultWSTicketBurstPerIP).
+	WSTicketRatePerIP  float64
+	WSTicketBurstPerIP float64
 	// MaxTunnelStreams caps concurrent logical streams per /v2/tunnel/<nodeId> socket (0 defaults
 	// to max(DefaultMaxTunnelStreams, MaxActivePerNode)).
 	MaxTunnelStreams int
@@ -259,9 +263,11 @@ type Server struct {
 	ownerOnce   sync.Once
 	ownerSlots  *OwnerSlotRegistry
 
-	// Single-use browser WS ticket store (ws_ticket.go).
-	wsTicketMu sync.Mutex
-	wsTickets  map[[32]byte]*wsTicketEntry
+	// Single-use browser WS ticket store and pre-auth per-IP rate limiter (ws_ticket.go).
+	wsTicketMu    sync.Mutex
+	wsTickets     map[[32]byte]*wsTicketEntry
+	wsTicketSrcMu sync.Mutex
+	wsTicketSrcs  map[string]*pushBucket
 }
 
 // Default caps.

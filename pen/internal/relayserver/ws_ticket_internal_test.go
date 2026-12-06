@@ -7,11 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
@@ -669,5 +671,246 @@ func TestWSTicketPerAccountCapIsolatesAccounts(t *testing.T) {
 	respAfter.Body.Close()
 	if respAfter.StatusCode != http.StatusOK {
 		t.Fatalf("account A mint after TTL prune status = %d, want 200", respAfter.StatusCode)
+	}
+}
+
+func TestWSTicketAndClientNodePinnedEntitlementBinding(t *testing.T) {
+	pub, priv := genEd25519(t)
+	lv, clk := meterLive(t, 1<<20)
+	lv.s.Entitlements = &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.trygoat.ai",
+		Now:    clk.Now,
+	}
+	lv.s.RequireEntitlement = true
+	lv.s.EnableV2Tunnel = true
+	lv.s.RequireBrowserWorkspaceClaim = true
+
+	hostA := newID(t)
+	hostB := newID(t)
+
+	sign := func(e Entitlement) string {
+		if e.ExpiresAt == 0 {
+			e.ExpiresAt = clk.Now().Add(time.Hour).Unix()
+		}
+		if e.Issuer == "" {
+			e.Issuer = "https://auth.trygoat.ai"
+		}
+		tok, err := SignEntitlement(priv, "k1", e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+
+	// Bring both hostA and hostB online under acct_owner.
+	for _, host := range []struct {
+		id  *ident.Identity
+		jti string
+	}{
+		{hostA, "jti_up_a"},
+		{hostB, "jti_up_b"},
+	} {
+		upTok := sign(Entitlement{
+			AccountID:    "acct_owner",
+			NodeID:       host.id.NodeID(),
+			Tier:         "ultra",
+			RelayAllowed: true,
+			Scopes:       []string{"uplink", "client", "control"},
+			JTI:          host.jti,
+		})
+		_ = lv.uplinkWithAuth(t, host.id, "Authorization", "Bearer "+upTok, "")
+	}
+
+	pinnedHostATok := sign(Entitlement{
+		AccountID:        "acct_owner",
+		NodeID:           hostA.NodeID(),
+		Tier:             "ultra",
+		RelayAllowed:     true,
+		BrowserWorkspace: true,
+		Scopes:           []string{"client", "tunnel", "control"},
+		JTI:              "jti_pinned_a",
+	})
+	acctWideTok := sign(Entitlement{
+		AccountID:        "acct_owner",
+		Tier:             "ultra",
+		RelayAllowed:     true,
+		BrowserWorkspace: true,
+		Scopes:           []string{"client", "tunnel", "control"},
+		JTI:              "jti_acct_wide",
+	})
+	origin := "https://nightly.app.trygoat.ai"
+
+	// (a) POST /v2/ws-ticket: node-pinned token for hostA -> hostB MUST be 403; hostA -> 200;
+	// account-wide token (NodeID == "") -> 200 for both hostA and hostB.
+	respMismatch := postWSTicket(t, lv.url, origin, pinnedHostATok, map[string]any{"nodeId": hostB.NodeID()})
+	respMismatch.Body.Close()
+	if respMismatch.StatusCode != http.StatusForbidden {
+		t.Fatalf("node-pinned hostA token minting ticket for hostB status = %d, want 403", respMismatch.StatusCode)
+	}
+	ticketPinnedA := mintTicketOrFail(t, lv.url, origin, pinnedHostATok, hostA.NodeID())
+	_ = mintTicketOrFail(t, lv.url, origin, acctWideTok, hostA.NodeID())
+	ticketAcctWideB := mintTicketOrFail(t, lv.url, origin, acctWideTok, hostB.NodeID())
+
+	// (b) Minted tickets succeed on their matching target nodes (pinned hostA -> hostA; account-wide -> hostB).
+	for _, tc := range []struct {
+		name   string
+		minted wsTicketResponse
+	}{
+		{"pinned-same-node-ticket", ticketPinnedA},
+		{"acct-wide-other-node-ticket", ticketAcctWideB},
+	} {
+		ws, _, err := dialTunnelWithSubprotocols(t, lv.url, tc.minted.TunnelPath,
+			[]string{WSTunnelSubprotocol, WSTicketSubprotocolPrefix + tc.minted.Ticket},
+			http.Header{"Origin": []string{origin}})
+		if err != nil {
+			t.Fatalf("%s dial failed: %v", tc.name, err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = ws.Write(ctx, websocket.MessageText, []byte("ping"))
+		typ, msg, rerr := ws.Read(ctx)
+		cancel()
+		ws.CloseNow()
+		if rerr != nil || typ != websocket.MessageText || string(msg) != "pong" {
+			t.Fatalf("%s expected pong, got typ=%v msg=%q err=%v", tc.name, typ, string(msg), rerr)
+		}
+	}
+
+	// (c) Defense-in-depth consumeWSTicket rejects entry whose ent.NodeID != nodeID even if entry.nodeID matches.
+	{
+		rawTicket, _, errStatus, errMsg := lv.s.mintWSTicket(&Entitlement{
+			AccountID:        "acct_owner",
+			NodeID:           hostA.NodeID(),
+			Tier:             "ultra",
+			RelayAllowed:     true,
+			BrowserWorkspace: true,
+			Scopes:           []string{"client", "tunnel"},
+			ExpiresAt:        clk.Now().Add(time.Hour).Unix(),
+		}, hostB.NodeID(), origin, clk.Now())
+		if errStatus != 0 {
+			t.Fatalf("mintWSTicket setup failed: %d %s", errStatus, errMsg)
+		}
+		req, err := http.NewRequest(http.MethodGet, lv.url+"/v2/tunnel/"+hostB.NodeID(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", origin)
+		_, code, reason := lv.s.consumeWSTicket(req, rawTicket, hostB.NodeID())
+		if code != wire.CodeRelayAuth {
+			t.Fatalf("consumeWSTicket mismatched ent.NodeID code = %d (%q), want %d", code, reason, wire.CodeRelayAuth)
+		}
+	}
+}
+
+func TestWSTicketPreAuthSourceIPRateLimit(t *testing.T) {
+	pub, priv := genEd25519(t)
+	lv, clk := meterLive(t, 1<<20)
+	lv.s.Entitlements = &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.trygoat.ai",
+		Now:    clk.Now,
+	}
+	lv.s.RequireEntitlement = true
+	lv.s.EnableV2Tunnel = true
+	lv.s.RequireBrowserWorkspaceClaim = true
+
+	target := newID(t)
+	origin := "https://nightly.app.trygoat.ai"
+	validTok, err := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:        "acct_owner",
+		Tier:             "ultra",
+		RelayAllowed:     true,
+		BrowserWorkspace: true,
+		Scopes:           []string{"client", "tunnel"},
+		ExpiresAt:        clk.Now().Add(time.Hour).Unix(),
+		Issuer:           "https://auth.trygoat.ai",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unauthenticated / invalid-bearer flood from one source IP MUST hit 429 before Ed25519 verify.
+	got429 := false
+	for range 150 {
+		resp := postWSTicket(t, lv.url, origin, "invalid.jwt.token", map[string]any{"nodeId": target.NodeID()})
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if ra := resp.Header.Get("Retry-After"); ra != "1" {
+				t.Fatalf("429 Retry-After = %q, want 1", ra)
+			}
+			if acao := resp.Header.Get("Access-Control-Allow-Origin"); acao != origin {
+				t.Fatalf("429 ACAO = %q, want %q", acao, origin)
+			}
+			got429 = true
+			break
+		}
+	}
+	if !got429 {
+		t.Fatal("POST /v2/ws-ticket accepted 150 invalid-bearer requests from one IP without returning 429")
+	}
+
+	// CORS preflight OPTIONS MUST continue succeeding (204) even while POST is rate-limited.
+	optReq, err := http.NewRequest(http.MethodOptions, lv.url+"/v2/ws-ticket", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optReq.Header.Set("Origin", origin)
+	optResp, err := http.DefaultClient.Do(optReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optResp.Body.Close()
+	if optResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("OPTIONS while rate-limited status = %d, want 204", optResp.StatusCode)
+	}
+
+	// Advancing the clock refills the source IP bucket so a legitimate POST succeeds again.
+	clk.Add(5 * time.Second)
+	_ = mintTicketOrFail(t, lv.url, origin, validTok, target.NodeID())
+
+	// Custom WSTicketRatePerIP / WSTicketBurstPerIP and per-source IP isolation via TrustProxyCIDRs.
+	lv2, clk2 := meterLive(t, 1<<20)
+	lv2.s.Entitlements = &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.trygoat.ai",
+		Now:    clk2.Now,
+	}
+	lv2.s.RequireEntitlement = true
+	lv2.s.EnableV2Tunnel = true
+	lv2.s.RequireBrowserWorkspaceClaim = true
+	lv2.s.WSTicketRatePerIP = 1
+	lv2.s.WSTicketBurstPerIP = 2
+	lv2.s.TrustProxyCIDRs = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}
+
+	postFromIP := func(ip string) int {
+		payload, _ := json.Marshal(map[string]any{"nodeId": target.NodeID()})
+		req, err := http.NewRequest(http.MethodPost, lv2.url+"/v2/ws-ticket", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Authorization", "Bearer "+validTok)
+		req.Header.Set("X-Forwarded-For", ip)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if got := postFromIP("198.51.100.10"); got != http.StatusOK {
+		t.Fatalf("ip1 req #1 status = %d, want 200", got)
+	}
+	if got := postFromIP("198.51.100.10"); got != http.StatusOK {
+		t.Fatalf("ip1 req #2 status = %d, want 200", got)
+	}
+	if got := postFromIP("198.51.100.10"); got != http.StatusTooManyRequests {
+		t.Fatalf("ip1 req #3 status = %d, want 429", got)
+	}
+	// A distinct client IP behind the trusted proxy stays completely unaffected.
+	if got := postFromIP("198.51.100.20"); got != http.StatusOK {
+		t.Fatalf("ip2 req #1 while ip1 limited status = %d, want 200", got)
 	}
 }
