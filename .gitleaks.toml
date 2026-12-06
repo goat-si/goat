@@ -1,0 +1,50 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Explicit fake value in test or fixture at this historical commit"
+condition = "AND"
+commits = ["d14a86a70f4915f4425c7c006c7fc480ecdc34f3"]
+paths = ["^apps/desktop/src/preview/automation/BrowserOopifHotfix\\.test\\.ts$"]
+
+[[allowlists]]
+description = "Explicit fake value in test or fixture at this historical commit"
+condition = "AND"
+commits = ["96327bdfc7fe858bda8e0591a2de85871d517cfe"]
+paths = ["^pen/internal/relayserver/push_apns_test\\.go$"]
+
+[[allowlists]]
+description = "Explicit fake value in test or fixture at this historical commit"
+condition = "AND"
+commits = ["fdb2c307548e2cc5b6a1163f275496bef87b565f"]
+paths = ["^apps/web/src/settings/PasskeysStatusRow\\.test\\.tsx$"]
+
+[[allowlists]]
+description = "Explicit fake value in test or fixture at this historical commit"
+condition = "AND"
+commits = ["64409821652f3230c54e56d617d9077665976b04"]
+paths = ["^crates/goat2\\-host/tests/control_cli\\.rs$"]
+
+[[allowlists]]
+description = "Explicit fake value in test or fixture at this historical commit"
+condition = "AND"
+commits = ["7f52fabb36ac5fcaa4971cc97bcfd47a9e4efce7"]
+paths = ["^crates/goat2\\-host/src/cli/tests\\.rs$"]
+
+[[allowlists]]
+description = "Explicit fake value in test or fixture at this historical commit"
+condition = "AND"
+commits = ["0dd7416a3818af9a06aa58bd97ac678428dcaacf"]
+paths = ["^crates/goat2\\-host/tests/code_mode\\.rs$"]
+
+[[allowlists]]
+description = "Explicit fake value in test or fixture at this historical commit"
+condition = "AND"
+commits = ["c8e1ace35560922d3c40a32fd9668f2e47dbc1fb"]
+paths = ["^packages/v1/provider\\-pi/src/server/textGeneration\\.test\\.ts$"]
+
+[[allowlists]]
+description = "Explicit fake value in test or fixture at this historical commit"
+condition = "AND"
+commits = ["fe5dd6e18430e474250a8e0bb91e54e88e9e9e88"]
+paths = ["^crates/goat2\\-engine\\-acp/tests/acp_auth\\.rs$"]

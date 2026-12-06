@@ -141,8 +141,8 @@ jobs:
           grep -q "wss://relay.trygoat.ai" apps/web/dist-hosted/_headers
           grep -q "https://158-180-76-7.sslip.io" apps/web/dist-hosted/_headers
           grep -q "wss://158-180-76-7.sslip.io" apps/web/dist-hosted/_headers
-          ! grep -qE '\*\.sslip\.io|\*\.nip\.io' apps/web/dist-hosted/_headers
-          ! grep -qE '\*\.sslip\.io|\*\.nip\.io' apps/web/dist-hosted/index.html
+          if grep -qE '\*\.sslip\.io|\*\.nip\.io' apps/web/dist-hosted/_headers; then exit 1; else rc=$?; [ "$rc" -eq 1 ] || exit "$rc"; fi
+          if grep -qE '\*\.sslip\.io|\*\.nip\.io' apps/web/dist-hosted/index.html; then exit 1; else rc=$?; [ "$rc" -eq 1 ] || exit "$rc"; fi
 
       - name: Deploy to Cloudflare Pages
         shell: bash
