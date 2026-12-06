@@ -73,9 +73,15 @@ const UNTRUSTED_OUTPUT_PATHS: &[&str] = &[
     "pull_request.read",
     "pull_request.activity",
     "pull_request.checks",
+    // Linked pull request titles are supplied by forge contributors.
+    "pull_request.list",
     "terminal.read",
     "workspace.read",
     "workspace.search",
+    // Directory entries can contain attacker-controlled file names.
+    "workspace.list",
+    // Patch text and file names originate in the repository.
+    "thread.diff",
 ];
 
 pub(crate) fn is_untrusted_output_path(path: &str) -> bool {
