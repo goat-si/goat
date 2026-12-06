@@ -824,8 +824,9 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
           const evalFn = ctx.tabs.evaluateExpression;
           if (!evalFn) return unknownAfterDispatch();
           const evaluated = await evalFn(ref.tabId, expression, effectiveTimeoutMs);
-          if (evaluated === "devtools_open" || evaluated === "expired" || evaluated === "unavailable" || evaluated === null) {
-            return unknownAfterDispatch();
+          if (evaluated === "devtools_open" || evaluated === "expired" || evaluated === "unavailable" || evaluated === null) return unknownAfterDispatch();
+          if ("error" in evaluated) {
+            return { receipt: ctx.ledger().settle(requestId, evaluated.syntaxError ? refusal("evaluation_failed", "The JavaScript expression had a syntax error and did not run.") : { kind: "unknown", requestId, ref, at: ctx.now(), reason: "evaluation_failed" }) };
           }
           // R2-P3-1: defense-in-depth post-evaluate fence check; withhold result as unknown if raced.
           const postLive = ctx.live(ref);
@@ -844,9 +845,9 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
             return unknownAfterDispatch();
           }
           const postRefresh = await refreshSecrets(ref);
-          if (postRefresh) return unknownAfterDispatch();
+          if (postRefresh) return postRefresh.reason === "redaction_refused" || postRefresh.reason === "redaction_history_lost" ? { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: postRefresh.reason }) } : unknownAfterDispatch();
           const masked = maskAndAdmitJsonValue(ctx.sessions, ctx.threadKey, evaluated.value);
-          if ("kind" in masked) return unknownAfterDispatch();
+          if ("kind" in masked) return masked.reason === "redaction_refused" || masked.reason === "redaction_history_lost" ? { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: masked.reason }) } : unknownAfterDispatch();
           const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
           return { receipt, result: masked.value };
         } catch {
@@ -950,12 +951,13 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       const raw = rawNavUrlAndTitle(checked.state, checked.tab.url);
       const urlHash = createHash("sha256").update(raw.url).digest("hex").slice(0, 16);
       const navPhase = toAutomationNavState(checked.state.navStatus, checked.state).phase;
+      const isDialogOpen = ctx.tabs.hasOpenDialog ? ctx.tabs.hasOpenDialog(ref.tabId) : false;
       let target: ActionProbeResult["target"];
-      if (options?.backendNodeId !== undefined && Number.isSafeInteger(options.backendNodeId) && options.backendNodeId > 0 && ctx.tabs.probeElementState) {
+      if (!isDialogOpen && options?.backendNodeId !== undefined && Number.isSafeInteger(options.backendNodeId) && options.backendNodeId > 0 && ctx.tabs.probeElementState) {
         const probed = await ctx.tabs.probeElementState(ref.tabId, options.backendNodeId);
         if (probed !== null && typeof probed === "object") target = probed;
       }
-      const dialogOpen = options?.readDialog && ctx.tabs.hasOpenDialog ? ctx.tabs.hasOpenDialog(ref.tabId) : undefined;
+      const dialogOpen = options?.readDialog && ctx.tabs.hasOpenDialog ? isDialogOpen : undefined;
       ctx.collabGuards?.clearUnknownEffect(ref.tabId);
       return { urlHash, surfaceGeneration: checked.tab.surfaceGeneration, navPhase, ...(dialogOpen !== undefined ? { dialogOpen } : {}), ...(target !== undefined ? { target } : {}) };
     },

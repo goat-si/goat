@@ -573,6 +573,9 @@ fn refusal_step(reason: &str) -> &'static str {
         "redaction_history_lost" => {
             "The tab's redaction history was reset; check tab.status() or open a fresh non-sensitive view, or ask the person if sensitive content blocks observation."
         }
+        "evaluation_failed" => {
+            "The JavaScript expression failed to parse and did not run; fix the expression syntax and retry."
+        }
         _ => "Nothing was sent; check the tab with observe() before trying again.",
     }
 }
@@ -1052,7 +1055,57 @@ fn unwrap_tab_outcome(
             value: value.map(|v| v.as_value().clone()).unwrap_or(Value::Null),
             truncated,
         }),
-        ScreenTabOutcome::Unknown { .. } | ScreenTabOutcome::Other(_) => Err(if effecting {
+        ScreenTabOutcome::Unknown { reason, .. } => {
+            let reason_str = serde_json::to_value(&reason)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned));
+            match reason_str.as_deref() {
+                Some("evaluation_failed") => Err((
+                    possibly_landed(
+                        "evaluation_failed",
+                        "The JavaScript expression threw an exception in the page; earlier statements may have taken effect.",
+                        "Inspect the page with observe() or fix the expression before retrying.",
+                    ),
+                    true,
+                )),
+                Some("redaction_refused") => Err((
+                    possibly_landed(
+                        "redaction_refused",
+                        "The tab action ran, but sensitive page content or secret coverage blocked returning its result; earlier statements may have taken effect.",
+                        refusal_step("redaction_refused"),
+                    ),
+                    true,
+                )),
+                Some("redaction_history_lost") => Err((
+                    possibly_landed(
+                        "redaction_history_lost",
+                        "The tab action ran, but the tab's redaction history was reset and its result was withheld; earlier statements may have taken effect.",
+                        refusal_step("redaction_history_lost"),
+                    ),
+                    true,
+                )),
+                _ => Err(if effecting {
+                    (
+                        possibly_landed(
+                            "unknown_outcome",
+                            "The desktop cannot tell whether the tab request took effect.",
+                            "Observe the tab before retrying; never resend blindly.",
+                        ),
+                        true,
+                    )
+                } else {
+                    (
+                        refused(
+                            "no_answer",
+                            "The desktop could not answer this read.",
+                            "Read the tab again.",
+                        ),
+                        false,
+                    )
+                }),
+            }
+        }
+        ScreenTabOutcome::Other(_) => Err(if effecting {
             (
                 possibly_landed(
                     "unknown_outcome",
@@ -8441,6 +8494,79 @@ mod tests {
                 next_step.to_ascii_lowercase().contains("sensitive")
                     || next_step.to_ascii_lowercase().contains("redaction"),
                 "{expected_code} nextStep should explain redaction/sensitive recovery: {next_step}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn post_evaluate_unknown_preserves_evaluation_failed_and_redaction_codes_with_possible_commit()
+     {
+        use goat2_contracts::screen_relay::{ScreenTabRefusalReason, ScreenTabUnknownReason};
+
+        // 1. Parse-time SyntaxError refusal keeps nothingSent = true (may_have_landed = false).
+        {
+            let relay = relay();
+            let syntax_reason: ScreenTabRefusalReason =
+                serde_json::from_value(json!("evaluation_failed")).expect("open enum");
+            let _desk = FakeDesktop::attach(&relay, move |req| match req {
+                ScreenTabRequest::Evaluate { .. } => Some(ScreenTabOutcome::Refused {
+                    reason: syntax_reason.clone(),
+                    receipt: None,
+                }),
+                other => desktop(other),
+            });
+            let s = supervisor(&relay, None);
+            let res = cell(
+                &s,
+                "turn-eval-p1",
+                "cell-eval-syntax",
+                "const t = await screen.openTab({url:'https://example.test/'}); \
+                 try { await t.evaluate('const x = ;'); return { ok: true }; } \
+                 catch (e) { return { code: e.code, nothingSent: e.nothingSent }; }",
+            )
+            .await;
+            assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+            assert_eq!(res.frame["value"]["code"], json!("evaluation_failed"));
+            assert_eq!(res.frame["value"]["nothingSent"], json!(true));
+        }
+
+        // 2. Post-execution unknown reasons preserve exact code AND nothingSent = false (effectStarted / possibleCommit = true).
+        for reason_str in [
+            "evaluation_failed",
+            "redaction_refused",
+            "redaction_history_lost",
+        ] {
+            let relay = relay();
+            let reason: ScreenTabUnknownReason =
+                serde_json::from_value(json!(reason_str)).expect("open enum");
+            let _desk = FakeDesktop::attach(&relay, move |req| match req {
+                ScreenTabRequest::Evaluate { .. } => Some(ScreenTabOutcome::Unknown {
+                    reason: reason.clone(),
+                }),
+                other => desktop(other),
+            });
+            let s = supervisor(&relay, None);
+            let res = cell(
+                &s,
+                "turn-eval-p1",
+                &format!("cell-eval-unknown-{reason_str}"),
+                "const t = await screen.openTab({url:'https://example.test/'}); \
+                 try { await t.evaluate('submitOrder(); return x;'); return { ok: true }; } \
+                 catch (e) { return { code: e.code, nothingSent: e.nothingSent, nextStep: e.nextStep }; }",
+            )
+            .await;
+            assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+            assert_eq!(
+                res.frame["value"]["code"],
+                json!(reason_str),
+                "{}",
+                res.frame
+            );
+            assert_eq!(
+                res.frame["value"]["nothingSent"],
+                json!(false),
+                "{reason_str} after evaluate must NOT claim nothingSent: {}",
+                res.frame
             );
         }
     }

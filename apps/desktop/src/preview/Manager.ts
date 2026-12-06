@@ -254,6 +254,7 @@ export const createPreviewManager = (
       },
       answerJavaScriptDialog: (tabId, answer) => tabs.answerJavaScriptDialog(tabId, answer),
       hasOpenDialog: (tabId) => tabs.hasOpenDialog(tabId),
+      waitForDialogOpen: (tabId) => tabs.waitForDialogOpen(tabId),
       observedDialog: (tabId) => tabs.observedDialog(tabId),
       scrollByAt: async (tabId, scrollInput) => {
         const found = await sessionFor(tabId);

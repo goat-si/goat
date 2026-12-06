@@ -975,8 +975,8 @@ export const createTabLife = (deps: {
     setColorScheme,
     answerJavaScriptDialog: (tabId: string, answer: JavaScriptDialogAnswer): boolean => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.answer(id, answer) : false; },
     hasOpenDialog: (tabId: string): boolean => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.hasOpen(id) : false; },
-    observedDialog: (tabId: string) => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.observedDialog(id) : null; },
-    dialogState: (tabId: string) => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.getState(id) : null; },
+    waitForDialogOpen: (tabId: string) => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.waitForOpen(id) : { promise: new Promise<never>(() => undefined), cancel: () => undefined }; },
+    observedDialog: (tabId: string) => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.observedDialog(id) : null; }, dialogState: (tabId: string) => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.getState(id) : null; },
     openDevTools: async (tabId: string): Promise<void> => {
       const wc = requireWebContents(tabId);
       await control.resumeIfFrozen(wc);

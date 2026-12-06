@@ -467,32 +467,38 @@ export const MASK_LOOKAHEAD = 4096;
  * repeats. If it does not settle in MAX_JOIN_ROUNDS rounds every slot is replaced (fail closed).
  */
 export function maskAcrossSlots(slots: ReadonlyArray<Slot>, mask: (text: string) => string, replacement: string): void {
+  const markers = [replacement, "••••••••", "[redacted]"].filter((m) => m.length > 0);
+  const splitRe = markers.length > 0 ? new RegExp(markers.map((m) => m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null;
   for (let round = 0; round < MAX_JOIN_ROUNDS; round++) {
     let changed = false;
     for (const separator of ["", " "]) {
       const values = slots.map((slot) => slot.get());
-      const joined = values.join(separator);
+      // B0: in "" join, insert space after any slot ending with a redaction marker so value-run regexes cannot cascade.
+      let joined = ""; const starts: number[] = [];
+      for (let i = 0; i < values.length; i++) {
+        starts.push(joined.length); const value = values[i] as string; joined += value;
+        if (i + 1 < values.length) joined += separator === "" && markers.some((m) => value.endsWith(m)) ? " " : separator;
+      }
       const masked = mask(joined);
       if (masked === joined) continue;
-      let start = 0;
+      let start = 0, endJoined = joined.length, endMasked = masked.length;
       while (start < joined.length && start < masked.length && joined[start] === masked[start]) start++;
-      let endJoined = joined.length;
-      let endMasked = masked.length;
-      while (endJoined > start && endMasked > start && joined[endJoined - 1] === masked[endMasked - 1]) {
-        endJoined--;
-        endMasked--;
-      }
-      let offset = 0;
-      values.forEach((value, index) => {
-        const from = offset;
-        const to = offset + value.length;
-        offset = to + separator.length;
-        // Overlap with [start, endJoined); an empty window (pure insertion) touches the slot holding start.
-        const overlaps = endJoined > start ? from < endJoined && to > start : from <= start && start <= to;
-        if (overlaps && value !== replacement && !(slots[index] as Slot).readOnly) {
-          (slots[index] as Slot).set(replacement);
-          changed = true;
+      while (endJoined > start && endMasked > start && joined[endJoined - 1] === masked[endMasked - 1]) { endJoined--; endMasked--; }
+      // B1: isolate disjoint changed spans via unique unchanged inter-marker anchors (fail closed to [start, endJoined)).
+      const spans: Array<readonly [number, number]> = [];
+      const parts = splitRe && endJoined > start ? masked.slice(start, endMasked).split(splitRe) : [];
+      if (parts.length > 2) {
+        const jSlice = joined.slice(start, endJoined); let jCursor = 0, spanStart = 0;
+        for (let i = 1; i < parts.length - 1; i++) {
+          const seg = parts[i] as string, pos = seg.length >= 4 ? jSlice.indexOf(seg, jCursor) : -1;
+          if (pos === -1 || jSlice.indexOf(seg) !== pos || jSlice.indexOf(seg, pos + 1) !== -1) continue;
+          spans.push([start + spanStart, start + pos]); jCursor = spanStart = pos + seg.length;
         }
+        spans.push([start + spanStart, endJoined]);
+      } else spans.push([start, endJoined]);
+      values.forEach((value, index) => {
+        const from = starts[index] as number, to = from + value.length;
+        if (spans.some(([s, e]) => (e > s ? from < e && to > s : from <= s && s <= to)) && value !== replacement && !(slots[index] as Slot).readOnly) { (slots[index] as Slot).set(replacement); changed = true; }
       });
     }
     if (!changed) return;

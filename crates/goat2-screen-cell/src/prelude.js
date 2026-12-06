@@ -1276,21 +1276,34 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (['send', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send and verify must be booleans; nothing was sent.', true);
       const steps = tab ? __dragSteps(options.steps) : undefined;
-      checkTarget(from);
-      checkTarget(to);
       if (tab) {
-        const source = aim(from);
-        const target = aim(to);
-        // A map or canvas drags between two screenshot points; an element and a point do not mix.
-        if (source.point && target.point)
-          return act('drag', 'drag', { point: source.point, toPoint: target.point, ...(steps !== undefined ? { steps } : {}) }, options.verify === true, options.throwOnRefusal === true);
-        if (source.point || target.point) throw new ScreenError('unsupported', 'Drag between two elements or two points [x, y].', true);
+        const resolveEnd = (end, label) => {
+          if (end !== null && typeof end === 'object' && !Array.isArray(end) && !__handles.has(end) && ('x' in end || 'y' in end))
+            return { cssPoint: __dragPoint(end, label) };
+          checkTarget(end);
+          return aim(end);
+        };
+        const source = resolveEnd(from, 'drag from point');
+        const target = resolveEnd(to, 'drag to point');
+        const sourceIsPoint = Boolean(source.point || source.cssPoint);
+        const targetIsPoint = Boolean(target.point || target.cssPoint);
+        // A map or canvas drags between two points; an element and a point do not mix.
+        if (sourceIsPoint !== targetIsPoint)
+          throw new ScreenError('unsupported', 'Drag between two elements or two points [x, y] / {x, y}.', true);
+        if (sourceIsPoint && targetIsPoint)
+          return act('drag', 'drag', {
+            ...(source.point ? { point: source.point } : { sourcePoint: source.cssPoint }),
+            ...(target.point ? { toPoint: target.point } : { toPoint: target.cssPoint }),
+            ...(steps !== undefined ? { steps } : {}),
+          }, options.verify === true, options.throwOnRefusal === true);
         return act('drag', 'drag', {
           ...(source.ref ? { sourceRef: source.ref } : { sourceSelector: source.selector }),
           ...(target.ref ? { destinationRef: target.ref } : { destinationSelector: target.selector }),
           ...(steps !== undefined ? { steps } : {}),
         }, options.verify === true, options.throwOnRefusal === true);
       }
+      checkTarget(from);
+      checkTarget(to);
       const run = () =>
         act('drag', 'drag', {
           fromEnd: aim(from),
@@ -1912,10 +1925,17 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
   sleep: (ms) => __sleep(ms),
   get debug() { return __debug; }, set debug(value) { __debug = value === true; },
   discover: async () => {
+    const unwrap = (raw, key) =>
+      Array.isArray(raw) ? raw
+      : raw && typeof raw === 'object' && Array.isArray(raw[key]) ? raw[key]
+      : raw && typeof raw === 'object' && Array.isArray(raw.items) ? raw.items
+      : [];
     const result = { apps: [], windows: [], tabs: [], unavailable: {} };
-    try { result.apps = await __call('list_apps', {}); result.windows = await __call('list_windows', {}); }
-    catch (error) { result.unavailable.desktop = String(error); }
-    try { result.tabs = await __call('list_tabs', {}); }
+    try {
+      result.apps = unwrap(await __call('list_apps', {}), 'apps');
+      result.windows = unwrap(await __call('list_windows', {}), 'windows');
+    } catch (error) { result.unavailable.desktop = String(error); }
+    try { result.tabs = unwrap(await __call('list_tabs', {}), 'tabs'); }
     catch (error) { result.unavailable.browser = String(error); }
     return result;
   },

@@ -44,7 +44,7 @@ const LOW_ENTROPY_COVERAGE_TOKENS: ReadonlySet<string> = new Set(["on", "off", "
 const UI_PREFERENCE_COOKIE_NAME =
   /^(?:theme|mdn[-_]?theme|color[-_]?(?:scheme|mode)|dark[-_]?mode|lang|language|locale|preferred[-_]?locale|i18n[-_]?prefs?|lc-[a-z0-9_-]+|currency|timezone|tz|region|country|skin|layout|view|sort|consent|cookie[-_]?consent|optanon[-_]?consent|gdpr|ccpa|euconsent|sp-cdn|csm-hit|ab[-_]?test|pref|prefs|ui[-_]?prefs?|font[-_]?size|sidebar|banner|dismissed|_ga(?:_[a-z0-9]+)?|_gid|_gat|_fbp|_gcl_[a-z]+)$/i;
 const SECRET_COOKIE_NAME =
-  /token|secret|passw|session|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|otp|cvc|cvv|^sid$|(?:^|[._-])sid$/i;
+  /token|secret|passw|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|otp|cvc|cvv|^sid$|(?:^|[._-])sid$|(?:^|[._-])(?:[a-z0-9]*sess(?:ion)?(?:[-_.]?(?:id|key|token|secret|auth|hash|sig|cookie))?)$/i;
 
 function shannonEntropy(value: string): number {
   if (value.length === 0) return 0;
@@ -195,14 +195,24 @@ interface Session {
   seq: number;
 }
 
-/** Marks every occurrence of every fragment in form; returns the new map or undefined when nothing matched. */
+/** Marks every occurrence of every fragment in form; returns the new map or undefined when no new positions were covered. */
 function cover(form: string, covered: Uint8Array, fragments: Iterable<string>): Uint8Array | undefined {
   let next: Uint8Array | undefined;
   for (const fragment of fragments) {
     if (fragment.length > form.length) continue;
     for (let at = form.indexOf(fragment); at !== -1; at = form.indexOf(fragment, at + 1)) {
+      const end = at + fragment.length;
+      const current = next ?? covered;
+      let turnsNewBit = false;
+      for (let i = at; i < end; i++) {
+        if (current[i] === 0) {
+          turnsNewBit = true;
+          break;
+        }
+      }
+      if (!turnsNewBit) continue;
       next ??= covered.slice();
-      next.fill(1, at, at + fragment.length);
+      next.fill(1, at, end);
     }
   }
   return next;
@@ -342,7 +352,9 @@ export function createDeliverySessions(input: {
       if (session === null) return lostRefusal(recipient);
       const masking = this.masking(recipient) as ObservationMasking;
       const mask = (text: string) => masking.redactText(masking.maskDynamic(text));
-      const tail = session.tail;
+      const rawTail = session.tail;
+      const tail =
+        input.replacement.length > 0 && rawTail.endsWith(input.replacement) ? `${rawTail} ` : rawTail;
       const tailChars = Math.max(TAIL_CHARS, masking.lookahead);
       const tailSlot: Slot = { get: () => tail, set: () => undefined, max: Infinity, readOnly: true };
       maskAcrossSlots([tailSlot, ...slots], mask, input.replacement);
@@ -377,6 +389,7 @@ export function createDeliverySessions(input: {
       const pending = new Map<string, Uint8Array>();
       const fragments = new Set(slots.flatMap((slot) => fragmentTokens(slot.get())));
       for (const [form, covered] of session.coverage) {
+        if (covered.every((bit) => bit === 1)) continue;
         const next = cover(form, covered, fragments);
         if (next === undefined) continue;
         if (next.every((bit) => bit === 1))
@@ -393,7 +406,18 @@ export function createDeliverySessions(input: {
         session.history.add(fragment);
         session.historyChars += fragment.length;
       }
-      session.tail = (tail + slots.map((slot) => slot.get()).join("")).slice(-tailChars);
+      let nextTail = tail;
+      for (const slot of slots) {
+        const value = slot.get();
+        if (input.replacement.length > 0 && nextTail.endsWith(input.replacement) && value.length > 0) {
+          nextTail += " ";
+        }
+        nextTail += value;
+      }
+      if (input.replacement.length > 0 && nextTail.endsWith(input.replacement)) {
+        nextTail += " ";
+      }
+      session.tail = nextTail.slice(-tailChars);
       session.seq += 1;
       return { recipient, seq: session.seq, historyReset: session.seq === 1 };
     },

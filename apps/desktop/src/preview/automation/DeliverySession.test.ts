@@ -337,3 +337,107 @@ test("BD-216 C-GATE R1: HttpOnly cookies >= 12 chars stay strictly fail-closed e
   assert.ok("delivery" in observe(all, page("t", "a", ["100200 trailing"])));
   assert.equal((observe(all, page("t", "b", ["300400 trailing"])) as { reason?: string }).reason, "redaction_refused");
 });
+
+test("BD-216-R1: saucedemo pre-delivered coverage poisoning does not poison thread while split-leak zebra42/horse stays blocked", () => {
+  // 1) Saucedemo scenario: login page displays "standard_user" before login, then sets non-HttpOnly session-username=standard_user.
+  const sauce = sessions();
+  assert.ok("delivery" in observe(sauce, page("t", "login", ["Accepted usernames are: standard_user"])));
+  assert.equal(
+    sauce.remember("t", [], [{ name: "session-username", value: "standard_user", httpOnly: false }]),
+    true,
+  );
+  const afterLogin = observe(sauce, page("t", "inv", ["Products for user with standard shipping"]));
+  assert.ok("delivery" in afterLogin, JSON.stringify(afterLogin));
+
+  // 2) Even for a real enrolled secret whose fragments were already 100% delivered BEFORE remember(),
+  // later deliveries mentioning its fragments must NOT permanently poison the thread, while the full literal
+  // value is STILL globally masked via maskDynamic.
+  const preCovered = sessions();
+  assert.ok("delivery" in observe(preCovered, page("t", "p1", ["alpha beta gamma"])));
+  assert.equal(preCovered.remember("t", ["alpha_beta"]), true);
+  const laterInnocent = observe(preCovered, page("t", "p2", ["alpha report and beta summary"]));
+  assert.ok("delivery" in laterInnocent, JSON.stringify(laterInnocent));
+  const laterLiteral = observe(preCovered, page("t", "p3", ["echo alpha_beta here"]));
+  assert.ok("delivery" in laterLiteral, JSON.stringify(laterLiteral));
+  assert.ok(!seen([laterLiteral]).includes("alpha_beta"), "literal value must still be masked globally");
+
+  // 3) HttpOnly session-username (>=12 chars) stays unconditionally tracked in coverage.
+  const httpOnlySession = sessions();
+  assert.equal(
+    httpOnlySession.remember("t", [], [{ name: "session-username", value: "standard_user", httpOnly: true }]),
+    true,
+  );
+  assert.ok("delivery" in observe(httpOnlySession, page("t", "h1", ["standard trailing"])));
+  assert.equal(
+    (observe(httpOnlySession, page("t", "h2", ["_user trailing"])) as { reason?: string }).reason,
+    "redaction_refused",
+  );
+
+  // 4) Real split-leak zebra42 + horse remains strictly refused!
+  const splitLeak = sessions();
+  assert.equal(splitLeak.remember("t", ["zebra42horse"]), true);
+  assert.ok("delivery" in observe(splitLeak, page("t", "s1", ["spotted zebra42 in savannah"])));
+  assert.equal(
+    (observe(splitLeak, page("t", "s2", ["next to a horse today"])) as { reason?: string }).reason,
+    "redaction_refused",
+  );
+});
+
+test("Booking B0: trailing &token=abc followed by 200+ slots produces zero false [REDACTED] blanks", () => {
+  const all = sessions();
+  const manyTexts = [
+    "https://www.booking.com/searchresults.html?aid=12345&token=abc123secret",
+    ...Array.from({ length: 220 }, (_, i) => `HotelOption${i} Check-in`),
+  ];
+  const out = observe(all, page("t", "booking", manyTexts));
+  assert.ok("delivery" in out, JSON.stringify(out));
+  assert.equal(out.elements[0]?.text, "https://www.booking.com/searchresults.html?aid=12345&token=[REDACTED]");
+  const falselyBlanked = out.elements.slice(1).filter((el) => el.text === REDACTION_REPLACEMENT);
+  assert.equal(falselyBlanked.length, 0, `expected 0 falsely blanked slots, got ${falselyBlanked.length}`);
+  assert.equal(out.elements[1]?.text, "HotelOption0 Check-in");
+  assert.equal(out.elements[220]?.text, "HotelOption219 Check-in");
+});
+
+test("B1: disjoint split secrets in a 200-slot observation redact only their own slots and spare innocent middle slots", () => {
+  const all = sessions();
+  assert.equal(all.remember("t", ["Mx3Kd9Lp", "Qz8Wn4Tr"]), true);
+  const texts = [
+    "Header",
+    "Mx",
+    "3Kd9Lp",
+    ...Array.from({ length: 195 }, (_, i) => `InnocentSlot_${i}`),
+    "Qz",
+    "8Wn4Tr",
+    "Footer",
+  ];
+  const out = observe(all, page("t", "multi", texts));
+  assert.ok("delivery" in out, JSON.stringify(out));
+  assert.ok(!seen([out]).includes("Mx3Kd9Lp"));
+  assert.ok(!seen([out]).includes("Qz8Wn4Tr"));
+  assert.equal(out.elements[0]?.text, "Header");
+  assert.equal(out.elements[1]?.text, REDACTION_REPLACEMENT);
+  assert.equal(out.elements[2]?.text, REDACTION_REPLACEMENT);
+  const middle = out.elements.slice(3, 198);
+  assert.equal(middle.filter((el) => el.text === REDACTION_REPLACEMENT).length, 0, "innocent middle slots must not be wiped");
+  assert.equal(out.elements[198]?.text, REDACTION_REPLACEMENT);
+  assert.equal(out.elements[199]?.text, REDACTION_REPLACEMENT);
+  assert.equal(out.elements[200]?.text, "Footer");
+});
+
+test("BD-216-R2: trailing &token=[REDACTED] at the 4096-char tail boundary never cascades into the next delivery", () => {
+  const all = sessions();
+  const d1 = observe(all, page("t", "a", ["https://www.booking.com/search?aid=1&token=secret999"]));
+  assert.ok("delivery" in d1, JSON.stringify(d1));
+  assert.equal(d1.elements[0]?.text, "https://www.booking.com/search?aid=1&token=[REDACTED]");
+
+  // Next delivery starts immediately with non-whitespace title & elements: must NOT cascade across the tail!
+  const d2 = observe(all, {
+    ...page("t", "a", ["Check-in", "SeoulHotels", "PriceSummary"]),
+    title: "BookingSearch",
+  });
+  assert.ok("delivery" in d2, JSON.stringify(d2));
+  assert.equal(d2.title, "BookingSearch");
+  assert.equal(d2.elements[0]?.text, "Check-in");
+  assert.equal(d2.elements[1]?.text, "SeoulHotels");
+  assert.equal(d2.elements[2]?.text, "PriceSummary");
+});

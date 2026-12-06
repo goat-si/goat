@@ -1043,6 +1043,18 @@
     {
       "inputParts": ["ey", "Jaaaaa.."],
       "outputParts": ["ey", "Jaaaaa.."]
+    },
+    {
+      "input": "https://example.test/search?aid=1&token=[REDACTED]",
+      "output": "https://example.test/search?aid=1&token=[REDACTED]"
+    },
+    {
+      "input": "https://example.test/search?aid=1&token=%5BREDACTED%5D",
+      "output": "https://example.test/search?aid=1&token=%5BREDACTED%5D"
+    },
+    {
+      "input": "https://example.test/search?aid=1&token=[REDACTED]leaked_tail",
+      "output": "https://example.test/search?aid=1&token=[REDACTED]"
     }
   ],
   "diagnosticTexts": [

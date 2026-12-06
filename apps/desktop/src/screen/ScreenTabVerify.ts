@@ -571,13 +571,16 @@ export function classifyBrowserActionOutcome(
   const pushEvidence = (item: string) => {
     if (!evidence.includes(item)) evidence.push(item);
   };
+  const isTypeText = op === "type_text";
   if (
-    (before.url !== undefined && after.url !== undefined && before.url !== after.url) ||
-    (before.urlHash !== undefined && after.urlHash !== undefined && before.urlHash !== after.urlHash)
+    !isTypeText &&
+    ((before.url !== undefined && after.url !== undefined && before.url !== after.url) ||
+      (before.urlHash !== undefined && after.urlHash !== undefined && before.urlHash !== after.urlHash))
   ) {
     pushEvidence("observed:url_changed");
   }
   if (
+    !isTypeText &&
     before.surfaceGeneration !== undefined &&
     after.surfaceGeneration !== undefined &&
     before.surfaceGeneration !== after.surfaceGeneration
@@ -594,12 +597,12 @@ export function classifyBrowserActionOutcome(
   ) {
     pushEvidence("observed:scroll_changed");
   }
-  if (before.dialogOpen !== undefined && after.dialogOpen !== undefined && before.dialogOpen !== after.dialogOpen) {
+  if (!isTypeText && before.dialogOpen !== undefined && after.dialogOpen !== undefined && before.dialogOpen !== after.dialogOpen) {
     pushEvidence("observed:state_changed");
   }
   if (before.target !== undefined && after.target !== undefined) {
     if ((before.target === null) !== (after.target === null)) {
-      pushEvidence("observed:dom_changed");
+      if (!isTypeText) pushEvidence("observed:dom_changed");
     } else if (before.target !== null && after.target !== null) {
       const beforeFocused = (before.target.states ?? []).includes("focused");
       const afterFocused = (after.target.states ?? []).includes("focused");
@@ -608,27 +611,35 @@ export function classifyBrowserActionOutcome(
       }
       const beforeStates = (before.target.states ?? []).filter((s) => s !== "focused");
       const afterStates = (after.target.states ?? []).filter((s) => s !== "focused");
-      if (before.target.checked !== after.target.checked || !sameStringList(beforeStates, afterStates)) {
+      if (!isTypeText && (before.target.checked !== after.target.checked || !sameStringList(beforeStates, afterStates))) {
         pushEvidence("observed:state_changed");
       }
+      const targetFilledChanged =
+        before.target.filled !== undefined &&
+        after.target.filled !== undefined &&
+        before.target.filled !== after.target.filled;
+      const targetValueHashChanged =
+        before.target.valueHash !== undefined &&
+        after.target.valueHash !== undefined &&
+        before.target.valueHash !== after.target.valueHash;
       if (
-        before.target.filled !== after.target.filled ||
-        !sameStringList(before.target.selected, after.target.selected) ||
-        (before.target.selectedHash !== undefined &&
-          after.target.selectedHash !== undefined &&
-          before.target.selectedHash !== after.target.selectedHash) ||
-        (before.target.valueHash !== undefined &&
-          after.target.valueHash !== undefined &&
-          before.target.valueHash !== after.target.valueHash)
+        targetFilledChanged ||
+        targetValueHashChanged ||
+        (!isTypeText &&
+          (!sameStringList(before.target.selected, after.target.selected) ||
+            (before.target.selectedHash !== undefined &&
+              after.target.selectedHash !== undefined &&
+              before.target.selectedHash !== after.target.selectedHash)))
       ) {
         pushEvidence("observed:value_changed");
       }
       if (
-        before.target.text !== after.target.text ||
-        before.target.name !== after.target.name ||
-        (before.target.textHash !== undefined &&
-          after.target.textHash !== undefined &&
-          before.target.textHash !== after.target.textHash)
+        !isTypeText &&
+        (before.target.text !== after.target.text ||
+          before.target.name !== after.target.name ||
+          (before.target.textHash !== undefined &&
+            after.target.textHash !== undefined &&
+            before.target.textHash !== after.target.textHash))
       ) {
         pushEvidence("observed:dom_changed");
       }
@@ -652,27 +663,31 @@ export function classifyBrowserActionOutcome(
       if (focusTargetChanged && (op === "click" || op === "press_key" || op === "evaluate")) {
         pushEvidence("observed:focus_changed");
       }
-      if (before.activeElement.checked !== after.activeElement.checked) {
+      if (!isTypeText && before.activeElement.checked !== after.activeElement.checked) {
         pushEvidence("observed:state_changed");
       }
+      const activeFilledChanged =
+        before.activeElement.filled !== undefined &&
+        after.activeElement.filled !== undefined &&
+        before.activeElement.filled !== after.activeElement.filled;
+      const activeValueHashChanged =
+        before.activeElement.valueHash !== undefined &&
+        after.activeElement.valueHash !== undefined &&
+        before.activeElement.valueHash !== after.activeElement.valueHash;
       const selectionMoved =
-        (op === "type_text" || op === "press_key") &&
+        op === "press_key" &&
+        !focusTargetChanged &&
         ((before.activeElement.selectionStart !== undefined &&
           after.activeElement.selectionStart !== undefined &&
           before.activeElement.selectionStart !== after.activeElement.selectionStart) ||
           (before.activeElement.selectionEnd !== undefined &&
             after.activeElement.selectionEnd !== undefined &&
             before.activeElement.selectionEnd !== after.activeElement.selectionEnd));
-      if (
-        before.activeElement.filled !== after.activeElement.filled ||
-        (before.activeElement.valueHash !== undefined &&
-          after.activeElement.valueHash !== undefined &&
-          before.activeElement.valueHash !== after.activeElement.valueHash) ||
-        selectionMoved
-      ) {
+      if ((!isTypeText || !focusTargetChanged) && (activeFilledChanged || activeValueHashChanged || selectionMoved)) {
         pushEvidence("observed:value_changed");
       }
       if (
+        !isTypeText &&
         before.activeElement.textHash !== undefined &&
         after.activeElement.textHash !== undefined &&
         before.activeElement.textHash !== after.activeElement.textHash
@@ -827,4 +842,22 @@ export function attachVerification(outcome: ScreenTabOutcome, verification: Brow
       _verification: { verdict: "confirmed", evidence: [...verification.evidence] },
     },
   };
+}
+
+/** Attaches a redacted pendingDialog onto a successful input outcome, confirming dialog_opened when newly opened. */
+export async function checkPendingDialogOutcome(
+  port: AutomationPort,
+  tabRef: AgentTabRef,
+  outcome: ScreenTabOutcome,
+  hadDialogBefore: boolean,
+): Promise<ScreenTabOutcome | null> {
+  if (outcome.kind !== "ok" || typeof port.pendingDialog !== "function") return null;
+  const openDialog = await port.pendingDialog(tabRef);
+  if (openDialog === null || isRefusal(openDialog)) return null;
+  const baseVal =
+    outcome.value && typeof outcome.value === "object" && !Array.isArray(outcome.value)
+      ? (outcome.value as Record<string, unknown>)
+      : {};
+  const withDialog: ScreenTabOutcome = { ...outcome, value: { ...baseVal, pendingDialog: openDialog } };
+  return hadDialogBefore ? withDialog : attachVerification(withDialog, { verdict: "confirmed", evidence: ["observed:dialog_opened"] });
 }

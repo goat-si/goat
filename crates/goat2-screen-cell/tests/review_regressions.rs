@@ -2099,3 +2099,85 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
         })
     );
 }
+
+#[test]
+fn discover_unwraps_collection_shapes_and_two_arg_drag_accepts_xy_points() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "discover-and-drag-xy",
+        r#"return await (async () => {
+          const d1 = await screen.discover();
+          const d2 = await screen.discover();
+          const tab = await screen.tab();
+          const drg = await tab.drag({ x: 10, y: 20 }, { x: 200, y: 220 }, { steps: 6 });
+          let mixedRejected = false;
+          try { await tab.drag({ x: 10, y: 20 }, '#target'); }
+          catch (e) { mixedRejected = e.code === 'unsupported' && e.nothingSent === true; }
+          return {
+            apps1: d1.apps.map((a) => a.name),
+            windows1: d1.windows.map((w) => w.window_id),
+            tabs1: d1.tabs.map((t) => t.tabId),
+            apps2: d2.apps.map((a) => a.name),
+            windows2: d2.windows.map((w) => w.window_id),
+            tabs2: d2.tabs.map((t) => t.tabId),
+            drgOk: drg.ok,
+            mixedRejected,
+          };
+        })()"#,
+    );
+
+    // First discover(): standard wrapper shapes ({ apps }, { windows }, { tabs }).
+    let la1 = p.next_work();
+    assert_eq!(la1["method"], "list_apps", "{la1}");
+    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":la1["callId"],"result":{"v":{"apps":[{"name":"Safari"}]}}}));
+    let lw1 = p.next_work();
+    assert_eq!(lw1["method"], "list_windows", "{lw1}");
+    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":lw1["callId"],"result":{"v":{"windows":[{"window_id":7}]}}}));
+    let lt1 = p.next_work();
+    assert_eq!(lt1["method"], "list_tabs", "{lt1}");
+    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":lt1["callId"],"result":{"v":{"tabs":[{"tabId":"tab-1"}]}}}));
+
+    // Second discover(): { items } and direct array shapes.
+    let la2 = p.next_work();
+    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":la2["callId"],"result":{"v":{"items":[{"name":"Notes"}]}}}));
+    let lw2 = p.next_work();
+    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":lw2["callId"],"result":{"v":[{"window_id":9}]}}));
+    let lt2 = p.next_work();
+    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":lt2["callId"],"result":{"v":{"items":[{"tabId":"tab-2"}]}}}));
+
+    let reference = json!({"id":"tab-1","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    let bind = p.next_work();
+    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":bind["callId"],"result":{"v":{"targetRef":reference,"tab":{"tabId":"t1"}}}}));
+
+    let drg = p.next_work();
+    assert_eq!(drg["method"], "drag", "{drg}");
+    assert_eq!(
+        drg["args"][0]["sourcePoint"],
+        json!({"x": 10, "y": 20}),
+        "{drg}"
+    );
+    assert_eq!(
+        drg["args"][0]["toPoint"],
+        json!({"x": 200, "y": 220}),
+        "{drg}"
+    );
+    assert_eq!(drg["args"][0]["steps"], 6, "{drg}");
+    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":drg["callId"],"result":{"v":{},"c":"confirmed"}}));
+
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "{result}");
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(
+        result["value"],
+        json!({
+            "apps1": ["Safari"],
+            "windows1": [7],
+            "tabs1": ["tab-1"],
+            "apps2": ["Notes"],
+            "windows2": [9],
+            "tabs2": ["tab-2"],
+            "drgOk": true,
+            "mixedRejected": true,
+        })
+    );
+}

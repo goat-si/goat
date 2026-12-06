@@ -9,7 +9,7 @@ import type {
   CdpProjected,
 } from "../preview/automation/AutomationPort.ts";
 import type { ObservedElement } from "../preview/automation/Observation.ts";
-import { detectHtml5DragSource, dispatchHtml5DragEvents } from "./ScreenTabDrag.ts";
+import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
 import {
   serveFetchOp,
   serveFillCardOp,
@@ -27,6 +27,7 @@ import {
   attachVerification,
   captureActionSnapshot,
   checkCondition,
+  checkPendingDialogOutcome,
   classifyBrowserActionOutcome,
   findByRoleSelector,
   findElementForTarget,
@@ -480,23 +481,20 @@ export async function serveExtendedTabOp(input: {
         preResolvedNodeId = resolved.backendNodeId;
       }
       const targetNodeForVerify = preResolvedNodeId ?? (target.kind === "ref" ? target.elementRef.backendNodeId : undefined);
-      const before = await captureActionSnapshot(port, tabRef, {
-        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
-        deadline,
-        now,
-      });
+      const dialogBefore = typeof port.pendingDialog === "function" ? await port.pendingDialog(tabRef) : null;
+      const hadDialogBefore = dialogBefore !== null && !isRefusal(dialogBefore);
+      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
         const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNodeId);
         if ("kind" in pt) return pt;
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
-      if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, {
-        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
-        deadline,
-        now,
-      });
+      if (outcome.kind !== "ok") return outcome;
+      const withDialog = await checkPendingDialogOutcome(port, tabRef, outcome, hadDialogBefore);
+      if (withDialog) return withDialog;
+      if (!before) return outcome;
+      const after = await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
       return attachVerification(outcome, classifyBrowserActionOutcome("click", before, after));
     }
     case "hover": {
@@ -573,7 +571,9 @@ export async function serveExtendedTabOp(input: {
         return refused("params_not_allowed");
       }
       const targetNodeForVerify = target?.kind === "ref" ? target.elementRef.backendNodeId : undefined;
-      const before = await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
+      const dialogBefore = typeof port.pendingDialog === "function" ? await port.pendingDialog(tabRef) : null;
+      const hadDialogBefore = dialogBefore !== null && !isRefusal(dialogBefore);
+      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
       const desc = keyDescriptor(key, modifiers);
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
@@ -604,7 +604,10 @@ export async function serveExtendedTabOp(input: {
         if ("kind" in up) return up;
         return receiptToOutcome(down.receipt);
       });
-      if (outcome.kind !== "ok" || !before) return outcome;
+      if (outcome.kind !== "ok") return outcome;
+      const withDialog = await checkPendingDialogOutcome(port, tabRef, outcome, hadDialogBefore);
+      if (withDialog) return withDialog;
+      if (!before) return outcome;
       const after = await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
       return attachVerification(outcome, classifyBrowserActionOutcome("press_key", before, after));
     }
@@ -743,8 +746,8 @@ export async function serveExtendedTabOp(input: {
       if (requestedSteps === null) return refused("params_not_allowed");
       const explicitPath = rawPath === undefined ? undefined : parsePointArray(rawPath);
       if (rawPath !== undefined && !explicitPath) return refused("params_not_allowed");
-      const from = explicitPath ? undefined : parseTarget(request["from"]);
-      const to = explicitPath ? undefined : parseTarget(request["to"]);
+      const from = explicitPath ? undefined : parseDragTarget(request["from"]);
+      const to = explicitPath ? undefined : parseDragTarget(request["to"]);
       if (!explicitPath && (!from || !to)) return refused("params_not_allowed");
       const before = await captureActionSnapshot(port, tabRef, { deadline, now });
       const steps = newSteps();
@@ -761,25 +764,24 @@ export async function serveExtendedTabOp(input: {
           waypoints = interpolateDragSegment(start, end, requestedSteps);
         }
         const first = waypoints[0];
-        const last = waypoints[waypoints.length - 1];
-        if (!first || !last) return refused("params_not_allowed");
+        if (!first) return refused("params_not_allowed");
         const html5Drag = await detectHtml5DragSource(port, tabRef, first, request, deadline);
-        const m0 = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseMoved", x: first.x, y: first.y }, stepRequestId(id, "m0"), steps);
-        if ("kind" in m0) return m0;
-        const p0 = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mousePressed", x: first.x, y: first.y, button: "left", clickCount: 1 }, stepRequestId(id, "p0"), steps);
-        if ("kind" in p0) return p0;
-        for (let idx = 1; idx < waypoints.length; idx += 1) {
-          const wp = waypoints[idx];
-          if (!wp) continue;
-          const mid = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseMoved", x: wp.x, y: wp.y, buttons: 1 }, stepRequestId(id, `i${idx}`), steps);
-          if ("kind" in mid) return mid;
-        }
-        if (html5Drag !== null) {
-          const h5 = await dispatchHtml5DragEvents(first, last, html5Drag, (method, params, s) => sendEffectStep(lease, method, params, stepRequestId(id, s), steps));
-          if (h5 !== null) return h5;
-        }
-        const rel = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseReleased", x: last.x, y: last.y, button: "left", clickCount: 1 }, id, steps);
-        return "kind" in rel ? rel : receiptToOutcome(rel.receipt);
+        return executeDragSequence({
+          lease,
+          waypoints,
+          html5Drag,
+          allowIntercept: request["html5"] !== false,
+          id,
+          stepId: (suffix) => stepRequestId(id, suffix),
+          sendStep: (method, params, reqId) => sendEffectStep(lease, method, params, reqId, steps),
+          noteEffect: (answer) => {
+            if (isRefusal(answer)) return failStep(steps, answer.reason);
+            if (!answer.receipt) return failStep(steps, "unavailable");
+            if (answer.receipt.kind === "dispatched") { steps.effectStarted = true; return { receipt: answer.receipt }; }
+            if (answer.receipt.kind === "unknown") { steps.effectStarted = true; return receiptToOutcome(answer.receipt); }
+            return failStep(steps, answer.receipt.reason);
+          },
+        });
       });
       if (outcome.kind !== "ok" || !before) return outcome;
       const after = await captureActionSnapshot(port, tabRef, { deadline, now });

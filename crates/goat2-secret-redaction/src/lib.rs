@@ -75,6 +75,8 @@ enum TextRule {
         not_followed_by: Option<String>,
     },
     Named {
+        #[serde(default)]
+        id: String,
         pattern: String,
         flags: String,
         name_group: usize,
@@ -518,6 +520,12 @@ fn apply_credential_rule(
                 .filter_map(|&g| caps.get(g))
                 .map(|m| m.len())
                 .sum::<usize>();
+        if matches!(&compiled.rule, TextRule::Named { id, .. } if id == "query-secret-param") {
+            let value = &text[start..end];
+            if value == replacement || value.eq_ignore_ascii_case(b"%5BREDACTED%5D") {
+                continue;
+            }
+        }
         let mut prefix = separator.to_vec();
         if auth_header
             && caps

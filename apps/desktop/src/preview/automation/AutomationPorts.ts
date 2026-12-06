@@ -10,23 +10,11 @@ import { createDocIdentityReader, createSecretFence, filterDraftElements } from 
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
-import {
-  DEFAULT_LOGS_LIMITS,
-  DEFAULT_OBSERVATION_LIMITS,
-  finalizeLogs,
-  MASK_LOOKAHEAD,
-  finalizeObservation,
-  HTTP_METHODS,
-  LOG_BUFFER,
-  logsSlots,
-  observationSlots,
-  type LogEntry,
-  type LogKind,
-  type ObservationLimits,
-} from "./Observation.ts";
+import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, MASK_LOOKAHEAD, finalizeObservation, HTTP_METHODS, LOG_BUFFER, logsSlots, observationSlots, type LogEntry, type LogKind, type ObservationLimits } from "./Observation.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
+import { maskPendingDialogForThread, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { createAutomationPopupActions } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
@@ -99,7 +87,7 @@ export interface AutomationTabSource {
   isExplicitHumanTakeover?(runtimeTabId: string): boolean;
   dispatchDirectInput?(runtimeTabId: string, method: string, params: Record<string, unknown>): Promise<boolean>;
   answerJavaScriptDialog?(runtimeTabId: string, answer: { readonly accept: boolean; readonly promptText?: string }): boolean;
-  hasOpenDialog?(runtimeTabId: string): boolean;
+  hasOpenDialog?(runtimeTabId: string): boolean; waitForDialogOpen?(runtimeTabId: string): { readonly promise: Promise<{ readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string }>; readonly cancel: () => void };
   observedDialog?(runtimeTabId: string): { readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null;
   scrollByAt?(runtimeTabId: string, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number }): Promise<"ok" | "devtools_open" | "unavailable" | null>;
   /** deadlineAt: throw DispatchExpiredError instead of acting once it has passed (checked right before acting). */
@@ -113,7 +101,7 @@ export interface AutomationTabSource {
   uploadFiles?(runtimeTabId: string, backendNodeId: number, files: ReadonlyArray<string>): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
   selectOption?(runtimeTabId: string, backendNodeId: number, opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string> }): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
   selectTextInNode?(runtimeTabId: string, backendNodeId: number, opts: { readonly text: string; readonly occurrence?: number; readonly prefix?: string; readonly suffix?: string; readonly selection?: "text" | "cursor_before" | "cursor_after" }): Promise<"ok" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
-  evaluateExpression?(runtimeTabId: string, expression: string, timeoutMs: number): Promise<{ readonly value: unknown } | "devtools_open" | "unavailable" | "expired" | null>;
+  evaluateExpression?(runtimeTabId: string, expression: string, timeoutMs: number): Promise<{ readonly value: unknown } | { readonly error: "evaluation_failed"; readonly syntaxError: boolean } | "devtools_open" | "unavailable" | "expired" | null>;
   fetchInTab?(runtimeTabId: string, url: string, opts: { readonly format?: "markdown" | "text"; readonly timeoutMs: number }): Promise<DomFetchOk | DomFetchError | "params_not_allowed" | "devtools_open" | "unavailable" | "expired" | null>;
   mainFrameLoaderId?(runtimeTabId: string): Promise<string | null>;
   mainFrameHistoryEntryId?(runtimeTabId: string): Promise<number | null>;
@@ -796,15 +784,10 @@ export function createAutomationPorts(deps: {
                 }
               }
               const inputOpts = agentInputOptionsForCdp(method, admitted.params);
-              const runSend = async (): Promise<unknown> => {
-                if ((method === "Input.dispatchKeyEvent" || method === "Input.insertText") && deps.tabs.dispatchDirectInput) {
-                  if (await deps.tabs.dispatchDirectInput(ref.tabId, method, admitted.params)) return {};
-                }
-                return session.send(method, admitted.params);
-              };
-              const raw = inputOpts !== null && deps.tabs.withAgentInputInjection
-                ? await deps.tabs.withAgentInputInjection(ref.tabId, runSend, inputOpts)
-                : await runSend();
+              const innerSend = async (): Promise<unknown> =>
+                (method === "Input.dispatchKeyEvent" || method === "Input.insertText") && deps.tabs.dispatchDirectInput && await deps.tabs.dispatchDirectInput(ref.tabId, method, admitted.params) ? {} : session.send(method, admitted.params);
+              const runSend = () => raceCdpSendWithDialog(deps.tabs, ref.tabId, method, innerSend);
+              const raw = inputOpts !== null && deps.tabs.withAgentInputInjection ? await deps.tabs.withAgentInputInjection(ref.tabId, runSend, inputOpts) : await runSend();
               const result = projectCdpResult(method, raw) ?? {};
               return { result, receipt: threadLedger().settle(requestId as string, { kind: "dispatched", requestId: requestId as string, ref, at: now() }) };
             } catch {
@@ -812,9 +795,16 @@ export function createAutomationPorts(deps: {
               return { result: {}, receipt: threadLedger().settle(requestId as string, { kind: "unknown", requestId: requestId as string, ref, at: now(), reason: "lost_channel" }) };
             }
           },
-          end() {
-            endLease(null);
+          withDragIntercept: (run) => {
+            const inject = deps.tabs.withAgentInputInjection;
+            return runWithDragIntercept({
+              session, ref, now, run, reserve: (id, fp) => threadLedger().reserve(id, fp), settle: (id, rc) => threadLedger().settle(id, rc),
+              checkMutationAllowed: () => collabGuards.checkMutationAllowed(ref.tabId), latchUnknown: (id) => collabGuards.latchUnknownEffect(ref.tabId, id, "Input.dispatchDragEvent", now()),
+              admit: (p, id) => { const t = agentTabs.get(ref.tabId), s = deps.tabs.state(ref.tabId), a = admitLeaseCall({ boundThreadId: threadKey, ref, current: t && !t.closed && s ? { threadId: t.threadKey, generation: t.generation, controller: t.controller, devtoolsOpen: session.devtoolsOpen() } : null, leaseLive: leaseLive && !disposed && !destroyed, method: "Input.dispatchDragEvent", params: { type: p["type"], x: p["x"], y: p["y"], data: { items: [], dragOperationsMask: 1 } }, requestId: id }); return "kind" in a ? a : null; },
+              ...(inject ? { withPointerInjection: (fn: () => Promise<unknown>) => inject(ref.tabId, fn, { kind: "pointer" }) } : {}),
+            });
           },
+          end() { endLease(null); },
         };
         return lease;
       },
@@ -918,6 +908,7 @@ export function createAutomationPorts(deps: {
       receipt(requestId) {
         return threadLedger().get(requestId);
       },
+      async pendingDialog(ref) { const checked = live(ref); if ("kind" in checked) return checked; const raw = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null; return raw ? maskPendingDialogForThread(sessions, threadKey, raw) : null; },
       subscribe(listener, options) {
         if (disposed || destroyed) return () => undefined;
         let ended = false;

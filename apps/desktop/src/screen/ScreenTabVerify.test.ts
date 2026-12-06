@@ -258,4 +258,64 @@ describe("BD-213: ScreenTabVerify settle, click focus transition, and activeElem
       { verdict: "confirmed", evidence: ["observed:focus_changed"] },
     );
   });
+
+  it("BT-K08: type_text never returns confirmed from unrelated DOM/focus/selection churn without valueHash or filled evidence", () => {
+    // 1. Focus moved from BUTTON (filled: undefined) to empty INPUT (filled: false) -> MUST be unverifiable!
+    assert.deepEqual(
+      classifyBrowserActionOutcome(
+        "type_text",
+        { urlHash: "u1", surfaceGeneration: 1, activeElement: { tagName: "BUTTON", backendNodeId: 1 } },
+        { urlHash: "u1", surfaceGeneration: 1, activeElement: { tagName: "INPUT", backendNodeId: 2, filled: false, valueHash: "empty" } },
+      ),
+      { verdict: "unverifiable", evidence: [] },
+    );
+
+    // 2. Caret moved inside already-filled INPUT while valueHash and filled stayed identical -> MUST be unverifiable!
+    assert.deepEqual(
+      classifyBrowserActionOutcome(
+        "type_text",
+        { urlHash: "u1", surfaceGeneration: 1, activeElement: { tagName: "INPUT", backendNodeId: 2, filled: true, valueHash: "same", selectionStart: 0, selectionEnd: 0 } },
+        { urlHash: "u1", surfaceGeneration: 1, activeElement: { tagName: "INPUT", backendNodeId: 2, filled: true, valueHash: "same", selectionStart: 5, selectionEnd: 5 } },
+      ),
+      { verdict: "unverifiable", evidence: [] },
+    );
+
+    // 3. Unrelated target DOM/state churn (textHash, states, target null->non-null, activeElement textHash) -> MUST be unverifiable!
+    assert.deepEqual(
+      classifyBrowserActionOutcome(
+        "type_text",
+        { urlHash: "u1", surfaceGeneration: 1, target: { backendNodeId: 7, states: [], textHash: "t1", filled: false, valueHash: "v0" } },
+        { urlHash: "u1", surfaceGeneration: 1, target: { backendNodeId: 7, states: ["expanded"], textHash: "t2", filled: false, valueHash: "v0" } },
+      ),
+      { verdict: "unverifiable", evidence: [] },
+    );
+    assert.deepEqual(
+      classifyBrowserActionOutcome(
+        "type_text",
+        { urlHash: "u1", surfaceGeneration: 1, target: null, activeElement: { tagName: "DIV", textHash: "a" } },
+        { urlHash: "u1", surfaceGeneration: 1, target: { backendNodeId: 7, filled: false }, activeElement: { tagName: "DIV", textHash: "b" } },
+      ),
+      { verdict: "unverifiable", evidence: [] },
+    );
+
+    // 4. Legitimate sensitive field transition (filled: false -> true, no valueHash) STILL confirms!
+    assert.deepEqual(
+      classifyBrowserActionOutcome(
+        "type_text",
+        { urlHash: "u1", surfaceGeneration: 1, activeElement: { tagName: "INPUT", backendNodeId: 3, filled: false } },
+        { urlHash: "u1", surfaceGeneration: 1, activeElement: { tagName: "INPUT", backendNodeId: 3, filled: true } },
+      ),
+      { verdict: "confirmed", evidence: ["observed:value_changed"] },
+    );
+
+    // 5. Legitimate valueHash change on already-filled input/contenteditable STILL confirms!
+    assert.deepEqual(
+      classifyBrowserActionOutcome(
+        "type_text",
+        { urlHash: "u1", surfaceGeneration: 1, activeElement: { tagName: "DIV", backendNodeId: 4, filled: true, valueHash: "h0", textHash: "h0" } },
+        { urlHash: "u1", surfaceGeneration: 1, activeElement: { tagName: "DIV", backendNodeId: 4, filled: true, valueHash: "h1", textHash: "h1" } },
+      ),
+      { verdict: "confirmed", evidence: ["observed:value_changed"] },
+    );
+  });
 });

@@ -99,6 +99,7 @@ export type AutomationRefusalReason =
   | "image_too_large"
   | "unavailable"
   | "disconnected"
+  | "evaluation_failed"
   /** The caller's deadline (a screen cell's budget, P3-S) passed before the page was touched. */
   | "expired";
 
@@ -124,7 +125,7 @@ export type AutomationReceipt =
       readonly ref?: AgentTabRef;
       readonly at?: number;
       /** epoch_changed: the id belongs to an earlier desktop process; it may have been sent there, never here. */
-      readonly reason: "lost_channel" | "not_in_ledger" | "epoch_changed";
+      readonly reason: "lost_channel" | "not_in_ledger" | "epoch_changed" | "evaluation_failed" | "redaction_refused" | "redaction_history_lost";
     };
 
 export type SurfaceResetReason = "opened" | "navigated" | "guest_replaced" | "taken_over" | "returned" | "closed";
@@ -167,6 +168,18 @@ export interface CdpLease {
     params?: Record<string, unknown>,
     requestId?: string,
   ): Promise<{ readonly result: { readonly [key: string]: CdpProjected }; readonly receipt?: AutomationReceipt } | AutomationRefusal>;
+  withDragIntercept?<T>(
+    run: (state: {
+      readonly wasIntercepted: () => boolean;
+      readonly dispatchIntercepted: (
+        type: "dragEnter" | "dragOver" | "drop" | "dragCancel",
+        x: number,
+        y: number,
+        requestId: string,
+        fallbackText?: string,
+      ) => Promise<{ readonly result: { readonly [key: string]: CdpProjected }; readonly receipt?: AutomationReceipt } | AutomationRefusal>;
+    }) => Promise<T>,
+  ): Promise<T>;
   end(): void;
 }
 
@@ -372,6 +385,8 @@ export interface AutomationPort {
   matchElementValue?(ref: AgentTabRef, backendNodeId: number, expectedValue: string): Promise<{ readonly matches: boolean } | AutomationRefusal>;
   /** Lightweight, non-admitting state probe for post-action verification (hashes/booleans only, never enters DeliverySession). */
   actionProbe?(ref: AgentTabRef, options?: { readonly backendNodeId?: number; readonly readDialog?: boolean }): Promise<ActionProbeResult | AutomationRefusal>;
+  /** Returns the currently open JS dialog (type + DeliverySession-masked message), or null if none is open. */
+  pendingDialog?(ref: AgentTabRef): Promise<{ readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null | AutomationRefusal>;
   /** Read-only, side-effect-free probe checking whether CSS point (x, y) hits an HTML5 draggable="true" source. */
   probeDraggable?(ref: AgentTabRef, point: { readonly x: number; readonly y: number }, options?: { readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly draggable: boolean; readonly text: string } | AutomationRefusal>;
   /** The value is a call argument only: never persisted, logged, emitted or returned. */

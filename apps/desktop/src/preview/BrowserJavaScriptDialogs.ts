@@ -106,9 +106,23 @@ export function createBrowserJavaScriptDialogs(deps?: {
 }) {
   const now = deps?.now ?? Date.now;
   const openDialogs = new Map<number, OpenDialog>();
+  const openWaiters = new Map<number, Set<(record: JavaScriptDialogRecord) => void>>();
   const recentAlerts = new Map<number, JavaScriptDialogRecord>();
   const dialogHistory = new Map<number, JavaScriptDialogRecord[]>();
   const installed = new Map<number, InstalledDialogHandler>();
+
+  const notifyOpenWaiters = (guestId: number, record: JavaScriptDialogRecord): void => {
+    const waiters = openWaiters.get(guestId);
+    if (!waiters || waiters.size === 0) return;
+    openWaiters.delete(guestId);
+    for (const resolve of [...waiters]) {
+      try {
+        resolve(record);
+      } catch {
+        // Waiter errors must never disrupt dialog handling.
+      }
+    }
+  };
 
   const recordHistory = (guestId: number, record: JavaScriptDialogRecord): void => {
     let list = dialogHistory.get(guestId);
@@ -195,13 +209,13 @@ export function createBrowserJavaScriptDialogs(deps?: {
         timestamp: now(),
       };
       recordHistory(guestId, record);
-      try {
-        deps?.onDialogEvent?.(guestId, record);
-      } catch {
-        // Observer errors must never re-introduce blocking dialog behavior.
-      }
       if (autoAccept) {
         recentAlerts.set(guestId, record);
+        try {
+          deps?.onDialogEvent?.(guestId, record);
+        } catch {
+          // Observer errors must never re-introduce blocking dialog behavior.
+        }
         try {
           callback(true, "");
         } catch {
@@ -210,6 +224,12 @@ export function createBrowserJavaScriptDialogs(deps?: {
         return;
       }
       openDialogs.set(guestId, { guest, dialog: record, callback, settled: false });
+      notifyOpenWaiters(guestId, record);
+      try {
+        deps?.onDialogEvent?.(guestId, record);
+      } catch {
+        // Observer errors must never re-introduce blocking dialog behavior.
+      }
       if (!agentOrBackground && presenter) {
         try {
           presenter({
@@ -310,6 +330,38 @@ export function createBrowserJavaScriptDialogs(deps?: {
     },
     hasOpen(webContentsId: number): boolean {
       return openDialogs.has(webContentsId);
+    },
+    waitForOpen(webContentsId: number): { readonly promise: Promise<JavaScriptDialogRecord>; readonly cancel: () => void } {
+      const existing = openDialogs.get(webContentsId);
+      if (existing && !existing.settled) {
+        return { promise: Promise.resolve(existing.dialog), cancel: () => undefined };
+      }
+      let settled = false;
+      let resolveFn!: (record: JavaScriptDialogRecord) => void;
+      const promise = new Promise<JavaScriptDialogRecord>((resolve) => {
+        resolveFn = resolve;
+      });
+      const listener = (record: JavaScriptDialogRecord) => {
+        if (settled) return;
+        settled = true;
+        resolveFn(record);
+      };
+      let set = openWaiters.get(webContentsId);
+      if (!set) {
+        set = new Set();
+        openWaiters.set(webContentsId, set);
+      }
+      set.add(listener);
+      return {
+        promise,
+        cancel: () => {
+          settled = true;
+          const current = openWaiters.get(webContentsId);
+          if (!current) return;
+          current.delete(listener);
+          if (current.size === 0) openWaiters.delete(webContentsId);
+        },
+      };
     },
     getState(webContentsId: number): TabDialogState {
       return {

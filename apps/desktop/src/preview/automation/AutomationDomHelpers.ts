@@ -378,7 +378,14 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       tabId: string,
       expression: string,
       timeoutMs: number,
-    ): Promise<{ readonly value: unknown } | "devtools_open" | "unavailable" | "expired" | null> {
+    ): Promise<
+      | { readonly value: unknown }
+      | { readonly error: "evaluation_failed"; readonly syntaxError: boolean }
+      | "devtools_open"
+      | "unavailable"
+      | "expired"
+      | null
+    > {
       const found = await sessionFor(tabId);
       if (found === null || typeof found === "string") return found;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -388,13 +395,27 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           returnByValue: true,
           awaitPromise: true,
           timeout: timeoutMs,
-        }) as Promise<{ result?: { value?: unknown; type?: string }; exceptionDetails?: unknown }>;
+        }) as Promise<{
+          result?: { value?: unknown; type?: string; className?: string };
+          exceptionDetails?: {
+            exception?: { className?: string };
+            stackTrace?: { callFrames?: ReadonlyArray<unknown>; parent?: unknown };
+            text?: string;
+          };
+        }>;
         const timeoutPromise = new Promise<"timed_out">((resolve) => {
           timer = setTimeout(() => resolve("timed_out"), timeoutMs + 250);
         });
         const settled = await Promise.race([evalPromise, timeoutPromise]);
         if (settled === "timed_out") return "expired";
-        if (settled.exceptionDetails !== undefined) return "unavailable";
+        if (settled.exceptionDetails !== undefined) {
+          const className = settled.exceptionDetails.exception?.className ?? settled.result?.className;
+          const stack = settled.exceptionDetails.stackTrace;
+          const hasRuntimeFrames =
+            stack !== undefined &&
+            ((Array.isArray(stack.callFrames) && stack.callFrames.length > 0) || stack.parent !== undefined);
+          return { error: "evaluation_failed", syntaxError: className === "SyntaxError" && !hasRuntimeFrames };
+        }
         return { value: settled.result?.value ?? null };
       } catch {
         return mapSessionError(found);

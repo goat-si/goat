@@ -1,7 +1,9 @@
-// HTML5 draggable detection & CDP Input.dispatchDragEvent support for browser drag (Wave C).
-// Supplements distance-interpolated pointer drag so HTML5 `draggable="true"` elements (Kanban cards,
-// sortable lists) receive `dragEnter -> dragOver -> drop` events on the first attempt.
-import type { AgentTabRef, AutomationPort, AutomationReceipt } from "../preview/automation/AutomationPort.ts";
+// HTML5 draggable detection & CDP Input.setInterceptDrags / Input.dispatchDragEvent support for browser drag (Wave C / BT-E03a).
+// Uses Chromium's Playwright-style drag interception (Input.setInterceptDrags -> Input.dragIntercepted ->
+// dragEnter/dragOver/drop) so HTML5 `draggable="true"` elements fire real `dragstart`/`drop` while
+// preserving jQuery Sortable / Excalidraw pointer drags untouched, and falls back to probeDraggable.
+import type { AgentTabRef, AutomationPort, AutomationReceipt, CdpLease } from "../preview/automation/AutomationPort.ts";
+import { parseTarget, receiptToOutcome, type ScreenTabOutcome, type ScreenTabTarget } from "./ScreenTabVerify.ts";
 
 export interface DragPoint {
   readonly x: number;
@@ -15,6 +17,26 @@ export interface Html5DragInfo {
 export type DragStepOutcome<TOutcome> = { readonly receipt: AutomationReceipt } | TOutcome;
 
 const MAX_DRAG_TEXT_CHARS = 256;
+
+/** Parses a drag endpoint: standard ScreenTabTarget OR a bare CSS `{ x, y }` point (BT-E06b). */
+export function parseDragTarget(raw: unknown): ScreenTabTarget | null {
+  const standard = parseTarget(raw);
+  if (standard !== null) return standard;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (
+    keys.length === 2 &&
+    keys.every((k) => k === "x" || k === "y") &&
+    typeof obj["x"] === "number" &&
+    Number.isFinite(obj["x"]) &&
+    typeof obj["y"] === "number" &&
+    Number.isFinite(obj["y"])
+  ) {
+    return { kind: "point", point: { x: obj["x"], y: obj["y"] } };
+  }
+  return null;
+}
 
 /**
  * Checks whether the drag source at `point` is an HTML5 `draggable="true"` element using the
@@ -71,4 +93,83 @@ export async function dispatchHtml5DragEvents<TOutcome extends { readonly kind: 
     if ("kind" in step) return step;
   }
   return null;
+}
+
+/**
+ * Runs a drag sequence over a CDP lease with Playwright-style `Input.setInterceptDrags` support.
+ * When Chromium emits `Input.dragIntercepted` during pointer movement (real HTML5 `dragstart`),
+ * switches to `dragEnter -> dragOver -> drop` with the intercepted sanitized DragData.
+ * Otherwise preserves pointer drag (`mouseMoved(..., buttons: 1) -> mouseReleased`) untouched,
+ * supplementing with `dispatchHtml5DragEvents` only when `html5Drag` was explicitly detected.
+ */
+export async function executeDragSequence(input: {
+  readonly lease: CdpLease;
+  readonly waypoints: ReadonlyArray<DragPoint>;
+  readonly html5Drag: Html5DragInfo | null;
+  readonly allowIntercept: boolean;
+  readonly id: string;
+  readonly stepId: (suffix: string) => string;
+  readonly sendStep: (
+    method: string,
+    params: Record<string, unknown>,
+    requestId: string,
+  ) => Promise<{ readonly receipt: AutomationReceipt } | ScreenTabOutcome>;
+  readonly noteEffect: (answer: Awaited<ReturnType<CdpLease["send"]>>) => { readonly receipt: AutomationReceipt } | ScreenTabOutcome;
+}): Promise<ScreenTabOutcome> {
+  const first = input.waypoints[0];
+  const last = input.waypoints[input.waypoints.length - 1];
+  if (!first || !last) return { kind: "refused", reason: "params_not_allowed" };
+
+  const runBody = async (
+    intercept: Parameters<NonNullable<CdpLease["withDragIntercept"]>>[0] extends (state: infer S) => unknown ? S | null : never,
+  ): Promise<ScreenTabOutcome> => {
+    const m0 = await input.sendStep("Input.dispatchMouseEvent", { type: "mouseMoved", x: first.x, y: first.y }, input.stepId("m0"));
+    if ("kind" in m0) return m0;
+    const p0 = await input.sendStep(
+      "Input.dispatchMouseEvent",
+      { type: "mousePressed", x: first.x, y: first.y, button: "left", clickCount: 1 },
+      input.stepId("p0"),
+    );
+    if ("kind" in p0) return p0;
+
+    for (let idx = 1; idx < input.waypoints.length; idx += 1) {
+      const wp = input.waypoints[idx];
+      if (!wp) continue;
+      const mid = await input.sendStep(
+        "Input.dispatchMouseEvent",
+        { type: "mouseMoved", x: wp.x, y: wp.y, buttons: 1 },
+        input.stepId(`i${idx}`),
+      );
+      if ("kind" in mid) return mid;
+      if (intercept?.wasIntercepted()) break;
+    }
+
+    if (intercept?.wasIntercepted()) {
+      const fallbackText = input.html5Drag?.text ?? "";
+      const enter = input.noteEffect(await intercept.dispatchIntercepted("dragEnter", last.x, last.y, input.stepId("de"), fallbackText));
+      if ("kind" in enter) return enter;
+      const over = input.noteEffect(await intercept.dispatchIntercepted("dragOver", last.x, last.y, input.stepId("do"), fallbackText));
+      if ("kind" in over) return over;
+      const dropped = input.noteEffect(await intercept.dispatchIntercepted("drop", last.x, last.y, input.id, fallbackText));
+      return "kind" in dropped ? dropped : receiptToOutcome(dropped.receipt);
+    }
+
+    if (input.html5Drag !== null) {
+      const h5 = await dispatchHtml5DragEvents(first, last, input.html5Drag, (method, params, s) =>
+        input.sendStep(method, params, input.stepId(s)),
+      );
+      if (h5 !== null) return h5;
+    }
+    const rel = await input.sendStep(
+      "Input.dispatchMouseEvent",
+      { type: "mouseReleased", x: last.x, y: last.y, button: "left", clickCount: 1 },
+      input.id,
+    );
+    return "kind" in rel ? rel : receiptToOutcome(rel.receipt);
+  };
+
+  if (input.allowIntercept && typeof input.lease.withDragIntercept === "function") {
+    return input.lease.withDragIntercept((state) => runBody(state));
+  }
+  return runBody(null);
 }

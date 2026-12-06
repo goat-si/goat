@@ -198,6 +198,10 @@ function applyCredentialRule(
     }
     // The keep captures cover the contiguous prefix of the match.
     const start = rule.keep.reduce((offset, group) => offset + (match[group]?.length ?? 0), match.index);
+    if (rule.id === "query-secret-param") {
+      const value = text.slice(start, end);
+      if (value === REPLACEMENT || value.toUpperCase() === "%5BREDACTED%5D") continue;
+    }
     out += text.slice(emitted, start);
     const outputStart = out.length;
     out += format.prefix + REPLACEMENT + format.suffix;
