@@ -88,6 +88,10 @@ func (i *Identity) SignPub() string { return ident.B64.EncodeToString(i.id.SignP
 // pairing QR check accepts relays from (GOAT 1's decodePairQr compiledRelays).
 func AllowedRelays() string { return strings.Join(relays.List(), "\n") }
 
+// fallbackRelays is the relays a dial tries when every relay it saved for a node failed without the node's answer:
+// this build's allowlist (AllowedRelays). A variable so tests can name their own relays.
+var fallbackRelays = relays.List
+
 // Channel is the channel this build was linked for: "" for release, "dev" for GOAT 2 (Dev). The Go linker ignores
 // -X for a symbol that does not exist, so a Dev bind checks this after binding instead of trusting its flag.
 func Channel() string { return state.Channel }
@@ -364,6 +368,7 @@ func openSecure(ctx context.Context, id *Identity, node *Node, kind byte, psk []
 		ctx = relay.WithControl(ctx)
 	}
 	direct, relayURLs := node.paths()
+	fallback := fallbackFor(fallbackRelays(), direct, relayURLs)
 	start := func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
 		pending, err := session.InitiateHandshake(ctx, conn, kind, node.nodeID, node.noisePub, id.id, psk, p)
 		if err == nil {
@@ -373,17 +378,49 @@ func openSecure(ctx context.Context, id *Identity, node *Node, kind byte, psk []
 		}
 		return pending, err
 	}
-	sec, used, err := pathrace.OpenPaths(ctx, direct, relayURLs, node.nodeID, start)
+	sec, used, _, err := pathrace.OpenPathsFallback(ctx, direct, relayURLs, fallback, node.nodeID, start)
 	if err != nil {
 		var dpe *pathrace.DirectPathError
-		if errors.As(err, &dpe) && len(relayURLs) > 0 && ctx.Err() == nil {
-			sec, used, err = pathrace.OpenVia(ctx, relayURLs, node.nodeID, start)
+		if errors.As(err, &dpe) && len(relayURLs)+len(fallback) > 0 && ctx.Err() == nil {
+			sec, used, _, err = pathrace.OpenPathsFallback(ctx, nil, relayURLs, fallback, node.nodeID, start)
 		}
 	}
 	if err != nil {
 		return nil, "", explain(err)
 	}
 	return sec, used, nil
+}
+
+// fallbackFor is the allowlisted relays a dial may also try for a node with these direct candidates and saved relays:
+// allowed without the URLs already in direct or saved (trailing slashes ignored), in allowed's order. It is empty unless
+// a saved relay is itself on allowed: a machine paired without a relay stays on its addresses, and a node on relays
+// this build does not know is not looked for on the ones it does.
+func fallbackFor(allowed, direct, saved []string) []string {
+	onList := map[string]bool{}
+	for _, u := range allowed {
+		onList[strings.TrimRight(u, "/")] = true
+	}
+	known := false
+	for _, u := range saved {
+		known = known || onList[strings.TrimRight(u, "/")]
+	}
+	if !known {
+		return nil
+	}
+	have := map[string]bool{}
+	for _, list := range [][]string{direct, saved} {
+		for _, u := range list {
+			have[strings.TrimRight(u, "/")] = true
+		}
+	}
+	var out []string
+	for _, u := range allowed {
+		if k := strings.TrimRight(u, "/"); !have[k] {
+			have[k] = true
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 const (

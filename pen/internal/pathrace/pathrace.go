@@ -120,6 +120,16 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 // relay.DirectLabel, else the relay's URL (the same as the label). A pipe names the address class of a direct win from it
 // (contract "Exact dial and the ready line").
 func OpenPathsWinner(ctx context.Context, direct, relays []string, nodeID string, start func(context.Context, relay.Conn) (*session.Pending, error)) (*session.Secure, string, string, error) {
+	return OpenPathsFallback(ctx, direct, relays, nil, nodeID, start)
+}
+
+// OpenPathsFallback is OpenPathsWinner with fallback relays: they join the race as soon as every relay in relays has
+// failed without the node's own answer (when relays is empty, as soon as every direct candidate has failed), without
+// waiting for direct candidates that are still pending. A phone passes its build's allowlisted relays here, so a node
+// that moved to another of them after the phone paired is reached on the phone's next dial instead of only through a
+// direct candidate (on cellular a LAN or tailnet address goes nowhere). A fallback relay that is also a direct
+// candidate or a relay is raced once, as that.
+func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, nodeID string, start func(context.Context, relay.Conn) (*session.Pending, error)) (*session.Secure, string, string, error) {
 	// Each URL races once: a URL given twice, or as both a direct candidate and a relay, is one direct candidate.
 	isDirect := map[string]bool{}
 	var paths []string
@@ -137,6 +147,15 @@ func OpenPathsWinner(ctx context.Context, direct, relays []string, nodeID string
 			paths = append(paths, u)
 		}
 	}
+	primaryLeft := len(paths) - len(direct)
+	isFallback := map[string]bool{}
+	for _, u := range fallback {
+		if !isDirect[u] && !seen[u] {
+			seen[u] = true
+			isFallback[u] = true
+			paths = append(paths, u)
+		}
+	}
 	if len(paths) == 0 {
 		return nil, "", "", errors.New("relay: no relays")
 	}
@@ -149,15 +168,24 @@ func OpenPathsWinner(ctx context.Context, direct, relays []string, nodeID string
 	} else if !RelayWonLast(nodeID) {
 		headStart = DirectHeadStart()
 	}
+	// primaryFailed closes once every relay that is not a fallback has failed; with none, it is directFailed.
+	primaryFailed := directFailed
+	if primaryLeft > 0 {
+		primaryFailed = make(chan struct{})
+	}
 	var failMu sync.Mutex
 	failed := func(u string) {
-		if !isDirect[u] {
-			return
-		}
 		failMu.Lock()
 		defer failMu.Unlock()
-		if directLeft--; directLeft == 0 {
-			close(directFailed)
+		switch {
+		case isDirect[u]:
+			if directLeft--; directLeft == 0 {
+				close(directFailed)
+			}
+		case !isFallback[u]:
+			if primaryLeft--; primaryLeft == 0 {
+				close(primaryFailed)
+			}
 		}
 	}
 	relays = paths
@@ -202,7 +230,26 @@ func OpenPathsWinner(ctx context.Context, direct, relays []string, nodeID string
 	}
 	for _, u := range relays {
 		go func() {
-			if !isDirect[u] && len(direct) > 0 && headStart > 0 {
+			if isFallback[u] {
+				// A fallback relay waits for every relay the caller named to fail without the node's answer.
+				select {
+				case <-primaryFailed:
+				case <-decidedCh:
+				case <-dctx.Done():
+				}
+				mu.Lock()
+				lost := decided
+				mu.Unlock()
+				if lost {
+					results <- result{url: u, err: errLostRace}
+					return
+				}
+				if err := dctx.Err(); err != nil {
+					results <- result{url: u, err: err}
+					return
+				}
+				emit("fallback", u)
+			} else if !isDirect[u] && len(direct) > 0 && headStart > 0 {
 				// Relay-only races, and races after a relay won the last one, start every relay at once.
 				wait := time.NewTimer(headStart)
 				select {
