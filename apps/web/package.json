@@ -11,7 +11,7 @@
     "test": "vitest run --project unit",
     "test:perf": "vitest run --project perf",
     "test:browser": "vitest run --project browser",
-    "test:browser-perf": "vitest run --project browser-perf",
+    "test:browser-perf": "vitest run --project browser-perf --no-file-parallelism",
     "shots": "playwright test",
     "dev:host": "vite",
     "build:prototype": "VITE_GOAT2_MODE=prototype vite build --base=./",
