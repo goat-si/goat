@@ -226,8 +226,22 @@ async fn promoted_remote_close_case(covered: bool, answer_on_close: bool) {
     let host = pair.sender.clone();
     let caller = pair.bot.clone();
     let requested_peer = if covered { "renamed-peer" } else { RECEIVER };
-    let task =
-        tokio::spawn(async move { thread_wait_remote(&host, &caller, requested_peer, args).await });
+    let task = tokio::spawn(async move {
+        if answer_on_close {
+            let expired = goat2_host_ports::brain_deadline::BrainDeadline {
+                until: Instant::now() - Duration::from_secs(1),
+                until_wall_ms: 0,
+            };
+            goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+                .scope(
+                    expired,
+                    thread_wait_remote(&host, &caller, requested_peer, args),
+                )
+                .await
+        } else {
+            thread_wait_remote(&host, &caller, requested_peer, args).await
+        }
+    });
     tokio::time::timeout(Duration::from_secs(10), async {
         while !seen
             .lock()

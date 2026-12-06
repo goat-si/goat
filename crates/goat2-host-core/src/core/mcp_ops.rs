@@ -13692,6 +13692,26 @@ mod mcp3b_contract_tests {
     }
 
     #[tokio::test]
+    async fn host_completion_wake_is_not_fenced_by_the_wait_call_deadline() {
+        use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
+        let (_dir, host, parent, _caller) = make_host();
+        let target = ThreadId::new("completion-target");
+        let deadline = BrainDeadline {
+            until: std::time::Instant::now() - std::time::Duration::from_secs(1),
+            until_wall_ms: 0,
+        };
+        CALL_BRAIN_DEADLINE
+            .scope(
+                deadline,
+                host.wake_wait_completion(&parent, &target, json!({"outcome":"replied"})),
+            )
+            .await;
+        let lines = host.inner.store.read_after(&parent, 0).unwrap();
+        assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains(target.as_str()))).count(), 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn promoted_child_result_wakes_once_before_wait_is_polled() {
         let (dir, host, parent, caller) = make_host();
         let child = make_child(&host, &dir, &parent, "early-result", None);

@@ -147,10 +147,19 @@ impl Host {
             target_boundary: None,
             model_override: None,
         };
-        if let Err(error) =
-            super::commands::ask(self, caller, |tx| super::actor::Msg::Wake(input, tx)).await
-        {
-            tracing::warn!(thread = %caller, reason = ?error.code, "background wait wake was refused");
+        // This is a host-observed result, not a write by the waiting agent. Do not attach the
+        // agent call's task-local brain deadline to the host's completion notification.
+        let (tx, rx) = oneshot::channel();
+        if !self.send(caller, super::actor::Msg::Wake(input, tx)) {
+            tracing::warn!(thread = %caller, "background wait wake target was not found");
+            return;
+        }
+        match rx.await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(thread = %caller, reason = ?error.code, "background wait wake was refused")
+            }
+            Err(_) => tracing::warn!(thread = %caller, "background wait wake actor stopped"),
         }
     }
 
