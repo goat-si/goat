@@ -13,6 +13,12 @@ import {
   toolOutputSettle,
 } from "./toolOutput.ts";
 
+it("compacts validated framed MCP results", () => {
+  const body = JSON.stringify({status:"ok", value:{threadId:"thread-1"}});
+  const frame = `<untrusted_tool_output_012345abcdef tool="code.run">\n${body}\n</untrusted_tool_output_012345abcdef>`;
+  expect(compactDynamicToolOutput([{type:"text", text:frame}])).toMatchObject({threadId:"thread-1"});
+});
+
 describe("toolOutputSettle", () => {
   const expected = { outcome: "unsupported", reason: "private_or_unknown_focus" };
   const summary =

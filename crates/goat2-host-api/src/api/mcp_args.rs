@@ -10,6 +10,8 @@ pub struct McpGrant {
     pub thread_id: ThreadId,
     pub process_generation: u64,
     pub host_generation: u64,
+    /// Model selected when this grant was issued, if known.
+    pub model_id: Option<String>,
     /// Bound when this process starts; only drivers with trustworthy approval identity may run cells.
     pub screen_capable: bool,
     /// Provider driver slug when known (e.g. `"antigravity"`, `"acpRegistry"`, `"codex"`),
@@ -31,6 +33,7 @@ impl McpGrant {
             thread_id: ThreadId::from(format!("client:{}", client.token_id)),
             process_generation: 0,
             host_generation: 0,
+            model_id: None,
             screen_capable: false,
             driver_kind: None,
             provider_instance_id: None,

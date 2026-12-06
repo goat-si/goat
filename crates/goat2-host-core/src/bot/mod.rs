@@ -782,3 +782,5 @@ mod authored_mapping_tests {
         assert_eq!(input.verified_authored_range(), Ok(None));
     }
 }
+
+pub mod untrusted;

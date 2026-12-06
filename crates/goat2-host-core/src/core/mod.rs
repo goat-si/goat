@@ -4866,6 +4866,11 @@ impl Host {
                 (Some(instance_id.to_owned()), driver, code_mode)
             })
             .unwrap_or((None, None, goat2_contracts::ProviderCodeMode::Auto));
+        let model_id = self
+            .inner
+            .store
+            .card(id)
+            .map(|card| card.engine.model_selection.model);
         let token = crate::util::new_token();
         let mut tokens = self.inner.tokens.lock().expect("tokens");
         tokens.retain(|_, g| &g.thread_id != id);
@@ -4875,6 +4880,7 @@ impl Host {
                 thread_id: id.clone(),
                 process_generation,
                 host_generation: self.inner.opts.host_generation,
+                model_id,
                 screen_capable,
                 driver_kind,
                 provider_instance_id,

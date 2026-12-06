@@ -321,7 +321,12 @@ async fn deliver(
         created_by: None,
         sender_thread_id: None,
         creation_source: None,
-        text: accepted.text.clone(),
+        text: crate::bot::untrusted::frame_channel_inbound(
+            "slack",
+            &event.user_id,
+            accepted.linked,
+            &accepted.text,
+        ),
         attachments: Vec::new(),
         context_records: Vec::new(),
         mode: None,

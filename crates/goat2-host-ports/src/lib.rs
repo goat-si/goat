@@ -58,3 +58,5 @@ pub(crate) mod server {
         pub(crate) use goat2_host_testkit::private_tempdir;
     }
 }
+
+pub mod untrusted;

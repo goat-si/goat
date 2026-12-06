@@ -45,6 +45,7 @@ async fn plan_parent_without_legacy_options_delegates_plan_task() {
         thread_id: tid,
         process_generation: caller.process_generation,
         host_generation: 1,
+        model_id: None,
         screen_capable: true,
         driver_kind: Some("codex".into()),
         provider_instance_id: Some("codex".into()),

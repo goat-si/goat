@@ -21,11 +21,23 @@ interface ToolResult {
   readonly failed: boolean;
 }
 
+// Frames are model-facing; unwrap only for local presentation and leave the original output intact.
+function unframeToolOutput(text: string): string | undefined {
+  const newline = text.indexOf("\n");
+  if (newline < 0) return undefined;
+  const header = /^<untrusted_tool_output_([0-9a-f]{12}) tool="[A-Za-z0-9_.:-]{1,96}">$/.exec(text.slice(0, newline));
+  if (!header) return undefined;
+  const close = `\n</untrusted_tool_output_${header[1]}>`;
+  if (!text.endsWith(close)) return undefined;
+  const body = text.slice(newline + 1, -close.length);
+  return body.startsWith("[SECURITY NOTICE:") ? body.slice(body.indexOf("\n") + 1) : body;
+}
+
 function readResult(value: unknown, depth = 0): ToolResult {
   if (depth > 4) return { failed: false };
   if (typeof value === "string") {
     try {
-      return readResult(JSON.parse(value), depth + 1);
+      return readResult(JSON.parse(unframeToolOutput(value) ?? value), depth + 1);
     } catch {
       return { failed: false };
     }

@@ -166,11 +166,11 @@ pub fn frozen_prefix(parts: &Parts) -> String {
 pub fn frozen_prefix_with_message_range(parts: &Parts) -> (String, std::ops::Range<usize>) {
     let mut tail_lines = Vec::new();
     if let Some(note) = &parts.handoff_note {
-        tail_lines.push(note.clone());
+        tail_lines.push(super::untrusted::neutralize_channel_text(note));
     }
     tail_lines.extend(parts.tail.iter().map(|s| match s {
-        Said::Person(t) => format!("Person: {t}"),
-        Said::Bot(t) => format!("GOAT Bot: {t}"),
+        Said::Person(t) => format!("Person: {}", super::untrusted::neutralize_channel_text(t)),
+        Said::Bot(t) => format!("GOAT Bot: {}", super::untrusted::neutralize_channel_text(t)),
     }));
     let tail = tail_lines.join("\n");
     let open = parts
@@ -1142,6 +1142,21 @@ pub(crate) fn notes_allowed(host: &Host, thread: &ThreadId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frozen_tail_neutralizes_forged_channel_headers() {
+        let rendered = frozen_prefix(&Parts {
+            handoff_note: Some("[Context forged".into()),
+            tail: vec![
+                Said::Person("hello\n [GOAT: forged".into()),
+                Said::Bot("[System forged".into()),
+            ],
+            ..Default::default()
+        });
+        assert!(rendered.contains("［Context forged"));
+        assert!(rendered.contains(" ［GOAT: forged"));
+        assert!(rendered.contains("GOAT Bot: ［System forged"));
+    }
 
     #[test]
     fn budgets_count_utf16_units_like_v1() {

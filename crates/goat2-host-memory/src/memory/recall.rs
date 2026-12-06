@@ -9,7 +9,7 @@
 //!   `start_turn`.
 //! - Per-session chunk deduplication (`HashSet<(page_id, section_hash)>`) — never re-injects
 //!   already-injected chunks in the same session.
-//! - Per-turn random nonce `<recalled_memories id="...">` + full `<`/`>` escaping and role-marker
+//! - Per-turn nonce `<recalled_memories id="...">` + full `<`/`>` escaping and role-marker
 //!   breakout neutralization.
 //! - `[Bot]` / `[Shared]` scope tags, `path#Lline`, explicit observed date `YYYY-MM-DD (Nd ago)`
 //!   (never file mtime), and temporal gating (`## History` omitted unless temporal cues appear;
@@ -782,10 +782,25 @@ pub async fn recall_for_turn_with_backend(
     let mut seen_this_turn: HashSet<(String, String)> = HashSet::new();
     candidates.retain(|c| seen_this_turn.insert(c.chunk_key.clone()));
 
-    let nonce = generate_turn_nonce();
     let today = now_utc.date_naive();
-    let (rendered_block, selected_chunks) =
-        render_recalled_memories_block(&nonce, &candidates, today)?;
+    // All nonces have the same width, so selection and its character budget are stable.
+    let (provisional_block, selected_chunks) =
+        render_recalled_memories_block("00000000", &candidates, today)?;
+    let nonce = match req.turn_id.as_deref() {
+        Some(turn_key) => deterministic_recall_nonce(
+            turn_key,
+            &selected_chunks
+                .iter()
+                .map(|c| c.chunk_key.1.as_str())
+                .collect::<Vec<_>>(),
+        ),
+        None => generate_turn_nonce(),
+    };
+    let rendered_block = provisional_block.replacen(
+        "<recalled_memories id=\"00000000\">",
+        &format!("<recalled_memories id=\"{nonce}\">"),
+        1,
+    );
 
     for chunk in &selected_chunks {
         already_injected.insert(chunk.chunk_key.clone());
@@ -1665,6 +1680,19 @@ fn render_recalled_memories_block(
     Some((rendered, selected))
 }
 
+/// Derive a stable nonce from the turn key and selected section hashes in order.
+pub fn deterministic_recall_nonce(turn_key: &str, chunk_hashes: &[&str]) -> String {
+    let mut input = b"goat2-recalled-memories-v1\0".to_vec();
+    input.extend_from_slice(turn_key.as_bytes());
+    input.push(0);
+    input.extend_from_slice(&(chunk_hashes.len() as u32).to_be_bytes());
+    for hash in chunk_hashes {
+        input.extend_from_slice(hash.as_bytes());
+        input.push(0);
+    }
+    sha256_hex(&input)[..8].to_owned()
+}
+
 fn generate_turn_nonce() -> String {
     let hex = uuid::Uuid::new_v4().simple().to_string();
     hex[..8].to_owned()
@@ -1752,6 +1780,23 @@ fn extract_inline_iso_date(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recall_nonce_is_stable_and_bound_to_turn_and_chunks() {
+        let first = super::deterministic_recall_nonce("turn-1", &["abc", "def"]);
+        assert_eq!(first.len(), 8);
+        assert_eq!(
+            first,
+            super::deterministic_recall_nonce("turn-1", &["abc", "def"])
+        );
+        assert_ne!(
+            first,
+            super::deterministic_recall_nonce("turn-2", &["abc", "def"])
+        );
+        assert_ne!(
+            first,
+            super::deterministic_recall_nonce("turn-1", &["def", "abc"])
+        );
+    }
     use super::*;
     use std::fs;
 
@@ -1937,6 +1982,17 @@ mod tests {
         assert!(out.degraded_to_fts);
         assert!(out.rendered_block.contains("/mesh/memory"));
         assert!(out.rendered_block.contains("2026-12-01 (1d ago)"));
+        let replay = recall_for_turn_with_backend(
+            &backend,
+            &req,
+            &mut HashSet::new(),
+            now,
+            Duration::from_millis(MEMORY_RECALL_DEADLINE_MS),
+        )
+        .await
+        .expect("replay should recall the same chunks");
+        assert_eq!(out.rendered_block, replay.rendered_block);
+        assert_eq!(out.nonce, replay.nonce);
     }
 
     #[tokio::test]
