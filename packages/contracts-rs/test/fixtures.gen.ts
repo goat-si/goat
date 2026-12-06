@@ -11508,6 +11508,7 @@ export const memory_dream_report__example = {
       "sourceTurnId": "turn-4"
     }
   ],
+  "deferredContradictions": 0,
   "duplicatesPruned": 1,
   "factsExtracted": 4,
   "factsRejectedUnverified": 1,

@@ -1251,8 +1251,17 @@ impl MemoryService {
     ) -> Result<MemoryEffectivePromptPreview, MemoryError> {
         let opts =
             super::context::l1_options_for(self.memory_root(), bot_id, exclude_shared_memory);
-        self.run_blocking(move |s| s.effective_prompt_preview_with(&opts))
-            .await
+        let memory_root = self.memory_root().to_path_buf();
+        let mut preview = self
+            .run_blocking(move |s| s.effective_prompt_preview_with(&opts))
+            .await?;
+        super::context::compact_rendered_provenance(
+            &memory_root,
+            &preview.slots,
+            &mut preview.rendered,
+            &mut preview.l1_hash,
+        );
+        Ok(preview)
     }
 
     /// Memory v2 hybrid search (Exact / 2-char Korean + FTS5 + Bekko semantic, RRF fused, with the
@@ -3192,6 +3201,7 @@ mod tests {
 
         // Dreaming consolidation via MemoryService facade.
         let threads = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "thread-dream-facade".into(),
             project_key: Some("alpha".into()),
             scope: MemoryScope::Project,

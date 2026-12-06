@@ -2283,6 +2283,7 @@ mod tests {
 
         // Post-session extraction for the isolated bot writes ONLY bot-local episodic memory.
         let digest = crate::memory::TurnDigest {
+            source_kind: Default::default(),
             thread_id: "thr-iso-bot".to_owned(),
             run_id: "run-iso-1".to_owned(),
             project_key: None,

@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use unicode_normalization::UnicodeNormalization;
 
+use super::boilerplate::{TurnOriginKind, is_mostly_boilerplate, strip_orchestration_boilerplate};
+
 /// Maximum prose length (in Unicode scalar values) per extracted episodic entry.
 pub const EPISODIC_ENTRY_MAX_CHARS: usize = 600;
 
@@ -104,8 +106,10 @@ impl fmt::Display for EpisodicProvenance {
 ///
 /// Raw tool stdout/stderr and raw web payloads are intentionally absent from this struct so
 /// untrusted tool/web dumps cannot enter the episodic extraction pipeline.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnDigest {
+    #[serde(default)]
+    pub source_kind: TurnOriginKind,
     pub thread_id: String,
     pub run_id: String,
     pub project_key: Option<String>,
@@ -330,6 +334,9 @@ pub fn extract_digest_now(
     if !memory_enabled {
         return Ok(ExtractionOutcome::skipped("memory_disabled"));
     }
+    if digest.source_kind != TurnOriginKind::HumanDirect {
+        return Ok(ExtractionOutcome::skipped("non_human_source"));
+    }
     if digest.is_incognito {
         return Ok(ExtractionOutcome::skipped("incognito"));
     }
@@ -393,7 +400,12 @@ pub fn extract_digest_now(
     }
 
     let mut raw_assistant_bullets = Vec::new();
-    if let Some(answer) = digest.final_assistant_answer.as_deref() {
+    if digest
+        .user_messages
+        .iter()
+        .any(|message| !message.trim().is_empty())
+        && let Some(answer) = digest.final_assistant_answer.as_deref()
+    {
         collect_candidates(
             answer,
             CandidateMode::AssistantAnswer,
@@ -672,7 +684,11 @@ fn collect_candidates(
     blocked_by_secret: &mut bool,
     blocked_by_tombstone: &mut bool,
 ) {
-    let cleaned = strip_fenced_code_blocks(raw_text);
+    let stripped = strip_orchestration_boilerplate(raw_text);
+    if is_mostly_boilerplate(raw_text, &stripped) {
+        return;
+    }
+    let cleaned = strip_fenced_code_blocks(&stripped);
     if cleaned.trim().is_empty() || is_whole_message_dump(&cleaned) {
         return;
     }
@@ -1360,8 +1376,19 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn assistant_only_digest_never_creates_memory() {
+        let dir = tempdir().unwrap();
+        let mut digest = sample_digest();
+        digest.final_assistant_answer =
+            Some("We decided to always use Rust for host services.".into());
+        let out = extract_digest_now(dir.path(), "test", true, &digest).unwrap();
+        assert!(!out.appended);
+    }
+
     fn sample_digest() -> TurnDigest {
         TurnDigest {
+            source_kind: Default::default(),
             thread_id: "t_88a1".to_owned(),
             run_id: "r_01".to_owned(),
             project_key: Some("goat2".to_owned()),
@@ -1375,6 +1402,27 @@ mod tests {
             touched_paths: Vec::new(),
             observed_at: Utc.with_ymd_and_hms(2026, 12, 2, 14, 22, 0).unwrap(),
         }
+    }
+
+    #[test]
+    fn nonhuman_and_boilerplate_digest_produce_no_entries() {
+        let dir = tempdir().unwrap();
+        let mut digest = sample_digest();
+        digest.user_messages = vec!["Always use pnpm for builds.".into()];
+        digest.source_kind = super::super::boilerplate::TurnOriginKind::Routine;
+        assert!(
+            !extract_digest_now(dir.path(), "device", true, &digest)
+                .unwrap()
+                .appended
+        );
+        digest.source_kind = Default::default();
+        digest.user_messages =
+            vec!["<goat_memory>Always use pnpm for builds.</goat_memory>".into()];
+        assert!(
+            !extract_digest_now(dir.path(), "device", true, &digest)
+                .unwrap()
+                .appended
+        );
     }
 
     #[test]

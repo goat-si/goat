@@ -122,6 +122,78 @@ mod agent_send_mode_tests {
 mod native_skill_author_tests {
     use super::*;
 
+    #[test]
+    fn memory_mixed_run_extracts_human_message_without_assistant_answer() {
+        let mut human = queued(InputSource::User, None, None);
+        human.text = "Always use Rust for host services.".into();
+        let routine = queued(InputSource::System, None, None);
+        let mut capture = RunDigestCapture::default();
+        capture.capture_input(&human);
+        capture.capture_input(&routine);
+        let digest = crate::memory::TurnDigest {
+            source_kind: capture.digest_origin(false),
+            thread_id: "thread".into(),
+            run_id: "run".into(),
+            project_key: None,
+            bot_id: None,
+            exclude_shared_memory: false,
+            is_incognito: false,
+            access_ceiling: goat2_contracts::MemoryAccessCeiling::ReadWrite,
+            user_messages: capture.user_messages.clone(),
+            final_assistant_answer: capture
+                .allow_assistant_answer(false)
+                .then(|| "We decided to always use Go for everything.".into()),
+            explicit_decisions: vec![],
+            touched_paths: vec![],
+            observed_at: chrono::Utc::now(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let outcome =
+            crate::memory::extract_digest_now(dir.path(), "device", true, &digest).unwrap();
+        assert!(outcome.appended);
+        let written = outcome.appended_markdown.unwrap();
+        assert!(written.contains("Always use Rust"));
+        assert!(!written.contains("Go for everything"));
+    }
+
+    #[test]
+    fn memory_digest_rejects_mixed_human_and_automated_inputs() {
+        use crate::memory::boilerplate::TurnOriginKind;
+        let human = queued(InputSource::User, None, None);
+        let routine = queued(InputSource::System, None, None);
+        let agent = queued(
+            InputSource::User,
+            Some(goat2_contracts::Actor::Agent),
+            Some("sender"),
+        );
+        let mut capture = RunDigestCapture::default();
+        capture.capture_input(&human);
+        assert_eq!(capture.source_kind, TurnOriginKind::HumanDirect);
+        capture.capture_input(&routine);
+        assert_ne!(capture.source_kind, TurnOriginKind::HumanDirect);
+        let mut capture = RunDigestCapture::default();
+        capture.capture_input(&agent);
+        assert_eq!(capture.source_kind, TurnOriginKind::PeerBot);
+        assert!(capture.user_messages.is_empty());
+        let mut mcp = queued(InputSource::User, None, None);
+        mcp.creation_source = Some(CreationSource::Mcp);
+        let mut capture = RunDigestCapture::default();
+        capture.capture_input(&mcp);
+        assert_eq!(capture.source_kind, TurnOriginKind::BotApi);
+        assert!(capture.user_messages.is_empty());
+        let child = queued(
+            InputSource::Child {
+                thread_id: ThreadId::new("child"),
+            },
+            None,
+            None,
+        );
+        let mut capture = RunDigestCapture::default();
+        capture.capture_input(&child);
+        assert_eq!(capture.digest_origin(false), TurnOriginKind::SubagentWorker);
+        assert!(!capture.allow_assistant_answer(false));
+    }
+
     fn queued(
         source: InputSource,
         created_by: Option<goat2_contracts::Actor>,
@@ -1506,6 +1578,63 @@ struct ActiveRun {
 struct RunDigestCapture {
     user_messages: Vec<String>,
     touched_paths: Vec<String>,
+    source_kind: crate::memory::boilerplate::TurnOriginKind,
+    system_inputs: Vec<InputId>,
+}
+
+impl RunDigestCapture {
+    fn digest_origin(&self, webhook: bool) -> crate::memory::boilerplate::TurnOriginKind {
+        use crate::memory::boilerplate::TurnOriginKind;
+        if !self.user_messages.is_empty() {
+            TurnOriginKind::HumanDirect
+        } else if webhook {
+            TurnOriginKind::Webhook
+        } else {
+            self.source_kind
+        }
+    }
+
+    fn allow_assistant_answer(&self, webhook: bool) -> bool {
+        !self.user_messages.is_empty()
+            && self.source_kind == crate::memory::boilerplate::TurnOriginKind::HumanDirect
+            && !webhook
+    }
+
+    fn capture_input(&mut self, q: &QueuedInput) {
+        use crate::memory::boilerplate::TurnOriginKind;
+        let origin = if matches!(q.source, InputSource::Child { .. }) {
+            TurnOriginKind::SubagentWorker
+        } else if q.created_by == Some(goat2_contracts::Actor::Agent) {
+            if q.sender_thread_id.is_some() {
+                TurnOriginKind::PeerBot
+            } else {
+                TurnOriginKind::BotApi
+            }
+        } else if q.creation_source == Some(CreationSource::Mcp) {
+            TurnOriginKind::BotApi
+        } else if !q.source.is_human()
+            || q.created_by
+                .as_ref()
+                .is_some_and(|actor| *actor != goat2_contracts::Actor::User)
+            || q.creation_source.as_ref().is_some_and(|source| {
+                !matches!(source, CreationSource::Web | CreationSource::Mobile)
+            })
+        {
+            TurnOriginKind::Routine
+        } else {
+            TurnOriginKind::HumanDirect
+        };
+        if matches!(q.source, InputSource::System) {
+            self.system_inputs.push(q.input_id.clone());
+        }
+        if origin != TurnOriginKind::HumanDirect {
+            if self.source_kind == TurnOriginKind::HumanDirect {
+                self.source_kind = origin;
+            }
+        } else if !q.text.trim().is_empty() {
+            self.user_messages.push(q.text.clone());
+        }
+    }
 }
 
 /// [ActiveRun::interrupted_by].
@@ -4654,13 +4783,11 @@ impl Actor {
                         run.steered.push(q.input_id.clone());
                     }
                     run.steers.accepted += 1;
+                    run.digest_capture.capture_input(q);
                     if q.source.is_human() {
                         self.host.runtime_update(&self.id, |rt| {
                             rt.latest_run_background_wake = false;
                         });
-                        if !q.text.trim().is_empty() {
-                            run.digest_capture.user_messages.push(q.text.clone());
-                        }
                     }
                 }
                 Ok(Some(run_id))
@@ -7395,10 +7522,7 @@ impl Actor {
                                     cascade_hold: false,
                                     interrupted_by: None,
                                     steers: RunSteers::default(),
-                                    digest_capture: Box::new(RunDigestCapture {
-                                        user_messages: Vec::new(),
-                                        touched_paths: Vec::new(),
-                                    }),
+                                    digest_capture: Box::default(),
                                 });
                             } else {
                                 self.host.refuse_start_gate(&self.id, &run_id);
@@ -8795,11 +8919,10 @@ impl Actor {
                         },
                     );
                 }
-                let run_user_messages: Vec<String> = batch
-                    .iter()
-                    .filter(|q| q.source.is_human() && !q.text.trim().is_empty())
-                    .map(|q| q.text.clone())
-                    .collect();
+                let mut digest_capture = RunDigestCapture::default();
+                for input in &batch {
+                    digest_capture.capture_input(input);
+                }
                 let wait = self.new_wait(&run_id);
                 let accepted_run_id = run_id.clone();
                 let accepted_turn_id = turn_id.clone();
@@ -8823,10 +8946,7 @@ impl Actor {
                         })
                     }),
                     steers: RunSteers::default(),
-                    digest_capture: Box::new(RunDigestCapture {
-                        user_messages: run_user_messages,
-                        touched_paths: Vec::new(),
-                    }),
+                    digest_capture: Box::new(digest_capture),
                 });
                 if stopped_by_person {
                     self.set_held(true);
@@ -10703,7 +10823,13 @@ impl Actor {
                         .runtime_of(&self.id)
                         .map(|rt| rt.last_answer)
                         .unwrap_or_default();
+                    let webhook = self
+                        .host
+                        .inner
+                        .scheduled_tasks
+                        .memory_is_webhook_input(&self.id, &run.digest_capture.system_inputs);
                     let digest = crate::memory::TurnDigest {
+                        source_kind: run.digest_capture.digest_origin(webhook),
                         thread_id: self.id.as_str().to_owned(),
                         run_id: run.run_id.as_str().to_owned(),
                         project_key: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
@@ -10714,8 +10840,10 @@ impl Actor {
                         is_incognito: false,
                         access_ceiling: ceiling,
                         user_messages: run.digest_capture.user_messages.clone(),
-                        final_assistant_answer: Some(final_answer)
-                            .filter(|answer| !answer.trim().is_empty()),
+                        final_assistant_answer: Some(final_answer).filter(|answer| {
+                            run.digest_capture.allow_assistant_answer(webhook)
+                                && !answer.trim().is_empty()
+                        }),
                         explicit_decisions: Vec::new(),
                         touched_paths: run.digest_capture.touched_paths.clone(),
                         observed_at: chrono::Utc::now(),

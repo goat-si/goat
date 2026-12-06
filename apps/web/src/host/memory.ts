@@ -585,6 +585,7 @@ function parseDreamReport(raw: unknown): MemoryDreamReport | null {
     factsWritten: readInt(raw, "factsWritten", "facts_written"),
     duplicatesPruned: readInt(raw, "duplicatesPruned", "duplicates_pruned"),
     staleEntriesDecayed: readInt(raw, "staleEntriesDecayed", "stale_entries_decayed"),
+    deferredContradictions: readInt(raw, "deferredContradictions", "deferred_contradictions"),
     conflicts: Array.isArray(conflicts) ? (conflicts as MemoryDreamReport["conflicts"]) : [],
     watermarks: Array.isArray(watermarks) ? (watermarks as MemoryDreamReport["watermarks"]) : [],
     bounded: readBool(pickField(raw, "bounded"), false),

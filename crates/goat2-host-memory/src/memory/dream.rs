@@ -37,6 +37,7 @@ use unicode_general_category::{GeneralCategory as Gc, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
+use super::boilerplate::{TurnOriginKind, is_mostly_boilerplate, strip_orchestration_boilerplate};
 use super::extract::{EpisodicProvenance, scan_for_secrets_and_pii};
 use super::service::MemoryService;
 
@@ -48,6 +49,54 @@ const DREAM_PENDING_L1_REL_PATH: &str = ".dream/pending_l1_approval.json";
 const WATERMARK_SCHEMA_VERSION: u32 = 1;
 const CURSOR_SCHEMA_VERSION: u32 = 1;
 const MAX_CANDIDATE_CHARS: usize = 400;
+/// On-disk maintenance threshold, independent of the smaller prompt slot budget.
+pub const L1_MAX_CHARS: usize = 12_000;
+pub const L1_DEMOTION_TARGET_CHARS: usize = 10_800;
+pub const CONTRADICTION_SHARE_MAX: f64 = 0.20;
+pub const MIN_ENTRIES_FOR_CONTRADICTION_CAP: usize = 5;
+
+fn contradiction_limit(live: usize) -> usize {
+    if live < MIN_ENTRIES_FOR_CONTRADICTION_CAP {
+        1
+    } else {
+        live / 5
+    }
+}
+
+fn count_live_bullets(content: &str) -> usize {
+    let mut history = false;
+    let mut count = 0;
+    for line in content.lines() {
+        if line.trim().starts_with("## ") {
+            history = line.trim() == "## History";
+        }
+        if !history && is_bullet_line(line) {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn supersede_remainder(old: &str, subject: &str) -> Option<String> {
+    let subject = subject.trim().to_lowercase();
+    if subject.is_empty() {
+        return None;
+    }
+    let clauses: Vec<&str> = old
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clauses.len() < 2 || !clauses.iter().any(|c| c.to_lowercase().contains(&subject)) {
+        return None;
+    }
+    let remaining = clauses
+        .into_iter()
+        .filter(|c| !c.to_lowercase().contains(&subject))
+        .collect::<Vec<_>>()
+        .join("; ");
+    (!remaining.is_empty()).then_some(remaining)
+}
 
 /// Bounded execution parameters for one dreaming consolidation cycle.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +150,8 @@ pub struct DreamThreadInput {
     pub project_key: Option<String>,
     pub scope: MemoryScope,
     pub turns: Vec<DreamTurn>,
+    #[serde(default)]
+    pub source_kind: TurnOriginKind,
 }
 
 /// Source providing ground-truth thread turns to a background dreaming scheduler.
@@ -232,6 +283,16 @@ fn ensure_dir_no_symlinks(root: &Path, rel_dir: &Path) -> Result<PathBuf, Memory
     Ok(target)
 }
 
+pub const PATTERN_MIN_SUPPORTING_THREADS: usize = 2;
+pub const PATTERN_MIN_CONFIDENCE: f64 = 0.70;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CandidateKind {
+    #[default]
+    Fact,
+    Pattern,
+}
+
 /// One candidate durable fact extracted from a ground-truth turn before verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CandidateFact {
@@ -246,6 +307,10 @@ pub struct CandidateFact {
     pub source_seq: u64,
     pub is_correction: bool,
     pub pinned: bool,
+    pub evidence_quotes: Vec<String>,
+    pub supporting_thread_ids: Vec<String>,
+    pub kind: CandidateKind,
+    pub confidence_milli: u16,
 }
 
 /// Pluggable candidate extractor producing bounded facts from unprocessed turns.
@@ -269,7 +334,7 @@ impl CandidateExtractor for DeterministicTurnExtractor {
         turns: &[&DreamTurn],
         max_facts: usize,
     ) -> Vec<CandidateFact> {
-        if max_facts == 0 {
+        if max_facts == 0 || thread.source_kind != TurnOriginKind::HumanDirect {
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -279,7 +344,11 @@ impl CandidateExtractor for DeterministicTurnExtractor {
             if turn.role != DreamTurnRole::User {
                 continue;
             }
-            for raw_sentence in split_sentences(&turn.text) {
+            let stripped = strip_orchestration_boilerplate(&turn.text);
+            if is_mostly_boilerplate(&turn.text, &stripped) {
+                continue;
+            }
+            for raw_sentence in split_sentences(&stripped) {
                 if out.len() >= max_facts {
                     return out;
                 }
@@ -318,6 +387,10 @@ impl CandidateExtractor for DeterministicTurnExtractor {
                     &clipped,
                 );
                 out.push(CandidateFact {
+                    evidence_quotes: Vec::new(),
+                    supporting_thread_ids: Vec::new(),
+                    kind: CandidateKind::Fact,
+                    confidence_milli: 0,
                     fact_id,
                     text: clipped,
                     subject,
@@ -345,8 +418,59 @@ pub enum VerificationFailure {
     ContainsSecret { rules: Vec<String> },
     UngroundedNumericLiteral { literal: String },
     UngroundedPathOrIdentifier { token: String },
+    UngroundedUrl { url: String },
+    UnverifiedEvidenceQuote { quote: String },
+    UngroundedInEvidence { token: String },
+    InsufficientPatternSupport,
     InsufficientGrounding { matched: usize, total: usize },
     PolarityMismatch,
+}
+
+fn verify_pattern_support(
+    candidate: &CandidateFact,
+    threads: &[DreamThreadInput],
+    min_grounding_ratio: f64,
+) -> Result<(), VerificationFailure> {
+    if candidate.kind != CandidateKind::Pattern {
+        return Ok(());
+    }
+    let ids: BTreeSet<_> = candidate.supporting_thread_ids.iter().collect();
+    if ids.len() < PATTERN_MIN_SUPPORTING_THREADS
+        || f64::from(candidate.confidence_milli) / 1000.0 < PATTERN_MIN_CONFIDENCE
+    {
+        return Err(VerificationFailure::InsufficientPatternSupport);
+    }
+    for id in ids {
+        let supported = threads
+            .iter()
+            .filter(|thread| {
+                &thread.thread_id == id && thread.source_kind == TurnOriginKind::HumanDirect
+            })
+            .any(|thread| {
+                thread
+                    .turns
+                    .iter()
+                    .filter(|turn| turn.role == DreamTurnRole::User)
+                    .any(|turn| {
+                        let text = strip_orchestration_boilerplate(&turn.text);
+                        if is_mostly_boilerplate(&turn.text, &text) {
+                            return false;
+                        }
+                        let mut clean = turn.clone();
+                        clean.text = text;
+                        let mut probe = candidate.clone();
+                        probe.source_seq = clean.seq;
+                        probe.source_turn_id = clean.turn_id.clone();
+                        probe.evidence_quotes.clear();
+                        verify_candidate_against_turns(&probe, &[&clean], min_grounding_ratio)
+                            .is_ok()
+                    })
+            });
+        if !supported {
+            return Err(VerificationFailure::InsufficientPatternSupport);
+        }
+    }
+    Ok(())
 }
 
 /// Strictly verifies a candidate fact against the ground-truth unprocessed turns.
@@ -387,6 +511,51 @@ pub fn verify_candidate_against_turns(
     let src_neutral = neutralize_memory_tags(&source_turn.text);
     let cand_lower: String = cand_neutral.nfc().collect::<String>().to_lowercase();
     let src_lower: String = src_neutral.nfc().collect::<String>().to_lowercase();
+
+    let source_urls = extract_url_tokens(&src_lower);
+    for url in extract_url_tokens(&cand_lower) {
+        if !source_urls.contains(&url) {
+            return Err(VerificationFailure::UngroundedUrl { url });
+        }
+    }
+
+    if !candidate.evidence_quotes.is_empty() {
+        let normalize = |s: &str| {
+            s.nfc()
+                .collect::<String>()
+                .to_lowercase()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for quote in &candidate.evidence_quotes {
+            let normalized = normalize(quote);
+            if normalized.is_empty()
+                || !ground_truth_turns.iter().any(|turn| {
+                    turn.role == DreamTurnRole::User && normalize(&turn.text).contains(&normalized)
+                })
+            {
+                return Err(VerificationFailure::UnverifiedEvidenceQuote {
+                    quote: quote.clone(),
+                });
+            }
+        }
+        let evidence = normalize(&candidate.evidence_quotes.join(" "));
+        let numbers = extract_numeric_literals(&evidence);
+        for token in extract_numeric_literals(&cand_lower) {
+            if !numbers.contains(&token) {
+                return Err(VerificationFailure::UngroundedInEvidence { token });
+            }
+        }
+        for token in extract_path_or_file_tokens(&cand_lower)
+            .into_iter()
+            .chain(extract_url_tokens(&cand_lower))
+        {
+            if !evidence.contains(&token) {
+                return Err(VerificationFailure::UngroundedInEvidence { token });
+            }
+        }
+    }
 
     // 1. Strict numeric literal grounding: zero invented numbers allowed.
     let src_numbers = extract_numeric_literals(&src_lower);
@@ -685,6 +854,8 @@ impl MemoryDreamEngine {
         let mut facts_written: u32 = 0;
         let mut duplicates_pruned: u32 = 0;
         let mut stale_entries_decayed: u32 = 0;
+        let mut deferred_contradictions: u32 = 0;
+        let mut contradiction_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
         let mut conflicts: Vec<MemoryDreamConflict> = Vec::new();
         let mut bounded = false;
         let mut watermarks_dirty = false;
@@ -693,6 +864,9 @@ impl MemoryDreamEngine {
         let today_date = now.format("%Y-%m-%d").to_string();
 
         for thread in threads {
+            if thread.source_kind != TurnOriginKind::HumanDirect {
+                continue;
+            }
             let last_seq = watermarks
                 .get(&thread.thread_id)
                 .map_or(0, |w| w.last_processed_seq);
@@ -744,19 +918,37 @@ impl MemoryDreamEngine {
             turns_scanned = turns_scanned
                 .saturating_add(u32::try_from(selected_turns.len()).unwrap_or(u32::MAX));
 
-            let selected_refs: Vec<&DreamTurn> = selected_turns.iter().collect();
+            let clean_turns: Vec<DreamTurn> = selected_turns
+                .iter()
+                .filter_map(|turn| {
+                    let text = strip_orchestration_boilerplate(&turn.text);
+                    if is_mostly_boilerplate(&turn.text, &text) {
+                        return None;
+                    }
+                    let mut clean = turn.clone();
+                    clean.text = text;
+                    Some(clean)
+                })
+                .collect();
+            let selected_refs: Vec<&DreamTurn> = clean_turns.iter().collect();
+            let mut clean_thread = thread.clone();
+            clean_thread.turns = clean_turns.clone();
             let remaining_facts = config
                 .max_facts_per_run
                 .saturating_sub(facts_committed_budget);
             let extract_limit = remaining_facts
                 .saturating_add(1)
                 .max(selected_turns.len().saturating_mul(8));
-            let candidates = self
-                .extractor
-                .extract(thread, &selected_refs, extract_limit);
+            let candidates = if selected_refs.is_empty() {
+                Vec::new()
+            } else {
+                self.extractor
+                    .extract(&clean_thread, &selected_refs, extract_limit)
+            };
 
             let mut thread_verified_delta: u32 = 0;
             let mut dropped_min_seq: Option<u64> = None;
+            let mut deferred_min_seq: Option<u64> = None;
             let mut committed_seqs: BTreeSet<u64> = BTreeSet::new();
 
             for mut candidate in candidates {
@@ -807,11 +999,21 @@ impl MemoryDreamEngine {
 
                 facts_extracted = facts_extracted.saturating_add(1);
 
-                if let Err(reason) = verify_candidate_against_turns(
-                    &candidate,
-                    &selected_refs,
-                    config.min_grounding_ratio,
-                ) {
+                if let Err(reason) = (if candidate.thread_id == thread.thread_id {
+                    Ok(())
+                } else {
+                    Err(VerificationFailure::MissingSourceTurn)
+                })
+                .and_then(|()| {
+                    verify_pattern_support(&candidate, threads, config.min_grounding_ratio)
+                })
+                .and_then(|()| {
+                    verify_candidate_against_turns(
+                        &candidate,
+                        &selected_refs,
+                        config.min_grounding_ratio,
+                    )
+                }) {
                     facts_rejected_unverified = facts_rejected_unverified.saturating_add(1);
                     let safe_candidate_fact = match reason {
                         VerificationFailure::ContainsSecret { .. } => {
@@ -845,6 +1047,19 @@ impl MemoryDreamEngine {
                         let existing_fact = cached.bullets[existing_idx].clean_text.clone();
                         let existing_dream_owned = cached.bullets[existing_idx].owned_by_dream;
                         if candidate.is_correction && existing_dream_owned {
+                            let cap = contradiction_counts
+                                .entry(target_path.clone())
+                                .or_insert_with(|| {
+                                    (contradiction_limit(count_live_bullets(&cached.content)), 0)
+                                });
+                            if cap.1 >= cap.0 {
+                                deferred_contradictions = deferred_contradictions.saturating_add(1);
+                                deferred_min_seq =
+                                    Some(deferred_min_seq.map_or(candidate.source_seq, |old| {
+                                        old.min(candidate.source_seq)
+                                    }));
+                                continue;
+                            }
                             let write_res = if config.dry_run {
                                 Ok(false)
                             } else {
@@ -859,6 +1074,9 @@ impl MemoryDreamEngine {
                             };
                             match write_res {
                                 Ok(written) => {
+                                    if written || config.dry_run {
+                                        cap.1 += 1;
+                                    }
                                     conflicts.push(MemoryDreamConflict {
                                         path: target_path.clone(),
                                         kind: MemoryDreamConflictKind::Superseded,
@@ -953,6 +1171,9 @@ impl MemoryDreamEngine {
             } else {
                 max_selected_seq
             };
+            let highest_seq = deferred_min_seq.map_or(highest_seq, |seq| {
+                highest_seq.min(seq.saturating_sub(1).max(last_seq))
+            });
             let entry = watermarks
                 .entry(thread.thread_id.clone())
                 .or_insert_with(|| MemoryDreamWatermark {
@@ -1006,6 +1227,7 @@ impl MemoryDreamEngine {
             facts_written,
             duplicates_pruned,
             stale_entries_decayed,
+            deferred_contradictions,
             conflicts,
             watermarks: watermarks.into_values().collect(),
             bounded,
@@ -1037,6 +1259,7 @@ fn skipped_report(run_id: String, ts: &str) -> MemoryDreamReport {
         facts_written: 0,
         duplicates_pruned: 0,
         stale_entries_decayed: 0,
+        deferred_contradictions: 0,
         conflicts: Vec::new(),
         watermarks: Vec::new(),
         bounded: false,
@@ -1057,6 +1280,7 @@ fn failed_report(run_id: String, ts: &str) -> MemoryDreamReport {
         facts_written: 0,
         duplicates_pruned: 0,
         stale_entries_decayed: 0,
+        deferred_contradictions: 0,
         conflicts: Vec::new(),
         watermarks: Vec::new(),
         bounded: false,
@@ -1270,6 +1494,13 @@ struct ParsedBullet {
 enum FileItem {
     RawLine(String),
     Bullet(ParsedBullet),
+}
+
+fn item_is_pinned(items: &[FileItem], idx: usize) -> bool {
+    let Some(FileItem::Bullet(bullet)) = items.get(idx) else {
+        return false;
+    };
+    bullet.pinned || idx.checked_sub(1).is_some_and(|i| matches!(&items[i], FileItem::RawLine(line) if line.trim().starts_with("<!--") && is_bullet_pinned(Some(line), "")))
 }
 
 #[derive(Debug, Clone)]
@@ -1540,8 +1771,12 @@ async fn apply_supersede(
     let provenance = format_provenance(candidate.pinned, today_date);
     let source_id = format!("{}:{}", candidate.thread_id, candidate.source_turn_id);
     let existing_mem_id = cached.bullets[existing_idx].memory_id.clone();
+    let remainder =
+        supersede_remainder(&cached.bullets[existing_idx].clean_text, &candidate.subject);
 
-    if let Some(mem_id) = existing_mem_id {
+    if let Some(mem_id) = existing_mem_id
+        && remainder.is_none()
+    {
         let req = RememberRequest {
             scope: effective_scope_for_candidate(candidate),
             text: candidate.text.clone(),
@@ -1596,6 +1831,30 @@ async fn apply_supersede(
     }
     if !replaced {
         return apply_new_fact(service, cached, candidate, today_date).await;
+    }
+
+    if let Some(text) = remainder {
+        let current = items.iter().position(
+            |item| matches!(item, FileItem::RawLine(line) if line.trim() == "## Current"),
+        );
+        let position = if let Some(current) = current {
+            items
+                .iter()
+                .enumerate()
+                .skip(current + 1)
+                .find_map(|(idx, item)| {
+                    matches!(item, FileItem::RawLine(line) if line.trim().starts_with("## "))
+                        .then_some(idx)
+                })
+                .unwrap_or(items.len())
+        } else {
+            items.push(FileItem::RawLine("## Current".to_owned()));
+            items.len()
+        };
+        items.insert(
+            position,
+            FileItem::Bullet(build_parsed_bullet(None, vec![format!("- {text}")])),
+        );
     }
 
     let new_content = render_file_items(&items);
@@ -1659,12 +1918,162 @@ struct MaintenanceOutcome {
     bounded: bool,
 }
 
+/// Copy verified facts to L2 first; an interrupted or refused L1 edit can only leave duplicates.
+async fn demote_oversized_l1(service: &MemoryService, dry_run: bool) -> Result<(), MemoryError> {
+    let doc = match service.read_file("MEMORY.md".to_owned(), false).await {
+        Ok(doc) => doc,
+        Err(MemoryError::NotFound { .. }) => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if doc.content.chars().count() <= L1_MAX_CHARS {
+        return Ok(());
+    }
+    let items = parse_file_items(&doc.content);
+    let mut history = false;
+    let mut candidates = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        if let FileItem::RawLine(line) = item
+            && line.trim().starts_with("## ")
+        {
+            history = line.trim() == "## History";
+        }
+        if let FileItem::Bullet(b) = item
+            && !history
+            && b.owned_by_dream
+            && !item_is_pinned(&items, idx)
+            && let Some(date) = b.dream_date
+        {
+            candidates.push((date, idx));
+        }
+    }
+    candidates.sort_unstable();
+    let mut keep = vec![true; items.len()];
+    let mut moved = Vec::new();
+    for (_, idx) in candidates {
+        let remaining = render_filtered_items(&items, &keep);
+        if remaining.chars().count() <= L1_DEMOTION_TARGET_CHARS
+            && remaining.len() <= goat2_contracts::limits::MEMORY_L1_FILE_MAX_BYTES
+        {
+            break;
+        }
+        keep[idx] = false;
+        if let FileItem::Bullet(b) = &items[idx] {
+            moved.push(b.clone());
+        }
+    }
+    if moved.is_empty() || dry_run {
+        return Ok(());
+    }
+    let mut groups: BTreeMap<String, Vec<ParsedBullet>> = BTreeMap::new();
+    for bullet in moved {
+        // L1 carries no project key; reuse the normal no-project topic routing.
+        let entry = CollectedEpisodicEntry {
+            entry_id: String::new(),
+            provenance: EpisodicProvenance::User,
+            observed_date: String::new(),
+            scope: "shared".into(),
+            project_key: None,
+            thread_id: None,
+            bullets: vec![bullet.clean_text.clone()],
+        };
+        groups
+            .entry(topic_path_for_episodic(&entry))
+            .or_default()
+            .push(bullet);
+    }
+    for (target, bullets) in groups {
+        let (mut l2, revision) = match service.read_file(target.clone(), false).await {
+            Ok(existing) => (existing.content, Some(existing.revision)),
+            Err(MemoryError::NotFound { .. }) => (String::new(), None),
+            Err(err) => return Err(err),
+        };
+        let mut in_history = false;
+        let mut existing_history = String::new();
+        for line in l2.lines() {
+            if line.trim().starts_with("## ") {
+                in_history = line.trim() == "## History";
+                continue;
+            }
+            if in_history {
+                existing_history.push_str(line);
+                existing_history.push('\n');
+            }
+        }
+        let mut blocks = String::new();
+        for bullet in bullets {
+            let block = render_file_items(&[FileItem::Bullet(bullet)]);
+            let marker = format!("<!-- demoted:{} -->", sha256_str_hex(&block));
+            let complete = format!("{marker}\n{block}");
+            if !existing_history.contains(&complete) && !blocks.contains(&complete) {
+                blocks.push_str(&marker);
+                blocks.push('\n');
+                blocks.push_str(&block);
+                if !blocks.ends_with('\n') {
+                    blocks.push('\n');
+                }
+            }
+        }
+        if !blocks.is_empty() {
+            if let Some(start) = l2
+                .lines()
+                .scan(0usize, |offset, line| {
+                    let current = *offset;
+                    *offset += line.len() + 1;
+                    Some((current, line))
+                })
+                .find_map(|(i, line)| (line.trim() == "## History").then_some(i + line.len()))
+            {
+                let end = l2[start..]
+                    .lines()
+                    .scan(start, |offset, line| {
+                        let current = *offset;
+                        *offset += line.len() + 1;
+                        Some((current, line))
+                    })
+                    .find_map(|(i, line)| line.trim().starts_with("## ").then_some(i))
+                    .unwrap_or(l2.len());
+                l2.insert_str(end, &format!("\n{blocks}"));
+            } else {
+                if !l2.is_empty() && !l2.ends_with('\n') {
+                    l2.push('\n');
+                }
+                l2.push_str("\n## History\n");
+                l2.push_str(&blocks);
+            }
+            service
+                .write_file(EditRequest {
+                    path: target,
+                    content: l2,
+                    base_revision: revision,
+                    require_base_if_exists: true,
+                    allow_shrink: false,
+                    actor: DREAM_ACTOR.into(),
+                    source: Some("dream:demotion".into()),
+                })
+                .await?;
+        }
+    }
+    service
+        .write_file(EditRequest {
+            path: "MEMORY.md".into(),
+            content: render_filtered_items(&items, &keep),
+            base_revision: Some(doc.revision),
+            require_base_if_exists: true,
+            allow_shrink: true,
+            actor: DREAM_ACTOR.into(),
+            source: Some("dream:demotion".into()),
+        })
+        .await?;
+    Ok(())
+}
+
 async fn prune_and_decay_memory_files(
     service: &MemoryService,
     config: &DreamConfig,
     now: DateTime<Utc>,
 ) -> Result<MaintenanceOutcome, MemoryError> {
     let mut outcome = MaintenanceOutcome::default();
+    demote_oversized_l1(service, config.dry_run).await?;
     let entries = service.list_files(None, false).await?;
     let cutoff = now
         .date_naive()
@@ -1684,7 +2093,7 @@ async fn prune_and_decay_memory_files(
         };
 
         let items = parse_file_items(&doc.content);
-        let plan = build_maintenance_plan(&items, &doc.content, cutoff);
+        let plan = build_maintenance_plan(&items, &doc.content, cutoff, now.date_naive());
         if plan.duplicates_pruned == 0 && plan.stale_entries_decayed == 0 {
             if plan.bounded {
                 outcome.bounded = true;
@@ -1754,14 +2163,65 @@ fn build_maintenance_plan(
     items: &[FileItem],
     original_content: &str,
     cutoff_date: Option<NaiveDate>,
+    today: NaiveDate,
 ) -> MaintenancePlan {
     let old_bytes = original_content.len();
     let enforce_shrink_gate = old_bytes > MEMORY_SHRINK_GATE_MIN_BYTES;
 
+    // History is an archive: never deduplicate or decay archived facts.
+    let mut in_history = false;
+    let mut archived = BTreeSet::new();
+    for (idx, item) in items.iter().enumerate() {
+        if let FileItem::RawLine(line) = item
+            && line.trim().starts_with("## ")
+        {
+            in_history = line.trim() == "## History";
+        }
+        if in_history {
+            archived.insert(idx);
+        }
+    }
+    let expired: BTreeSet<usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let FileItem::Bullet(b) = item else {
+                return None;
+            };
+            if archived.contains(&idx) || b.pinned {
+                return None;
+            }
+            let preceding = idx.checked_sub(1).and_then(|i| match &items[i] {
+                FileItem::RawLine(line) if line.trim().starts_with("<!--") => Some(line.as_str()),
+                _ => None,
+            });
+            if item_is_pinned(items, idx) {
+                return None;
+            }
+            let text = format!(
+                "{} {} {}",
+                b.clean_text,
+                b.comment_line.as_deref().unwrap_or(""),
+                preceding.unwrap_or("")
+            );
+            text.find("until:")
+                .and_then(|i| text.get(i + 6..i + 16))
+                .and_then(parse_iso_date)
+                .filter(|d| *d < today)
+                .map(|_| idx)
+        })
+        .collect();
+    let pinned: BTreeSet<usize> = (0..items.len())
+        .filter(|&idx| item_is_pinned(items, idx))
+        .collect();
     // Identify duplicate bullet item indices (keeping newest provenance / latest occurrence).
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, item) in items.iter().enumerate() {
-        if let FileItem::Bullet(b) = item {
+        if let FileItem::Bullet(b) = item
+            && !archived.contains(&idx)
+            && !expired.contains(&idx)
+            && !pinned.contains(&idx)
+        {
             let key = normalize_for_dedup(&b.clean_text);
             if !key.is_empty() {
                 groups.entry(key).or_default().push(idx);
@@ -1811,7 +2271,11 @@ fn build_maintenance_plan(
     let mut stale_candidates: Vec<(NaiveDate, usize)> = Vec::new();
     if let Some(cutoff) = cutoff_date {
         for (idx, item) in items.iter().enumerate() {
-            if dup_set.contains(&idx) {
+            if dup_set.contains(&idx)
+                || archived.contains(&idx)
+                || expired.contains(&idx)
+                || pinned.contains(&idx)
+            {
                 continue;
             }
             if let FileItem::Bullet(b) = item
@@ -1855,7 +2319,96 @@ fn build_maintenance_plan(
         }
     }
 
-    let rendered = render_filtered_items(items, &keep);
+    let mut working: Vec<FileItem> = items
+        .iter()
+        .zip(&keep)
+        .filter_map(|(item, keep)| keep.then_some(item.clone()))
+        .collect();
+    let mut idx = 0;
+    let mut history = false;
+    while idx < working.len() {
+        if let FileItem::RawLine(line) = &working[idx]
+            && line.trim().starts_with("## ")
+        {
+            history = line.trim() == "## History";
+        }
+        let expiry = if !history {
+            if let FileItem::Bullet(b) = &working[idx] {
+                let preceding = idx.checked_sub(1).and_then(|i| match &working[i] {
+                    FileItem::RawLine(line) if line.trim().starts_with("<!--") => {
+                        Some(line.as_str())
+                    }
+                    _ => None,
+                });
+                let text = format!(
+                    "{} {} {}",
+                    b.clean_text,
+                    b.comment_line.as_deref().unwrap_or(""),
+                    preceding.unwrap_or("")
+                );
+                let pinned = item_is_pinned(&working, idx);
+                if !pinned {
+                    text.find("until:")
+                        .and_then(|i| text.get(i + 6..i + 16))
+                        .and_then(parse_iso_date)
+                        .filter(|d| *d < today)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if expiry.is_none() {
+            idx += 1;
+            continue;
+        }
+        let mut next = working.clone();
+        let bullet = next.remove(idx);
+        let preceding = if idx > 0
+            && matches!(&next[idx-1], FileItem::RawLine(line) if line.trim().starts_with("<!--") && line.contains("until:"))
+        {
+            Some(next.remove(idx - 1))
+        } else {
+            None
+        };
+        let history_idx = next.iter().position(
+            |item| matches!(item, FileItem::RawLine(line) if line.trim() == "## History"),
+        );
+        let insert = if let Some(h) = history_idx {
+            next.iter()
+                .enumerate()
+                .skip(h + 1)
+                .find_map(|(i, item)| {
+                    matches!(item, FileItem::RawLine(line) if line.trim().starts_with("## "))
+                        .then_some(i)
+                })
+                .unwrap_or(next.len())
+        } else {
+            next.push(FileItem::RawLine("## History".into()));
+            next.len()
+        };
+        let preceding_was_removed = preceding.is_some();
+        let mut moved = vec![FileItem::RawLine(format!("<!-- expired:{today} -->"))];
+        if let Some(comment) = preceding {
+            moved.push(comment);
+        }
+        moved.push(bullet);
+        next.splice(insert..insert, moved);
+        let rendered = render_file_items(&next);
+        if enforce_shrink_gate && violates_shrink_gate(old_bytes, rendered.len()) {
+            bounded = true;
+            break;
+        }
+        if preceding_was_removed {
+            idx = idx.saturating_sub(1);
+        }
+        working = next;
+        stale_entries_decayed = stale_entries_decayed.saturating_add(1);
+    }
+    let rendered = render_file_items(&working);
     MaintenancePlan {
         rendered,
         duplicates_pruned,
@@ -2743,6 +3296,27 @@ fn extract_numeric_literals(lower: &str) -> BTreeSet<String> {
         }
     }
     nums
+}
+
+fn extract_url_tokens(lower: &str) -> BTreeSet<String> {
+    const SCHEMES: [&str; 5] = ["http://", "https://", "ws://", "wss://", "ftp://"];
+    let mut urls = BTreeSet::new();
+    for (start, _) in lower.char_indices() {
+        if SCHEMES
+            .iter()
+            .any(|scheme| lower[start..].starts_with(scheme))
+        {
+            let token = lower[start..].split_whitespace().next().unwrap_or("");
+            let token = token.trim_end_matches(|c: char| {
+                matches!(
+                    c,
+                    ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '>' | '`'
+                )
+            });
+            urls.insert(token.to_owned());
+        }
+    }
+    urls
 }
 
 fn extract_path_or_file_tokens(lower: &str) -> Vec<String> {
@@ -3929,6 +4503,7 @@ impl MemoryDreamEngine {
         .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
 
         // ---- Stage 2: CONSOLIDATE ----
+        demote_oversized_l1(service, opts.dry_run).await?;
         self.stage_tx.send_replace(Some(DreamStage::Consolidate));
         if self.cancel_flag.load(Ordering::SeqCst) {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
@@ -3936,8 +4511,8 @@ impl MemoryDreamEngine {
 
         let mut topic_proposals: BTreeMap<String, Vec<CollectedEpisodicEntry>> = BTreeMap::new();
         let mut entry_target_paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut user_l1_candidates: Vec<(String, String)> = Vec::new();
-        let mut rules_l1_candidates: Vec<(String, String)> = Vec::new();
+        let mut user_l1_candidates: Vec<(String, String, String)> = Vec::new();
+        let mut rules_l1_candidates: Vec<(String, String, String)> = Vec::new();
         let mut facts_extracted: u32 = 0;
 
         for entry in &entries {
@@ -3977,12 +4552,20 @@ impl MemoryDreamEngine {
                     continue;
                 }
                 if is_user_profile_fact(clean) {
-                    user_l1_candidates.push((entry.observed_date.clone(), clean.to_owned()));
+                    user_l1_candidates.push((
+                        entry.observed_date.clone(),
+                        clean.to_owned(),
+                        entry.entry_id.clone(),
+                    ));
                     if !targets.iter().any(|p| p == "USER.md") {
                         targets.push("USER.md".to_owned());
                     }
                 } else if is_operating_rule_fact(clean) {
-                    rules_l1_candidates.push((entry.observed_date.clone(), clean.to_owned()));
+                    rules_l1_candidates.push((
+                        entry.observed_date.clone(),
+                        clean.to_owned(),
+                        entry.entry_id.clone(),
+                    ));
                     if !targets.iter().any(|p| p == "MEMORY.md") {
                         targets.push("MEMORY.md".to_owned());
                     }
@@ -4002,6 +4585,8 @@ impl MemoryDreamEngine {
         }
 
         let mut plans: Vec<CandidateFilePlan> = Vec::new();
+        let mut deferred_entry_ids = BTreeSet::new();
+        let mut deferred_contradictions: u32 = 0;
 
         // Build topic page updates first.
         for (path, group) in &topic_proposals {
@@ -4011,8 +4596,10 @@ impl MemoryDreamEngine {
                 Err(e) => return Err(e),
             };
             let base_sha256 = sha256_str_hex(&base_content);
-            let (new_content, added, moved) =
+            let (new_content, added, moved, deferred, count) =
                 consolidate_topic_page(path, &base_content, group, &today, &tombstones);
+            deferred_entry_ids.extend(deferred);
+            deferred_contradictions = deferred_contradictions.saturating_add(count);
             if new_content != base_content {
                 plans.push(CandidateFilePlan {
                     path: path.clone(),
@@ -4026,6 +4613,17 @@ impl MemoryDreamEngine {
                 });
             }
         }
+
+        let user_l1_candidates: Vec<_> = user_l1_candidates
+            .into_iter()
+            .filter(|(_, _, id)| !deferred_entry_ids.contains(id))
+            .map(|(date, text, _)| (date, text))
+            .collect();
+        let rules_l1_candidates: Vec<_> = rules_l1_candidates
+            .into_iter()
+            .filter(|(_, _, id)| !deferred_entry_ids.contains(id))
+            .map(|(date, text, _)| (date, text))
+            .collect();
 
         let mut l1_conflicts: Vec<MemoryDreamConflict> = Vec::new();
 
@@ -4291,6 +4889,7 @@ impl MemoryDreamEngine {
                 facts_written: 0,
                 duplicates_pruned: 0,
                 stale_entries_decayed: 0,
+                deferred_contradictions,
                 conflicts,
                 watermarks: Vec::new(),
                 bounded,
@@ -4513,7 +5112,7 @@ impl MemoryDreamEngine {
             let any_skipped = entry_target_paths
                 .get(&entry.entry_id)
                 .is_some_and(|targets| targets.iter().any(|p| skipped_paths.contains(p)));
-            if !any_skipped {
+            if !any_skipped && !deferred_entry_ids.contains(&entry.entry_id) {
                 cursor.consumed_entry_ids.insert(entry.entry_id.clone());
                 consumed_count += 1;
             }
@@ -4540,10 +5139,15 @@ impl MemoryDreamEngine {
         // Apply episodic retention pruning (`Never | 30d | 90d`), preserving provenance stub,
         // emitting deletion tombstones into `forgotten.jsonl` + Pen 2 `sync_db`, and suppressing
         // watcher self-echo on the pruned shards.
-        let pruned_episodic_shards = service
-            .prune_expired_episodic(opts.episodic_retention, now)
-            .await?
-            .pruned_shards;
+        // Deferred entries remain in their shards until the next run has retried them.
+        let pruned_episodic_shards = if deferred_contradictions == 0 {
+            service
+                .prune_expired_episodic(opts.episodic_retention, now)
+                .await?
+                .pruned_shards
+        } else {
+            0
+        };
 
         let report = MemoryDreamReport {
             run_id,
@@ -4558,6 +5162,7 @@ impl MemoryDreamEngine {
             facts_written,
             duplicates_pruned: 0,
             stale_entries_decayed: pruned_episodic_shards,
+            deferred_contradictions,
             conflicts,
             watermarks: Vec::new(),
             bounded,
@@ -5209,8 +5814,11 @@ fn consolidate_topic_page(
     entries: &[CollectedEpisodicEntry],
     today: &str,
     tombstones: &[ForgetTombstone],
-) -> (String, u32, u32) {
+) -> (String, u32, u32, BTreeSet<String>, u32) {
     let mut parsed = parse_topic_sections(base_content);
+    let max_contradictions = contradiction_limit(parsed.current_items.iter().filter(|i| matches!(i, CurrentItem::Claim(_) | CurrentItem::RawLine(_) if match i { CurrentItem::Claim(_) => true, CurrentItem::RawLine(l) => is_bullet_line(l) })).count());
+    let mut deferred_ids = BTreeSet::new();
+    let mut deferred_count: u32 = 0;
     let mut facts_added: u32 = 0;
     let mut facts_moved: u32 = 0;
 
@@ -5260,9 +5868,24 @@ fn consolidate_topic_page(
                 CurrentItem::RawLine(_) => false,
             });
 
+            if supersede_idx.is_some() && facts_moved as usize >= max_contradictions {
+                deferred_ids.insert(entry.entry_id.clone());
+                deferred_count = deferred_count.saturating_add(1);
+                continue;
+            }
             if let Some(idx) = supersede_idx
                 && let CurrentItem::Claim(old) = parsed.current_items.remove(idx)
             {
+                if let Some(remainder) = supersede_remainder(&old.text, &subject) {
+                    let mut remaining_claim = old.clone();
+                    remaining_claim.key = sanitize_slug(&extract_subject(&remainder));
+                    remaining_claim.text = remainder;
+                    remaining_claim.raw_comment = None;
+                    remaining_claim.raw_bullet = None;
+                    parsed
+                        .current_items
+                        .insert(idx, CurrentItem::Claim(remaining_claim));
+                }
                 let old_obs = if old.observed.is_empty() {
                     today.to_owned()
                 } else {
@@ -5309,7 +5932,7 @@ fn consolidate_topic_page(
     }
 
     if facts_added == 0 && facts_moved == 0 {
-        return (base_content.to_owned(), 0, 0);
+        return (base_content.to_owned(), 0, 0, deferred_ids, deferred_count);
     }
 
     let mut out = String::new();
@@ -5389,7 +6012,7 @@ fn consolidate_topic_page(
         }
     }
 
-    (out, facts_added, facts_moved)
+    (out, facts_added, facts_moved, deferred_ids, deferred_count)
 }
 
 /// Appends deduplicated `src:user` claims to an L1 file (`USER.md` or `MEMORY.md`) under its
@@ -5603,6 +6226,507 @@ mod tests {
     use goat2_memory::ForgetRequest;
     use tempfile::TempDir;
 
+    #[test]
+    fn pattern_support_requires_each_thread_to_ground_it() {
+        let mut candidate = CandidateFact {
+            fact_id: "f".into(),
+            text: "Always use Rust for host services.".into(),
+            subject: "host services".into(),
+            polarity_negative: false,
+            scope: MemoryScope::User,
+            project_key: None,
+            thread_id: "a".into(),
+            source_turn_id: "a1".into(),
+            source_seq: 1,
+            is_correction: false,
+            pinned: false,
+            evidence_quotes: vec![],
+            supporting_thread_ids: vec!["a".into(), "b".into()],
+            kind: CandidateKind::Pattern,
+            confidence_milli: 700,
+        };
+        let threads = vec![
+            DreamThreadInput {
+                thread_id: "a".into(),
+                source_kind: Default::default(),
+                project_key: None,
+                scope: MemoryScope::User,
+                turns: vec![user_turn(1, "a1", &candidate.text)],
+            },
+            DreamThreadInput {
+                thread_id: "b".into(),
+                source_kind: Default::default(),
+                project_key: None,
+                scope: MemoryScope::User,
+                turns: vec![user_turn(1, "b1", "The weather is pleasant today.")],
+            },
+        ];
+        assert!(verify_pattern_support(&candidate, &threads, 0.70).is_err());
+        candidate.supporting_thread_ids.push("a".into());
+        assert!(verify_pattern_support(&candidate, &threads, 0.70).is_err());
+        let mut relevant = threads.clone();
+        relevant[1].turns[0].text = candidate.text.clone();
+        assert!(verify_pattern_support(&candidate, &relevant, 0.70).is_ok());
+    }
+
+    #[tokio::test]
+    async fn l1_demotion_keeps_separately_pinned_dream_bullet() {
+        let (_dir, svc, root) = open_test_service(true);
+        let pin = "<!-- pinned -->\n<!-- mem:special provenance:dream_verified@2026-01-01 -->\n- Keep this important protected preference.\n";
+        let mut content = format!("## Current\n{pin}");
+        for i in 0..100 {
+            content.push_str(&format!(
+                "<!-- mem:a{i} provenance:dream_verified@2026-06-14 -->\n- Preference {i}: {}\n",
+                "consistent formatting ".repeat(8)
+            ));
+        }
+        fs::write(root.join("MEMORY.md"), &content).unwrap();
+        demote_oversized_l1(&svc, false).await.unwrap();
+        let l1 = svc
+            .read_file("MEMORY.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        let l2 = svc
+            .read_file("concepts/general.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        assert!(l1.contains(pin));
+        assert!(!l2.contains("Keep this important protected preference"));
+    }
+
+    #[tokio::test]
+    async fn l1_demotion_requires_the_fact_in_history_not_just_a_marker() {
+        let (_dir, svc, root) = open_test_service(true);
+        let mut original = String::from("## Current\n");
+        for i in 0..100 {
+            original.push_str(&format!("<!-- mem:z{i} provenance:dream_verified@2026-06-01 -->\n- Preserve unique item {i:03}: {}\n", "format carefully ".repeat(10)));
+        }
+        let bullet = extract_bullets(&original).remove(0);
+        let block = render_file_items(&[FileItem::Bullet(bullet)]);
+        let marker = format!("<!-- demoted:{} -->", sha256_str_hex(&block));
+        fs::create_dir_all(root.join("concepts")).unwrap();
+        fs::write(
+            root.join("concepts/general.md"),
+            format!("## History\n{marker}\n"),
+        )
+        .unwrap();
+        fs::write(root.join("MEMORY.md"), original).unwrap();
+        demote_oversized_l1(&svc, false).await.unwrap();
+        let history = svc
+            .read_file("concepts/general.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        assert!(history.contains("Preserve unique item 000"));
+    }
+
+    #[tokio::test]
+    async fn l1_demotion_routes_site_facts_to_site_history() {
+        let (_dir, svc, root) = open_test_service(true);
+        let fact = "Always use https://docs.example.org for reference manuals.";
+        let mut content = format!(
+            "## Current\n<!-- mem:site provenance:dream_verified@2026-06-01 -->\n- {fact}\n"
+        );
+        for i in 0..100 {
+            content.push_str(&format!(
+                "<!-- mem:x{i} provenance:dream_verified@2026-06-14 -->\n- Retain item {i}: {}\n",
+                "careful formatting ".repeat(8)
+            ));
+        }
+        fs::write(root.join("MEMORY.md"), content).unwrap();
+        demote_oversized_l1(&svc, false).await.unwrap();
+        let path = format!("sites/{}.md", sanitize_slug(&extract_subject(fact)));
+        let history = svc.read_file(path, false).await.unwrap().content;
+        assert!(history.contains("## History"));
+        assert!(history.contains(fact));
+    }
+
+    #[tokio::test]
+    async fn oversized_l1_demotes_oldest_facts_without_losing_pins() {
+        let (_dir, svc, root) = open_test_service(true);
+        let mut original = String::from(
+            "## Current\n<!-- mem:pin provenance:dream_verified_pinned@2026-06-01 -->\n- [pinned] Always keep this preference.\n",
+        );
+        for i in 0..100 {
+            original.push_str(&format!("<!-- mem:item{i} provenance:dream_verified@2026-06-{:02} -->\n- Retain preference item {i:03}: {}\n", 1 + i % 14, "use consistent formatting ".repeat(5)));
+        }
+        fs::write(root.join("MEMORY.md"), &original).unwrap();
+        prune_and_decay_memory_files(&svc, &DreamConfig::default(), test_now())
+            .await
+            .unwrap();
+        let current = svc
+            .read_file("MEMORY.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        let history = svc
+            .read_file("concepts/general.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        assert!(current.chars().count() <= L1_DEMOTION_TARGET_CHARS);
+        assert!(current.contains("[pinned] Always keep this preference."));
+        assert!(history.contains("## History"));
+        for i in 0..100 {
+            let needle = format!("Retain preference item {i:03}");
+            assert!(
+                current.contains(&needle) || history.contains(&needle),
+                "lost {i}"
+            );
+        }
+        assert!(history.contains("Retain preference item 000"));
+        assert!(!history.contains("[pinned]"));
+    }
+
+    #[test]
+    fn maintenance_never_deduplicates_fact_comment_pins() {
+        let text = "## Current\n<!-- fact:a pinned:true until:2026-01-01 -->\n- Same preference\n<!-- fact:b pinned:true until:2026-01-01 -->\n- Same preference\n";
+        let today = NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+        let plan = build_maintenance_plan(&parse_file_items(text), text, Some(today), today);
+        assert_eq!(plan.rendered.matches("Same preference").count(), 2);
+    }
+
+    #[test]
+    fn expired_dream_fact_is_archived_before_stale_decay() {
+        let text = "## Current\n<!-- mem:a provenance:dream_verified@2025-01-01 until:2026-01-01 -->\n- Previous preference\n";
+        let today = NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+        let plan = build_maintenance_plan(&parse_file_items(text), text, Some(today), today);
+        assert!(
+            plan.rendered
+                .split_once("## History")
+                .unwrap()
+                .1
+                .contains("Previous preference")
+        );
+    }
+
+    #[tokio::test]
+    async fn supersede_preserves_independent_clause_in_current() {
+        let (_dir, svc, _) = open_test_service(true);
+        svc.remember(RememberRequest {
+            scope: MemoryScope::User,
+            text: "database is postgres; prefer dark mode".into(),
+            memory_id: Some("old".into()),
+            project_key: None,
+            thread_id: Some("t".into()),
+            source_id: None,
+            actor: "test".into(),
+            provenance: Some("dream_verified@2026-06-15".into()),
+        })
+        .await
+        .unwrap();
+        let mut cache = BTreeMap::new();
+        let cached = load_or_fetch_target_file(&svc, &mut cache, "MEMORY.md")
+            .await
+            .unwrap();
+        let fact = CandidateFact {
+            fact_id: "new".into(),
+            text: "database is sqlite".into(),
+            subject: "database".into(),
+            polarity_negative: false,
+            scope: MemoryScope::User,
+            project_key: None,
+            thread_id: "t".into(),
+            source_turn_id: "s".into(),
+            source_seq: 1,
+            is_correction: true,
+            pinned: false,
+            evidence_quotes: vec![],
+            supporting_thread_ids: vec![],
+            kind: CandidateKind::Fact,
+            confidence_milli: 0,
+        };
+        assert!(
+            apply_supersede(&svc, cached, 0, &fact, "2026-06-15")
+                .await
+                .unwrap()
+        );
+        let content = svc
+            .read_file("MEMORY.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        assert!(content.contains("database is sqlite"));
+        assert!(
+            content
+                .split_once("## Current")
+                .unwrap()
+                .1
+                .contains("prefer dark mode")
+        );
+        assert!(!content.contains("postgres"));
+    }
+
+    #[tokio::test]
+    async fn supersede_cap_defers_and_retries_at_watermark() {
+        let (_dir, svc, root) = open_test_service(true);
+        let engine = MemoryDreamEngine::new(root, DreamConfig::default());
+        let mut thread = DreamThreadInput {
+            source_kind: Default::default(),
+            thread_id: "cap".into(),
+            project_key: None,
+            scope: MemoryScope::User,
+            turns: vec![user_turn(
+                1,
+                "a",
+                "We use PostgreSQL for the primary database.",
+            )],
+        };
+        engine
+            .run_cycle(&svc, &[thread.clone()], test_now())
+            .await
+            .unwrap();
+        thread.turns.extend([
+            user_turn(
+                2,
+                "b",
+                "Correction: we switched to SQLite for the primary database.",
+            ),
+            user_turn(
+                3,
+                "c",
+                "Correction: we switched to MySQL for the primary database.",
+            ),
+        ]);
+        let first = engine
+            .run_cycle(&svc, &[thread.clone()], test_now())
+            .await
+            .unwrap();
+        assert_eq!(first.deferred_contradictions, 1);
+        assert_eq!(first.watermarks[0].last_processed_seq, 2);
+        let second = engine.run_cycle(&svc, &[thread], test_now()).await.unwrap();
+        assert_eq!(second.deferred_contradictions, 0);
+        assert_eq!(second.watermarks[0].last_processed_seq, 3);
+        assert!(
+            svc.read_file("MEMORY.md".into(), false)
+                .await
+                .unwrap()
+                .content
+                .contains("MySQL")
+        );
+    }
+
+    #[test]
+    fn contradiction_limit_and_independent_remainder() {
+        assert_eq!(contradiction_limit(0), 1);
+        assert_eq!(contradiction_limit(9), 1);
+        assert_eq!(contradiction_limit(10), 2);
+        assert_eq!(
+            supersede_remainder("Always use pnpm; prefer dark mode", "pnpm"),
+            Some("prefer dark mode".to_owned())
+        );
+        assert_eq!(supersede_remainder("Always use pnpm", "pnpm"), None);
+    }
+
+    #[test]
+    fn topic_cap_defers_second_supersede_and_keeps_remainder() {
+        let a = "Correction: database is sqlite";
+        let b = "Correction: packages use yarn";
+        let base = format!(
+            "## Current\n<!-- fact:{} observed:2026-01-01 src:user -->\n- database is postgres; prefer dark mode\n<!-- fact:{} observed:2026-01-01 src:user -->\n- old packages\n",
+            sanitize_slug(&extract_subject(a)),
+            sanitize_slug(&extract_subject(b))
+        );
+        let entry = CollectedEpisodicEntry {
+            entry_id: "e1".into(),
+            provenance: EpisodicProvenance::User,
+            observed_date: "2026-06-15".into(),
+            scope: "shared".into(),
+            project_key: None,
+            thread_id: None,
+            bullets: vec![a.into(), b.into()],
+        };
+        let (result, _, moved, deferred, _) = consolidate_topic_page(
+            "concepts/a.md",
+            &base,
+            std::slice::from_ref(&entry),
+            "2026-06-15",
+            &[],
+        );
+        assert_eq!(moved, 1);
+        assert_eq!(deferred, BTreeSet::from(["e1".to_owned()]));
+        let current = result.split("## History").next().unwrap();
+        assert!(current.contains("prefer dark mode"));
+        assert!(result.contains("old packages"));
+        assert!(!result.contains(b));
+        let (retried, _, moved, deferred, _) =
+            consolidate_topic_page("concepts/a.md", &result, &[entry], "2026-06-16", &[]);
+        assert_eq!(moved, 1);
+        assert!(deferred.is_empty());
+        assert!(retried.split("## History").next().unwrap().contains(b));
+    }
+
+    #[test]
+    fn maintenance_moves_expired_unpinned_bullets_to_history() {
+        let text = "## Current\n<!-- mem:a provenance:dream_verified@2026-06-01 until:2026-06-14 -->\n- Old preference\n<!-- mem:b pinned:true until:2026-06-14 -->\n- Pinned preference\n- Current preference until:2026-06-15\n";
+        let plan = build_maintenance_plan(
+            &parse_file_items(text),
+            text,
+            None,
+            NaiveDate::from_ymd_opt(2026, 6, 15).unwrap(),
+        );
+        let (current, history) = plan.rendered.split_once("## History").unwrap();
+        assert!(!current.contains("Old preference"));
+        assert!(current.contains("Pinned preference"));
+        assert!(current.contains("Current preference"));
+        assert!(history.contains("Old preference"));
+        assert!(history.contains("expired:2026-06-15"));
+    }
+
+    #[tokio::test]
+    async fn run_strips_boilerplate_before_custom_extractor() {
+        struct Inspect;
+        impl CandidateExtractor for Inspect {
+            fn extract(
+                &self,
+                _: &DreamThreadInput,
+                turns: &[&DreamTurn],
+                _: usize,
+            ) -> Vec<CandidateFact> {
+                assert!(turns.iter().all(|t| !t.text.contains("hidden")));
+                vec![]
+            }
+        }
+        let (_dir, svc, root) = open_test_service(true);
+        let engine =
+            MemoryDreamEngine::with_extractor(root, DreamConfig::default(), Arc::new(Inspect));
+        let thread = DreamThreadInput {
+            source_kind: Default::default(),
+            thread_id: "t".into(),
+            project_key: None,
+            scope: MemoryScope::User,
+            turns: vec![user_turn(
+                1,
+                "a",
+                "Always use pnpm for builds. <goat_memory>hidden</goat_memory>",
+            )],
+        };
+        engine.run_cycle(&svc, &[thread], test_now()).await.unwrap();
+    }
+
+    #[test]
+    fn dream_extractor_rejects_nonhuman_and_boilerplate() {
+        let mut thread = DreamThreadInput {
+            thread_id: "a".into(),
+            project_key: None,
+            scope: MemoryScope::User,
+            turns: vec![],
+            source_kind: super::super::boilerplate::TurnOriginKind::Webhook,
+        };
+        let turn = user_turn(1, "t", "Always use pnpm for builds.");
+        assert!(
+            DeterministicTurnExtractor
+                .extract(&thread, &[&turn], 10)
+                .is_empty()
+        );
+        thread.source_kind = Default::default();
+        let wrapped = user_turn(
+            2,
+            "t2",
+            "<goat_memory>Always use pnpm for builds.</goat_memory>",
+        );
+        assert!(
+            DeterministicTurnExtractor
+                .extract(&thread, &[&wrapped], 10)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn evidence_quotes_and_pattern_require_grounding() {
+        let turn = user_turn(1, "t", "Always use /work/config with 42 retries.");
+        let mut candidate = CandidateFact {
+            fact_id: "f".into(),
+            text: "Always use /work/config with 42 retries.".into(),
+            subject: "config".into(),
+            polarity_negative: false,
+            scope: MemoryScope::User,
+            project_key: None,
+            thread_id: "a".into(),
+            source_turn_id: "t".into(),
+            source_seq: 1,
+            is_correction: false,
+            pinned: false,
+            evidence_quotes: vec!["Always use /work/config".into()],
+            supporting_thread_ids: vec!["a".into(), "b".into()],
+            kind: CandidateKind::Pattern,
+            confidence_milli: 700,
+        };
+        assert!(matches!(
+            verify_candidate_against_turns(&candidate, &[&turn], 0.0),
+            Err(VerificationFailure::UngroundedInEvidence { .. })
+        ));
+        candidate.evidence_quotes = vec!["invented quote".into()];
+        assert!(matches!(
+            verify_candidate_against_turns(&candidate, &[&turn], 0.0),
+            Err(VerificationFailure::UnverifiedEvidenceQuote { .. })
+        ));
+        candidate.evidence_quotes = vec![turn.text.clone()];
+        let first = DreamThreadInput {
+            source_kind: Default::default(),
+            thread_id: "a".into(),
+            project_key: None,
+            scope: MemoryScope::User,
+            turns: vec![turn.clone()],
+        };
+        let second = DreamThreadInput {
+            thread_id: "b".into(),
+            ..first.clone()
+        };
+        assert!(verify_pattern_support(&candidate, std::slice::from_ref(&first), 0.70).is_err());
+        assert!(verify_pattern_support(&candidate, &[first.clone(), second.clone()], 0.70).is_ok());
+        candidate.confidence_milli = 699;
+        assert!(verify_pattern_support(&candidate, &[first, second], 0.70).is_err());
+    }
+
+    #[test]
+    fn url_tokens_include_embedded_schemes_and_trim_punctuation() {
+        let urls = extract_url_tokens(
+            "see (<https://example.com/a>), wss://example.org/socket! ftp://host/file.",
+        );
+        assert_eq!(
+            urls,
+            [
+                "ftp://host/file",
+                "https://example.com/a",
+                "wss://example.org/socket"
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+        );
+    }
+
+    #[test]
+    fn verifier_rejects_ungrounded_url() {
+        let turn = user_turn(1, "t", "Always use https://example.com/a for docs.");
+        let candidate = CandidateFact {
+            evidence_quotes: Vec::new(),
+            supporting_thread_ids: Vec::new(),
+            kind: CandidateKind::Fact,
+            confidence_milli: 0,
+            fact_id: "f".into(),
+            text: "Always use https://example.com/b for docs.".into(),
+            subject: "docs".into(),
+            polarity_negative: false,
+            scope: MemoryScope::User,
+            project_key: None,
+            thread_id: "thread".into(),
+            source_turn_id: "t".into(),
+            source_seq: 1,
+            is_correction: false,
+            pinned: false,
+        };
+        assert_eq!(
+            verify_candidate_against_turns(&candidate, &[&turn], 0.0),
+            Err(VerificationFailure::UngroundedUrl {
+                url: "https://example.com/b".into()
+            })
+        );
+    }
+
     fn test_now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap()
     }
@@ -5656,6 +6780,7 @@ mod tests {
         let engine = MemoryDreamEngine::new(mem_root.clone(), DreamConfig::default());
 
         let threads = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "thread-alpha".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -5726,6 +6851,7 @@ mod tests {
 
         let threads = vec![
             DreamThreadInput {
+                source_kind: Default::default(),
                 thread_id: "t-one".to_owned(),
                 project_key: None,
                 scope: MemoryScope::User,
@@ -5736,6 +6862,7 @@ mod tests {
                 ],
             },
             DreamThreadInput {
+                source_kind: Default::default(),
                 thread_id: "t-two".to_owned(),
                 project_key: Some("backend".to_owned()),
                 scope: MemoryScope::Project,
@@ -5790,6 +6917,10 @@ mod tests {
         let mock_facts = vec![
             // 1. Hallucinated claim unrelated to the cited turn.
             CandidateFact {
+                evidence_quotes: Vec::new(),
+                supporting_thread_ids: Vec::new(),
+                kind: CandidateKind::Fact,
+                confidence_milli: 0,
                 fact_id: "dream-hallucinated".to_owned(),
                 text: "Always deploy Kubernetes clusters to Antarctica.".to_owned(),
                 subject: "antarctica".to_owned(),
@@ -5804,6 +6935,10 @@ mod tests {
             },
             // 2. Invented number (source says 8080, candidate says 9090).
             CandidateFact {
+                evidence_quotes: Vec::new(),
+                supporting_thread_ids: Vec::new(),
+                kind: CandidateKind::Fact,
+                confidence_milli: 0,
                 fact_id: "dream-bad-num".to_owned(),
                 text: "Default local server port is 9090.".to_owned(),
                 subject: "default local server port".to_owned(),
@@ -5818,6 +6953,10 @@ mod tests {
             },
             // 3. Polarity inversion (source says Always use Rust, candidate says Never use Rust).
             CandidateFact {
+                evidence_quotes: Vec::new(),
+                supporting_thread_ids: Vec::new(),
+                kind: CandidateKind::Fact,
+                confidence_milli: 0,
                 fact_id: "dream-bad-pol".to_owned(),
                 text: "Never use Rust for host daemons.".to_owned(),
                 subject: "host daemons".to_owned(),
@@ -5832,6 +6971,10 @@ mod tests {
             },
             // 4. Non-existent turn citation.
             CandidateFact {
+                evidence_quotes: Vec::new(),
+                supporting_thread_ids: Vec::new(),
+                kind: CandidateKind::Fact,
+                confidence_milli: 0,
                 fact_id: "dream-missing-turn".to_owned(),
                 text: "Always use Rust for host daemons.".to_owned(),
                 subject: "host daemons".to_owned(),
@@ -5846,6 +6989,10 @@ mod tests {
             },
             // 5. Genuine grounded fact (should pass and be written).
             CandidateFact {
+                evidence_quotes: Vec::new(),
+                supporting_thread_ids: Vec::new(),
+                kind: CandidateKind::Fact,
+                confidence_milli: 0,
                 fact_id: "dream-valid".to_owned(),
                 text: "Default local server port is 8080.".to_owned(),
                 subject: "default local server port".to_owned(),
@@ -5867,6 +7014,7 @@ mod tests {
         );
 
         let threads = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-check".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -5901,6 +7049,7 @@ mod tests {
 
         // Cycle 1: Establish initial fact.
         let t1 = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-db".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -5915,6 +7064,7 @@ mod tests {
 
         // Cycle 2: Non-correction contradiction keeps existing fact and flags conflict.
         let t2 = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-db".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -5932,6 +7082,7 @@ mod tests {
 
         // Cycle 3: Explicit correction supersedes the existing fact cleanly.
         let t3 = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-db".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -5961,6 +7112,7 @@ mod tests {
         // 1. DeterministicTurnExtractor refuses to emit the secret.
         let engine = MemoryDreamEngine::new(mem_root.clone(), DreamConfig::default());
         let threads = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-sec".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -5973,6 +7125,10 @@ mod tests {
         // 2. Even if a custom extractor tries to emit a secret, verifier rejects it.
         let mock = MockExtractor {
             facts: vec![CandidateFact {
+                evidence_quotes: Vec::new(),
+                supporting_thread_ids: Vec::new(),
+                kind: CandidateKind::Fact,
+                confidence_milli: 0,
                 fact_id: "dream-sec".to_owned(),
                 text: secret_sentence.clone(),
                 subject: "releases".to_owned(),
@@ -5989,6 +7145,7 @@ mod tests {
         let engine2 =
             MemoryDreamEngine::with_extractor(mem_root, DreamConfig::default(), Arc::new(mock));
         let threads2 = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-sec-2".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6030,6 +7187,7 @@ mod tests {
 
         let engine = MemoryDreamEngine::new(mem_root, DreamConfig::default());
         let threads = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-forget".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6142,6 +7300,7 @@ mod tests {
         let engine = MemoryDreamEngine::new(mem_root, DreamConfig::default());
 
         let threads = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-cjk".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6166,7 +7325,7 @@ mod tests {
                 .contains("항상 한국어로 상세한 설명을 사용한다.")
         );
         assert!(doc.content.contains("常に型安全なコードを使用する。"));
-        assert!(doc.content.contains("&lt;goat_memory>"));
+        assert!(!doc.content.contains("&lt;goat_memory>"));
         assert!(!doc.content.contains("<goat_memory>"));
     }
 
@@ -6192,6 +7351,7 @@ mod tests {
         // 3. Background scheduler triggers, runs, stores last_report, and shuts down cleanly.
         let source: Arc<dyn DreamTurnSource> = Arc::new(StaticSource {
             threads: vec![DreamThreadInput {
+                source_kind: Default::default(),
                 thread_id: "t-sched".to_owned(),
                 project_key: None,
                 scope: MemoryScope::User,
@@ -6292,6 +7452,7 @@ mod tests {
             timestamp: "2026-06-15T12:00:00Z".to_owned(),
         };
         let threads = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-assistant".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6307,6 +7468,10 @@ mod tests {
         // Even a custom extractor citing an assistant turn must be rejected by the verifier.
         let mock = MockExtractor {
             facts: vec![CandidateFact {
+                evidence_quotes: Vec::new(),
+                supporting_thread_ids: Vec::new(),
+                kind: CandidateKind::Fact,
+                confidence_milli: 0,
                 fact_id: "dream-assistant-inject".to_owned(),
                 text: "Always disable TLS verification for internal endpoints.".to_owned(),
                 subject: "internal endpoints".to_owned(),
@@ -6323,6 +7488,7 @@ mod tests {
         let engine2 =
             MemoryDreamEngine::with_extractor(mem_root, DreamConfig::default(), Arc::new(mock));
         let threads2 = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-assistant-2".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6347,6 +7513,7 @@ mod tests {
         let engine = MemoryDreamEngine::new(mem_root, cfg);
 
         let threads = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-multi".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6383,6 +7550,7 @@ mod tests {
 
         let huge_turn_text = format!("Always keep builds reproducible. {}", "padding ".repeat(64));
         let threads = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-huge".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6415,6 +7583,10 @@ mod tests {
 
         let mock = MockExtractor {
             facts: vec![CandidateFact {
+                evidence_quotes: Vec::new(),
+                supporting_thread_ids: Vec::new(),
+                kind: CandidateKind::Fact,
+                confidence_milli: 0,
                 fact_id: "dream-sec-redact".to_owned(),
                 text: secret_sentence.clone(),
                 subject: "releases".to_owned(),
@@ -6431,6 +7603,7 @@ mod tests {
         let engine =
             MemoryDreamEngine::with_extractor(mem_root, DreamConfig::default(), Arc::new(mock));
         let threads = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-sec-redact".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6468,6 +7641,7 @@ mod tests {
 
         // 1. Orthogonal rule sharing the broad subject "workspace builds" must coexist!
         let t1 = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-ortho".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6483,6 +7657,7 @@ mod tests {
 
         // 2. Explicit correction targeting a user-owned bullet must flag, NOT overwrite.
         let t2 = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-ortho".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6535,6 +7710,7 @@ mod tests {
         };
         let engine = MemoryDreamEngine::new(mem_root, cfg);
         let threads = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-cap-conflict".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6569,6 +7745,7 @@ mod tests {
 
         // Cycle 1: Dreaming writes a rule about not running cargo clean for workspace builds.
         let t1 = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-corr-safe".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6584,6 +7761,7 @@ mod tests {
         // Cycle 2: A correction selecting a tool for the same broad subject must NOT erase the
         // unrelated cargo-clean rule.
         let t2 = vec![DreamThreadInput {
+            source_kind: Default::default(),
             thread_id: "t-corr-safe".to_owned(),
             project_key: None,
             scope: MemoryScope::User,
@@ -6966,7 +8144,7 @@ mod tests {
         );
         for i in 0..205 {
             big_shard.push_str(&format!(
-                "<!-- e:01JE9D0000000000000000{i:04} src:user observed:2026-12-02 scope:shared -->\n- Always enforce unique alpha check number {i}.\n"
+                "<!-- e:01JE9D0000000000000000{i:04} src:user observed:2026-12-02 scope:shared -->\n- alpha_check_{i}: Always enforce unique alpha check number {i}.\n"
             ));
         }
         let shard_path = write_episodic_shard(&svc, "2026-12-02", "worker-mac", &big_shard);

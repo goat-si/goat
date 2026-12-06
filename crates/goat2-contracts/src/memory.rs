@@ -653,6 +653,8 @@ pub struct MemoryDreamReport {
     pub duplicates_pruned: u32,
     pub stale_entries_decayed: u32,
     #[serde(default)]
+    pub deferred_contradictions: u32,
+    #[serde(default)]
     pub conflicts: Vec<MemoryDreamConflict>,
     #[serde(default)]
     pub watermarks: Vec<MemoryDreamWatermark>,

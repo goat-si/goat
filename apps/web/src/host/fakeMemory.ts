@@ -818,6 +818,7 @@ export class FakeMemory {
       factsWritten: dryRun ? 0 : pending,
       duplicatesPruned: 0,
       staleEntriesDecayed: 0,
+      deferredContradictions: 0,
       conflicts: [],
       watermarks: [],
       bounded: false,
