@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/login"
+	"github.com/goat-si/goat/apps/pen/internal/state"
 )
 
 const (
@@ -121,7 +123,10 @@ func (d *Daemon) entitlementRefreshTarget() (accountID, loginURL, currentTok str
 	if accountID == "" {
 		return "", "", "", false
 	}
-	loginURL = resolveLoginURL(st.LoginURL, "")
+	loginURL = strings.TrimSpace(st.LoginURL)
+	if loginURL == "" {
+		loginURL = strings.TrimSpace(os.Getenv(state.Env("LOGIN")))
+	}
 	if loginURL == "" {
 		return "", "", "", false
 	}
@@ -160,22 +165,43 @@ func computeEntitlementRefreshDelay(now time.Time, tok string, defaultLead time.
 	return remaining, false
 }
 
+func (d *Daemon) matchesBoundOrLocalAccountLocked(accountID string) bool {
+	if d.localAcct != nil {
+		if d.localAcct.AccountID == "" || d.localAcct.AccountID == accountID {
+			return true
+		}
+		return false
+	}
+	v := d.view()
+	if v == nil || v.Account == nil {
+		return false
+	}
+	if v.Account.AccountID != "" {
+		return v.Account.AccountID == accountID
+	}
+	return v.Account.Sub == accountID
+}
+
 // applyRefreshedEntitlement atomically installs a freshly minted entitlement token iff the daemon
-// is still signed into accountID and not deleting, persisting entitlement.token (0600) so both
-// daemon uplinks and CLI pipe/forward subprocesses immediately use it.
-func (d *Daemon) applyRefreshedEntitlement(accountID, token string) bool {
+// is still signed into accountID (via localAcct or mesh-bound account) and not deleting, persisting
+// entitlement.token (0600) BEFORE exposing the token in memory so both daemon uplinks and CLI
+// pipe/forward subprocesses see consistent state.
+func (d *Daemon) applyRefreshedEntitlement(accountID, loginURL, token string) bool {
 	token = strings.TrimSpace(token)
 	if token == "" || d.isAccountDeleting() {
 		return false
 	}
 	d.acctSave.Lock()
 	d.mu.Lock()
-	if d.localAcct == nil || (d.localAcct.AccountID != "" && d.localAcct.AccountID != accountID) {
+	if !d.matchesBoundOrLocalAccountLocked(accountID) {
 		d.mu.Unlock()
 		d.acctSave.Unlock()
 		return false
 	}
-	prevTok := strings.TrimSpace(string(d.localAcct.EntitlementRaw))
+	var prevTok string
+	if d.localAcct != nil {
+		prevTok = strings.TrimSpace(string(d.localAcct.EntitlementRaw))
+	}
 	d.mu.Unlock()
 	if prevTok == token {
 		d.acctSave.Unlock()
@@ -187,16 +213,25 @@ func (d *Daemon) applyRefreshedEntitlement(accountID, token string) bool {
 		d.opt.Logf("%s: %v", entitlementTokenFile, err)
 	}
 	d.mu.Lock()
-	if d.localAcct == nil || (d.localAcct.AccountID != "" && d.localAcct.AccountID != accountID) {
+	if !d.matchesBoundOrLocalAccountLocked(accountID) {
 		d.mu.Unlock()
 		d.acctSave.Unlock()
 		return false
+	}
+	if d.localAcct == nil {
+		d.localAcct = &LocalAccountState{
+			AccountID: accountID,
+			LoginURL:  loginURL,
+		}
 	}
 	zeroSecretBytes(d.localAcct.EntitlementRaw)
 	d.localAcct.EntitlementRaw = []byte(token)
 	d.mu.Unlock()
 	d.acctSave.Unlock()
-	d.reconcileAccountUplinks(true)
+	// Avoid thrashing uplinks when transitioning waitlist/pre-register -> waitlist (false -> false).
+	if entitlementAllowsRelay(prevTok) || entitlementAllowsRelay(token) {
+		d.reconcileAccountUplinks(true)
+	}
 	return true
 }
 
@@ -287,8 +322,13 @@ func (d *Daemon) entitlementRefreshLoop(ctx context.Context) {
 			continue
 		}
 
-		backoff = minBackoff
-		if d.applyRefreshedEntitlement(accountID, res.Entitlement) {
+		if !entitlementAllowsRelay(res.Entitlement) {
+			// Real waitlist / relay-disabled account: back off exponentially instead of spinning at minBackoff.
+			backoff = min(backoff*2, maxBackoff)
+		} else {
+			backoff = minBackoff
+		}
+		if d.applyRefreshedEntitlement(accountID, loginURL, res.Entitlement) {
 			d.opt.Logf("entitlement refreshed via /v1/entitlement/refresh")
 		}
 	}

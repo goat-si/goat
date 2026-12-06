@@ -303,3 +303,113 @@ func TestEntitlementRefreshLoopHealsRejectedAndExpiringTokens(t *testing.T) {
 		t.Fatalf("unexpected AccountStatus.EarlyAccess after refresh: %+v", ea)
 	}
 }
+
+func TestEntitlementRefreshWaitlistBacksOffAndMeshBoundNilLocalAcctInstallsToken(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	pub, priv := genEntKey(t)
+	rs := relaytest.NewUnstarted()
+	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{
+		ExpectedRoom: "mesh_waitlist_backoff",
+		Keys:         map[string]ed25519.PublicKey{"k1": pub},
+		Issuer:       "https://auth.example",
+	}
+	rs.Relay.RequireEntitlement = true
+	rs.Start()
+	defer rs.Close()
+
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "hub")
+	ms, err := mesh.Found(st, id, "hub", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meshID := ms.View().MeshID
+
+	f := logintest.New()
+	f.MinPoll = 0
+	f.Start()
+	defer f.Close()
+
+	cl := login.New(f.URL)
+	start, err := cl.StartWithProvider(ctx, id, "hub", login.ProviderGoogle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.Approve(start.UserCode, login.Account{
+		Sub:       "google-sub-wl",
+		AccountID: "acct_wl_01",
+		Email:     "waitlist@example.com",
+		Provider:  login.ProviderGoogle,
+	}) {
+		t.Fatal("approve failed")
+	}
+	start.Interval = 1
+	tok, err := cl.Wait(ctx, id, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.RegisterWithResult(ctx, id, tok.Assertion, meshID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bind account directly in mesh.json with NO local account_state.json (d.localAcct == nil, P1-ONB1-2).
+	if _, err := ms.Append(id, mesh.TypeAccount, time.Now().UnixMilli(), mesh.Fields{
+		Bind: &mesh.Account{
+			LoginURL:  f.URL,
+			LoginKey:  mesh.LoginKey{Kid: tok.LoginKey.Kid, Pub: tok.LoginKey.Pub},
+			Sub:       tok.Account.Sub,
+			AccountID: "acct_wl_01",
+			Provider:  login.ProviderGoogle,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var seq atomic.Int64
+	f.SetRefreshEntitlement(func(accountID, nodeID string) (string, int64) {
+		n := seq.Add(1)
+		exp := time.Now().Add(30 * time.Minute).Unix()
+		wt, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+			Room:         "mesh_waitlist_backoff",
+			AccountID:    accountID,
+			JTI:          "jti_wl_" + time.Duration(n).String(),
+			NodeID:       nodeID,
+			Scopes:       []string{"account"},
+			Tier:         "waitlist",
+			RelayAllowed: false,
+			IssuedAt:     time.Now().Unix(),
+			ExpiresAt:    exp,
+			Issuer:       "https://auth.example",
+		})
+		if err != nil {
+			return "", 0
+		}
+		return wt, exp
+	})
+
+	n := startDaemonNoWait(t, ctx, Options{
+		Store:                        st,
+		ZeroRelayAnonymous:           true,
+		EntitlementRefreshMinBackoff: 80 * time.Millisecond,
+		EntitlementRefreshMaxBackoff: 640 * time.Millisecond,
+	})
+
+	// P1-ONB1-2: mesh-bound daemon with nil localAcct MUST install the refreshed token!
+	waitCondition(t, 4*time.Second, func() bool {
+		return f.RefreshCalls() >= 1 && n.d.entitlementToken() != ""
+	})
+	if ea := n.d.AccountStatus().EarlyAccess; ea == nil || ea.Tier != "waitlist" || ea.RelayAllowed {
+		t.Fatalf("expected waitlist EarlyAccess, got %+v", ea)
+	}
+
+	// P2-ONB1-3: Waitlist must back off exponentially (80ms -> 160ms -> 320ms -> 640ms), NOT spin at 80ms!
+	// Over 500ms, exponential backoff allows at most 3 more calls (vs ~6 at flat 80ms).
+	before := f.RefreshCalls()
+	time.Sleep(500 * time.Millisecond)
+	delta := f.RefreshCalls() - before
+	if delta > 3 {
+		t.Fatalf("waitlist refresh spun without exponential backoff: %d calls in 500ms (want <= 3)", delta)
+	}
+}
