@@ -99,32 +99,31 @@ export function MobileAutomationStrip(props: MobileAutomationStripProps) {
       if (props.onStop) {
         await props.onStop();
         setStoppedLocally(true);
-        return;
+      } else {
+        const result = await stopCommand({
+          environmentId: props.environmentId,
+          input: {},
+        });
+        if (AsyncResult.isFailure(result)) {
+          const squashed = Cause.squash(result.cause);
+          setErrorMessage(
+            squashed instanceof Error && squashed.message.trim().length > 0
+              ? squashed.message
+              : gt("Could not stop computer use."),
+          );
+        } else {
+          setStoppedLocally(true);
+        }
       }
-      const result = await stopCommand({
-        environmentId: props.environmentId,
-        input: {},
-      });
-      if (AsyncResult.isFailure(result)) {
-        const squashed = Cause.squash(result.cause);
-        setErrorMessage(
-          squashed instanceof Error && squashed.message.trim().length > 0
-            ? squashed.message
-            : gt("Could not stop computer use."),
-        );
-        return;
-      }
-      setStoppedLocally(true);
     } catch (error) {
       setErrorMessage(
         error instanceof Error && error.message.trim().length > 0
           ? error.message
           : gt("Could not stop computer use."),
       );
-    } finally {
-      inFlightRef.current = false;
-      setStopping(false);
     }
+    inFlightRef.current = false;
+    setStopping(false);
   };
 
   if (effectiveStopped) {
