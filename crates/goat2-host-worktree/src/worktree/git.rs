@@ -51,12 +51,15 @@ const REPOSITORY_SELECTORS: [&str; 7] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
-/// v1 `SERVER_GIT_CONFIG` (`VcsProcess.ts:145-149`): no auto maintenance from GOAT's own git
-/// calls, and bare repositories only when named explicitly.
-const SERVER_GIT_CONFIG: [(&str, &str); 3] = [
+/// v1 `SERVER_GIT_CONFIG` (`VcsProcess.ts:145-149`) plus transport defense-in-depth (matching
+/// `projects/clone.rs`): no auto maintenance from GOAT's own git calls, bare repositories only
+/// when named explicitly, and `ext::`/`fd::` transport helpers disabled even if enabled globally.
+const SERVER_GIT_CONFIG: [(&str, &str); 5] = [
     ("safe.bareRepository", "explicit"),
     ("maintenance.auto", "false"),
     ("gc.auto", "0"),
+    ("protocol.ext.allow", "never"),
+    ("protocol.fd.allow", "never"),
 ];
 
 /// v1 `STATUS_UPSTREAM_REFRESH_ENV` (`statusRefreshEnvironment.ts:1-7`): a fetch never waits for

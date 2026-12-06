@@ -2534,3 +2534,69 @@ fn webhook_outbox_verifies_hmac_then_redacts_credentials_before_persisting() {
         }
     }
 }
+
+#[test]
+fn gateway_store_configures_incremental_auto_vacuum_and_journal_size_limit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("gateway").join("hygiene.sqlite");
+    let store = GatewayStore::open(&db_path).expect("open gateway store");
+
+    // SQLite PRAGMA auto_vacuum: 0=NONE, 1=FULL, 2=INCREMENTAL.
+    assert_eq!(
+        store.query_pragma_i64_for_test("auto_vacuum"),
+        2,
+        "gateway.sqlite must configure PRAGMA auto_vacuum = INCREMENTAL (2)"
+    );
+    assert_eq!(
+        store.query_pragma_i64_for_test("journal_size_limit"),
+        64 * 1024 * 1024,
+        "gateway.sqlite must configure PRAGMA journal_size_limit = 64 MiB"
+    );
+
+    // Churn webhook outbox rows to create freelist pages, then verify maintain(true) reclaims them.
+    let secret = WebhookSecret::new(b"hygiene_secret_123456").expect("secret");
+    store
+        .upsert_webhook_endpoint(&WebhookEndpoint::new(
+            default_webhook_config("wh-hygiene"),
+            secret,
+        ))
+        .expect("upsert endpoint");
+    let payload = vec![b'x'; 16 * 1024];
+    for i in 0..24u64 {
+        let delivery = crate::gateway::store::PendingWebhook {
+            delivery_id: format!("del-hygiene-{i}"),
+            webhook_id: "wh-hygiene".into(),
+            body: payload.clone(),
+            headers: std::collections::BTreeMap::new(),
+            path: "/v1/hooks/wh-hygiene".into(),
+            query: String::new(),
+            received_at_ms: 1_764_624_000_000 + i,
+        };
+        assert!(
+            store
+                .enqueue_webhook(
+                    &delivery,
+                    &[format!("rk-{i}")],
+                    1_764_624_600_000,
+                    1_764_624_000_000 + i,
+                )
+                .expect("enqueue")
+        );
+    }
+    for i in 0..24u64 {
+        store
+            .complete_webhook(&format!("del-hygiene-{i}"))
+            .expect("complete");
+    }
+    let freelist_before = store.query_pragma_i64_for_test("freelist_count");
+    assert!(
+        freelist_before > 20,
+        "expected > 20 freelist pages before maintain, got {freelist_before}"
+    );
+    store.maintain(true);
+    let freelist_after = store.query_pragma_i64_for_test("freelist_count");
+    assert!(
+        freelist_before - freelist_after >= 20,
+        "expected maintain() to reclaim >= 20 freelist pages (before={freelist_before}, after={freelist_after})"
+    );
+}

@@ -1582,7 +1582,19 @@ mod review_round_1 {
         assert!(pack.join("keep.pack").exists());
         let noop = |_: &str| {};
         let opts = submodule_update_options(&noop);
-        assert!(opts.unbounded && opts.stall.is_none() && opts.timeout.is_none());
+        assert!(
+            !opts.unbounded
+                && opts.stall == Some(crate::worktree::git::WORKTREE_ADD_STALL)
+                && opts.timeout.is_none()
+        );
+        for (k, v) in crate::worktree::git::NON_INTERACTIVE_ENV {
+            assert!(opts.env.iter().any(|(ek, ev)| ek == k && ev == v));
+        }
+        assert!(
+            opts.env
+                .iter()
+                .any(|(ek, ev)| ek == "LANGUAGE" && ev == "C")
+        );
     }
 }
 
@@ -6373,4 +6385,74 @@ async fn changed_sync_repository_setup_fails_prepare() {
 #[tokio::test]
 async fn changed_async_repository_setup_fails_prepare() {
     changed_repository_setup_before_spawn_fails_prepare(true).await;
+}
+
+#[tokio::test]
+async fn server_git_config_disables_ext_and_fd_and_submodule_options_are_bounded_non_interactive() {
+    let pairs = crate::worktree::git::server_git_config_env(None);
+    let map: std::collections::HashMap<&str, &str> = pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let count: usize = map
+        .get("GIT_CONFIG_COUNT")
+        .expect("GIT_CONFIG_COUNT present")
+        .parse()
+        .expect("numeric count");
+    let entries: Vec<(&str, &str)> = (0..count)
+        .map(|i| {
+            let k = map[format!("GIT_CONFIG_KEY_{i}").as_str()];
+            let v = map[format!("GIT_CONFIG_VALUE_{i}").as_str()];
+            (k, v)
+        })
+        .collect();
+    assert!(
+        entries.contains(&("protocol.ext.allow", "never")),
+        "SERVER_GIT_CONFIG must disable protocol.ext: {entries:?}"
+    );
+    assert!(
+        entries.contains(&("protocol.fd.allow", "never")),
+        "SERVER_GIT_CONFIG must disable protocol.fd: {entries:?}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "proto-guard");
+    let git = Git::default();
+    for key in ["protocol.ext.allow", "protocol.fd.allow"] {
+        let out = git
+            .run(
+                "test.proto",
+                &root,
+                &["config", "--get", key],
+                crate::worktree::git::GitOptions::default(),
+            )
+            .await
+            .expect("git config --get");
+        assert_eq!(out.ok_stdout(), "never", "{key} must resolve to never");
+    }
+
+    let noop = |_: &str| {};
+    let opts = crate::worktree::create::submodule_update_options(&noop);
+    assert!(
+        !opts.unbounded,
+        "submodule_update_options must not be unbounded"
+    );
+    assert_eq!(
+        opts.stall,
+        Some(crate::worktree::git::WORKTREE_ADD_STALL),
+        "submodule_update_options must attach WORKTREE_ADD_STALL"
+    );
+    for (k, v) in crate::worktree::git::NON_INTERACTIVE_ENV {
+        assert!(
+            opts.env.iter().any(|(ek, ev)| ek == k && ev == v),
+            "submodule_update_options missing NON_INTERACTIVE_ENV entry {k}={v}: {:?}",
+            opts.env
+        );
+    }
+    assert!(
+        opts.env
+            .iter()
+            .any(|(ek, ev)| ek == "LANGUAGE" && ev == "C"),
+        "submodule_update_options must keep LANGUAGE=C"
+    );
 }

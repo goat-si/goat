@@ -1420,9 +1420,10 @@ pub async fn finish_submodules(
 }
 
 /// `GitVcsDriverCore.ts:4198-4315`: `worktree add` leaves submodules empty, which can omit a
-/// project's skills, tools or source. No time limit, as v1 (`timeoutMs: null`). A failure is
-/// reported, not fatal. A stop (`cancel` set) ends it at once: the run is dropped, which kills
-/// git's process group.
+/// project's skills, tools or source. Bounded by [`WORKTREE_ADD_STALL`] (no total cap while
+/// progress continues) and [`NON_INTERACTIVE_ENV`] so private/hung `.gitmodules` never pop OS
+/// credential prompts or wedge worktree preparation. A failure is reported, not fatal. A stop
+/// (`cancel` set) ends it at once: the run is dropped, which kills git's process group.
 async fn update_submodules(
     git: &Git,
     worktree: &Path,
@@ -1488,9 +1489,14 @@ async fn update_submodules(
 }
 
 pub fn submodule_update_options(log: LineSink<'_>) -> GitOptions<'_> {
+    let mut env: Vec<(String, String)> = NON_INTERACTIVE_ENV
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    env.push(("LANGUAGE".into(), "C".into()));
     GitOptions {
-        env: vec![("LANGUAGE".into(), "C".into())],
-        unbounded: true,
+        env,
+        stall: Some(WORKTREE_ADD_STALL),
         on_line: Some(log),
         fallback_detail: Some("git submodule update failed"),
         ..Default::default()

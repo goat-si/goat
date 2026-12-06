@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use goat2_contracts::{
     GuestShareRecord, GuestShareScope, GuestShareStatus, ThreadId, WebhookIngressConfig,
@@ -43,11 +45,19 @@ impl GatewayStoreError {
     }
 }
 
+/// Upper bound on SQLite WAL file size after checkpoints (64 MiB, matching `thread-store`).
+pub const GATEWAY_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+const SQLITE_BUSY_TIMEOUT_MS: i64 = 5000;
+const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
+const GATEWAY_MAINTENANCE_WRITE_INTERVAL: u64 = 128;
+const AUTO_VACUUM_MIGRATION_MAX_BYTES: i64 = 256 * 1024 * 1024;
+
 /// Thread-safe, `0o600`-hardened SQLite store shared by gateway services.
 pub struct GatewayStore {
     pub(super) conn: Mutex<Connection>,
     pub(super) path: PathBuf,
     secrets: FileSecretStore,
+    writes_since_maintenance: AtomicU64,
 }
 
 pub use super::outbox::{MAX_PENDING_WEBHOOK_BYTES, MAX_PENDING_WEBHOOKS, PendingWebhook};
@@ -103,7 +113,29 @@ impl GatewayStore {
             conn: Mutex::new(conn),
             path,
             secrets,
+            writes_since_maintenance: AtomicU64::new(0),
         })
+    }
+
+    /// Best-effort SQLite hygiene on `gateway.sqlite`: bounded `incremental_vacuum` +
+    /// non-blocking `wal_checkpoint(PASSIVE)` (with non-blocking `TRUNCATE` when safe),
+    /// preserving `0o600` sidecar permissions.
+    pub fn maintain(&self, truncate: bool) {
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        maintain_sqlite_locked(&conn, SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
+        self.writes_since_maintenance.store(0, Ordering::Relaxed);
+        drop(conn);
+        tighten_sqlite_files_best_effort(&self.path);
+    }
+
+    pub(super) fn maybe_maintain_locked(&self, conn: &Connection) {
+        let prev = self
+            .writes_since_maintenance
+            .fetch_add(1, Ordering::Relaxed);
+        if prev + 1 >= GATEWAY_MAINTENANCE_WRITE_INTERVAL {
+            maintain_sqlite_locked(conn, SQLITE_INCREMENTAL_VACUUM_PAGES, false);
+            self.writes_since_maintenance.store(0, Ordering::Relaxed);
+        }
     }
 
     /// Borrow the underlying database path.
@@ -232,6 +264,7 @@ impl GatewayStore {
 
         upsert_guest_share_in_tx(&tx, record)?;
         tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
+        self.maybe_maintain_locked(&conn);
         drop(conn);
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
@@ -245,6 +278,7 @@ impl GatewayStore {
             .map_err(|_| GatewayStoreError::Sqlite)?;
         upsert_guest_share_in_tx(&tx, record)?;
         tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
+        self.maybe_maintain_locked(&conn);
         drop(conn);
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
@@ -542,6 +576,7 @@ impl GatewayStore {
             .map_err(|_| GatewayStoreError::Sqlite)?;
         }
         tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
+        self.maybe_maintain_locked(&conn);
         drop(conn);
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
@@ -673,7 +708,13 @@ fn open_hardened_sqlite(path: &Path) -> Result<Connection, GatewayStoreError> {
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let conn =
         Connection::open_with_flags(path, open_flags).map_err(|_| GatewayStoreError::Sqlite)?;
+    conn.pragma_update(None, "busy_timeout", SQLITE_BUSY_TIMEOUT_MS)
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+    // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+    configure_auto_vacuum(&conn).map_err(|_| GatewayStoreError::Sqlite)?;
     conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+    conn.pragma_update(None, "journal_size_limit", GATEWAY_JOURNAL_SIZE_LIMIT_BYTES)
         .map_err(|_| GatewayStoreError::Sqlite)?;
     conn.pragma_update(None, "synchronous", "FULL")
         .map_err(|_| GatewayStoreError::Sqlite)?;
@@ -681,9 +722,59 @@ fn open_hardened_sqlite(path: &Path) -> Result<Connection, GatewayStoreError> {
         .map_err(|_| GatewayStoreError::Sqlite)?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(|_| GatewayStoreError::Sqlite)?;
-    conn.pragma_update(None, "busy_timeout", 5000_i64)
+    conn.pragma_update(None, "busy_timeout", SQLITE_BUSY_TIMEOUT_MS)
         .map_err(|_| GatewayStoreError::Sqlite)?;
     Ok(conn)
+}
+
+fn configure_auto_vacuum(conn: &Connection) -> rusqlite::Result<()> {
+    let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    let current: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+    if current == 2 {
+        return Ok(());
+    }
+    if page_count == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        return Ok(());
+    }
+    let page_size: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+    let db_bytes = page_count.saturating_mul(page_size);
+    if db_bytes <= AUTO_VACUUM_MIGRATION_MAX_BYTES {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let _ = conn.pragma_update(None, "auto_vacuum", "INCREMENTAL");
+        let _ = conn.execute_batch("VACUUM;");
+        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS as u64));
+    }
+    Ok(())
+}
+
+fn maintain_sqlite_locked(conn: &Connection, vacuum_pages: u32, truncate: bool) {
+    // PRAGMA incremental_vacuum(N) yields one row per freed page; step through all rows so
+    // up to N pages are reclaimed rather than stopping after 1 page.
+    if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
+        && let Ok(mut rows) = stmt.query([])
+    {
+        while let Ok(Some(_)) = rows.next() {}
+    }
+    let passive: rusqlite::Result<(i64, i64, i64)> =
+        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        });
+    let can_truncate = match passive {
+        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
+        Err(_) => false,
+    };
+    if can_truncate {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        });
+        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS as u64));
+    }
 }
 
 fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
