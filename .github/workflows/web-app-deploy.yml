@@ -1,6 +1,6 @@
 # Hosted Browser Workspace deploy (M6): lightweight static web build + SRI + Cloudflare Pages deploy.
 # Never builds Rust, Electron, or Windows targets; runs in ~2 minutes on ubuntu-latest.
-# - workflow_dispatch (channel=nightly) or prerelease tag (goat2-v*-*) -> nightly.app.trygoat.ai (project: goat2-web, branch: goat2)
+# - workflow_dispatch (channel=nightly) or prerelease tag (goat2-v*-*) -> nightly.app.trygoat.ai (project: goat2-web, branch: nightly)
 # - workflow_dispatch (channel=production) or clean stable tag (goat2-vX.Y.Z) -> app.trygoat.ai (project: goat2-web, branch: production)
 name: Web App Deploy
 
@@ -93,7 +93,7 @@ jobs:
             domain="app.trygoat.ai"
           else
             project="${CF_PAGES_PROJECT_NIGHTLY:-goat2-web}"
-            branch="goat2"
+            branch="nightly"
             domain="nightly.app.trygoat.ai"
           fi
 
@@ -145,8 +145,25 @@ jobs:
           ! grep -qE '\*\.sslip\.io|\*\.nip\.io' apps/web/dist-hosted/index.html
 
       - name: Deploy to Cloudflare Pages
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy apps/web/dist-hosted --project-name=${{ steps.target.outputs.project }} --branch=${{ steps.target.outputs.branch }}
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          EVENT_NAME: ${{ github.event_name }}
+          PROJECT: ${{ steps.target.outputs.project }}
+          BRANCH: ${{ steps.target.outputs.branch }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID repository secret" >&2
+              exit 1
+            fi
+            echo "::warning::Skipping Cloudflare Pages upload because CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID secrets are not configured on this repo (SRI & CSP verification passed; set secrets or deploy via wrangler CLI)"
+            exit 0
+          fi
+          npx --yes wrangler@4 pages deploy apps/web/dist-hosted \
+            --project-name="$PROJECT" \
+            --branch="$BRANCH" \
+            --commit-hash="$(git rev-parse HEAD)" \
+            --commit-dirty=false
