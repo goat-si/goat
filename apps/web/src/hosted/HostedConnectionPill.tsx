@@ -85,17 +85,37 @@ function pathDotColor(path: HostedConnectionPath): string {
   return MUTED;
 }
 
+function popoverPositionStyle(compact: boolean, popoverAlign: "left" | "right"): CSSProperties {
+  if (compact) {
+    return {
+      ...POPOVER_STYLE,
+      position: "fixed",
+      top: 62,
+      left: 12,
+      right: 12,
+      width: "auto",
+      maxWidth: 366,
+    };
+  }
+  if (popoverAlign === "left") {
+    return { ...POPOVER_STYLE, left: 0, right: "auto" };
+  }
+  return POPOVER_STYLE;
+}
+
 export function HostedConnectionPill({
   path,
   relayHost,
   activeNodeId,
   compact = false,
+  popoverAlign = "right",
   onOpenNativeApp,
 }: {
   readonly path: HostedConnectionPath;
   readonly relayHost: string;
   readonly activeNodeId: string | null;
   readonly compact?: boolean;
+  readonly popoverAlign?: "left" | "right";
   readonly onOpenNativeApp?: (href: string) => void;
 }) {
   const tr = useWebT();
@@ -112,7 +132,7 @@ export function HostedConnectionPill({
         onClick={() => setOpen((v) => !v)}
         style={{
           ...PILL_BTN,
-          ...(compact ? { minHeight: 32, padding: "0 9px" } : {}),
+          ...(compact ? { minHeight: 44, minWidth: 44, height: "auto", padding: "0 10px" } : {}),
         }}
       >
         <span
@@ -130,7 +150,12 @@ export function HostedConnectionPill({
       </button>
 
       {open ? (
-        <div role="dialog" aria-label={tr("hosted.connectionDetailsTitle")} data-hosted-path-popover="" style={POPOVER_STYLE}>
+        <div
+          role="dialog"
+          aria-label={tr("hosted.connectionDetailsTitle")}
+          data-hosted-path-popover=""
+          style={popoverPositionStyle(compact, popoverAlign)}
+        >
           <div style={{ fontFamily: FONT, fontSize: 13, fontWeight: 600, color: INK }}>
             {tr("hosted.connectionDetailsTitle")}
           </div>
@@ -193,11 +218,13 @@ export function HostedHostSwitcher({
   activeNodeId,
   onSelectNode,
   compact = false,
+  popoverAlign = "right",
 }: {
   readonly hosts: ReadonlyArray<HostedHostEntry>;
   readonly activeNodeId: string | null;
   readonly onSelectNode?: (nodeId: string) => void;
   readonly compact?: boolean;
+  readonly popoverAlign?: "left" | "right";
 }) {
   const tr = useWebT();
   const [open, setOpen] = useState(false);
@@ -214,7 +241,7 @@ export function HostedHostSwitcher({
         onClick={() => setOpen((v) => !v)}
         style={{
           ...PILL_BTN,
-          ...(compact ? { minHeight: 32, maxWidth: 160 } : {}),
+          ...(compact ? { minHeight: 44, minWidth: 44, height: "auto", maxWidth: 148, padding: "0 10px" } : {}),
         }}
       >
         <span
@@ -234,7 +261,12 @@ export function HostedHostSwitcher({
       </button>
 
       {open ? (
-        <div role="menu" aria-label={tr("hosted.switchHostMenuLabel")} data-hosted-switcher-menu="" style={POPOVER_STYLE}>
+        <div
+          role="menu"
+          aria-label={tr("hosted.switchHostMenuLabel")}
+          data-hosted-switcher-menu=""
+          style={popoverPositionStyle(compact, popoverAlign)}
+        >
           <div style={{ fontFamily: FONT, fontSize: 12, fontWeight: 600, color: MUTED }}>
             {tr("hosted.switchHostMenuLabel")}
           </div>

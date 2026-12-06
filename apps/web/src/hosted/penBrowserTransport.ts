@@ -22,9 +22,23 @@ export interface PenBrowserTransportConfig {
   readonly webSocketFactory?: (url: string, protocols: ReadonlyArray<string>) => WebSocket;
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "127.0.0.1" || lower === "localhost" || lower === "::1" || lower === "[::1]";
+}
+
 export function buildRelayTunnelWsUrl(relayHttpBase: string, tunnelPath: string): string {
   const base = new URL(relayHttpBase);
-  base.protocol = base.protocol === "http:" ? "ws:" : "wss:";
+  if (base.protocol === "http:") {
+    if (!isLoopbackHostname(base.hostname)) {
+      throw new Error("relay_insecure_scheme");
+    }
+    base.protocol = "ws:";
+  } else if (base.protocol === "https:") {
+    base.protocol = "wss:";
+  } else {
+    throw new Error("relay_insecure_scheme");
+  }
   base.pathname = tunnelPath.startsWith("/") ? tunnelPath : `/${tunnelPath}`;
   base.search = "";
   base.hash = "";
@@ -58,7 +72,8 @@ export async function requestRelayWsTicket(opts: {
   if (res.status === 403) throw new Error("ws_ticket_forbidden");
   if (!res.ok) throw new Error(`ws_ticket_failed_${res.status}`);
   const body = (await res.json()) as Partial<WsTicketResponse>;
-  if (typeof body.ticket !== "string" || body.ticket.length === 0 || typeof body.tunnelPath !== "string") {
+  const expectedTunnelPath = `/v2/tunnel/${opts.nodeId}`;
+  if (typeof body.ticket !== "string" || body.ticket.length === 0 || body.tunnelPath !== expectedTunnelPath) {
     throw new Error("ws_ticket_malformed");
   }
   return {
@@ -167,10 +182,11 @@ export class PenBrowserTransport implements Transport {
 
       ws.addEventListener("open", () => {
         if (this.ws !== ws || this.closed) return;
-        if (typeof ws.protocol === "string" && ws.protocol.startsWith("pen-ticket.")) {
+        const negotiated = typeof ws.protocol === "string" ? ws.protocol : "";
+        if (negotiated.includes("pen-ticket.") || (negotiated !== "" && negotiated !== "pen-v2")) {
           this.ws = null;
           try {
-            ws.close(4402, "ticket subprotocol echoed");
+            ws.close(4402, "unexpected websocket subprotocol");
           } catch {
             // Ignore close error on malformed upgrade.
           }

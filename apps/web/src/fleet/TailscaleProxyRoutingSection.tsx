@@ -223,7 +223,7 @@ function ToggleSwitch({
 export function TailscaleProxyRoutingSection({
   runtimeOverride,
   onSyncOpenCodex,
-  isRemoteSession = false,
+  isRemoteSession,
 }: TailscaleProxyRoutingSectionProps) {
   const tr = useWebT();
   const liveRuntime = useFleetRuntimeStatus();
@@ -574,7 +574,7 @@ export function TailscaleProxyRoutingSection({
       </section>
 
       {/* Band 3: Remote MCP Connect (M5, #363 / #364) */}
-      <RemoteMcpConnectBand isRemoteSession={isRemoteSession} />
+      <RemoteMcpConnectBand {...(isRemoteSession !== undefined ? { isRemoteSession } : {})} />
     </div>
   );
 }

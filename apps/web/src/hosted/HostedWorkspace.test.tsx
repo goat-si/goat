@@ -7,6 +7,7 @@ import {
   __resetHostedWorkspaceStoreForTests,
   buildFakeHostedSnapshot,
   buildNativeAppDeepLink,
+  consumePendingPairingFragment,
   extractAndStripPairingFragment,
   resolveRuntimeSurfaceProfile,
 } from "./hostedRuntime.ts";
@@ -91,6 +92,8 @@ describe("M6 Hosted Runtime & #fragment Hygiene", () => {
       relayUrl: "https://relay.trygoat.ai",
     });
     expect(replaceState).toHaveBeenCalledWith(null, "", "/workspace?host=mbp");
+    expect(consumePendingPairingFragment()).toEqual(extracted);
+    expect(consumePendingPairingFragment()).toBeNull();
 
     // Secrets in query string (no #fragment) are ignored.
     const ignored = extractAndStripPairingFragment(
@@ -229,10 +232,37 @@ describe("M6 PenBrowserTransport (Ticket Exchange + Subprotocol Auth + Wake Reco
       expect(opener.fn).not.toBeNull();
     });
     opener.fn?.();
-    expect(closeSpy).toHaveBeenCalledWith(4402, "ticket subprotocol echoed");
+    expect(closeSpy).toHaveBeenCalledWith(4402, "unexpected websocket subprotocol");
     expect(refused).toHaveBeenCalledWith("authentication");
     expect(transport.state).toBe("closed");
     transport.close();
+  });
+
+  it("enforces wss for non-loopback relay hosts and exact /v2/tunnel/<nodeId> ticket path", async () => {
+    expect(() => buildRelayTunnelWsUrl("http://relay.trygoat.ai", "/v2/tunnel/node-1")).toThrow(
+      "relay_insecure_scheme",
+    );
+    expect(buildRelayTunnelWsUrl("http://127.0.0.1:8080", "/v2/tunnel/node-1")).toBe(
+      "ws://127.0.0.1:8080/v2/tunnel/node-1",
+    );
+
+    await expect(
+      requestRelayWsTicket({
+        relayHttpBase: "https://relay.trygoat.ai",
+        nodeId: "node-mac-studio",
+        entitlementJwt: "jwt_ultra_token",
+        fetchImpl: vi.fn(async () =>
+          new Response(
+            JSON.stringify({
+              ticket: "tkt_good",
+              expiresAtMs: Date.now() + 30_000,
+              tunnelPath: "/v2/tunnel/other-node",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        ),
+      }),
+    ).rejects.toThrow("ws_ticket_malformed");
   });
 
   it("emits authentication access refusal when /v2/ws-ticket returns 401", async () => {

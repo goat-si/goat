@@ -92,9 +92,12 @@ export function isHostedBrowserOrigin(): boolean {
   return host === "app.trygoat.ai" || host === "nightly.app.trygoat.ai";
 }
 
+let pendingPairingFragment: HostedPairingFragment | null = null;
+
 /**
- * Extracts pairing credentials strictly from URL #fragment (never query string) and immediately
- * scrubs the fragment from window.history via replaceState so secrets never leak to referrer/logs (#363).
+ * Extracts pairing credentials strictly from URL #fragment (never query string), stashes them in
+ * memory-only module state (never localStorage/sessionStorage), and immediately scrubs the fragment
+ * from window.history via replaceState so secrets never leak to referrer/logs (#363).
  */
 export function extractAndStripPairingFragment(
   loc: Pick<Location, "hash" | "pathname" | "search"> | undefined = typeof window !== "undefined" ? window.location : undefined,
@@ -112,7 +115,16 @@ export function extractAndStripPairingFragment(
   } catch {
     // Ignore history API errors in restricted sandboxed origins.
   }
-  return { nodeId, secret, relayUrl };
+  const parsed: HostedPairingFragment = { nodeId, secret, relayUrl };
+  pendingPairingFragment = parsed;
+  return parsed;
+}
+
+/** One-shot consumer for the stashed in-memory #fragment pairing credentials. */
+export function consumePendingPairingFragment(): HostedPairingFragment | null {
+  const current = pendingPairingFragment;
+  pendingPairingFragment = null;
+  return current;
 }
 
 /** Build deep-link Universal Link for Step 1 native app handoff (routing only, never embeds tokens). */
@@ -363,5 +375,6 @@ export function useHostedWorkspaceStore(): HostedWorkspaceSnapshot {
 }
 
 export function __resetHostedWorkspaceStoreForTests(snapshot?: HostedWorkspaceSnapshot): void {
+  pendingPairingFragment = null;
   emitHosted(snapshot ?? INITIAL_HOSTED_STATE);
 }

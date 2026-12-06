@@ -3,6 +3,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
+import {
+  __resetHostedWorkspaceStoreForTests,
+  buildFakeHostedSnapshot,
+} from "../hosted/hostedRuntime.ts";
 import { RemoteMcpConnectBand } from "./RemoteMcpConnectBand.tsx";
 import {
   __resetRemoteMcpStoreForTests,
@@ -26,12 +30,14 @@ const cleanups: Array<() => void> = [];
 
 beforeEach(() => {
   __resetRemoteMcpStoreForTests({ config: null });
+  __resetHostedWorkspaceStoreForTests();
   setWebLocaleForTest("en");
 });
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   __resetRemoteMcpStoreForTests({ config: null });
+  __resetHostedWorkspaceStoreForTests();
   document.body.innerHTML = "";
   setWebLocaleForTest(null);
   vi.restoreAllMocks();
@@ -207,6 +213,15 @@ describe("RemoteMcpConnectBand (M5 Band 3)", () => {
     const { container } = mountNode(
       <RemoteMcpConnectBand statusOverride={makeSnap("active")} isRemoteSession />,
     );
+    expect(container.querySelector("[data-remote-mcp-locked]")).not.toBeNull();
+    expect(container.querySelector<HTMLButtonElement>("[data-remote-mcp-switch]")?.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>("[data-remote-mcp-create-btn]")?.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>("[data-remote-mcp-revoke-all]")?.disabled).toBe(true);
+  });
+
+  it("auto-locks all mutating controls when hosted workspace store is active without explicit prop", () => {
+    __resetHostedWorkspaceStoreForTests(buildFakeHostedSnapshot("hosted-workspace"));
+    const { container } = mountNode(<RemoteMcpConnectBand statusOverride={makeSnap("active")} />);
     expect(container.querySelector("[data-remote-mcp-locked]")).not.toBeNull();
     expect(container.querySelector<HTMLButtonElement>("[data-remote-mcp-switch]")?.disabled).toBe(true);
     expect(container.querySelector<HTMLButtonElement>("[data-remote-mcp-create-btn]")?.disabled).toBe(true);

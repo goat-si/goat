@@ -36,7 +36,7 @@ const SURFACE = "var(--goat2-surface, #FFFFFF)";
 const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
 const READY = "var(--goat2-status-ready, #1F9D55)";
 const WARN = "var(--goat2-status-warn, #C27A0E)";
-const DANGER = "var(--goat2-status-danger, #DC2626)";
+const DANGER = "var(--goat2-danger, #D83A3A)";
 
 const TOUCH_BTN: CSSProperties = {
   display: "inline-flex",
@@ -127,22 +127,24 @@ export function MobileLiteWorkspace({
           position: "sticky",
           top: 0,
           zIndex: 30,
-          minHeight: 48,
+          minHeight: 56,
           padding: "calc(6px + env(safe-area-inset-top, 0px)) 12px 6px",
           backgroundColor: SURFACE,
           borderBottom: `1px solid ${BORDER}`,
           display: "flex",
+          flexWrap: "wrap",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 8,
+          gap: 6,
           boxSizing: "border-box",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, minWidth: 0 }}>
           <HostedHostSwitcher
             hosts={hosts}
             activeNodeId={activeNodeId}
             compact
+            popoverAlign="left"
             {...(onSelectNode ? { onSelectNode } : {})}
           />
           <HostedConnectionPill
@@ -150,6 +152,7 @@ export function MobileLiteWorkspace({
             relayHost={relayHost}
             activeNodeId={activeNodeId}
             compact
+            popoverAlign="left"
             {...(onOpenNativeApp ? { onOpenNativeApp } : {})}
           />
         </div>
@@ -167,9 +170,9 @@ export function MobileLiteWorkspace({
             alignItems: "center",
             justifyContent: "center",
             gap: 4,
-            minHeight: 36,
+            minHeight: 44,
             minWidth: 44,
-            padding: "0 10px",
+            padding: "0 12px",
             borderRadius: 8,
             border: `1px solid ${INPUT_BORDER}`,
             backgroundColor: SURFACE_SUBTLE,
@@ -178,6 +181,7 @@ export function MobileLiteWorkspace({
             fontWeight: 500,
             textDecoration: "none",
             flexShrink: 0,
+            boxSizing: "border-box",
           }}
         >
           <ExternalLinkIcon size={12} />
@@ -253,15 +257,31 @@ export function MobileLiteWorkspace({
                         <span>{thread.hostName}</span>
                         <span
                           style={{
-                            color: thread.status === "needs_you" ? WARN : thread.status === "running" ? READY : MUTED,
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 5,
+                            color: INK,
                             fontWeight: 500,
                           }}
                         >
-                          {thread.status === "needs_you"
-                            ? tr("hosted.mobileThreadNeedsYou")
-                            : thread.status === "running"
-                              ? tr("hosted.mobileThreadRunning")
-                              : tr("hosted.mobileThreadIdle")}
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              width: 6,
+                              height: 6,
+                              borderRadius: "50%",
+                              backgroundColor:
+                                thread.status === "needs_you" ? WARN : thread.status === "running" ? READY : MUTED,
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span>
+                            {thread.status === "needs_you"
+                              ? tr("hosted.mobileThreadNeedsYou")
+                              : thread.status === "running"
+                                ? tr("hosted.mobileThreadRunning")
+                                : tr("hosted.mobileThreadIdle")}
+                          </span>
                         </span>
                       </div>
                     </button>
@@ -382,10 +402,20 @@ export function MobileLiteWorkspace({
                         gap: 6,
                         fontSize: 12,
                         fontWeight: 500,
-                        color: item.decision === "allowed" ? READY : DANGER,
+                        color: INK,
                       }}
                     >
-                      <CheckIcon size={13} />
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: "50%",
+                          backgroundColor: item.decision === "allowed" ? READY : DANGER,
+                          flexShrink: 0,
+                        }}
+                      />
+                      <CheckIcon size={13} style={{ color: MUTED }} />
                       <span>
                         {item.decision === "allowed"
                           ? tr("hosted.mobileApprovalAllowed")

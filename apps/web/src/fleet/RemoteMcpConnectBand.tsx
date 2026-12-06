@@ -4,6 +4,7 @@
 import { useState, type CSSProperties, type FormEvent } from "react";
 import { confirmDialog } from "@v1/surfaces";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { isHostedBrowserOrigin, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
 import { StatusPill, type PillTone } from "../settings/projects/styles.tsx";
 import {
   CheckIcon,
@@ -142,8 +143,8 @@ const DANGER_BTN: CSSProperties = {
 };
 
 const INPUT_STYLE: CSSProperties = {
-  flex: "1 1 200px",
-  minWidth: 160,
+  width: "100%",
+  height: 34,
   minHeight: 34,
   padding: "6px 10px",
   borderRadius: 8,
@@ -237,11 +238,13 @@ async function copyText(text: string): Promise<boolean> {
 
 export function RemoteMcpConnectBand({
   statusOverride,
-  isRemoteSession = false,
+  isRemoteSession,
   initialRevealedToken = null,
 }: RemoteMcpConnectBandProps) {
   const tr = useWebT();
   const live = useRemoteMcpStatus();
+  const hostedSnap = useHostedWorkspaceStore();
+  const effectiveRemoteSession = isRemoteSession ?? (isHostedBrowserOrigin() || hostedSnap.active);
   const snap = statusOverride ?? live;
   const data = snap.data;
 
@@ -259,7 +262,7 @@ export function RemoteMcpConnectBand({
   const endpoint = data?.mcpEndpoint ?? null;
   const grants: ReadonlyArray<RemoteMcpGrantRow> = data?.grants ?? [];
   const meta = statusMeta(state);
-  const mutationsLocked = isRemoteSession || snap.saving;
+  const mutationsLocked = effectiveRemoteSession || snap.saving;
   const mintDisabled =
     mutationsLocked ||
     !enabled ||
@@ -277,7 +280,7 @@ export function RemoteMcpConnectBand({
   };
 
   const handleSelectScope = (next: RemoteMcpScope) => {
-    if (isRemoteSession) return;
+    if (effectiveRemoteSession) return;
     setSelectedScope(next);
     if (next !== "mcp:full") setConfirmAutonomous(false);
     setFormError(null);
@@ -290,7 +293,7 @@ export function RemoteMcpConnectBand({
 
   const handleCreateToken = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isRemoteSession || !enabled) return;
+    if (effectiveRemoteSession || !enabled) return;
     const trimmed = labelInput.trim();
     if (trimmed.length === 0 || trimmed.length > 64) {
       setFormError(tr("fleet.remoteMcp.labelError"));
@@ -380,8 +383,10 @@ export function RemoteMcpConnectBand({
             onClick={() => void handleToggleEnabled()}
             style={{
               position: "relative",
-              width: 38,
-              height: 22,
+              width: 40,
+              height: 24,
+              minWidth: 40,
+              minHeight: 24,
               borderRadius: 999,
               border: `1px solid ${enabled ? INK : INPUT_BORDER}`,
               backgroundColor: enabled ? INK : "var(--goat2-surface-muted, #F3F3F3)",
@@ -397,8 +402,8 @@ export function RemoteMcpConnectBand({
                 position: "absolute",
                 top: 2,
                 left: enabled ? 18 : 2,
-                width: 16,
-                height: 16,
+                width: 18,
+                height: 18,
                 borderRadius: "50%",
                 backgroundColor: enabled ? PRIMARY_INK : SURFACE,
                 border: enabled ? "none" : `1px solid ${BORDER}`,
@@ -415,7 +420,7 @@ export function RemoteMcpConnectBand({
       </div>
 
       {/* Remote-Session Lock Notice (§6.9) */}
-      {isRemoteSession ? (
+      {effectiveRemoteSession ? (
         <div data-remote-mcp-locked="" role="note" style={CALLOUT_FLAT}>
           <CircleAlertIcon size={14} style={{ color: MUTED, flexShrink: 0, marginTop: 1 }} />
           <span>{tr("fleet.remoteMcp.remoteLockedNote")}</span>
@@ -493,7 +498,7 @@ export function RemoteMcpConnectBand({
                     role="radio"
                     aria-checked={active}
                     data-remote-mcp-scope={item.value}
-                    disabled={isRemoteSession}
+                    disabled={effectiveRemoteSession}
                     onClick={() => handleSelectScope(item.value)}
                     style={{
                       border: active ? `1px solid ${BORDER}` : "1px solid transparent",
@@ -505,7 +510,7 @@ export function RemoteMcpConnectBand({
                       fontFamily: FONT,
                       fontSize: 12,
                       fontWeight: active ? 600 : 500,
-                      cursor: isRemoteSession ? "not-allowed" : "pointer",
+                      cursor: effectiveRemoteSession ? "not-allowed" : "pointer",
                     }}
                   >
                     {tr(item.labelKey)}
@@ -532,14 +537,14 @@ export function RemoteMcpConnectBand({
                     fontSize: 12,
                     fontWeight: 500,
                     color: INK,
-                    cursor: isRemoteSession ? "not-allowed" : "pointer",
+                    cursor: effectiveRemoteSession ? "not-allowed" : "pointer",
                   }}
                 >
                   <input
                     type="checkbox"
                     data-remote-mcp-confirm-full=""
                     checked={confirmAutonomous}
-                    disabled={isRemoteSession}
+                    disabled={effectiveRemoteSession}
                     onChange={(e) => {
                       setConfirmAutonomous(e.target.checked);
                       if (formError) setFormError(null);
