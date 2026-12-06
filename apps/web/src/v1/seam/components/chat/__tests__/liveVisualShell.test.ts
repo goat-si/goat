@@ -222,6 +222,7 @@ describe("liveVisualShell (dedicated live-only shell)", () => {
     expect(GOAT_LIVE_VISUAL_KIT_CSS).not.toContain(":has(");
     expect(GOAT_LIVE_VISUAL_KIT_CSS).toContain("container-type:inline-size");
     expect(GOAT_LIVE_VISUAL_KIT_CSS).toContain("word-break:keep-all");
+    expect(GOAT_LIVE_VISUAL_KIT_CSS).toMatch(/(?:^|[}"])th,td\{[^}]*word-break:keep-all;overflow-wrap:break-word/);
     expect(GOAT_LIVE_VISUAL_KIT_CSS).toContain("text-wrap:balance");
   });
 

@@ -689,7 +689,7 @@ function PresentRightPanel(
   ) : activeSurface.kind === "side-chat" ? (
     props.sideChat && activeSideChat !== null
       ? (
-        <div data-right-panel="side-chat" className="relative flex min-h-0 flex-1 flex-col">
+        <div data-right-panel="side-chat" className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           {sideChatOverflowMenu}
           {props.sideChat(activeSideChat)}
         </div>
@@ -765,7 +765,7 @@ function PresentRightPanel(
     />
   ) : activeSurface.kind === "diff" && props.threadId !== null ? (
     // P3-D: the Changes tab (seam goat2/changes/V1ChangesSurface.tsx).
-    <div data-right-panel="diff" className="flex min-h-0 flex-1 flex-col">
+    <div data-right-panel="diff" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <V1ChangesSurface threadId={props.threadId} cwd={props.cwd} visible={open} />
     </div>
   ) : forgeEnabled && activeSurface.kind === "pull-requests" ? (

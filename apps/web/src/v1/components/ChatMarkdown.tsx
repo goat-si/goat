@@ -275,6 +275,22 @@ const CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS = [
   rehypeHeadingIds,
   rehypeTextDirection,
 ] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
+
+// GOAT 2: a live-html visual's id keys its height slot in the shared WidgetViewportLru. Timeline rows key it by their
+// message (streamingId). Previews without one (a file preview beside a plan card, two open files) used to share
+// `live-html:<threadId>:<block>:<offset>` and overwrote each other's slot. They key it by their document instead: the
+// same document gives the same id after a virtualized remount, and different documents give different ids. Bounded
+// slices keep the cost constant for any document size (32-bit FNV-1a, no state, no effect).
+function liveVisualDocumentKey(threadId: string | undefined, text: string, code: string): string {
+  const sample = `${text.length}:${text.slice(0, 128)}:${code.length}:${code.slice(0, 256)}:${code.slice(-256)}`;
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < sample.length; index += 1) {
+    hash ^= sample.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${threadId ?? "inline"}:${(hash >>> 0).toString(36)}`;
+}
+
 function markdownUrlTransform(href: string) {
   if (parseAssistantCitationHref(href)) return href;
   if (parseComposerContextHref(href)) return href;
@@ -1490,7 +1506,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       const { mode, title, compact } = parseLiveHtmlFenceMeta(fenceMeta);
       const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
       const offset = node?.position?.start.offset ?? 0;
-      const visualId = `live-html:${streamingId ?? threadRef?.threadId ?? "inline"}:${blockIndex}:${offset}`;
+      const visualId = `live-html:${streamingId ?? liveVisualDocumentKey(threadRef?.threadId, text, codeBlock.code)}:${blockIndex}:${offset}`;
       return (
         <RenderErrorBoundary
           resetKeys={[visualId, isFinal]}
