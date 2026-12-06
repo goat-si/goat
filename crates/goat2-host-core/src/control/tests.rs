@@ -1862,7 +1862,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    assert_eq!(descriptors.len(), 33);
+    assert_eq!(descriptors.len(), 36);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1886,9 +1886,10 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         );
     }
 
-    // Populate optional fields (worktree_cleanup skips when None) to verify exact 1-to-1 parity.
+    // Populate optional fields (worktree_cleanup / cli_proxy_endpoint skip when None) to verify exact 1-to-1 parity.
     let populated = HostSettings {
         worktree_cleanup: Some(WorktreeCleanup::Off),
+        cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
         ..HostSettings::default()
     };
     let populated_val = serde_json::to_value(populated).unwrap();
@@ -1929,7 +1930,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["description"], desc.description);
     }
     assert_eq!(agent_count, 18);
-    assert_eq!(person_count, 15);
+    assert_eq!(person_count, 18);
 }
 
 #[test]

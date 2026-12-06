@@ -2419,7 +2419,7 @@ async fn config_keys_lists_all_31_settings_offline() {
     let parsed: Value = serde_json::from_str(&json_out.stdout).unwrap();
     assert_eq!(parsed["status"], "ok");
     let keys = parsed["keys"].as_array().unwrap();
-    assert_eq!(keys.len(), 33);
+    assert_eq!(keys.len(), 36);
 
     let agent_count = keys
         .iter()
@@ -2430,8 +2430,8 @@ async fn config_keys_lists_all_31_settings_offline() {
         .filter(|entry| entry["scope"] == "person_only" && entry["agentWritable"] == false)
         .count();
     assert_eq!(agent_count, 18);
-    // Memory v2 adds four person-only keys; automatic updates add two (runtime, server).
-    assert_eq!(person_only_count, 15);
+    // Memory v2 adds four person-only keys; automatic updates add two; proxy routing adds three.
+    assert_eq!(person_only_count, 18);
     assert!(
         keys.iter()
             .any(|entry| entry["key"] == "automaticGitFetchInterval" && entry["scope"] == "agent"),
@@ -2442,6 +2442,9 @@ async fn config_keys_lists_all_31_settings_offline() {
         "memoryDreamEnabled",
         "memoryDreamRequireL1Approval",
         "memorySemanticEnabled",
+        "tailscaleProxyRouting",
+        "cliProxyEnabled",
+        "cliProxyEndpoint",
     ] {
         assert!(
             keys.iter()
