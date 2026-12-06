@@ -1682,8 +1682,11 @@ mod tests {
         };
         let (_, mut record) = build(&host, &legacy, "hello", &[]);
         record.engine_ref = Some(engine_ref.clone());
+        record.capabilities = None;
+        record.capabilities_explicit = None;
         freeze_now(&host, &legacy, &engine_ref);
         write_record(&host, &legacy, &record).unwrap();
+        assert_eq!(rotation_reason(&host, &legacy, Some(&engine_ref)), None);
         let mut explicit = legacy.clone();
         let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
         caps.personal_memory = false;
