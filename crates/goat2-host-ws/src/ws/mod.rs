@@ -6910,6 +6910,7 @@ mod tests {
         *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
             machines: Vec::new(),
             alerts: Vec::new(),
+            relay: None,
         }));
         for enabled in [false, true] {
             host.serves_stall_stop
