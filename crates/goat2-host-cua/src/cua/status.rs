@@ -768,11 +768,12 @@ mod tests {
             diagnostic_reason: Some("existing".into()),
             ..Default::default()
         };
-        let v = wire(&answer_with_meta(
+        let v = wire(&answer_with_meta_for_os(
             &Probe::Answered(s),
             &goat("si.goat.goat2.dev"),
             1,
             &meta,
+            "macos",
         ));
         assert_eq!(v["state"], "ready");
         let note = v["diagnosticReason"].as_str().unwrap();
@@ -812,10 +813,12 @@ mod tests {
 
     #[test]
     fn a_missing_grant_names_the_pane_the_app_and_the_restart() {
-        let p = answer(
+        let p = answer_with_meta_for_os(
             &Probe::Answered(status(true, false, 500)),
             &goat("si.goat.goat2.dev"),
             1,
+            &StatusMeta::default(),
+            "macos",
         );
         let v = wire(&p);
         assert_eq!(v["state"], "permission_missing");
@@ -885,10 +888,12 @@ mod tests {
             bundle_id: "si.goat.goat2.dev.computer-use".into(),
             features: Vec::new(),
         });
-        let v = wire(&answer(
+        let v = wire(&answer_with_meta_for_os(
             &Probe::Answered(through),
             &goat("si.goat.goat2.dev"),
             1,
+            &StatusMeta::default(),
+            "macos",
         ));
         assert_eq!(v["state"], "permission_missing");
         assert_eq!(v["grantee"]["bundleId"], "si.goat.goat2.dev.computer-use");
@@ -1103,11 +1108,12 @@ mod tests {
             platform_preflight: None,
             secure_desktop: false,
         };
-        let dv = wire(&answer_with_meta(
+        let dv = wire(&answer_with_meta_for_os(
             &Probe::Answered(status(true, false, 500)),
             &goat("si.goat.goat2.dev"),
             43,
             &direct_meta,
+            "macos",
         ));
         assert_eq!(dv["enabled"], false);
         assert!(dv.get("helperSource").is_none());
@@ -1203,7 +1209,13 @@ mod tests {
             s.missing().is_empty(),
             "missing Input Monitoring must remain non-blocking"
         );
-        let p = answer(&Probe::Answered(s), &goat("si.goat.goat2.dev"), 77);
+        let p = answer_with_meta_for_os(
+            &Probe::Answered(s),
+            &goat("si.goat.goat2.dev"),
+            77,
+            &StatusMeta::default(),
+            "macos",
+        );
         let v = wire(&p);
         assert_eq!(v["state"], "ready");
         assert_eq!(v["accessibility"], "granted");

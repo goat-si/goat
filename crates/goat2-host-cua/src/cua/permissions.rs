@@ -1414,6 +1414,16 @@ impl PermissionStatus {
     /// Not-ready answer when the grants are not provably `app_name`'s (macOS) or one is
     /// missing; None when computer use may run.
     pub fn not_ready(&self, app_name: &str, host: &HostTcc) -> Option<SurfaceError> {
+        self.not_ready_for_os(app_name, host, std::env::consts::OS)
+    }
+
+    /// Platform-aware [Self::not_ready] for deterministic cross-OS tests (`WL-108` / `WL-210`).
+    pub fn not_ready_for_os(
+        &self,
+        app_name: &str,
+        host: &HostTcc,
+        os: &str,
+    ) -> Option<SurfaceError> {
         if *host != HostTcc::NotApplicable && !self.host_attributed(host) {
             return Some(identity_unverified_error(self.source.as_ref(), app_name));
         }
@@ -1421,7 +1431,7 @@ impl PermissionStatus {
         if missing.is_empty() {
             return None;
         }
-        Some(not_ready_error(&missing, app_name))
+        Some(not_ready_error_for_os(&missing, app_name, os))
     }
 }
 
@@ -2789,7 +2799,9 @@ mod tests {
         let status = answer(true, false, 500);
         assert!(status.host_attributed(&app()));
         assert_eq!(status.missing(), [Permission::ScreenRecording]);
-        let error = status.not_ready("GOAT 2 (Dev)", &app()).expect("not ready");
+        let error = status
+            .not_ready_for_os("GOAT 2 (Dev)", &app(), "macos")
+            .expect("not ready");
         assert_eq!(error.reason, "computer_use_permission_missing");
         assert!(!error.retryable);
         let details = error.details.unwrap();
@@ -2804,10 +2816,10 @@ mod tests {
     fn both_grants_under_the_app_make_it_ready_and_accessibility_alone_needs_no_restart() {
         assert!(
             answer(true, true, 500)
-                .not_ready("GOAT 2 (Dev)", &app())
+                .not_ready_for_os("GOAT 2 (Dev)", &app(), "macos")
                 .is_none()
         );
-        let step = next_step(&[Permission::Accessibility], "GOAT 2 (Dev)");
+        let step = next_step_for_os(&[Permission::Accessibility], "GOAT 2 (Dev)", "macos");
         assert!(step.contains("> Accessibility and turn on GOAT 2 (Dev)"));
         assert!(!step.contains("Quit and reopen"));
     }

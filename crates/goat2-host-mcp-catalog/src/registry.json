@@ -2223,11 +2223,11 @@
     "path": "screen.run",
     "listing": "screen",
     "name": "goat_screen_run",
-    "summary": "Run one bounded JavaScript cell against available GOAT browser tabs or admitted desktop apps",
-    "description": "Run one bounded JavaScript cell against available GOAT browser tabs or admitted desktop apps. Input: code, an optional one-line title for the timeline row, optional reset and lowering-only limits. Returns receipts and availability; images are separate content blocks.",
+    "summary": "Run one bounded JS cell on GOAT browser tabs or admitted desktop apps",
+    "description": "Run one bounded JS cell on GOAT browser tabs or admitted desktop apps (code, optional title, reset, lowering-only limits). Returns receipts and availability; images are separate blocks.",
     "effect": "write",
     "capability": "none",
-    "capabilityReason": "Runs a cell only against the calling thread's own screen targets, behind the engine capability gate and per-target admission.",
+    "capabilityReason": "Scoped to calling thread's admitted screen targets behind engine capability gate.",
     "requires": "thread",
     "examples": [
       {
@@ -2235,8 +2235,8 @@
         "args": {"code":"return 1"}
       }
     ],
-    "guide": "Use only the current runtime-supplied invocationToken; never invent or reuse one. A cell may contain input, so after an unknown outcome observe before deciding what to do; never automatically replay it.",
-    "idempotencyReason": "A cell may contain input; after an unknown outcome observe before acting again. Never automatically replay the cell.",
+    "guide": "Use only the runtime-supplied invocationToken (never invent/reuse). After an unknown outcome, observe first; never auto-replay.",
+    "idempotencyReason": "May send input; observe after unknown outcomes and never auto-replay.",
     "annotations": {"idempotentHint": false, "openWorldHint": true}
   },
   {

@@ -18939,12 +18939,15 @@ select.select([sys.stdin], [], [], 60)
             send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
                 "pid":42,"window_id":7,"window_title":"Doc",
                 "window_bounds":{"x":0,"y":0,"width":400,"height":300},
-                "tree_markdown":"- [0] AXWindow \"Doc\"\n  - [1] AXButton \"Pass\"\n  - [2] AXButton \"Hard\"",
+                "tree_markdown":"- [0] AXWindow \"Doc\"\n  - [1] AXButton \"Pass\"\n  - [2] AXButton \"Hard\"\n  - [3] AXButton \"Partial\"\n  - [4] AXButton \"RpcErr\"\n  - [5] AXButton \"Busy\"",
                 "elements_complete":True,"snapshot_id":"snap-w1a",
                 "elements":[
                     {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{"x":0,"y":0,"w":400,"h":300}},
                     {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXButton","label":"Pass","actions":["AXPress"],"frame":{"x":10,"y":10,"w":50,"h":20}},
-                    {"element_index":2,"element_token":"t2","parent_index":0,"role":"AXButton","label":"Hard","actions":["AXPress"],"frame":{"x":70,"y":10,"w":50,"h":20}}
+                    {"element_index":2,"element_token":"t2","parent_index":0,"role":"AXButton","label":"Hard","actions":["AXPress"],"frame":{"x":70,"y":10,"w":50,"h":20}},
+                    {"element_index":3,"element_token":"t3","parent_index":0,"role":"AXButton","label":"Partial","actions":["AXPress"],"frame":{"x":130,"y":10,"w":50,"h":20}},
+                    {"element_index":4,"element_token":"t4","parent_index":0,"role":"AXButton","label":"RpcErr","actions":["AXPress"],"frame":{"x":190,"y":10,"w":50,"h":20}},
+                    {"element_index":5,"element_token":"t5","parent_index":0,"role":"AXButton","label":"Busy","actions":["AXPress"],"frame":{"x":250,"y":10,"w":50,"h":20}}
                 ]
             })})
             handled = True
@@ -18963,19 +18966,19 @@ select.select([sys.stdin], [], [], 60)
                     "code":"accessibility_denied"
                 },"TCC missing")})
                 handled = True
-            elif args.get("x") == 33:
+            elif args.get("element_token") == "t3" or args.get("x") == 33:
                 send({"jsonrpc":"2.0","id":req_id,"result":err_result({
                     "effect":"partial",
                     "code":"interrupted"
                 },"interrupted mid-click")})
                 handled = True
-            elif args.get("x") == 44:
+            elif args.get("element_token") == "t4" or args.get("x") == 44:
                 send({"jsonrpc":"2.0","id":req_id,"error":{
                     "code":-32000,
                     "message":"driver failed after posting click"
                 }})
                 handled = True
-            elif args.get("x") == 55:
+            elif args.get("element_token") == "t5" or args.get("x") == 55:
                 send({"jsonrpc":"2.0","id":req_id,"result":err_result({
                     "effect":"refused",
                     "code":"desktop_busy"
@@ -19017,6 +19020,7 @@ select.select([sys.stdin], [], [], 60)
         let elems = obs.value["elements"].as_array().unwrap();
         let ref_pass = elems.iter().find(|e| e["index"] == 1).unwrap()["ref"].clone();
         let ref_hard = elems.iter().find(|e| e["index"] == 2).unwrap()["ref"].clone();
+        let ref_partial = elems.iter().find(|e| e["index"] == 3).unwrap()["ref"].clone();
 
         // 1. Tier 2 unknown driver refusal -> non-fatal Ok(AppReply) Pass-Through!
         let pass = engine
@@ -19058,7 +19062,7 @@ select.select([sys.stdin], [], [], 60)
             .call(
                 bound_ctx(),
                 AppMethod::Click,
-                json!({"x": 33, "y": 33, "coordinate_space": "window_points"}),
+                json!({"elementRef": ref_partial}),
             )
             .await
             .expect_err("isError: true + effect: partial must never pass through as NotSent");
@@ -19066,12 +19070,26 @@ select.select([sys.stdin], [], [], 60)
         assert_eq!(partial_err.effect(), Effect::Unknown);
         assert!(!partial_err.nothing_sent());
 
+        // Re-observe after an Effect::Unknown click so subsequent elementRef calls stay fresh
+        // across both macOS and Linux (window_points are macOS-only).
+        let obs2 = engine
+            .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("re-observe before -32000 click");
+        let ref_rpc_err = obs2.value["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["index"] == 4)
+            .unwrap()["ref"]
+            .clone();
+
         // 2c. JSON-RPC `-32000` error envelope MUST return Err(AppError) with Effect::Unknown!
         let rpc_err = engine
             .call(
                 bound_ctx(),
                 AppMethod::Click,
-                json!({"x": 44, "y": 44, "coordinate_space": "window_points"}),
+                json!({"elementRef": ref_rpc_err}),
             )
             .await
             .expect_err("JSON-RPC -32000 error must never pass through as NotSent");
@@ -19113,11 +19131,18 @@ select.select([sys.stdin], [], [], 60)
 
         // 2d. `unavailable` (e.g. desktop_busy / transport not_started) MUST return Err(AppError),
         //     never Tier 2 Pass-Through RefusedResult!
+        let obs3 = engine
+            .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("re-observe before desktop_busy click");
+        let elems3 = obs3.value["elements"].as_array().unwrap();
+        let ref_pass = elems3.iter().find(|e| e["index"] == 1).unwrap()["ref"].clone();
+        let ref_busy = elems3.iter().find(|e| e["index"] == 5).unwrap()["ref"].clone();
         let busy_err = engine
             .call(
                 bound_ctx(),
                 AppMethod::Click,
-                json!({"x": 55, "y": 55, "coordinate_space": "window_points"}),
+                json!({"elementRef": ref_busy}),
             )
             .await
             .expect_err("unavailable must return Err(AppError), not PassThroughRefusal");
