@@ -63,7 +63,7 @@ struct Fake {
     until_booted: bool,
 }
 
-const LOGGED_ENV: [&str; 15] = [
+const LOGGED_ENV: [&str; 16] = [
     "GOAT2_HOST_TOKEN",
     "GOAT2_DATA_DIR",
     "GOAT2_APP_OWNER_ID",
@@ -79,6 +79,7 @@ const LOGGED_ENV: [&str; 15] = [
     "CODEX_THREAD_ID",
     "GOAT2_FAKE_CLAUDE_MARKER",
     "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
+    "CLAUDE_CODE_TASK_LIST_ID",
 ];
 
 impl Fake {

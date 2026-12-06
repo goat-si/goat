@@ -694,3 +694,91 @@ fn read_only_dirs_deny_edits_and_keep_the_persons_rules() {
         serde_json::json!(["Read"])
     );
 }
+
+/// `#49420` parity: `CLAUDE_CODE_TASK_LIST_ID` defaults to the GOAT thread id so `/clear` keeps
+/// the same task list, preserves an explicit non-empty override, sanitizes task-list directory
+/// names, and adopts legacy session-keyed task lists on resume without overwriting existing ones.
+#[test]
+fn task_list_id_persists_per_thread_and_adopts_legacy_session_tasks_on_resume() {
+    use goat2_engine_claude::launch::{
+        CLAUDE_TASK_LIST_ID_ENV, adopt_session_task_list, claude_task_list_directory,
+        claude_task_list_id, sanitize_task_list_id,
+    };
+
+    assert_eq!(CLAUDE_TASK_LIST_ID_ENV, "CLAUDE_CODE_TASK_LIST_ID");
+    assert_eq!(sanitize_task_list_id("thread:abc/123"), "thread-abc-123");
+    assert_eq!(sanitize_task_list_id("thread_1-ok"), "thread_1-ok");
+
+    // Default uses thread_id; whitespace-only falls back to thread_id; explicit override wins.
+    assert_eq!(claude_task_list_id(&[], "thread-42"), "thread-42");
+    assert_eq!(
+        claude_task_list_id(
+            &[(CLAUDE_TASK_LIST_ID_ENV.into(), "   ".into())],
+            "thread-42"
+        ),
+        "thread-42"
+    );
+    assert_eq!(
+        claude_task_list_id(
+            &[(CLAUDE_TASK_LIST_ID_ENV.into(), "  custom-list  ".into())],
+            "thread-42"
+        ),
+        "custom-list"
+    );
+
+    let root = std::env::temp_dir().join(format!("goat2-claude-tasklist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let config_dir = root.join("claude-home");
+    let env = vec![(
+        "CLAUDE_CONFIG_DIR".to_string(),
+        config_dir.to_string_lossy().into_owned(),
+    )];
+    let legacy_dir = claude_task_list_directory(&env, "/tmp", "sess-old-1").unwrap();
+    let target_dir = claude_task_list_directory(&env, "/tmp", "thread:42").unwrap();
+    assert!(target_dir.ends_with("tasks/thread-42"), "{target_dir:?}");
+
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    std::fs::write(legacy_dir.join("1.json"), r#"{"subject":"keep me"}"#).unwrap();
+
+    // Resume adopts the legacy session task list into the thread-keyed directory.
+    assert!(adopt_session_task_list(
+        &env,
+        "/tmp",
+        "thread:42",
+        "sess-old-1"
+    ));
+    assert_eq!(
+        std::fs::read_to_string(target_dir.join("1.json")).unwrap(),
+        r#"{"subject":"keep me"}"#
+    );
+
+    // Calling again does not overwrite an existing target directory.
+    std::fs::write(target_dir.join("1.json"), r#"{"subject":"updated"}"#).unwrap();
+    assert!(!adopt_session_task_list(
+        &env,
+        "/tmp",
+        "thread:42",
+        "sess-old-1"
+    ));
+    assert_eq!(
+        std::fs::read_to_string(target_dir.join("1.json")).unwrap(),
+        r#"{"subject":"updated"}"#
+    );
+
+    // Explicit CLAUDE_CODE_TASK_LIST_ID override skips adoption.
+    let explicit_env = vec![
+        (
+            "CLAUDE_CONFIG_DIR".to_string(),
+            config_dir.to_string_lossy().into_owned(),
+        ),
+        (CLAUDE_TASK_LIST_ID_ENV.to_string(), "shared-list".into()),
+    ];
+    assert!(!adopt_session_task_list(
+        &explicit_env,
+        "/tmp",
+        "thread-other",
+        "sess-old-1"
+    ));
+
+    let _ = std::fs::remove_dir_all(&root);
+}

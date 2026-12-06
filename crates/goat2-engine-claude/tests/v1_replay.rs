@@ -136,6 +136,10 @@ async fn simple_turn_boots_attaches_mcp_and_answers() {
     );
     assert_eq!(start["env"]["CLAUDE_CODE_ENTRYPOINT"], "t3-code");
     assert_eq!(
+        start["env"]["CLAUDE_CODE_TASK_LIST_ID"], "thread-1",
+        "CLAUDE_CODE_TASK_LIST_ID pinned to thread id across /clear"
+    );
+    assert_eq!(
         start["env"]["GOAT2_FAKE_CLAUDE_MARKER"], "1",
         "LaunchSpec env applied"
     );
