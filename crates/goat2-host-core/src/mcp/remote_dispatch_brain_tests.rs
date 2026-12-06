@@ -225,8 +225,9 @@ async fn promoted_remote_close_case(covered: bool, answer_on_close: bool) {
     let (mut live, _) = pair.sender.watch(&pair.bot.thread_id);
     let host = pair.sender.clone();
     let caller = pair.bot.clone();
+    let requested_peer = if covered { "renamed-peer" } else { RECEIVER };
     let task =
-        tokio::spawn(async move { thread_wait_remote(&host, &caller, RECEIVER, args).await });
+        tokio::spawn(async move { thread_wait_remote(&host, &caller, requested_peer, args).await });
     tokio::time::timeout(Duration::from_secs(10), async {
         while !seen
             .lock()

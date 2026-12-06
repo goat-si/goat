@@ -3945,7 +3945,8 @@ pub async fn thread_wait_remote(
     );
     // Give up the run slot while the peer waits, as a local wait does.
     let parked = host.park_caller(caller);
-    let covered = host.completion_wake_covered(&caller.thread_id, &target, Some(peer_host));
+    let covered =
+        host.completion_wake_covered(&caller.thread_id, &target, Some(&client.peer_node_id));
     let req_id = new_id("rpc");
     let (answer, promoted) = {
         let rpc = rpc_round_trip_with_id(&mut client, body, deadline, req_id.clone());
