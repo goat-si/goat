@@ -1181,6 +1181,9 @@ impl Host {
         after: u64,
     ) -> Result<crate::api::InboxWatch, crate::api::InboxFull> {
         use goat2_contracts::ThreadReplyOutcome;
+        if self.is_shutting_down() {
+            return Err(crate::api::InboxFull::Pending);
+        }
         let owner = owner.as_str().to_owned();
         let state = self
             .inner
@@ -1192,8 +1195,9 @@ impl Host {
             return Ok(state);
         }
         let host = self.clone();
-        let (thread, input) = (thread.clone(), input.clone());
-        tokio::spawn(async move {
+        let owner_for_task = owner.clone();
+        let (thread_for_task, input_for_task) = (thread.clone(), input.clone());
+        let task = tokio::spawn(async move {
             let ttl = Duration::from_millis(crate::api::REPLY_INBOX_TTL_MS);
             let started = tokio::time::Instant::now();
             let deleted = || {
@@ -1208,12 +1212,22 @@ impl Host {
             let mut failures = 0u32;
             // (outcome, run, reply seq, summary text), or None when the inbox's hour passed.
             let filed = loop {
+                if host.is_shutting_down() {
+                    break None;
+                }
                 let left = ttl.saturating_sub(started.elapsed());
                 if left.is_zero() {
                     break None;
                 }
                 match host
-                    .wait_reply_until(&thread, after, Some(input.clone()), true, left, true)
+                    .wait_reply_until(
+                        &thread_for_task,
+                        after,
+                        Some(input_for_task.clone()),
+                        true,
+                        left,
+                        true,
+                    )
                     .await
                 {
                     Ok(reply) => match reply.outcome {
@@ -1225,8 +1239,13 @@ impl Host {
                         ThreadReplyOutcome::Idle => break Some(deleted()),
                         _ => break None,
                     },
-                    Err(_) if host.inner.store.card(&thread).is_none() => break Some(deleted()),
+                    Err(_) if host.inner.store.card(&thread_for_task).is_none() => {
+                        break Some(deleted());
+                    }
                     Err(e) => {
+                        if host.is_shutting_down() {
+                            break None;
+                        }
                         failures += 1;
                         if failures >= INBOX_WATCH_ATTEMPTS {
                             let why = match *e {
@@ -1243,6 +1262,9 @@ impl Host {
                             ));
                         }
                         tokio::time::sleep(Duration::from_secs(1 << failures)).await;
+                        if host.is_shutting_down() {
+                            break None;
+                        }
                     }
                 }
             };
@@ -1259,11 +1281,11 @@ impl Host {
                         .take(goat2_contracts::THREAD_REPLY_SUMMARY_MAX_CHARS)
                         .collect();
                     inbox.deliver(
-                        &owner,
+                        &owner_for_task,
                         goat2_contracts::ThreadReplyDelivery {
                             delivery_id: String::new(),
-                            thread_id: thread.clone(),
-                            in_reply_to_input_id: input.clone(),
+                            thread_id: thread_for_task.clone(),
+                            in_reply_to_input_id: input_for_task.clone(),
                             outcome,
                             run_id,
                             reply_seq,
@@ -1272,10 +1294,20 @@ impl Host {
                         now,
                     );
                 }
-                // The inbox's hour passed: the watch has expired there already.
-                None => inbox.forget(&owner, &thread, &input),
+                // The inbox's hour passed or host is shutting down: forget the pending watch.
+                None => inbox.forget(&owner_for_task, &thread_for_task, &input_for_task),
             }
         });
+        self.track(&task);
+        if self.is_shutting_down() {
+            task.abort();
+            self.inner
+                .reply_inbox
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .forget(&owner, thread, input);
+            return Err(crate::api::InboxFull::Pending);
+        }
         Ok(state)
     }
 
@@ -1290,12 +1322,18 @@ impl Host {
         after: u64,
     ) {
         use goat2_contracts::ThreadReplyOutcome;
+        if self.is_shutting_down() {
+            return;
+        }
         let host = self.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let ttl = Duration::from_millis(crate::api::REPLY_INBOX_TTL_MS);
             let started = tokio::time::Instant::now();
             let mut failures = 0u32;
             let filed = loop {
+                if host.is_shutting_down() {
+                    break None;
+                }
                 let left = ttl.saturating_sub(started.elapsed());
                 if left.is_zero() {
                     break None;
@@ -1333,11 +1371,17 @@ impl Host {
                         ));
                     }
                     Err(_) => {
+                        if host.is_shutting_down() {
+                            break None;
+                        }
                         failures += 1;
                         if failures >= INBOX_WATCH_ATTEMPTS {
                             break None;
                         }
                         tokio::time::sleep(Duration::from_secs(1 << failures)).await;
+                        if host.is_shutting_down() {
+                            break None;
+                        }
                     }
                 }
             };
@@ -1364,6 +1408,10 @@ impl Host {
                 );
             }
         });
+        self.track(&task);
+        if self.is_shutting_down() {
+            task.abort();
+        }
     }
 
     /// Mirrors a remote `thread.send { host, replyTo }` final answer into the origin host's
@@ -1377,14 +1425,21 @@ impl Host {
         remote_input: goat2_contracts::InputId,
         after_seq: u64,
     ) {
+        if self.is_shutting_down() {
+            return;
+        }
         let host = self.clone();
         let outside_grant = crate::auth::active_outside_client();
-        tokio::spawn(
-            crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_grant, async move {
+        let task = tokio::spawn(crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(
+            outside_grant,
+            async move {
                 let max_total = Duration::from_secs(30 * 60);
                 let started = tokio::time::Instant::now();
                 let mut cursor_seq = after_seq;
                 while started.elapsed() < max_total {
+                    if host.is_shutting_down() {
+                        break;
+                    }
                     let args = crate::api::ThreadWaitArgs {
                         thread_id: remote_thread.clone(),
                         host: Some(peer_host.clone()),
@@ -1444,8 +1499,12 @@ impl Host {
                         SurfaceResult::Error { .. } => break,
                     }
                 }
-            }),
-        );
+            },
+        ));
+        self.track(&task);
+        if self.is_shutting_down() {
+            task.abort();
+        }
     }
 
     /// S3: the `inbox` field of an outside client's `thread.send` result: watches the message
@@ -1457,6 +1516,9 @@ impl Host {
         input: &goat2_contracts::InputId,
         value: &serde_json::Value,
     ) -> &'static str {
+        if self.is_shutting_down() {
+            return "unavailable";
+        }
         let Some(after) = value["baselineSeq"].as_u64() else {
             return "unavailable";
         };
@@ -5066,6 +5128,14 @@ impl McpHost for Host {
     }
 
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError> {
+        if self.is_shutting_down() {
+            return Err(SurfaceError::new(
+                ErrorCode::Unavailable,
+                "host_shutting_down",
+                "host is shutting down",
+                false,
+            ));
+        }
         if let Some(remote) = crate::auth::active_remote_mcp() {
             let expected_id = format!("remote:{}", remote.grant_id);
             if !self.inner.remote_mcp.config().enabled
@@ -6242,6 +6312,14 @@ impl McpHost for Host {
         thread_id: &ThreadId,
     ) -> Result<tokio::sync::mpsc::Receiver<()>, Box<SurfaceError>> {
         use tokio::sync::broadcast::error::RecvError;
+        if self.is_shutting_down() {
+            return Err(Box::new(SurfaceError::new(
+                ErrorCode::Unavailable,
+                "host_shutting_down",
+                "host is shutting down",
+                false,
+            )));
+        }
         let card = self.readable_local_thread(thread_id).map_err(|e| {
             Box::new(match *e {
                 SurfaceResult::Error { error } => error,
@@ -6257,7 +6335,7 @@ impl McpHost for Host {
         // One slot: changes in a burst coalesce into one update, and a slow listener never
         // backs up the thread's broadcast.
         let (tx, rx) = tokio::sync::mpsc::channel(1);
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = tx.closed() => return,
@@ -6283,6 +6361,16 @@ impl McpHost for Host {
                 }
             }
         });
+        self.track(&task);
+        if self.is_shutting_down() {
+            task.abort();
+            return Err(Box::new(SurfaceError::new(
+                ErrorCode::Unavailable,
+                "host_shutting_down",
+                "host is shutting down",
+                false,
+            )));
+        }
         Ok(rx)
     }
 
@@ -16235,5 +16323,93 @@ mod mcp3b_contract_tests {
         );
 
         host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn watch_for_inbox_is_tracked_aborted_on_shutdown_and_refused_after_shutdown() {
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use goat2_contracts::{InputId, RuntimeMode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(LaneAStore::open(dir.path()).expect("open store").0);
+        let opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(opts.clone(), store, fake, stall).unwrap();
+
+        let thread = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Inbox Watch Shutdown".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-test".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: dir.path().display().to_string(),
+                },
+                bot_work_kind: None,
+            },
+        )
+        .expect("create target thread");
+
+        let tasks_before = host.tracked_tasks();
+        let owner = ThreadId::from("client:tok-inbox-shutdown");
+        let input = InputId::from("in-shutdown-1");
+        let watch = host
+            .watch_for_inbox(&owner, &thread.id, &input, 0)
+            .expect("watch_for_inbox started");
+        assert_eq!(watch, crate::api::InboxWatch::Started);
+        assert!(
+            host.tracked_tasks() > tasks_before,
+            "watch_for_inbox must register its spawned task in host.inner.tasks"
+        );
+
+        // Shutting down must abort & drain the watch task so `Host` (and `store.lock`) drops cleanly.
+        host.shutdown().await;
+
+        // Calling watch_for_inbox after shutdown must not spawn any new task.
+        let tasks_after_shutdown = host.tracked_tasks();
+        let post_shutdown =
+            host.watch_for_inbox(&owner, &thread.id, &InputId::from("in-shutdown-after"), 0);
+        assert!(
+            post_shutdown.is_err(),
+            "watch_for_inbox after shutdown must refuse without spawning: {post_shutdown:?}"
+        );
+        assert_eq!(
+            host.tracked_tasks(),
+            tasks_after_shutdown,
+            "watch_for_inbox after shutdown must not track or spawn any task"
+        );
+
+        // Drop the local `Host` handle; if a detached watch_for_inbox task leaked an `Arc<Inner>`,
+        // reopening the store at the same data_dir immediately would fail on `store.lock`.
+        drop(host);
+        let reopened = LaneAStore::open(dir.path());
+        assert!(
+            reopened.is_ok(),
+            "reopening store after host.shutdown() + drop must succeed (no leaked watch_for_inbox holding Host): {:?}",
+            reopened.err()
+        );
     }
 }

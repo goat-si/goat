@@ -13,10 +13,10 @@ use crate::auth::{
 };
 
 use super::{
-    HISTORY_READ_CONCURRENCY_LIMIT, Service, circuit_breaker, describe_with_proposals, entry,
-    invalid, is_meta_path, keys, listed_tools, mcp_result_max_bytes, operations, outbound,
-    redact_surface_result_client_tokens, registry, resolve_call_args, tool_result_with_policy,
-    uses_write_receipt_cap,
+    HISTORY_READ_CONCURRENCY_LIMIT, ListenSessionTracker, Service, circuit_breaker,
+    describe_with_proposals, entry, invalid, is_meta_path, keys, listed_tools,
+    mcp_result_max_bytes, operations, outbound, redact_surface_result_client_tokens, registry,
+    resolve_call_args, tool_result_with_policy, uses_write_receipt_cap,
 };
 
 /// Maximum JSON-RPC request body accepted from `mcp.trygoat.ai` (`#363`: `<= 256 KiB`).
@@ -268,6 +268,7 @@ impl RemoteMcpDispatcher {
             own_keys,
             operations: operations::OperationRegistry::new(host.data_dir()),
             history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
+            listen_sessions: Arc::new(ListenSessionTracker::default()),
             #[cfg(test)]
             producer_entry: None,
         };
