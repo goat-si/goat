@@ -29,14 +29,14 @@ pub(crate) mod test_hooks {
     type Hook = Box<dyn FnOnce() + Send>;
     static HOOKS: LazyLock<Mutex<HashMap<(PathBuf, &'static str), Hook>>> =
         LazyLock::new(Default::default);
+    fn key(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
     pub fn install(path: &Path, point: &'static str, hook: Hook) {
-        HOOKS
-            .lock()
-            .unwrap()
-            .insert((path.to_path_buf(), point), hook);
+        HOOKS.lock().unwrap().insert((key(path), point), hook);
     }
     pub fn run(path: &Path, point: &'static str) {
-        let hook = HOOKS.lock().unwrap().remove(&(path.to_path_buf(), point));
+        let hook = HOOKS.lock().unwrap().remove(&(key(path), point));
         if let Some(hook) = hook {
             hook();
         }
