@@ -109,6 +109,43 @@ function withoutAdaptation(source: string): string {
           </AudioPreviewUnmountContext>`);
   s = cut(s, '{row.kind === "message" && row.message.role === "user" ? <><UserMessageRow row={row} />{row.showMemoryWork ? <UserMessageTurnMemory row={row} /> : null}</> : null}', '{row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}');
   s = cut(s, '      {row.expanded && row.memoryUserRow ? <UserMessageTurnMemory row={row.memoryUserRow} /> : null}\n', "");
+  // GOAT 2 adaptation: bind useTimelineEndPin to TimelineViewport, guard initialScrollAtEnd with liveFollowEnabled,
+  // and expose data-timeline-ready once LegendList readiness settles.
+  s = cut(
+    s,
+    "  const [timelineViewport, setTimelineViewport] = useState<TimelineViewport | null>(null);",
+    "  const [timelineScrollNode, setTimelineScrollNode] = useState<HTMLElement | null>(null);",
+  );
+  s = cut(
+    s,
+    "    const scrollNode: HTMLElement | null = list?.getScrollableNode() ?? null;\n    registerTimeline?.(scrollNode);",
+    "    const scrollNode: HTMLElement | null = list?.getScrollableNode() ?? null;\n    setTimelineScrollNode(scrollNode);\n    registerTimeline?.(scrollNode);",
+  );
+  s = cut(
+    s,
+    "    viewportRef.current = viewport;\n    setTimelineViewport(viewport);\n",
+    "    viewportRef.current = viewport;\n",
+  );
+  s = cut(
+    s,
+    "      if (viewportRef.current === viewport) viewportRef.current = null;\n      setTimelineViewport((current) => (current === viewport ? null : current));\n",
+    "      if (viewportRef.current === viewport) viewportRef.current = null;\n",
+  );
+  s = cut(
+    s,
+    "    scrollNode: timelineViewport?.scrollNode ?? null,\n    viewport: timelineViewport,\n",
+    "    scrollNode: timelineScrollNode,\n",
+  );
+  s = cut(
+    s,
+    "                liveFollowEnabled &&\n                !findActive &&\n                citationRequest === null &&\n                rememberedPosition?.atEnd !== false",
+    "                !findActive && citationRequest === null && rememberedPosition?.atEnd !== false",
+  );
+  s = cut(
+    s,
+    '              data-workspace-focus-default\n              data-timeline-ready={findListReady ? "true" : undefined}\n',
+    "              data-workspace-focus-default\n",
+  );
   return s;
 }
 

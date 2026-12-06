@@ -15,6 +15,7 @@ use goat2_contracts::{EngineConfig, FollowUpMode, ThreadCreated, ThreadId, Threa
 use goat2_host_assets::assets::AssetService;
 use goat2_host_assets::assets::uploads::{AttachmentUploads, CreateError};
 use goat2_host_store::{LaneAStore, StoreFaults, ThreadStore};
+use goat2_host_testkit as _;
 
 fn created(title: &str) -> ThreadCreated {
     let engine: EngineConfig = serde_json::from_value(serde_json::json!({

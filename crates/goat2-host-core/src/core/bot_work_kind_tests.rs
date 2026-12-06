@@ -133,6 +133,30 @@ fn active(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
     }
 }
 
+/// Waits for a real launched thread's actor to bind its active run in runtime state,
+/// avoiding clobbering `host.inner.runtime` with a synthetic `run_id` that races with
+/// `actor::sync_runtime`.
+async fn wait_for_active_caller(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(rt) = host.runtime_of(thread)
+            && let Some(run_id) = rt.active_run
+        {
+            return Caller {
+                thread_id: thread.clone(),
+                run_id,
+                process_generation: rt.process_generation,
+                kind,
+            };
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for active run on launched thread {thread}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// A registered bot's own session thread, created the way the app creates bots.
 async fn bot_caller(host: &Host, key: &str) -> Caller {
     let reply = host
@@ -361,7 +385,9 @@ async fn thread_launch_records_a_bots_kind_and_refuses_a_persons() {
     );
 
     // A thread a bot launched is bot work: what it launches is classified the same way.
-    let launched = active(&host, &card.id, ThreadKind::User);
+    // Wait for the launched thread's own real active run instead of overwriting runtime with a
+    // synthetic run_id that races with the launched actor's `sync_runtime`.
+    let launched = wait_for_active_caller(&host, &card.id, ThreadKind::User).await;
     let nested = host
         .thread_launch(
             &launched,
