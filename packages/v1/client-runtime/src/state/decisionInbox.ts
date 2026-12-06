@@ -23,7 +23,11 @@ import type { EnvironmentCatalogState } from "./connections.ts";
 import { parseThreadKey, threadKey, threadRefsEqual } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { createEnvironmentThreadDetailAtoms } from "./threadDetail.ts";
-import type { ThreadPendingApproval, ThreadPendingUserInput } from "./threadRequests.ts";
+import type {
+  ThreadPendingApproval,
+  ThreadPendingSecret,
+  ThreadPendingUserInput,
+} from "./threadRequests.ts";
 
 /** Who is asked first, and the names the server resolved; person when the server said nothing. */
 export type DecisionRouting = {
@@ -45,6 +49,8 @@ export type DecisionItem = {
   | { readonly kind: "decision"; readonly decision: DurableDecision }
   /** An approval handoff; its card answers it through the handoff RPCs. */
   | { readonly kind: "handoff"; readonly handoff: Handoff }
+  /** A pending secret request; answered directly through SecretRequestCard without exposing values. */
+  | { readonly kind: "secret"; readonly item: ThreadPendingSecret }
 );
 
 export type DecisionRequestTarget = ScopedThreadRef & {
@@ -125,7 +131,9 @@ export function matchesDecisionRequest(item: DecisionItem, target: DecisionReque
     item.ref.threadId === target.threadId &&
     (item.kind === "handoff"
       ? String(item.handoff.handoffId) === target.requestId
-      : item.kind !== "decision" && item.request.requestId === target.requestId)
+      : item.kind === "secret"
+        ? String(item.item.id) === target.requestId
+        : item.kind !== "decision" && item.request.requestId === target.requestId)
   );
 }
 
@@ -607,12 +615,13 @@ export function createDecisionInboxAtoms(input: {
     }
     // Approvals open beyond what the capped feeds list; each stays docked in its own thread.
     let unlistedApprovals = 0;
+    const seenHandoffIds = new Set<string>();
     for (const [environmentId, known] of get(knownHandoffsAtom)) {
       unlistedApprovals += Math.max(known.open - known.handoffs.length, 0);
       for (const entry of known.handoffs) {
-        items.push(
-          handoffDecision(environmentId, entry.handoff, handoffRouting(environmentId, entry)),
-        );
+        const dec = handoffDecision(environmentId, entry.handoff, handoffRouting(environmentId, entry));
+        seenHandoffIds.add(dec.id);
+        items.push(dec);
       }
     }
     const refs = get(summaryAtom).refs;
@@ -666,6 +675,24 @@ export function createDecisionInboxAtoms(input: {
           routing: pendingRouting.get(id) ?? PERSON,
           request,
         });
+      }
+      for (const secret of pending.secrets ?? []) {
+        const id = pendingKey(ref.environmentId, ref.threadId, String(secret.id));
+        items.push({
+          id,
+          ref,
+          kind: "secret",
+          createdAt: DateTime.formatIso(secret.startedAt ?? secret.updatedAt),
+          routing: pendingRouting.get(id) ?? PERSON,
+          item: secret,
+        });
+      }
+      for (const handoff of pending.handoffs ?? []) {
+        const id = handoffKey(ref.environmentId, handoff.handoffId);
+        if (seenHandoffIds.has(id)) continue;
+        seenHandoffIds.add(id);
+        const routingId = pendingKey(ref.environmentId, ref.threadId, String(handoff.handoffId));
+        items.push(handoffDecision(ref.environmentId, handoff, pendingRouting.get(routingId) ?? PERSON));
       }
     }
     return {

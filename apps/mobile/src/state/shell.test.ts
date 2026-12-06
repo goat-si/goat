@@ -468,7 +468,7 @@ describe("shell L1 hot-shell persistence and focus propagation", () => {
         ThreadId.make("thread-newer"),
         ThreadId.make("thread-older"),
       ]);
-      expect(cachedThreads[0]?.hasActionableProposedPlan).toBe(true);
+      expect(cachedThreads[0]?.hasActionableProposedPlan).toBe(false);
       expect(cachedThreads[0]?.source.latestVisibleMessage?.text).toBe("Needs approval");
 
       // Cursor seeding combines hot-shell snapshot cursors and persisted wire cursor KV.
@@ -835,6 +835,52 @@ describe("shell L1 hot-shell persistence and focus propagation", () => {
       expect(readHotShellSnapshotSync()?.cursors[envA]).toBe("7");
     } finally {
       dispose();
+      registry.dispose();
+    }
+  });
+
+  it("does not mark waiting hot-shell cards as having an actionable proposed plan (U4)", () => {
+    writeHotShellSnapshotSync({
+      schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+      savedAt: 1_700_000_000_000,
+      lastRoute: "Home",
+      activeMachineId: "env-a",
+      machines: [
+        {
+          id: "env-a",
+          name: "Mac Studio",
+          status: "online",
+          route: "direct",
+          waiting: 1,
+          running: 0,
+          unread: 0,
+          lastActivityMs: 1_700_000_000_000,
+          summarySeq: 1,
+        },
+      ],
+      cards: [
+        {
+          environmentId: "env-a",
+          threadId: "thread-waiting-1",
+          projectId: "proj-1",
+          title: "Needs approval",
+          status: "waiting",
+          updatedAtMs: 1_700_000_000_000,
+        },
+      ],
+      pinnedBots: [],
+      inboxCounts: { needsYou: 1, unread: 0, pendingApprovals: 1 },
+      cursors: {},
+      composerDrafts: {},
+      outboxCount: 0,
+    });
+    const registry = AtomRegistry.make();
+    try {
+      refreshHotShellSnapshotAtom(registry);
+      const shells = registry.get(hotShellThreadShellsAtom);
+      expect(shells).toHaveLength(1);
+      expect(shells[0]?.hasActionableProposedPlan).toBe(false);
+    } finally {
       registry.dispose();
     }
   });

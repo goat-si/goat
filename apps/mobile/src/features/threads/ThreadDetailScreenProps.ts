@@ -92,8 +92,17 @@ export interface ThreadDetailScreenProps {
     | null;
   readonly activePendingApproval: PendingApproval | null;
   readonly activePendingApprovals: ReadonlyArray<PendingApproval>;
+  readonly approvalIndex?: number;
+  readonly approvalCount?: number;
+  readonly onSelectPrevApproval?: () => void;
+  readonly onSelectNextApproval?: () => void;
   readonly respondingApprovalId: RuntimeRequestId | null;
   readonly activePendingUserInput: PendingUserInput | null;
+  readonly activePendingUserInputs?: ReadonlyArray<PendingUserInput>;
+  readonly userInputIndex?: number;
+  readonly userInputCount?: number;
+  readonly onSelectPrevUserInput?: () => void;
+  readonly onSelectNextUserInput?: () => void;
   readonly activePendingUserInputDrafts: Record<string, PendingUserInputDraftAnswer>;
   readonly activePendingUserInputAnswers: Record<string, string | ReadonlyArray<string>> | null;
   readonly respondingUserInputId: RuntimeRequestId | null;

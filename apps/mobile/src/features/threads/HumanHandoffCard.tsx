@@ -23,6 +23,7 @@ import {
   AuthSettingsWriteScope,
   COMPUTER_USE_GRANT_HANDOFF_PATH,
   BROWSER_CLAIM_ANSWER_HANDOFF_PATH,
+  PREVIEW_HANDOFF_PATH,
   computerUseGrantLiveUntil,
   isHandoffPending,
   isProviderHandoffPath,
@@ -107,6 +108,10 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
   const isSsh = handoff.target.path.startsWith("ssh.");
   const isComputerUse = handoff.target.path === COMPUTER_USE_GRANT_HANDOFF_PATH;
   const isBrowserClaim = handoff.target.path === BROWSER_CLAIM_ANSWER_HANDOFF_PATH;
+  const isDesktopHandoff =
+    !isComputerUse && handoff.computerUseForeground?.target === "desktop";
+  const isBrowserHandoff =
+    handoff.target.path === PREVIEW_HANDOFF_PATH && !isDesktopHandoff;
   const isAppRequest =
     isComputerUse &&
     handoff.apps !== undefined &&
@@ -259,6 +264,14 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
             {handoffExpiryLabel(handoff.expiresAt)}
           </Text>
         ) : null
+      ) : isDesktopHandoff ? (
+        <Text testID="handoff-target-meta" className="font-sans text-xs text-foreground-muted">
+          {gt("Desktop · {state}", { state: handoffStateLabel(gt, handoff.state) })}
+        </Text>
+      ) : isBrowserHandoff ? (
+        <Text testID="handoff-target-meta" className="font-sans text-xs text-foreground-muted">
+          {gt("Browser · {state}", { state: handoffStateLabel(gt, handoff.state) })}
+        </Text>
       ) : (
         <Text className="font-sans text-xs text-foreground-muted">
           {handoff.kind.replaceAll("_", " ")} · {handoff.state}
@@ -302,12 +315,23 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
             </Text>
           ) : null}
           {human === null ? (
-            <Button
-              tone="primary"
-              label={gt("Review request")}
-              disabled={busy || offline || !canOpen || ((isSsh || isProvider) && !canTarget)}
-              onPress={() => void act("opened")}
-            />
+            <>
+              {isDesktopHandoff ? (
+                <Text className="font-sans text-xs text-foreground-muted">
+                  {gt("Finish this step on the computer running GOAT, then confirm below.")}
+                </Text>
+              ) : isBrowserHandoff ? (
+                <Text className="font-sans text-xs text-foreground-muted">
+                  {gt("Finish this step in the agent's browser tab, then confirm below.")}
+                </Text>
+              ) : null}
+              <Button
+                tone="primary"
+                label={gt("Review request")}
+                disabled={busy || offline || !canOpen || ((isSsh || isProvider) && !canTarget)}
+                onPress={() => void act("opened")}
+              />
+            </>
           ) : (
             <>
               {isProviderSetup ? (

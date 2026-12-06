@@ -25,6 +25,7 @@ import {
   getGoat2OpenRequest,
   type Goat2Wire,
 } from "./threadRegistry.ts";
+import { wireThread } from "./remoteThreadIdentity.ts";
 import { Goat2CommandError, Goat2WireClosedError } from "./wire.ts";
 
 const KNOWN_SECRET_REASONS: ReadonlySet<string> = new Set<SecretRequestFailureReason>([
@@ -151,9 +152,23 @@ export function answerGoat2SecretRequest(
         }),
       );
     }
+    const target = wireThread(input.threadId, wire);
+    const remoteSecretAnswers = (
+      wire as { readonly remoteSecretAnswers?: () => boolean | null }
+    ).remoteSecretAnswers;
+    if (target.machine !== undefined && remoteSecretAnswers?.() !== true) {
+      return yield* Effect.fail(
+        new SecretRequestError({
+          reason: "load_failed",
+          cause: new Error(
+            `Update GOAT 2 on the paired host to answer secret requests on ${target.machine.name || target.machine.nodeId}.`,
+          ),
+        }),
+      );
+    }
     yield* wire.command({
       type: "answer_secret_request",
-      threadId: input.threadId,
+      ...target,
       requestId: input.turnItemId,
       answer: toWireSecretAnswer(input.answer),
     });
@@ -168,6 +183,7 @@ function buildProjectedHandoff(input: {
   readonly state: HandoffState;
   readonly title?: string | undefined;
   readonly reason?: string | undefined;
+  readonly targetKind?: string | undefined;
   readonly expiresAt?: string | undefined;
   readonly createdAt?: string | undefined;
 }): Handoff {
@@ -175,6 +191,10 @@ function buildProjectedHandoff(input: {
   const createdAt = input.createdAt ? DateTime.makeUnsafe(input.createdAt) : now;
   const expiresAt = input.expiresAt ? DateTime.makeUnsafe(input.expiresAt) : null;
   const resolved = input.state !== "pending" && input.state !== "opened";
+  const desktopPurpose =
+    input.targetKind === "desktop"
+      ? (input.reason?.trim() || input.title?.trim() || "Finish a step on this computer")
+      : undefined;
   return Schema.decodeUnknownSync(Handoff)({
     handoffId: TurnItemId.make(input.handoffId),
     kind: "approval",
@@ -195,6 +215,9 @@ function buildProjectedHandoff(input: {
     createdAt,
     ...(resolved ? { resolvedAt: now } : {}),
     actor: { type: "agent", threadId: ThreadId.make(input.threadId) },
+    ...(desktopPurpose !== undefined
+      ? { computerUseForeground: { purpose: desktopPurpose, target: "desktop" as const } }
+      : {}),
   });
 }
 
@@ -206,7 +229,7 @@ export function openGoat2Handoff(
     const hello = yield* wire.hello;
     yield* wire.command({
       type: "handoff_take_over",
-      threadId: input.threadId,
+      ...wireThread(input.threadId, wire),
       requestId: input.handoffId,
     });
     const req = getGoat2OpenRequest(wire, input.threadId, input.handoffId);
@@ -219,6 +242,7 @@ export function openGoat2Handoff(
       state: "opened",
       title,
       reason: req?.context ?? location,
+      targetKind: req?.handoff?.target.kind,
       expiresAt: req?.expiresAt,
       createdAt: req?.openedAt ?? undefined,
     });
@@ -252,13 +276,13 @@ export function respondGoat2Handoff(
     if (input.action === "opened") {
       yield* wire.command({
         type: "handoff_take_over",
-        threadId: input.threadId,
+        ...wireThread(input.threadId, wire),
         requestId: input.handoffId,
       });
     } else {
       yield* wire.command({
         type: "resolve_request",
-        threadId: input.threadId,
+        ...wireThread(input.threadId, wire),
         requestId: input.handoffId,
         outcome: outcomeForHandoffAction(input.action),
       });
@@ -271,6 +295,7 @@ export function respondGoat2Handoff(
       state: input.action,
       title: req?.handoff?.title ?? req?.summary,
       reason: req?.context ?? req?.handoff?.location,
+      targetKind: req?.handoff?.target.kind,
       expiresAt: req?.expiresAt,
       createdAt: req?.openedAt ?? undefined,
     });

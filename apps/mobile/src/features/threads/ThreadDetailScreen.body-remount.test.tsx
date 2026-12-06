@@ -226,6 +226,9 @@ vi.mock("./WorkspaceMutationIdProvider", () => ({
     createElement("div", null, props.children),
 }));
 vi.mock("./PendingApprovalCard", () => ({ PendingApprovalCard: () => null }));
+vi.mock("./PendingRequestPagerBar", () => ({ PendingRequestPagerBar: () => null }));
+vi.mock("./MobileAutomationStrip", () => ({ MobileAutomationStrip: () => null }));
+vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (s: string) => s }));
 vi.mock("./PendingUserInputCard", () => ({ PendingUserInputCard: () => null }));
 vi.mock("./ComposerErrorNotice", () => ({ ComposerErrorNotice: () => null }));
 vi.mock("./LiveThreadWorkspaceBanner", () => ({ LiveThreadWorkspaceBanner: () => null }));

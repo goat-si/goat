@@ -55,6 +55,7 @@ import {
 import { HumanHandoffCard } from "../threads/HumanHandoffCard";
 import { PendingApprovalCard } from "../threads/PendingApprovalCard";
 import { PendingUserInputBody } from "../threads/PendingUserInputBody";
+import { SecretRequestCard } from "../threads/SecretRequestCard";
 import {
   WorkspaceTabHeader,
   WorkspaceTabHeaderButton,
@@ -64,7 +65,7 @@ import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { WorkspaceBotGlyph } from "./WorkspaceBotGlyph";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
 
-type InboxKindFilter = "all" | "approval" | "user_input" | "decision" | "handoff";
+type InboxKindFilter = "all" | "approval" | "user_input" | "decision" | "handoff" | "secret";
 type InboxViewMode = "grouped" | "focus";
 
 export const INLINE_APPROVAL_UNDO_MS = 3_500;
@@ -694,6 +695,11 @@ function FocusedInboxContent(props: {
       label: gt("Handoffs"),
       count: queue.filter((item) => item.kind === "handoff").length,
     },
+    {
+      id: "secret",
+      label: gt("Secrets"),
+      count: queue.filter((item) => item.kind === "secret").length,
+    },
   ];
 
   const currentMatchesFilters =
@@ -717,7 +723,9 @@ function FocusedInboxContent(props: {
         ? (item.request.questions[0]?.question ?? gt("Question waiting"))
         : item.kind === "decision"
           ? item.decision.title
-          : item.handoff.title;
+          : item.kind === "secret"
+            ? item.item.label
+            : item.handoff.title;
 
   const itemKindLabelOf = (item: DecisionItem): string =>
     item.kind === "approval"
@@ -726,7 +734,11 @@ function FocusedInboxContent(props: {
         ? gt("Question")
         : item.kind === "decision"
           ? gt("Decision")
-          : gt("Handoff");
+          : item.kind === "secret"
+            ? gt("Secret")
+            : item.handoff.computerUseForeground?.target === "desktop"
+              ? gt("Desktop handoff")
+              : gt("Handoff");
 
   return (
     <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1">
@@ -1035,6 +1047,11 @@ function FocusedInboxContent(props: {
                       handoff={current.handoff}
                       inherited={false}
                       offline={paused}
+                    />
+                  ) : current.kind === "secret" ? (
+                    <SecretRequestCard
+                      environmentId={current.ref.environmentId}
+                      projectedItem={{ item: current.item, visibility: "local" }}
                     />
                   ) : current.kind === "decision" ? (
                     <View className="gap-2">
@@ -1470,6 +1487,11 @@ function FocusedInboxContent(props: {
                                       </Text>
                                     ) : null}
                                   </View>
+                                ) : item.kind === "secret" ? (
+                                  <SecretRequestCard
+                                    environmentId={item.ref.environmentId}
+                                    projectedItem={{ item: item.item, visibility: "local" }}
+                                  />
                                 ) : (
                                   <HumanHandoffCard
                                     environmentId={item.ref.environmentId}

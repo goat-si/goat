@@ -29,6 +29,7 @@ import { serverEnvironment } from "../../state/server";
 import { useSavedRemoteConnection } from "../../state/use-remote-environment-registry";
 import { PendingApprovalCard } from "../threads/PendingApprovalCard";
 import { HumanHandoffCard } from "../threads/HumanHandoffCard";
+import { SecretRequestCard } from "../threads/SecretRequestCard";
 import { PendingUserInputBody } from "../threads/PendingUserInputBody";
 import { Button } from "../../components/ui/Button";
 import { DecisionDurableCard } from "./DecisionDurableCard";
@@ -249,6 +250,11 @@ function FocusedDecisionsContent(props: {
                   handoff={current.handoff}
                   inherited={false}
                   offline={paused}
+                />
+              ) : current.kind === "secret" ? (
+                <SecretRequestCard
+                  environmentId={current.ref.environmentId}
+                  projectedItem={{ item: current.item, visibility: "local" }}
                 />
               ) : current.kind === "decision" ? (
                 <DecisionDurableCard

@@ -344,6 +344,7 @@ describe("decision inbox", () => {
         ["approval", "approval-one"],
         ["approval", "approval-two"],
         ["user_input", "question"],
+        ["approval", "auth"],
       ]);
       expect(requestOf(value.items[2]!)).toEqual({
         requestId: "question",
@@ -367,7 +368,6 @@ describe("decision inbox", () => {
         h.registry.get(h.details.pendingRequestsAtom(ref(a)))?.userInputs[0],
       );
       h.set(ref(a), [
-        { ...request("auth", "2026-10-13T00:03:00Z"), kind: "auth_refresh" },
         { ...request("tool", "2026-10-13T00:04:00Z"), kind: "dynamic_tool_call" },
       ]);
       expect(h.registry.get(h.inbox.itemsAtom)).toEqual({

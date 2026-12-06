@@ -813,4 +813,38 @@ describe("computer use grant", () => {
     );
     expect(cancelWithoutRespond?.disabled).toBe(true);
   });
+
+  it("distinguishes desktop step-handoffs from browser step-handoffs (U4)", async () => {
+    const baseStep: Handoff = {
+      handoffId: TurnItemId.make("ho-step-1"),
+      kind: "approval",
+      title: "Finish 2FA",
+      reason: "Complete verification",
+      requestedBy: {
+        threadId: ThreadId.make("t-1"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        path: "preview.handoff",
+      },
+      target: {
+        environmentId,
+        path: "preview.handoff",
+      },
+      dedupeKey: "ho-step-1",
+      state: "pending",
+      expiresAt: null,
+      createdAt: DateTime.makeUnsafe("2026-12-06T00:00:00Z"),
+      actor: { type: "agent", threadId: ThreadId.make("t-1") },
+    };
+
+    await render({
+      ...baseStep,
+      computerUseForeground: { purpose: "Complete verification", target: "desktop" },
+    });
+    expect(container.textContent).toContain("Desktop · Pending");
+    expect(container.textContent).toContain("on the computer running GOAT");
+
+    await render(baseStep);
+    expect(container.textContent).toContain("Browser · Pending");
+    expect(container.textContent).toContain("agent's browser tab");
+  });
 });

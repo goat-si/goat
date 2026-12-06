@@ -1250,8 +1250,17 @@ function ThreadRouteContent(
         }
         activePendingApproval={requests.activePendingApproval}
         activePendingApprovals={requests.activePendingApprovals}
+        approvalIndex={requests.approvalIndex}
+        approvalCount={requests.approvalCount}
+        onSelectPrevApproval={requests.onSelectPrevApproval}
+        onSelectNextApproval={requests.onSelectNextApproval}
         respondingApprovalId={requests.respondingApprovalId}
         activePendingUserInput={requests.activePendingUserInput}
+        activePendingUserInputs={requests.activePendingUserInputs}
+        userInputIndex={requests.userInputIndex}
+        userInputCount={requests.userInputCount}
+        onSelectPrevUserInput={requests.onSelectPrevUserInput}
+        onSelectNextUserInput={requests.onSelectNextUserInput}
         activePendingUserInputDrafts={requests.activePendingUserInputDrafts}
         activePendingUserInputAnswers={requests.activePendingUserInputAnswers}
         respondingUserInputId={requests.respondingUserInputId}

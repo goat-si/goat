@@ -192,6 +192,10 @@ export function buildSpecialRequestCard(input: {
   if (req.opened.kind === "handoff") {
     const handoff = req.opened.handoff;
     const handoffId = nonBlank(req.opened.requestId, cardId);
+    const desktopPurpose =
+      handoff?.target.kind === "desktop"
+        ? nonBlank(handoff.location ?? req.opened.context ?? handoff.title, "Finish a step on this computer")
+        : undefined;
     const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
       ...base,
       type: "human_handoff",
@@ -215,6 +219,9 @@ export function buildSpecialRequestCard(input: {
         createdAt: req.createdAt,
         ...(req.resolvedAt !== null ? { resolvedAt: req.resolvedAt } : {}),
         actor: { type: "agent" as const, threadId: ThreadId.make(threadId) },
+        ...(desktopPurpose !== undefined
+          ? { computerUseForeground: { purpose: desktopPurpose, target: "desktop" as const } }
+          : {}),
       },
     });
     return Option.isSome(decoded) ? decoded.value : null;

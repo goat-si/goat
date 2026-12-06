@@ -125,6 +125,9 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentScopeDenied } from "../../state/session";
 import { PendingApprovalCard } from "./PendingApprovalCard";
+import { PendingRequestPagerBar } from "./PendingRequestPagerBar";
+import { MobileAutomationStrip } from "./MobileAutomationStrip";
+import { useSafeGT } from "../../i18n/safeGT";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { LiveThreadWorkspaceBanner } from "./LiveThreadWorkspaceBanner";
 import { ComposerFeedback } from "./ComposerFeedback";
@@ -244,6 +247,7 @@ function ThreadDetailBody(
     >;
   },
 ) {
+  const gt = useSafeGT();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const offlineSnapshotAge = useOfflineSnapshotAge(
     props.environmentId,
@@ -1385,6 +1389,11 @@ function ThreadDetailBody(
                 : "absolute inset-0 bg-screen"
             }
           />
+          <MobileAutomationStrip
+            environmentId={props.environmentId}
+            feed={props.selectedThreadFeed}
+            topInset={props.usesAutomaticContentInsets ? navigationHeaderHeight : 0}
+          />
           <RenderErrorBoundary
             key={props.bodyMountKey}
             resetKeys={[props.threadCwd]}
@@ -1693,42 +1702,64 @@ function ThreadDetailBody(
                       exiting={FadeOut.duration(140)}
                     >
                       {props.activePendingApproval ? (
-                        <PendingApprovalCard
-                          key={props.activePendingApproval.requestId}
-                          maxHeightStyle={approvalHeightStyle}
-                          canOperateThread={props.canOperateThread}
-                          approval={props.activePendingApproval}
-                          respondingApprovalId={props.respondingApprovalId}
-                          onRespond={props.onRespondToApproval}
-                        />
+                        <View className="gap-2">
+                          <PendingRequestPagerBar
+                            index={props.approvalIndex ?? 0}
+                            count={props.approvalCount ?? props.activePendingApprovals.length}
+                            label={gt("Pending approvals")}
+                            onPrev={props.onSelectPrevApproval}
+                            onNext={props.onSelectNextApproval}
+                            testIDPrefix="thread-approval-pager"
+                          />
+                          <PendingApprovalCard
+                            maxHeightStyle={approvalHeightStyle}
+                            canOperateThread={props.canOperateThread}
+                            approval={props.activePendingApproval}
+                            respondingApprovalId={props.respondingApprovalId}
+                            onRespond={props.onRespondToApproval}
+                          />
+                        </View>
                       ) : null}
                       {props.activePendingUserInput ? (
-                        <PendingUserInputCard
-                          environmentId={props.environmentId}
-                          threadId={props.selectedThread.id}
-                          workspaceRoot={props.threadCwd}
-                          canOperateThread={props.canOperateThread}
-                          pendingUserInput={props.activePendingUserInput}
-                          maxHeight={pendingUserInputMaxHeight}
-                          collapsed={userInputCollapsed}
-                          onToggleCollapsed={handleToggleUserInputCollapsed}
-                          onStopThread={handleStopThread}
-                          cardProgress={userInputCardProgress}
-                          cardCoverage={userInputCardCoverage}
-                          onLayout={
-                            Platform.OS === "ios"
-                              ? (event) => userInputCardTop.set(event.nativeEvent.layout.y)
-                              : undefined
-                          }
-                          onInputFocusChange={handleOwnedInputFocusChange}
-                          drafts={props.activePendingUserInputDrafts}
-                          answers={props.activePendingUserInputAnswers}
-                          respondingUserInputId={props.respondingUserInputId}
-                          onSelectOption={props.onSelectUserInputOption}
-                          onChangeCustomAnswer={props.onChangeUserInputCustomAnswer}
-                          onSubmit={props.onSubmitUserInput}
-                          onDismiss={props.onDismissUserInput}
-                        />
+                        <View className="gap-2">
+                          <PendingRequestPagerBar
+                            index={props.userInputIndex ?? 0}
+                            count={
+                              props.userInputCount ??
+                              (props.activePendingUserInputs?.length ?? 1)
+                            }
+                            label={gt("Pending questions")}
+                            onPrev={props.onSelectPrevUserInput}
+                            onNext={props.onSelectNextUserInput}
+                            testIDPrefix="thread-user-input-pager"
+                          />
+                          <PendingUserInputCard
+                            environmentId={props.environmentId}
+                            threadId={props.selectedThread.id}
+                            workspaceRoot={props.threadCwd}
+                            canOperateThread={props.canOperateThread}
+                            pendingUserInput={props.activePendingUserInput}
+                            maxHeight={pendingUserInputMaxHeight}
+                            collapsed={userInputCollapsed}
+                            onToggleCollapsed={handleToggleUserInputCollapsed}
+                            onStopThread={handleStopThread}
+                            cardProgress={userInputCardProgress}
+                            cardCoverage={userInputCardCoverage}
+                            onLayout={
+                              Platform.OS === "ios"
+                                ? (event) => userInputCardTop.set(event.nativeEvent.layout.y)
+                                : undefined
+                            }
+                            onInputFocusChange={handleOwnedInputFocusChange}
+                            drafts={props.activePendingUserInputDrafts}
+                            answers={props.activePendingUserInputAnswers}
+                            respondingUserInputId={props.respondingUserInputId}
+                            onSelectOption={props.onSelectUserInputOption}
+                            onChangeCustomAnswer={props.onChangeUserInputCustomAnswer}
+                            onSubmit={props.onSubmitUserInput}
+                            onDismiss={props.onDismissUserInput}
+                          />
+                        </View>
                       ) : null}
                     </Animated.View>
                   ) : null}

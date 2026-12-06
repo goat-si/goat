@@ -1,15 +1,18 @@
-import type {
-  EnvironmentId,
-  ScopedThreadRef,
-  ThreadId,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2RuntimeRequest,
-  OrchestrationV2UserInputQuestion,
-  ProviderApprovalFullAccessOverride,
-  ProviderApprovalOption,
-  ProviderApprovalDecision,
-  ProviderRequestKind,
-  RuntimeRequestId,
+import {
+  isHandoffPending,
+  type EnvironmentId,
+  type Handoff,
+  type ScopedThreadRef,
+  type ThreadId,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2TurnItem,
+  type OrchestrationV2UserInputQuestion,
+  type ProviderApprovalFullAccessOverride,
+  type ProviderApprovalOption,
+  type ProviderApprovalDecision,
+  type ProviderRequestKind,
+  type RuntimeRequestId,
 } from "@goat/contracts";
 import { Atom } from "effect/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
@@ -305,9 +308,16 @@ export interface ThreadPendingUserInput {
   readonly dismissible: boolean;
 }
 
+export type ThreadPendingSecret = Extract<
+  OrchestrationV2TurnItem,
+  { readonly type: "secret_request" }
+>;
+
 export interface PendingThreadRequests {
   readonly approvals: ReadonlyArray<ThreadPendingApproval>;
   readonly userInputs: ReadonlyArray<ThreadPendingUserInput>;
+  readonly secrets?: ReadonlyArray<ThreadPendingSecret>;
+  readonly handoffs?: ReadonlyArray<Handoff>;
 }
 
 export function seedUserInputDraftAnswers<Draft extends { readonly customAnswer?: string }>(
@@ -455,6 +465,10 @@ export function derivePendingThreadRequests(
 ): PendingThreadRequests {
   const approvals: ThreadPendingApproval[] = [];
   const userInputs: ThreadPendingUserInput[] = [];
+  const secrets: ThreadPendingSecret[] = [];
+  const handoffs: Handoff[] = [];
+  const seenSecretIds = new Set<string>();
+  const seenHandoffIds = new Set<string>();
 
   for (const request of projection.runtimeRequests) {
     if (request.status !== "pending") continue;
@@ -481,20 +495,61 @@ export function derivePendingThreadRequests(
       continue;
     }
 
-    if (request.kind === "auth_refresh" || request.kind === "dynamic_tool_call") continue;
+    if (request.kind === "dynamic_tool_call") continue;
+
+    const secretItem = projection.turnItems.findLast(
+      (candidate): candidate is ThreadPendingSecret =>
+        candidate.type === "secret_request" &&
+        candidate.secretStatus === "pending" &&
+        (String(candidate.id) === String(request.id) ||
+          String(candidate.id) === String(request.nodeId)),
+    );
+    if (secretItem !== undefined) {
+      if (!seenSecretIds.has(String(secretItem.id))) {
+        seenSecretIds.add(String(secretItem.id));
+        secrets.push(secretItem);
+      }
+      continue;
+    }
+
+    const handoffItem = projection.turnItems.findLast(
+      (candidate) =>
+        candidate.type === "human_handoff" &&
+        isHandoffPending(candidate.handoff.state) &&
+        (String(candidate.handoff.handoffId) === String(request.id) ||
+          String(candidate.id) === String(request.id) ||
+          String(candidate.id) === String(request.nodeId)),
+    );
+    if (handoffItem !== undefined && handoffItem.type === "human_handoff") {
+      if (!seenHandoffIds.has(String(handoffItem.handoff.handoffId))) {
+        seenHandoffIds.add(String(handoffItem.handoff.handoffId));
+        handoffs.push(handoffItem.handoff);
+      }
+      continue;
+    }
+
     const item = projection.turnItems.findLast(
       (candidate) => candidate.type === "approval_request" && candidate.requestId === request.id,
     );
+    const isAuthRefresh = request.kind === "auth_refresh";
     approvals.push({
       requestId: request.id,
-      requestKind: request.kind,
+      requestKind: isAuthRefresh ? "permission" : request.kind,
       createdAt: DateTime.formatIso(request.createdAt),
-      ...(item?.type === "approval_request" && item.prompt ? { detail: item.prompt } : {}),
+      ...(item?.type === "approval_request" && item.prompt
+        ? { detail: item.prompt }
+        : isAuthRefresh
+          ? { detail: "Sign in required" }
+          : {}),
       ...(item?.type === "approval_request" && item.reason ? { reason: item.reason } : {}),
       ...(item?.type === "approval_request" && item.fullAccessOverride
         ? { fullAccessOverride: item.fullAccessOverride }
         : {}),
-      ...(item?.type === "approval_request" && item.appName ? { appName: item.appName } : {}),
+      ...(item?.type === "approval_request" && item.appName
+        ? { appName: item.appName }
+        : isAuthRefresh
+          ? { appName: "Sign in" }
+          : {}),
       ...(item?.type === "approval_request" && item.options !== undefined
         ? { options: item.options }
         : {}),
@@ -505,7 +560,28 @@ export function derivePendingThreadRequests(
     });
   }
 
-  return { approvals, userInputs };
+  for (const candidate of projection.turnItems) {
+    if (candidate.type === "secret_request" && candidate.secretStatus === "pending") {
+      if (!seenSecretIds.has(String(candidate.id))) {
+        seenSecretIds.add(String(candidate.id));
+        secrets.push(candidate);
+      }
+    } else if (
+      candidate.type === "human_handoff" &&
+      isHandoffPending(candidate.handoff.state) &&
+      !seenHandoffIds.has(String(candidate.handoff.handoffId))
+    ) {
+      seenHandoffIds.add(String(candidate.handoff.handoffId));
+      handoffs.push(candidate.handoff);
+    }
+  }
+
+  return {
+    approvals,
+    userInputs,
+    ...(secrets.length > 0 ? { secrets } : {}),
+    ...(handoffs.length > 0 ? { handoffs } : {}),
+  };
 }
 
 export function createQuestionHistoryProjector<

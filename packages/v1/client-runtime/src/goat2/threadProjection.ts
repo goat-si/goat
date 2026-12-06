@@ -1549,7 +1549,7 @@ export function projectGoat2Thread(
       if (specialCard !== null) projectedItems.push({ item: specialCard, synthetic: true });
       continue;
     }
-    if (req.status === "pending" && kind !== "auth_refresh") {
+    if (req.status === "pending") {
       const expected = kind === "user_input" ? "user_input_request" : "approval_request";
       if (requestCards.get(req.opened.requestId) !== expected) {
         let card: OrchestrationV2TurnItem | null = null;
@@ -1563,6 +1563,7 @@ export function projectGoat2Thread(
           const base = makeBaseItem(cardId, threadId, optNull(req.opened.runId), maxOrdinal, "waiting", req.createdAt, null, req.createdAt, optNull(req.opened.summary));
           const isDecision = req.opened.kind === "decision";
           const isResend = req.opened.kind === "resend";
+          const isSignin = kind === "auth_refresh";
           const resendQuestion =
             req.opened.context && req.opened.context.trim().length > 0 && req.opened.context.trim() !== req.opened.summary.trim()
               ? `${req.opened.summary}\n\n${req.opened.context}`
@@ -1593,7 +1594,15 @@ export function projectGoat2Thread(
                     ? [{ id: "response", header: nonBlank(req.opened.summary, "Question"), question: nonBlank(req.opened.context ?? req.opened.summary, "Please choose an option"), options: req.opened.options.map((o, idx) => { const l = nonBlank(o.label, o.id || `Option ${idx + 1}`); return { label: l, description: nonBlank(o.consequence, l), value: o.id }; }) }]
                     : [{ id: "response", header: nonBlank(req.opened.summary, "Question"), question: nonBlank(req.opened.context ?? req.opened.summary, "Please respond"), options: [], allowCustomAnswer: true }],
               }
-            : compact({ ...base, type: "approval_request", requestId: nonBlank(req.opened.requestId, cardId), requestKind: clampReqKind(kind), prompt: req.opened.summary, reason: req.opened.context });
+            : compact({
+                ...base,
+                type: "approval_request",
+                requestId: nonBlank(req.opened.requestId, cardId),
+                requestKind: clampReqKind(kind),
+                ...(isSignin ? { appName: "Sign in" } : {}),
+                prompt: isSignin ? nonBlank(req.opened.summary, "Sign in required") : req.opened.summary,
+                reason: req.opened.context,
+              });
           const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(raw);
           if (Option.isSome(decoded)) card = decoded.value;
         }
