@@ -26,14 +26,14 @@ Common patterns for `goat_screen_run` cells against `screen.app()` and `screen.t
 
 ## Chat apps
 
-- Observe the message field's accessibility id (for example `await app.observe({ query: { role: "AXTextArea" } })`), then type with `await app.type(text, { id })` because element numbers shift as messages arrive and the field's name changes as you type.
-- Verify the draft and recipient. Only after the person confirms sending, pass `{ send: true }` on the final send action: `await app.press("Enter", { id }, { send: true })` (never pass `{ send: true }` on draft typing or search `Enter`).
-- If the outcome is `unverifiable`, observe the chat before sending again. In KakaoTalk, open a chat with `await app.click(n, { count: 2 })` and remember opening it marks messages read for the sender.
+- Observe the message field's accessibility id (for example `await app.observe({ query: { role: "text" } })` or `{ role: "AXTextArea" }` on macOS), then type with `await app.type(text, { id })` because element numbers shift as messages arrive and the field's name changes as you type.
+- Verify the draft and recipient via readback (`app.observe()` or `app.screenshot()`). Only after the person confirms sending, pass `{ send: true }` on the final send action: `await app.press("Enter", { id }, { send: true })` (never pass `{ send: true }` on draft typing or search `Enter`).
+- `verdict: "unverifiable"` is never confirmation that a send landed: observe the chat to verify the composer cleared and the new message appeared before claiming success, and never resend blindly. See `references/playbooks/chat-messaging.md`.
 
 ## Waiting and verification
 
 - Prefer `waitFor` over sleep loops:
-  - Apps: `await app.waitFor({ role: "AXStaticText", value: "Ready" })`, `await app.waitFor({ value: "702" })`, `await app.waitFor({ name, value })`, `await app.waitFor({ window: "hidden" })`, or `await app.waitFor({ window: "gone" })`; inspect `met`.
+  - Apps: `await app.waitFor({ value: "702" })`, `await app.waitFor({ name, value })`, `await app.waitFor({ role, value: "Ready" })`, `await app.waitFor({ window: "hidden" })`, or `await app.waitFor({ window: "gone" })`; inspect `met`.
   - Disappearing app elements: `await app.waitFor({ gone: true, name: "Loading" })` takes `role` and `name` only and is `met` only when a complete check finds no match; otherwise `reason` is `still_present` or `incomplete_read` (always on Windows).
   - Tabs: `await tab.waitFor({ text, url, load, download, target, role, name, enabled, checked, selected, state }, { timeoutMs })`.
 - `await target.verify(condition)` runs a short settle check (`60 ms` for apps, `250 ms` for tabs).
@@ -51,11 +51,12 @@ Common patterns for `goat_screen_run` cells against `screen.app()` and `screen.t
 - GOAT preflights the group and dispatches individual driver calls in order. Read every result; with strict input guards on, later group members stop after a failure.
 - Await sequentially (for example in a `for` loop) only when a later step depends on an earlier step's result.
 
-## Modifiers, held keys, and text selection
+## Modifiers, held keys, foreground, and text selection
 
-- App and tab clicks accept `{ modifiers: ["cmd", "shift", "alt", "ctrl"] }` and `{ count: 1 | 2 | 3 }`; app clicks also accept `{ action }` advertised by the latest observation.
+- App and tab clicks accept `{ modifiers: ["cmd", "shift", "alt", "ctrl"] }` (`cmd`/`alt` on macOS; `ctrl`/`alt` on Windows & Linux) and `{ count: 1 | 2 | 3 }`; app clicks also accept `{ action }` advertised by the latest observation.
 - App `press(key, target, { holdMs })` accepts `0..30000` ms when supported by the driver; tabs refuse `holdMs` unsent.
-- Use `selectText(target, text, { occurrence, prefix, suffix, selection: "text" | "cursor_before" | "cursor_after" })` or `app.type(text, target, { replace: true })` / `setValue(target, value)` for targeted edits.
+- When background input does not land or returns a Tier 2 refusal (`background_unavailable`, `window_not_key`), use `await app.bringToFront()` / `delivery_mode: "foreground"` (releasing with `await app.endForeground()`), requesting `foreground: true` via `computer_use.request` when strict guards require approval.
+- Use `selectText(target, text, { occurrence, prefix, suffix, selection: "text" | "cursor_before" | "cursor_after" })` (macOS) or `app.type(text, target, { replace: true })` / `setValue(target, value)` for targeted edits.
 
 ## Agent cursor controls (`screen.cursor`)
 

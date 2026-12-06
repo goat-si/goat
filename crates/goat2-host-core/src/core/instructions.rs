@@ -25,7 +25,9 @@ use goat2_contracts::{
     QueuedInput, ThreadId,
 };
 
-use crate::skills::builtin::{COMPUTER_USE_SKILL_CORE, SCREEN_CODE_SKILL_CORE, browser_skill_core};
+use crate::skills::builtin::{
+    SCREEN_CODE_SKILL_CORE, browser_skill_core, computer_use_skill_core_for_current_os,
+};
 
 /// v1 GOAT_DEVELOPMENT_INSTRUCTIONS, verbatim: the completion contract every agent gets, with or
 /// without GOAT's tools.
@@ -863,7 +865,7 @@ fn runtime_info_text_with_paths(
     let screen_listed = ctx.has_goat_tools && listed("screen.run");
     if screen_listed && ctx.computer_use {
         out.push_str("\n\n");
-        out.push_str(COMPUTER_USE_SKILL_CORE);
+        out.push_str(&computer_use_skill_core_for_current_os());
         if let Some(clean_path) = compressed_paths.get("computer-use")
             && !clean_path.is_empty()
         {
@@ -2375,5 +2377,50 @@ mod tests {
         assert!(bot.contains("`target.host`"));
         assert!(bot.contains("`continueFrom`"));
         assert!(bot.contains("`worktree.status`"));
+    }
+
+    #[test]
+    fn instructions_computer_use_l0_block_fits_1200_bytes_and_carries_os_and_refusal_policy() {
+        let ctx = SessionInstructionsContext {
+            has_goat_tools: true,
+            harness: "Codex".into(),
+            screen_code: true,
+            computer_use: true,
+            computer_use_skill_path: Some(PathBuf::from(
+                "/data/builtin-skills/computer-use/SKILL.md",
+            )),
+            ..Default::default()
+        };
+        let composed = compose_session_instructions(&ctx, crate::mcp::listed);
+        let start = composed
+            .find("<computer_use>")
+            .expect("composed instructions contain <computer_use>");
+        let end = composed[start..]
+            .find("</computer_use>")
+            .map(|rel| start + rel + "</computer_use>".len())
+            .expect("composed instructions close </computer_use>");
+        let l0_block = &composed[start..end];
+        assert!(
+            l0_block.len() <= 1_200,
+            "resident L0 <computer_use> block exceeded 1,200 B cap: {} B\n{l0_block}",
+            l0_block.len()
+        );
+        assert!(l0_block.contains("Tier 1 Hard-Block"));
+        assert!(l0_block.contains("Tier 2"));
+        assert!(l0_block.contains("DO NOT STOP"));
+        assert!(l0_block.contains("RefusedResult"));
+        assert!(l0_block.contains("verdict: \"unverifiable\""));
+        assert!(l0_block.contains("NEVER confirmation"));
+        assert!(
+            !l0_block.contains("System Settings"),
+            "L0 <computer_use> must never recommend excluded app System Settings"
+        );
+        #[cfg(not(target_os = "macos"))]
+        for macos_only in ["Finder", "TextEdit", "Preview", "AXTextArea", "cmd+"] {
+            assert!(
+                !l0_block.contains(macos_only),
+                "non-macOS L0 <computer_use> leaked macOS-only token `{macos_only}`"
+            );
+        }
     }
 }

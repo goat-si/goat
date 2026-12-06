@@ -4,13 +4,41 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 
 ## Native apps vs browser windows and dialogs
 
-- Use `screen.app({ bundle_id, window_id })` for native desktop applications and for a browser's own native OS chrome or dialogs (such as macOS permission prompts, native save/print sheets, or profile pickers).
-- Never bind a browser with `screen.app()` to load web pages, type into the address bar, enter Korean/CJK web text, or click page elements: background accessibility input can drop IME composition and the Return that loads an address, and GOAT refuses web content/address-bar targets with `browser_surface_required`. Use `screen.tab()` or `screen.openTab({ url })` for web pages in Safari, Google Chrome, Brave Browser, Microsoft Edge, Arc, Firefox, or Chromium.
+- Use `screen.app({ bundle_id, window_id })` (or `{ name, window_id }`) for native desktop applications and for a browser's own native OS chrome or dialogs (such as permission prompts, native save/print sheets, or profile pickers).
+- Never bind a browser with `screen.app()` to load web pages, type into the address bar, enter Korean/CJK web text, or click page elements: background accessibility input can drop IME composition and the Return that loads an address, and GOAT refuses web content/address-bar targets with `browser_surface_required`. Use `screen.tab()` or `screen.openTab({ url })` for web pages in Chrome, Edge, Brave, Firefox, Chromium, Arc, or Safari.
 - Bound app targets expose `app.note` when the host attaches a per-app runtime note. Always inspect `app.note` and `app.observe()` before acting.
+
+## Excluded apps and protected surfaces (Tier 1 Hard-Block)
+
+- Never attempt to bind or control excluded apps: OS settings/security panels, credential stores and password managers (1Password, Bitwarden, KeePassXC, LastPass, Dashlane, NordPass, Proton Pass, Keychain Access, Passwords), authentication/lock-screen agents, or GOAT itself. Requests targeting excluded apps are always refused (`app_excluded` / `permission_denied`); ask the person to perform those actions directly.
+
+## L3 App-class playbooks
+
+- `references/playbooks/large-native-trees.md`: `depth`, `within`, `after`, `query`, and `interactiveOnly` slicing for dense trees.
+- `references/playbooks/electron-webview.md`: 0-char readback, embedded WebArea trees, click-focus, and readback verification.
+- `references/playbooks/chat-messaging.md`: composer `{ id }` addressing, no-auto-send safety, CJK/IME readback, and confirmation.
+- `references/playbooks/xpc-sheets-dialogs.md`: modal sheets, Open/Save panels, scratch cleanup vs guarded Save/Delete.
+<!-- os:macos:start -->
+- `references/playbooks/multi-window-appkit.md`: KakaoTalk and multi-window macOS AppKit focus handoff and Window menu patterns.
+<!-- os:macos:end -->
 
 ## Per-app runtime notes
 
-### KakaoTalk (`com.kakao.kakaotalkmac`)
+### Slack, Discord, Messages, and other chat apps
+
+- Always find and address the message composer by its accessibility `{ id }` (not by transient element number or changing accessible name).
+- Draft with `await app.type(text, { id })` (never embed `\n`), verify the target channel or DM recipient and exact draft text via readback (`app.observe()` or `app.screenshot()`), and ask the person before sending.
+- Pass `{ send: true }` only on the final send action (`await app.press("Enter", { id }, { send: true })` or clicking Send with `{ send: true }`), never on draft typing or search `Enter`.
+- Observe after sending to confirm delivery; `verdict: "unverifiable"` is never confirmation that a message landed — observe first and never resend blindly.
+
+### Terminal and IDEs
+
+- Prefer direct workspace, file, and shell tools over GUI automation when available.
+- When operating a terminal or IDE window via `screen.app()`, confirm the active tab, workspace, and focused editor/pane via `app.observe()` before sending shortcuts or text.
+- Never paste from the person's system clipboard unless the current cell copied that content itself.
+<!-- os:macos:start -->
+
+### KakaoTalk (`com.kakao.kakaotalkmac`, macOS)
 
 - Open a chat by double-clicking its row in the chat list by number or handle: `await app.click(row, { count: 2 })`, then observe that the chat window opened (`windows.opened`, `otherWindows`, or `windowsOpened`) and bind it before continuing. Enter is refused here except as a requested send, and point clicks are refused, so neither opens a chat.
 - Opening a chat marks its messages read for the sender. When only reading, inspect the chat list previews and do not open the chat.
@@ -19,64 +47,82 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 - Sending goes to other people: confirm both recipient and exact text with the person first, then use `await app.press("Enter", { id }, { send: true })` only when the person asked to send that message to that chat.
 - After sending, observe the chat and confirm the field is empty and the newest bubble contains the exact text before claiming success. If unconfirmed, say so and never send again.
 
-### Finder (`com.apple.finder`) and Go to Folder sheets
+### Finder (`com.apple.finder`, macOS) and Go to Folder sheets
 
 - Finder list rows whose only advertised action is `AXOpen` ignore a plain click; open them with `await app.click(n, { action: "open" })`. Use arrow keys to move selection after selecting one item.
 - If opening a folder fails or returns an AX action error (such as `CannotComplete`), read the window title to check whether navigation already succeeded before retrying; never resend blindly.
 - For Go to Folder sheets (`cmd+shift+g`) and file sheets, inspect the observation's `scope` (for example `sheet ... of window ...`), verify the typed path in the sheet field before confirming, and observe the resulting folder title afterward.
 
-### Slack, Discord, Messages, and other chat apps
+### TextEdit (`com.apple.textedit`, macOS)
 
-- Always find and address the message composer by its accessibility `{ id }` (not by transient element number or changing accessible name).
-- Draft with `await app.type(text, { id })`, verify the target channel or DM recipient and exact draft text, and ask the person before sending.
-- Pass `{ send: true }` only on the final send action (`await app.press("Enter", { id }, { send: true })` or clicking Send with `{ send: true }`), never on draft typing or search `Enter`.
-- Observe after sending to confirm delivery; if `unverifiable`, observe first and never resend blindly.
+- A new document may save to iCloud as soon as it exists. Close a scratch document you opened with `await app.press("cmd+w")`, click the save sheet Delete button (`{ id: "DontSaveButton" }`), and verify the folder state.
 
-### TextEdit (`com.apple.textedit`)
-
-- A new document may save to iCloud as soon as it exists. Close a document you opened with `await app.press("cmd+w")`, click the save sheet Delete button (`{ id: "DontSaveButton" }`), and verify the folder state.
-
-### Preview (`com.apple.preview`)
+### Preview (`com.apple.preview`, macOS)
 
 - Zoom shortcuts work in the background: `cmd+=`, `cmd+-`, and `await app.press("cmd+9")` to fit.
 - PDF text is drawn rather than exposed in the accessibility tree; use `await app.screenshot()` to read it.
+<!-- os:macos:end -->
+<!-- os:windows:start -->
 
-### System Settings (`com.apple.systempreferences`)
+### File Explorer (`explorer.exe`, Windows)
 
-- Click a sidebar row to open its pane; `await app.press("cmd+[")` navigates back.
-- Panes load lazily: wait for a control of the new pane (for example `await app.waitFor({ name: "Software Update" })`) before acting.
-- Never change privacy, security, permission, or account switches unless the person explicitly asked for that exact change.
+- Use `ctrl+l` to focus the location bar and double-click or press `Enter` on a selected row to open folders.
+- Read the window title after navigation to verify the folder changed before retrying. Never attempt elevated/UAC operations.
 
-### Terminal and IDEs
+### Notepad and native editors (Windows)
 
-- Prefer direct workspace and shell tools over GUI automation when available.
-- When operating a terminal or IDE window via `screen.app()`, confirm the active tab, workspace, and focused editor/pane via `app.observe()` before sending shortcuts or text.
-- Never paste from the person's system clipboard (`cmd+v`) unless the current cell copied that content itself.
+- Use `ctrl+s`, `ctrl+a`, `ctrl+w` (never `cmd`).
+- Windows background typing can ignore the caret or selection: always call `await app.observe()` after `type` or `setValue` to verify the field value actually changed.
+<!-- os:windows:end -->
+<!-- os:linux:start -->
+
+### Files / Nautilus / Dolphin (Linux)
+
+- Use `ctrl+l` to focus the path bar and read the window title after navigation to confirm the directory changed.
+- When a window is listed under an interpreter process, bind it explicitly via `window_id` from `await screen.discover()`.
+
+### Native editors (Linux)
+
+- Use `ctrl+s`, `ctrl+a`, `ctrl+w` (never `cmd`). Always observe the field value after typing, and if Wayland returns `background_unavailable`, adapt with foreground delivery when permitted.
+<!-- os:linux:end -->
 
 ## Platform runtime behavior
+<!-- os:macos:start -->
 
 ### macOS
 
-- Accessibility and Screen Recording must be granted by the person at the Mac; if a `permission_denied` refusal shows one missing, name the missing permission and stop (AppleScript or shell commands are no substitute).
-- Only the person can answer a macOS Automation prompt (`automation_not_allowed` or `automation_pending`); tell the person which app requested access, wait until they allow it, and observe before retrying.
+- Modifiers: `cmd` / `command` is Command and `alt` / `option` is Option.
+- Tier 1 permissions: Accessibility and Screen Recording must be granted by the person at the Mac; if `accessibility_denied`, `screen_recording_denied`, or `permission_denied` occurs, name the missing permission and stop (AppleScript or shell commands are no substitute).
+- Only the person can answer a macOS Automation prompt (`automation_denied`, `automation_not_allowed`, or `automation_pending`); tell the person which app requested access, wait until they allow it, and observe before retrying.
 - Minimized windows and windows on another Space may be unavailable or stale (Chromium windows on another Space show old trees and pixels until shown); call `screen.discover()` to check `window_id` and ask before moving windows.
-- `cmd` / `command` is Command and `alt` / `option` is Option. Quit apps you launched normally via `app.menu(...)` or `cmd+q` before asking for help with an unresponsive app.
+- Quit apps you launched normally via `app.menu(...)` or `cmd+q` before asking for help with an unresponsive app.
+<!-- os:macos:end -->
+<!-- os:windows:start -->
 
 ### Windows
 
-- Computer use requires a signed-in interactive desktop session; Session 0 (over SSH or a service), elevated (Administrator) windows, UAC prompts, and the secure desktop are unavailable. Ask the person to handle them and never attempt to elevate.
+- Modifiers: `ctrl` is Control and `alt` is Alt (never send `cmd` or `option`).
+- Accessibility tree & coordinates: Windows uses UI Automation (UIA). Pixel clicks are supported only via screenshot `[x, y]` whose window position was proven by the driver; moving, resizing, or DPI-rescaling a window invalidates screenshot coordinates (`stale_basis` / `stale_reference` — take a fresh `app.screenshot()` and re-observe).
+- Tier 1 boundaries: computer use requires a signed-in interactive desktop session; Session 0 (over SSH or a service), elevated (Administrator) windows, UAC prompts, UIPI boundaries, and the secure desktop are unavailable. Stop and ask the person to handle them; never attempt to elevate.
 - Background typing can ignore the caret or selection, so always observe the field's value after typing.
 - `app.waitFor({ gone: true, ... })` always returns `incomplete_read` on Windows; inspect a fresh `app.observe()` instead.
+<!-- os:windows:end -->
+<!-- os:linux:start -->
 
-### Linux
+### Linux (X11 and Wayland)
 
-- X11 sessions work best; on Wayland the person may need to approve screen capture and input through the desktop portal.
-- Without AT-SPI, the accessibility tree is unavailable and only screenshots, pointer, and keyboard actions can run. Report missing permissions or portal denials instead of trying to bypass them.
+- Modifiers: `ctrl` is Control and `alt` is Alt (never send `cmd` or `option`).
+- X11 vs Wayland: X11 sessions support direct capture and input cleanly. On Wayland, the person must approve screen capture and input through the desktop portal (`xdg-desktop-portal` ScreenCast / RemoteDesktop — Tier 1 hard-block); report missing portal consent and never try to bypass it.
+- AT-SPI2 availability: without AT-SPI, the accessibility tree is unavailable and only screenshots, pointer clicks (`[x, y]` from a fresh screenshot with proven window geometry), and keyboard actions can run.
+- `background_unavailable`: when a Linux compositor/toolkit refuses background delivery, treat it as a Tier 2 operational refusal — do not stop; adapt using foreground delivery (`app.bringToFront()` / `delivery_mode: "foreground"`, releasing with `app.endForeground()`) when permitted, or request `foreground: true` via `computer_use.request` if strict guards require it.
+<!-- os:linux:end -->
 
-## Background delivery, strict input guards, and safety
+## Background delivery, 2-tier refusals, and safety
 
-- Keep background delivery by default: elements, keys, and point clicks all work in the background without stealing the person's cursor or focus.
-- GOAT's own input guards (chat sends without `{ send: true }`, chat point clicks, paste, table name cells, off-window clicks, approved-app lists, pointer lock, and foreground ordering) refuse only when the person turns on strict input guards in Settings > Computer use; OS and driver refusals always come back.
+- Keep background delivery by default: elements, keys, and point clicks work in the background without stealing the person's cursor or focus when the OS/toolkit supports it.
+- **2-Tier Refusal Rule**:
+  - Stop and ask the human **only** on **Tier 1 Hard-Blocks** (`accessibility_denied`, `screen_recording_denied`, `automation_denied`, `user_in_control`/`Esc`/`stopped_by_person`, `app_excluded`/private/secret surfaces, explicit confirmation/plan-mode guards, OS lock screen, Windows UAC/UIPI/Session 0, Linux Wayland portal consent).
+  - On **all Tier 2 operational and unknown/unmapped driver refusals** (`driver_refused`, `not_editable`, `window_not_key`, `input_busy`, `control_unsupported`, `background_unavailable`, `stale_basis`, or any unfamiliar code), **do not stop** — inspect the returned `RefusedResult`, re-observe, and adapt (click-then-type, `setValue`, `app.menu(...)`/shortcut, or foreground delivery when warranted).
+- GOAT's own input guards (chat sends without `{ send: true }`, chat point clicks, paste, table name cells, off-window clicks, approved-app lists, pointer lock, and foreground ordering) refuse only when the person turns on strict input guards; OS and driver refusals always come back.
 - Use foreground (`app.bringToFront()` or `delivery_mode: "foreground"`, releasing with `app.endForeground()`) only when background input does not land; tell the person why focus may briefly move and return. With strict guards off, turns have foreground authority; with strict guards on, full-access turns have it and other turns request it via `computer_use.request` with `foreground: true` (without `apps`) and wait. Pause, Stop, and turn end revoke it; never restore focus manually.
-- With strict guards on, the pointer may be locked; use element actions, keyboard input, or background clicks and report if the app ignores them.
 - Before the first action in an app, state in one sentence which app you will use and why. Never read, capture, or type into password, one-time-code, payment, or passkey fields; hand those to the person and observe once they finish. A `stopped` or `stopped_by_person` refusal ends computer use for the turn: say so in one line and stop.
