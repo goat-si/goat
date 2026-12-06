@@ -1908,3 +1908,178 @@ async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_r
 
     f.finish().await;
 }
+
+#[tokio::test]
+async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_releaser() {
+    use super::host::DeviceHost;
+
+    let host = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]);
+    let f = Fixture::with_host(UI, host.clone()).await;
+    enable_device_support(&f.service, true).await;
+    let _ = f.service.list(false, None).await.unwrap();
+    // Ensure no simulator agent daemon is running so any unintended fallback to
+    // `host.close_agent_session` would fail on missing `daemonBaseUrl` or stall `Pending`.
+    host.stop_agent().await;
+
+    // 1. open -> agent_target -> close must succeed without simulator daemon,
+    // leave zero pending agent_releaser entries, and delete the issued credential file.
+    f.service
+        .open(super::DeviceOpenInput {
+            host_id: Some("local".into()),
+            thread_id: "thr-phys-close".into(),
+            device_id: UDID.into(),
+            platform: super::DevicePlatform::Ios,
+            boot: None,
+        })
+        .await
+        .expect("open physical iOS session");
+    let target_info = f
+        .service
+        .agent_target(
+            "thr-phys-close",
+            "local",
+            UDID,
+            super::DevicePlatform::Ios,
+            None,
+        )
+        .await
+        .expect("agent_target for physical iOS");
+    let cfg_idx = target_info
+        .target_args
+        .iter()
+        .position(|a| a == "--config")
+        .expect("--config flag present");
+    let cfg_path = std::path::PathBuf::from(&target_info.target_args[cfg_idx + 1]);
+    assert!(cfg_path.exists(), "issued physical iOS config must exist");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "issued config must be mode 0600");
+        let dir_mode = std::fs::metadata(cfg_path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700, "config dir must be mode 0700");
+    }
+
+    f.service
+        .close(super::DeviceCloseInput {
+            host_id: Some("local".into()),
+            thread_id: "thr-phys-close".into(),
+            device_id: Some(UDID.into()),
+            shutdown: Some(false),
+        })
+        .await
+        .expect("closing physical iOS session must succeed without simulator daemon");
+    assert!(
+        !f.service.agent_releaser.has_pending(),
+        "physical iOS close must retire agent_releaser pending entry"
+    );
+    assert!(
+        !f.service.has_active_or_pending_session_for(UDID),
+        "physical iOS UDID must have no active or pending session after close"
+    );
+    assert!(
+        !cfg_path.exists(),
+        "issued physical iOS config file must be deleted on close"
+    );
+
+    // 2. configure(agent_access_enabled: false) deletes issued physical iOS configs.
+    let target_info2 = f
+        .service
+        .agent_target(
+            "thr-phys-revoke",
+            "local",
+            UDID,
+            super::DevicePlatform::Ios,
+            None,
+        )
+        .await
+        .unwrap();
+    let cfg_idx2 = target_info2
+        .target_args
+        .iter()
+        .position(|a| a == "--config")
+        .unwrap();
+    let cfg_path2 = std::path::PathBuf::from(&target_info2.target_args[cfg_idx2 + 1]);
+    assert!(cfg_path2.exists());
+    f.service
+        .configure(super::DeviceConfigureInput {
+            enabled: None,
+            agent_access_enabled: Some(false),
+            project_agent_access: None,
+            onboarding_completed: None,
+            block_sensitive_apps: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        !cfg_path2.exists(),
+        "configure(agent_access_enabled: false) must delete physical iOS agent configs"
+    );
+
+    // 3. emergency_stop_physical_sessions deletes issued physical iOS configs.
+    enable_device_support(&f.service, true).await;
+    let _ = f.service.list(false, None).await.unwrap();
+    let target_info3 = f
+        .service
+        .agent_target(
+            "thr-phys-estop",
+            "local",
+            UDID,
+            super::DevicePlatform::Ios,
+            None,
+        )
+        .await
+        .unwrap();
+    let cfg_idx3 = target_info3
+        .target_args
+        .iter()
+        .position(|a| a == "--config")
+        .unwrap();
+    let cfg_path3 = std::path::PathBuf::from(&target_info3.target_args[cfg_idx3 + 1]);
+    assert!(cfg_path3.exists());
+    let _ = f.service.emergency_stop_physical_sessions().await;
+    assert!(
+        !cfg_path3.exists(),
+        "emergency_stop_physical_sessions must delete physical iOS agent configs"
+    );
+
+    // 4. configure(enabled: false) deletes issued physical iOS configs.
+    let target_info4 = f
+        .service
+        .agent_target(
+            "thr-phys-disable",
+            "local",
+            UDID,
+            super::DevicePlatform::Ios,
+            None,
+        )
+        .await
+        .unwrap();
+    let cfg_idx4 = target_info4
+        .target_args
+        .iter()
+        .position(|a| a == "--config")
+        .unwrap();
+    let cfg_path4 = std::path::PathBuf::from(&target_info4.target_args[cfg_idx4 + 1]);
+    assert!(cfg_path4.exists());
+    f.service
+        .configure(super::DeviceConfigureInput {
+            enabled: Some(false),
+            agent_access_enabled: None,
+            project_agent_access: None,
+            onboarding_completed: None,
+            block_sensitive_apps: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        !cfg_path4.exists(),
+        "configure(enabled: false) must delete physical iOS agent configs"
+    );
+
+    f.finish().await;
+}

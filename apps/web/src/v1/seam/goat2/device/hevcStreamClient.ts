@@ -65,6 +65,50 @@ export function parseHevcLengthPrefixedNalus(data: Uint8Array): Uint8Array[] {
   return nalus;
 }
 
+/**
+ * Parse VPS/SPS/PPS parameter-set NALUs from an ISO/IEC 14496-15
+ * `HEVCDecoderConfigurationRecord` (`hvcC`) payload.
+ * Returns `null` unless `record` is a valid 4-byte-length-prefixed `hvcC`
+ * record whose `numOfArrays` layout consumes `record.length` exactly and
+ * yields at least one parameter-set NALU.
+ */
+export function parseHevcDecoderConfigurationRecordNalus(record: Uint8Array): Uint8Array[] | null {
+  if (record.length < 23 || record[0] !== 1 || ((record[21] ?? 0) & 3) !== 3) {
+    return null;
+  }
+  const numOfArrays = record[22] ?? 0;
+  if (numOfArrays === 0) return null;
+
+  const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
+  const extracted: Uint8Array[] = [];
+  let offset = 23;
+  for (let i = 0; i < numOfArrays; i++) {
+    if (offset + 3 > record.length) return null;
+    const declaredType = (record[offset] ?? 0) & 0x3f;
+    const numNalus = view.getUint16(offset + 1);
+    offset += 3;
+    for (let j = 0; j < numNalus; j++) {
+      if (offset + 2 > record.length) return null;
+      const naluLength = view.getUint16(offset);
+      offset += 2;
+      if (naluLength === 0 || offset + naluLength > record.length) return null;
+      const nalu = record.subarray(offset, offset + naluLength);
+      const actualType = ((nalu[0] ?? 0) >> 1) & 63;
+      if (actualType !== declaredType) return null;
+      if (
+        declaredType === HEVC_NAL_VPS ||
+        declaredType === HEVC_NAL_SPS ||
+        declaredType === HEVC_NAL_PPS
+      ) {
+        extracted.push(nalu);
+      }
+      offset += naluLength;
+    }
+  }
+  if (offset !== record.length || extracted.length === 0) return null;
+  return extracted;
+}
+
 export function extractHevcNalus(bytes: Uint8Array): {
   readonly nalus: Uint8Array[];
   readonly timestampUs?: number;
@@ -79,15 +123,38 @@ export function extractHevcNalus(bytes: Uint8Array): {
   if (hasGhevPrefix) {
     const ghev = parseGhevFrame(bytes);
     if (!ghev) return { nalus: [] };
-    const nalus = ghev.hvccLengthPrefixed
-      ? parseHevcLengthPrefixedNalus(ghev.payload)
-      : parseHevcAnnexBNalus(ghev.payload);
-    const resolved =
-      nalus.length > 0
-        ? nalus
-        : ghev.hvccLengthPrefixed
-          ? parseHevcAnnexBNalus(ghev.payload)
-          : parseHevcLengthPrefixedNalus(ghev.payload);
+    let resolved: Uint8Array[];
+    if (ghev.hvccLengthPrefixed) {
+      const lengthPrefixed = parseHevcLengthPrefixedNalus(ghev.payload);
+      if (lengthPrefixed.length > 0) {
+        const first = lengthPrefixed[0];
+        const hvccParamSets =
+          ghev.hasParamSets && first
+            ? parseHevcDecoderConfigurationRecordNalus(first)
+            : null;
+        if (hvccParamSets) {
+          const rest = lengthPrefixed.slice(1);
+          const restParamTypes = new Set<number>(
+            rest
+              .map((n) => ((n[0] ?? 0) >> 1) & 63)
+              .filter(
+                (t) => t === HEVC_NAL_VPS || t === HEVC_NAL_SPS || t === HEVC_NAL_PPS,
+              ),
+          );
+          const missingParamSets = hvccParamSets.filter(
+            (n) => !restParamTypes.has(((n[0] ?? 0) >> 1) & 63),
+          );
+          resolved = [...missingParamSets, ...rest];
+        } else {
+          resolved = lengthPrefixed;
+        }
+      } else {
+        resolved = parseHevcAnnexBNalus(ghev.payload);
+      }
+    } else {
+      const annexb = parseHevcAnnexBNalus(ghev.payload);
+      resolved = annexb.length > 0 ? annexb : parseHevcLengthPrefixedNalus(ghev.payload);
+    }
     return {
       nalus: resolved,
       timestampUs: ghev.timestampUs,

@@ -75,6 +75,43 @@ describe('HEVC framing', () => {
     badVer[4] = 99;
     expect(extractHevcNalus(badVer).nalus).toEqual([]);
   });
+
+  it('unpacks bridge_script.py leading hvcC configuration record in GHEV hvcc frames without leaking raw hvcC as a NALU', () => {
+    const hvccRecord = buildHevcDecoderConfigurationRecord({ vps, sps, pps });
+    const bridgePayload = nalusToLengthPrefixedAu([hvccRecord, key]);
+    const bridgeBuf = encodeGhev(
+      bridgePayload,
+      GHEV_FLAG_KEYFRAME | GHEV_FLAG_HAS_PARAM_SETS | GHEV_FLAG_HVCC_LENGTH_PREFIXED,
+      55_000,
+    );
+    const extracted = extractHevcNalus(new Uint8Array(bridgeBuf));
+    expect(extracted.timestampUs).toBe(55_000);
+    expect(extracted.nalus.map((n) => ((n[0] ?? 0) >> 1) & 63)).toEqual([32, 33, 34, 19]);
+    expect(Array.from(extracted.nalus[0] ?? [])).toEqual(Array.from(vps));
+    expect(Array.from(extracted.nalus[1] ?? [])).toEqual(Array.from(sps));
+    expect(Array.from(extracted.nalus[2] ?? [])).toEqual(Array.from(pps));
+    expect(Array.from(extracted.nalus[3] ?? [])).toEqual(Array.from(key));
+
+    // Plain length-prefixed NALUs (without leading hvcC record) remain unchanged.
+    const plainBuf = encodeGhev(
+      nalusToLengthPrefixedAu([vps, sps, pps, key]),
+      GHEV_FLAG_KEYFRAME | GHEV_FLAG_HAS_PARAM_SETS | GHEV_FLAG_HVCC_LENGTH_PREFIXED,
+      56_000,
+    );
+    expect(extractHevcNalus(new Uint8Array(plainBuf)).nalus.map((n) => ((n[0] ?? 0) >> 1) & 63)).toEqual([
+      32, 33, 34, 19,
+    ]);
+
+    // When inline param sets also follow the leading hvcC record, raw hvcC is stripped without duplicating VPS/SPS/PPS.
+    const inlineDupBuf = encodeGhev(
+      nalusToLengthPrefixedAu([hvccRecord, vps, sps, pps, key]),
+      GHEV_FLAG_KEYFRAME | GHEV_FLAG_HAS_PARAM_SETS | GHEV_FLAG_HVCC_LENGTH_PREFIXED,
+      57_000,
+    );
+    expect(extractHevcNalus(new Uint8Array(inlineDupBuf)).nalus.map((n) => ((n[0] ?? 0) >> 1) & 63)).toEqual([
+      32, 33, 34, 19,
+    ]);
+  });
 });
 
 function setup(support: (config: VideoDecoderConfig) => boolean = () => true) {
@@ -286,6 +323,32 @@ describe('HEVC stream client', () => {
     t.socket.send(encodeGhev(nalusToLengthPrefixedAu([key]), GHEV_FLAG_KEYFRAME | GHEV_FLAG_HVCC_LENGTH_PREFIXED, 40_000));
     await tick();
     expect(t.decoder.decode).toHaveBeenCalledTimes(3);
+    t.client.stop();
+  });
+
+  it('configures VideoDecoder and decodes clean AU from bridge_script.py GHEV [u32 len(hvcc)][hvcc][length-prefixed key] frame', async () => {
+    const t = setup();
+    const hvccRecord = buildHevcDecoderConfigurationRecord({ vps, sps, pps });
+    const bridgePayload = nalusToLengthPrefixedAu([hvccRecord, key]);
+    t.socket.send(
+      encodeGhev(
+        bridgePayload,
+        GHEV_FLAG_KEYFRAME | GHEV_FLAG_HAS_PARAM_SETS | GHEV_FLAG_HVCC_LENGTH_PREFIXED,
+        12_345,
+      ),
+    );
+    await tick();
+    expect(t.fallback).not.toHaveBeenCalled();
+    expect(t.decoder.configure).toHaveBeenCalledTimes(1);
+    const firstConfig = t.decoder.configure.mock.calls[0]?.[0];
+    expect(firstConfig).toMatchObject({
+      description: expect.any(Uint8Array),
+    });
+    expect(t.decoder.decode).toHaveBeenCalledTimes(1);
+    const decodedCall = t.decoder.decode.mock.calls[0]?.[0] as unknown as { init: EncodedVideoChunkInit };
+    const decodedData = decodedCall.init.data as Uint8Array;
+    // Must contain only valid HEVC NALUs [VPS, SPS, PPS, IDR], never raw hvcC bytes (type 0).
+    expect(parseHevcLengthPrefixedNalus(decodedData).map((n) => ((n[0] ?? 0) >> 1) & 63)).toEqual([32, 33, 34, 19]);
     t.client.stop();
   });
 });

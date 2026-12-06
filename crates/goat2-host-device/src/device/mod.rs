@@ -37,7 +37,7 @@ pub use types::*;
 pub const PHYSICAL_IOS_DEVICE_HOST_ID: &str = "physical-ios";
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -49,7 +49,7 @@ use self::config::{
 };
 
 use self::agent::{
-    AgentSessionReleaser, AgentSessionTarget, agent_device_config_path_for,
+    AgentCloseResult, AgentSessionReleaser, AgentSessionTarget, agent_device_config_path_for,
     agent_device_quick_start, agent_device_session, agent_device_target_args,
     ensure_agent_device_shim, reconcile_agent_device_configs, remove_all_agent_device_configs,
     write_agent_device_config_for,
@@ -1452,6 +1452,7 @@ impl DeviceService {
                 self.agent_proxy.clear_all();
                 self.host.shutdown().await;
                 remove_all_agent_device_configs(&self.data_dir).await;
+                remove_all_physical_ios_agent_configs(&self.data_dir).await;
             } else {
                 let _ = self.media_stop_tx.send(false);
                 let any_agent_allowed = next_cfg.enable_agent_device_access
@@ -1460,10 +1461,12 @@ impl DeviceService {
                     self.agent_proxy.clear_all();
                     self.host.stop_agent().await;
                     remove_all_agent_device_configs(&self.data_dir).await;
+                    remove_all_physical_ios_agent_configs(&self.data_dir).await;
                 } else {
                     let allowed = |pid: Option<&str>| config_allows_project(&next_cfg, pid);
                     self.agent_proxy.reconcile_tokens(allowed);
                     reconcile_agent_device_configs(&self.data_dir, allowed).await;
+                    reconcile_physical_ios_agent_configs(&self.data_dir, allowed).await;
                 }
             }
             let enabled = next_cfg.enable_device_support;
@@ -1690,7 +1693,24 @@ impl DeviceService {
                 |target| {
                     let authority = host_authority.clone();
                     let issued_config = self.agent_releaser.target_config(&target);
+                    let is_physical_ios =
+                        self.is_physical_ios_target(&target, issued_config.as_deref());
+                    let canonical_phys_cfg = physical_ios_agent_config_path(
+                        &self.data_dir,
+                        &target.thread_id,
+                        &target.host_id,
+                        &target.device_id,
+                    );
                     async move {
+                        if is_physical_ios {
+                            if let Some(path) = issued_config.as_deref() {
+                                let _ = tokio::fs::remove_file(path).await;
+                            }
+                            if issued_config.as_deref() != Some(canonical_phys_cfg.as_path()) {
+                                let _ = tokio::fs::remove_file(&canonical_phys_cfg).await;
+                            }
+                            return Ok(AgentCloseResult::Closed);
+                        }
                         self.host
                             .close_agent_session(
                                 &target,
@@ -1886,6 +1906,38 @@ impl DeviceService {
         operations::screenshot(self.host.http(), &ready.origin, &device).await
     }
 
+    fn is_physical_ios_target(
+        &self,
+        target: &AgentSessionTarget,
+        issued_config: Option<&Path>,
+    ) -> bool {
+        let phys_dir = physical_ios_agent_configs_dir(&self.data_dir);
+        if issued_config.is_some_and(|p| p.starts_with(&phys_dir)) {
+            return true;
+        }
+        if physical_ios_agent_config_path(
+            &self.data_dir,
+            &target.thread_id,
+            &target.host_id,
+            &target.device_id,
+        )
+        .is_file()
+        {
+            return true;
+        }
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .physical_ios_devices
+            .iter()
+            .any(|d| d.host_id == target.host_id && d.id.eq_ignore_ascii_case(&target.device_id))
+            || guard.state.devices.iter().any(|d| {
+                d.host_id == target.host_id
+                    && d.id.eq_ignore_ascii_case(&target.device_id)
+                    && d.physical
+                    && d.platform == DevicePlatform::Ios
+            })
+    }
+
     async fn write_physical_ios_agent_config(
         &self,
         thread_id: &str,
@@ -1894,7 +1946,9 @@ impl DeviceService {
         project_id: Option<&str>,
         token: &str,
     ) -> Result<PathBuf, DeviceError> {
-        let dir = self.data_dir.join("device/physical-ios/agent-configs");
+        use tokio::io::AsyncWriteExt;
+
+        let dir = physical_ios_agent_configs_dir(&self.data_dir);
         tokio::fs::create_dir_all(&dir).await.map_err(|err| {
             DeviceError::operation_failed(
                 "agent_target",
@@ -1906,11 +1960,22 @@ impl DeviceService {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            tokio::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                .await
+                .map_err(|err| {
+                    DeviceError::operation_failed(
+                        "agent_target",
+                        "config_failed",
+                        format!(
+                            "Could not set permissions on physical iOS config directory: {err}"
+                        ),
+                        true,
+                    )
+                })?;
         }
         let session = agent_device_session(thread_id, host, udid);
         let scope = project_id.unwrap_or("default");
-        let path = dir.join(format!("physical-ios-{session}.json"));
+        let path = physical_ios_agent_config_path(&self.data_dir, thread_id, host, udid);
         let tmp = dir.join(format!(
             "physical-ios-{session}.{}.tmp",
             uuid::Uuid::new_v4().simple()
@@ -1919,6 +1984,7 @@ impl DeviceService {
             "udid": udid,
             "hostId": host,
             "threadId": thread_id,
+            "projectId": project_id,
             "projectScope": scope,
             "basePath": format!("/api/device/physical-ios/{udid}"),
             "bearerToken": token,
@@ -1931,28 +1997,58 @@ impl DeviceService {
                 false,
             )
         })?;
-        tokio::fs::write(&tmp, payload).await.map_err(|err| {
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp).await.map_err(|err| {
             DeviceError::operation_failed(
                 "agent_target",
                 "config_failed",
-                format!("Could not write physical iOS agent config: {err}"),
+                format!("Could not create physical iOS agent config: {err}"),
                 true,
             )
         })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+            if let Err(err) = file
+                .set_permissions(std::fs::Permissions::from_mode(0o600))
                 .await
-                .map_err(|err| {
-                    DeviceError::operation_failed(
-                        "agent_target",
-                        "config_failed",
-                        format!("Could not set permissions on physical iOS agent config: {err}"),
-                        true,
-                    )
-                })?;
+            {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Err(DeviceError::operation_failed(
+                    "agent_target",
+                    "config_failed",
+                    format!("Could not set permissions on physical iOS agent config: {err}"),
+                    true,
+                ));
+            }
         }
+        if let Err(err) = file.write_all(&payload).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(DeviceError::operation_failed(
+                "agent_target",
+                "config_failed",
+                format!("Could not write physical iOS agent config: {err}"),
+                true,
+            ));
+        }
+        if let Err(err) = file.sync_all().await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(DeviceError::operation_failed(
+                "agent_target",
+                "config_failed",
+                format!("Could not sync physical iOS agent config: {err}"),
+                true,
+            ));
+        }
+        drop(file);
         if let Err(err) = tokio::fs::rename(&tmp, &path).await {
             let _ = tokio::fs::remove_file(&tmp).await;
             return Err(DeviceError::operation_failed(
@@ -2161,6 +2257,7 @@ impl DeviceService {
         }
         self.agent_proxy.clear_all();
         self.host.stop_agent().await;
+        remove_all_physical_ios_agent_configs(&self.data_dir).await;
         halted_threads
     }
 
@@ -2219,6 +2316,64 @@ impl DeviceService {
         }
         self.agent_proxy.shutdown().await;
         self.host.shutdown().await;
+        remove_all_physical_ios_agent_configs(&self.data_dir).await;
+    }
+}
+
+fn physical_ios_agent_configs_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("device/physical-ios/agent-configs")
+}
+
+fn physical_ios_agent_config_path(
+    data_dir: &Path,
+    thread_id: &str,
+    host: &str,
+    udid: &str,
+) -> PathBuf {
+    let session = agent_device_session(thread_id, host, udid);
+    physical_ios_agent_configs_dir(data_dir).join(format!("physical-ios-{session}.json"))
+}
+
+async fn remove_all_physical_ios_agent_configs(data_dir: &Path) {
+    let dir = physical_ios_agent_configs_dir(data_dir);
+    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let _ = tokio::fs::remove_file(entry.path()).await;
+    }
+}
+
+async fn reconcile_physical_ios_agent_configs<F>(data_dir: &Path, is_allowed: F)
+where
+    F: Fn(Option<&str>) -> bool,
+{
+    let dir = physical_ios_agent_configs_dir(data_dir);
+    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if !entry.file_name().to_string_lossy().ends_with(".json") {
+            continue;
+        }
+        let parsed = tokio::fs::read_to_string(&path)
+            .await
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+        let allowed = parsed.as_ref().is_some_and(|val| {
+            let project_id = if val.get("projectId").is_some() {
+                val.get("projectId").and_then(|v| v.as_str())
+            } else {
+                val.get("projectScope")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| *s != "default")
+            };
+            is_allowed(project_id)
+        });
+        if !allowed {
+            let _ = tokio::fs::remove_file(&path).await;
+        }
     }
 }
 
