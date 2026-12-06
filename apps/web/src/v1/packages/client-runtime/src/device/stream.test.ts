@@ -1196,7 +1196,8 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       activeWs!.onmessage?.({ data: deltaBuf });
       activeWs!.onmessage?.({ data: deltaBuf });
       activeWs!.onmessage?.({ data: deltaBuf });
-      await new Promise((r) => setTimeout(r, 10));
+      await vi.waitFor(() => expect(sentMessages.filter((m) => m.includes("reset-video"))).toHaveLength(1));
+      await Promise.resolve();
 
       // Backpressure must NOT spam reset-video per delta and must NOT replay stale GOP deltas into a new decoder!
       expect(sentMessages.filter((m) => m.includes("reset-video"))).toHaveLength(1);
