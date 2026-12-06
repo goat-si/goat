@@ -78,6 +78,11 @@ const BACKGROUND_WORK_BLOCKS_REOPEN: &str = "Claude is still running background 
 /// v1 `ProviderDriverKind` slug for Claude.
 pub const DRIVER: &str = "claudeAgent";
 
+/// Maximum idle-pin window for non-process-bound background work (`#49438` parity: 4 hours).
+/// Claude's own background commands and subagents end with the CLI process, so they remain pinned
+/// even beyond this cap while live.
+pub const MAX_IDLE_PIN: Duration = Duration::from_secs(4 * 60 * 60);
+
 /// Tool-name prefix of GOAT 1's computer-use MCP server `cua-driver` (ClaudeAdapterV2.ts:747).
 const CUA_MCP_TOOL_PREFIX: &str = "mcp__cua-driver__";
 
@@ -211,6 +216,31 @@ impl ClaudeEngineFactory {
             usage_cache: Arc::default(),
             model_routes: Arc::default(),
         }
+    }
+
+    /// Start a Claude session and return the concrete [ClaudeSession] handle alongside its event
+    /// stream and [EngineRef], enabling callers inside `goat2-engine-claude` (or typed host hooks)
+    /// to invoke Claude-specific non-chat controls (`stop_task`, `rewind_files`,
+    /// `get_context_usage`, `set_proactivity_level`) and background-work idle protection checks.
+    pub async fn start_claude_session(
+        &self,
+        spec: SessionSpec,
+    ) -> Result<
+        (
+            ClaudeSession,
+            mpsc::UnboundedReceiver<EngineEvent>,
+            EngineRef,
+        ),
+        EngineError,
+    > {
+        start_session_parts(
+            self.options.clone(),
+            spec,
+            Arc::clone(&self.usage_cache),
+            Arc::clone(&self.model_routes),
+            None,
+        )
+        .await
     }
 }
 
@@ -932,6 +962,137 @@ pub struct ClaudeSession {
     inner: Arc<Inner>,
 }
 
+impl ClaudeSession {
+    /// Whether this live Claude process still has background commands, async subagents, live
+    /// subagent tasks, or a held wake turn running inside it.
+    pub fn has_pending_background_work(&self) -> bool {
+        self.inner.has_pending_background_work()
+    }
+
+    /// Claude's background commands and subagents are bound to the CLI process lifetime and die
+    /// when the process exits (`#49438` parity).
+    pub fn background_tasks_end_with_process(&self) -> bool {
+        true
+    }
+
+    /// `#49438` parity: idle cleanup must keep a Claude session pinned while process-bound
+    /// background work is still running, even past the 4-hour `max_idle_pin` cap, because closing
+    /// the process would kill work that ends with it.
+    pub fn should_defer_idle_cleanup(
+        &self,
+        idle_pin_elapsed: Duration,
+        max_idle_pin: Duration,
+    ) -> bool {
+        if !self.has_pending_background_work() {
+            return false;
+        }
+        self.background_tasks_end_with_process() || idle_pin_elapsed < max_idle_pin
+    }
+
+    /// Non-chat `control_request` (`stop_task`, public Claude `2.1.337` / SDK `0.3.337`):
+    /// stops a running background task by `task_id` without injecting a chat message.
+    pub async fn stop_task(&self, task_id: &str) -> Result<Value, EngineError> {
+        let task_id = task_id.trim();
+        if task_id.is_empty() {
+            return Err(EngineError::Unavailable("task_id must not be empty".into()));
+        }
+        let response = self
+            .inner
+            .control(
+                protocol::stop_task_request(task_id),
+                self.inner.options.control_timeout,
+            )
+            .await
+            .map_err(EngineError::Transport)?;
+        Ok(self.inner.redact_control_response(response))
+    }
+
+    /// Non-chat `control_request` (`rewind_files`, public Claude `2.1.337` / SDK `0.3.337`):
+    /// rewinds workspace files to the checkpoint at `user_message_id` (optionally `dry_run`).
+    pub async fn rewind_files(
+        &self,
+        user_message_id: &str,
+        dry_run: Option<bool>,
+    ) -> Result<Value, EngineError> {
+        let user_message_id = user_message_id.trim();
+        if user_message_id.is_empty() {
+            return Err(EngineError::Unavailable(
+                "user_message_id must not be empty".into(),
+            ));
+        }
+        let response = self
+            .inner
+            .control(
+                protocol::rewind_files_request(user_message_id, dry_run),
+                self.inner.options.control_timeout,
+            )
+            .await
+            .map_err(EngineError::Transport)?;
+        Ok(self.inner.redact_control_response(response))
+    }
+
+    /// Non-chat `control_request` (`get_context_usage`, public Claude `2.1.337` / SDK `0.3.337`):
+    /// queries the CLI's current context-window breakdown (`summary` or `full`).
+    pub async fn get_context_usage(
+        &self,
+        detail: Option<protocol::ContextUsageDetail>,
+    ) -> Result<Value, EngineError> {
+        let response = self
+            .inner
+            .control(
+                protocol::get_context_usage_request(detail),
+                self.inner.options.control_timeout,
+            )
+            .await
+            .map_err(EngineError::Transport)?;
+        Ok(self.inner.redact_control_response(response))
+    }
+
+    /// Non-chat `control_request` (`set_proactivity_level`): defensively gated undocumented /
+    /// internal Claude `2.1.337` CLI extension (absent from published
+    /// `@anthropic-ai/claude-agent-sdk@0.3.337`). Unsupported CLI rejections map cleanly to
+    /// [EngineError::Unsupported] without tearing down the live session.
+    pub async fn set_proactivity_level(
+        &self,
+        level: &str,
+        offer_bypass: Option<bool>,
+    ) -> Result<Value, EngineError> {
+        let level = level.trim();
+        if level.is_empty() {
+            return Err(EngineError::Unavailable(
+                "proactivity level must not be empty".into(),
+            ));
+        }
+        let _gate = self.inner.stop_gate.lock().await;
+        match self
+            .inner
+            .control(
+                protocol::set_proactivity_level_request(level, offer_bypass),
+                self.inner.options.control_timeout,
+            )
+            .await
+        {
+            Ok(response) => Ok(self.inner.redact_control_response(response)),
+            Err(error) if is_unsupported_control_error(&error) => {
+                Err(EngineError::Unsupported(error))
+            }
+            Err(error) => {
+                self.inner.abandon_if_unconfirmed(&error).await;
+                Err(EngineError::Transport(error))
+            }
+        }
+    }
+}
+
+fn is_unsupported_control_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("unsupported control request subtype")
+        || lower.contains("unknown control request subtype")
+        || lower.contains("unknown subtype")
+        || lower.contains("not supported")
+        || lower.contains("unrecognized")
+}
+
 async fn start_session(
     options: ClaudeEngineOptions,
     spec: SessionSpec,
@@ -939,6 +1100,29 @@ async fn start_session(
     model_routes: ClaudeModelRoutes,
     session_gate: Option<Arc<dyn SendGate>>,
 ) -> Result<EngineHandle, EngineError> {
+    let (session, events, engine_ref) =
+        start_session_parts(options, spec, usage_cache, model_routes, session_gate).await?;
+    Ok(EngineHandle {
+        session: Box::new(session),
+        events,
+        engine_ref,
+    })
+}
+
+async fn start_session_parts(
+    options: ClaudeEngineOptions,
+    spec: SessionSpec,
+    usage_cache: ClaudeUsageCache,
+    model_routes: ClaudeModelRoutes,
+    session_gate: Option<Arc<dyn SendGate>>,
+) -> Result<
+    (
+        ClaudeSession,
+        mpsc::UnboundedReceiver<EngineEvent>,
+        EngineRef,
+    ),
+    EngineError,
+> {
     let (mut launch, home_from_instance) = instance_launch(&options.launch, spec.instance.as_ref());
     // Host-resolved allowlisted skill/capability env vars go before instance overrides so an
     // explicit instance env still wins if configured, while secrets are never passed.
@@ -999,6 +1183,21 @@ async fn start_session(
         }
         None => SessionIdentity::New(util::uuid()),
     };
+    // `#49420` parity: keep Claude's task list keyed to the GOAT thread across `/clear`
+    // (migrating any pre-pinning session-keyed task directory on resume).
+    if let SessionIdentity::Resume(resumed_id) = &identity {
+        let _ = crate::launch::adopt_session_task_list(
+            &launch.env,
+            &spec.engine.cwd,
+            spec.thread_id.as_str(),
+            resumed_id,
+        );
+    }
+    let task_list_id = crate::launch::claude_task_list_id(&launch.env, spec.thread_id.as_str());
+    launch.env.push((
+        crate::launch::CLAUDE_TASK_LIST_ID_ENV.to_owned(),
+        task_list_id,
+    ));
     let provider_instance_id = spec
         .instance
         .as_ref()
@@ -1108,16 +1307,16 @@ async fn start_session(
         }
         return Err(EngineError::StartFailed(error));
     }
-    Ok(EngineHandle {
-        session: Box::new(ClaudeSession {
+    Ok((
+        ClaudeSession {
             inner: Arc::clone(&inner),
-        }),
-        events: events_rx,
-        engine_ref: EngineRef {
+        },
+        events_rx,
+        EngineRef {
             driver: EngineDriver::ClaudeAgent,
             id: identity.id().to_string(),
         },
-    })
+    ))
 }
 
 impl Inner {
@@ -1161,6 +1360,45 @@ impl Inner {
     fn redact_value(&self, mut value: Value) -> Value {
         self.tool_redaction.scrub_output_value(&mut value);
         value
+    }
+
+    /// Redacts a control-channel JSON response while preserving numeric/boolean metrics whose
+    /// keys happen to contain `"token"` (e.g. `rawMaxTokens`, `totalTokens` in `get_context_usage`),
+    /// while scrubbing secret-named strings/objects/arrays (`credentials`, `authToken`, `token`,
+    /// `apiKey`, etc.), secret-bearing map keys (kept apart via `insert_apart`), and every nested
+    /// string value through both session secrets and shared redaction rules.
+    fn redact_control_response(&self, value: Value) -> Value {
+        match value {
+            Value::String(text) => {
+                let scrubbed = self.tool_redaction.scrub_output_text(&text);
+                Value::String(self.redact_secrets(&scrubbed))
+            }
+            Value::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .map(|item| self.redact_control_response(item))
+                    .collect(),
+            ),
+            Value::Object(map) => {
+                let mut out = Map::with_capacity(map.len());
+                for (key, val) in map {
+                    let next = if goat2_secret_redaction::is_secret_name(&key)
+                        && !val.is_null()
+                        && !val.is_number()
+                        && !val.is_boolean()
+                    {
+                        Value::from(goat2_secret_redaction::replacement())
+                    } else {
+                        self.redact_control_response(val)
+                    };
+                    let clean_key =
+                        self.redact_secrets(&self.tool_redaction.scrub_output_text(&key));
+                    goat2_secret_redaction::insert_apart(&mut out, clean_key, next);
+                }
+                Value::Object(out)
+            }
+            scalar => scalar,
+        }
     }
 
     /// Every reason that leaves the driver is redacted: Claude's errors can echo request headers.
@@ -1346,7 +1584,7 @@ impl Inner {
                 subagents = SubagentPolicy::Off;
             }
         }
-        let (launch, folds, effective_mode) = build_launch(
+        let (mut launch, folds, effective_mode) = build_launch(
             &self.launch,
             &LaunchRequest {
                 cwd: &self.cwd,
@@ -1357,6 +1595,9 @@ impl Inner {
                 subagents,
             },
         )?;
+        // `#49350` parity: tag each spawned Claude CLI with a unique marker so detached
+        // background jobs (`nohup`/`setsid`) are still swept if the CLI exits or stops.
+        launch.detached_marker = Some(util::uuid());
         // P0-01.8: the session's instructions go out in `initialize` below, under the session's
         // gate; argv carries none of them. This check right before the spawn means a start or
         // reopen refused here starts no CLI at all. The permit is held across the spawn only and
@@ -1773,6 +2014,18 @@ impl Inner {
         })
         .await;
         decided.unwrap_or(Lifecycle::Unknown)
+    }
+
+    /// Whether this live session still has process-bound background work running (`#49438` parity).
+    fn has_pending_background_work(&self) -> bool {
+        let Ok(state) = self.state.lock() else {
+            return false;
+        };
+        !state.exited
+            && (!state.async_subagents.is_empty()
+                || !state.background_commands.is_empty()
+                || !state.live_subagent_tasks.is_empty()
+                || state.wake.is_some())
     }
 
     /// [Self::bump_generation], unless background work runs (then None, nothing changes).
@@ -2446,6 +2699,23 @@ impl Inner {
             "task_notification" => {
                 if let Some(task_id) = protocol::str_field(message, "task_id") {
                     state.background_commands.remove(&task_id);
+                }
+            }
+            "task_updated" => {
+                if let Some(task_id) = protocol::str_field(message, "task_id") {
+                    let patch = message.get("patch");
+                    let terminal = matches!(
+                        patch.and_then(|p| p.get("status")).and_then(Value::as_str),
+                        Some("completed" | "failed" | "killed")
+                    );
+                    let backgrounded = patch
+                        .and_then(|p| p.get("is_backgrounded"))
+                        .and_then(Value::as_bool);
+                    if terminal || backgrounded == Some(false) {
+                        state.background_commands.remove(&task_id);
+                    } else if backgrounded == Some(true) && is_command(message) {
+                        state.background_commands.insert(task_id);
+                    }
                 }
             }
             "background_tasks_changed" => {
@@ -4635,6 +4905,14 @@ impl EngineSession for ClaudeSession {
         (pgid != 0).then_some(pgid as i32)
     }
 
+    fn is_exited(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .map(|state| state.exited || state.shutting_down)
+            .unwrap_or(true)
+    }
+
     async fn shutdown(&self) {
         let inner = &self.inner;
         if let Ok(mut state) = inner.state.lock() {
@@ -5897,7 +6175,7 @@ mod tool_redaction_tests {
         (inner, events_rx)
     }
 
-    fn test_inner(mcp_token: &str, extra_secrets: &[&str]) -> Inner {
+    pub(super) fn test_inner(mcp_token: &str, extra_secrets: &[&str]) -> Inner {
         test_inner_with_events(mcp_token, extra_secrets).0
     }
 
@@ -6624,5 +6902,303 @@ mod api_retry_tests {
         assert_eq!(failure.code.as_deref(), Some("unknown_error"));
         assert_eq!(failure.message, "Claude API unknown error.");
         assert!(!format!("{failure:?}").contains("SECRET"));
+    }
+}
+
+#[cfg(test)]
+mod parity_2026_12_06_tests {
+    use super::*;
+    use crate::protocol::ContextUsageDetail;
+
+    /// `#49438` parity + `track_background_commands` bugfix:
+    /// - active background commands/subagents pin idle cleanup even past 4 hours because closing
+    ///   Claude's process would kill process-bound background work;
+    /// - `task_updated` with terminal status (`completed`/`failed`/`killed`) or
+    ///   `is_backgrounded: false` clears `background_commands` so idle cleanup is unblocked.
+    #[test]
+    fn four_hour_idle_cleanup_protects_live_background_work_and_clears_on_terminal_task_update() {
+        assert_eq!(MAX_IDLE_PIN, Duration::from_secs(4 * 60 * 60));
+
+        let inner = Arc::new(tool_redaction_tests::test_inner("goat-tok-123", &[]));
+        let session = ClaudeSession {
+            inner: Arc::clone(&inner),
+        };
+        assert!(session.background_tasks_end_with_process());
+        assert!(!session.has_pending_background_work());
+        assert!(!session.should_defer_idle_cleanup(Duration::from_secs(60), MAX_IDLE_PIN));
+
+        // Background command starts -> pins idle cleanup even beyond 4 hours.
+        {
+            let mut state = inner.state.lock().unwrap();
+            inner.on_system(
+                &mut state,
+                &json!({
+                    "type": "system",
+                    "subtype": "task_started",
+                    "task_id": "cmd-bg-1",
+                    "task_type": "local_bash",
+                    "is_backgrounded": true
+                }),
+            );
+        }
+        assert!(session.has_pending_background_work());
+        assert!(
+            session.should_defer_idle_cleanup(Duration::from_secs(5 * 60 * 60), MAX_IDLE_PIN),
+            "process-bound Claude background command must not be killed after 4 hours"
+        );
+
+        // Terminal `task_updated` clears the background command (bugfix: previously leaked in set).
+        {
+            let mut state = inner.state.lock().unwrap();
+            inner.on_system(
+                &mut state,
+                &json!({
+                    "type": "system",
+                    "subtype": "task_updated",
+                    "task_id": "cmd-bg-1",
+                    "task_type": "local_bash",
+                    "patch": { "status": "completed" }
+                }),
+            );
+        }
+        assert!(
+            !session.has_pending_background_work(),
+            "terminal task_updated must clear background_commands"
+        );
+        assert!(!session.should_defer_idle_cleanup(Duration::from_secs(5 * 60 * 60), MAX_IDLE_PIN));
+
+        // Foreground command later backgrounded via `task_updated { is_backgrounded: true }`.
+        {
+            let mut state = inner.state.lock().unwrap();
+            inner.on_system(
+                &mut state,
+                &json!({
+                    "type": "system",
+                    "subtype": "task_started",
+                    "task_id": "cmd-bg-2",
+                    "task_type": "local_bash",
+                    "is_backgrounded": false
+                }),
+            );
+            assert!(!state.background_commands.contains("cmd-bg-2"));
+            inner.on_system(
+                &mut state,
+                &json!({
+                    "type": "system",
+                    "subtype": "task_updated",
+                    "task_id": "cmd-bg-2",
+                    "task_type": "local_bash",
+                    "patch": { "is_backgrounded": true }
+                }),
+            );
+        }
+        assert!(session.has_pending_background_work());
+    }
+
+    /// Claude `2.1.337` non-chat `control_request` parity: `stop_task`, `rewind_files`,
+    /// `get_context_usage`, and defensively-gated `set_proactivity_level` (`#74` internal guard).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_2_1_337_non_chat_control_requests_round_trip_redact_and_gate_unsupported() {
+        let dir = std::env::temp_dir().join(format!("goat2-claude-ctrl-{}", util::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let captured = dir.join("captured.jsonl");
+        let fake_cli = dir.join("fake-claude");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+out = open({captured:?}, "a", encoding="utf-8")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    out.write(line + "\n")
+    out.flush()
+    frame = json.loads(line)
+    if frame.get("type") == "control_request":
+        rid = frame["request_id"]
+        req = frame["request"]
+        sub = req.get("subtype")
+        if sub == "stop_task":
+            resp = {{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{"stopped": True, "task_id": req.get("task_id")}}}}}}
+        elif sub == "rewind_files":
+            resp = {{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{"canRewind": True, "dryRun": req.get("dry_run"), "token": "secret-leak"}}}}}}
+        elif sub == "get_context_usage":
+            resp = {{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{"rawMaxTokens": 200000, "detail": req.get("detail"), "note": "contains goat-ctrl-tok-987654"}}}}}}
+        elif sub == "set_proactivity_level":
+            if req.get("level") == "unsupported_cli_sim":
+                resp = {{"type": "control_response", "response": {{"subtype": "error", "request_id": rid, "error": "Unsupported control request subtype: set_proactivity_level"}}}}
+            else:
+                resp = {{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{"level": req.get("level"), "offer_bypass": req.get("offer_bypass")}}}}}}
+        else:
+            resp = {{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{}}}}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            captured = captured.to_string_lossy()
+        );
+        crate::test_script::write_script(&fake_cli, &script);
+
+        let mut options = ClaudeEngineOptions::default();
+        options.launch.binary = fake_cli;
+        let factory = ClaudeEngineFactory::new(options);
+
+        let spec = SessionSpec {
+            provider_catalog_epoch: 0,
+            thread_id: ThreadId::from("thr-claude-ctrl"),
+            engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
+                    model: "claude-sonnet-4-5".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                cwd: dir.to_string_lossy().into_owned(),
+            },
+            resume: None,
+            mcp: goat2_engine_api::McpEndpoint {
+                url: "http://127.0.0.1:4242/mcp".into(),
+                bearer_token: "goat-ctrl-tok-987654".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
+            skills: Default::default(),
+        };
+
+        let (session, _events, _ref) = factory
+            .start_claude_session(spec)
+            .await
+            .expect("start claude session");
+
+        // Empty required ids are rejected locally without touching the wire.
+        assert!(session.stop_task("   ").await.is_err());
+        assert!(session.rewind_files("", Some(true)).await.is_err());
+        assert!(session.set_proactivity_level("", None).await.is_err());
+
+        // 1. stop_task
+        let stopped = session.stop_task("task-42").await.expect("stop_task");
+        assert_eq!(stopped["stopped"], json!(true));
+        assert_eq!(stopped["task_id"], json!("task-42"));
+
+        // 2. rewind_files (with dry_run + response redaction)
+        let rewound = session
+            .rewind_files("msg-uuid-7", Some(true))
+            .await
+            .expect("rewind_files");
+        assert_eq!(rewound["canRewind"], json!(true));
+        assert_eq!(rewound["dryRun"], json!(true));
+        assert_eq!(rewound["token"], json!("[REDACTED]"));
+
+        // 3. get_context_usage (with detail + session bearer token redaction)
+        let usage = session
+            .get_context_usage(Some(ContextUsageDetail::Full))
+            .await
+            .expect("get_context_usage");
+        assert_eq!(usage["rawMaxTokens"], json!(200000));
+        assert_eq!(usage["detail"], json!("full"));
+        assert!(
+            !usage["note"]
+                .as_str()
+                .unwrap()
+                .contains("goat-ctrl-tok-987654")
+        );
+
+        // 4. set_proactivity_level (defensively gated internal CLI extension per #74)
+        let pro = session
+            .set_proactivity_level("high", Some(false))
+            .await
+            .expect("set_proactivity_level");
+        assert_eq!(pro["level"], json!("high"));
+        assert_eq!(pro["offer_bypass"], json!(false));
+
+        // Unsupported CLI rejection maps cleanly to EngineError::Unsupported and keeps session alive!
+        let err = session
+            .set_proactivity_level("unsupported_cli_sim", None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::Unsupported(_)), "{err:?}");
+        assert!(
+            !session.is_exited(),
+            "unsupported internal control must not tear down the session"
+        );
+
+        // Verify exact wire frames sent (zero chat `user` frames injected!).
+        let raw = std::fs::read_to_string(&captured).unwrap();
+        let frames: Vec<Value> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(
+            frames.iter().all(|f| f["type"] != "user"),
+            "non-chat control requests must never inject user chat frames"
+        );
+        assert!(
+            frames
+                .iter()
+                .any(|f| f["request"] == json!({"subtype": "stop_task", "task_id": "task-42"}))
+        );
+        assert!(frames.iter().any(|f| f["request"] == json!({"subtype": "rewind_files", "user_message_id": "msg-uuid-7", "dry_run": true})));
+        assert!(
+            frames
+                .iter()
+                .any(|f| f["request"] == json!({"subtype": "get_context_usage", "detail": "full"}))
+        );
+        assert!(frames.iter().any(|f| f["request"] == json!({"subtype": "set_proactivity_level", "level": "high", "offer_bypass": false})));
+
+        session.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Round 2 P1: `redact_control_response` must scrub secret-named objects/arrays and
+    /// secret-bearing map keys (keeping colliding redacted keys apart), while preserving numeric
+    /// token counts like `rawMaxTokens`.
+    #[test]
+    fn redact_control_response_scrubs_secret_containers_and_keys_while_preserving_token_counts() {
+        let inner = tool_redaction_tests::test_inner("goat-tok-secret-999", &[]);
+        let scrubbed = inner.redact_control_response(json!({
+            "rawMaxTokens": 200000,
+            "totalTokens": 42000,
+            "credentials": { "raw": "plain-secret-inside-object" },
+            "authToken": ["plain-secret-inside-array"],
+            "token": "plain-secret-string",
+            "note goat-tok-secret-999": "v1",
+            "note [redacted]": "v_collide",
+            "header sk-proj-ABCDEFGHIJKLMNOP1234": "v2",
+            "nested": {
+                "note": "session goat-tok-secret-999"
+            }
+        }));
+        assert_eq!(scrubbed["rawMaxTokens"], json!(200000));
+        assert_eq!(scrubbed["totalTokens"], json!(42000));
+        assert_eq!(scrubbed["credentials"], json!("[REDACTED]"));
+        assert_eq!(scrubbed["authToken"], json!("[REDACTED]"));
+        assert_eq!(scrubbed["token"], json!("[REDACTED]"));
+        let obj = scrubbed.as_object().unwrap();
+        assert!(obj.contains_key("note [redacted]"), "{scrubbed}");
+        assert!(
+            obj.contains_key("note [redacted] 2"),
+            "colliding redacted keys must be kept apart via insert_apart: {scrubbed}"
+        );
+        assert_eq!(obj.get("header [REDACTED]"), Some(&json!("v2")));
+        let serialized = scrubbed.to_string();
+        assert!(
+            !serialized.contains("plain-secret-inside-object"),
+            "{serialized}"
+        );
+        assert!(
+            !serialized.contains("plain-secret-inside-array"),
+            "{serialized}"
+        );
+        assert!(!serialized.contains("goat-tok-secret-999"), "{serialized}");
+        assert!(
+            !serialized.contains("sk-proj-ABCDEFGHIJKLMNOP1234"),
+            "{serialized}"
+        );
     }
 }

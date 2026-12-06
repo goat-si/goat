@@ -1151,3 +1151,196 @@ async fn a_turn_during_a_key_change_counts_for_nothing_and_one_after_it_does() {
     assert_eq!(p.status, ServerProviderState::Error, "{:?}", p.message);
     assert_eq!(p.auth.label.as_deref(), Some("Key rejected"));
 }
+
+/// `#49277` parity: proactive pre-expiry ChatGPT OAuth refresh policy and execution.
+#[test]
+fn pre_expiry_refresh_schedule_matches_renewal_margin_and_earliest_refresh_rules() {
+    use goat2_engine_codex::auth::{
+        RefreshDecision, RefreshErrorKind, TOKEN_REFRESH_INTERVAL, TOKEN_RENEWAL_MARGIN,
+        TokenRefreshSchedule, classify_refresh_error,
+    };
+
+    assert_eq!(TOKEN_REFRESH_INTERVAL, Duration::from_secs(30));
+    assert_eq!(TOKEN_RENEWAL_MARGIN, Duration::from_secs(180));
+
+    let expires_at = 1_000_000;
+    let schedule = TokenRefreshSchedule::new(expires_at);
+
+    // Strictly outside the 3-minute renewal margin -> fresh.
+    assert_eq!(
+        schedule.decision(expires_at - 180_001),
+        RefreshDecision::Fresh
+    );
+    // At or inside the 3-minute renewal margin before expiry -> proactive refresh.
+    assert_eq!(
+        schedule.decision(expires_at - 180_000),
+        RefreshDecision::ProactiveRefresh
+    );
+    assert_eq!(
+        schedule.decision(expires_at - 1),
+        RefreshDecision::ProactiveRefresh
+    );
+    // At or past expiry -> mandatory refresh (no transient fallback).
+    assert_eq!(
+        schedule.decision(expires_at),
+        RefreshDecision::ExpiredRefreshRequired
+    );
+    assert_eq!(
+        schedule.decision(expires_at + 5_000),
+        RefreshDecision::ExpiredRefreshRequired
+    );
+
+    // Server `earliest_refresh_at` defers renewal while still unexpired, but fails closed once expired.
+    let gated = schedule.with_earliest_refresh_at(Some(expires_at - 60_000));
+    assert_eq!(gated.decision(expires_at - 120_000), RefreshDecision::Fresh);
+    assert_eq!(
+        gated.decision(expires_at - 60_000),
+        RefreshDecision::ProactiveRefresh
+    );
+    let gated_past_expiry = schedule.with_earliest_refresh_at(Some(expires_at + 10_000));
+    assert_eq!(
+        gated_past_expiry.decision(expires_at),
+        RefreshDecision::CooldownExpired
+    );
+
+    // Transient vs permanent error classification.
+    assert_eq!(
+        classify_refresh_error(None, "temporarily_unavailable"),
+        RefreshErrorKind::Transient
+    );
+    assert_eq!(
+        classify_refresh_error(None, "HTTP 503 server_error"),
+        RefreshErrorKind::Transient
+    );
+    assert_eq!(
+        classify_refresh_error(Some(429), "rate limited"),
+        RefreshErrorKind::Transient
+    );
+    assert_eq!(
+        classify_refresh_error(Some(408), "request timeout"),
+        RefreshErrorKind::Transient
+    );
+    assert_eq!(
+        classify_refresh_error(Some(400), "invalid_grant"),
+        RefreshErrorKind::Permanent
+    );
+    assert_eq!(
+        classify_refresh_error(Some(401), "unauthorized"),
+        RefreshErrorKind::Permanent
+    );
+    // P1: HTTP 400/401/403 must stay Permanent even when message text contains a transient word.
+    assert_eq!(
+        classify_refresh_error(Some(401), "unauthorized: session timeout"),
+        RefreshErrorKind::Permanent
+    );
+    assert_eq!(
+        classify_refresh_error(Some(400), "bad request: rate limit"),
+        RefreshErrorKind::Permanent
+    );
+    assert_eq!(
+        classify_refresh_error(Some(403), "forbidden: server_error"),
+        RefreshErrorKind::Permanent
+    );
+}
+
+/// `#49277` parity: fresh tokens skip Codex completely; inside pre-expiry skew Codex runs
+/// `account/read { refreshToken: true }` and confirms the refreshed ChatGPT account; transient
+/// failures while still unexpired keep the active session alive, whereas expired or permanent
+/// failures surface an error.
+#[tokio::test]
+async fn ensure_fresh_account_refreshes_proactively_before_expiry_and_falls_back_on_transient_errors()
+ {
+    use goat2_engine_codex::auth::{AuthFlows, RefreshOutcome, TokenRefreshSchedule};
+
+    let flows = AuthFlows::default();
+    let target = default_target();
+
+    // 1. Fresh token: Codex is never spawned (an empty transcript would fail if spawned).
+    let fresh_opts = options(Vec::new());
+    let now = 500_000_i64;
+    let fresh_schedule = TokenRefreshSchedule::new(now + 10 * 60_000);
+    let outcome = flows
+        .ensure_fresh_account(&fresh_opts, &target, fresh_schedule, || now)
+        .await
+        .expect("fresh token needs no refresh");
+    assert_eq!(outcome, RefreshOutcome::Fresh);
+
+    // 2. Inside 3-minute pre-expiry skew: sends `account/read { refreshToken: true }` and clears
+    //    any stale rejection on confirmed refresh.
+    let ticket = flows.rejections().ticket();
+    assert!(
+        flows
+            .rejections()
+            .report(target.instance_id.as_str(), ticket, true)
+    );
+    assert!(flows.rejections().contains(target.instance_id.as_str()));
+
+    let refresh_entries = session(vec![
+        expect(json!({"id": 2, "method": "account/read", "params": {"refreshToken": true}})),
+        emit(json!({"id": 2, "result": {
+            "account": {"type": "chatgpt", "email": "person@example.com", "planType": "pro"},
+            "requiresOpenaiAuth": true
+        }})),
+    ]);
+    let refresh_opts = options(refresh_entries);
+    let skew_schedule = TokenRefreshSchedule::new(now + 60_000);
+    let outcome = flows
+        .ensure_fresh_account(&refresh_opts, &target, skew_schedule, || now)
+        .await
+        .expect("proactive refresh succeeds");
+    assert_eq!(
+        outcome,
+        RefreshOutcome::Refreshed {
+            email: Some("person@example.com".into()),
+        }
+    );
+    assert!(
+        !flows.rejections().contains(target.instance_id.as_str()),
+        "confirmed refresh clears earlier credential rejection"
+    );
+
+    // 3. Transient failure while still unexpired: keeps running until next tick.
+    let transient_entries = session(vec![
+        expect(json!({"id": 2, "method": "account/read", "params": {"refreshToken": true}})),
+        emit(
+            json!({"id": 2, "error": {"code": -32000, "message": "HTTP 503 temporarily_unavailable"}}),
+        ),
+    ]);
+    let transient_opts = options(transient_entries);
+    let outcome = flows
+        .ensure_fresh_account(&transient_opts, &target, skew_schedule, || now)
+        .await
+        .expect("transient error before expiry falls back to unexpired token");
+    assert!(
+        matches!(
+            outcome,
+            RefreshOutcome::StillValidAfterTransientError { .. }
+        ),
+        "{outcome:?}"
+    );
+
+    // 4. Permanent auth error before expiry: fails immediately (no fallback).
+    let permanent_entries = session(vec![
+        expect(json!({"id": 2, "method": "account/read", "params": {"refreshToken": true}})),
+        emit(json!({"id": 2, "error": {"code": 401, "message": "invalid_grant"}})),
+    ]);
+    let permanent_opts = options(permanent_entries);
+    let err = flows
+        .ensure_fresh_account(&permanent_opts, &target, skew_schedule, || now)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("renew"), "{err}");
+
+    // 5. Transient error when already expired: fails (cannot keep using an expired token).
+    let expired_entries = session(vec![
+        expect(json!({"id": 2, "method": "account/read", "params": {"refreshToken": true}})),
+        emit(json!({"id": 2, "error": {"code": -32000, "message": "HTTP 503 server_error"}})),
+    ]);
+    let expired_opts = options(expired_entries);
+    let expired_schedule = TokenRefreshSchedule::new(now - 1_000);
+    let err = flows
+        .ensure_fresh_account(&expired_opts, &target, expired_schedule, || now)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("renew"), "{err}");
+}

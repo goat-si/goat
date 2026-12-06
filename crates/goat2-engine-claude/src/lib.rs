@@ -19,8 +19,11 @@ pub mod usage;
 pub mod util;
 
 pub use capabilities::claude_capabilities;
-pub use engine::{AttachmentResolver, ClaudeEngineFactory, ClaudeEngineOptions, ClaudeSession};
+pub use engine::{
+    AttachmentResolver, ClaudeEngineFactory, ClaudeEngineOptions, ClaudeSession, MAX_IDLE_PIN,
+};
 pub use launch::{LaunchOptions, PermissionMode};
+pub use protocol::ContextUsageDetail;
 
 #[cfg(all(test, unix))]
 #[path = "../../goat2-engine-acp/tests/support/script.rs"]

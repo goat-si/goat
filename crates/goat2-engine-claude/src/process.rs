@@ -21,6 +21,11 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+/// Environment marker injected into tracked Claude CLI launches (`#49350` parity) so detached
+/// background jobs (`nohup ... &`, `setsid`) that leave the CLI process group are still swept
+/// when the CLI exits or shuts down.
+pub const CLAUDE_CLI_MARKER_ENV: &str = "GOAT2_CLAUDE_CLI_MARKER";
+
 /// How to start a child.
 #[derive(Debug, Clone)]
 pub struct Launch {
@@ -36,6 +41,9 @@ pub struct Launch {
     pub nice: i32,
     /// How long `shutdown` and `terminate_group` wait between steps.
     pub kill_grace: Duration,
+    /// Optional unique per-CLI launch marker (`#49350` parity) written to [CLAUDE_CLI_MARKER_ENV]
+    /// and swept on exit/shutdown to terminate jobs that detached from the CLI's process group.
+    pub detached_marker: Option<String>,
 }
 
 impl Launch {
@@ -49,11 +57,19 @@ impl Launch {
             env_set: Vec::new(),
             nice: 10,
             kill_grace: Duration::from_secs(2),
+            detached_marker: None,
         }
     }
 
     pub fn arg(mut self, arg: impl Into<OsString>) -> Self {
         self.args.push(arg.into());
+        self
+    }
+
+    /// Tag this launch with a unique marker so detached descendants are swept on exit/shutdown.
+    pub fn with_detached_marker(mut self, marker: impl Into<String>) -> Self {
+        let value = marker.into();
+        self.detached_marker = (!value.is_empty()).then_some(value);
         self
     }
 
@@ -236,6 +252,8 @@ pub struct ChildProcess {
     kill_grace: Duration,
     reaped: Option<ExitStatus>,
     group_gone: bool,
+    /// Exact `GOAT2_CLAUDE_CLI_MARKER=<id>` entry injected into this child's environment.
+    detached_marker: Option<String>,
 }
 
 impl ChildProcess {
@@ -288,6 +306,14 @@ impl ChildProcess {
         for (name, value) in &launch.env_set {
             command.env(name, value);
         }
+        let detached_marker = launch
+            .detached_marker
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .map(|marker| {
+                command.env(CLAUDE_CLI_MARKER_ENV, marker);
+                format!("{CLAUDE_CLI_MARKER_ENV}={marker}")
+            });
         goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
         #[cfg(unix)]
         command.process_group(0);
@@ -336,6 +362,7 @@ impl ChildProcess {
             kill_grace: launch.kill_grace,
             reaped: None,
             group_gone: false,
+            detached_marker,
         })
     }
 
@@ -404,11 +431,22 @@ impl ChildProcess {
         self.end_group(term_until).await
     }
 
-    /// Kill the whole group now (host memory policy, Drop).
+    /// Kill the whole group now (host memory policy, Drop). Non-blocking: detached-job marker
+    /// sweeping is offloaded off the caller's thread so async/tokio workers are never stalled.
     pub fn kill_group(&mut self) {
         self.stdin.take();
         self.signal_group(Signal::Kill);
         let _ = self.child.start_kill();
+        #[cfg(unix)]
+        if let Some(marker) = self.detached_marker.clone() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || unix::kill_detached_marked_now(&marker));
+            } else {
+                let _ = std::thread::Builder::new()
+                    .name("claude-detached-sweep".into())
+                    .spawn(move || unix::kill_detached_marked_now(&marker));
+            }
+        }
     }
 
     /// Same as [Self::kill_group].
@@ -474,6 +512,14 @@ impl ChildProcess {
         let gone_by = tokio::time::Instant::now() + Duration::from_secs(1);
         while signalled && self.group_alive() && tokio::time::Instant::now() < gone_by {
             tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // `#49350` parity: sweep any detached background jobs (`nohup`/`setsid`) that escaped the
+        // CLI's process group while still carrying this launch's unique marker.
+        #[cfg(unix)]
+        if let Some(marker) = self.detached_marker.as_deref()
+            && unix::sweep_detached_marked(marker).await
+        {
+            signalled = true;
         }
         ExitSummary {
             status: self.reaped,
@@ -596,6 +642,166 @@ mod unix {
             }
         }
         Ok(total_kib * 1024)
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct MarkedProc {
+        pub(super) pid: u32,
+        pub(super) pgid: u32,
+    }
+
+    fn pid_alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only probes process existence.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+
+    fn signal_marked(proc: MarkedProc, host_pgid: u32, sig: libc::c_int) {
+        if proc.pgid > 1 && proc.pgid != host_pgid {
+            // SAFETY: signaling a detached descendant's own process group (never host's pgid).
+            unsafe {
+                libc::kill(-(proc.pgid as libc::pid_t), sig);
+            }
+        }
+        // SAFETY: signaling the matched detached descendant directly.
+        unsafe {
+            libc::kill(proc.pid as libc::pid_t, sig);
+        }
+    }
+
+    /// Parses `ps axeww -o pid=,uid=,pgid=,command=` output, keeping only processes owned by
+    /// `my_uid` (never PID 0/1, `self_pid`, or `parent_pid`) carrying exact `marker`.
+    #[cfg(any(not(target_os = "linux"), test))]
+    pub(super) fn parse_marked_ps_output(
+        text: &str,
+        marker: &str,
+        my_uid: u32,
+        self_pid: u32,
+        parent_pid: u32,
+    ) -> Vec<MarkedProc> {
+        let mut found = Vec::new();
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let (Some(pid_str), Some(uid_str), Some(pgid_str)) =
+                (words.next(), words.next(), words.next())
+            else {
+                continue;
+            };
+            let (Ok(pid), Ok(uid), Ok(pgid)) = (
+                pid_str.parse::<u32>(),
+                uid_str.parse::<u32>(),
+                pgid_str.parse::<u32>(),
+            ) else {
+                continue;
+            };
+            if pid <= 1 || pid == self_pid || pid == parent_pid || uid != my_uid {
+                continue;
+            }
+            if words.any(|word| word == marker) {
+                found.push(MarkedProc { pid, pgid });
+            }
+        }
+        found
+    }
+
+    fn find_marked_processes(marker: &str) -> Vec<MarkedProc> {
+        let self_pid = std::process::id();
+        // SAFETY: geteuid and getppid have no side effects.
+        let my_uid = unsafe { libc::geteuid() };
+        let parent_pid = unsafe { libc::getppid() }.max(0) as u32;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let Ok(entries) = std::fs::read_dir("/proc") else {
+                return Vec::new();
+            };
+            let needle = marker.as_bytes();
+            let mut found = Vec::new();
+            for entry in entries.flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Ok(pid) = name.parse::<u32>() else {
+                    continue;
+                };
+                if pid <= 1 || pid == self_pid || pid == parent_pid {
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                if meta.uid() != my_uid {
+                    continue;
+                }
+                let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
+                    continue;
+                };
+                if environ.split(|b| *b == 0).any(|kv| kv == needle) {
+                    // SAFETY: plain syscall querying pgid of matched process.
+                    let pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
+                    found.push(MarkedProc {
+                        pid,
+                        pgid: if pgid > 0 { pgid as u32 } else { 0 },
+                    });
+                }
+            }
+            return found;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            // macOS BSD `ps axeww` appends each process's launch environment to `command`
+            // (immune to COMMAND_MODE=unix2003; output is parsed in-memory and never logged).
+            let mut ps = Command::new("/bin/ps");
+            ps.args(["axeww", "-o", "pid=,uid=,pgid=,command="])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            let Ok(child) = goat2_engine_api::spawn_guard::spawn_locked(|| ps.spawn()) else {
+                return Vec::new();
+            };
+            let Ok(output) = child.wait_with_output() else {
+                return Vec::new();
+            };
+            if !output.status.success() {
+                return Vec::new();
+            }
+            let text = String::from_utf8_lossy(&output.stdout);
+            parse_marked_ps_output(&text, marker, my_uid, self_pid, parent_pid)
+        }
+    }
+
+    pub fn kill_detached_marked_now(marker: &str) {
+        // SAFETY: getpgrp has no side effects.
+        let host_pgid = unsafe { libc::getpgrp() }.max(0) as u32;
+        for proc in find_marked_processes(marker) {
+            signal_marked(proc, host_pgid, libc::SIGKILL);
+        }
+    }
+
+    pub async fn sweep_detached_marked(marker: &str) -> bool {
+        let marker_owned = marker.to_owned();
+        let found = tokio::task::spawn_blocking(move || find_marked_processes(&marker_owned))
+            .await
+            .unwrap_or_default();
+        if found.is_empty() {
+            return false;
+        }
+        // SAFETY: getpgrp has no side effects.
+        let host_pgid = unsafe { libc::getpgrp() }.max(0) as u32;
+        for &proc in &found {
+            signal_marked(proc, host_pgid, libc::SIGTERM);
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(200);
+        while tokio::time::Instant::now() < deadline && found.iter().any(|proc| pid_alive(proc.pid))
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        for &proc in &found {
+            if pid_alive(proc.pid) {
+                signal_marked(proc, host_pgid, libc::SIGKILL);
+            }
+        }
+        true
     }
 }
 
@@ -851,5 +1057,115 @@ mod spawn_safety_tests {
         let got = unsafe { libc::getpriority(libc::PRIO_PROCESS, child.pid() as libc::id_t) };
         child.terminate_group().await;
         assert_eq!(got, expected);
+    }
+
+    /// `#49350` parity: a job the CLI detached into a new session (`setsid`) leaves the CLI's
+    /// process group, so `kill(-pgid)` alone misses it. Tagging the launch with a unique marker
+    /// sweeps the detached child when the CLI shuts down or exits.
+    #[tokio::test]
+    async fn shutdown_sweeps_detached_background_jobs_carrying_cli_marker() {
+        struct PidCleanup(Option<i32>);
+        impl Drop for PidCleanup {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0 {
+                    // SAFETY: best-effort test cleanup of a child we spawned.
+                    unsafe {
+                        libc::kill(pid, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "goat2-claude-detached-{}-{}",
+            std::process::id(),
+            crate::util::uuid()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("detached.pid");
+        let ready_file = dir.join("detached.ready");
+        // Spawn a non-SIP user executable (`sys.executable`) in a detached session (`setsid`);
+        // macOS SIP hides environment blocks of `/bin/*` system binaries from non-root `ps`,
+        // whereas real agent background jobs (`node`/`python3`/user tools) expose their launch env.
+        let child_code = format!(
+            "import os, time\n\
+             open({pid:?}, 'w').write(str(os.getpid()))\n\
+             open({ready:?}, 'w').write('ready')\n\
+             time.sleep(60)\n",
+            pid = pid_file.to_string_lossy(),
+            ready = ready_file.to_string_lossy(),
+        );
+        let script = format!(
+            "import subprocess, sys\n\
+             subprocess.Popen([sys.executable, '-c', {child_code:?}], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n\
+             sys.exit(0)\n",
+        );
+        let marker = format!("detached-test-{}", crate::util::uuid());
+        let launch = Launch::new("/usr/bin/env")
+            .arg("python3")
+            .arg("-c")
+            .arg(script)
+            .with_detached_marker(marker);
+        let mut child = ChildProcess::spawn(&launch).unwrap();
+
+        // Bounded wait for the detached child's pid file before arming assertions (AGENTS.md).
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !ready_file.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ready_file.exists(), "detached helper did not signal ready");
+        let detached_pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut guard = PidCleanup(Some(detached_pid));
+
+        // Wait for the parent CLI script to exit on its own while the detached child still runs.
+        let _ = child.wait().await;
+        // SAFETY: signal 0 checks liveness of our spawned detached child.
+        assert_eq!(
+            unsafe { libc::kill(detached_pid, 0) },
+            0,
+            "detached child should still be alive after parent exits"
+        );
+
+        // `shutdown()` (called by `reap()`) must sweep the detached job by its marker.
+        child.shutdown().await;
+
+        let gone_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut alive = true;
+        while tokio::time::Instant::now() < gone_deadline {
+            // SAFETY: signal 0 checks liveness.
+            if unsafe { libc::kill(detached_pid, 0) } != 0 {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if !alive {
+            guard.0 = None;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !alive,
+            "detached job pid {detached_pid} must be terminated on shutdown"
+        );
+    }
+
+    /// Round 2 P1: macOS detached-job parser must enforce `uid == my_uid` and exclude self/parent.
+    #[test]
+    fn parse_marked_ps_output_scopes_by_uid_and_excludes_self_and_parent() {
+        let marker = "GOAT2_CLAUDE_CLI_MARKER=test-uid-marker";
+        let sample = format!(
+            "  100 501 100 /usr/bin/node server.js {marker}\n\
+               200 501 200 /usr/bin/node parent.js {marker}\n\
+               300 502 300 /usr/bin/node other-user.js {marker}\n\
+               400 501 400 /usr/bin/node detached.js {marker}\n\
+               401 501 401 /usr/bin/node unrelated.js OTHER=1\n"
+        );
+        let matched = unix::parse_marked_ps_output(&sample, marker, 501, 100, 200);
+        let pids: Vec<u32> = matched.into_iter().map(|p| p.pid).collect();
+        assert_eq!(pids, vec![400]);
     }
 }

@@ -119,3 +119,58 @@ pub fn echoed_prompt_uuids(message: &Value) -> Vec<String> {
 pub fn parent_tool_use_id(message: &Value) -> Option<&str> {
     message.get("parent_tool_use_id").and_then(Value::as_str)
 }
+
+/// Detail level for Claude Code's `get_context_usage` control request
+/// (`@anthropic-ai/claude-agent-sdk` `detail?: 'summary' | 'full'`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextUsageDetail {
+    Summary,
+    Full,
+}
+
+impl ContextUsageDetail {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Summary => "summary",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// Non-chat `control_request` body for `stop_task` (public Claude `2.1.337` / SDK `0.3.337`).
+pub fn stop_task_request(task_id: &str) -> Value {
+    json!({"subtype": "stop_task", "task_id": task_id})
+}
+
+/// Non-chat `control_request` body for `rewind_files` (public Claude `2.1.337` / SDK `0.3.337`).
+pub fn rewind_files_request(user_message_id: &str, dry_run: Option<bool>) -> Value {
+    let mut map = Map::new();
+    map.insert("subtype".into(), json!("rewind_files"));
+    map.insert("user_message_id".into(), json!(user_message_id));
+    if let Some(dry_run) = dry_run {
+        map.insert("dry_run".into(), json!(dry_run));
+    }
+    Value::Object(map)
+}
+
+/// Non-chat `control_request` body for `get_context_usage` (public Claude `2.1.337` / SDK `0.3.337`).
+pub fn get_context_usage_request(detail: Option<ContextUsageDetail>) -> Value {
+    let mut map = Map::new();
+    map.insert("subtype".into(), json!("get_context_usage"));
+    if let Some(detail) = detail {
+        map.insert("detail".into(), json!(detail.as_str()));
+    }
+    Value::Object(map)
+}
+
+/// Non-chat `control_request` body for `set_proactivity_level` (undocumented internal Claude
+/// `2.1.337` CLI extension; absent from published `@anthropic-ai/claude-agent-sdk@0.3.337`).
+pub fn set_proactivity_level_request(level: &str, offer_bypass: Option<bool>) -> Value {
+    let mut map = Map::new();
+    map.insert("subtype".into(), json!("set_proactivity_level"));
+    map.insert("level".into(), json!(level));
+    if let Some(offer_bypass) = offer_bypass {
+        map.insert("offer_bypass".into(), json!(offer_bypass));
+    }
+    Value::Object(map)
+}
