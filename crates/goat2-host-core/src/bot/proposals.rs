@@ -131,10 +131,75 @@ fn create_accepted(
     .map_err(|e| e.to_string())
 }
 
+fn reconcile_accepted_entries(host: &Host, entries: &[Entry]) -> usize {
+    let mut recovered = 0usize;
+    for entry in entries {
+        if entry.proposal.status != BotProposalStatus::Accepted {
+            continue;
+        }
+        let Some(bot_id) = entry.proposal.bot_id.as_ref() else {
+            continue;
+        };
+        if host.bot(bot_id).is_some() {
+            continue;
+        }
+        match create_accepted(host, &entry.proposal) {
+            Ok(profile) => {
+                recovered += 1;
+                tracing::info!(
+                    proposal_id = %entry.proposal.proposal_id,
+                    bot_id = %profile.bot_id,
+                    "reconciled accepted bot proposal missing from registry"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    proposal_id = %entry.proposal.proposal_id,
+                    bot_id = %bot_id,
+                    %err,
+                    "failed to reconcile accepted bot proposal"
+                );
+            }
+        }
+    }
+    if recovered > 0 {
+        super::models::request(host);
+    }
+    recovered
+}
+
+/// Completes bot creation for any durably `Accepted` proposal whose bot is absent from the
+/// registry (e.g. after a crash between `save()` and `create_accepted()`).
+pub(crate) async fn reconcile_accepted(host: &Host) -> Result<usize, String> {
+    if !host.options().bot_proposals_enabled {
+        return Ok(0);
+    }
+    let _guard = host.inner.bot.proposals_lock.lock().await;
+    let entries = read(host)?;
+    Ok(reconcile_accepted_entries(host, &entries))
+}
+
+/// Lightweight startup hook: if a durable proposals store exists, reconcile any orphaned
+/// `Accepted` proposals whose bot creation was interrupted prior to restart.
+pub(crate) fn start(host: &Host) {
+    if !host.options().bot_proposals_enabled || !path(host).exists() {
+        return;
+    }
+    let h = host.clone();
+    let task = tokio::spawn(async move {
+        if let Err(err) = reconcile_accepted(&h).await {
+            tracing::warn!(%err, "startup bot proposal reconciliation failed");
+        }
+    });
+    host.track(&task);
+}
+
 pub(crate) async fn expire(host: &Host) -> Result<(), String> {
     let _guard = host.inner.bot.proposals_lock.lock().await;
     let mut entries = read(host)?;
-    sweep(host, &mut entries)
+    sweep(host, &mut entries)?;
+    let _ = reconcile_accepted_entries(host, &entries);
+    Ok(())
 }
 
 #[allow(clippy::result_large_err)]
@@ -349,6 +414,9 @@ pub(crate) async fn resolve(
         let updated = p.clone();
         save(host, &entries).map_err(internal)?;
         publish(host, &updated);
+    } else if accept && p.bot_id.is_none() {
+        p.bot_id = Some(BotId::new(format!("bot_proposal_{}", p.proposal_id)));
+        save(host, &entries).map_err(internal)?;
     }
     let mut value = CommandValue::default();
     if accept {
@@ -356,19 +424,25 @@ pub(crate) async fn resolve(
             .iter()
             .find(|e| e.proposal.proposal_id == id)
             .expect("proposal retained");
-        let profile = if changed {
-            create_accepted(host, &proposal.proposal).map_err(internal)?
+        // If a crash or transient error occurred between `save()` and `create_accepted()`,
+        // recover idempotently via `create_accepted` (`create_bot_with_id` is idempotent).
+        let existing_profile = if changed {
+            None
         } else {
             proposal
                 .proposal
                 .bot_id
                 .as_ref()
-                .and_then(|id| host.bot(id))
-                .ok_or_else(|| {
-                    command_err(ErrorCode::NotFound, "not_found", "accepted bot not found")
-                })?
+                .and_then(|bot_id| host.bot(bot_id))
         };
-        if changed {
+        let (profile, created_now) = match existing_profile {
+            Some(profile) => (profile, false),
+            None => (
+                create_accepted(host, &proposal.proposal).map_err(internal)?,
+                true,
+            ),
+        };
+        if created_now {
             super::models::request(host);
         }
         value.bot_id = Some(profile.bot_id.clone());
@@ -376,4 +450,135 @@ pub(crate) async fn resolve(
         value.bot = Some(Box::new(profile));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+
+    async fn test_host(dir: &std::path::Path) -> Host {
+        let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+        let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+        opts.bot_proposals_enabled = true;
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host
+    }
+
+    #[tokio::test]
+    async fn resolve_recovers_accepted_proposal_when_bot_creation_was_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let main_bot = host.bot(&BotId::new("goat")).expect("main bot");
+        let caller = Caller {
+            thread_id: main_bot.session_thread_id.clone(),
+            run_id: goat2_contracts::RunId::new("run-proposal-recovery"),
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let proposed = propose(
+            &host,
+            &caller,
+            BotProposeArgs {
+                name: "Recovery Bot".into(),
+                purpose: "Verify crash recovery after save".into(),
+                reason: "Needed for resilience".into(),
+                client_request_id: "req-recovery-1".into(),
+                face: None,
+                instructions: Some("Be helpful.".into()),
+            },
+        )
+        .await;
+        let SurfaceResult::Ok { value, .. } = proposed else {
+            panic!("expected SurfaceResult::Ok, got {proposed:?}");
+        };
+        let proposal_id = value["proposalId"].as_str().unwrap().to_owned();
+
+        // Simulate a crash right after `save()` persisted `status = Accepted` + `bot_id`
+        // but before `create_accepted()` created the bot profile in the registry.
+        let mut entries = read(&host).unwrap();
+        assert_eq!(entries.len(), 1);
+        let expected_bot_id = BotId::new(format!("bot_proposal_{proposal_id}"));
+        entries[0].proposal.status = BotProposalStatus::Accepted;
+        entries[0].proposal.bot_id = Some(expected_bot_id.clone());
+        save(&host, &entries).unwrap();
+        assert!(
+            host.bot(&expected_bot_id).is_none(),
+            "bot does not exist yet before recovery"
+        );
+
+        // Retrying resolve(accept=true) MUST recover cleanly instead of returning NotFound forever.
+        let resolved = resolve(&host, &proposal_id, true)
+            .await
+            .expect("retry after interrupted accept must recover and create the bot");
+        assert_eq!(resolved.bot_id.as_ref(), Some(&expected_bot_id));
+        assert!(
+            host.bot(&expected_bot_id).is_some(),
+            "bot must now exist in registry"
+        );
+
+        // A second idempotent retry returns the exact same bot and session thread.
+        let resolved_again = resolve(&host, &proposal_id, true).await.unwrap();
+        assert_eq!(resolved_again.bot_id, resolved.bot_id);
+        assert_eq!(resolved_again.thread_id, resolved.thread_id);
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reconcile_accepted_recovers_orphaned_accepted_proposals() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let main_bot = host.bot(&BotId::new("goat")).expect("main bot");
+        let caller = Caller {
+            thread_id: main_bot.session_thread_id.clone(),
+            run_id: goat2_contracts::RunId::new("run-proposal-reconcile"),
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let proposed = propose(
+            &host,
+            &caller,
+            BotProposeArgs {
+                name: "Sweep Bot".into(),
+                purpose: "Verify startup/periodic reconciliation".into(),
+                reason: "Ensure orphaned proposals recover automatically".into(),
+                client_request_id: "req-reconcile-1".into(),
+                face: None,
+                instructions: None,
+            },
+        )
+        .await;
+        let SurfaceResult::Ok { value, .. } = proposed else {
+            panic!("expected SurfaceResult::Ok, got {proposed:?}");
+        };
+        let proposal_id = value["proposalId"].as_str().unwrap().to_owned();
+        let expected_bot_id = BotId::new(format!("bot_proposal_{proposal_id}"));
+
+        let mut entries = read(&host).unwrap();
+        entries[0].proposal.status = BotProposalStatus::Accepted;
+        entries[0].proposal.bot_id = Some(expected_bot_id.clone());
+        save(&host, &entries).unwrap();
+        assert!(host.bot(&expected_bot_id).is_none());
+
+        let recovered = reconcile_accepted(&host).await.unwrap();
+        assert_eq!(recovered, 1);
+        assert!(host.bot(&expected_bot_id).is_some());
+
+        // Subsequent sweep is a clean no-op.
+        let recovered_again = reconcile_accepted(&host).await.unwrap();
+        assert_eq!(recovered_again, 0);
+
+        host.shutdown().await;
+    }
 }

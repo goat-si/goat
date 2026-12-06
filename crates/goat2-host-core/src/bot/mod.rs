@@ -127,6 +127,7 @@ pub(crate) fn shutdown(host: &Host) {
 pub(crate) fn start(host: &Host) {
     alerts::preload(host);
     attention::start(host);
+    proposals::start(host);
     expiry::start(host);
     models::start(host);
     routing::reconcile(host);
