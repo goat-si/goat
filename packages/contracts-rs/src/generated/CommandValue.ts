@@ -31,6 +31,7 @@ import type { GitPullResult } from "./GitPullResult.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { GoalControlResult } from "./GoalControlResult.ts";
+import type { HandoffTakeOverResult } from "./HandoffTakeOverResult.ts";
 import type { InputId } from "./InputId.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
@@ -157,7 +158,11 @@ computerUsePermissions?: ComputerUsePermissions,
 /**
  * Result of `stop_computer_use` and `resume_computer_use`. Absent-only; null is invalid.
  */
-computerUseState?: ComputerUseControlState, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
+computerUseState?: ComputerUseControlState,
+/**
+ * Result of `handoff_take_over`. Absent-only; null is invalid.
+ */
+handoffTakeOver?: HandoffTakeOverResult, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
 /**
  * True when this `clientRequestId` was already applied and the earlier result is returned. A
  * refusal of a passing condition is not kept this way: its retry runs again ([ClientFrame]).

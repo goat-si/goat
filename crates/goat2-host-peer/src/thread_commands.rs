@@ -73,7 +73,10 @@ macro_rules! forwarded {
             | ClientFrame::PinThread { machine: $bind, .. }
             | ClientFrame::UnpinThread { machine: $bind, .. }
             | ClientFrame::GetTurnItem { machine: $bind, .. }
-            | ClientFrame::RevertCheckpoint { machine: $bind, .. } => {
+            | ClientFrame::RevertCheckpoint { machine: $bind, .. }
+            | ClientFrame::HandoffTakeOver { machine: $bind, .. }
+            | ClientFrame::StopComputerUse { machine: $bind, .. }
+            | ClientFrame::ResumeComputerUse { machine: $bind, .. } => {
                 $body(ThreadCommandKind::Command)
             }
             ClientFrame::DeleteThread { machine: $bind, .. }
@@ -214,6 +217,18 @@ mod tests {
             (
                 serde_json::json!({"type": "goal_control", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "action": "resume"}),
                 ThreadCommandKind::MoreCommand,
+            ),
+            (
+                serde_json::json!({"type":"handoff_take_over","reqId":"r","clientRequestId":"c","threadId":"t","requestId":"req-1","machine":machine}),
+                ThreadCommandKind::Command,
+            ),
+            (
+                serde_json::json!({"type":"stop_computer_use","reqId":"r","clientRequestId":"c","reason":"user stop","machine":machine}),
+                ThreadCommandKind::Command,
+            ),
+            (
+                serde_json::json!({"type":"resume_computer_use","reqId":"r","clientRequestId":"c","machine":machine}),
+                ThreadCommandKind::Command,
             ),
         ] {
             let mut f = frame(json);

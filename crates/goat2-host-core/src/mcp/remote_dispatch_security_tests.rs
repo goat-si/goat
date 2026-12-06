@@ -455,3 +455,261 @@ async fn ui_list_refs_confines_cwd_to_registered_live_projects_and_thread_worksp
 
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_test_host(dir.path()).await;
+
+    // Create a user thread with an open desktop handoff request.
+    let start_frame: ClientFrame = serde_json::from_value(json!({
+        "type": "start_thread",
+        "reqId": "r-start",
+        "clientRequestId": "cid-start",
+        "kind": "user",
+        "title": "Remote Handoff",
+        "modelSelection": {
+            "instanceId": "codex",
+            "model": "default"
+        }
+    }))
+    .unwrap();
+    let started = host.command(start_frame).await.expect("start thread");
+    let thread_id = started.thread_id.expect("thread_id");
+    let handoff: goat2_contracts::RequestHandoff = serde_json::from_value(serde_json::json!({
+        "target": {"kind": "desktop", "controlId": "ctl-1"},
+        "title": "Finish a step in System Settings",
+        "location": "The desktop on this environment.",
+    }))
+    .unwrap();
+    host.store()
+        .append(
+            &thread_id,
+            vec![goat2_contracts::LogEvent::RequestOpened(
+                goat2_contracts::RequestOpened {
+                    response_mode: None,
+                    restart_questions: None,
+                    resumed_after_restart: None,
+                    computer_use_app: None,
+                    opened_at: None,
+                    request_id: "ho-desktop-1".into(),
+                    run_id: None,
+                    item_id: None,
+                    kind: goat2_contracts::RequestKind::Handoff,
+                    summary: "Finish a step".into(),
+                    context: None,
+                    options: None,
+                    recommended: None,
+                    item: None,
+                    origin: Some(goat2_contracts::RequestOrigin::Agent),
+                    expires_at: None,
+                    secret: None,
+                    handoff: Some(handoff.clone()),
+                    code_cell_approval: None,
+                },
+            )],
+        )
+        .unwrap();
+
+    let access = PeerAccess::new("self-host");
+    access.set_members(BTreeSet::from([
+        "self-host".to_owned(),
+        "full-peer".to_owned(),
+        "worker-peer".to_owned(),
+        "voter-peer".to_owned(),
+        "phone-peer".to_owned(),
+    ]));
+    access.set_member_role("full-peer", PeerRole::Peer);
+    access.set_member_role("worker-peer", PeerRole::Worker);
+    access.set_member_role("voter-peer", PeerRole::Voter);
+    access.set_member_role("phone-peer", PeerRole::Phone);
+
+    let mk_peer = |id: &str| Peer {
+        node_id: id.into(),
+        name: id.into(),
+    };
+    let take_over_frame = ClientFrame::HandoffTakeOver {
+        req_id: "r-ho".into(),
+        client_request_id: "cid-ho".into(),
+        thread_id: thread_id.clone(),
+        request_id: "ho-desktop-1".into(),
+        machine: None,
+    };
+    let stop_frame = ClientFrame::StopComputerUse {
+        req_id: "r-stop".into(),
+        client_request_id: "cid-stop".into(),
+        reason: Some("Remote panic stop".into()),
+        machine: None,
+    };
+    let resume_frame = ClientFrame::ResumeComputerUse {
+        req_id: "r-resume".into(),
+        client_request_id: "cid-resume".into(),
+        machine: None,
+    };
+
+    // Non-full peers (Worker, Voter, Phone) and revoked peers are strictly denied fail-closed.
+    for denied_id in ["worker-peer", "voter-peer", "phone-peer"] {
+        let peer = mk_peer(denied_id);
+        for frame in [&take_over_frame, &stop_frame, &resume_frame] {
+            let resp = handle_peer_rpc_with_access(
+                &host,
+                &peer,
+                PeerRpcRequest::new(
+                    "req-denied",
+                    PeerRpcBody::UiThreadControl {
+                        frame: frame.clone(),
+                        from_phone: false,
+                    },
+                ),
+                Some(&access),
+            )
+            .await;
+            assert!(!resp.ok, "{denied_id} must be denied: {resp:?}");
+            let err = resp.error.expect("error");
+            assert_eq!(err.code, ErrorCode::PermissionDenied);
+            assert_eq!(err.reason, "not_allowed");
+        }
+    }
+    assert!(
+        !host.cua_activity_state().emergency_stopped,
+        "denied peers must never mutate computer-use state"
+    );
+
+    // Owner-trusted full peer succeeds for HandoffTakeOver (does NOT trigger emergency stop).
+    let full = mk_peer("full-peer");
+    let ho_resp = handle_peer_rpc_with_access(
+        &host,
+        &full,
+        PeerRpcRequest::new(
+            "req-ho-ok",
+            PeerRpcBody::UiThreadControl {
+                frame: take_over_frame.clone(),
+                from_phone: false,
+            },
+        ),
+        Some(&access),
+    )
+    .await;
+    assert!(
+        ho_resp.ok,
+        "full peer handoff_take_over failed: {ho_resp:?}"
+    );
+    let ho_reply: crate::api::CommandReply =
+        serde_json::from_value(ho_resp.value.expect("value")).expect("decode CommandReply");
+    let ho_val = ho_reply.expect("handoff_take_over CommandValue");
+    let taken = ho_val.handoff_take_over.expect("handoff_take_over result");
+    assert_eq!(taken.request_id.as_str(), "ho-desktop-1");
+    assert!(taken.taken_over);
+    assert!(matches!(
+        taken.target,
+        Some(goat2_contracts::HandoffTarget::Known(
+            goat2_contracts::HandoffTargetKnown::Desktop { .. }
+        ))
+    ));
+    assert!(
+        !host.cua_activity_state().emergency_stopped,
+        "handoff_take_over must yield thread control without flipping host-wide emergency stop"
+    );
+
+    // Owner-trusted full peer succeeds for StopComputerUse and ResumeComputerUse.
+    let stop_resp = handle_peer_rpc_with_access(
+        &host,
+        &full,
+        PeerRpcRequest::new(
+            "req-stop-ok",
+            PeerRpcBody::UiThreadControl {
+                frame: stop_frame.clone(),
+                from_phone: false,
+            },
+        ),
+        Some(&access),
+    )
+    .await;
+    assert!(
+        stop_resp.ok,
+        "full peer stop_computer_use failed: {stop_resp:?}"
+    );
+    let stop_reply: crate::api::CommandReply =
+        serde_json::from_value(stop_resp.value.expect("value")).expect("decode CommandReply");
+    let stop_val = stop_reply.expect("stop_computer_use CommandValue");
+    assert!(
+        stop_val
+            .computer_use_state
+            .expect("computer_use_state")
+            .emergency_stopped
+    );
+    assert!(host.cua_activity_state().emergency_stopped);
+
+    let resume_resp = handle_peer_rpc_with_access(
+        &host,
+        &full,
+        PeerRpcRequest::new(
+            "req-resume-ok",
+            PeerRpcBody::UiThreadControl {
+                frame: resume_frame.clone(),
+                from_phone: false,
+            },
+        ),
+        Some(&access),
+    )
+    .await;
+    assert!(
+        resume_resp.ok,
+        "full peer resume_computer_use failed: {resume_resp:?}"
+    );
+    let resume_reply: crate::api::CommandReply =
+        serde_json::from_value(resume_resp.value.expect("value")).expect("decode CommandReply");
+    let resume_val = resume_reply.expect("resume_computer_use CommandValue");
+    assert!(
+        !resume_val
+            .computer_use_state
+            .expect("computer_use_state")
+            .emergency_stopped
+    );
+    assert!(!host.cua_activity_state().emergency_stopped);
+
+    // Disconnected remote `machine` on StopComputerUse / ResumeComputerUse fails closed and
+    // NEVER stops or resumes the local gateway host.
+    let remote = MachineRef {
+        node_id: "offline-peer".into(),
+        name: "Offline Peer".into(),
+    };
+    let stop_remote = host
+        .command(ClientFrame::StopComputerUse {
+            req_id: "r-stop-rem".into(),
+            client_request_id: "cid-stop-rem".into(),
+            reason: Some("Stop remote only".into()),
+            machine: Some(remote.clone()),
+        })
+        .await;
+    assert!(
+        stop_remote.is_err(),
+        "disconnected remote stop must fail closed"
+    );
+    assert!(
+        !host.cua_activity_state().emergency_stopped,
+        "disconnected remote stop must never stop local gateway host"
+    );
+
+    // Put local host into emergency_stopped = true, then verify disconnected remote resume never
+    // accidentally clears the local host's emergency stop.
+    let _ = host.emergency_stop_computer_use("local stop").await;
+    assert!(host.cua_activity_state().emergency_stopped);
+    let resume_remote = host
+        .command(ClientFrame::ResumeComputerUse {
+            req_id: "r-resume-rem".into(),
+            client_request_id: "cid-resume-rem".into(),
+            machine: Some(remote),
+        })
+        .await;
+    assert!(
+        resume_remote.is_err(),
+        "disconnected remote resume must fail closed"
+    );
+    assert!(
+        host.cua_activity_state().emergency_stopped,
+        "disconnected remote resume must never clear local gateway host's emergency stop"
+    );
+
+    host.shutdown().await;
+}
