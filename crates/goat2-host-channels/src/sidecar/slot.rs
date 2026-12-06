@@ -523,7 +523,7 @@ async fn run_sse_loop(
                             let now_inst = Instant::now();
                             let now_ms = now_epoch_ms();
                             let payload = serde_json::from_str::<serde_json::Value>(&evt.data)
-                                .unwrap_or_else(|_| serde_json::Value::String(evt.data));
+                                .unwrap_or(serde_json::Value::String(evt.data));
                             let envelope = SidecarEventEnvelope {
                                 slot_id: shared.config.slot_id.clone(),
                                 event_id: evt.id.clone(),

@@ -162,12 +162,14 @@ struct Pending {
     view: PairingView,
     noise_pub: String,
     replaces: Option<String>,
+    started_at_ms: u64,
     decided: watch::Sender<Option<Decision>>,
 }
 
 struct LiveInvite {
     id: String,
     expires_at_ms: u64,
+    starts: usize,
 }
 
 #[derive(Default)]
@@ -183,12 +185,22 @@ struct PairingState {
 pub enum StartPairingError {
     #[error("the invite is not active")]
     Expired,
+    /// Returned when the pending prompt queue is full, the invite's total pairing-start budget
+    /// ([`MAX_INVITE_PAIRING_STARTS`]) is exhausted, or the same peer retries within
+    /// [`PAIRING_REPLACE_COOLDOWN_MS`]. Maps to HTTP 429 Too Many Requests.
     #[error("too many pairing requests are already pending")]
     QueueFull,
 }
 
 /// Maximum number of concurrent pending pairing prompts kept in memory per host.
 pub const MAX_PENDING_PAIRINGS: usize = 16;
+
+/// Maximum total pairing starts accepted during one live invite's lifetime.
+pub const MAX_INVITE_PAIRING_STARTS: usize = 24;
+
+/// Minimum interval between consecutive pairing starts from the same `noise_pub` when replacing
+/// an existing pending prompt.
+pub const PAIRING_REPLACE_COOLDOWN_MS: u64 = 2_000;
 
 /// How many ended pairing ids are remembered for already_answered.
 const ENDED_KEPT: usize = 64;
@@ -663,6 +675,7 @@ impl Phones {
             .invite = Some(LiveInvite {
             id: id.to_owned(),
             expires_at_ms: now_ms() + INVITE_LIFETIME_MS,
+            starts: 0,
         });
     }
 
@@ -886,6 +899,7 @@ impl Phones {
             state.invite = Some(LiveInvite {
                 id: id.clone(),
                 expires_at_ms,
+                starts: 0,
             });
             state
                 .pending
@@ -1044,25 +1058,36 @@ impl Phones {
     ) -> Result<(String, watch::Receiver<Option<Decision>>), StartPairingError> {
         let (view, rx, replaced_prev) = {
             let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
-            let expires_at_ms = state
+            let (expires_at_ms, starts) = state
                 .invite
                 .as_ref()
                 .filter(|i| i.id == invite && i.expires_at_ms > now_ms)
-                .ok_or(StartPairingError::Expired)?
-                .expires_at_ms;
-            // Deduplicate retries from the same phone key: replace its existing pending prompt
-            // rather than creating duplicate approval cards or exhausting MAX_PENDING_PAIRINGS.
-            let prev_id = state
+                .map(|i| (i.expires_at_ms, i.starts))
+                .ok_or(StartPairingError::Expired)?;
+            if starts >= MAX_INVITE_PAIRING_STARTS {
+                return Err(StartPairingError::QueueFull);
+            }
+            // Deduplicate retries from the same phone key: enforce a per-peer cooldown before
+            // replacing its existing pending prompt so an attacker cannot flood approval cards.
+            let prev_entry = state
                 .pending
                 .iter()
                 .find(|(_, p)| p.noise_pub == noise_pub)
-                .map(|(id, _)| id.clone());
-            let replaced_prev = prev_id.and_then(|id| state.pending.remove(&id));
+                .map(|(id, p)| (id.clone(), p.started_at_ms));
+            if let Some((_, prev_started_at_ms)) = prev_entry
+                && now_ms < prev_started_at_ms.saturating_add(PAIRING_REPLACE_COOLDOWN_MS)
+            {
+                return Err(StartPairingError::QueueFull);
+            }
+            let replaced_prev = prev_entry.and_then(|(id, _)| state.pending.remove(&id));
             if state.pending.len() >= MAX_PENDING_PAIRINGS {
                 if let Some(prev) = replaced_prev {
                     state.pending.insert(prev.view.pairing_id.clone(), prev);
                 }
                 return Err(StartPairingError::QueueFull);
+            }
+            if let Some(live) = state.invite.as_mut() {
+                live.starts = live.starts.saturating_add(1);
             }
             let view = PairingView {
                 pairing_id: random_id(),
@@ -1079,6 +1104,7 @@ impl Phones {
                     view: view.clone(),
                     noise_pub: noise_pub.to_owned(),
                     replaces,
+                    started_at_ms: now_ms,
                     decided,
                 },
             );
@@ -1221,6 +1247,18 @@ impl Phones {
             }
             return Err(AnswerError::NotSaved);
         }
+        // Single-use invite burn-on-accept: invalidate the live invite and expire any remaining
+        // pending pairings on that invite locally first so the invite cannot be replayed even if
+        // the Pen node is unreachable, then best-effort cancel the invite at the node after the
+        // updated client list is sent.
+        let was_live = {
+            let state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
+            state
+                .invite
+                .as_ref()
+                .is_some_and(|i| i.id == view.invite_id)
+        };
+        self.expire_invite(&view.invite_id);
         self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
         self.feed.send_replace(self.rows());
         if !self.send().await {
@@ -1232,6 +1270,22 @@ impl Phones {
             Decision::Accepted { device_id: id },
             PhonePairingOutcome::Accepted,
         );
+        if was_live {
+            let registration = self
+                .registration
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(registration) = registration
+                && let Err(err) = registration.cancel_invite(&view.invite_id).await
+            {
+                tracing::warn!(
+                    invite = %view.invite_id,
+                    ?err,
+                    "the Pen node did not take the invite cancel after pairing accept; it is refused here and expires at the node"
+                );
+            }
+        }
         Ok(())
     }
 
