@@ -821,6 +821,8 @@ struct Shared {
     session_gate: Option<Arc<dyn SendGate>>,
     /// P0-01.8: a gate refused a write of this session (nothing was written).
     send_refused: AtomicBool,
+    /// Optional staleness monitor checked by `EngineSession::program_status`.
+    program_status_check: Option<Arc<dyn Fn() -> goat2_engine_api::ProgramStatus + Send + Sync>>,
 }
 
 impl Drop for Shared {
@@ -5141,6 +5143,13 @@ impl EngineSession for AcpSession {
         )
     }
 
+    fn program_status(&self) -> goat2_engine_api::ProgramStatus {
+        self.shared
+            .program_status_check
+            .as_ref()
+            .map_or(goat2_engine_api::ProgramStatus::Unknown, |check| check())
+    }
+
     fn is_exited(&self) -> bool {
         self.shared.exited.load(Ordering::SeqCst) || self.shared.closing.load(Ordering::SeqCst)
     }
@@ -5712,6 +5721,13 @@ impl EngineSession for SigninPending {
         }
     }
 
+    fn program_status(&self) -> goat2_engine_api::ProgramStatus {
+        self.live()
+            .map_or(goat2_engine_api::ProgramStatus::Unknown, |live| {
+                live.program_status()
+            })
+    }
+
     fn is_exited(&self) -> bool {
         self.stopped.load(Ordering::SeqCst) || self.live().is_some_and(|live| live.is_exited())
     }
@@ -6127,6 +6143,7 @@ impl AcpEngineFactory {
             gated: Arc::default(),
             session_gate: session_gate.clone(),
             send_refused: AtomicBool::new(false),
+            program_status_check: flavor.session_program_status_check(&spec),
         });
 
         let stderr_hook = {
@@ -7521,6 +7538,7 @@ mod protocol_v2_tests {
             gated: Arc::default(),
             session_gate: None,
             send_refused: AtomicBool::new(false),
+            program_status_check: None,
         });
         (shared, rx)
     }

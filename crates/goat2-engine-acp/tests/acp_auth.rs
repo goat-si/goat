@@ -160,9 +160,17 @@ async fn grok_sign_in_verifies_key_stores_0600_injects_into_session_and_logout_r
     assert!(factory.setup().can_authenticate);
     let target = blank_grok_target("grok");
     let methods = factory.auth_methods(&target).await.unwrap();
-    assert_eq!(methods.len(), 1);
+    assert_eq!(methods.len(), 3);
     assert_eq!(methods[0].id, API_KEY_METHOD_ID);
     assert_eq!(methods[0].r#type, ProviderAuthMethodType::Credentials);
+    assert_eq!(
+        methods[1].id,
+        goat2_engine_acp::agents::grok_sign_in::UNIFIED_OAUTH_METHOD_ID
+    );
+    assert_eq!(
+        methods[2].id,
+        goat2_engine_acp::agents::grok_sign_in::LEGACY_SUB_OAUTH_METHOD_ID
+    );
 
     // 1. Invalid key is rejected without saving or leaking the key.
     let (tx, mut rx) = mpsc::unbounded_channel();

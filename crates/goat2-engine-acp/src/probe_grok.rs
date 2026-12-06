@@ -490,8 +490,10 @@ pub async fn check_grok_provider_status(
         }
     };
     let environment = instance_environment([command.env.as_slice()]);
-    // v1 grokProbeEnvironment: suppress probe-time updater consoles.
+    // v1 grokProbeEnvironment: suppress probe-time updater consoles and scrub OCX_*/OPENCODEX_*
+    // variables so probes run strictly inside GOAT 2's active isolated GROK_HOME slot.
     let mut probe_env = child_environment([command.env.as_slice()]);
+    probe_env.retain(|name, _| !name.starts_with("OCX_") && !name.starts_with("OPENCODEX_"));
     probe_env.insert("GROK_DISABLE_AUTOUPDATER".into(), "1".into());
     let api_key = environment
         .get(GROK_API_KEY_ENV)
@@ -576,27 +578,74 @@ pub async fn check_grok_provider_status(
             cli_models = recheck;
         }
     }
+    let active_slot = command
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == crate::agents::grok_slots::GROK_SLOT_NAMESPACE_ENV)
+        .map(|(_, v)| {
+            if v == crate::agents::grok_slots::GROK_LEGACY_SUB_KEYCHAIN_NAMESPACE {
+                crate::agents::grok_slots::GrokAuthSlot::LegacySub
+            } else {
+                crate::agents::grok_slots::GrokAuthSlot::Unified
+            }
+        })
+        .unwrap_or_default();
+    let active_slot_status = factory.flavor().grok_auth().map(|grok_auth| {
+        let instance_id = config.instance_id.as_deref().unwrap_or("grok");
+        grok_auth.slot_status(active_slot, instance_id)
+    });
     let mut auth = if api_key {
         ServerProviderAuth {
             auth_type: Some("api_key".into()),
             label: Some("xAI API key".into()),
+            profile_id: Some(active_slot.id().into()),
             ..auth_status(ServerProviderAuthStatus::Authenticated)
         }
     } else {
         match cli_models.authenticated {
             Some(true) => ServerProviderAuth {
                 auth_type: Some("cached_token".into()),
-                label: Some("Grok account".into()),
+                label: active_slot_status
+                    .as_ref()
+                    .and_then(|s| s.account_label.clone())
+                    .or_else(|| {
+                        active_slot_status
+                            .as_ref()
+                            .map(|_| active_slot.label().into())
+                    })
+                    .or_else(|| Some("Grok account".into())),
+                email: active_slot_status
+                    .as_ref()
+                    .and_then(|s| s.account_email.clone()),
+                profile_id: active_slot_status.as_ref().map(|_| active_slot.id().into()),
                 ..auth_status(ServerProviderAuthStatus::Authenticated)
             },
-            Some(false) => auth_status(ServerProviderAuthStatus::Unauthenticated),
-            None => unknown(),
+            Some(false) => ServerProviderAuth {
+                profile_id: active_slot_status.as_ref().map(|_| active_slot.id().into()),
+                ..auth_status(ServerProviderAuthStatus::Unauthenticated)
+            },
+            None => ServerProviderAuth {
+                profile_id: active_slot_status.as_ref().map(|_| active_slot.id().into()),
+                ..unknown()
+            },
         }
     };
     if let Some(grok_auth) = factory.flavor().grok_auth() {
         let instance_id = config.instance_id.as_deref().unwrap_or("grok");
-        auth.can_logout = Some(grok_auth.has_key(instance_id));
+        let slot_signed_in = active_slot_status.as_ref().is_some_and(|s| s.signed_in);
+        auth.can_logout = Some(grok_auth.has_key(instance_id) || slot_signed_in);
     }
+
+    // Deduplicate grok / cursor-agent / agent symlinks by canonical realpath + SHA-256 and detect
+    // stale `~/.grok/bin/grok` version drift without touching `acp_initialize_only`.
+    let drift_note = probe_grok_binary_drift(
+        snapshot.binary_path.as_deref(),
+        version.as_deref(),
+        &probe_env,
+        resolve_provider_probe_timeout("grok", VERSION_PROBE_TIMEOUT_MS, &environment),
+    )
+    .await;
 
     let acp = tokio::time::timeout(
         resolve_provider_probe_timeout("grok", GROK_ACP_INITIALIZE_TIMEOUT_MS, &environment),
@@ -648,6 +697,12 @@ pub async fn check_grok_provider_status(
             Some(models),
         );
     }
+    let final_message = match (incomplete.map(str::to_owned), drift_note) {
+        (Some(inc), Some(drift)) => Some(format!("{inc} {drift}")),
+        (Some(inc), None) => Some(inc),
+        (None, Some(drift)) => Some(drift),
+        (None, None) => None,
+    };
     snapshot.build(
         true,
         Some(ServerProviderCli::Present),
@@ -658,9 +713,79 @@ pub async fn check_grok_provider_status(
             ServerProviderState::Ready
         },
         auth,
-        incomplete.map(str::to_owned),
+        final_message,
         Some(models),
     )
+}
+
+async fn probe_grok_binary_drift(
+    resolved_binary: Option<&str>,
+    resolved_version: Option<&str>,
+    probe_env: &BTreeMap<String, String>,
+    timeout: Duration,
+) -> Option<String> {
+    use crate::agents::grok_probe_diag::{deduplicate_grok_candidates, discover_grok_candidates};
+    if let Some(bin) = resolved_binary {
+        let name = Path::new(bin)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if !matches!(name, "grok" | "cursor-agent" | "agent") {
+            return None;
+        }
+    }
+    let user_home = probe_env
+        .get("HOME")
+        .or_else(|| probe_env.get("USERPROFILE"))
+        .map(PathBuf::from);
+    let mut candidates = discover_grok_candidates(
+        probe_env.get("PATH").map(String::as_str),
+        user_home.as_deref(),
+    );
+    if candidates.len() <= 1 {
+        return None;
+    }
+    let active_canonical = resolved_binary.and_then(|p| std::fs::canonicalize(p).ok());
+    let mut version_by_canonical: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
+    for candidate in &mut candidates {
+        let Ok(canon) = std::fs::canonicalize(&candidate.path) else {
+            continue;
+        };
+        if active_canonical.as_ref() == Some(&canon) && resolved_version.is_some() {
+            let ver = resolved_version.map(str::to_owned);
+            version_by_canonical.insert(canon, ver.clone());
+            candidate.version_output = ver;
+            continue;
+        }
+        if let Some(cached) = version_by_canonical.get(&canon) {
+            candidate.version_output = cached.clone();
+            continue;
+        }
+        let ver = match spawn_and_collect(
+            &canon,
+            &["--version".to_owned()],
+            probe_env,
+            None,
+            timeout.min(Duration::from_secs(3)),
+        )
+        .await
+        {
+            Ok(Some(out)) if out.code == 0 => parse_cli_version_result(&out),
+            _ => None,
+        };
+        version_by_canonical.insert(canon, ver.clone());
+        candidate.version_output = ver;
+    }
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || {
+            deduplicate_grok_candidates(candidates).drift_summary()
+        }),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten()
 }
 
 #[cfg(test)]
