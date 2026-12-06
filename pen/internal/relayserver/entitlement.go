@@ -1,6 +1,7 @@
 package relayserver
 
 import (
+	"container/heap"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -15,14 +16,15 @@ import (
 
 const (
 	// DefaultEntitlementSkew is the default clock skew tolerance for JWT nbf/iat/exp checks (±5m).
-	DefaultEntitlementSkew = 5 * time.Minute
-	maxEntitlementTokenLen = 8192
-	minAccountIDLen        = 1
-	maxAccountIDLen        = 128
-	maxEntitlementKeyIDLen = 128
-	maxEntitlementClaimLen = 128
-	maxEntitlementScopes   = 64
-	maxEntitlementScopeLen = 64
+	DefaultEntitlementSkew           = 5 * time.Minute
+	maxEntitlementTokenLen           = 8192
+	minAccountIDLen                  = 1
+	maxAccountIDLen                  = 128
+	maxEntitlementKeyIDLen           = 128
+	maxEntitlementClaimLen           = 128
+	maxEntitlementScopes             = 64
+	maxEntitlementScopeLen           = 64
+	DefaultMaxEntitlementRevocations = DefaultMaxRevocations
 )
 
 var (
@@ -265,44 +267,136 @@ type EntitlementVerifier struct {
 	// IsRevoked, when set, is called after signature verification and claim validation to check
 	// external/pluggable instant revocation state. Returning true rejects with ErrEntitlementRevoked.
 	IsRevoked func(ent *Entitlement) bool
+	// MaxRevocations bounds each in-memory revocation table (JTIs, accounts, nodes).
+	// Zero or negative uses DefaultMaxEntitlementRevocations (65536).
+	MaxRevocations int
 
 	revokeMu        sync.RWMutex
-	revokedJTIs     map[string]time.Time
-	revokedAccounts map[string]entRevocation
-	revokedNodes    map[string]entRevocation
+	revokedJTIs     entRevocationTable
+	revokedAccounts entRevocationTable
+	revokedNodes    entRevocationTable
 }
 
-type entRevocation struct {
+type entRevocationEntry struct {
+	key       string
 	revokedAt time.Time
-	until     time.Time
+	until     time.Time // zero means indefinite (never expires)
+	seq       uint64
+	heapIdx   int
 }
 
-func pruneRevocationsLocked(m map[string]time.Time, now time.Time) {
-	for k, until := range m {
-		if !until.IsZero() && !now.Before(until) {
-			delete(m, k)
+type entRevocationHeap []*entRevocationEntry
+
+func (h entRevocationHeap) Len() int { return len(h) }
+
+func (h entRevocationHeap) Less(i, j int) bool {
+	iZero, jZero := h[i].until.IsZero(), h[j].until.IsZero()
+	if iZero != jZero {
+		return !iZero // finite expiry always precedes indefinite entries
+	}
+	if !iZero && !h[i].until.Equal(h[j].until) {
+		return h[i].until.Before(h[j].until)
+	}
+	return h[i].seq < h[j].seq
+}
+
+func (h entRevocationHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].heapIdx = i
+	h[j].heapIdx = j
+}
+
+func (h *entRevocationHeap) Push(x any) {
+	e := x.(*entRevocationEntry)
+	e.heapIdx = len(*h)
+	*h = append(*h, e)
+}
+
+func (h *entRevocationHeap) Pop() any {
+	old := *h
+	n := len(old)
+	e := old[n-1]
+	old[n-1] = nil
+	e.heapIdx = -1
+	*h = old[:n-1]
+	return e
+}
+
+type entRevocationTable struct {
+	entries map[string]*entRevocationEntry
+	order   entRevocationHeap
+	nextSeq uint64
+}
+
+func (t *entRevocationTable) len() int {
+	return len(t.entries)
+}
+
+func (t *entRevocationTable) pruneExpired(now time.Time) {
+	for len(t.order) > 0 {
+		head := t.order[0]
+		if head.until.IsZero() || now.Before(head.until) {
+			break
 		}
+		heap.Pop(&t.order)
+		delete(t.entries, head.key)
 	}
 }
 
-func pruneScopedRevocationsLocked(m map[string]entRevocation, now time.Time) {
-	for k, e := range m {
-		if !e.until.IsZero() && !now.Before(e.until) {
-			delete(m, k)
-		}
+func (t *entRevocationTable) deleteIfExpired(key string, now time.Time) {
+	if t.entries == nil {
+		return
 	}
+	e, ok := t.entries[key]
+	if !ok || e.until.IsZero() || now.Before(e.until) {
+		return
+	}
+	heap.Remove(&t.order, e.heapIdx)
+	delete(t.entries, key)
 }
 
-func upsertScopedRevocationLocked(m map[string]entRevocation, key string, revokedAt, until time.Time) {
-	if prev, ok := m[key]; ok {
-		if prev.revokedAt.After(revokedAt) {
+func (t *entRevocationTable) upsert(key string, revokedAt, until, now time.Time, maxEntries int, scoped bool) {
+	t.pruneExpired(now)
+	if !until.IsZero() && !now.Before(until) {
+		return
+	}
+	if t.entries == nil {
+		t.entries = make(map[string]*entRevocationEntry)
+	}
+	if prev, ok := t.entries[key]; ok {
+		if scoped && prev.revokedAt.After(revokedAt) {
 			revokedAt = prev.revokedAt
 		}
 		if prev.until.IsZero() || (!until.IsZero() && prev.until.After(until)) {
 			until = prev.until
 		}
+		prev.revokedAt = revokedAt
+		prev.until = until
+		t.nextSeq++
+		prev.seq = t.nextSeq
+		heap.Fix(&t.order, prev.heapIdx)
+		return
 	}
-	m[key] = entRevocation{revokedAt: revokedAt, until: until}
+	for len(t.entries) >= maxEntries && len(t.order) > 0 {
+		evicted := heap.Pop(&t.order).(*entRevocationEntry)
+		delete(t.entries, evicted.key)
+	}
+	t.nextSeq++
+	e := &entRevocationEntry{
+		key:       key,
+		revokedAt: revokedAt,
+		until:     until,
+		seq:       t.nextSeq,
+	}
+	t.entries[key] = e
+	heap.Push(&t.order, e)
+}
+
+func (v *EntitlementVerifier) maxRevocations() int {
+	if v != nil && v.MaxRevocations > 0 {
+		return v.MaxRevocations
+	}
+	return DefaultMaxEntitlementRevocations
 }
 
 // RevokeJTI marks jti as revoked until until (or indefinitely when until is zero).
@@ -320,15 +414,14 @@ func (v *EntitlementVerifier) RevokeJTIAt(jti string, until, now time.Time) {
 		return
 	}
 	nowUTC := now.UTC()
+	var untilUTC time.Time
+	if !until.IsZero() {
+		untilUTC = until.UTC()
+	}
+	capLimit := v.maxRevocations()
 	v.revokeMu.Lock()
 	defer v.revokeMu.Unlock()
-	if v.revokedJTIs == nil {
-		v.revokedJTIs = map[string]time.Time{}
-	}
-	pruneRevocationsLocked(v.revokedJTIs, nowUTC)
-	if until.IsZero() || nowUTC.Before(until.UTC()) {
-		v.revokedJTIs[jti] = until.UTC()
-	}
+	v.revokedJTIs.upsert(jti, time.Time{}, untilUTC, nowUTC, capLimit, false)
 }
 
 // RevokeAccount marks accountID as revoked until until (or indefinitely when until is zero).
@@ -356,15 +449,14 @@ func (v *EntitlementVerifier) RevokeAccountBefore(accountID string, revokedAt, u
 	} else {
 		revokedAt = revokedAt.UTC()
 	}
+	var untilUTC time.Time
+	if !until.IsZero() {
+		untilUTC = until.UTC()
+	}
+	capLimit := v.maxRevocations()
 	v.revokeMu.Lock()
 	defer v.revokeMu.Unlock()
-	if v.revokedAccounts == nil {
-		v.revokedAccounts = map[string]entRevocation{}
-	}
-	pruneScopedRevocationsLocked(v.revokedAccounts, nowUTC)
-	if until.IsZero() || nowUTC.Before(until.UTC()) {
-		upsertScopedRevocationLocked(v.revokedAccounts, accountID, revokedAt, until.UTC())
-	}
+	v.revokedAccounts.upsert(accountID, revokedAt, untilUTC, nowUTC, capLimit, true)
 }
 
 // RevokeNode marks nodeID as revoked until until (or indefinitely when until is zero).
@@ -393,15 +485,14 @@ func (v *EntitlementVerifier) RevokeNodeBefore(nodeID string, revokedAt, until, 
 	} else {
 		revokedAt = revokedAt.UTC()
 	}
+	var untilUTC time.Time
+	if !until.IsZero() {
+		untilUTC = until.UTC()
+	}
+	capLimit := v.maxRevocations()
 	v.revokeMu.Lock()
 	defer v.revokeMu.Unlock()
-	if v.revokedNodes == nil {
-		v.revokedNodes = map[string]entRevocation{}
-	}
-	pruneScopedRevocationsLocked(v.revokedNodes, nowUTC)
-	if until.IsZero() || nowUTC.Before(until.UTC()) {
-		upsertScopedRevocationLocked(v.revokedNodes, nodeID, revokedAt, until.UTC())
-	}
+	v.revokedNodes.upsert(nodeID, revokedAt, untilUTC, nowUTC, capLimit, true)
 }
 
 // IsJTIRevoked reports whether jti is revoked at the verifier's current time.
@@ -417,59 +508,22 @@ func (v *EntitlementVerifier) IsJTIRevokedAt(jti string, now time.Time) bool {
 	if v == nil || jti == "" {
 		return false
 	}
-	return v.checkRevokedKey(&v.revokedJTIs, jti, now.UTC())
-}
-
-func (v *EntitlementVerifier) checkRevokedKey(mp *map[string]time.Time, key string, now time.Time) bool {
-	if key == "" {
-		return false
-	}
+	nowUTC := now.UTC()
 	v.revokeMu.RLock()
-	m := *mp
-	until, ok := m[key]
-	v.revokeMu.RUnlock()
+	entry, ok := v.revokedJTIs.entries[jti]
 	if !ok {
+		v.revokeMu.RUnlock()
 		return false
 	}
-	if until.IsZero() || now.Before(until) {
+	until := entry.until
+	v.revokeMu.RUnlock()
+	if until.IsZero() || nowUTC.Before(until) {
 		return true
 	}
 	v.revokeMu.Lock()
-	if m := *mp; m != nil {
-		if u, still := m[key]; still && !u.IsZero() && !now.Before(u) {
-			delete(m, key)
-		}
-	}
+	v.revokedJTIs.deleteIfExpired(jti, nowUTC)
 	v.revokeMu.Unlock()
 	return false
-}
-
-func (v *EntitlementVerifier) checkRevokedScoped(mp *map[string]entRevocation, key string, iat int64, now time.Time) bool {
-	if key == "" {
-		return false
-	}
-	v.revokeMu.RLock()
-	m := *mp
-	entry, ok := m[key]
-	v.revokeMu.RUnlock()
-	if !ok {
-		return false
-	}
-	if !entry.until.IsZero() && !now.Before(entry.until) {
-		v.revokeMu.Lock()
-		if m := *mp; m != nil {
-			if cur, exists := m[key]; exists && !cur.until.IsZero() && !now.Before(cur.until) {
-				delete(m, key)
-			}
-		}
-		v.revokeMu.Unlock()
-		return false
-	}
-	// Fail closed when iat is absent (<= 0); otherwise reject only tokens issued at or before revokedAt.
-	if iat <= 0 {
-		return true
-	}
-	return !time.Unix(iat, 0).UTC().After(entry.revokedAt)
 }
 
 func (v *EntitlementVerifier) isRevokedAt(e *Entitlement, now time.Time) bool {
@@ -477,14 +531,56 @@ func (v *EntitlementVerifier) isRevokedAt(e *Entitlement, now time.Time) bool {
 		return false
 	}
 	nowUTC := now.UTC()
-	if e.JTI != "" && v.checkRevokedKey(&v.revokedJTIs, e.JTI, nowUTC) {
-		return true
+	var expiredJTI, expiredAcct, expiredNode bool
+
+	v.revokeMu.RLock()
+	if e.JTI != "" {
+		if entry, ok := v.revokedJTIs.entries[e.JTI]; ok {
+			if entry.until.IsZero() || nowUTC.Before(entry.until) {
+				v.revokeMu.RUnlock()
+				return true
+			}
+			expiredJTI = true
+		}
 	}
-	if e.AccountID != "" && v.checkRevokedScoped(&v.revokedAccounts, e.AccountID, e.IssuedAt, nowUTC) {
-		return true
+	if e.AccountID != "" {
+		if entry, ok := v.revokedAccounts.entries[e.AccountID]; ok {
+			if entry.until.IsZero() || nowUTC.Before(entry.until) {
+				if e.IssuedAt <= 0 || !time.Unix(e.IssuedAt, 0).UTC().After(entry.revokedAt) {
+					v.revokeMu.RUnlock()
+					return true
+				}
+			} else {
+				expiredAcct = true
+			}
+		}
 	}
-	if e.NodeID != "" && v.checkRevokedScoped(&v.revokedNodes, e.NodeID, e.IssuedAt, nowUTC) {
-		return true
+	if e.NodeID != "" {
+		if entry, ok := v.revokedNodes.entries[e.NodeID]; ok {
+			if entry.until.IsZero() || nowUTC.Before(entry.until) {
+				if e.IssuedAt <= 0 || !time.Unix(e.IssuedAt, 0).UTC().After(entry.revokedAt) {
+					v.revokeMu.RUnlock()
+					return true
+				}
+			} else {
+				expiredNode = true
+			}
+		}
+	}
+	v.revokeMu.RUnlock()
+
+	if expiredJTI || expiredAcct || expiredNode {
+		v.revokeMu.Lock()
+		if expiredJTI {
+			v.revokedJTIs.deleteIfExpired(e.JTI, nowUTC)
+		}
+		if expiredAcct {
+			v.revokedAccounts.deleteIfExpired(e.AccountID, nowUTC)
+		}
+		if expiredNode {
+			v.revokedNodes.deleteIfExpired(e.NodeID, nowUTC)
+		}
+		v.revokeMu.Unlock()
 	}
 	if v.IsRevoked != nil && v.IsRevoked(e) {
 		return true

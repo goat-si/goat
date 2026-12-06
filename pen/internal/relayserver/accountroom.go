@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
@@ -194,6 +195,10 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 	roomTag := append([]byte(nil), ans[ed25519.PublicKeySize+ed25519.SignatureSize:]...)
 	if !ed25519.Verify(signPub, AccountRoomChallengeMessage(origin, accountID, challenge), sig) {
 		ws.Close(websocket.StatusCode(wire.CodeRelayAuth), "")
+		return
+	}
+	if ent != nil && ent.NodeID != "" && ident.NodeID(signPub) != ent.NodeID {
+		ws.Close(websocket.StatusCode(wire.CodeRelayAuth), "entitlement node mismatch")
 		return
 	}
 

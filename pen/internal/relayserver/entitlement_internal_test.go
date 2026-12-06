@@ -1423,3 +1423,101 @@ func TestRevocationBetweenVerificationAndAccountRoomRegistration(t *testing.T) {
 		t.Fatalf("reverify: %v", err)
 	}
 }
+
+// P1-3: EntitlementVerifier revocation maps must stay bounded at capacity without unbounded
+// growth and without O(N) full-map scans under revokeMu.Lock().
+func TestEntitlementVerifierRevocationMapsBounded(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	v := &EntitlementVerifier{
+		Now: func() time.Time { return now },
+	}
+	const capLimit = DefaultMaxEntitlementRevocations
+	const extra = 64
+	for i := 0; i < capLimit+extra; i++ {
+		jti := "jti_" + string(rune('a'+i%26)) + "_" + time.Duration(i).String()
+		v.RevokeJTIAt(jti, now.Add(time.Duration(i+1)*time.Second), now)
+	}
+	v.revokeMu.RLock()
+	gotLen := v.revokedJTIs.len()
+	v.revokeMu.RUnlock()
+	if gotLen != capLimit {
+		t.Fatalf("revokedJTIs len = %d, want cap %d", gotLen, capLimit)
+	}
+	// Earliest-expiring entries (0..extra-1) were evicted; latest entries remain revoked.
+	if v.IsJTIRevokedAt("jti_a_0s", now) {
+		t.Fatal("earliest-expiring JTI should have been evicted at cap")
+	}
+	lastIdx := capLimit + extra - 1
+	lastJTI := "jti_" + string(rune('a'+lastIdx%26)) + "_" + time.Duration(lastIdx).String()
+	if !v.IsJTIRevokedAt(lastJTI, now) {
+		t.Fatal("most recent JTI should remain revoked")
+	}
+}
+
+// P1-3 (detailed): Verify deterministic expiry pruning, earliest-expiry eviction (finite before
+// indefinite, FIFO tie-break), and in-place upsert without spurious eviction across all 3 tables.
+func TestEntitlementVerifierRevocationDeterministicEvictionAllTables(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	v := &EntitlementVerifier{
+		MaxRevocations: 3,
+		Now:            func() time.Time { return now },
+	}
+
+	// 1. JTI table: insert indefinite, +10m, +5m -> cap 3.
+	v.RevokeJTIAt("j_indef", time.Time{}, now)
+	v.RevokeJTIAt("j_10m", now.Add(10*time.Minute), now)
+	v.RevokeJTIAt("j_5m", now.Add(5*time.Minute), now)
+
+	// Upserting an existing key at capacity must NOT evict any other entry.
+	v.RevokeJTIAt("j_10m", now.Add(15*time.Minute), now)
+	if !v.IsJTIRevokedAt("j_indef", now) || !v.IsJTIRevokedAt("j_10m", now) || !v.IsJTIRevokedAt("j_5m", now) {
+		t.Fatal("upserting existing key at capacity evicted an entry")
+	}
+
+	// Inserting a 4th key evicts j_5m (earliest finite expiry), keeping j_indef and j_10m.
+	v.RevokeJTIAt("j_20m", now.Add(20*time.Minute), now)
+	if v.IsJTIRevokedAt("j_5m", now) {
+		t.Fatal("j_5m (earliest expiry) was not evicted")
+	}
+	if !v.IsJTIRevokedAt("j_indef", now) || !v.IsJTIRevokedAt("j_10m", now) || !v.IsJTIRevokedAt("j_20m", now) {
+		t.Fatal("unexpected eviction of longer-lived/indefinite JTI")
+	}
+
+	// Advancing past j_10m (15m) prunes it before evicting live entries when adding j_30m.
+	later := now.Add(16 * time.Minute)
+	v.RevokeJTIAt("j_30m", later.Add(30*time.Minute), later)
+	if v.IsJTIRevokedAt("j_10m", later) {
+		t.Fatal("expired j_10m still revoked")
+	}
+	if !v.IsJTIRevokedAt("j_indef", later) || !v.IsJTIRevokedAt("j_20m", later) || !v.IsJTIRevokedAt("j_30m", later) {
+		t.Fatal("expired entry was not pruned before live eviction")
+	}
+
+	// 2. Account & Node tables respect MaxRevocations and earliest-expiry eviction identically.
+	for i := 0; i < 6; i++ {
+		acct := "acct_" + string(rune('a'+i))
+		node := "node_" + string(rune('a'+i))
+		exp := now.Add(time.Duration(i+1) * time.Minute)
+		v.RevokeAccountBefore(acct, now, exp, now)
+		v.RevokeNodeBefore(node, now, exp, now)
+	}
+	v.revokeMu.RLock()
+	acctLen := v.revokedAccounts.len()
+	nodeLen := v.revokedNodes.len()
+	v.revokeMu.RUnlock()
+	if acctLen != 3 || nodeLen != 3 {
+		t.Fatalf("scoped revocation caps violated: accounts=%d nodes=%d, want 3/3", acctLen, nodeLen)
+	}
+	if v.isRevokedAt(&Entitlement{AccountID: "acct_a", IssuedAt: now.Unix()}, now) {
+		t.Fatal("earliest-expiring account revocation acct_a should have been evicted")
+	}
+	if !v.isRevokedAt(&Entitlement{AccountID: "acct_f", IssuedAt: now.Unix()}, now) {
+		t.Fatal("latest account revocation acct_f should remain active")
+	}
+	if v.isRevokedAt(&Entitlement{NodeID: "node_a", IssuedAt: now.Unix()}, now) {
+		t.Fatal("earliest-expiring node revocation node_a should have been evicted")
+	}
+	if !v.isRevokedAt(&Entitlement{NodeID: "node_f", IssuedAt: now.Unix()}, now) {
+		t.Fatal("latest node revocation node_f should remain active")
+	}
+}

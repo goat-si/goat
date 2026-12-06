@@ -341,6 +341,11 @@ func (s *Server) handlePushUnregister(w http.ResponseWriter, r *http.Request, de
 }
 
 func (s *Server) handlePushNotify(w http.ResponseWriter, r *http.Request) {
+	if !s.Push.allowNotifySource(s.clientSourceKey(r)) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
 	raw, ok := readPushBody(w, r, maxPushNotifyBody)
 	if !ok {
 		return
