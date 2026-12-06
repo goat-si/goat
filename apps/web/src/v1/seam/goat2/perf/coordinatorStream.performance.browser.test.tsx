@@ -142,6 +142,19 @@ it('measures card-only, full stream, and idle against the same coordinator histo
       expect(client.getSnapshot().state.threads[fixture.log.threadId]?.lines.map((l) => l.seq)).toEqual(fixture.log.lines.map((l) => l.seq))
       await until(() => (document.querySelector(`[data-timeline="${fixture.log.threadId}"]`)?.textContent ?? '').includes('Turn 120 summary'))
       await quiet(500)
+      // Prepending 1,213 historical lines via readOlder can leave LegendList slightly off-bottom
+      // under CI runner contention; re-anchor at the end before starting the live stream.
+      const preStreamScroller = document.querySelector<HTMLElement>(`[data-timeline="${fixture.log.threadId}"] .messages-timeline-scroll`)
+      if (preStreamScroller && preStreamScroller.scrollHeight - preStreamScroller.clientHeight - preStreamScroller.scrollTop > 40) {
+        const toEndBtn = document.querySelector<HTMLButtonElement>('button[data-scroll-to-end]')
+        if (toEndBtn) toEndBtn.click()
+        else {
+          preStreamScroller.scrollTop = preStreamScroller.scrollHeight
+          preStreamScroller.dispatchEvent(new Event('scroll', { bubbles: true }))
+        }
+        await until(() => preStreamScroller.scrollHeight - preStreamScroller.clientHeight - preStreamScroller.scrollTop <= 40, 8000)
+        await quiet(300)
+      }
       expect(document.querySelector('[data-v1-undecodable]')).toBeNull()
       // Invoke only this cache's real pagehide flush (not the page event), cancelling its pending timer.
       expect(cachePagehide, 'cache must register its flush listener').not.toBeNull()
@@ -171,7 +184,19 @@ it('measures card-only, full stream, and idle against the same coordinator histo
           if (phase === 'correctness') {
             // This separate proof deliberately holds completion; it is not a pacing measurement.
             await frames(2)
-            await until(() => tailInScrollViewport(fixture.log.threadId), 8000)
+            try { await until(() => tailInScrollViewport(fixture.log.threadId), 8000) }
+            catch (error) {
+              const tl = document.querySelector<HTMLElement>(`[data-timeline="${fixture.log.threadId}"]`)
+              const sc = tl?.querySelector<HTMLElement>('.messages-timeline-scroll')
+              console.log('Q21 TAIL ' + JSON.stringify({
+                hasTailText: tl?.textContent?.includes(finalTail) ?? false,
+                scrollTop: sc?.scrollTop,
+                scrollHeight: sc?.scrollHeight,
+                clientHeight: sc?.clientHeight,
+                hasScrollToEndBtn: !!document.querySelector('button[data-scroll-to-end]'),
+              }))
+              throw error
+            }
             expect(client.getSnapshot().state.threads[fixture.log.threadId]?.lines.some((l) => l.seq === line.seq)).toBe(false)
           }
         }

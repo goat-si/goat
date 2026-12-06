@@ -150,19 +150,38 @@ it('opens a native agent in the main column and returns to its parent', async ()
     await page.viewport(1200, 1000)
     flushSync(() => root.render(<App />))
     await openAgentsFromDetails(el)
+    const nextFrames = (n: number) =>
+      new Promise<void>((resolve) => {
+        const step = (k: number) => (k === 0 ? resolve() : requestAnimationFrame(() => step(k - 1)))
+        step(n)
+      })
+    const scrollTo150 = async () => {
+      // Release follow and flush LegendList's 2-scroll preserved-end-anchor clear so
+      // hiding/restoring the parent timeline cannot snap back to the bottom.
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -240, bubbles: true }))
+      await nextFrames(2)
+      scroller.scrollTop = 150
+      scroller.dispatchEvent(new Event('scroll', { bubbles: true }))
+      await nextFrames(2)
+      scroller.scrollTop = 150
+      scroller.dispatchEvent(new Event('scroll', { bubbles: true }))
+      await nextFrames(2)
+      await vi.waitFor(() => expect(scroller.scrollTop).toBe(150))
+    }
     const timeline = await vi.waitFor(() => { const node = el.querySelector<HTMLElement>('[data-timeline-root]'); expect(node).not.toBeNull(); return node! })
     const scroller = el.querySelector<HTMLElement>('.messages-timeline-scroll')!
-    await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight + 200))
-    scroller.scrollTop = 150
-    scroller.dispatchEvent(new Event('scroll'))
-    await vi.waitFor(() => expect(scroller.scrollTop).toBe(150))
+    await document.fonts?.ready
+    await vi.waitFor(() => {
+      expect(scroller.dataset.timelineReady).toBe('true')
+      expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight + 200)
+    })
+    await nextFrames(2)
+    await scrollTo150()
     const button = await vi.waitFor(() => { const found = document.querySelector<HTMLButtonElement>('[aria-label^="Details for"]'); expect(found).not.toBeNull(); return found! })
     button.click()
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Native review complete'))
     expect(store.get().nativeAgent).toBeFalsy()
-    scroller.scrollTop = 150
-    scroller.dispatchEvent(new Event('scroll'))
-    await vi.waitFor(() => expect(scroller.scrollTop).toBe(150))
+    await scrollTo150()
     ;[...document.querySelectorAll<HTMLButtonElement>('[aria-label="Agent detail"] button')].find(button => button.getAttribute('aria-label') === 'Full View' || button.textContent === 'Full View')!.click()
     await vi.waitFor(() => expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Native review complete'))
     expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Runs on its own')

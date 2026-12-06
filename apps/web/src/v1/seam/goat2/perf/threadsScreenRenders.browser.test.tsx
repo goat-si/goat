@@ -58,6 +58,10 @@ beforeAll(async () => {
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1I18n><App ui={ui} scene={null} /></V1I18n></HostProvider>)
   await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="sidebar-row-card"]').length).toBeGreaterThan(5), { timeout: 20000 })
   await vi.waitFor(() => expect(document.querySelector('[data-timeline="perf-thread-40"]')).not.toBeNull(), { timeout: 20000 })
+  // Move pointer away from sidebar TooltipTriggers and let any Base UI Tooltip delay timer settle
+  // before enabling render diagnosis, preventing spurious c2 TooltipRoot commits on Linux CI.
+  document.body.dispatchEvent(new PointerEvent('pointermove', { clientX: 1439, clientY: 899, bubbles: true }))
+  await quiet(700)
   setRenderDiagnosis(true, ['SortableThreadRow', 'SidebarThreadRow', 'SidebarThreadHoverPreview', 'Goat2SidebarLaunchGroup', 'ThreadSidebarList'])
 }, 60000)
 
