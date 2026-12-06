@@ -95,6 +95,11 @@ pub enum FakeCall {
         thread_id: ThreadId,
         native_turn_id: String,
     },
+    GoalControl {
+        thread_id: ThreadId,
+        action: goat2_contracts::GoalControlAction,
+        run_id: Option<goat2_contracts::RunId>,
+    },
     Answer {
         thread_id: ThreadId,
         key: String,
@@ -1811,6 +1816,70 @@ impl EngineSession for FakeSession {
             native_turn_id: native_turn_id.to_owned(),
         });
         Ok(goat2_contracts::StopHeldTurnOutcome::Stopping)
+    }
+
+    async fn goal_control(
+        &self,
+        action: goat2_contracts::GoalControlAction,
+        run_id: Option<goat2_contracts::RunId>,
+    ) -> Result<goat2_engine_api::EngineGoalControlResult, EngineError> {
+        use goat2_contracts::{GoalControlAction, ProviderGoal, ProviderGoalStatus};
+        let (goal, cleared, resumed_turn_id) = {
+            let mut shared = self.engine.shared.lock().expect("fake");
+            shared.calls.push(FakeCall::GoalControl {
+                thread_id: self.thread_id.clone(),
+                action,
+                run_id: run_id.clone(),
+            });
+            match action {
+                GoalControlAction::Resume => {
+                    let turn_id = format!("fake-goal-turn-{}", shared.calls.len());
+                    shared
+                        .active_turn
+                        .insert(self.thread_id.clone(), turn_id.clone());
+                    let goal = ProviderGoal {
+                        objective: "fake goal".into(),
+                        status: ProviderGoalStatus::Active,
+                        tokens_used: None,
+                        token_budget: None,
+                        time_used_seconds: None,
+                        checks: None,
+                        last_check: None,
+                    };
+                    (Some(goal), false, Some(turn_id))
+                }
+                GoalControlAction::Pause => {
+                    let goal = ProviderGoal {
+                        objective: "fake goal".into(),
+                        status: ProviderGoalStatus::Paused,
+                        tokens_used: None,
+                        token_budget: None,
+                        time_used_seconds: None,
+                        checks: None,
+                        last_check: None,
+                    };
+                    (Some(goal), false, None)
+                }
+                GoalControlAction::Clear => (None, true, None),
+            }
+        };
+        let _ = self
+            .tx
+            .send(EngineEvent::GoalUpdated { goal: goal.clone() });
+        if let (Some(run_id), Some(turn_id)) = (run_id, resumed_turn_id.clone()) {
+            let _ = self.tx.send(EngineEvent::TurnStarted {
+                run_id,
+                turn: goat2_contracts::EngineTurnRef {
+                    driver: goat2_contracts::EngineDriver::Codex,
+                    id: turn_id,
+                },
+            });
+        }
+        Ok(goat2_engine_api::EngineGoalControlResult {
+            goal,
+            cleared,
+            resumed_turn_id,
+        })
     }
 
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {

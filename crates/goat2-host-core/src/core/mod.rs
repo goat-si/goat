@@ -4356,6 +4356,23 @@ impl Host {
             .map_err(|err| actor::Refusal::new(crate::api::Reason::Internal, err.to_string()))
     }
 
+    /// Direct non-chat 1-click thread goal control (Resume / Pause / Clear), routed to the
+    /// thread actor so it can open/resume a cold engine session when needed and adopt Codex's
+    /// auto-resumed goal turn into a real run without injecting chat messages.
+    pub(crate) async fn goal_control(
+        &self,
+        id: &ThreadId,
+        action: goat2_contracts::GoalControlAction,
+    ) -> Result<goat2_contracts::GoalControlResult, actor::Refusal> {
+        if self.inner.store.card(id).is_none() {
+            return Err(actor::Refusal::new(
+                crate::api::Reason::ThreadNotFound,
+                format!("thread {id} not found"),
+            ));
+        }
+        commands::ask(self, id, |reply| actor::Msg::GoalControl { action, reply }).await
+    }
+
     pub(crate) fn publish_start_hold(
         &self,
         id: &ThreadId,

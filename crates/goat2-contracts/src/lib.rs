@@ -131,6 +131,7 @@ pub use forge_pr_write::*;
 pub use forge_pr_write_wire::*;
 pub use gateway::*;
 pub use git_sync::*;
+pub use goal::{GoalControlAction, GoalControlResult};
 pub use handoff_request::*;
 pub use host_status::*;
 pub use ids::*;

@@ -1738,3 +1738,71 @@ fn stop_held_turn_frame_and_outcome_roundtrip_and_reject_unknown() {
     assert!(decode("host_frame", bad_outcome.clone()).is_err());
     assert!(!validator("host_frame").is_valid(&bad_outcome));
 }
+
+#[test]
+fn goal_control_frame_and_result_roundtrip_and_reject_unknown() {
+    for action in ["resume", "pause", "clear"] {
+        let frame = serde_json::json!({
+            "type": "goal_control",
+            "reqId": "req-goal-1",
+            "clientRequestId": "cid-goal-1",
+            "threadId": "thr-goal-1",
+            "action": action,
+        });
+        assert_eq!(decode("client_frame", frame.clone()).unwrap(), frame);
+        assert!(validator("client_frame").is_valid(&frame));
+    }
+
+    let bad_action = serde_json::json!({
+        "type": "goal_control",
+        "reqId": "req-goal-1",
+        "clientRequestId": "cid-goal-1",
+        "threadId": "thr-goal-1",
+        "action": "stop",
+    });
+    assert!(decode("client_frame", bad_action.clone()).is_err());
+    assert!(!validator("client_frame").is_valid(&bad_action));
+
+    let extra_field = serde_json::json!({
+        "type": "goal_control",
+        "reqId": "req-goal-1",
+        "clientRequestId": "cid-goal-1",
+        "threadId": "thr-goal-1",
+        "action": "pause",
+        "unexpected": true,
+    });
+    assert!(decode("client_frame", extra_field.clone()).is_err());
+    assert!(!validator("client_frame").is_valid(&extra_field));
+
+    let paused = serde_json::json!({
+        "type": "command_result",
+        "reqId": "req-goal-1",
+        "ok": true,
+        "value": {
+            "threadId": "thr-goal-1",
+            "goalControl": {
+                "goal": {
+                    "objective": "Ship 1-click goal control",
+                    "status": "paused",
+                },
+                "cleared": false,
+            },
+        },
+    });
+    assert_eq!(decode("host_frame", paused.clone()).unwrap(), paused);
+    assert!(validator("host_frame").is_valid(&paused));
+
+    let cleared = serde_json::json!({
+        "type": "command_result",
+        "reqId": "req-goal-2",
+        "ok": true,
+        "value": {
+            "threadId": "thr-goal-1",
+            "goalControl": {
+                "cleared": true,
+            },
+        },
+    });
+    assert_eq!(decode("host_frame", cleared.clone()).unwrap(), cleared);
+    assert!(validator("host_frame").is_valid(&cleared));
+}
