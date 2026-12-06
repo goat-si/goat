@@ -162,13 +162,30 @@ fn polling_loop(
 }
 
 impl InputMonitor {
-    /// Starts polling; None when the thread cannot start (then nothing pauses on a person's
-    /// input, which the caller reports).
+    /// True when OS-level host human-input polling is implemented on this platform.
+    pub const fn is_supported() -> bool {
+        cfg!(target_os = "macos")
+    }
+
+    /// Pure platform support check for [InputMonitor::is_supported] (testable across OS targets).
+    #[cfg(test)]
+    pub(crate) fn is_supported_for_os(os: &str) -> bool {
+        os == "macos"
+    }
+
+    /// Starts polling; returns `None` when OS-level human-input monitoring is unavailable on this
+    /// platform or the polling thread cannot start (then nothing pauses on a person's input, which
+    /// the caller reports honestly).
     pub fn start(report: impl Fn(i64, InputKind) + Send + 'static) -> Option<Self> {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = report;
-            Some(Self {})
+            tracing::debug!(
+                target: "goat2_host::cua::human_input",
+                os = std::env::consts::OS,
+                "OS-level human-input monitoring is unavailable on this platform"
+            );
+            None
         }
         #[cfg(target_os = "macos")]
         {
@@ -246,9 +263,18 @@ mod tests {
         worker.join().unwrap();
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn non_macos_monitor_starts_without_a_polling_thread() {
+    fn platform_support_reports_only_macos_as_supported() {
+        assert!(InputMonitor::is_supported_for_os("macos"));
+        assert!(!InputMonitor::is_supported_for_os("windows"));
+        assert!(!InputMonitor::is_supported_for_os("linux"));
+        assert_eq!(InputMonitor::is_supported(), cfg!(target_os = "macos"));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn non_macos_monitor_returns_none_honestly_without_spawning_polling_thread() {
+        #[cfg(target_os = "linux")]
         fn monitor_threads() -> usize {
             std::fs::read_dir("/proc/self/task")
                 .unwrap()
@@ -259,8 +285,13 @@ mod tests {
                 })
                 .count()
         }
+        #[cfg(target_os = "linux")]
         let before = monitor_threads();
-        let _monitor = InputMonitor::start(|_, _| {}).expect("no-op monitor succeeds");
+        assert!(
+            InputMonitor::start(|_, _| {}).is_none(),
+            "non-macOS InputMonitor::start must return None honestly when OS polling is unavailable"
+        );
+        #[cfg(target_os = "linux")]
         assert_eq!(monitor_threads(), before);
     }
 

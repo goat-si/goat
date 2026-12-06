@@ -128,11 +128,10 @@ pub fn resolve_unavailable_reason(
         return Some(DesktopAppsUnavailableReason::ComputerUseDisabled);
     }
     if *platform != ComputerUsePlatform::Macos {
-        return if has_app_engine {
-            None
-        } else {
-            Some(DesktopAppsUnavailableReason::UnsupportedPlatform)
-        };
+        // Live zero-prompt desktop app enumeration is currently implemented only on macOS
+        // (`serves() == cfg!(target_os = "macos")`, `collect_live_snapshot` returns empty on
+        // Windows/Linux). Never silently return `None` with an empty app picker on unsupported OSes.
+        return Some(DesktopAppsUnavailableReason::UnsupportedPlatform);
     }
     if !has_app_engine {
         return Some(DesktopAppsUnavailableReason::HelperUnavailable);
@@ -1829,6 +1828,22 @@ mod tests {
         assert_eq!(
             resolve_unavailable_reason(&ComputerUsePlatform::Linux, false, false, false, false),
             Some(DesktopAppsUnavailableReason::UnsupportedPlatform)
+        );
+        assert_eq!(
+            resolve_unavailable_reason(&ComputerUsePlatform::Linux, false, true, true, true),
+            Some(DesktopAppsUnavailableReason::UnsupportedPlatform)
+        );
+        assert_eq!(
+            resolve_unavailable_reason(&ComputerUsePlatform::Windows, false, false, false, false),
+            Some(DesktopAppsUnavailableReason::UnsupportedPlatform)
+        );
+        assert_eq!(
+            resolve_unavailable_reason(&ComputerUsePlatform::Windows, false, true, true, true),
+            Some(DesktopAppsUnavailableReason::UnsupportedPlatform)
+        );
+        assert_eq!(
+            resolve_unavailable_reason(&ComputerUsePlatform::Windows, true, true, true, true),
+            Some(DesktopAppsUnavailableReason::ComputerUseDisabled)
         );
         assert_eq!(
             resolve_unavailable_reason(&ComputerUsePlatform::Macos, false, false, true, true),

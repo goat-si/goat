@@ -9227,23 +9227,58 @@ impl CuaAppEngine {
     }
 
     /// Builds a host-owned [super::live_frames::LiveFramesHub] wired to this engine's live
-    /// bindings, approval/privacy/stop gates, paired-person takeover/input controller, and verified
-    /// macOS helper capture path.
+    /// bindings, approval/privacy/stop gates, paired-person takeover/input controller, and the
+    /// platform capture path (`HelperFrameSource` on macOS, `DriverFrameSource` on Windows/Linux).
     pub fn build_live_frames_hub(self: &Arc<Self>) -> Arc<super::live_frames::LiveFramesHub> {
         let engine_for_provider = self.clone();
         let engine_for_source = self.clone();
         let engine_for_control = self.clone();
         let provider: Arc<dyn super::live_frames::LiveControlProvider> =
             Arc::new(EngineLiveControlProvider(engine_for_provider));
-        let source = Arc::new(super::live_frames::HelperFrameSource::new(move || {
-            let engine = engine_for_source.clone();
-            async move {
-                engine
-                    .resolve_launch(super::driver::is_helper_busy())
-                    .await
-                    .and_then(|launch| launch.helper)
-            }
-        }));
+        #[cfg(target_os = "macos")]
+        let source: Arc<dyn super::live_frames::FrameCaptureSource> =
+            Arc::new(super::live_frames::HelperFrameSource::new(move || {
+                let engine = engine_for_source.clone();
+                async move {
+                    engine
+                        .resolve_launch(super::driver::is_helper_busy())
+                        .await
+                        .and_then(|launch| launch.helper)
+                }
+            }));
+        #[cfg(not(target_os = "macos"))]
+        let source: Arc<dyn super::live_frames::FrameCaptureSource> = {
+            let engine_for_apps = self.clone();
+            Arc::new(super::live_frames::DriverFrameSource::new(
+                move || {
+                    let engine = engine_for_source.clone();
+                    async move { engine.resolve_launch(super::driver::is_helper_busy()).await }
+                },
+                move |pid, window_id| {
+                    let map = engine_for_apps
+                        .live_targets
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let mut apps = Vec::new();
+                    for entries in map.values() {
+                        for entry in entries {
+                            if entry.pid == pid && (window_id == 0 || entry.window_id == window_id)
+                            {
+                                let id = entry
+                                    .bundle_id
+                                    .as_deref()
+                                    .unwrap_or(entry.app_id.as_str())
+                                    .trim();
+                                if !id.is_empty() {
+                                    apps.push(id.to_owned());
+                                }
+                            }
+                        }
+                    }
+                    apps
+                },
+            ))
+        };
         let control = Arc::new(super::live_control::DesktopLiveControl::new(
             self.live_control_state.clone(),
             Arc::new(EngineDesktopLiveControlProvider(engine_for_control)),

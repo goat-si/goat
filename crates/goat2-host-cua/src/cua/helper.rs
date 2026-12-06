@@ -2556,7 +2556,9 @@ pub(crate) async fn resolve_direct_driver_with_ops(
         host_exe: Some(host_exe),
         platform,
         packaged,
-        auto_install: !packaged && auto_install,
+        auto_install: (!packaged
+            || !super::provision::platform_bundles_driver_in_package(platform))
+            && auto_install,
     };
     match super::provision::provision_driver(&req, ops).await {
         Ok(provisioned) => (Some(provisioned.executable), None),
@@ -5565,6 +5567,71 @@ sys.stdout.flush()
         )
         .await;
         assert_eq!(exe, Some(PathBuf::from("/custom/dev/cua-driver")));
+        assert_eq!(diag, None);
+
+        // 4. Packaged Linux without bundled cua-driver never falls back to untrusted driver_env,
+        //    and resolves cleanly once the pinned SHA-256 verified cache is populated.
+        let linux_bin = dir.path().join("linux-pkg/resources/bin");
+        std::fs::create_dir_all(&linux_bin).unwrap();
+        let linux_host = linux_bin.join("goat2-host");
+        std::fs::write(&linux_host, b"host").unwrap();
+        let (exe, diag) = resolve_direct_driver_with_ops(
+            &data_dir,
+            &linux_host,
+            Some(OsStr::new("/tmp/untrusted-linux-driver")),
+            Some(TargetPlatform::LinuxX86_64),
+            false,
+            &ops,
+        )
+        .await;
+        assert_eq!(exe, None, "packaged Linux must never trust driver_env");
+        assert!(
+            diag.as_deref()
+                .unwrap_or("")
+                .contains(super::super::provision::AUTO_INSTALL_ENV),
+            "packaged Linux diagnostic should explain opt-in install: {diag:?}"
+        );
+
+        // Populate verified Linux cache and confirm packaged Linux resolves it.
+        let linux_cache =
+            super::super::provision::cache_dir_for(&data_dir, TargetPlatform::LinuxX86_64);
+        let mut files = std::collections::BTreeMap::new();
+        for rel in TargetPlatform::LinuxX86_64.required_entries() {
+            let path = linux_cache.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let payload = format!("verified-{rel}");
+            std::fs::write(&path, payload.as_bytes()).unwrap();
+            let digest = <sha2::Sha256 as sha2::Digest>::digest(payload.as_bytes());
+            let mut hex = String::with_capacity(64);
+            for b in digest {
+                use std::fmt::Write;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            files.insert((*rel).to_owned(), hex);
+        }
+        let archive = TargetPlatform::LinuxX86_64.archive();
+        let manifest = serde_json::json!({
+            "driver_version": pin::DRIVER_VERSION,
+            "platform": TargetPlatform::LinuxX86_64.key(),
+            "archive_name": archive.name,
+            "archive_sha256": archive.sha256,
+            "files": files,
+        });
+        std::fs::write(
+            linux_cache.join(super::super::provision::VERIFIED_MANIFEST_FILE),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        let (exe, diag) = resolve_direct_driver_with_ops(
+            &data_dir,
+            &linux_host,
+            Some(OsStr::new("/tmp/untrusted-linux-driver")),
+            Some(TargetPlatform::LinuxX86_64),
+            false,
+            &ops,
+        )
+        .await;
+        assert_eq!(exe, Some(linux_cache.join("cua-driver")));
         assert_eq!(diag, None);
     }
 
