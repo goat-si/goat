@@ -277,9 +277,14 @@ fn multistep_inputs_report_prior_click_when_final_step_is_refused() {
 }
 
 #[test]
-fn implicit_observation_followed_by_input_failure_reports_observation_call() {
+fn implicit_observation_followed_by_input_failure_preserves_unsent_error_code() {
+    // DF-407: implicit `ensureObserved()` is a read-only call and must NEVER wrap a subsequent
+    // pre-dispatch refusal (`nothingSent: true`) into `unknown_outcome` (`nothingSent: false`).
     let mut p = ChildProcess::new();
-    p.cell("implicit-failure", "const app = await screen.app(); try { await app.click('Missing'); return false } catch (e) { return ({code:e.code,nothingSent:e.nothingSent,detail:e.detail}) }");
+    p.cell(
+        "implicit-failure",
+        "const app = await screen.app(); try { await app.click('Missing'); return false } catch (e) { return ({code:e.code,nothingSent:e.nothingSent}) }",
+    );
     let bind = p.next_work();
     let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
     p.send(json!({"t":"reply","cellId":"implicit-failure","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
@@ -288,12 +293,27 @@ fn implicit_observation_followed_by_input_failure_reports_observation_call() {
     p.send(json!({"t":"reply","cellId":"implicit-failure","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[]}}}));
     let result = p.next_work();
     assert_eq!(result["t"], "result", "unexpected input: {result}");
-    assert_eq!(result["value"]["code"], "unknown_outcome", "{result}");
-    assert_eq!(result["value"]["nothingSent"], false, "{result}");
-    assert_eq!(
-        result["value"]["detail"]["dispatchedCallIds"],
-        json!([observe["callId"]])
+    assert_eq!(result["value"]["code"], "target_missing", "{result}");
+    assert_eq!(result["value"]["nothingSent"], true, "{result}");
+
+    // Also verify host-refused `unsupported` (`action: "raise"`) after implicit observe preserves `unsupported` + `nothingSent: true`.
+    let reference2 = json!({"id":"two","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.cell(
+        "implicit-raise-refusal",
+        "const app = await screen.app(); try { await app.click({id:'_NS:441'}, {action:'raise'}); return false } catch (e) { return ({code:e.code,nothingSent:e.nothingSent}) }",
     );
+    let bind2 = p.next_work();
+    p.send(json!({"t":"reply","cellId":"implicit-raise-refusal","callId":bind2["callId"],"result":{"v":{"targetRef":reference2}}}));
+    let obs2 = p.next_work();
+    assert_eq!(obs2["method"], "get_accessibility_tree", "{obs2}");
+    p.send(json!({"t":"reply","cellId":"implicit-raise-refusal","callId":obs2["callId"],"result":{"v":{"targetRef":reference2,"observationId":"obs-2","elements":[{"index":1,"id":"_NS:441","role":"AXWindow","name":"Doc","ref":{"id":"e1","targetId":"two","observationId":"obs-2","surfaceGeneration":1}}]}}}));
+    let click = p.next_work();
+    assert_eq!(click["method"], "click", "{click}");
+    p.send(json!({"t":"reply","cellId":"implicit-raise-refusal","callId":click["callId"],"error":{"code":"unsupported","message":"raise refused","effectStarted":false}}));
+    let res2 = p.next_work();
+    assert_eq!(res2["t"], "result", "{res2}");
+    assert_eq!(res2["value"]["code"], "unsupported", "{res2}");
+    assert_eq!(res2["value"]["nothingSent"], true, "{res2}");
 }
 
 #[test]
@@ -1576,4 +1596,123 @@ fn screen_app_and_press_normalize_camel_case_aliases() {
         result["value"],
         json!({"windowId": 701, "conflict": true, "bundleConflict": true})
     );
+}
+
+#[test]
+fn single_cell_continues_after_tier2_refused_result_and_supports_throw_on_refusal() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "tier2-continue",
+        r#"return await (async () => {
+          const app = await screen.app({ bundle_id: 'com.apple.TextEdit', window_id: 7 });
+          await app.observe();
+          const r1 = await app.click(1);
+          const r2 = await app.menu(['Window', 'Chat']);
+          let threwOnOptIn = false;
+          let thrownCode = null;
+          try {
+            await app.click(1, { throwOnRefusal: true });
+          } catch (e) {
+            threwOnOptIn = e.nothingSent === true && e.rawCode === 'future_unknown_code_xyz';
+            thrownCode = e.code;
+          }
+          let waitBadKey = false;
+          try {
+            await app.waitFor({ role: 'AXStaticText', text: 'Ready' });
+          } catch (e) {
+            waitBadKey = e.code === 'invalid_argument' && e.nothingSent === true;
+          }
+          return { r1, r2, threwOnOptIn, thrownCode, waitBadKey };
+        })()"#,
+    );
+    let bind = p.next_work();
+    let reference = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"tier2-continue","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let obs = p.next_work();
+    assert_eq!(obs["method"], "get_accessibility_tree");
+    p.send(json!({"t":"reply","cellId":"tier2-continue","callId":obs["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-1","indexedText":"[1] AXButton \"Send\"","elements":[{"index":1,"role":"AXButton","name":"Send","ref":{"id":"e1","targetId":"app-1","observationId":"obs-1","surfaceGeneration":1}}]}}}));
+
+    let click1 = p.next_work();
+    assert_eq!(click1["method"], "click");
+    let tier2_reply = json!({
+        "v": null,
+        "c": "refused",
+        "e": ["driver:effect=refused", "driver:code=future_unknown_code_xyz"],
+        "r": {
+            "recoverable": true,
+            "effectStarted": false,
+            "nothingSent": true,
+            "code": "driver_refused",
+            "refusalCode": "future_unknown_code_xyz",
+            "recoveryAction": "use_different_tool",
+            "reason": "The driver refused this step before input was sent.",
+            "nextStep": "Re-observe and continue with an alternative route.",
+            "nextCall": "await app.observe()"
+        }
+    });
+    p.send(json!({"t":"reply","cellId":"tier2-continue","callId":click1["callId"],"result":tier2_reply}));
+
+    // Single cell MUST continue immediately to invoke_menu without throwing!
+    let menu = p.next_work();
+    assert_eq!(menu["method"], "invoke_menu", "{menu}");
+    p.send(json!({"t":"reply","cellId":"tier2-continue","callId":menu["callId"],"result":{"v":{"invoked":true},"c":"confirmed","w":["focus restored"],"e":["driver:effect=confirmed"]}}));
+
+    // Opt-in `{ throwOnRefusal: true }` throws ScreenError with rawCode.
+    let click2 = p.next_work();
+    assert_eq!(click2["method"], "click", "{click2}");
+    assert!(
+        click2["args"][0].get("throwOnRefusal").is_none(),
+        "throwOnRefusal is cell-local and must not be sent on wire: {click2}"
+    );
+    p.send(json!({"t":"reply","cellId":"tier2-continue","callId":click2["callId"],"result":tier2_reply}));
+
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "{result}");
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(result["value"]["r1"]["ok"], false);
+    assert_eq!(result["value"]["r1"]["verdict"], "refused");
+    assert_eq!(result["value"]["r1"]["recoverable"], true);
+    assert_eq!(result["value"]["r1"]["effectStarted"], false);
+    assert_eq!(result["value"]["r1"]["nothingSent"], true);
+    assert_eq!(
+        result["value"]["r1"]["refusalCode"],
+        "future_unknown_code_xyz"
+    );
+    assert_eq!(result["value"]["r2"]["ok"], true);
+    assert_eq!(result["value"]["r2"]["verdict"], "confirmed");
+    assert_eq!(result["value"]["r2"]["warnings"], json!(["focus restored"]));
+    assert_eq!(result["value"]["threwOnOptIn"], true);
+    assert_eq!(result["value"]["thrownCode"], "driver_refused");
+    assert_eq!(result["value"]["waitBadKey"], true);
+}
+
+#[test]
+fn same_turn_rebind_reuses_shared_observation_when_target_id_and_generation_match() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "rebind-cell-1",
+        r#"return await (async () => {
+          const app1 = await screen.app({ bundle_id: 'com.apple.TextEdit', window_id: 7 });
+          await app1.observe();
+          const app2 = await screen.app({ bundle_id: 'com.apple.TextEdit', window_id: 7 });
+          const res = await app2.click(1);
+          return res;
+        })()"#,
+    );
+    let reference = json!({"id":"same-id","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    let bind1 = p.next_work();
+    p.send(json!({"t":"reply","cellId":"rebind-cell-1","callId":bind1["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let obs = p.next_work();
+    p.send(json!({"t":"reply","cellId":"rebind-cell-1","callId":obs["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-1","indexedText":"[1] AXButton \"OK\"","elements":[{"index":1,"role":"AXButton","name":"OK","ref":{"id":"e1","targetId":"same-id","observationId":"obs-1","surfaceGeneration":1}}]}}}));
+    let bind2 = p.next_work();
+    p.send(json!({"t":"reply","cellId":"rebind-cell-1","callId":bind2["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let click = p.next_work();
+    assert_eq!(
+        click["method"], "click",
+        "rebound app with matching id+gen should reuse observation for click(1): {click}"
+    );
+    p.send(json!({"t":"reply","cellId":"rebind-cell-1","callId":click["callId"],"result":{"v":{},"c":"confirmed","e":["driver:effect=confirmed"]}}));
+    let result = p.next_work();
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(result["value"]["verdict"], "confirmed");
 }

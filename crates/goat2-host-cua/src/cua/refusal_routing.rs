@@ -1,5 +1,318 @@
-//! Structured driver refusal routing and 4-class recovery classification.
+//! Structured driver refusal routing, 2-Tier Safety Boundary, and 4-class recovery classification.
 use super::screen_error::{ScreenRunError, fail};
+pub use goat2_host_screen::screen::app_port::SafeRefusalCode;
+use serde_json::{Map, Value};
+
+/// 2-Tier Safety Boundary for driver refusals.
+///
+/// - [RefusalTier::HardBlock] (Tier 1): Closed allowlist of genuine OS TCC/security, human
+///   stop/intervention/lock, excluded/secret surfaces, and explicit consent/approval guards.
+///   Always fails closed (`Err(AppError)` -> `throw ScreenError`).
+/// - [RefusalTier::PassThrough] (Tier 2): Open default for all operational refusals and ANY
+///   unknown/future driver refusal code. Returns non-fatal structured `RefusedResult` so the
+///   cell continues and adapts by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusalTier {
+    HardBlock,
+    PassThrough,
+}
+
+/// Closed Tier 1 allowlist: genuine security, OS TCC/elevation/portal, human stop/lock,
+/// secret/excluded surface, and explicit approval/policy boundaries.
+const TIER1_HARD_BLOCK_CODES: &[&str] = &[
+    // 1) OS TCC / permission / elevation / portal hard stops
+    "accessibility_denied",
+    "screen_recording_denied",
+    "automation_denied",
+    "automation_not_allowed",
+    "automation_pending",
+    "os_permission_prompt_requires_trusted_host",
+    "computer_use_permission_missing",
+    "computer_use_permission_pending",
+    "permission_required",
+    "permissions_pending",
+    "permission_denied",
+    // Windows UAC / UIPI / Session 0 / missing driver (WL-402)
+    "secure_desktop",
+    "uac_prompt",
+    "os_security_prompt",
+    "uipi_blocked",
+    "uipi_elevation_mismatch",
+    "elevated_window",
+    "elevated_window_restricted",
+    "session_0",
+    "non_interactive_session",
+    "uia_helper_missing",
+    "smart_app_control",
+    "driver_missing",
+    "computer_use_driver_missing",
+    "computer_use_unavailable",
+    // Linux Wayland portal / no display (WL-402)
+    "wayland_portal_denied",
+    "wayland_portal_cancelled",
+    "portal_consent_required",
+    "display_unavailable",
+    "no_display",
+    "xdg_runtime_dir_invalid",
+    // 2) Human stop / intervention / lock / pause
+    "stopped",
+    "stopped_by_person",
+    "aborted_by_user",
+    "user_intervened",
+    "user_interacting",
+    "user_actively_typing",
+    "recent_hid_keydown_would_misdirect",
+    "foreground_user_active",
+    "paused",
+    "screen_paused",
+    "screen_locked",
+    "user_in_control",
+    "computer_use_emergency_stopped",
+    "computer_use_disabled",
+    // 3) Blocked / private / secret / excluded surfaces
+    "app_excluded",
+    "blocked_url",
+    "private",
+    "private_mode",
+    "secure_input_active",
+    "secure_field",
+    "security_prompt",
+    "security_prompt_protected",
+    "browser_surface_required",
+    // 4) Explicit approval / consent / policy guards & peer revocation
+    "computer_use_permission_declined",
+    "app_not_approved",
+    "app_not_allowed",
+    "foreground_not_approved",
+    "authorization_required",
+    "authorization_declined",
+    "authorization_canceled",
+    "authorization_expired",
+    "authorization_revoked",
+    "confirmation_required",
+    "consent_required",
+    "approval_required",
+    "interactive_auth_required",
+    "requires_user_approval",
+    "plan_mode_read_only",
+    "chat_send_requires_flag",
+    "clipboard_paste_blocked",
+    "unrestricted_disabled",
+    "session_revoked",
+    "unauthorized_peer",
+    "lease_root_unavailable",
+    "driver_stop_unconfirmed",
+];
+
+/// Classifies a refusal into Tier 1 (`HardBlock`, closed allowlist) or Tier 2 (`PassThrough`,
+/// open default — including every unknown/future driver code).
+pub fn classify_refusal_tier(raw_code: Option<&str>, host_code: &str) -> RefusalTier {
+    let matches_tier1 = |code: &str| {
+        let lower = code.trim().to_ascii_lowercase();
+        TIER1_HARD_BLOCK_CODES.contains(&lower.as_str())
+    };
+    if raw_code.is_some_and(matches_tier1) || matches_tier1(host_code) {
+        RefusalTier::HardBlock
+    } else {
+        RefusalTier::PassThrough
+    }
+}
+
+/// PII-free static guidance returned to cells for Tier 2 Pass-Through refusals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassThroughGuidance {
+    pub reason: &'static str,
+    pub next_step: &'static str,
+    pub next_call: Option<&'static str>,
+    pub playbook: Option<&'static str>,
+    pub recovery_action: RecoveryAction,
+}
+
+/// Host-cataloged static hint, playbook slug, and safe fallback guidance for Tier 2 refusals.
+/// Never returns `RecoveryAction::Stop` or `RecoveryAction::AskUser` for Tier 2 codes.
+pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "window_not_key" | "focused_window_mismatch" => PassThroughGuidance {
+            reason: "Target window is not the app's key window; nothing was sent.",
+            next_step: "Switch focus via app.menu(['Window', title]) or target an element in the active window, then re-observe and continue.",
+            next_call: Some("await app.observe()"),
+            playbook: Some("multi-window-appkit"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "input_busy"
+        | "desktop_busy"
+        | "desktop_lease_unavailable"
+        | "lock_timeout"
+        | "window_moving"
+        | "hit_test_unstable"
+        | "temporary_unavailable"
+        | "session_cleanup_pending" => PassThroughGuidance {
+            reason: "Desktop input was momentarily busy; nothing was sent.",
+            next_step: "Wait briefly (or retryAfterMs if given), re-observe, and retry the step.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::Retry,
+        },
+        "pointer_busy" | "desktop_pointer_busy" => PassThroughGuidance {
+            reason: "The pointer is currently busy; nothing was sent.",
+            next_step: "Wait briefly (or retryAfterMs if given), observe, and retry.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::Retry,
+        },
+        "not_editable" => PassThroughGuidance {
+            reason: "Target element is not editable or did not accept focus; nothing was sent.",
+            next_step: "Switch window focus (Window menu), click the input first, or try setValue/type on an editable control.",
+            next_call: Some("await app.observe()"),
+            playbook: Some("electron-webview"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "action_unavailable" | "control_unsupported" | "pattern_not_supported" => {
+            PassThroughGuidance {
+                reason: "This accessibility action or control pattern is not supported here; nothing was sent.",
+                next_step: "Observe available controls/actions and use an alternative route (click, setValue, menu, or shortcut).",
+                next_call: Some("await app.observe()"),
+                playbook: None,
+                recovery_action: RecoveryAction::UseDifferentTool,
+            }
+        }
+        "menu_path_unavailable" | "option_not_found" => PassThroughGuidance {
+            reason: "The requested menu path or option was not available; nothing was sent.",
+            next_step: "Verify the menu/control via observe() or use a keyboard shortcut or button instead.",
+            next_call: Some("await app.observe()"),
+            playbook: Some("multi-window-appkit"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "element_disabled" | "element_not_visible" | "element_bounds_unavailable" => {
+            PassThroughGuidance {
+                reason: "The target element is disabled, hidden, or has no bounds; nothing was sent.",
+                next_step: "Re-observe, scroll the control into view, or pick an enabled control.",
+                next_call: Some("await app.observe()"),
+                playbook: None,
+                recovery_action: RecoveryAction::UseDifferentTool,
+            }
+        }
+        "background_unavailable"
+        | "background_occluded"
+        | "target_occluded"
+        | "titlebar_would_raise_window"
+        | "sheet_or_modal_on_target_window"
+        | "select_menu_would_raise_window"
+        | "foreign_overlay_above_granted"
+        | "hit_test_foreign_pid"
+        | "focused_element_foreign_pid"
+        | "focused_element_not_at_point"
+        | "mouse_containment_unverifiable"
+        | "keyboard_containment_unverifiable"
+        | "off_space_containment_unverifiable"
+        | "window_minimized" => PassThroughGuidance {
+            reason: "Background delivery was refused for this control or window state; nothing was sent.",
+            next_step: "Re-observe and switch route: use an AX element number, setValue, menu(), Window menu focus, or another unobstructed control.",
+            next_call: Some("await app.observe()"),
+            playbook: Some("multi-window-appkit"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "foreground_unavailable" => PassThroughGuidance {
+            reason: "The window could not be brought to the front; nothing was sent.",
+            next_step: "Re-observe or switch window via app.menu(['Window', title]) and continue.",
+            next_call: Some("await app.observe()"),
+            playbook: Some("multi-window-appkit"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "save_panel_restricted" => PassThroughGuidance {
+            reason: "System Open/Save file dialogs are restricted for safety; nothing was sent.",
+            next_step: "Dismiss with Escape or use app.menu(['File', 'New']); ask the person only if choosing a file path is required.",
+            next_call: Some("await app.observe()"),
+            playbook: Some("xpc-sheets-dialogs"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "stale_element_token"
+        | "stale_geometry"
+        | "stale_snapshot"
+        | "stale_basis"
+        | "target_changed"
+        | "window_geometry_changed"
+        | "capture_frame_mismatch"
+        | "capture_not_found"
+        | "capture_expired"
+        | "capture_generation_mismatch"
+        | "capture_target_mismatch"
+        | "capture_action_refused"
+        | "identity_not_unique"
+        | "identity_unproven"
+        | "ambiguous_target" => PassThroughGuidance {
+            reason: "The element or window geometry changed since the last observation; nothing was sent.",
+            next_step: "Call app.observe() (or app.screenshot() for pixel clicks) and retry with the fresh reference.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "screenshot_required" => PassThroughGuidance {
+            reason: "No cached backing frame matches this window; nothing was sent.",
+            next_step: "Take a fresh app.screenshot() before clicking pixels.",
+            next_call: Some("await app.screenshot()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "window_id_not_found" | "window_target_not_found" | "window_target_resolution_failed" => {
+            PassThroughGuidance {
+                reason: "The bound window is no longer present; nothing was sent.",
+                next_step: "Call screen.discover() and bind an open window.",
+                next_call: Some("await screen.discover()"),
+                playbook: None,
+                recovery_action: RecoveryAction::UseDifferentTool,
+            }
+        }
+        "timeout" | "ax_timeout" | "uia_timeout" => PassThroughGuidance {
+            reason: "The driver timed out before delivering input; nothing was sent.",
+            next_step: "Re-observe and try an alternative control, menu item, or keyboard shortcut.",
+            next_call: Some("await app.observe()"),
+            playbook: Some("electron-webview"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "atspi_unavailable" | "atspi_disabled" => PassThroughGuidance {
+            reason: "Accessibility tree (AT-SPI) is unavailable; nothing was sent.",
+            next_step: "Continue using app.screenshot() with pixel clicks, keyboard shortcuts, or menus.",
+            next_call: Some("await app.screenshot()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "no_compositor" | "x11_window_unredirected" => PassThroughGuidance {
+            reason: "Window capture is unavailable without a compositor; nothing was sent.",
+            next_step: "Continue via app.observe() accessibility elements, shortcuts, and menus.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        _ => PassThroughGuidance {
+            reason: "The driver refused this step before input was sent.",
+            next_step: "Re-observe and continue with an alternative route (Window menu, setValue/type, menu/hotkey, or another control).",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+    }
+}
+
+/// Projects a driver-supplied structured `next_call: { tool, arguments }` onto a closed
+/// whitelist of safe read-only cell calls (never forwarding arbitrary driver strings).
+pub fn project_safe_next_call(structured: Option<&Map<String, Value>>) -> Option<&'static str> {
+    let next_call = structured
+        .and_then(|m| {
+            m.get("refusal")
+                .and_then(Value::as_object)
+                .and_then(|r| r.get("next_call"))
+                .or_else(|| m.get("next_call"))
+        })
+        .and_then(Value::as_object)?;
+    match next_call.get("tool").and_then(Value::as_str)? {
+        "get_window_state" | "get_accessibility_tree" => Some("await app.observe()"),
+        "list_windows" | "list_apps" => Some("await screen.discover()"),
+        "screenshot" => Some("await app.screenshot()"),
+        _ => None,
+    }
+}
 
 /// Closed 4-class machine-actionable recovery classification for structured driver outcomes.
 ///
@@ -49,6 +362,7 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             "pointer_busy"
             | "desktop_pointer_busy"
             | "desktop_busy"
+            | "input_busy"
             | "user_interacting"
             | "user_actively_typing"
             | "recent_hid_keydown_would_misdirect"
@@ -60,7 +374,9 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "hit_test_unstable"
             | "temporary_unavailable"
             | "session_cleanup_pending"
-            | "lock_timeout",
+            | "lock_timeout"
+            | "ax_timeout"
+            | "uia_timeout",
         ) => RecoveryAction::Retry,
         Some(
             "save_panel_restricted"
@@ -68,10 +384,25 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "security_prompt_protected"
             | "os_security_prompt"
             | "os_permission_prompt_requires_trusted_host"
+            | "secure_desktop"
+            | "uac_prompt"
+            | "uipi_blocked"
+            | "uipi_elevation_mismatch"
+            | "elevated_window"
+            | "elevated_window_restricted"
+            | "uia_helper_missing"
+            | "smart_app_control"
+            | "driver_missing"
+            | "computer_use_driver_missing"
+            | "wayland_portal_denied"
+            | "wayland_portal_cancelled"
+            | "portal_consent_required"
             | "permission_denied"
             | "accessibility_denied"
             | "screen_recording_denied"
             | "automation_denied"
+            | "automation_not_allowed"
+            | "automation_pending"
             | "confirmation_required"
             | "consent_required"
             | "approval_required"
@@ -86,6 +417,12 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
         Some(
             "stopped_by_person"
             | "aborted_by_user"
+            | "session_0"
+            | "non_interactive_session"
+            | "display_unavailable"
+            | "no_display"
+            | "xdg_runtime_dir_invalid"
+            | "computer_use_unavailable"
             | "session_ended"
             | "session_revoked"
             | "unauthorized_peer"
@@ -157,9 +494,9 @@ pub fn classify_driver_refusal_code(code: &str) -> Option<StructuredDriverRefusa
         "security_prompt"
         | "security_prompt_protected"
         | "os_security_prompt"
-        | "os_permission_prompt_requires_trusted_host" => {
-            Some(StructuredDriverRefusal::SecurityPrompt)
-        }
+        | "os_permission_prompt_requires_trusted_host"
+        | "secure_desktop"
+        | "uac_prompt" => Some(StructuredDriverRefusal::SecurityPrompt),
         "pointer_busy" | "desktop_pointer_busy" => Some(StructuredDriverRefusal::PointerBusy),
         "confirmation_required"
         | "consent_required"
@@ -180,8 +517,8 @@ pub fn guidance_for(
             "save_panel_restricted",
             "targetRefused",
             "File dialog needs you",
-            "macOS Open/Save dialogs are restricted for safety; nothing was sent.",
-            "Ask the person to choose the path or file directly.",
+            "System Open/Save dialogs are restricted for safety; nothing was sent.",
+            "Dismiss with Escape or use app.menu(['File', 'New']), or ask the person to choose the path or file directly.",
             true,
         ),
         StructuredDriverRefusal::SecurityPrompt => (
@@ -255,11 +592,51 @@ pub fn static_app_error_text(code: &str) -> Option<(&'static str, &'static str)>
     match code {
         "save_panel_restricted" => Some((
             "File dialog needs you",
-            "macOS Open/Save dialogs are restricted for safety; nothing was sent. Ask the person to choose the path or file directly.",
+            "System Open/Save dialogs are restricted for safety; nothing was sent. Dismiss with Escape, use app.menu(['File', 'New']), or ask the person to choose the file directly.",
         )),
         "security_prompt" => Some((
             "Security prompt needs you",
             "This OS security or permission prompt is protected and cannot be automated; nothing was sent. Ask the person to handle it directly.",
+        )),
+        "elevated_window_restricted" => Some((
+            "Elevated window restricted",
+            "This window is running with elevated privileges (UIPI) and cannot be automated; nothing was sent. Ask the person to run it unelevated or handle this step directly.",
+        )),
+        "portal_consent_required" => Some((
+            "Desktop portal consent required",
+            "Wayland desktop portal consent is required or was denied; nothing was sent. Ask the person to approve the desktop portal prompt and do not retry in a loop.",
+        )),
+        "computer_use_driver_missing" => Some((
+            "Computer use driver missing",
+            "The local computer use driver is missing or blocked; nothing was sent. Ask the person to install or repair it in Settings > Computer use.",
+        )),
+        "computer_use_unavailable" => Some((
+            "Computer use unavailable",
+            "No interactive desktop session is available for computer use; nothing was sent. Run GOAT 2 in an interactive desktop session or use shell/browser tools.",
+        )),
+        "automation_not_allowed" => Some((
+            "Automation permission required",
+            "OS Automation permission for this app is not granted; nothing was sent. Ask the person to allow Automation in Privacy & Security.",
+        )),
+        "automation_pending" => Some((
+            "Automation permission pending",
+            "Waiting for the person to respond to the OS Automation permission prompt; nothing was sent.",
+        )),
+        "outside_manifest" => Some((
+            "Outside computer use manifest",
+            "This action or app is outside the current computer use manifest; nothing was sent. Request admission via computer_use.request if appropriate.",
+        )),
+        "driver_refused" => Some((
+            "Driver refused step",
+            "The driver refused this step before sending input. Do not treat this as an OS permission error: observe the window and try an alternative method (setValue/type, shortcut, menu, or another control).",
+        )),
+        "not_editable" => Some((
+            "Target element is not editable",
+            "The target did not accept focus or is not editable; nothing was sent. Switch window focus, click the input first, or use setValue/another control.",
+        )),
+        "action_unavailable" => Some((
+            "Action unavailable on control",
+            "This accessibility action is not supported on this control; nothing was sent. Observe available actions or use click, menu, or a keyboard shortcut.",
         )),
         "pointer_busy" => Some((
             "Pointer busy",
@@ -384,6 +761,88 @@ mod tests {
         assert_eq!(
             clamp_recovery_action(Some("refused"), false, None, Some("screenshot_required")),
             RecoveryAction::UseDifferentTool
+        );
+    }
+
+    #[test]
+    fn two_tier_classification_matrix_and_os_neutral_save_panel() {
+        for tier2 in [
+            "future_unknown_code_xyz",
+            "input_busy",
+            "window_not_key",
+            "menu_path_unavailable",
+            "action_unavailable",
+            "element_disabled",
+            "not_editable",
+            "ax_timeout",
+            "save_panel_restricted",
+            "pointer_busy",
+            "background_unavailable",
+            "atspi_unavailable",
+            "no_compositor",
+        ] {
+            assert_eq!(
+                classify_refusal_tier(Some(tier2), "driver_refused"),
+                RefusalTier::PassThrough,
+                "{tier2} must be Tier 2 PassThrough"
+            );
+            let guidance = pass_through_guidance(tier2);
+            assert!(
+                matches!(
+                    guidance.recovery_action,
+                    RecoveryAction::Retry | RecoveryAction::UseDifferentTool
+                ),
+                "Tier 2 {tier2} must never return Stop/AskUser"
+            );
+        }
+        for tier1 in [
+            "accessibility_denied",
+            "screen_recording_denied",
+            "automation_denied",
+            "permission_denied",
+            "stopped_by_person",
+            "screen_locked",
+            "secure_field",
+            "security_prompt",
+            "app_excluded",
+            "confirmation_required",
+            "uac_prompt",
+            "uipi_blocked",
+            "session_0",
+            "wayland_portal_denied",
+            "plan_mode_read_only",
+            "chat_send_requires_flag",
+            "clipboard_paste_blocked",
+        ] {
+            assert_eq!(
+                classify_refusal_tier(Some(tier1), tier1),
+                RefusalTier::HardBlock,
+                "{tier1} must be Tier 1 HardBlock"
+            );
+        }
+        let save_guidance = guidance_for(StructuredDriverRefusal::SavePanelRestricted, None, None);
+        assert!(
+            !save_guidance.message.contains("macOS"),
+            "save_panel_restricted message must be OS-neutral: {}",
+            save_guidance.message
+        );
+        let (_, save_static_next) = static_app_error_text("save_panel_restricted").unwrap();
+        assert!(!save_static_next.contains("macOS"));
+        assert!(save_static_next.contains("Open/Save"));
+
+        assert_eq!(
+            project_safe_next_call(
+                serde_json::json!({"next_call": {"tool": "get_window_state", "arguments": {"pid": 1}}})
+                    .as_object()
+            ),
+            Some("await app.observe()")
+        );
+        assert_eq!(
+            project_safe_next_call(
+                serde_json::json!({"next_call": {"tool": "type_text", "arguments": {"text": "secret"}}})
+                    .as_object()
+            ),
+            None
         );
     }
 }

@@ -453,7 +453,10 @@ pub fn is_paste_action(
     }
     if method == "press_key" || method == "hotkey" {
         let (key, modifiers) = resolve_key_press(args);
-        if key == "v" && modifiers.contains("cmd") {
+        // Guard macOS (`cmd+v`) AND Windows/Linux (`ctrl+v`, `shift+insert`) paste chords (WL-406).
+        if (key == "v" && (modifiers.contains("cmd") || modifiers.contains("ctrl")))
+            || (key == "insert" && modifiers.contains("shift"))
+        {
             return true;
         }
     }
@@ -727,9 +730,14 @@ pub struct Admission {
 
 pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
     use crate::cua::screen_error::fail;
-    let refuse = |code, message: String| Admission {
-        refused: Some(fail(code, message)),
-        ..Admission::default()
+    let refuse = |code, detail: &'static str, public_message: &'static str, message: String| {
+        let mut error = fail(code, message);
+        error.detail = Some(detail.to_owned());
+        error.public_message = Some(public_message);
+        Admission {
+            refused: Some(error),
+            ..Admission::default()
+        }
     };
     let m = input.method;
     let a = input.args;
@@ -737,9 +745,10 @@ pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
     let token = input.element_token;
     let guard = input.strict != Some(false);
     if m == "type_text" && a.get("replace") == Some(&Value::Bool(true)) {
-        return refuse("unsupported", "Use setValue(target, text) to replace a field's whole value; type() inserts at the cursor.".into());
+        const MSG: &str = "Use setValue(target, text) to replace a field's whole value; type() inserts at the cursor.";
+        return refuse("unsupported", "type_replace_unsupported", MSG, MSG.into());
     }
-    let paste = "Paste would insert the person's clipboard. Insert text with type(text, N); it restores the clipboard.";
+    const PASTE_MSG: &str = "Paste would insert the person's clipboard. Insert text with type(text, N); it restores the clipboard.";
     if guard
         && (is_paste_menu_item(e)
             || input
@@ -747,13 +756,20 @@ pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
                 .as_ref()
                 .is_some_and(|ends| ends.iter().any(|end| is_paste_menu_item(end.element))))
     {
-        return refuse("permission_denied", paste.into());
+        return refuse(
+            "permission_denied",
+            "clipboard_paste_blocked",
+            PASTE_MSG,
+            PASTE_MSG.into(),
+        );
     }
     let bounds_error = |label: String| {
         format!(
             "Element {label} has no visible click bounds; scroll it into view (scroll({label})) or observe again."
         )
     };
+    const BOUNDS_PUBLIC: &str =
+        "Target element has no visible click bounds; scroll it into view or observe again.";
     if guard && let Some(ends) = &input.drag_endpoints {
         for end in ends {
             if let Some(t) = &end.element_token
@@ -761,6 +777,8 @@ pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
             {
                 return refuse(
                     "invalid_argument",
+                    "no_visible_click_bounds",
+                    BOUNDS_PUBLIC,
                     bounds_error(
                         end.element
                             .and_then(|e| e.index)
@@ -771,7 +789,12 @@ pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
         }
     }
     if guard && is_paste_action(m, a, None, None) {
-        return refuse("permission_denied", paste.into());
+        return refuse(
+            "permission_denied",
+            "clipboard_paste_blocked",
+            PASTE_MSG,
+            PASTE_MSG.into(),
+        );
     }
     if guard
         && matches!(m, "click" | "right_click")
@@ -780,6 +803,8 @@ pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
     {
         return refuse(
             "invalid_argument",
+            "no_visible_click_bounds",
+            BOUNDS_PUBLIC,
             bounds_error(
                 e.and_then(|e| e.index)
                     .map_or_else(|| t.to_owned(), |i| i.to_string()),
@@ -817,6 +842,8 @@ pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
             .unwrap_or_else(|| cell.to_string());
         return refuse(
             "invalid_argument",
+            "table_cell_not_editing",
+            "Target is a name cell in a list or table that is not being edited; press Enter on it to start editing, observe() again, then type into the focused cell.",
             format!(
                 "Element {label} is a name cell in a list or table that is not being edited, so typing or setValue would go to the list or rename the file. Press Enter on it to start editing, observe() again and type into the focused cell by its number; to go to a folder, open Go to Folder (cmd+shift+g) and set its PathTextField."
             ),
@@ -832,6 +859,12 @@ pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
             SendPolicy::RefusePoint => {
                 return refuse(
                     "invalid_argument",
+                    "chat_point_refused",
+                    if m == "drag" {
+                        "Drag is unavailable in chat apps because a pointer gesture cannot be checked for a send button; click or scroll an observed element by number instead."
+                    } else {
+                        "Use observed element numbers in chat apps; pointer coordinates cannot be checked for a send button."
+                    },
                     if m == "drag" {
                         format!(
                             "Drag is unavailable in {chat} because a pointer gesture cannot be checked for a send button; click or scroll an element by number instead."
@@ -846,6 +879,8 @@ pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
             SendPolicy::RefuseUnaddressed => {
                 return refuse(
                     "invalid_argument",
+                    "chat_unaddressed_refused",
+                    "In chat apps, keys without a target go to whatever has focus, often the message field. Pass an observed target element.",
                     format!(
                         "In {chat}, keys without a target go to whatever has focus, often the message field. Name the field."
                     ),
@@ -854,6 +889,8 @@ pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
             SendPolicy::RefuseSend => {
                 return refuse(
                     "permission_denied",
+                    "chat_send_requires_flag",
+                    "This action can send a message in a chat app. Call it again with { send: true } if the person asked you to send it.",
                     format!(
                         "This can send a message in {chat}. If the person asked you to send it, call it again with {{ send: true }}; otherwise leave the text in the field and tell them it is ready."
                     ),
@@ -1326,5 +1363,46 @@ mod policy_tests {
             ),
             SendPolicy::RefuseSend
         );
+    }
+
+    #[test]
+    fn paste_guard_blocks_ctrl_v_and_shift_insert_for_win_linux_and_sets_static_details() {
+        for chord in [
+            "ctrl+v",
+            "control+v",
+            "ctrl+shift+v",
+            "shift+insert",
+            "Shift+Insert",
+        ] {
+            assert!(
+                is_paste_action("press_key", &args(json!({"key": chord})), None, None),
+                "paste guard must block {chord}"
+            );
+            let a = args(json!({"key": chord}));
+            let bound = GuardBound {
+                app_id: "Notepad",
+                bundle_id: None,
+                elements_by_token: None,
+                frames: None,
+                frames_basis: None,
+                window_bounds: None,
+                last_clicked_table_cell: None,
+                strict_input_guards: Some(true),
+            };
+            let input = build_guard_input("press_key", &a, &bound, None, |_| None).unwrap();
+            let err = admit_desktop_input(&input)
+                .refused
+                .expect("must refuse paste");
+            assert_eq!(err.code, "permission_denied");
+            assert_eq!(err.detail.as_deref(), Some("clipboard_paste_blocked"));
+            assert!(err.public_message.is_some());
+        }
+        // Non-paste chords stay allowed.
+        for chord in ["ctrl+c", "ctrl+a", "insert"] {
+            assert!(
+                !is_paste_action("press_key", &args(json!({"key": chord})), None, None),
+                "must not block non-paste chord {chord}"
+            );
+        }
     }
 }

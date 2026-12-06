@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use crate::cua::action_outcome::ActionOutcomeSafety;
 use crate::cua::driver_outcome::{driver_outcome_safety, driver_reply_evidence, refusal_detail};
 use crate::cua::js::{collapse_js_space, is_js_space, js_trim, utf16_len, utf16_prefix};
-use crate::cua::refusal_routing::{RecoveryAction, clamp_recovery_action};
+use crate::cua::refusal_routing::{RecoveryAction, SafeRefusalCode, clamp_recovery_action};
 use crate::cua::screen_error::{OBSERVE_AND_RETRY, ScreenRunError, fail};
 use crate::cua::terminal::{TerminalState, terminal_failure};
 
@@ -169,6 +169,9 @@ fn driver_evidence(structured: Option<&Map<String, Value>>) -> Vec<String> {
     if let Some(code) = refusal_code(structured) {
         evidence.push(format!("driver:code={}", utf16_prefix(code, 80)));
     }
+    if get(structured, "keys_sent") == Some(&Value::Bool(false)) {
+        evidence.push("driver:keys_sent=false".to_owned());
+    }
     if let Some(action) = raw_recovery_action(structured) {
         evidence.push(format!("driver:recovery_action={}", action.as_str()));
     }
@@ -180,6 +183,24 @@ fn driver_payload(reply: &Value) -> Option<&Map<String, Value>> {
     object(get(object(reply.get("result")), "structuredContent"))
         .or_else(|| object(get(object(reply.get("error")), "data")))
         .or_else(|| object(reply.get("error")))
+}
+
+/// Exposes the driver's structured payload map for refusal metadata extraction.
+pub fn driver_structured_payload(reply: &Value) -> Option<&Map<String, Value>> {
+    driver_payload(reply)
+}
+
+/// Extracts the raw driver refusal code (`refusal.code` or `code`), if any.
+pub fn driver_refusal_code(reply: &Value) -> Option<&str> {
+    refusal_code(driver_payload(reply))
+}
+
+/// Extracts an optional `retry_after_ms` hint from a driver reply envelope.
+pub fn driver_retry_after_ms(reply: &Value) -> Option<u64> {
+    let structured = driver_payload(reply);
+    get(object(get(structured, "refusal")), "retry_after_ms")
+        .and_then(Value::as_u64)
+        .or_else(|| get(structured, "retry_after_ms").and_then(Value::as_u64))
 }
 
 pub fn driver_error(
@@ -359,7 +380,11 @@ fn classify_pre_dispatch_refusal_code(
     }
     if matches!(
         code,
-        "accessibility_denied" | "screen_recording_denied" | "automation_denied"
+        "accessibility_denied"
+            | "screen_recording_denied"
+            | "automation_denied"
+            | "automation_not_allowed"
+            | "automation_pending"
     ) {
         let mut error = refused(
             fail(
@@ -369,9 +394,173 @@ fn classify_pre_dispatch_refusal_code(
                     "OS accessibility, screen recording, or automation permission is missing; ask the person to grant it.",
                 ),
             ),
+            if code == "automation_pending" {
+                "permissionsPending"
+            } else {
+                "permissionsNotGranted"
+            },
+        );
+        if code == "automation_not_allowed" || code == "automation_pending" {
+            error.detail = Some(code.to_owned());
+        }
+        error.recovery_action = Some(RecoveryAction::AskUser);
+        return Some(error);
+    }
+    if matches!(
+        code,
+        "uipi_blocked" | "uipi_elevation_mismatch" | "elevated_window"
+    ) {
+        let mut error = refused(
+            fail(
+                "elevated_window_restricted",
+                said_or(
+                    said,
+                    "Target window runs with elevated privileges (UIPI) and cannot be automated; nothing was sent. Ask the person to run it unelevated or handle this step directly.",
+                ),
+            ),
+            "appNotAllowed",
+        );
+        error.detail = Some(code.to_owned());
+        error.recovery_action = Some(RecoveryAction::AskUser);
+        return Some(error);
+    }
+    if matches!(
+        code,
+        "session_0"
+            | "non_interactive_session"
+            | "display_unavailable"
+            | "no_display"
+            | "xdg_runtime_dir_invalid"
+    ) {
+        let mut error = refused(
+            fail(
+                "computer_use_unavailable",
+                said_or(
+                    said,
+                    "No interactive desktop session is available for computer use; nothing was sent.",
+                ),
+            ),
+            "helperUnavailable",
+        );
+        error.detail = Some(code.to_owned());
+        error.recovery_action = Some(RecoveryAction::Stop);
+        return Some(error);
+    }
+    if matches!(
+        code,
+        "uia_helper_missing" | "smart_app_control" | "driver_missing"
+    ) {
+        let mut error = refused(
+            fail(
+                "computer_use_driver_missing",
+                said_or(
+                    said,
+                    "The local computer use driver is missing or blocked; nothing was sent. Open Settings > Computer use to install or repair it.",
+                ),
+            ),
+            "helperUnavailable",
+        );
+        error.detail = Some(code.to_owned());
+        error.recovery_action = Some(RecoveryAction::AskUser);
+        return Some(error);
+    }
+    if matches!(
+        code,
+        "wayland_portal_denied" | "wayland_portal_cancelled" | "portal_consent_required"
+    ) {
+        let mut error = refused(
+            fail(
+                "portal_consent_required",
+                said_or(
+                    said,
+                    "Desktop portal consent is required for screen capture or input; nothing was sent. Ask the person to approve the prompt and do not retry in a loop.",
+                ),
+            ),
             "permissionsNotGranted",
         );
+        error.detail = Some(code.to_owned());
         error.recovery_action = Some(RecoveryAction::AskUser);
+        return Some(error);
+    }
+    if matches!(
+        code,
+        "invalid_arguments"
+            | "invalid_action_target"
+            | "window_id_required"
+            | "point_outside_window"
+            | "capture_coordinate_invalid"
+            | "capture_id_invalid"
+    ) {
+        let mut error = refused(fail_said("invalid_argument", said), "invalidRequest");
+        if error.detail.is_none() {
+            error.detail = Some(code.to_owned());
+        }
+        return Some(error);
+    }
+    if matches!(
+        code,
+        "stale_element_token" | "stale_geometry" | "stale_snapshot"
+    ) {
+        let mut error = refused(fail_said("stale_reference", said), "staleElement");
+        if error.detail.is_none() {
+            error.detail = Some(code.to_owned());
+        }
+        return Some(error);
+    }
+    if code == "not_editable" {
+        let mut error = refused(
+            fail(
+                "not_editable",
+                said_or(
+                    said,
+                    "Target element is not editable or did not confirm focus; nothing was sent.",
+                ),
+            ),
+            "targetRefused",
+        );
+        error.detail = Some("not_editable".to_owned());
+        error.recovery_action = Some(RecoveryAction::UseDifferentTool);
+        return Some(error);
+    }
+    if matches!(
+        code,
+        "select_menu_would_raise_window"
+            | "action_unavailable"
+            | "control_unsupported"
+            | "atspi_unavailable"
+            | "atspi_disabled"
+    ) {
+        let mut error = refused(
+            fail_said("unsupported", said),
+            if code == "select_menu_would_raise_window" {
+                "backgroundUnavailable"
+            } else {
+                "unsupported"
+            },
+        );
+        error.detail = Some(code.to_owned());
+        error.recovery_action = Some(RecoveryAction::UseDifferentTool);
+        return Some(error);
+    }
+    if matches!(
+        code,
+        "no_compositor"
+            | "x11_window_unredirected"
+            | "input_busy"
+            | "window_moving"
+            | "hit_test_unstable"
+            | "temporary_unavailable"
+            | "session_cleanup_pending"
+    ) {
+        let mut error = refused(fail_said("unavailable", said), "busy");
+        error.detail = Some(code.to_owned());
+        error.recovery_action = Some(
+            if matches!(code, "no_compositor" | "x11_window_unredirected") {
+                RecoveryAction::UseDifferentTool
+            } else {
+                RecoveryAction::Retry
+            },
+        );
         return Some(error);
     }
     if matches!(
@@ -623,10 +812,30 @@ fn classify_driver_error(
             "invalid_argument"
         } else if code == Some("stale_element_token") {
             "stale_reference"
-        } else {
+        } else if code == Some("permission_denied") {
             "permission_denied"
+        } else {
+            // Tier 2 Pass-Through default: NEVER collapse unknown/operational driver refusals
+            // into OS `permission_denied`.
+            "driver_refused"
         };
-        return Some(with_refusal(fail_said(failure, &said), structured));
+        let mut error = with_refusal(fail_said(failure, &said), structured);
+        if failure == "driver_refused" {
+            if error.detail.is_none()
+                && let Some(raw) = code
+            {
+                error.detail = Some(SafeRefusalCode::parse_or_unknown(raw).into_string());
+            }
+            if error.recovery_action.is_none() {
+                error.recovery_action = Some(clamp_recovery_action(
+                    Some("refused"),
+                    false,
+                    raw_recovery_action(structured),
+                    code,
+                ));
+            }
+        }
+        return Some(error);
     }
     if get(result, "isError") == Some(&Value::Bool(true)) || reply.get("error").is_some() {
         if effect_is(structured, "unverifiable") {
@@ -656,10 +865,25 @@ fn classify_driver_error(
                 structured,
             ));
         }
-        return Some(with_refusal(
-            fail_said("downstream_failure", &said),
-            structured,
-        ));
+        let mut error = with_refusal(fail_said("downstream_failure", &said), structured);
+        let explicit_started_effect = matches!(
+            get(structured, "effect").and_then(Value::as_str),
+            Some("partial" | "confirmed" | "suspected_noop")
+        );
+        let rpc_marked_possible_commit = reply
+            .get("error")
+            .and_then(|e| e.get("data"))
+            .and_then(|d| d.get("safety"))
+            .and_then(|s| s.get("possibleCommit"))
+            == Some(&Value::Bool(true));
+        if explicit_started_effect || rpc_marked_possible_commit {
+            let outcome_safety = driver_outcome_safety(tool, reply, args);
+            if outcome_safety.possible_commit {
+                error.effect_started = true;
+                error.safety = Some(outcome_safety);
+            }
+        }
+        return Some(error);
     }
     None
 }
@@ -792,10 +1016,22 @@ pub fn driver_warnings(reply: &Value, source: WarningSource) -> Vec<String> {
     let focus_unconfirmed = (source == WarningSource::Input
         && get(fields, "focus_confirmed") == Some(&Value::Bool(false)))
     .then(|| "target focus was not confirmed after input; verify focus before typing".to_owned());
+    let not_editable = refusal_code(fields) == Some("not_editable");
+    let keys_not_sent = get(fields, "keys_sent") == Some(&Value::Bool(false));
+    let not_sent_warning = if source == WarningSource::Input && not_editable && keys_not_sent {
+        Some("target focus was not confirmed; no text or keys were sent".to_owned())
+    } else if source == WarningSource::Input && keys_not_sent {
+        Some("no text or keys were sent".to_owned())
+    } else if source == WarningSource::Input && not_editable {
+        Some("target element is not editable".to_owned())
+    } else {
+        None
+    };
     let mut warnings: Vec<String> = Vec::new();
     for item in [
         focus_warning,
         focus_unconfirmed,
+        not_sent_warning,
         disabled,
         string(get(fields, "note")).map(str::to_owned),
         string(get(fields, "warning")).map(str::to_owned),
@@ -840,17 +1076,27 @@ pub fn driver_result(tool: &str, reply: &Value) -> DispatchResult {
     let effect = get(fields, "effect").and_then(Value::as_str);
     let focus_unconfirmed = get(fields, "focus_confirmed") == Some(&Value::Bool(false));
     let unreadable = readback_unreadable(fields);
+    let not_editable = refusal_code(fields) == Some("not_editable");
+    let keys_not_sent = get(fields, "keys_sent") == Some(&Value::Bool(false));
     let category = match effect {
-        Some("confirmed") if !focus_unconfirmed && !unreadable => DispatchCategory::Confirmed,
+        Some("confirmed")
+            if !focus_unconfirmed && !unreadable && !not_editable && !keys_not_sent =>
+        {
+            DispatchCategory::Confirmed
+        }
         Some("partial") => DispatchCategory::Partial,
         Some("refused") => DispatchCategory::Refused,
         Some("suspected_noop" | "no_drop" | "not_applied") => DispatchCategory::SuspectedNoop,
+        _ if not_editable || keys_not_sent => DispatchCategory::SuspectedNoop,
         _ => DispatchCategory::Unverifiable,
     };
     let warnings = driver_warnings(reply, WarningSource::Input);
-    let mut evidence = if effect == Some("confirmed") && !focus_unconfirmed && !unreadable {
+    let mut evidence = if category == DispatchCategory::Confirmed {
         vec!["driver:effect=confirmed".to_owned()]
-    } else if category == DispatchCategory::Unverifiable {
+    } else if category == DispatchCategory::Unverifiable
+        && refusal_code(fields).is_none()
+        && !keys_not_sent
+    {
         Vec::new()
     } else {
         driver_evidence(fields)
@@ -1042,6 +1288,190 @@ mod structured_refusal_tests {
         assert_eq!(
             clamped.effective_recovery_action(),
             RecoveryAction::UseDifferentTool
+        );
+    }
+
+    #[test]
+    fn unknown_driver_refusal_never_collapses_to_permission_denied() {
+        for raw_code in [
+            "future_unknown_code_xyz",
+            "window_not_key",
+            "menu_path_unavailable",
+            "element_disabled",
+            "ax_timeout",
+        ] {
+            let reply = json!({
+                "status": "settled",
+                "result": {
+                    "isError": true,
+                    "structuredContent": {
+                        "effect": "refused",
+                        "code": raw_code
+                    }
+                }
+            });
+            let err = driver_error(&reply, Some("click"), None).unwrap();
+            assert_eq!(err.code, "driver_refused", "{raw_code}");
+            assert_ne!(err.code, "permission_denied", "{raw_code}");
+            assert_ne!(err.code, "unknown_outcome", "{raw_code}");
+            assert!(!err.effect_started, "{raw_code}");
+            assert_eq!(err.detail.as_deref(), Some(raw_code));
+        }
+
+        // Effect-less pre-dispatch errors (`isError: true` without `effect`) must not drop to downstream_failure.
+        for (raw_code, expected) in [
+            ("invalid_arguments", "invalid_argument"),
+            ("stale_element_token", "stale_reference"),
+            ("not_editable", "not_editable"),
+            ("action_unavailable", "unsupported"),
+            ("input_busy", "unavailable"),
+            ("uac_prompt", "security_prompt"),
+            ("uipi_blocked", "elevated_window_restricted"),
+            ("session_0", "computer_use_unavailable"),
+            ("uia_helper_missing", "computer_use_driver_missing"),
+            ("wayland_portal_denied", "portal_consent_required"),
+            ("atspi_unavailable", "unsupported"),
+            ("no_compositor", "unavailable"),
+        ] {
+            let reply = json!({
+                "status": "settled",
+                "result": {
+                    "isError": true,
+                    "structuredContent": {
+                        "code": raw_code
+                    }
+                }
+            });
+            let err = driver_error(&reply, Some("click"), None).unwrap();
+            assert_eq!(err.code, expected, "{raw_code}");
+            assert!(!err.effect_started, "{raw_code}");
+        }
+    }
+
+    #[test]
+    fn not_editable_and_keys_sent_false_are_never_disguised_as_unverifiable() {
+        // FocusDispatch::Indeterminate: isError: false, effect: "unverifiable", code: "not_editable", keys_sent: false
+        let indeterminate = json!({
+            "status": "settled",
+            "result": {
+                "isError": false,
+                "structuredContent": {
+                    "code": "not_editable",
+                    "effect": "unverifiable",
+                    "keys_sent": false,
+                    "message": "the focus action was not confirmed; no value or keys were sent."
+                }
+            }
+        });
+        let res = driver_result("type_text", &indeterminate);
+        assert_eq!(res.category, DispatchCategory::SuspectedNoop);
+        assert!(
+            res.warnings
+                .iter()
+                .any(|w| w.contains("no text or keys were sent")),
+            "expected honest not-sent warning: {:?}",
+            res.warnings
+        );
+        assert!(
+            res.evidence
+                .contains(&"driver:code=not_editable".to_owned())
+        );
+        assert!(res.evidence.contains(&"driver:keys_sent=false".to_owned()));
+        assert_eq!(res.recovery_action, Some(RecoveryAction::UseDifferentTool));
+
+        // FocusDispatch::SentAx: isError: false, effect: "partial", code: "not_editable", keys_sent: false
+        let partial = json!({
+            "status": "settled",
+            "result": {
+                "isError": false,
+                "structuredContent": {
+                    "code": "not_editable",
+                    "effect": "partial",
+                    "keys_sent": false
+                }
+            }
+        });
+        let partial_res = driver_result("type_text", &partial);
+        assert_eq!(partial_res.category, DispatchCategory::Partial);
+        assert!(
+            partial_res
+                .warnings
+                .iter()
+                .any(|w| w.contains("no text or keys were sent"))
+        );
+        assert!(
+            partial_res
+                .evidence
+                .contains(&"driver:keys_sent=false".to_owned())
+        );
+
+        // FocusDispatch::None: effect: "refused", code: "not_editable", keys_sent: false
+        let refused = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": {
+                    "code": "not_editable",
+                    "effect": "refused",
+                    "keys_sent": false
+                }
+            }
+        });
+        let err = driver_error(&refused, Some("type_text"), None).unwrap();
+        assert_eq!(err.code, "not_editable");
+        assert!(!err.effect_started);
+    }
+
+    #[test]
+    fn possible_commit_is_error_partial_and_jsonrpc_error_set_effect_started() {
+        // isError: true with explicit non-refusal effect ("partial") preserves effect_started + safety.
+        let partial_err = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": {
+                    "code": "interrupted",
+                    "effect": "partial"
+                },
+                "content": [{"type": "text", "text": "input interrupted mid-click"}]
+            }
+        });
+        let err = driver_error(&partial_err, Some("click"), None).unwrap();
+        assert_eq!(err.code, "downstream_failure");
+        assert!(
+            err.effect_started,
+            "isError: true + effect: partial must set effect_started = true"
+        );
+        assert_eq!(
+            err.safety.as_ref().map(|s| s.possible_commit),
+            Some(true),
+            "isError: true + effect: partial must attach safety.possible_commit = true"
+        );
+
+        // JSON-RPC -32000 error envelope marked with data.safety.possibleCommit = true.
+        let rpc_err = json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "error": {
+                "code": -32000,
+                "message": "driver crashed after posting click",
+                "data": {
+                    "safety": {
+                        "possibleCommit": true
+                    }
+                }
+            }
+        });
+        let err2 = driver_error(&rpc_err, Some("click"), None).unwrap();
+        assert_eq!(err2.code, "downstream_failure");
+        assert!(
+            err2.effect_started,
+            "JSON-RPC -32000 error with possibleCommit must set effect_started = true"
+        );
+        assert_eq!(
+            err2.safety.as_ref().map(|s| s.possible_commit),
+            Some(true),
+            "JSON-RPC -32000 error must attach safety.possible_commit = true"
         );
     }
 }

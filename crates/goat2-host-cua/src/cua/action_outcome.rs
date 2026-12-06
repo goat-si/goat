@@ -110,6 +110,20 @@ const FIX_INPUT_CU_REFUSALS: &[&str] = &[
     "targetRefused",
     "leaseRequired",
 ];
+/// Closed Tier 1 terminal refusal allowlist. Any unknown/future refusal reason defaults to
+/// [RefusalCategory::Reobserve] so operational refusals pass through and remain recoverable.
+const TERMINAL_CU_REFUSALS: &[&str] = &[
+    "userStoppedSession",
+    "userIntervened",
+    "screenLocked",
+    "permissionsNotGranted",
+    "permissionsPending",
+    "appNotAllowed",
+    "blockedURL",
+    "incompatibleClientVersion",
+    "privateMode",
+    "unsupported",
+];
 
 const fn safety(
     possible_commit: bool,
@@ -194,15 +208,18 @@ pub fn classify_action_outcome(input: ActionOutcomeInput) -> ActionOutcomeSafety
     }
 }
 
-fn classify_computer_use_refusal_reason(reason: &str) -> RefusalCategory {
+pub fn classify_computer_use_refusal_reason(reason: &str) -> RefusalCategory {
     if TRANSIENT_CU_REFUSALS.contains(&reason) {
         RefusalCategory::Transient
     } else if REOBSERVE_CU_REFUSALS.contains(&reason) {
         RefusalCategory::Reobserve
     } else if FIX_INPUT_CU_REFUSALS.contains(&reason) {
         RefusalCategory::FixInput
-    } else {
+    } else if TERMINAL_CU_REFUSALS.contains(&reason) {
         RefusalCategory::Terminal
+    } else {
+        // Open Tier 2 default: unknown/future refusal reasons are recoverable via re-observe.
+        RefusalCategory::Reobserve
     }
 }
 
@@ -362,6 +379,46 @@ pub const PRE_DISPATCH_CODES: &[&str] = &[
     "capture_masking_unavailable",
     "unsupported_platform",
     "unrestricted_disabled",
+    // Tier 2 operational pre-dispatch codes
+    "not_editable",
+    "input_busy",
+    "window_not_key",
+    "menu_path_unavailable",
+    "action_unavailable",
+    "control_unsupported",
+    "element_disabled",
+    "element_not_visible",
+    "element_bounds_unavailable",
+    "option_not_found",
+    "point_outside_window",
+    "capture_coordinate_invalid",
+    "capture_id_invalid",
+    "pattern_not_supported",
+    "uia_timeout",
+    "focus_failed",
+    "atspi_unavailable",
+    "atspi_disabled",
+    "no_compositor",
+    "x11_window_unredirected",
+    // Cross-OS Tier 1 pre-dispatch codes (WL-402)
+    "automation_not_allowed",
+    "automation_pending",
+    "secure_desktop",
+    "uac_prompt",
+    "uipi_blocked",
+    "uipi_elevation_mismatch",
+    "elevated_window",
+    "session_0",
+    "non_interactive_session",
+    "uia_helper_missing",
+    "smart_app_control",
+    "driver_missing",
+    "wayland_portal_denied",
+    "wayland_portal_cancelled",
+    "portal_consent_required",
+    "display_unavailable",
+    "no_display",
+    "xdg_runtime_dir_invalid",
 ];
 
 const REFUSAL_CODES: &[(&str, &str)] = &[
@@ -445,6 +502,45 @@ const REFUSAL_CODES: &[(&str, &str)] = &[
     ("capture_masking_unavailable", "backgroundUnavailable"),
     ("unsupported_platform", "unsupported"),
     ("unrestricted_disabled", "targetRefused"),
+    // Tier 2 operational codes
+    ("not_editable", "targetRefused"),
+    ("input_busy", "busy"),
+    ("window_not_key", "backgroundUnavailable"),
+    ("menu_path_unavailable", "targetRefused"),
+    ("action_unavailable", "targetRefused"),
+    ("control_unsupported", "targetRefused"),
+    ("element_disabled", "targetRefused"),
+    ("element_not_visible", "targetRefused"),
+    ("element_bounds_unavailable", "targetRefused"),
+    ("option_not_found", "targetRefused"),
+    ("capture_coordinate_invalid", "invalidRequest"),
+    ("capture_id_invalid", "invalidRequest"),
+    ("pattern_not_supported", "targetRefused"),
+    ("uia_timeout", "busy"),
+    ("focus_failed", "targetRefused"),
+    ("atspi_unavailable", "targetRefused"),
+    ("atspi_disabled", "targetRefused"),
+    ("no_compositor", "busy"),
+    ("x11_window_unredirected", "busy"),
+    // Cross-OS Tier 1 codes (WL-402)
+    ("automation_not_allowed", "permissionsNotGranted"),
+    ("automation_pending", "permissionsPending"),
+    ("secure_desktop", "appNotAllowed"),
+    ("uac_prompt", "appNotAllowed"),
+    ("uipi_blocked", "appNotAllowed"),
+    ("uipi_elevation_mismatch", "appNotAllowed"),
+    ("elevated_window", "appNotAllowed"),
+    ("session_0", "helperUnavailable"),
+    ("non_interactive_session", "helperUnavailable"),
+    ("uia_helper_missing", "helperUnavailable"),
+    ("smart_app_control", "helperUnavailable"),
+    ("driver_missing", "helperUnavailable"),
+    ("wayland_portal_denied", "permissionsNotGranted"),
+    ("wayland_portal_cancelled", "permissionsNotGranted"),
+    ("portal_consent_required", "permissionsNotGranted"),
+    ("display_unavailable", "helperUnavailable"),
+    ("no_display", "helperUnavailable"),
+    ("xdg_runtime_dir_invalid", "helperUnavailable"),
 ];
 
 /// v1 DriverToolResult.
@@ -695,5 +791,32 @@ mod tests {
             classify_computer_use_action_outcome(&refused, None).code,
             "write_refused_transient"
         );
+    }
+
+    #[test]
+    fn unknown_refusal_reasons_default_to_reobserve_not_terminal() {
+        for unknown in ["futureReason", "unknownOperationalRefusal", "custom_code"] {
+            assert_eq!(
+                classify_computer_use_refusal_reason(unknown),
+                RefusalCategory::Reobserve,
+                "unknown reason {unknown} must not default to Terminal"
+            );
+        }
+        for tier1 in [
+            "userStoppedSession",
+            "userIntervened",
+            "screenLocked",
+            "permissionsNotGranted",
+            "permissionsPending",
+            "appNotAllowed",
+            "blockedURL",
+            "privateMode",
+        ] {
+            assert_eq!(
+                classify_computer_use_refusal_reason(tier1),
+                RefusalCategory::Terminal,
+                "Tier 1 reason {tier1} must remain Terminal"
+            );
+        }
     }
 }

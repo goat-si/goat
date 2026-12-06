@@ -42,22 +42,28 @@ use super::cursor_sync::{
     with_cursor_session,
 };
 use super::desktop::bound::BoundWindow;
-use super::desktop::driver_replies::{DispatchCategory, driver_error, driver_result, driver_value};
+use super::desktop::driver_replies::{
+    DispatchCategory, driver_error, driver_refusal_code, driver_result, driver_retry_after_ms,
+    driver_structured_payload, driver_value,
+};
+use super::desktop::evidence::{EvidenceDriver, seed_batch_baseline};
+use super::desktop::guards::{GuardInput, preflight_desktop_batch};
 use super::desktop::host::{ListKey, with_holders};
 use super::desktop::input_plan::{
-    DriverVersions, apply_foreground_delivery, pointer_state_for, prepare_desktop_input,
-    requests_foreground_delivery, validate_menu_input, without_window_watch,
+    DriverVersions, apply_foreground_delivery, inspect_batch_member, pointer_state_for,
+    prepare_desktop_input, requests_foreground_delivery, validate_menu_input, without_window_watch,
 };
 use super::desktop::observations::ScreenObservations;
 use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, run_observe};
 use super::desktop::settle::{SettleProbe, WindowSettleOptions, wait_for_window_settle};
 use super::desktop::target_points::apply_desktop_pointer_args;
-use super::desktop::windows::{listing_proves_absent, match_bind_window};
+use super::desktop::windows::{CellWindowTracker, listing_proves_absent, match_bind_window};
 use super::driver::{
     CuaDriver, DriverCallbacks, DriverKillHandle, DriverLaunch, DriverStartupPhase,
     DriverTransport, EnvelopeReply, OverlayHideOutcome, PendingOverlayWait, StartupPhaseTracker,
     is_driver_call_timed_out, is_driver_connection_lost,
 };
+use super::driver_outcome::driver_outcome_safety;
 use super::leases::{
     APP_LEASE_IDLE_MS, AppLeases, AppNeed, EMERGENCY_STOP_ESC_REASON, EmergencyStopState, Refusal,
     ScreenPause, admit, need_for,
@@ -70,6 +76,10 @@ use super::overlay::{
 use super::private_mode::{
     CapturePrivacyVerdict, DisplayMaskPolicy, evaluate_capture_privacy,
     extract_secure_redact_rects, is_private_mode_enabled_from_env, scrub_secure_elements_in_tree,
+};
+use super::refusal_routing::{
+    RecoveryAction, RefusalTier, SafeRefusalCode, classify_refusal_tier, pass_through_guidance,
+    project_safe_next_call,
 };
 use super::screen_error::{ScreenRunError, fail};
 use crate::screen::app_port::{
@@ -933,6 +943,67 @@ fn instant_of(deadline_ms: i64) -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_millis((deadline_ms - now_ms()).max(0) as u64)
 }
 
+/// Static host guidance keyed by a structured `ScreenRunError.detail` token so guard and
+/// validation refusals preserve actionable next steps without ever exposing runtime text.
+fn static_detail_text(detail: &str) -> Option<(&'static str, &'static str)> {
+    match detail {
+        "type_replace_unsupported" => Some((
+            "Use setValue(target, text) to replace a field's whole value; type() inserts at the cursor.",
+            "Call setValue(target, text) instead of type(..., { replace: true }).",
+        )),
+        "clipboard_paste_blocked" => Some((
+            "Paste would insert the person's clipboard; nothing was sent.",
+            "Insert text with type(text, target) or setValue(target, text); never paste the person's clipboard.",
+        )),
+        "no_visible_click_bounds" => Some((
+            "Target element has no visible click bounds; nothing was sent.",
+            "Scroll the element into view with scroll(target, dir) or observe() again.",
+        )),
+        "table_cell_not_editing" => Some((
+            "Target is a name cell in a list or table that is not being edited; nothing was sent.",
+            "Press Enter on the cell to start editing, call observe() again, then type into the focused field.",
+        )),
+        "chat_point_refused" => Some((
+            "Pointer coordinates and drag are refused in chat apps because they cannot be checked for a send button.",
+            "Call observe() and target elements by number or id instead of coordinates.",
+        )),
+        "chat_unaddressed_refused" => Some((
+            "In chat apps, keys without a target go to whatever has focus, often the message field.",
+            "Pass an observed target element (number, handle, or { id }) to type() or press().",
+        )),
+        "chat_send_requires_flag" => Some((
+            "This action can send a message in a chat app; nothing was sent.",
+            "If the person explicitly asked you to send it, call it again with { send: true }; otherwise leave the draft in place.",
+        )),
+        "wait_unsupported_key" => Some((
+            "waitFor received an unsupported condition key; nothing was sent.",
+            "Use only {role?, name?, value?, enabled?, selected?, gone?} or {window} (plus optional timeoutMs).",
+        )),
+        "wait_expectation_invalid" => Some((
+            "Wait for {role?, name?, value?, enabled?, selected?} or {window}.",
+            "Pass at least one element selector/state field or window: 'exists' | 'gone' | 'hidden'.",
+        )),
+        "wait_gone_invalid" => Some((
+            "Use gone: true with role or name (name also matches values).",
+            "Pass { gone: true, role?, name? } without value, window, enabled, or selected.",
+        )),
+        "menu_path_invalid" => Some((
+            "Name the menu path, such as ['File', 'Open…'].",
+            "Pass a non-empty array of menu item strings (1..=16 items).",
+        )),
+        "window_gone" => Some((
+            "That window is closed.",
+            "Call screen.discover() and bind an open window.",
+        )),
+        "outside_manifest" => super::refusal_routing::static_app_error_text("outside_manifest"),
+        "automation_not_allowed" => {
+            super::refusal_routing::static_app_error_text("automation_not_allowed")
+        }
+        "automation_pending" => super::refusal_routing::static_app_error_text("automation_pending"),
+        _ => None,
+    }
+}
+
 /// The static text the port allows for each ScreenRunError code (dynamic detail stays in the
 /// host's own log).
 fn static_text(code: &str) -> (&'static str, &'static str) {
@@ -961,8 +1032,8 @@ fn static_text(code: &str) -> (&'static str, &'static str) {
             "Use another screen method for this step.",
         ),
         "permission_denied" => (
-            "The driver refused the input.",
-            "Observe the window; the input was refused before it reached the app.",
+            "OS permission or security policy refused the call.",
+            "Check whether an OS TCC permission or explicit user confirmation is required before continuing.",
         ),
         "unknown_outcome" => (
             "The input may have reached the app; its outcome is unknown.",
@@ -972,6 +1043,10 @@ fn static_text(code: &str) -> (&'static str, &'static str) {
             "A person is using the screen.",
             "Wait until the person is done, then observe and call again.",
         ),
+        "user_in_control" => (
+            "The person is currently controlling this app from live view.",
+            "Wait until the person gives back control, then observe and continue.",
+        ),
         "screen_locked" => (
             "The screen is locked.",
             "Ask the person to unlock the screen, then observe and call again.",
@@ -980,9 +1055,21 @@ fn static_text(code: &str) -> (&'static str, &'static str) {
             "A person stopped computer use.",
             "Wait for the person, then make a new request.",
         ),
-        "timeout" => (
+        "timeout" | "deadline" => (
             "The call ran out of time.",
-            "Observe the window, then call again with fewer steps.",
+            "Observe the window, then call again with fewer steps or a shorter wait.",
+        ),
+        "unavailable" => (
+            "Computer use is temporarily unavailable.",
+            "Wait briefly, observe the desktop, and try again.",
+        ),
+        "not_run" => (
+            "An earlier call in this cell failed, so this call did not run.",
+            "Observe in a new cell before acting again.",
+        ),
+        "downstream_failure" => (
+            "The desktop driver reported a failure.",
+            "Check effectStarted, observe the window, and retry or switch approach.",
         ),
         _ => (
             "The app call did not complete.",
@@ -994,8 +1081,8 @@ fn static_text(code: &str) -> (&'static str, &'static str) {
 /// Maps a ScreenRunError to the port's static AppError; an effect that may have started stays
 /// possibly started (Unknown), never nothing sent.
 pub fn app_error(error: &ScreenRunError) -> AppError {
-    let (message, next_step) = static_text(error.code);
-    let effect = if error.effect_started {
+    let effect = if error.effect_started || error.safety.as_ref().is_some_and(|s| s.possible_commit)
+    {
         Effect::Unknown
     } else {
         Effect::NotSent
@@ -1006,12 +1093,31 @@ pub fn app_error(error: &ScreenRunError) -> AppError {
         "app_error: {} | {} | {:?}",
         error.code, error.next_step, error.evidence
     );
-    if let Some(message) = error.public_message {
-        AppError::new(error.code, message, effect)
-            .with_next_step("Use observe(), observe({after}) or observe({query}) instead.")
-    } else {
-        AppError::new(error.code, message, effect).with_next_step(next_step)
+    let detail_pair = error.detail.as_deref().and_then(static_detail_text);
+    let (default_msg, default_next) = static_text(error.code);
+    let (message, next_step) = match (error.public_message, detail_pair) {
+        (Some(msg), Some((_, detail_next))) => (msg, detail_next),
+        (Some(msg), None) => {
+            let next = if error.code == "unsupported" && error.detail.is_none() {
+                "Use observe(), observe({after}) or observe({query}) instead."
+            } else {
+                default_next
+            };
+            (msg, next)
+        }
+        (None, Some((detail_msg, detail_next))) => (detail_msg, detail_next),
+        (None, None) => (default_msg, default_next),
+    };
+    let mut out = AppError::new(error.code, message, effect)
+        .with_next_step(next_step)
+        .with_recovery_action(error.effective_recovery_action().as_str());
+    if let Some(refused) = error.refused {
+        out = out.with_refused(refused);
     }
+    if let Some(detail) = error.detail.as_deref().and_then(SafeRefusalCode::parse) {
+        out = out.with_detail(detail);
+    }
+    out
 }
 
 fn not_sent(code: &'static str, message: &'static str, next_step: &'static str) -> AppError {
@@ -5202,7 +5308,7 @@ impl CuaAppEngine {
         let key = Self::bound_key(ctx).expect("bound above");
         let empty = Map::new();
         let args_map = args.as_object().unwrap_or(&empty);
-        let wants_foreground = requests_foreground_delivery(args_map);
+        let wants_foreground = tool == "bring_to_front" || requests_foreground_delivery(args_map);
         let foreground_granted = if wants_foreground {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
             !inner.foreground_ended.contains(&run_key)
@@ -5314,7 +5420,7 @@ impl CuaAppEngine {
             bound.last_clicked_table_cell = Some(clicked);
         }
         let clear_clicked = prepared.admission.clear_clicked_table_cell;
-        let reply = self
+        let reply = match self
             .send_input(
                 inner,
                 ctx,
@@ -5324,7 +5430,11 @@ impl CuaAppEngine {
                 &app,
                 window_point,
             )
-            .await?;
+            .await?
+        {
+            InputDispatch::Envelope(envelope) => envelope,
+            InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
+        };
         let replied = driver_value(&reply);
         let focused = replied.is_some_and(focus_landed);
         if clear_clicked
@@ -5581,9 +5691,13 @@ impl CuaAppEngine {
         let path = validate_menu_input(args.as_object().unwrap_or(&empty), bound, None)
             .map_err(|e| app_error(&e))?;
         let forwarded = json!({"pid": bound.pid, "window_id": bound.window_id, "path": path});
-        let reply = self
+        let reply = match self
             .send_input(inner, ctx, &key, "invoke_menu", forwarded, &app, None)
-            .await?;
+            .await?
+        {
+            InputDispatch::Envelope(envelope) => envelope,
+            InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
+        };
         Ok(input_reply("invoke_menu", &reply, None))
     }
 
@@ -6228,7 +6342,9 @@ impl CuaAppEngine {
         Ok(reply.envelope)
     }
 
-    /// Dispatches one input through the gates and maps any driver error into AppError.
+    /// Dispatches one input through the gates. Tier 1 Hard-Block refusals (and any error where
+    /// input may have started) return `Err(AppError)`; Tier 2 Pass-Through operational/unknown
+    /// pre-dispatch refusals return non-fatal `Ok(InputDispatch::PassThroughRefusal(AppReply))`.
     #[allow(clippy::too_many_arguments)]
     async fn send_input(
         &self,
@@ -6239,14 +6355,22 @@ impl CuaAppEngine {
         forwarded: Value,
         app: &str,
         window_point: Option<(f64, f64)>,
-    ) -> Result<Value, AppError> {
+    ) -> Result<InputDispatch, AppError> {
         let envelope = self
             .send_input_raw(inner, ctx, key, tool, forwarded.clone(), app, window_point)
             .await?;
-        if let Some(error) = driver_error(&envelope, Some(tool), Some(&forwarded)) {
+        if let Some(mut error) = driver_error(&envelope, Some(tool), Some(&forwarded)) {
+            if can_pass_through_refusal(tool, &envelope, &forwarded, &error) {
+                return Ok(InputDispatch::PassThroughRefusal(refused_app_reply(
+                    &envelope, &error,
+                )));
+            }
+            if driver_outcome_safety(Some(tool), &envelope, Some(&forwarded)).possible_commit {
+                error.effect_started = true;
+            }
             return Err(app_error(&error));
         }
-        Ok(envelope)
+        Ok(InputDispatch::Envelope(envelope))
     }
 
     /// Host-controlled read-only listing of macOS menu bar extras (`menu_bar_extras` with
@@ -6555,9 +6679,17 @@ impl CuaAppEngine {
                 "Use setValue(target, value) to replace the field's whole value.",
             ));
         }
-        if let Some(error) =
+        if let Some(mut error) =
             super::desktop::selection_extras::driver_failure(&envelope, "select_text", &forwarded)
         {
+            if can_pass_through_refusal("select_text", &envelope, &forwarded, &error) {
+                return Ok(refused_app_reply(&envelope, &error));
+            }
+            if driver_outcome_safety(Some("select_text"), &envelope, Some(&forwarded))
+                .possible_commit
+            {
+                error.effect_started = true;
+            }
             return Err(app_error(&error));
         }
         Ok(input_reply("select_text", &envelope, None))
@@ -6787,13 +6919,94 @@ fn cua_action_points(
     vec![(resolved, acting)]
 }
 
+enum InputDispatch {
+    Envelope(Value),
+    PassThroughRefusal(AppReply),
+}
+
+/// Only pre-dispatch Tier 2 refusals where nothing could have been committed may pass through
+/// as a non-fatal `RefusedResult` (`Effect::NotSent`). Any error with `effect_started`,
+/// `possible_commit`, or transport/generic failure codes (`downstream_failure`, `unknown_outcome`,
+/// `unavailable`) MUST return `Err(AppError)`.
+fn can_pass_through_refusal(
+    tool: &str,
+    envelope: &Value,
+    forwarded: &Value,
+    error: &ScreenRunError,
+) -> bool {
+    if error.effect_started
+        || error.safety.as_ref().is_some_and(|s| s.possible_commit)
+        || driver_outcome_safety(Some(tool), envelope, Some(forwarded)).possible_commit
+        || matches!(
+            error.code,
+            "downstream_failure" | "unknown_outcome" | "unavailable"
+        )
+    {
+        return false;
+    }
+    let raw_code = driver_refusal_code(envelope);
+    classify_refusal_tier(raw_code, error.code) == RefusalTier::PassThrough
+}
+
+/// Builds a non-fatal Tier 2 Pass-Through `AppReply` (`category: "refused"`, `recoverable: true`,
+/// `effect: Effect::NotSent`) carrying a PII-zero `SafeRefusalCode`, host-cataloged static hint,
+/// and optional whitelisted `nextCall` / `playbook` / `retryAfterMs`.
+fn refused_app_reply(envelope: &Value, error: &ScreenRunError) -> AppReply {
+    let raw_code = driver_refusal_code(envelope)
+        .or(error.detail.as_deref())
+        .unwrap_or(error.code);
+    let safe_code = SafeRefusalCode::parse_or_unknown(raw_code);
+    let guidance = pass_through_guidance(raw_code);
+    let recovery_action = match error.recovery_action.unwrap_or(guidance.recovery_action) {
+        RecoveryAction::Retry => RecoveryAction::Retry,
+        // Tier 2 Pass-Through never returns `stop` or `ask_user` — continue & adapt by default.
+        _ => RecoveryAction::UseDifferentTool,
+    };
+    let next_call =
+        project_safe_next_call(driver_structured_payload(envelope)).or(guidance.next_call);
+    let retry_after_ms = driver_retry_after_ms(envelope);
+    let mut refusal = json!({
+        "recoverable": true,
+        "effectStarted": false,
+        "nothingSent": true,
+        "code": error.code,
+        "refusalCode": safe_code.as_str(),
+        "recoveryAction": recovery_action.as_str(),
+        "reason": guidance.reason,
+        "nextStep": guidance.next_step,
+    });
+    if let Some(next_call) = next_call {
+        refusal["nextCall"] = json!(next_call);
+    }
+    if let Some(playbook) = guidance.playbook {
+        refusal["playbook"] = json!(playbook);
+    }
+    if let Some(ms) = retry_after_ms {
+        refusal["retryAfterMs"] = json!(ms);
+    }
+    let body = json!({
+        "category": "refused",
+        "result": Value::Null,
+        "warnings": Vec::<String>::new(),
+        "evidence": error.evidence,
+        "recovery_action": recovery_action.as_str(),
+        "refusal": refusal,
+    });
+    AppReply {
+        value: body,
+        effect: Effect::NotSent,
+        image: None,
+    }
+}
+
 /// An input's reply: the driver's verdict as the effect (refused = nothing sent, unverifiable =
 /// unknown, else started), with pointer annotation.
 fn input_reply(tool: &str, reply: &Value, window_point: Option<(f64, f64)>) -> AppReply {
     let result = driver_result(tool, reply);
+    let possible_commit = driver_outcome_safety(Some(tool), reply, None).possible_commit;
     let effect = match result.category {
-        DispatchCategory::Refused => Effect::NotSent,
-        DispatchCategory::Unverifiable => Effect::Unknown,
+        DispatchCategory::Refused if !possible_commit => Effect::NotSent,
+        DispatchCategory::Refused | DispatchCategory::Unverifiable => Effect::Unknown,
         _ => Effect::Started,
     };
     let value = super::desktop::target_points::annotate_pointer_value(
@@ -6810,6 +7023,41 @@ fn input_reply(tool: &str, reply: &Value, window_point: Option<(f64, f64)>) -> A
     });
     if let (Some(map), Some(action)) = (body.as_object_mut(), result.recovery_action) {
         map.insert("recovery_action".into(), json!(action.as_str()));
+    }
+    if result.category == DispatchCategory::Refused && !possible_commit {
+        let raw_code = driver_refusal_code(reply).unwrap_or("driver_refused");
+        if classify_refusal_tier(Some(raw_code), "driver_refused") == RefusalTier::PassThrough {
+            let safe_code = SafeRefusalCode::parse_or_unknown(raw_code);
+            let guidance = pass_through_guidance(raw_code);
+            let action = match result.recovery_action.unwrap_or(guidance.recovery_action) {
+                RecoveryAction::Retry => RecoveryAction::Retry,
+                _ => RecoveryAction::UseDifferentTool,
+            };
+            let next_call =
+                project_safe_next_call(driver_structured_payload(reply)).or(guidance.next_call);
+            let mut refusal = json!({
+                "recoverable": true,
+                "effectStarted": false,
+                "nothingSent": true,
+                "code": "driver_refused",
+                "refusalCode": safe_code.as_str(),
+                "recoveryAction": action.as_str(),
+                "reason": guidance.reason,
+                "nextStep": guidance.next_step,
+            });
+            if let Some(next_call) = next_call {
+                refusal["nextCall"] = json!(next_call);
+            }
+            if let Some(playbook) = guidance.playbook {
+                refusal["playbook"] = json!(playbook);
+            }
+            if let Some(ms) = driver_retry_after_ms(reply) {
+                refusal["retryAfterMs"] = json!(ms);
+            }
+            if let Some(map) = body.as_object_mut() {
+                map.insert("refusal".into(), refusal);
+            }
+        }
     }
     AppReply {
         value: body,
@@ -7133,7 +7381,15 @@ impl CuaAppEngine {
                 _ => None,
             }
         };
-        if method == AppMethod::WaitFor {
+        let verify_state_has_condition = method == AppMethod::VerifyState
+            && args.as_object().is_some_and(|map| {
+                [
+                    "role", "name", "value", "enabled", "selected", "window", "gone",
+                ]
+                .iter()
+                .any(|k| map.contains_key(*k))
+            });
+        if method == AppMethod::WaitFor || verify_state_has_condition {
             let (target_pid, target_window_id, initial_generation) =
                 self.prepare_wait_for(inner, &ctx).await?;
             // Release `self.inner` BEFORE entering `run_desktop_wait` so sleep intervals between
@@ -8195,6 +8451,205 @@ impl AppEngine for CuaAppEngine {
             }
         }
         result
+    }
+
+    async fn preflight_batch(
+        &self,
+        calls: &[(AppCallCtx, AppMethod, Value)],
+    ) -> Option<Vec<(u64, AppError)>> {
+        if calls.len() < 2 {
+            return None;
+        }
+        let earliest_deadline = calls
+            .iter()
+            .map(|(ctx, _, _)| ctx.deadline)
+            .min()
+            .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(5));
+        let Ok(mut inner_guard) =
+            tokio::time::timeout_at(earliest_deadline, self.inner.lock()).await
+        else {
+            return None;
+        };
+        let inner = &mut *inner_guard;
+
+        // First check browser surface group refusal on any bound desktop target in this batch.
+        for (idx, (ctx, method, _)) in calls.iter().enumerate() {
+            let is_group_guarded = matches!(
+                method,
+                AppMethod::InvokeMenu | AppMethod::SelectText | AppMethod::Hover
+            ) || input_tool(*method).is_some();
+            if is_group_guarded
+                && let Ok(bound) = Self::bound_window(inner, ctx)
+                && let Some(err) = super::desktop::browser_surface::group_refusal(bound)
+            {
+                let halted = ctx.call_id;
+                return Some(
+                    calls
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (c, _, _))| {
+                            if i == idx {
+                                (c.call_id, err.clone())
+                            } else {
+                                let sib = fail(
+                                    "not_run",
+                                    format!(
+                                        "Call {halted} in this cell failed, so this call did not run. Observe in a new cell before acting again."
+                                    ),
+                                );
+                                (c.call_id, app_error(&sib))
+                            }
+                        })
+                        .collect(),
+                );
+            }
+        }
+
+        // Prepare each member's tool name, stripped args, and bound window facts.
+        struct PreparedBatchMember {
+            call_id: u64,
+            member: super::desktop::input_plan::BatchMember,
+            app_id: String,
+            bundle_id: Option<String>,
+            last_clicked_table_cell: Option<Value>,
+            strict_input_guards: Option<bool>,
+        }
+
+        let empty_map = Map::new();
+        let mut prepared: Vec<Result<PreparedBatchMember, (u64, ScreenRunError)>> =
+            Vec::with_capacity(calls.len());
+        let mut target_pids: Vec<(u64, i64)> = Vec::new();
+        for (ctx, method, raw_args) in calls {
+            let tool_name = match method {
+                AppMethod::InvokeMenu => "invoke_menu",
+                AppMethod::SelectText => "select_text",
+                AppMethod::Hover => "move_cursor",
+                other => match input_tool(*other) {
+                    Some(t) => t,
+                    None => continue,
+                },
+            };
+            let mut args_map = raw_args
+                .as_object()
+                .cloned()
+                .unwrap_or_else(|| empty_map.clone());
+            args_map.remove("batch");
+            args_map.remove("targetRef");
+            let key = Self::bound_key(ctx);
+            let bound = key.as_ref().and_then(|k| inner.bound.get(k));
+            let obs = inner.observations.get(&ctx.thread);
+            let resolve = |el: &Map<String, Value>, b: &BoundWindow| -> Option<String> {
+                let text = |k: &str| el.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+                let element = super::desktop::observations::ElementRef {
+                    id: text("id"),
+                    target_id: text("targetId"),
+                    observation_id: text("observationId"),
+                    surface_generation: el.get("surfaceGeneration").and_then(Value::as_u64)?,
+                };
+                if element.target_id != b.target_id || element.surface_generation != b.epoch {
+                    return None;
+                }
+                obs?.index.resolve_element(&element).map(str::to_owned)
+            };
+            match inspect_batch_member(
+                tool_name,
+                &args_map,
+                bound,
+                cfg!(target_os = "macos"),
+                &resolve,
+            ) {
+                Ok(member) => {
+                    let b = bound.expect("inspect_batch_member requires bound");
+                    if !target_pids.iter().any(|(p, _)| *p == b.pid) {
+                        target_pids.push((b.pid, deadline_ms(ctx.deadline)));
+                    }
+                    prepared.push(Ok(PreparedBatchMember {
+                        call_id: ctx.call_id,
+                        member,
+                        app_id: b.app_id.clone(),
+                        bundle_id: b.bundle_id.clone(),
+                        last_clicked_table_cell: b.last_clicked_table_cell.clone(),
+                        strict_input_guards: b.strict_input_guards,
+                    }));
+                }
+                Err(err) => {
+                    prepared.push(Err((ctx.call_id, *err)));
+                }
+            }
+        }
+
+        if prepared.is_empty() {
+            return None;
+        }
+
+        let refused = preflight_desktop_batch(
+            &prepared,
+            |entry| match entry {
+                Ok(m) => Ok((
+                    m.call_id,
+                    GuardInput {
+                        method: &m.member.method,
+                        args: &m.member.args,
+                        app_id: &m.app_id,
+                        bundle_id: m.bundle_id.as_deref(),
+                        element_token: m.member.element_token.as_deref(),
+                        element: m.member.element.as_ref(),
+                        placed: m.member.placed,
+                        window_bounds: m.member.window_bounds,
+                        last_clicked_table_cell: m.last_clicked_table_cell.as_ref(),
+                        drag_endpoints: None,
+                        strict: m.strict_input_guards,
+                    },
+                )),
+                Err((_, err)) => Err(Box::new(err.clone())),
+            },
+            |entry| match entry {
+                Ok(m) => m.call_id,
+                Err((id, _)) => *id,
+            },
+        );
+        if let Some(errors) = refused {
+            return Some(
+                errors
+                    .into_iter()
+                    .map(|(id, err)| (id, app_error(&err)))
+                    .collect(),
+            );
+        }
+
+        // Seed batch window baseline when a driver is active (wires `seed_batch_baseline`).
+        if let Some(driver) = inner.driver.as_ref()
+            && !driver.is_connection_lost()
+        {
+            struct BatchEvidenceVia<'a> {
+                driver: &'a CuaDriver,
+            }
+            #[async_trait]
+            impl EvidenceDriver for BatchEvidenceVia<'_> {
+                async fn list_windows(
+                    &self,
+                    pid: u64,
+                    deadline_ms: i64,
+                ) -> Result<Value, Box<ScreenRunError>> {
+                    let reply = self
+                        .driver
+                        .call_envelope("list_windows", json!({"pid": pid}), instant_of(deadline_ms))
+                        .await;
+                    Ok(reply.envelope)
+                }
+                fn now_ms(&self) -> i64 {
+                    now_ms()
+                }
+            }
+            let via = BatchEvidenceVia { driver };
+            let mut tracker = CellWindowTracker::default();
+            for (pid, dl_ms) in target_pids {
+                let _ =
+                    seed_batch_baseline(&via, &mut tracker, pid, true, false, None, dl_ms, 1500)
+                        .await;
+            }
+        }
+        None
     }
 
     async fn emergency_stop_all(&self, reason: &str) -> Vec<ThreadId> {
@@ -16976,5 +17431,284 @@ select.select([sys.stdin], [], [], 60)
             .await
             .expect_err("takeover after turn end must be refused");
         assert_eq!(ended_err.code, "stopped");
+    }
+
+    #[test]
+    fn app_error_preserves_specific_static_guard_guidance_and_missing_codes() {
+        // Missing static_text codes (`DF-402`)
+        for (code, expected_substr) in [
+            ("user_in_control", "live view"),
+            ("deadline", "ran out of time"),
+            ("unavailable", "temporarily unavailable"),
+            ("not_run", "did not run"),
+            ("downstream_failure", "driver reported a failure"),
+            ("driver_refused", "alternative method"),
+            ("elevated_window_restricted", "UIPI"),
+            ("portal_consent_required", "portal"),
+        ] {
+            let err = app_error(&fail(code, "raw"));
+            assert_eq!(err.code(), code);
+            assert!(
+                err.message().contains(expected_substr)
+                    || err.next_step().unwrap_or("").contains(expected_substr),
+                "{code}: msg={:?} next={:?}",
+                err.message(),
+                err.next_step()
+            );
+        }
+
+        // Guard refusal preserves specific static message & next_step instead of generic "arguments are not valid"
+        let mut chat_pt = fail("invalid_argument", "Use element numbers in KakaoTalk");
+        chat_pt.detail = Some("chat_point_refused".into());
+        chat_pt.public_message = Some(
+            "Use observed element numbers in chat apps; pointer coordinates cannot be checked for a send button.",
+        );
+        let mapped = app_error(&chat_pt);
+        assert!(mapped.message().contains("chat apps"));
+        assert!(mapped.next_step().unwrap().contains("observe()"));
+        assert_eq!(
+            mapped.detail().map(|d| d.as_str()),
+            Some("chat_point_refused")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unknown_driver_refusal_passes_through_while_tier1_hard_blocks_and_batch_preflight_rejects_atomically()
+     {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-w1a-e2e-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let extra = r#"
+        if name == "get_window_state":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "pid":42,"window_id":7,"window_title":"Doc",
+                "window_bounds":{"x":0,"y":0,"width":400,"height":300},
+                "tree_markdown":"- [0] AXWindow \"Doc\"",
+                "elements_complete":True,"snapshot_id":"snap-w1a",
+                "elements":[
+                    {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{"x":0,"y":0,"w":400,"h":300}}
+                ]
+            })})
+            handled = True
+        elif name == "click":
+            if args.get("x") == 11:
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({
+                    "effect":"refused",
+                    "code":"future_unknown_code_xyz",
+                    "retry_after_ms": 150,
+                    "next_call": {"tool": "get_window_state", "arguments": {"pid": 42}}
+                },"unknown operational refusal")})
+                handled = True
+            elif args.get("x") == 22:
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({
+                    "effect":"refused",
+                    "code":"accessibility_denied"
+                },"TCC missing")})
+                handled = True
+            elif args.get("x") == 33:
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({
+                    "effect":"partial",
+                    "code":"interrupted"
+                },"interrupted mid-click")})
+                handled = True
+            elif args.get("x") == 44:
+                send({"jsonrpc":"2.0","id":req_id,"error":{
+                    "code":-32000,
+                    "message":"driver failed after posting click"
+                }})
+                handled = True
+            elif args.get("x") == 55:
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({
+                    "effect":"refused",
+                    "code":"desktop_busy"
+                },"lease busy")})
+                handled = True
+        elif name == "bring_to_front":
+            assert "target" not in args, f"bring_to_front must not include target: {args}"
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
+            handled = True
+        elif name == "verify_state":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"status":"satisfied"})})
+            handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+        let exe = write_fake_mcp_executable(dir.path(), "w1a-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind");
+        engine
+            .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("observe window bounds");
+
+        // 1. Tier 2 unknown driver refusal -> non-fatal Ok(AppReply) Pass-Through!
+        let pass = engine
+            .call(
+                bound_ctx(),
+                AppMethod::Click,
+                json!({"x": 11, "y": 11, "coordinate_space": "window_points"}),
+            )
+            .await
+            .expect("future_unknown_code_xyz must return non-fatal Pass-Through AppReply");
+        assert_eq!(pass.effect, Effect::NotSent);
+        assert_eq!(pass.value["category"], "refused");
+        assert_eq!(pass.value["refusal"]["recoverable"], true);
+        assert_eq!(pass.value["refusal"]["nothingSent"], true);
+        assert_eq!(pass.value["refusal"]["effectStarted"], false);
+        assert_eq!(pass.value["refusal"]["code"], "driver_refused");
+        assert_eq!(
+            pass.value["refusal"]["refusalCode"],
+            "future_unknown_code_xyz"
+        );
+        assert_eq!(pass.value["refusal"]["retryAfterMs"], 150);
+        assert_eq!(pass.value["refusal"]["nextCall"], "await app.observe()");
+
+        // 2. Tier 1 OS TCC refusal -> Err(AppError) Hard-Block!
+        let hard = engine
+            .call(
+                bound_ctx(),
+                AppMethod::Click,
+                json!({"x": 22, "y": 22, "coordinate_space": "window_points"}),
+            )
+            .await
+            .expect_err("accessibility_denied must Hard-Block");
+        assert_eq!(hard.code(), "permission_denied");
+        assert!(hard.nothing_sent());
+
+        // 2b. `isError: true` + `effect: "partial"` (possible_commit == true) MUST return
+        //     Err(AppError) with Effect::Unknown (NEVER Pass-Through / nothingSent: true)!
+        let partial_err = engine
+            .call(
+                bound_ctx(),
+                AppMethod::Click,
+                json!({"x": 33, "y": 33, "coordinate_space": "window_points"}),
+            )
+            .await
+            .expect_err("isError: true + effect: partial must never pass through as NotSent");
+        assert_eq!(partial_err.code(), "downstream_failure");
+        assert_eq!(partial_err.effect(), Effect::Unknown);
+        assert!(!partial_err.nothing_sent());
+
+        // 2c. JSON-RPC `-32000` error envelope MUST return Err(AppError) with Effect::Unknown!
+        let rpc_err = engine
+            .call(
+                bound_ctx(),
+                AppMethod::Click,
+                json!({"x": 44, "y": 44, "coordinate_space": "window_points"}),
+            )
+            .await
+            .expect_err("JSON-RPC -32000 error must never pass through as NotSent");
+        assert!(
+            matches!(rpc_err.code(), "unknown_outcome" | "downstream_failure"),
+            "unexpected code for JSON-RPC -32000 error: {}",
+            rpc_err.code()
+        );
+        assert_eq!(rpc_err.effect(), Effect::Unknown);
+        assert!(!rpc_err.nothing_sent());
+
+        // Direct unit check on `can_pass_through_refusal` for JSON-RPC -32000 + status: not_started.
+        let rpc_env = json!({
+            "jsonrpc": "2.0",
+            "id": 44,
+            "error": {
+                "code": -32000,
+                "message": "driver failed after posting click",
+                "data": {"safety": {"possibleCommit": true}}
+            }
+        });
+        let rpc_screen_err = driver_error(&rpc_env, Some("click"), None).unwrap();
+        assert!(rpc_screen_err.effect_started);
+        assert!(!can_pass_through_refusal(
+            "click",
+            &rpc_env,
+            &json!({}),
+            &rpc_screen_err
+        ));
+        let not_started_env = json!({"status": "not_started", "error": {"message": "pipe closed"}});
+        let not_started_err = driver_error(&not_started_env, Some("click"), None).unwrap();
+        assert_eq!(not_started_err.code, "unavailable");
+        assert!(!can_pass_through_refusal(
+            "click",
+            &not_started_env,
+            &json!({}),
+            &not_started_err
+        ));
+
+        // 2d. `unavailable` (e.g. desktop_busy / transport not_started) MUST return Err(AppError),
+        //     never Tier 2 Pass-Through RefusedResult!
+        let busy_err = engine
+            .call(
+                bound_ctx(),
+                AppMethod::Click,
+                json!({"x": 55, "y": 55, "coordinate_space": "window_points"}),
+            )
+            .await
+            .expect_err("unavailable must return Err(AppError), not PassThroughRefusal");
+        assert_eq!(busy_err.code(), "unavailable");
+        assert!(busy_err.nothing_sent());
+
+        // 3. `bring_to_front` enforces `wants_foreground` gate (`DF-601`).
+        let front_err = engine
+            .call(bound_ctx(), AppMethod::BringToFront, json!({}))
+            .await
+            .expect_err("bring_to_front without foreground approval must be refused");
+        assert_eq!(front_err.code(), "foreground_not_approved");
+
+        // 4. `AppMethod::VerifyState` with condition routes to `verify_state` (`DF-607`).
+        let verified = engine
+            .call(
+                bound_ctx(),
+                AppMethod::VerifyState,
+                json!({"role": "AXStaticText", "value": "12", "timeoutMs": 500}),
+            )
+            .await
+            .expect("verifyState with condition ok");
+        assert_eq!(verified.value["met"], true);
+        assert_eq!(verified.value["category"], "confirmed");
+
+        // 5. `preflight_batch` atomically rejects `[click, press(ctrl+v)]` before dispatch (`DF-604`, `WL-406`).
+        let mut ctx1 = bound_ctx();
+        ctx1.call_id = 101;
+        let mut ctx2 = bound_ctx();
+        ctx2.call_id = 102;
+        let refused_batch = engine
+            .preflight_batch(&[
+                (
+                    ctx1,
+                    AppMethod::Click,
+                    json!({"x": 10, "y": 10, "coordinate_space": "window_points"}),
+                ),
+                (ctx2, AppMethod::PressKey, json!({"key": "ctrl+v"})),
+            ])
+            .await
+            .expect("batch containing ctrl+v must be atomically rejected by preflight_batch");
+        assert_eq!(refused_batch.len(), 2);
+        assert_eq!(refused_batch[0].0, 101);
+        assert_eq!(refused_batch[0].1.code(), "not_run");
+        assert_eq!(refused_batch[1].0, 102);
+        assert_eq!(refused_batch[1].1.code(), "permission_denied");
+        assert_eq!(
+            refused_batch[1].1.detail().map(|d| d.as_str()),
+            Some("clipboard_paste_blocked")
+        );
     }
 }
