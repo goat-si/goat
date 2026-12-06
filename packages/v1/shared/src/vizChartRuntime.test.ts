@@ -273,6 +273,101 @@ describe("vizChartRuntime — signal gating, CDN script stripping & offline runt
     expect(auto.style.height).toBe("240px");
     expect(auto.height).toBe(480);
     autoChart.destroy();
+    // Auto-height parent with 30px in-flow sibling (dynamic layout + ResizeObserver) must NOT grow indefinitely
+    for (const includeChildren of [true, false]) {
+      const sibCanvas = makeFakeCanvas() as Record<string, unknown>;
+      const sibStyle: { width?: string; height?: string; display?: string } = {};
+      sibCanvas.style = sibStyle;
+      Object.defineProperty(sibCanvas, "clientHeight", {
+        get: () => {
+          const parsed = sibStyle.height !== undefined && sibStyle.height !== "" ? Number.parseFloat(sibStyle.height) : Number.NaN;
+          return Number.isFinite(parsed) ? parsed : 150;
+        },
+        configurable: true,
+      });
+      const sibParent: Record<string, unknown> = {
+        clientWidth: 600,
+        style: {},
+        ...(includeChildren ? { children: [{ tagName: "H3" }, sibCanvas] } : {}),
+      };
+      Object.defineProperty(sibParent, "clientHeight", {
+        get: () => (sibCanvas.clientHeight as number) + 30,
+        configurable: true,
+      });
+      sibCanvas.parentElement = sibParent;
+      const sibChart = new ChartCtor(sibCanvas, { data: { labels: ["A"], datasets: [{ data: [1] }] } });
+      expect(sibStyle.height).toBe("240px");
+      expect(sibCanvas.height).toBe(480);
+      for (let i = 0; i < 5; i++) {
+        for (const cb of [...resizeCallbacks]) cb();
+      }
+      expect(sibStyle.height).toBe("240px");
+      expect(sibCanvas.height).toBe(480);
+      sibChart.destroy();
+    }
+    // Independently constrained CSS-class parent (no inline style.height, fixed 220px height independent of canvas)
+    {
+      const cssCanvas = makeFakeCanvas() as Record<string, unknown>;
+      const cssStyle: { width?: string; height?: string; display?: string } = {};
+      cssCanvas.style = cssStyle;
+      Object.defineProperty(cssCanvas, "clientHeight", {
+        get: () => {
+          const parsed = cssStyle.height !== undefined && cssStyle.height !== "" ? Number.parseFloat(cssStyle.height) : Number.NaN;
+          return Number.isFinite(parsed) ? parsed : 150;
+        },
+        configurable: true,
+      });
+      cssCanvas.parentElement = { clientWidth: 600, clientHeight: 220, style: {}, children: [cssCanvas] };
+      const cssChart = new ChartCtor(cssCanvas, { data: { labels: ["A"], datasets: [{ data: [1] }] } });
+      expect(cssStyle.height).toBe("220px");
+      expect(cssCanvas.height).toBe(440);
+      for (let i = 0; i < 3; i++) {
+        for (const cb of [...resizeCallbacks]) cb();
+      }
+      expect(cssStyle.height).toBe("220px");
+      expect(cssCanvas.height).toBe(440);
+      cssChart.destroy();
+    }
+    // Dynamic HTML width/height attribute canvas without inline CSS at DPR=2 must NOT escalate 400->800->1600->3200
+    {
+      let attrW = 400;
+      let attrH = 200;
+      const dynStyle: { width?: string; height?: string; display?: string } = {};
+      const dynAttr = makeFakeCanvas() as Record<string, unknown>;
+      dynAttr.style = dynStyle;
+      dynAttr.parentElement = { clientWidth: 660, clientHeight: 260, style: {} };
+      dynAttr.getAttribute = (name: string) => (name === "width" ? String(attrW) : name === "height" ? String(attrH) : null);
+      Object.defineProperties(dynAttr, {
+        width: { get: () => attrW, set: (v: number) => { attrW = Number(v); }, configurable: true },
+        height: { get: () => attrH, set: (v: number) => { attrH = Number(v); }, configurable: true },
+        clientWidth: { get: () => (dynStyle.width ? Number.parseFloat(dynStyle.width) : attrW), configurable: true },
+        clientHeight: { get: () => (dynStyle.height ? Number.parseFloat(dynStyle.height) : attrH), configurable: true },
+      });
+      const dynChart = new ChartCtor(dynAttr, { data: { labels: ["A"], datasets: [{ data: [1] }] } });
+      expect(dynStyle.width).toBe("400px");
+      expect(dynStyle.height).toBe("200px");
+      expect(dynAttr.width).toBe(800);
+      expect(dynAttr.height).toBe(400);
+      for (let i = 0; i < 4; i++) {
+        dynChart.resize();
+        dynChart.update();
+        for (const cb of [...resizeCallbacks]) cb();
+      }
+      expect(dynStyle.width).toBe("400px");
+      expect(dynStyle.height).toBe("200px");
+      expect(dynAttr.width).toBe(800);
+      expect(dynAttr.height).toBe(400);
+      expect(dynAttr.clientWidth).toBe(400);
+      expect(dynAttr.clientHeight).toBe(200);
+      dynChart.destroy();
+      // Destroy + recreate on same canvas keeps frozen CSS display dimensions & DPR backing size
+      const dynChart2 = new ChartCtor(dynAttr, { data: { labels: ["A"], datasets: [{ data: [2] }] } });
+      expect(dynStyle.width).toBe("400px");
+      expect(dynStyle.height).toBe("200px");
+      expect(dynAttr.width).toBe(800);
+      expect(dynAttr.height).toBe(400);
+      dynChart2.destroy();
+    }
     // Vertical bar and line x-axis last-label collision guard on narrow 300px chart
     const narrow = makeFakeCanvas() as typeof wide;
     narrow.width = 300; narrow.height = 150; narrow.clientWidth = 300; narrow.clientHeight = 150;
