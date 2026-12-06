@@ -5,11 +5,11 @@
 //! via `sandbox_init` is compiled on macOS only.
 
 use std::collections::BTreeSet;
-use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use crate::error::SandboxError;
 use crate::policy::{NetworkPolicy, SandboxPolicy, is_unix_absolute};
+use crate::unix_paths::{canonicalize_unix_path, normalize_lexical_unix, validate_unix_write_path};
 
 /// Escape a string for inclusion inside an SBPL double-quoted string literal.
 ///
@@ -33,216 +33,6 @@ pub fn escape_sbpl_string(input: &str) -> Result<String, SandboxError> {
     Ok(out)
 }
 
-/// Maximum symlink indirections followed when resolving dangling symlinks.
-const MAX_SYMLINK_HOPS: usize = 16;
-
-/// Lexically normalize a validated Unix absolute path by collapsing redundant
-/// slashes and `.` segments.
-fn normalize_lexical_unix(raw: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for seg in raw.split('/') {
-        if seg.is_empty() || seg == "." {
-            continue;
-        }
-        parts.push(seg);
-    }
-    if parts.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", parts.join("/"))
-    }
-}
-
-/// Resolve a symlink target (which may be relative and may contain `..`)
-/// against `link_parent`, returning a normalized Unix absolute path.
-fn resolve_symlink_target_lexically(link_parent: &Path, target: &Path) -> Option<String> {
-    let combined = if target.is_absolute() {
-        target.to_path_buf()
-    } else {
-        link_parent.join(target)
-    };
-    let raw = combined.to_str()?;
-    if !is_unix_absolute(raw) {
-        return None;
-    }
-    let mut stack: Vec<&str> = Vec::new();
-    for seg in raw.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                stack.pop();
-            }
-            other => stack.push(other),
-        }
-    }
-    if stack.is_empty() {
-        Some("/".to_string())
-    } else {
-        Some(format!("/{}", stack.join("/")))
-    }
-}
-
-fn is_symlink_loop_error(err: &io::Error) -> bool {
-    #[cfg(unix)]
-    if err.raw_os_error() == Some(libc::ELOOP) {
-        return true;
-    }
-    #[cfg(not(unix))]
-    let _ = err;
-    false
-}
-
-/// Resolve `normalized` to its real canonical path using `std::fs::canonicalize`
-/// (`realpath`). When the leaf does not yet exist, walk up to the deepest
-/// existing ancestor, canonicalize that ancestor, and re-append the normalized
-/// relative tail.
-fn canonicalize_unix_path(
-    field: &'static str,
-    raw: &str,
-    normalized: &str,
-) -> Result<String, SandboxError> {
-    let mut current = PathBuf::from(normalized);
-
-    for _hop in 0..=MAX_SYMLINK_HOPS {
-        match std::fs::canonicalize(&current) {
-            Ok(canon) => {
-                let Some(s) = canon.to_str() else {
-                    return Err(SandboxError::InvalidPath {
-                        field,
-                        path: raw.to_string(),
-                        reason: "canonicalized path must be valid UTF-8",
-                    });
-                };
-                return Ok(normalize_lexical_unix(s));
-            }
-            Err(err) if is_symlink_loop_error(&err) => {
-                return Err(SandboxError::InvalidPath {
-                    field,
-                    path: raw.to_string(),
-                    reason: "symlink loop detected during path canonicalization",
-                });
-            }
-            Err(_) => {}
-        }
-
-        // Walk up ancestors until we find either a canonicalizable existing
-        // ancestor or a dangling symlink whose target we can follow.
-        let mut cursor = current.clone();
-        let mut tail: Vec<String> = Vec::new();
-        let mut followed_dangling = false;
-
-        loop {
-            if let Ok(meta) = std::fs::symlink_metadata(&cursor)
-                && meta.file_type().is_symlink()
-            {
-                let link_target =
-                    std::fs::read_link(&cursor).map_err(|_| SandboxError::InvalidPath {
-                        field,
-                        path: raw.to_string(),
-                        reason: "failed to read symlink target during path canonicalization",
-                    })?;
-                let raw_parent = cursor.parent().unwrap_or_else(|| Path::new("/"));
-                let canonical_parent = match std::fs::canonicalize(raw_parent) {
-                    Ok(canon) => canon,
-                    Err(err) if is_symlink_loop_error(&err) => {
-                        return Err(SandboxError::InvalidPath {
-                            field,
-                            path: raw.to_string(),
-                            reason: "symlink loop detected during path canonicalization",
-                        });
-                    }
-                    Err(_) => raw_parent.to_path_buf(),
-                };
-                let Some(mut resolved) =
-                    resolve_symlink_target_lexically(&canonical_parent, &link_target)
-                else {
-                    return Err(SandboxError::InvalidPath {
-                        field,
-                        path: raw.to_string(),
-                        reason: "symlink target must resolve to a valid UTF-8 Unix path",
-                    });
-                };
-                for seg in tail.iter().rev() {
-                    if resolved == "/" {
-                        resolved.push_str(seg);
-                    } else {
-                        resolved.push('/');
-                        resolved.push_str(seg);
-                    }
-                }
-                current = PathBuf::from(normalize_lexical_unix(&resolved));
-                followed_dangling = true;
-                break;
-            }
-
-            let Some(name) = cursor.file_name() else {
-                // Reached root without canonicalizing (e.g. non-Unix host).
-                let Some(s) = current.to_str() else {
-                    return Err(SandboxError::InvalidPath {
-                        field,
-                        path: raw.to_string(),
-                        reason: "path must be valid UTF-8",
-                    });
-                };
-                return Ok(normalize_lexical_unix(s));
-            };
-            let Some(name_str) = name.to_str() else {
-                return Err(SandboxError::InvalidPath {
-                    field,
-                    path: raw.to_string(),
-                    reason: "path must be valid UTF-8",
-                });
-            };
-            tail.push(name_str.to_string());
-
-            let Some(parent) = cursor.parent() else {
-                break;
-            };
-            cursor = parent.to_path_buf();
-
-            match std::fs::canonicalize(&cursor) {
-                Ok(canon_parent) => {
-                    let Some(parent_str) = canon_parent.to_str() else {
-                        return Err(SandboxError::InvalidPath {
-                            field,
-                            path: raw.to_string(),
-                            reason: "canonicalized ancestor path must be valid UTF-8",
-                        });
-                    };
-                    let mut rebuilt = normalize_lexical_unix(parent_str);
-                    for seg in tail.iter().rev() {
-                        if rebuilt == "/" {
-                            rebuilt.push_str(seg);
-                        } else {
-                            rebuilt.push('/');
-                            rebuilt.push_str(seg);
-                        }
-                    }
-                    return Ok(normalize_lexical_unix(&rebuilt));
-                }
-                Err(err) if is_symlink_loop_error(&err) => {
-                    return Err(SandboxError::InvalidPath {
-                        field,
-                        path: raw.to_string(),
-                        reason: "symlink loop detected during path canonicalization",
-                    });
-                }
-                Err(_) => continue,
-            }
-        }
-
-        if !followed_dangling {
-            break;
-        }
-    }
-
-    Err(SandboxError::InvalidPath {
-        field,
-        path: raw.to_string(),
-        reason: "exceeded maximum symlink resolution depth",
-    })
-}
-
 fn push_with_macos_firmlinks(out: &mut Vec<String>, seen: &mut BTreeSet<String>, path: &str) {
     if seen.insert(path.to_string()) {
         out.push(path.to_string());
@@ -260,56 +50,6 @@ fn push_with_macos_firmlinks(out: &mut Vec<String>, seen: &mut BTreeSet<String>,
             }
         }
     }
-}
-
-/// Critical system and top-level roots that must never be granted broad write access via
-/// `write_paths` (directly or through symlink resolution).
-const FORBIDDEN_WRITE_ROOTS: &[&str] = &[
-    "/",
-    "/System",
-    "/Library",
-    "/usr",
-    "/bin",
-    "/sbin",
-    "/etc",
-    "/private",
-    "/private/etc",
-    "/Users",
-    "/home",
-    "/Volumes",
-    "/Applications",
-];
-
-fn is_forbidden_write_root(path: &str) -> bool {
-    if FORBIDDEN_WRITE_ROOTS.contains(&path) {
-        return true;
-    }
-    // macOS firmlinks: canonical paths on the data volume (e.g. the autofs `/home` resolves to
-    // `/System/Volumes/Data/home`) name the same roots and must be refused too.
-    if let Some(rest) = path.strip_prefix("/System/Volumes/Data")
-        && (rest.is_empty() || rest.starts_with('/'))
-    {
-        let mapped = if rest.is_empty() { "/" } else { rest };
-        if FORBIDDEN_WRITE_ROOTS.contains(&mapped) {
-            return true;
-        }
-    }
-    if let Some(home_os) = std::env::var_os("HOME")
-        && let Some(home_str) = home_os.to_str()
-        && is_unix_absolute(home_str)
-    {
-        let norm_home = normalize_lexical_unix(home_str);
-        if path == norm_home {
-            return true;
-        }
-        if let Ok(canon_home) = std::fs::canonicalize(home_str)
-            && let Some(canon_str) = canon_home.to_str()
-            && path == normalize_lexical_unix(canon_str)
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// Normalize a Unix path, resolve symlinks via `realpath` (`std::fs::canonicalize`
@@ -352,14 +92,8 @@ fn expand_macos_subpaths(field: &'static str, path: &Path) -> Result<Vec<String>
     let normalized = normalize_lexical_unix(raw);
     let canonical = canonicalize_unix_path(field, raw, &normalized)?;
 
-    if field == "write_paths"
-        && (is_forbidden_write_root(&normalized) || is_forbidden_write_root(&canonical))
-    {
-        return Err(SandboxError::InvalidPath {
-            field,
-            path: raw.to_string(),
-            reason: "resolved path targets a forbidden system or home root for write access",
-        });
+    if field == "write_paths" {
+        validate_unix_write_path(field, raw, &normalized, &canonical)?;
     }
 
     let mut expanded = Vec::new();

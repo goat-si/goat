@@ -132,7 +132,7 @@ fn run(args: CliArgs) -> Result<(), String> {
 
     use goat2_sandbox::{
         apply_os_sandbox, apply_rlimits, clear_process_environment, close_extra_fds,
-        read_policy_from_fd,
+        read_policy_from_fd, validate_os_sandbox_plan,
     };
 
     // 0. The status descriptor must not reach the program: close-on-exec.
@@ -152,7 +152,12 @@ fn run(args: CliArgs) -> Result<(), String> {
     // 2. Close all remaining descriptors >= 3.
     close_extra_fds(args.status_fd).map_err(|e| format!("fd hygiene failed: {e}"))?;
 
-    // 3. Preflight check mode exits cleanly after policy verification.
+    // 3. Pre-validate the platform sandbox plan while inherited `$HOME` is still intact
+    //    (step 8 re-validates post-clear with `getpwuid_r` defense-in-depth).
+    validate_os_sandbox_plan(&policy)
+        .map_err(|e| format!("OS sandbox plan validation failed: {e}"))?;
+
+    // 4. Preflight check mode exits cleanly after policy & platform plan verification.
     if args.check_only {
         return Ok(());
     }

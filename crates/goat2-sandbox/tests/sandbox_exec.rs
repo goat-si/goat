@@ -719,3 +719,125 @@ fn a_stalled_exec_that_then_fails_is_a_failed_start() {
     stalled.join().unwrap();
     assert!(answer.unwrap_err().contains("exec failed: stalled"));
 }
+
+#[test]
+fn rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env() {
+    use std::os::unix::fs::symlink;
+
+    let home_dir = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.exists())
+        .expect("HOME env var must be set to an existing absolute directory in test environment");
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let link_to_home = temp.path().join("link_to_home");
+    symlink(&home_dir, &link_to_home).expect("create symlink to HOME");
+
+    let custom_home = temp.path().join("custom_home");
+    std::fs::create_dir(&custom_home).expect("create custom_home");
+
+    let run_exec =
+        |write_path: PathBuf, home_override: Option<&str>, remove_home: bool| -> Output {
+            let mut policy = base_shell_policy();
+            policy.write_paths.push(write_path);
+            let payload = serde_json::to_vec(&policy).unwrap();
+
+            let mut policy_file = tempfile::tempfile().expect("create policy tempfile");
+            policy_file.write_all(&payload).expect("write policy bytes");
+            policy_file.rewind().expect("rewind policy tempfile");
+            let src_fd = policy_file.as_raw_fd();
+
+            let mut cmd = Command::new(sandbox_exec_bin());
+            cmd.args(["--policy-fd", "3", "--", "/bin/sh", "-c", "printf ok"]);
+            if remove_home {
+                cmd.env_remove("HOME");
+            }
+            if let Some(val) = home_override {
+                cmd.env("HOME", val);
+            }
+            // SAFETY: `pre_exec` only calls async-signal-safe `dup2`/`fcntl` to place
+            // the policy descriptor at fd 3 without `FD_CLOEXEC`.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if src_fd != 3 && libc::dup2(src_fd, 3) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let flags = libc::fcntl(3, libc::F_GETFD);
+                    if flags < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let output = cmd.output().expect("spawn goat2-sandbox-exec");
+            drop(policy_file);
+            output
+        };
+
+    // 1. Direct $HOME in write_paths with normal env (launcher clears env before apply_os_sandbox).
+    let out_direct = run_exec(home_dir.clone(), None, false);
+    let stderr_direct = String::from_utf8_lossy(&out_direct.stderr);
+    assert!(
+        !out_direct.status.success(),
+        "goat2-sandbox-exec must reject $HOME in write_paths at runtime (stdout={:?}, stderr={stderr_direct:?})",
+        String::from_utf8_lossy(&out_direct.stdout)
+    );
+    assert!(
+        stderr_direct.contains("invalid path") && stderr_direct.contains("write_paths"),
+        "expected InvalidPath for write_paths in stderr, got: {stderr_direct:?}"
+    );
+
+    // 2. Direct $HOME in write_paths with HOME removed from launcher env (tests getpwuid_r fallback).
+    let out_no_home = run_exec(home_dir.clone(), None, true);
+    let stderr_no_home = String::from_utf8_lossy(&out_no_home.stderr);
+    assert!(
+        !out_no_home.status.success(),
+        "goat2-sandbox-exec must reject user home even with HOME unset (stdout={:?}, stderr={stderr_no_home:?})",
+        String::from_utf8_lossy(&out_no_home.stdout)
+    );
+    assert!(
+        stderr_no_home.contains("invalid path") && stderr_no_home.contains("write_paths"),
+        "expected InvalidPath for write_paths in stderr, got: {stderr_no_home:?}"
+    );
+
+    // 3. Symlink pointing to $HOME with HOME removed from launcher env.
+    let out_symlink = run_exec(link_to_home, None, true);
+    let stderr_symlink = String::from_utf8_lossy(&out_symlink.stderr);
+    assert!(
+        !out_symlink.status.success(),
+        "goat2-sandbox-exec must reject symlink-to-HOME even with HOME unset (stdout={:?}, stderr={stderr_symlink:?})",
+        String::from_utf8_lossy(&out_symlink.stdout)
+    );
+    assert!(
+        stderr_symlink.contains("invalid path") && stderr_symlink.contains("write_paths"),
+        "expected InvalidPath for write_paths in stderr, got: {stderr_symlink:?}"
+    );
+
+    // 4. Custom HOME env override distinct from passwd home must also be rejected pre-clear.
+    let custom_home_str = custom_home.to_string_lossy().into_owned();
+    let out_custom = run_exec(custom_home, Some(&custom_home_str), false);
+    let stderr_custom = String::from_utf8_lossy(&out_custom.stderr);
+    assert!(
+        !out_custom.status.success(),
+        "goat2-sandbox-exec must reject custom $HOME in write_paths before env clear (stdout={:?}, stderr={stderr_custom:?})",
+        String::from_utf8_lossy(&out_custom.stdout)
+    );
+    assert!(
+        stderr_custom.contains("invalid path") && stderr_custom.contains("write_paths"),
+        "expected InvalidPath for write_paths in stderr, got: {stderr_custom:?}"
+    );
+
+    // 5. A subdirectory inside $HOME remains writable as intended.
+    let home_subdir = temp.path().join("allowed_subdir");
+    std::fs::create_dir(&home_subdir).expect("create allowed_subdir");
+    let out_ok = run_exec(home_subdir, None, true);
+    assert!(
+        out_ok.status.success(),
+        "non-root writable directory must still succeed when HOME is unset: stderr={:?}",
+        String::from_utf8_lossy(&out_ok.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out_ok.stdout), "ok");
+}
