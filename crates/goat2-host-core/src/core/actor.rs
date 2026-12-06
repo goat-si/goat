@@ -3220,6 +3220,7 @@ impl Actor {
                     && matches!(self.phase, Phase::WaitingPermit)
                 {
                     self.permit_wait = None;
+                    let for_goal = self.pending_goal_control.is_some();
                     let current = self.host.inner.store.card(&self.id);
                     let same_cwd = current.as_ref().is_some_and(|card| {
                         crate::worktree::wiring::engine_in_workspace(card).cwd == cwd
@@ -3230,16 +3231,43 @@ impl Actor {
                         .map(|input| input.input_id.clone())
                         .collect();
                     if self.host.new_run_pressure_held() {
-                        self.requeue_overflow(permit);
+                        if for_goal {
+                            self.phase = Phase::Idle;
+                            self.workspace_hold = None;
+                            drop(permit);
+                            self.fail_pending_goal_control(
+                                Reason::NotAvailable,
+                                "resource pressure held this start",
+                            );
+                        } else {
+                            self.requeue_overflow(permit);
+                        }
                     } else if !fresh {
                         self.delay_disk_retry();
-                        self.requeue_overflow(permit);
-                    } else if same_cwd && inputs == current_inputs && !self.host.is_shutting_down()
+                        if for_goal {
+                            self.phase = Phase::Idle;
+                            self.workspace_hold = None;
+                            drop(permit);
+                            self.fail_pending_goal_control(
+                                Reason::NotAvailable,
+                                "disk space preflight refused this start",
+                            );
+                        } else {
+                            self.requeue_overflow(permit);
+                        }
+                    } else if same_cwd
+                        && (for_goal || inputs == current_inputs)
+                        && !self.host.is_shutting_down()
                     {
                         self.on_checked_permit(permit).await;
                     } else {
                         self.phase = Phase::Idle;
+                        self.workspace_hold = None;
                         drop(permit);
+                        self.fail_pending_goal_control(
+                            Reason::NotAvailable,
+                            "goal control cannot start right now",
+                        );
                         self.maybe_start();
                     }
                 }
@@ -3251,6 +3279,7 @@ impl Actor {
                 fresh,
                 reply,
             } => {
+                let for_goal = self.pending_goal_control.is_some();
                 let current_inputs: Vec<_> = self
                     .batch_from(&self.pending())
                     .iter()
@@ -3262,13 +3291,13 @@ impl Actor {
                 let current = pgen == self.pgen && matches!(self.phase, Phase::Starting(_));
                 let overflow = self.host.new_run_pressure_held();
                 let valid = current
-                    && inputs == current_inputs
+                    && (for_goal || inputs == current_inputs)
                     && same_cwd
                     && fresh
                     && !overflow
                     && !self.is_fenced()
-                    && !(self.held && self.start_only.is_none())
-                    && !self.resend_blocked()
+                    && (for_goal || !(self.held && self.start_only.is_none()))
+                    && (for_goal || !self.resend_blocked())
                     && !self.host.is_shutting_down();
                 if current && !valid {
                     if !fresh && !overflow {
@@ -3276,6 +3305,11 @@ impl Actor {
                     }
                     self.pgen = self.pgen.wrapping_add(1);
                     self.phase = Phase::Idle;
+                    self.workspace_hold = None;
+                    self.fail_pending_goal_control(
+                        Reason::NotAvailable,
+                        "goal control cannot start right now",
+                    );
                     self.withdraw_starts();
                     self.maybe_start();
                 }
@@ -3285,6 +3319,11 @@ impl Actor {
                 if pgen == self.pgen && matches!(self.phase, Phase::Starting(_)) {
                     self.pgen = self.pgen.wrapping_add(1);
                     self.phase = Phase::Idle;
+                    self.workspace_hold = None;
+                    self.fail_pending_goal_control(
+                        Reason::NotAvailable,
+                        "resource pressure held this start",
+                    );
                     self.withdraw_starts();
                     self.maybe_start();
                 }
@@ -3309,7 +3348,14 @@ impl Actor {
                         })
                     });
                     if let Some(reason) = reason {
-                        self.fail_before_send(permit, &reason).await;
+                        if self.pending_goal_control.is_some() {
+                            self.phase = Phase::Idle;
+                            self.workspace_hold = None;
+                            drop(permit);
+                            self.fail_pending_goal_control(Reason::NotAvailable, reason);
+                        } else {
+                            self.fail_before_send(permit, &reason).await;
+                        }
                     } else {
                         self.on_permit(permit).await;
                     }
@@ -5547,6 +5593,9 @@ impl Actor {
                 if let Some(wait) = self.permit_wait.take() {
                     wait.abort();
                 }
+                if let Some(wait) = self.plan_probe_wait.take() {
+                    wait.abort();
+                }
                 self.host.inner.sched.withdraw(&self.id);
                 if matches!(self.phase, Phase::Starting(_)) {
                     self.pgen += 1;
@@ -5554,6 +5603,8 @@ impl Actor {
                 }
                 self.host.clear_start_hold_pending(&self.id, None);
                 self.phase = Phase::Idle;
+                self.workspace_hold = None;
+                self.fail_pending_goal_control(Reason::NotAllowed, "provider switched");
                 self.withdraw_starts();
             }
             Phase::Running(_) => {
@@ -5937,6 +5988,11 @@ impl Actor {
         if self.host.disk_preflight_enabled() {
             let Some(card) = self.host.inner.store.card(&self.id) else {
                 self.phase = Phase::Idle;
+                self.workspace_hold = None;
+                self.fail_pending_goal_control(
+                    Reason::ThreadNotFound,
+                    format!("thread {} not found", self.id),
+                );
                 return;
             };
             let cwd = crate::worktree::wiring::engine_in_workspace(&card).cwd;
@@ -10878,6 +10934,9 @@ impl Actor {
                 if let Some(wait) = self.permit_wait.take() {
                     wait.abort();
                 }
+                if let Some(wait) = self.plan_probe_wait.take() {
+                    wait.abort();
+                }
                 self.host.inner.sched.withdraw(&self.id);
                 if matches!(self.phase, Phase::Starting(_)) {
                     self.pgen += 1;
@@ -10885,6 +10944,7 @@ impl Actor {
                 }
                 self.host.clear_start_hold_pending(&self.id, None);
                 self.phase = Phase::Idle;
+                self.workspace_hold = None;
                 self.fail_pending_goal_control(Reason::NotAllowed, "stopped");
                 // The start does not happen: its inputs stay queued under the hold.
                 self.withdraw_starts();
@@ -10954,6 +11014,9 @@ impl Actor {
                 if let Some(wait) = self.permit_wait.take() {
                     wait.abort();
                 }
+                if let Some(wait) = self.plan_probe_wait.take() {
+                    wait.abort();
+                }
                 self.host.inner.sched.withdraw(&self.id);
                 if matches!(self.phase, Phase::Starting(_)) {
                     self.pgen += 1;
@@ -10961,6 +11024,8 @@ impl Actor {
                 }
                 self.host.clear_start_hold_pending(&self.id, None);
                 self.phase = Phase::Idle;
+                self.workspace_hold = None;
+                self.fail_pending_goal_control(Reason::NotAllowed, "cancelled");
                 self.withdraw_starts();
                 CancelTaskOutcome {
                     cancelled: true,
@@ -11803,6 +11868,11 @@ impl Actor {
             };
             // Dropping the permit (Running, Starting) or abandoning the wait releases the slot.
             self.phase = Phase::Idle;
+            self.workspace_hold = None;
+            self.fail_pending_goal_control(
+                Reason::RestartRequired,
+                "this thread could not save its log; restart GOAT to continue",
+            );
             self.host.runtime_update(&self.id, |rt| {
                 rt.active_run = None;
                 rt.stopping = false;
@@ -14206,6 +14276,279 @@ mod switch_blocker_tests {
         rx3.await.unwrap().expect("third switch succeeds");
         let card = host.store().card(&thread_id).unwrap();
         assert_eq!(card.engine.model_selection, third_selection);
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold_thread() {
+        use std::time::Duration;
+
+        use goat2_contracts::{
+            ClientFrame, GoalControlAction, InputMode, ModelSelection, ProviderGoalStatus,
+            ProviderInstanceId, RuntimeMode, ThreadKind,
+        };
+        use tokio::sync::oneshot;
+
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fake = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        let opts = HostOptions {
+            max_runs: Some(1),
+            idle_stop: Duration::from_millis(120),
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
+        };
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        host.command(ClientFrame::SetProviderInstance {
+            req_id: "r".into(),
+            client_request_id: "add-codex-2-goal".into(),
+            instance_id: "codex-2".into(),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: Some("Account 2".into()),
+            config: Default::default(),
+            environment: Vec::new(),
+            machine: None,
+        })
+        .await
+        .unwrap();
+
+        let start_thread = |cid: &str, title: &str| {
+            let host = host.clone();
+            let cid = cid.to_owned();
+            let title = title.to_owned();
+            async move {
+                host.command(ClientFrame::StartThread {
+                    context_records: None,
+                    interaction_mode: None,
+                    attachments: None,
+                    machine: None,
+                    req_id: format!("req-{cid}"),
+                    client_request_id: cid,
+                    kind: ThreadKind::User,
+                    title: Some(title),
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    model_selection: Some(ModelSelection {
+                        instance_id: ProviderInstanceId::new("codex"),
+                        model: "gpt-6.1-terra".into(),
+                        options: None,
+                    }),
+                    runtime_mode: Some(RuntimeMode::FullAccess),
+                    cwd: Some("/tmp".into()),
+                    text: Some("hello".into()),
+                    mode: None,
+                    workspace_strategy: None,
+                    project_id: None,
+                })
+                .await
+                .unwrap()
+                .thread_id
+                .unwrap()
+            }
+        };
+
+        // Start target thread B, finish its initial turn so it has engine_ref and goes idle.
+        let thread_b = start_thread("start-goal-b", "goal target").await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fake.active_turn(&thread_b).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("thread B started");
+        fake.finish_turn(&thread_b, "b-done");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host
+                .store()
+                .fold(&thread_b)
+                .is_none_or(|f| f.counters.runs == 0 || f.active_run_id.is_some())
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("thread B finished initial turn");
+
+        // Occupy the sole run slot with thread A so thread B's GoalControl(Resume) parks in WaitingPermit.
+        let thread_a = start_thread("start-goal-a", "slot holder").await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fake.active_turn(&thread_a).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("thread A holds sole permit");
+
+        let actor_b = host.actor(&thread_b).unwrap();
+
+        // 1) CancelTask while GoalControl is in WaitingPermit must fail the pending reply cleanly
+        //    and clear pending_goal_control so it never leaks or blocks later requests.
+        let (goal_tx1, goal_rx1) = oneshot::channel();
+        actor_b
+            .send(Msg::GoalControl {
+                action: GoalControlAction::Resume,
+                reply: goal_tx1,
+            })
+            .unwrap();
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        actor_b
+            .send(Msg::CancelTask {
+                reason: Some("cancel pending goal".into()),
+                stopped_by: None,
+                reply: cancel_tx,
+            })
+            .unwrap();
+        let cancel_out = cancel_rx.await.unwrap().expect("cancel succeeds");
+        assert!(cancel_out.cancelled);
+        let goal_res1 = tokio::time::timeout(Duration::from_secs(2), goal_rx1)
+            .await
+            .expect("pending goal control must not hang on CancelTask")
+            .unwrap();
+        assert!(
+            goal_res1.is_err(),
+            "cancelled GoalControl should return refusal"
+        );
+
+        // 2) SwitchProvider while GoalControl is in WaitingPermit must also fail the pending reply
+        //    cleanly and clear pending_goal_control.
+        let (goal_tx2, goal_rx2) = oneshot::channel();
+        actor_b
+            .send(Msg::GoalControl {
+                action: GoalControlAction::Resume,
+                reply: goal_tx2,
+            })
+            .unwrap();
+        let (switch_tx, switch_rx) = oneshot::channel();
+        actor_b
+            .send(Msg::SwitchProvider {
+                selection: ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex-2"),
+                    model: "gpt-6.1-alpha".into(),
+                    options: None,
+                },
+                defer_if_busy: false,
+                runtime_mode: None,
+                follow_up_mode: None,
+                reply: switch_tx,
+            })
+            .unwrap();
+        switch_rx
+            .await
+            .unwrap()
+            .expect("switch succeeds while WaitingPermit");
+        let goal_res2 = tokio::time::timeout(Duration::from_secs(2), goal_rx2)
+            .await
+            .expect("pending goal control must not hang on SwitchProvider")
+            .unwrap();
+        assert!(
+            goal_res2.is_err(),
+            "interrupted GoalControl should return refusal"
+        );
+
+        // Release thread A's permit and verify a fresh thread C (held + cold after idle_stop)
+        // can still run 1-click GoalControl without being blocked by `self.held` or DiskStartSlot.
+        fake.finish_turn(&thread_a, "a-done");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host
+                .store()
+                .fold(&thread_a)
+                .is_none_or(|f| f.counters.runs == 0 || f.active_run_id.is_some())
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("thread A finished");
+
+        let thread_c = start_thread("start-goal-c", "held cold thread").await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fake.active_turn(&thread_c).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("thread C started");
+        // Queue a follow-up input and Stop thread C so `self.held == true`, then wait for idle_stop
+        // so its engine session exits (cold thread with held queue).
+        host.command(ClientFrame::SendInput {
+            req_id: "req-c-q".into(),
+            client_request_id: "cid-c-q".into(),
+            thread_id: thread_c.clone(),
+            text: "queued follow-up".into(),
+            mode: InputMode::Followup,
+            model_override: None,
+            workspace_strategy: None,
+            context_records: None,
+            attachments: None,
+            machine: None,
+        })
+        .await
+        .unwrap();
+        host.command(ClientFrame::StopThread {
+            req_id: "req-c-stop".into(),
+            client_request_id: "cid-c-stop".into(),
+            thread_id: thread_c.clone(),
+            machine: None,
+        })
+        .await
+        .unwrap();
+        fake.finish_turn(&thread_c, "c-stopped");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host
+                .store()
+                .fold(&thread_c)
+                .is_none_or(|f| f.active_run_id.is_some())
+                || host
+                    .runtime_of(&thread_c)
+                    .is_some_and(|rt| rt.session_alive)
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("thread C stopped and cold");
+
+        // Cold 1-click Pause on the held thread must succeed cleanly (never blocked by `self.held`).
+        let paused = host
+            .command(ClientFrame::GoalControl {
+                req_id: "req-c-pause".into(),
+                client_request_id: "cid-c-pause".into(),
+                thread_id: thread_c.clone(),
+                action: GoalControlAction::Pause,
+                machine: None,
+            })
+            .await
+            .expect("cold goal pause on held thread succeeds");
+        assert_eq!(
+            paused
+                .goal_control
+                .as_ref()
+                .and_then(|r| r.goal.as_ref())
+                .map(|g| g.status.clone()),
+            Some(ProviderGoalStatus::Paused)
+        );
 
         host.shutdown().await;
     }

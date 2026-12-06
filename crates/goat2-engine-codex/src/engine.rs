@@ -1038,6 +1038,7 @@ async fn start_launched(
         goal_pausing: 0,
         next_direct_goal: 0,
         direct_goals: HashMap::new(),
+        last_finished_host_turn: None,
         turn_aliases: VecDeque::new(),
         allowance_epoch: 0,
         resume_busy: opened_active,
@@ -1858,6 +1859,7 @@ enum Internal {
     DirectGoalControlAnswered {
         id: u64,
         generation: u64,
+        goal_rev: u64,
         action: goat2_contracts::GoalControlAction,
         host_turn: Option<String>,
         result: Result<Value, CallError>,
@@ -2102,6 +2104,9 @@ struct Actor {
         u64,
         oneshot::Sender<Result<goat2_engine_api::EngineGoalControlResult, EngineError>>,
     >,
+    /// Most recent `host_turn` that emitted `EngineEvent::TurnFinished` after running, so
+    /// `DirectGoalControlAnswered` can distinguish a fast-settled turn from an unstarted hold.
+    last_finished_host_turn: Option<String>,
     /// Codex turns that continued a run's goal, with the run's turn id (newest last, at most
     /// TURN_ALIASES): events of such a turn, also late ones of the native subagents it spawned,
     /// reach the host under the run's id (v1 keeps every goal turn's context, goalRuns,
@@ -3304,11 +3309,15 @@ impl Actor {
                     positions: HashMap::new(),
                     outputs: HashMap::new(),
                     completed: HashSet::new(),
+                    accepted_steers: HashMap::new(),
+                    consumed_client_ids: HashSet::new(),
                 });
                 self.goal_activating = true;
                 self.goal_activation_stopped = false;
+                self.last_finished_host_turn = None;
                 self.goal_activation_generation += 1;
                 let generation = self.goal_activation_generation;
+                let goal_rev = self.goal_revision;
                 self.direct_goals.insert(id, reply);
                 let conn = self.conn.clone();
                 let internal = self.internal.clone();
@@ -3324,6 +3333,7 @@ impl Actor {
                     let _ = internal.send(Internal::DirectGoalControlAnswered {
                         id,
                         generation,
+                        goal_rev,
                         action,
                         host_turn: Some(host_turn),
                         result,
@@ -3359,6 +3369,7 @@ impl Actor {
                     let _ = internal.send(Internal::DirectGoalControlAnswered {
                         id,
                         generation: 0,
+                        goal_rev: 0,
                         action,
                         host_turn: None,
                         result,
@@ -3839,6 +3850,7 @@ impl Actor {
                     } else {
                         self.cancel_unread_steers(&host_turn, owned.accepted_steers);
                         self.decline_waiting_steers(&host_turn);
+                        self.last_finished_host_turn = Some(host_turn.clone());
                         self.emit(EngineEvent::TurnFinished {
                             turn_id: host_turn,
                             outcome,
@@ -4522,6 +4534,9 @@ impl Actor {
         };
         self.cancel_unread_steers(&owned.host_turn, owned.accepted_steers);
         self.decline_waiting_steers(&owned.host_turn);
+        if owned.announced.get() {
+            self.last_finished_host_turn = Some(owned.host_turn.clone());
+        }
         self.emit(EngineEvent::TurnFinished {
             turn_id: owned.host_turn,
             outcome: outcome.unwrap_or(held),
@@ -5276,6 +5291,7 @@ impl Actor {
             Internal::DirectGoalControlAnswered {
                 id,
                 generation,
+                goal_rev,
                 action,
                 host_turn,
                 result,
@@ -5292,9 +5308,11 @@ impl Actor {
                 };
                 match action {
                     GoalControlAction::Resume => {
-                        let stopped = self.stopped_goal_activations.remove(&generation);
+                        let stopped = self.stopped_goal_activations.remove(&generation)
+                            || self.goal_activation_stopped;
                         if generation == self.goal_activation_generation {
                             self.goal_activating = false;
+                            self.goal_activation_stopped = false;
                         }
                         if stopped {
                             if !matches!(result, Err(CallError::Rpc(_))) {
@@ -5316,16 +5334,32 @@ impl Actor {
                                 if value.pointer("/goal/status").and_then(Value::as_str)
                                     == Some("active")
                                 {
-                                    self.goal_active = true;
-                                    if let Some(goal) = parsed_goal.clone() {
-                                        self.held_goal = Some(goal);
+                                    // Preserve any newer non-active goal state observed in the
+                                    // drained inbound batch instead of forcing goal_active=true.
+                                    let drained_non_active =
+                                        self.goal_revision != goal_rev && !self.goal_active;
+                                    let drained_goal = drained_non_active
+                                        .then(|| self.held_goal.clone())
+                                        .flatten();
+                                    if !drained_non_active {
+                                        self.goal_active = true;
+                                        if let Some(goal) = parsed_goal.clone() {
+                                            self.held_goal = Some(goal);
+                                        }
                                     }
                                     self.flush_goal();
-                                    if self.goal_activation_stopped && self.goal_active {
-                                        self.spawn_goal_pause(Vec::new());
-                                    }
                                     if !self.goal_active {
-                                        self.release_hold();
+                                        if self.owned.as_ref().is_some_and(|o| {
+                                            host_turn.as_deref() == Some(o.host_turn.as_str())
+                                                && o.hold.is_some()
+                                                && !o.announced.get()
+                                        }) {
+                                            // Unstarted hold: drop silently so no spurious
+                                            // TurnFinished is emitted when no host run is armed.
+                                            self.owned = None;
+                                        } else {
+                                            self.release_hold();
+                                        }
                                     }
                                     if self.goal_active
                                         && let Some(owned) = self.owned.as_mut()
@@ -5335,11 +5369,29 @@ impl Actor {
                                         *until =
                                             Instant::now() + self.options.goal_continuation_grace;
                                     }
+                                    let still_owned = self.owned.as_ref().is_some_and(|o| {
+                                        host_turn.as_deref() == Some(o.host_turn.as_str())
+                                    });
+                                    let finished_in_drain = self
+                                        .last_finished_host_turn
+                                        .as_deref()
+                                        .is_some_and(|t| host_turn.as_deref() == Some(t));
+                                    let resumed_turn_id = if still_owned || finished_in_drain {
+                                        host_turn
+                                    } else {
+                                        None
+                                    };
+                                    let reported_goal = if let Some(goal) = drained_goal {
+                                        redact_goal(&self.redact, goal)
+                                    } else {
+                                        redact_goal(&self.redact, parsed_goal.flatten())
+                                    };
+                                    let cleared = drained_non_active && reported_goal.is_none();
                                     let _ =
                                         reply.send(Ok(goat2_engine_api::EngineGoalControlResult {
-                                            goal: redact_goal(&self.redact, parsed_goal.flatten()),
-                                            cleared: false,
-                                            resumed_turn_id: host_turn,
+                                            goal: reported_goal,
+                                            cleared,
+                                            resumed_turn_id,
                                         }));
                                 } else if let Some(goal) = parsed_goal {
                                     self.goal_active = false;
