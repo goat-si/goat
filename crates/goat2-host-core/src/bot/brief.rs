@@ -1486,6 +1486,7 @@ mod tests {
         write_record(&host, &bot, &record).unwrap();
         assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
         record.capabilities = None;
+        record.capabilities_explicit = None;
         write_record(&host, &bot, &record).unwrap();
         assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
 
