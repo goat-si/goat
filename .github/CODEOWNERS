@@ -1,0 +1,14 @@
+# Auto-request only; blocking owner review is an owner ruleset decision.
+/pen/ @lidge-jun
+/crates/goat2-mesh/ @lidge-jun
+/crates/goat2-host-mesh/ @lidge-jun
+/crates/goat2-control/ @lidge-jun
+/crates/goat2-host-secrets/ @lidge-jun
+/crates/goat2-secret-redaction/ @lidge-jun
+/crates/goat2-host-ws/src/account_* @lidge-jun
+/apps/web/src/auth/ @lidge-jun
+/apps/mobile/src/features/cloud/ @lidge-jun
+/.github/ @lidge-jun
+/scripts/goat2-release.ts @lidge-jun
+/scripts/lane-merge.sh @lidge-jun
+/scripts/ci-* @lidge-jun

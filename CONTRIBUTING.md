@@ -78,3 +78,5 @@ UI changes under `apps/web/`, `apps/desktop/`, `apps/mobile/`, `packages/bot-fac
 ## Security reports
 
 Do not disclose undisclosed vulnerabilities, secrets, or exploit steps in a public issue, PR, or tracked file. Follow [`MAINTAINERS.md#security-reports`](./MAINTAINERS.md#security-reports) for private reporting and pre-disclosure handling.
+
+Workflow changes run actionlint on pull requests and pushes to goat2. CODEOWNERS requests review; approval enforcement is decided through repository rulesets.
