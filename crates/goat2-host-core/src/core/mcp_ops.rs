@@ -1220,22 +1220,24 @@ impl Host {
             }
             Err(e) => return *e,
         };
+        let is_child = card
+            .parent
+            .as_ref()
+            .is_some_and(|parent| parent.thread_id == caller.thread_id);
+        let wait_mode_child =
+            is_child || self.wait_mode_children(&caller.run_id).contains(&card.id);
         // Give up the run slot before the wait: the watched thread may need it to start.
         let (_guard, promotion) = self.register_inflight_wait(
             &caller.thread_id,
             &caller.run_id,
             super::wait_promotion::InflightWaitKind::Reply,
-            None,
+            wait_mode_child.then_some(&card.id),
         );
         let parked = self.park_caller(caller);
         let timeout = args.timeout_ms.map_or(self.inner.opts.max_wait, |ms| {
             Duration::from_millis(ms).min(self.inner.opts.max_wait)
         });
         let deadline = tokio::time::Instant::now() + timeout;
-        let is_child = card
-            .parent
-            .as_ref()
-            .is_some_and(|parent| parent.thread_id == caller.thread_id);
         let watch_host = self.clone();
         let watch_card = card.clone();
         let watch_args = args.clone();
@@ -14215,6 +14217,39 @@ mod mcp3b_contract_tests {
         .await
         .expect("control child started");
         host.record_wait_mode(&caller.run_id, &control);
+        let reply_child = make_child(&host, &dir, &bot, "reply-child", None);
+        ask(&host, &reply_child, |tx| {
+            Msg::Input(
+                input(
+                    "reply-child-start",
+                    InputSource::System,
+                    InputMode::Followup,
+                ),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&reply_child).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("reply child started");
+        host.record_wait_mode(&caller.run_id, &reply_child);
+        let reply_args = ThreadWaitArgs {
+            thread_id: reply_child.clone(),
+            timeout_ms: Some(10_000),
+            host: None,
+            run_id: None,
+            until_delegated_work_settled: None,
+            after_seq: Some(0),
+            input_id: None,
+            return_reply: Some(true),
+        };
+        let mut reply_child_wait = Box::pin(host.thread_wait_reply(&caller, reply_args));
+        assert!(futures_util::poll!(&mut reply_child_wait).is_pending());
         ask(&host, &bot, |tx| {
             Msg::Input(
                 input(
@@ -14250,6 +14285,21 @@ mod mcp3b_contract_tests {
             .unwrap();
         assert!(!fake.calls().iter().any(|call| matches!(call, crate::engine::fake::FakeCall::Interrupt { thread_id, .. } if thread_id == &child)));
         assert!(host.runtime_of(&child).is_some_and(|rt| rt.busy));
+        ask(&host, &reply_child, |tx| {
+            Msg::CancelWatchWakes(Vec::new(), tx)
+        })
+        .await
+        .unwrap();
+        assert!(!fake.calls().iter().any(|call| matches!(call, crate::engine::fake::FakeCall::Interrupt { thread_id, .. } if thread_id == &reply_child)), "reply-wait child must not be interrupted");
+        assert!(host.runtime_of(&reply_child).is_some_and(|rt| rt.busy));
+        let SurfaceResult::Ok { value, .. } =
+            tokio::time::timeout(Duration::from_secs(1), &mut reply_child_wait)
+                .await
+                .expect("reply wait promoted")
+        else {
+            panic!("reply wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
         let SurfaceResult::Ok { value, .. } =
             tokio::time::timeout(Duration::from_secs(1), &mut child_wait)
                 .await
