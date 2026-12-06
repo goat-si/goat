@@ -832,6 +832,30 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("thread.replies_inbox");
         SurfaceResult::ok(json!({}))
     }
+    async fn mailbox_register(
+        &self,
+        _: &api::Caller,
+        _: api::MailboxRegisterArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("mailbox.register");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn mailbox_send(&self, _: &api::Caller, _: api::MailboxSendArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("mailbox.send");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn mailbox_read(&self, _: &api::Caller, _: api::MailboxReadArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("mailbox.read");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn mailbox_wait(&self, _: &api::Caller, _: api::MailboxWaitArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("mailbox.wait");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn mailbox_close(&self, _: &api::Caller, _: api::MailboxCloseArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("mailbox.close");
+        SurfaceResult::ok(json!({}))
+    }
     async fn authorize_thread_interrupt(
         &self,
         caller: &api::Caller,
@@ -1827,6 +1851,13 @@ fn registry_examples_decode() {
                 "thread.replies_inbox" => {
                     serde_json::from_value::<api::ThreadRepliesInboxArgs>(a).map(|_| ())
                 }
+                "mailbox.register" => {
+                    serde_json::from_value::<api::MailboxRegisterArgs>(a).map(|_| ())
+                }
+                "mailbox.send" => serde_json::from_value::<api::MailboxSendArgs>(a).map(|_| ()),
+                "mailbox.read" => serde_json::from_value::<api::MailboxReadArgs>(a).map(|_| ()),
+                "mailbox.wait" => serde_json::from_value::<api::MailboxWaitArgs>(a).map(|_| ()),
+                "mailbox.close" => serde_json::from_value::<api::MailboxCloseArgs>(a).map(|_| ()),
                 "thread.stop" => serde_json::from_value::<api::ThreadStopArgs>(a).map(|_| ()),
                 "thread.interrupt" => {
                     serde_json::from_value::<api::ThreadInterruptArgs>(a).map(|_| ())
@@ -2376,7 +2407,16 @@ fn registry_schema_fields_match_structs() {
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
             "origin.report" => fields::<api::OriginReportArgs>(e),
             // The second example sets the reply wait fields, which are omitted when absent.
-            "thread.send" => fields_of::<api::ThreadSendArgs>(e, e["examples"][1]["args"].clone()),
+            "thread.send" => fields_of::<api::ThreadSendArgs>(
+                e,
+                json!({
+                    "threadId": "<threadId>",
+                    "text": "What did the last test run show?",
+                    "waitForReply": true,
+                    "waitTimeoutMs": 30000,
+                    "replyTo": "ext:tok1:0123456789abcdef"
+                }),
+            ),
             "worktree.list" => fields::<api::WorktreeListArgs>(e),
             "thread.send_attachments" => fields::<api::ThreadSendAttachmentsArgs>(e),
             "attachment.prepare_upload" => fields::<api::AttachmentPrepareUploadArgs>(e),
@@ -2421,6 +2461,29 @@ fn registry_schema_fields_match_structs() {
             "thread.turn_diff" => fields::<api::ThreadTurnDiffArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.replies_inbox" => fields::<api::ThreadRepliesInboxArgs>(e),
+            "mailbox.register" => fields::<api::MailboxRegisterArgs>(e),
+            "mailbox.send" => fields_of::<api::MailboxSendArgs>(
+                e,
+                json!({
+                    "peerId": "ext:tok1:0123456789abcdef",
+                    "text": "Done",
+                    "kind": "reply",
+                    "inReplyToInputId": "in_1",
+                    "clientRequestId": "reply-1"
+                }),
+            ),
+            "mailbox.read" => fields::<api::MailboxReadArgs>(e),
+            "mailbox.wait" => fields_of::<api::MailboxWaitArgs>(
+                e,
+                json!({
+                    "peerId": "ext:tok1:0123456789abcdef",
+                    "mailboxToken": "tok",
+                    "afterSeq": 3,
+                    "timeoutMs": 20000,
+                    "limit": 20
+                }),
+            ),
+            "mailbox.close" => fields::<api::MailboxCloseArgs>(e),
             "thread.wait" => fields_of::<api::ThreadWaitArgs>(
                 e,
                 json!({"threadId": "<threadId>", "timeoutMs": 60000, "host": "peer-a",
@@ -2838,6 +2901,11 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "thread.list"
                 | "thread.wait"
                 | "thread.replies_inbox"
+                | "mailbox.register"
+                | "mailbox.send"
+                | "mailbox.read"
+                | "mailbox.wait"
+                | "mailbox.close"
                 | "thread.stop"
                 | "thread.interrupt"
                 | "thread.resend"
@@ -5987,4 +6055,124 @@ async fn a_gated_handler_runs_inside_its_brain_deadline() {
         *host.terminal_saw_deadline.lock().unwrap(),
         [Some(deadline), None]
     );
+}
+
+#[tokio::test]
+async fn external_mailbox_policy_and_http_guards_405_403_401() {
+    let host = Arc::new(Fake::default());
+    let svc = Service::for_test(host.clone());
+    let breaker = circuit_breaker::McpCircuitBreaker::default();
+
+    // 1. Outside client calling `mailbox.send` is ALWAYS refused with `thread_credential_required`.
+    let outside_full = crate::auth::ClientTokenGrant {
+        token_id: "tok_full".to_owned(),
+        label: "Full".to_owned(),
+        mode: crate::auth::ClientTokenMode::FullAccess,
+        scopes: vec![
+            crate::auth::SCOPE_ORCHESTRATION_READ.to_owned(),
+            crate::auth::SCOPE_ORCHESTRATION_OPERATE.to_owned(),
+        ],
+    };
+    let ext_grant = api::McpGrant::outside_client(outside_full.clone());
+    let send_refused = crate::auth::ACTIVE_OUTSIDE_CLIENT
+        .scope(
+            Some(outside_full.clone()),
+            svc.call(
+                &breaker,
+                ext_grant.clone(),
+                "mailbox.send",
+                json!({
+                    "peerId": "ext:tok_full:0123456789abcdef",
+                    "text": "should be rejected"
+                }),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(&send_refused, SurfaceResult::Error { error } if error.reason == "thread_credential_required"),
+        "outside client mailbox.send must fail closed with thread_credential_required: {send_refused:?}"
+    );
+
+    // 2. Read-only outside client is refused for `mailbox.register` / `mailbox.close`, allowed for `mailbox.read` / `mailbox.wait`.
+    let outside_ro = crate::auth::ClientTokenGrant {
+        token_id: "tok_ro".to_owned(),
+        label: "ReadOnly".to_owned(),
+        mode: crate::auth::ClientTokenMode::ReadOnly,
+        scopes: vec![crate::auth::SCOPE_ORCHESTRATION_READ.to_owned()],
+    };
+    let ro_grant = api::McpGrant::outside_client(outside_ro.clone());
+    for write_op in ["mailbox.register", "mailbox.close"] {
+        let args = if write_op == "mailbox.register" {
+            json!({})
+        } else {
+            json!({"peerId": "ext:tok_ro:0123456789abcdef", "mailboxToken": "secret"})
+        };
+        let res = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(
+                Some(outside_ro.clone()),
+                svc.call(&breaker, ro_grant.clone(), write_op, args),
+            )
+            .await;
+        assert!(
+            matches!(&res, SurfaceResult::Error { error } if error.reason == "capability_denied"),
+            "read-only outside client {write_op} must fail closed: {res:?}"
+        );
+    }
+    let ro_read = crate::auth::ACTIVE_OUTSIDE_CLIENT
+        .scope(
+            Some(outside_ro.clone()),
+            svc.call(
+                &breaker,
+                ro_grant.clone(),
+                "mailbox.read",
+                json!({"peerId": "ext:tok_ro:0123456789abcdef", "mailboxToken": "secret"}),
+            ),
+        )
+        .await;
+    assert!(matches!(ro_read, SurfaceResult::Ok { .. }), "{ro_read:?}");
+
+    // 3. Real HTTP /mcp transport guards: missing Bearer -> 401, bad Origin -> 403, GET /mcp -> 405!
+    let app = router_with_challenge_store(
+        host.clone(),
+        Arc::new(crate::http_guard::McpChallengeStore::new()),
+        false,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}/mcp");
+
+    let r_unauth = client
+        .post(&base)
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let r_bad_origin = client
+        .post(&base)
+        .header("authorization", "Bearer good")
+        .header("origin", "https://evil.example")
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_bad_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let r_get_405 = client
+        .get(&base)
+        .header("authorization", "Bearer good")
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_get_405.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
+
+    srv.abort();
 }

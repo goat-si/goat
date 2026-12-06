@@ -304,6 +304,7 @@ pub(crate) fn check_outside_client_policy(
         path,
         "origin.report"
             | "thread.report_result"
+            | "mailbox.send"
             | "task.create"
             | "task.read"
             | "task.cancel"
@@ -447,12 +448,14 @@ pub(crate) fn check_outside_client_policy(
     // 5. Explicitly allowed outside-client tools: enforce read-only cap and scope requirements.
     let required_scope = match path {
         "thread.send" | "thread.launch" | "thread.interrupt" | "thread.organize"
-        | "thread.resend" => SCOPE_ORCHESTRATION_OPERATE,
+        | "thread.resend" | "mailbox.register" | "mailbox.close" => SCOPE_ORCHESTRATION_OPERATE,
         "thread.list"
         | "thread.read"
         | "thread.status"
         | "thread.wait"
         | "thread.replies_inbox"
+        | "mailbox.read"
+        | "mailbox.wait"
         | "thread.search"
         | "thread.turn_diff"
         | "project.list"
@@ -1378,6 +1381,40 @@ async fn run_handler(
             host.thread_replies_inbox(caller, decode!(args, e, api::ThreadRepliesInboxArgs))
                 .await
         }
+        "mailbox.register" => {
+            host.mailbox_register(caller, decode!(args, e, api::MailboxRegisterArgs))
+                .await
+        }
+        "mailbox.send" => {
+            host.mailbox_send(caller, decode!(args, e, api::MailboxSendArgs))
+                .await
+        }
+        "mailbox.read" => {
+            host.mailbox_read(caller, decode!(args, e, api::MailboxReadArgs))
+                .await
+        }
+        "mailbox.wait" => {
+            let a = decode!(args, e, api::MailboxWaitArgs);
+            if a.timeout_ms.is_some_and(|n| n == 0 || n > 25_000) {
+                return invalid(e, "timeoutMs must be between 1 and 25000".into());
+            }
+            let wait_ms = a.timeout_ms.unwrap_or(20_000);
+            let guard =
+                std::time::Duration::from_millis(wait_ms) + std::time::Duration::from_secs(10);
+            match tokio::time::timeout(guard, host.mailbox_wait(caller, a)).await {
+                Ok(result) => result,
+                Err(_) => SurfaceResult::err(
+                    ErrorCode::Timeout,
+                    "wait_timeout",
+                    "Mailbox wait exceeded its time limit",
+                    true,
+                ),
+            }
+        }
+        "mailbox.close" => {
+            host.mailbox_close(caller, decode!(args, e, api::MailboxCloseArgs))
+                .await
+        }
         "thread.wait" => {
             let a = decode!(args, e, api::ThreadWaitArgs);
             if a.timeout_ms.is_some_and(|n| n > 60000) {
@@ -1943,6 +1980,21 @@ impl Service {
             }
             "thread.replies_inbox" => {
                 serde_json::from_value::<api::ThreadRepliesInboxArgs>(args.clone()).map(|_| ())
+            }
+            "mailbox.register" => {
+                serde_json::from_value::<api::MailboxRegisterArgs>(args.clone()).map(|_| ())
+            }
+            "mailbox.send" => {
+                serde_json::from_value::<api::MailboxSendArgs>(args.clone()).map(|_| ())
+            }
+            "mailbox.read" => {
+                serde_json::from_value::<api::MailboxReadArgs>(args.clone()).map(|_| ())
+            }
+            "mailbox.wait" => {
+                serde_json::from_value::<api::MailboxWaitArgs>(args.clone()).map(|_| ())
+            }
+            "mailbox.close" => {
+                serde_json::from_value::<api::MailboxCloseArgs>(args.clone()).map(|_| ())
             }
             "thread.stop" => {
                 serde_json::from_value::<api::ThreadStopArgs>(args.clone()).map(|_| ())

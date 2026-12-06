@@ -652,7 +652,7 @@ impl Host {
 
     /// The whole log of a thread (keyed retries only; runs in spawn_blocking). A read failure
     /// is an error: a keyed write must not run when it cannot tell whether it already ran.
-    async fn whole_log(
+    pub(crate) async fn whole_log(
         &self,
         thread: &ThreadId,
     ) -> Result<Vec<goat2_contracts::LogLine>, Box<SurfaceResult>> {
@@ -1265,6 +1265,175 @@ impl Host {
             }
         });
         Ok(state)
+    }
+
+    /// Mirrors the final `RunFinished` answer for a local `thread.send { replyTo }` into the
+    /// durable SQLite `external_mailboxes` store using a deterministic `clientRequestId` so
+    /// retries never duplicate deliveries.
+    pub(crate) fn watch_for_external_mailbox(
+        &self,
+        peer_id: String,
+        thread: ThreadId,
+        input: goat2_contracts::InputId,
+        after: u64,
+    ) {
+        use goat2_contracts::ThreadReplyOutcome;
+        let host = self.clone();
+        tokio::spawn(async move {
+            let ttl = Duration::from_millis(crate::api::REPLY_INBOX_TTL_MS);
+            let started = tokio::time::Instant::now();
+            let mut failures = 0u32;
+            let filed = loop {
+                let left = ttl.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    break None;
+                }
+                match host
+                    .wait_reply_until(&thread, after, Some(input.clone()), true, left, true)
+                    .await
+                {
+                    Ok(reply) => match reply.outcome {
+                        ThreadReplyOutcome::Replied => {
+                            let text = reply.reply_text.or(reply.reason).unwrap_or_default();
+                            break Some((crate::api::MailboxMessageKind::Reply, text));
+                        }
+                        ThreadReplyOutcome::Failed => {
+                            let text = reply
+                                .reply_text
+                                .or(reply.reason)
+                                .unwrap_or_else(|| "Run failed.".to_owned());
+                            break Some((crate::api::MailboxMessageKind::Error, text));
+                        }
+                        ThreadReplyOutcome::Idle => {
+                            break Some((
+                                crate::api::MailboxMessageKind::Error,
+                                "The thread was deleted before the run that took this message ended."
+                                    .to_owned(),
+                            ));
+                        }
+                        _ => break None,
+                    },
+                    Err(_) if host.inner.store.card(&thread).is_none() => {
+                        break Some((
+                            crate::api::MailboxMessageKind::Error,
+                            "The thread was deleted before the run that took this message ended."
+                                .to_owned(),
+                        ));
+                    }
+                    Err(_) => {
+                        failures += 1;
+                        if failures >= INBOX_WATCH_ATTEMPTS {
+                            break None;
+                        }
+                        tokio::time::sleep(Duration::from_secs(1 << failures)).await;
+                    }
+                }
+            };
+            if let Some((kind, raw_text)) = filed {
+                let text = crate::core::external_mailbox::truncate_utf8(
+                    if raw_text.is_empty() {
+                        "(empty reply)"
+                    } else {
+                        &raw_text
+                    },
+                    crate::core::external_mailbox::MAILBOX_MAX_MESSAGE_BYTES,
+                );
+                let dedup_key = format!("auto_reply:{thread}:{input}");
+                let _ = host.inner.external_mailboxes.send(
+                    &peer_id,
+                    thread.as_str(),
+                    "local",
+                    kind,
+                    &text,
+                    Some(input.as_str()),
+                    Some(&dedup_key),
+                    None,
+                    crate::core::external_mailbox::now_unix_ms(),
+                );
+            }
+        });
+    }
+
+    /// Mirrors a remote `thread.send { host, replyTo }` final answer into the origin host's
+    /// durable SQLite `external_mailboxes` store (closes G4 even during mixed-version rollouts).
+    pub(crate) fn watch_remote_for_external_mailbox(
+        &self,
+        caller: Caller,
+        peer_host: String,
+        peer_id: String,
+        remote_thread: ThreadId,
+        remote_input: goat2_contracts::InputId,
+        after_seq: u64,
+    ) {
+        let host = self.clone();
+        let outside_grant = crate::auth::active_outside_client();
+        tokio::spawn(
+            crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_grant, async move {
+                let max_total = Duration::from_secs(30 * 60);
+                let started = tokio::time::Instant::now();
+                let mut cursor_seq = after_seq;
+                while started.elapsed() < max_total {
+                    let args = crate::api::ThreadWaitArgs {
+                        thread_id: remote_thread.clone(),
+                        host: Some(peer_host.clone()),
+                        run_id: None,
+                        timeout_ms: Some(25_000),
+                        after_seq: Some(cursor_seq),
+                        input_id: Some(remote_input.clone()),
+                        return_reply: Some(true),
+                        until_delegated_work_settled: None,
+                    };
+                    match crate::mcp::remote_dispatch::thread_wait_remote(
+                        &host, &caller, &peer_host, args,
+                    )
+                    .await
+                    {
+                        SurfaceResult::Ok { value, .. } => {
+                            let outcome = value["outcome"].as_str().unwrap_or("");
+                            if let Some(next) = value["nextAfterSeq"].as_u64() {
+                                cursor_seq = cursor_seq.max(next);
+                            }
+                            match outcome {
+                                "replied" | "failed" => {
+                                    let kind = if outcome == "failed" {
+                                        crate::api::MailboxMessageKind::Error
+                                    } else {
+                                        crate::api::MailboxMessageKind::Reply
+                                    };
+                                    let raw_text = value["replyText"]
+                                        .as_str()
+                                        .or_else(|| value["reason"].as_str())
+                                        .unwrap_or("(empty reply)");
+                                    let text = crate::core::external_mailbox::truncate_utf8(
+                                        raw_text,
+                                        crate::core::external_mailbox::MAILBOX_MAX_MESSAGE_BYTES,
+                                    );
+                                    let dedup_key = format!(
+                                        "auto_reply:{peer_host}:{remote_thread}:{remote_input}"
+                                    );
+                                    let _ = host.inner.external_mailboxes.send(
+                                        &peer_id,
+                                        remote_thread.as_str(),
+                                        &peer_host,
+                                        kind,
+                                        &text,
+                                        Some(remote_input.as_str()),
+                                        Some(&dedup_key),
+                                        None,
+                                        crate::core::external_mailbox::now_unix_ms(),
+                                    );
+                                    break;
+                                }
+                                "still_running" | "needs_human" => continue,
+                                _ => break,
+                            }
+                        }
+                        SurfaceResult::NeedsHuman { .. } => continue,
+                        SurfaceResult::Error { .. } => break,
+                    }
+                }
+            }),
+        );
     }
 
     /// S3: the `inbox` field of an outside client's `thread.send` result: watches the message
@@ -5634,6 +5803,29 @@ impl McpHost for Host {
             Err(e) => return *e,
         };
         let outside_client = outside_client_for_caller(caller);
+        let verified_reply_to = if let Some(ref peer_id) = args.reply_to {
+            let Some(ref client) = outside_client else {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "replyTo is only supported for outside MCP clients",
+                );
+            };
+            match self.inner.external_mailboxes.verify_peer_for_token(
+                &client.token_id,
+                peer_id,
+                crate::core::external_mailbox::now_unix_ms(),
+            ) {
+                Ok(meta) => Some(meta),
+                Err(e) => {
+                    return SurfaceResult::Error {
+                        error: e.into_surface_error(),
+                    };
+                }
+            }
+        } else {
+            None
+        };
         // Any thread on this host takes a message from a thread whose runtime mode covers its own
         // (GOAT 1 OrchestratorMcpService.ts:3428-3433, docs/lanes/MCP-T3.md section 1); the parent
         // path (child budget, child round, scheduled mark) stays for the caller's own children.
@@ -5722,6 +5914,22 @@ impl McpHost for Host {
             if outside_client.is_some() {
                 let state = self.inbox_state(caller, &child.id, &input_id, &value);
                 value["inbox"] = json!(state);
+                if let Some(ref meta) = verified_reply_to {
+                    let _ = self.inner.external_mailboxes.grant_reply(
+                        child.id.as_str(),
+                        &meta.peer_id,
+                        crate::core::external_mailbox::now_unix_ms(),
+                    );
+                    value["replyTo"] = json!(meta.peer_id);
+                    if let Some(after) = value["baselineSeq"].as_u64() {
+                        self.watch_for_external_mailbox(
+                            meta.peer_id.clone(),
+                            child.id.clone(),
+                            input_id.clone(),
+                            after,
+                        );
+                    }
+                }
             }
             return SurfaceResult::ok(value);
         }
@@ -5856,6 +6064,15 @@ impl McpHost for Host {
                 .scheduled_tasks
                 .mark_scheduled_descendant(child.id.clone());
         }
+        let admitted_text = if let Some(ref meta) = verified_reply_to {
+            let banner = crate::core::external_mailbox::format_external_provenance(
+                &meta.peer_id,
+                &meta.label,
+            );
+            format!("{banner}\n{}", args.text)
+        } else {
+            args.text
+        };
         let input = NewInput {
             context_records: Vec::new(),
             caller_run: None,
@@ -5871,7 +6088,7 @@ impl McpHost for Host {
             source: None,
             request_hash: None,
             target_boundary: None,
-            text: args.text,
+            text: admitted_text,
             attachments: Vec::new(),
             // MCP and agent-to-agent messages always steer into an active turn unless
             // interrupting; unknown modes remain untouched so validation rejects them.
@@ -5924,6 +6141,22 @@ impl McpHost for Host {
                 if outside_client.is_some() {
                     let state = self.inbox_state(caller, &child.id, &input_id, &value);
                     value["inbox"] = json!(state);
+                    if let Some(ref meta) = verified_reply_to {
+                        let _ = self.inner.external_mailboxes.grant_reply(
+                            child.id.as_str(),
+                            &meta.peer_id,
+                            crate::core::external_mailbox::now_unix_ms(),
+                        );
+                        value["replyTo"] = json!(meta.peer_id);
+                        if let Some(after) = value["baselineSeq"].as_u64() {
+                            self.watch_for_external_mailbox(
+                                meta.peer_id.clone(),
+                                child.id.clone(),
+                                input_id.clone(),
+                                after,
+                            );
+                        }
+                    }
                 }
                 SurfaceResult::ok(value)
             }
@@ -6056,6 +6289,175 @@ impl McpHost for Host {
         match serde_json::to_value(read) {
             Ok(value) => SurfaceResult::ok(value),
             Err(e) => internal(e),
+        }
+    }
+
+    async fn mailbox_register(
+        &self,
+        caller: &Caller,
+        args: crate::api::MailboxRegisterArgs,
+    ) -> SurfaceResult {
+        let Some(client) = outside_client_for_caller(caller) else {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "mailbox.register is only for outside MCP clients",
+            );
+        };
+        let now_ms = crate::core::external_mailbox::now_unix_ms();
+        match self.inner.external_mailboxes.register(
+            &client.token_id,
+            args.label.as_deref(),
+            args.session_hint.as_deref(),
+            args.ttl_sec,
+            now_ms,
+        ) {
+            Ok(res) => match serde_json::to_value(res) {
+                Ok(v) => SurfaceResult::ok(v),
+                Err(e) => internal(e),
+            },
+            Err(e) => SurfaceResult::Error {
+                error: e.into_surface_error(),
+            },
+        }
+    }
+
+    async fn mailbox_send(
+        &self,
+        caller: &Caller,
+        args: crate::api::MailboxSendArgs,
+    ) -> SurfaceResult {
+        if outside_client_for_caller(caller).is_some() {
+            return SurfaceResult::err(
+                ErrorCode::Unauthenticated,
+                "thread_credential_required",
+                "mailbox.send requires a live GOAT thread",
+                false,
+            );
+        }
+        let mut grant_candidates = vec![caller.thread_id.as_str().to_owned()];
+        if let Some(card) = self.inner.store.card(&caller.thread_id)
+            && let Some(parent) = card.parent
+        {
+            grant_candidates.push(parent.thread_id.as_str().to_owned());
+        }
+        let now_ms = crate::core::external_mailbox::now_unix_ms();
+        match self.inner.external_mailboxes.send(
+            &args.peer_id,
+            caller.thread_id.as_str(),
+            "local",
+            args.kind.unwrap_or_default(),
+            &args.text,
+            args.in_reply_to_input_id.as_deref(),
+            args.client_request_id.as_deref(),
+            Some(&grant_candidates),
+            now_ms,
+        ) {
+            Ok(res) => match serde_json::to_value(res) {
+                Ok(v) => SurfaceResult::ok(v),
+                Err(e) => internal(e),
+            },
+            Err(e) => SurfaceResult::Error {
+                error: e.into_surface_error(),
+            },
+        }
+    }
+
+    async fn mailbox_read(
+        &self,
+        caller: &Caller,
+        args: crate::api::MailboxReadArgs,
+    ) -> SurfaceResult {
+        let Some(client) = outside_client_for_caller(caller) else {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "mailbox.read is only for outside MCP clients",
+            );
+        };
+        let now_ms = crate::core::external_mailbox::now_unix_ms();
+        match self.inner.external_mailboxes.read(
+            &client.token_id,
+            &args.peer_id,
+            &args.mailbox_token,
+            args.after_seq.unwrap_or(0),
+            args.limit,
+            crate::core::external_mailbox::MAILBOX_PAGE_MAX_BYTES,
+            now_ms,
+        ) {
+            Ok(res) => match serde_json::to_value(res) {
+                Ok(v) => SurfaceResult::ok(v),
+                Err(e) => internal(e),
+            },
+            Err(e) => SurfaceResult::Error {
+                error: e.into_surface_error(),
+            },
+        }
+    }
+
+    async fn mailbox_wait(
+        &self,
+        caller: &Caller,
+        args: crate::api::MailboxWaitArgs,
+    ) -> SurfaceResult {
+        let Some(client) = outside_client_for_caller(caller) else {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "mailbox.wait is only for outside MCP clients",
+            );
+        };
+        match self
+            .inner
+            .external_mailboxes
+            .wait(
+                &client.token_id,
+                &args.peer_id,
+                &args.mailbox_token,
+                args.after_seq.unwrap_or(0),
+                args.timeout_ms,
+                args.limit,
+                crate::core::external_mailbox::MAILBOX_PAGE_MAX_BYTES,
+                crate::core::external_mailbox::now_unix_ms,
+            )
+            .await
+        {
+            Ok(res) => match serde_json::to_value(res) {
+                Ok(v) => SurfaceResult::ok(v),
+                Err(e) => internal(e),
+            },
+            Err(e) => SurfaceResult::Error {
+                error: e.into_surface_error(),
+            },
+        }
+    }
+
+    async fn mailbox_close(
+        &self,
+        caller: &Caller,
+        args: crate::api::MailboxCloseArgs,
+    ) -> SurfaceResult {
+        let Some(client) = outside_client_for_caller(caller) else {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "mailbox.close is only for outside MCP clients",
+            );
+        };
+        let now_ms = crate::core::external_mailbox::now_unix_ms();
+        match self.inner.external_mailboxes.close(
+            &client.token_id,
+            &args.peer_id,
+            &args.mailbox_token,
+            now_ms,
+        ) {
+            Ok(res) => match serde_json::to_value(res) {
+                Ok(v) => SurfaceResult::ok(v),
+                Err(e) => internal(e),
+            },
+            Err(e) => SurfaceResult::Error {
+                error: e.into_surface_error(),
+            },
         }
     }
 

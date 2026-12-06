@@ -3823,13 +3823,45 @@ pub async fn thread_send_remote(
             false,
         );
     }
+    let verified_reply_to = if let Some(ref peer_id) = args.reply_to {
+        let Some(outside_client) = crate::core::mcp_ops::outside_client_for_caller(caller) else {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "replyTo is only supported for outside MCP clients",
+                false,
+            );
+        };
+        match host.inner.external_mailboxes.verify_peer_for_token(
+            &outside_client.token_id,
+            peer_id,
+            crate::core::external_mailbox::now_unix_ms(),
+        ) {
+            Ok(meta) => Some(meta),
+            Err(e) => {
+                return SurfaceResult::Error {
+                    error: e.into_surface_error(),
+                };
+            }
+        }
+    } else {
+        None
+    };
+    let wire_text = if let Some(ref meta) = verified_reply_to {
+        let banner =
+            crate::core::external_mailbox::format_external_provenance(&meta.peer_id, &meta.label);
+        format!("{banner}\n{}", args.text)
+    } else {
+        args.text
+    };
     let body = PeerRpcBody::SendThread {
         caller_thread_id: caller.thread_id.clone(),
         caller_runtime_mode: Some(caller_runtime_mode),
-        thread_id: args.thread_id,
-        text: args.text,
+        thread_id: args.thread_id.clone(),
+        text: wire_text,
         mode: crate::core::actor::agent_send_mode(args.mode),
         client_request_id: args.client_request_id,
+        reply_to: verified_reply_to.as_ref().map(|m| m.peer_id.clone()),
     };
     match send_peer_rpc(client, body).await {
         Ok((resp, _, peer_name)) => {
@@ -3837,6 +3869,27 @@ pub async fn thread_send_remote(
                 let mut value = resp.value.unwrap_or_else(|| json!({}));
                 if let Some(obj) = value.as_object_mut() {
                     obj.insert("host".to_owned(), json!(peer_name));
+                    if let Some(ref meta) = verified_reply_to {
+                        obj.insert("replyTo".to_owned(), json!(meta.peer_id));
+                    }
+                }
+                if let Some(meta) = verified_reply_to {
+                    let remote_thread = value["threadId"]
+                        .as_str()
+                        .map(ThreadId::new)
+                        .unwrap_or_else(|| args.thread_id.clone());
+                    let remote_input = value["inputId"].as_str().map(goat2_contracts::InputId::new);
+                    let baseline_seq = value["baselineSeq"].as_u64();
+                    if let (Some(input_id), Some(after_seq)) = (remote_input, baseline_seq) {
+                        host.watch_remote_for_external_mailbox(
+                            caller.clone(),
+                            peer_name,
+                            meta.peer_id,
+                            remote_thread,
+                            input_id,
+                            after_seq,
+                        );
+                    }
                 }
                 SurfaceResult::ok(value)
             } else {
@@ -6490,6 +6543,7 @@ async fn handle_peer_rpc_body(
             text,
             mode,
             client_request_id,
+            reply_to: _,
         } => {
             handle_remote_send(
                 host,

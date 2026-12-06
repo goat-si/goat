@@ -97,6 +97,7 @@ async fn a_remote_send_waits_for_the_reply_to_its_own_message_on_the_other_machi
                 client_request_id: Some("rw-remote-1".into()),
                 wait_for_reply: Some(true),
                 wait_timeout_ms: Some(30_000),
+                reply_to: None,
             },
         )
         .await

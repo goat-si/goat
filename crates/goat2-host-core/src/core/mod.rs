@@ -18,6 +18,9 @@ mod context_screen_tests;
 mod disk_reader;
 pub use disk_reader::DiskReader;
 mod disk_schedule;
+pub mod external_mailbox;
+#[cfg(test)]
+mod external_mailbox_tests;
 pub(crate) mod fork;
 pub(crate) mod handoff;
 pub mod inbox_feed;
@@ -1073,6 +1076,8 @@ pub struct Inner {
     /// [Inner::reply_inbox_clock]; its delivery ids carry an epoch chosen at each start.
     pub(crate) reply_inbox: Mutex<crate::api::ReplyInbox>,
     pub(crate) reply_inbox_clock: Instant,
+    /// Durable per-session external MCP bidirectional mailboxes (`<data_dir>/external_mailboxes.sqlite`).
+    pub(crate) external_mailboxes: Arc<external_mailbox::ExternalMailboxStore>,
     /// html.render references kept per thread so a row whose engine lost the result still gets
     /// its page (html_render/recover.rs; v1 recordHtmlRender / takeHtmlRender).
     pub html_renders: crate::html_render::recover::Recorded,
@@ -1722,6 +1727,16 @@ impl Host {
             Arc::new(fleet_backend),
         ));
         let client_tokens = crate::auth::ClientTokenStore::new(&opts.data_dir);
+        let external_mailboxes = Arc::new(
+            external_mailbox::ExternalMailboxStore::open(
+                &opts.data_dir.join(external_mailbox::MAILBOX_DB_FILENAME),
+            )
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = ?e, "failed to open external_mailboxes.sqlite; falling back to in-memory store");
+                external_mailbox::ExternalMailboxStore::open_in_memory()
+                    .expect("in-memory external mailbox sqlite")
+            }),
+        );
         let host = Self {
             inner: Arc::new(Inner {
                 storage_cleanup: Default::default(),
@@ -1880,6 +1895,7 @@ impl Host {
                     uuid::Uuid::new_v4().simple().to_string()[..16].to_owned(),
                 )),
                 reply_inbox_clock: Instant::now(),
+                external_mailboxes,
                 html_renders: Default::default(),
                 cell_recovery: Default::default(),
                 signin_links: Mutex::new((0, HashMap::new())),

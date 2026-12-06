@@ -2317,6 +2317,7 @@ async fn mcp_keys_survive_a_restart() {
                         client_request_id: Some("send-key".into()),
                         wait_for_reply: None,
                         wait_timeout_ms: None,
+                        reply_to: None,
                     },
                 )
                 .await;
@@ -2364,6 +2365,7 @@ async fn mcp_keys_survive_a_restart() {
                 client_request_id: Some("send-key".into()),
                 wait_for_reply: None,
                 wait_timeout_ms: None,
+                reply_to: None,
             },
         )
         .await;
@@ -2537,6 +2539,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
                 client_request_id: Some("far-key".into()),
                 wait_for_reply: None,
                 wait_timeout_ms: None,
+                reply_to: None,
             },
         )
         .await;
@@ -2561,6 +2564,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
                 client_request_id: Some("far-key".into()),
                 wait_for_reply: None,
                 wait_timeout_ms: None,
+                reply_to: None,
             },
         )
         .await;
@@ -2761,6 +2765,7 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
                 client_request_id: Some("ul-key".into()),
                 wait_for_reply: None,
                 wait_timeout_ms: None,
+                reply_to: None,
             },
         )
         .await;
@@ -11457,6 +11462,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
                     client_request_id: Some(format!("p2c-{idx}")),
                     wait_for_reply: None,
                     wait_timeout_ms: None,
+                    reply_to: None,
                 },
             )
             .await;
@@ -11484,6 +11490,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
                     client_request_id: Some(format!("f2t-{idx}")),
                     wait_for_reply: None,
                     wait_timeout_ms: None,
+                    reply_to: None,
                 },
             )
             .await;
@@ -11524,6 +11531,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
                 client_request_id: Some("bad-mode-1".into()),
                 wait_for_reply: None,
                 wait_timeout_ms: None,
+                reply_to: None,
             },
         )
         .await;
@@ -11545,6 +11553,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
                 client_request_id: Some("interrupt-child".into()),
                 wait_for_reply: None,
                 wait_timeout_ms: None,
+                reply_to: None,
             },
         )
         .await;
