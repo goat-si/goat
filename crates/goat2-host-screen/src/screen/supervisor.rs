@@ -7,7 +7,7 @@ use std::{
     future::Future,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     task::{Context, Poll},
     time::{Duration, Instant},
 };
@@ -15,6 +15,77 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 
 const IDLE: Duration = Duration::from_secs(10 * 60);
 const CAPACITY: usize = 4;
+/// Reserved lease-key prefix for ephemeral/named CLI REPL sessions (`POST /api/repl/run`).
+const REPL_SESSION_PREFIX: &str = "repl-session:";
+/// Upper bound on retained idle/dead non-REPL thread records (for `context_reset` tracking).
+const MAX_RETAINED_DEAD_THREADS: usize = 256;
+
+fn is_ephemeral_repl_key(thread_id: &str) -> bool {
+    thread_id.starts_with(REPL_SESSION_PREFIX)
+}
+
+fn is_prunable_thread(thread: &Arc<Thread>, expected_strong_count: usize) -> bool {
+    if Arc::strong_count(thread) != expected_strong_count {
+        return false;
+    }
+    let mut state = thread.state.lock().unwrap();
+    if state.child.is_none() && !state.busy && !state.reserved {
+        if let Some(timer) = state.timer.take() {
+            timer.abort();
+        }
+        true
+    } else {
+        false
+    }
+}
+
+fn prune_thread_if_dead(threads: &mut HashMap<String, Arc<Thread>>, thread_id: &str) {
+    let can_remove = threads
+        .get(thread_id)
+        .is_some_and(|thread| is_prunable_thread(thread, 1));
+    if can_remove {
+        threads.remove(thread_id);
+    }
+}
+
+/// Prunes dead/idle `repl-session:*` entries unconditionally and bounds retained dead non-REPL
+/// thread records to `MAX_RETAINED_DEAD_THREADS`, holding at most one `thread.state` lock at a time.
+fn prune_dead_threads(threads: &mut HashMap<String, Arc<Thread>>, skip_key: Option<&str>) {
+    let mut to_remove: Vec<String> = Vec::new();
+    let check_non_repl = threads.len() > MAX_RETAINED_DEAD_THREADS;
+    let mut dead_non_repl: Vec<(Option<Instant>, String)> = Vec::new();
+
+    for (id, thread) in threads.iter() {
+        if skip_key == Some(id.as_str()) {
+            continue;
+        }
+        if Arc::strong_count(thread) != 1 {
+            continue;
+        }
+        if is_ephemeral_repl_key(id) {
+            if is_prunable_thread(thread, 1) {
+                to_remove.push(id.clone());
+            }
+        } else if check_non_repl {
+            let state = thread.state.lock().unwrap();
+            if state.child.is_none() && !state.busy && !state.reserved {
+                dead_non_repl.push((state.last_used, id.clone()));
+            }
+        }
+    }
+
+    for key in to_remove {
+        threads.remove(&key);
+    }
+
+    if dead_non_repl.len() > MAX_RETAINED_DEAD_THREADS {
+        dead_non_repl.sort_by_key(|(at, _)| *at);
+        let overflow = dead_non_repl.len() - MAX_RETAINED_DEAD_THREADS;
+        for (_, key) in dead_non_repl.into_iter().take(overflow) {
+            prune_thread_if_dead(threads, &key);
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum SupervisorError {
@@ -702,6 +773,31 @@ mod tests {
         evicted.kill().await;
     }
 
+    #[tokio::test]
+    async fn ephemeral_repl_sessions_are_pruned_from_threads_after_eviction_and_idle() {
+        let s = Supervisor::with_idle(path(), Duration::from_millis(80));
+        for i in 0..50 {
+            let key = format!("repl-session:repl-{i:03}");
+            let res = cell(&s, &key, "cell", "return 1", false).await;
+            assert_eq!(res.frame["value"], 1);
+        }
+        let after_runs = s.threads.lock().unwrap().len();
+        assert!(
+            after_runs <= CAPACITY,
+            "ephemeral repl-session:* entries must be bounded by CAPACITY ({CAPACITY}), got {after_runs}"
+        );
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if s.threads.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("ephemeral repl-session:* entries must be pruned to 0 after idle expiry");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn cancelled_or_dropped_stalled_startup_is_reaped() {
@@ -1178,6 +1274,7 @@ pub struct Ticket {
     images: Arc<Mutex<Vec<super::app_port::AppImage>>>,
     actions: Arc<Mutex<CellActions>>,
     thread: Arc<Thread>,
+    threads: Weak<Mutex<HashMap<String, Arc<Thread>>>>,
     cancel: watch::Receiver<u64>,
     owns_child: bool,
     finished: bool,
@@ -1489,11 +1586,24 @@ enum Slot {
 impl Drop for Ticket {
     fn drop(&mut self) {
         if !self.finished {
-            let mut state = self.thread.state.lock().unwrap();
-            state.busy = false;
-            state.reserved = false;
-            state.lost |= self.owns_child;
-            self.idle_ready.notify_waiters();
+            {
+                let mut state = self.thread.state.lock().unwrap();
+                state.busy = false;
+                state.reserved = false;
+                state.lost |= self.owns_child;
+                self.idle_ready.notify_waiters();
+            }
+            if is_ephemeral_repl_key(&self.thread_id)
+                && let Some(threads) = self.threads.upgrade()
+            {
+                let mut map = threads.lock().unwrap();
+                let can_remove = map.get(&self.thread_id).is_some_and(|entry| {
+                    Arc::ptr_eq(entry, &self.thread) && is_prunable_thread(entry, 2)
+                });
+                if can_remove {
+                    map.remove(&self.thread_id);
+                }
+            }
         }
     }
 }
@@ -1504,7 +1614,7 @@ pub struct Supervisor {
     cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
     site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
     secret_requests: Mutex<Option<Arc<crate::secrets::SecretRequests>>>,
-    threads: Mutex<HashMap<String, Arc<Thread>>>,
+    threads: Arc<Mutex<HashMap<String, Arc<Thread>>>>,
     slots: Arc<Semaphore>,
     live_slots: Arc<Semaphore>,
     idle_ready: Arc<Notify>,
@@ -1576,7 +1686,7 @@ impl Supervisor {
             cursor_phases: None,
             site_notes: None,
             secret_requests: Mutex::new(None),
-            threads: Mutex::new(HashMap::new()),
+            threads: Arc::new(Mutex::new(HashMap::new())),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
             idle_ready: Arc::new(Notify::new()),
@@ -1587,6 +1697,7 @@ impl Supervisor {
 
     pub fn admit(&self, thread_id: &str) -> Result<Ticket, SupervisorError> {
         let mut threads = self.threads.lock().unwrap();
+        prune_dead_threads(&mut threads, Some(thread_id));
         let thread = threads.entry(thread_id.to_owned()).or_default().clone();
         let mut state = thread.state.lock().unwrap();
         if state.busy {
@@ -1611,6 +1722,7 @@ impl Supervisor {
             images: Arc::default(),
             actions: Arc::default(),
             thread,
+            threads: Arc::downgrade(&self.threads),
             cancel,
             owns_child: false,
             finished: false,
@@ -1659,34 +1771,45 @@ impl Supervisor {
 
     /// Take the least recently used idle child, retaining its live permit until it is reaped.
     fn evict_idle(&self) -> Option<Session> {
-        let threads = self.threads.lock().unwrap();
-        // Keep the candidate locks until removal. Otherwise the selected child can be taken
-        // by its own cell between the scan and removal, hiding other evictable children.
-        let mut states: Vec<_> = threads
-            .values()
-            .map(|thread| thread.state.lock().unwrap())
-            .collect();
-        let oldest = states
-            .iter()
-            .enumerate()
-            .filter_map(|(index, state)| {
+        let mut threads = self.threads.lock().unwrap();
+        // Inspect each thread sequentially (at most one `thread.state` lock held at a time) so we
+        // never hold O(N) mutexes simultaneously. If the selected victim's child is taken or
+        // reserved by its own cell between scan and removal, retry to pick the next evictable one.
+        let evicted = loop {
+            let mut oldest: Option<(Instant, String)> = None;
+            for (id, thread) in threads.iter() {
+                let state = thread.state.lock().unwrap();
                 if state.reserved {
-                    return None;
+                    continue;
                 }
-                state.child.as_ref()?;
-                Some((state.last_used?, index))
-            })
-            .min_by_key(|(at, _)| *at)?
-            .1;
-        let state = &mut states[oldest];
-        let child = state.child.take();
-        if child.is_some() {
+                if state.child.is_some()
+                    && let Some(at) = state.last_used
+                    && oldest.as_ref().is_none_or(|(best_at, _)| at < *best_at)
+                {
+                    oldest = Some((at, id.clone()));
+                }
+            }
+            let Some((_, victim_id)) = oldest else {
+                break None;
+            };
+            let Some(victim) = threads.get(&victim_id) else {
+                continue;
+            };
+            let mut state = victim.state.lock().unwrap();
+            if state.reserved {
+                continue;
+            }
+            let Some(child) = state.child.take() else {
+                continue;
+            };
             state.lost = true;
             if let Some(timer) = state.timer.take() {
                 timer.abort();
             }
-        }
-        child
+            break Some(child);
+        };
+        prune_dead_threads(&mut threads, None);
+        evicted
     }
 
     pub async fn run(
@@ -1861,39 +1984,62 @@ impl Supervisor {
         ticket.finished = true;
         self.idle_ready.notify_waiters();
         drop(permit);
-        let thread = Arc::downgrade(&ticket.thread);
-        let idle = self.idle;
-        let timer = tokio::spawn(async move {
-            tokio::time::sleep(idle).await;
-            let Some(thread) = thread.upgrade() else {
-                return;
-            };
-            let child = {
-                let mut state = thread.state.lock().unwrap();
-                if state.idle_generation != generation {
+        let possibly_landed_call_ids: Vec<u64> =
+            ticket.landed.lock().unwrap().iter().copied().collect();
+        let thread_id = ticket.thread_id.clone();
+        let thread_arc = ticket.thread.clone();
+        drop(ticket);
+        if !poisoned {
+            let thread = Arc::downgrade(&thread_arc);
+            let threads_weak = Arc::downgrade(&self.threads);
+            let timer_thread_id = thread_id.clone();
+            let idle = self.idle;
+            let timer = tokio::spawn(async move {
+                tokio::time::sleep(idle).await;
+                let Some(thread) = thread.upgrade() else {
                     return;
+                };
+                let child = {
+                    let mut state = thread.state.lock().unwrap();
+                    if state.idle_generation != generation {
+                        return;
+                    }
+                    state.timer = None;
+                    let child = state.child.take();
+                    if child.is_some() {
+                        state.lost = true;
+                    }
+                    child
+                };
+                if let Some(mut child) = child {
+                    child.kill().await;
                 }
-                let child = state.child.take();
-                if child.is_some() {
-                    state.lost = true;
+                drop(thread);
+                if is_ephemeral_repl_key(&timer_thread_id)
+                    && let Some(threads) = threads_weak.upgrade()
+                {
+                    let mut map = threads.lock().unwrap();
+                    prune_thread_if_dead(&mut map, &timer_thread_id);
                 }
-                child
-            };
-            if let Some(mut child) = child {
-                child.kill().await;
+            });
+            let mut state = thread_arc.state.lock().unwrap();
+            if state.idle_generation == generation {
+                state.timer = Some(timer);
+            } else {
+                timer.abort();
             }
-        });
-        let mut state = ticket.thread.state.lock().unwrap();
-        if state.idle_generation == generation {
-            state.timer = Some(timer);
-        } else {
-            timer.abort();
+            drop(state);
+        }
+        drop(thread_arc);
+        if is_ephemeral_repl_key(&thread_id) {
+            let mut map = self.threads.lock().unwrap();
+            prune_thread_if_dead(&mut map, &thread_id);
         }
         Ok(CellResult {
             frame,
             waited,
             context_reset,
-            possibly_landed_call_ids: ticket.landed.lock().unwrap().iter().copied().collect(),
+            possibly_landed_call_ids,
             poisoned,
             state_restored_to,
             needs_human,

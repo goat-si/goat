@@ -3,12 +3,12 @@
 //! (`goat_run`, D-2026-12-01-R §9.5).
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::CodeCellCompletedStep;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -24,6 +24,57 @@ pub const KV_MAX_VALUE_BYTES: usize = 16 * 1024;
 pub const KV_MAX_ENTRIES_PER_THREAD: usize = 64;
 pub const KV_MAX_TOTAL_BYTES_PER_THREAD: usize = 128 * 1024;
 const KV_MAX_THREADS: i64 = 256;
+const JOURNAL_SIZE_LIMIT_BYTES: i64 = 67_108_864;
+
+fn io_to_sqlite_err(err: std::io::Error) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+        Some(err.to_string()),
+    )
+}
+
+fn ensure_not_symlink_or_special(path: &Path) -> Result<(), std::io::Error> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(()),
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "journal path must be a regular file (symlinks and special files are refused)",
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+#[cfg(unix)]
+fn restrict_file_0600(path: &Path) -> Result<(), std::io::Error> {
+    use std::os::unix::fs::PermissionsExt as _;
+    ensure_not_symlink_or_special(path)?;
+    match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn harden_sqlite_files(db_path: &Path) -> Result<(), std::io::Error> {
+    #[cfg(unix)]
+    {
+        restrict_file_0600(db_path)?;
+        restrict_file_0600(&sidecar_path(db_path, "-wal"))?;
+        restrict_file_0600(&sidecar_path(db_path, "-shm"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = db_path;
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KvError {
@@ -282,10 +333,46 @@ impl CellJournalStore {
         if let Some(parent) = db_path.parent()
             && !parent.as_os_str().is_empty()
         {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent).map_err(io_to_sqlite_err)?;
         }
-        let conn = Connection::open(db_path)?;
+        let resolved;
+        let db_path: &Path = match (db_path.parent(), db_path.file_name()) {
+            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+                resolved = std::fs::canonicalize(parent)
+                    .map_err(io_to_sqlite_err)?
+                    .join(name);
+                &resolved
+            }
+            _ => db_path,
+        };
+        ensure_not_symlink_or_special(db_path).map_err(io_to_sqlite_err)?;
+        ensure_not_symlink_or_special(&sidecar_path(db_path, "-wal")).map_err(io_to_sqlite_err)?;
+        ensure_not_symlink_or_special(&sidecar_path(db_path, "-shm")).map_err(io_to_sqlite_err)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            if !db_path.exists() {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(db_path)
+                {
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        ensure_not_symlink_or_special(db_path).map_err(io_to_sqlite_err)?;
+                    }
+                    Err(err) => return Err(io_to_sqlite_err(err)),
+                }
+            }
+            restrict_file_0600(db_path).map_err(io_to_sqlite_err)?;
+        }
+        let open_flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let conn = Connection::open_with_flags(db_path, open_flags)?;
         Self::init_conn(&conn, true)?;
+        harden_sqlite_files(db_path).map_err(io_to_sqlite_err)?;
         Ok(Self {
             conn: Mutex::new(conn),
             ttl_ms: duration_to_ms(ttl).max(1),
@@ -296,7 +383,12 @@ impl CellJournalStore {
     fn init_conn(conn: &Connection, durable: bool) -> Result<(), rusqlite::Error> {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
         if durable {
-            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+            conn.execute_batch(&format!(
+                "PRAGMA auto_vacuum = INCREMENTAL; \
+                 PRAGMA journal_mode = WAL; \
+                 PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT_BYTES}; \
+                 PRAGMA synchronous = NORMAL;"
+            ))?;
         }
         conn.execute_batch(SCHEMA_SQL)?;
         Ok(())
@@ -1956,5 +2048,90 @@ mod tests {
         store.purge_thread("t1");
         assert_eq!(store.get("t1", &id2), None);
         assert_eq!(store.get("t2", &id3).as_deref(), Some("other"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn durable_sqlite_journal_refuses_symlinks_enforces_0600_and_configures_wal_limits() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let open_dir = dir.path().join("open755");
+        std::fs::create_dir(&open_dir).unwrap();
+        std::fs::set_permissions(&open_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // (a) Symlinked db_path, -wal, and -shm must fail closed.
+        let target = open_dir.join("real.sqlite");
+        std::fs::write(&target, b"").unwrap();
+        let symlink_db = open_dir.join("link.sqlite");
+        std::os::unix::fs::symlink(&target, &symlink_db).unwrap();
+        assert!(
+            CellJournalStore::open(&symlink_db).is_err(),
+            "opening a symlinked journal db_path must fail closed"
+        );
+
+        let wal_target = open_dir.join("wal-target");
+        std::fs::write(&wal_target, b"").unwrap();
+        let db_with_wal_link = open_dir.join("wal_link.sqlite");
+        let wal_link = open_dir.join("wal_link.sqlite-wal");
+        std::os::unix::fs::symlink(&wal_target, &wal_link).unwrap();
+        assert!(
+            CellJournalStore::open(&db_with_wal_link).is_err(),
+            "opening a journal with symlinked -wal sidecar must fail closed"
+        );
+
+        let shm_target = open_dir.join("shm-target");
+        std::fs::write(&shm_target, b"").unwrap();
+        let db_with_shm_link = open_dir.join("shm_link.sqlite");
+        let shm_link = open_dir.join("shm_link.sqlite-shm");
+        std::os::unix::fs::symlink(&shm_target, &shm_link).unwrap();
+        assert!(
+            CellJournalStore::open(&db_with_shm_link).is_err(),
+            "opening a journal with symlinked -shm sidecar must fail closed"
+        );
+
+        // (b) Under 0755 dir, .sqlite, -wal, and -shm must all have mode & 0o077 == 0 (0o600).
+        let db_path = open_dir.join("code_cell_journals.sqlite");
+        let store = CellJournalStore::open(&db_path).unwrap();
+        store.create_lineage("t1", "lin_perm");
+
+        let db_mode = std::fs::metadata(&db_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            db_mode & 0o077,
+            0,
+            "journal .sqlite must not be group/world accessible (got {db_mode:o})"
+        );
+        for suffix in ["-wal", "-shm"] {
+            let mut os = db_path.as_os_str().to_os_string();
+            os.push(suffix);
+            let sidecar = std::path::PathBuf::from(os);
+            assert!(
+                sidecar.exists(),
+                "expected WAL sidecar {suffix} to exist while journal is open"
+            );
+            let sidecar_mode = std::fs::metadata(&sidecar).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                sidecar_mode & 0o077,
+                0,
+                "journal {suffix} sidecar must not be group/world accessible (got {sidecar_mode:o})"
+            );
+        }
+
+        // (c) auto_vacuum = INCREMENTAL (2) and journal_size_limit = 67108864 (64 MiB).
+        let conn = store.conn.lock().unwrap();
+        let auto_vacuum: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            auto_vacuum, 2,
+            "expected PRAGMA auto_vacuum = INCREMENTAL (2)"
+        );
+        let journal_size_limit: i64 = conn
+            .pragma_query_value(None, "journal_size_limit", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            journal_size_limit, 67_108_864,
+            "expected PRAGMA journal_size_limit = 67108864 (64 MiB)"
+        );
     }
 }

@@ -61,8 +61,33 @@ pub fn redact_value_with_sorted(
             }
         }
         Value::Object(map) => {
-            for entry in map.values_mut() {
-                redact_value_with_sorted(entry, approval_values, sorted_secrets);
+            let any_key_changed = map
+                .keys()
+                .any(|key| redact_text_with_sorted(key, approval_values, sorted_secrets) != *key);
+            if any_key_changed {
+                let old = std::mem::take(map);
+                for (key, mut entry) in old {
+                    redact_value_with_sorted(&mut entry, approval_values, sorted_secrets);
+                    let mut redacted_key =
+                        redact_text_with_sorted(&key, approval_values, sorted_secrets);
+                    if map.contains_key(&redacted_key) {
+                        let base = redacted_key;
+                        let mut suffix = 2usize;
+                        loop {
+                            let candidate = format!("{base}#{suffix}");
+                            if !map.contains_key(&candidate) {
+                                redacted_key = candidate;
+                                break;
+                            }
+                            suffix += 1;
+                        }
+                    }
+                    map.insert(redacted_key, entry);
+                }
+            } else {
+                for entry in map.values_mut() {
+                    redact_value_with_sorted(entry, approval_values, sorted_secrets);
+                }
             }
         }
         _ => {}
@@ -215,4 +240,82 @@ pub fn contains_site_note_secret(text: &str) -> bool {
         || EXTRA_SECRET_RE.is_match(text)
         || contains_jose_token(text)
         || has_credential_value(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn redact_value_redacts_object_keys_nested_keys_and_handles_collisions() {
+        let pattern_secret = format!("{}{}{}", "sk-", "proj-", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6");
+        let extra_a = format!("{}{}", "custom-host-secret-", "alpha000111222");
+        let extra_b = format!("{}{}", "custom-host-secret-", "bravo333444555");
+        let approval_secret = format!("{}{}", "approved-ephemeral-", "998877665544");
+
+        let approvals = std::sync::Arc::new(ApprovalValues::default());
+        let _approval_reg = approvals.register(&approval_secret);
+
+        let mut value = json!({
+            pattern_secret.clone(): "v-pattern",
+            extra_a.clone(): 1,
+            extra_b.clone(): 2,
+            approval_secret.clone(): "v-approval",
+            "normalKey": "safe value",
+            "nested": [
+                {
+                    extra_a.clone(): pattern_secret.clone(),
+                    "keptKey": "still safe"
+                }
+            ]
+        });
+
+        let mut sorted = vec![extra_a.as_str(), extra_b.as_str()];
+        sorted.sort_unstable_by_key(|s| Reverse(s.len()));
+        redact_value_with_sorted(&mut value, Some(&approvals), &sorted);
+
+        let serialized = serde_json::to_string(&value).unwrap();
+        assert!(
+            !serialized.contains(&pattern_secret),
+            "pattern secret leaked in JSON: {serialized}"
+        );
+        assert!(
+            !serialized.contains(&extra_a),
+            "extra_a secret leaked in JSON: {serialized}"
+        );
+        assert!(
+            !serialized.contains(&extra_b),
+            "extra_b secret leaked in JSON: {serialized}"
+        );
+        assert!(
+            !serialized.contains(&approval_secret),
+            "approval secret leaked in JSON: {serialized}"
+        );
+        let obj = value.as_object().unwrap();
+        assert_eq!(obj.get("normalKey"), Some(&json!("safe value")));
+        // All 6 distinct top-level entries must survive without collision loss.
+        assert_eq!(
+            obj.len(),
+            6,
+            "redacted key collisions must not drop entries: {obj:?}"
+        );
+        let nested_obj = value["nested"][0].as_object().unwrap();
+        assert_eq!(nested_obj.get("keptKey"), Some(&json!("still safe")));
+        assert_eq!(nested_obj.len(), 2);
+
+        // Fast path: when no keys contain secrets, non-secret keys remain untouched and secret values still redact.
+        let mut clean_keys = json!({
+            "alpha": pattern_secret.clone(),
+            "beta": { "gamma": extra_a.clone(), "delta": "ok" }
+        });
+        redact_value(&mut clean_keys, std::slice::from_ref(&extra_a));
+        let clean_str = serde_json::to_string(&clean_keys).unwrap();
+        assert!(!clean_str.contains(&pattern_secret));
+        assert!(!clean_str.contains(&extra_a));
+        assert_eq!(clean_keys["beta"]["delta"], json!("ok"));
+        assert!(clean_keys.as_object().unwrap().contains_key("alpha"));
+        assert!(clean_keys.as_object().unwrap().contains_key("beta"));
+    }
 }
