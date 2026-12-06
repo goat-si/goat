@@ -1665,6 +1665,14 @@ impl MemoryService {
         self.policy_generation.load(Ordering::SeqCst)
     }
 
+    /// Invalidate memory gathered before a capability change. The caller must hold the
+    /// exclusive send fence until the changed capability has been stored.
+    pub fn invalidate_capability_policy(&self) -> Result<(), String> {
+        self.revoke_frozen_memory()?;
+        self.policy_generation.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
     /// The memory policy generation of `thread` (P0-01.8): it moves when memory is turned off or
     /// this thread's ceiling changes (both counters only grow, so their sum moves iff either
     /// does). A caller captures it before it gathers memory for a provider send and sends that

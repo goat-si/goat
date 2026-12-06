@@ -254,6 +254,9 @@ pub struct SessionRecord {
     /// Effective capability ceiling at the time the session was briefed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
+    /// Whether the previous session could read bot-local memory, including legacy profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_memory_access: Option<bool>,
     /// The bot's tools when this session was briefed. Any change replaces the session (v1 retires
     /// the bot's sessions on a tools change, `channelBotToolRevocation.ts:43-47` @ 916b5ccc1b2).
     /// Absent in older records and for a bot with every tool.
@@ -634,6 +637,8 @@ pub fn rotation_reason_at(
     if record.identity != identity_section(bot)
         || record.exclude_shared_memory != bot.exclude_shared_memory
         || recorded_caps != super::capabilities::effective_bot_capabilities(bot)
+        || record.personal_memory_access.unwrap_or(true)
+            != super::capabilities::bot_personal_memory_access(bot)
         || record.tools != bot.tools
     {
         return Some("profile");
@@ -1008,6 +1013,7 @@ fn build_with_handoff_options_and_range(
         standing_notes: snap.standing,
         exclude_shared_memory: bot.exclude_shared_memory,
         capabilities: Some(super::capabilities::effective_bot_capabilities(bot)),
+        personal_memory_access: Some(super::capabilities::bot_personal_memory_access(bot)),
         tools: bot.tools.clone(),
         bot_memory_revision,
         delivered_notes: Some(delivered_notes),
@@ -1661,6 +1667,31 @@ mod tests {
             Some("notes_withdrawn")
         );
 
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn explicit_memory_denial_rotates_legacy_isolated_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let mut legacy = host.bots_snapshot()[0].clone();
+        legacy.exclude_shared_memory = true;
+        let engine_ref = EngineRef {
+            driver: goat2_contracts::EngineDriver::Codex,
+            id: "legacy-memory-session".into(),
+        };
+        let (_, mut record) = build(&host, &legacy, "hello", &[]);
+        record.engine_ref = Some(engine_ref.clone());
+        freeze_now(&host, &legacy, &engine_ref);
+        write_record(&host, &legacy, &record).unwrap();
+        let mut explicit = legacy.clone();
+        let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        caps.personal_memory = false;
+        explicit.capabilities = Some(caps);
+        assert_eq!(
+            rotation_reason(&host, &explicit, Some(&engine_ref)),
+            Some("profile")
+        );
         host.shutdown().await;
     }
 

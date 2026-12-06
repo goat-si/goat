@@ -14224,6 +14224,92 @@ mod mcp3b_contract_tests {
     }
 
     #[tokio::test]
+    async fn recipient_rechecks_capabilities_after_precheck() {
+        use crate::bot::capabilities::{EscalationVerdict, evaluate_message_escalation};
+        use crate::core::actor::{Msg, NewInput};
+        use crate::core::commands::ask;
+        use goat2_contracts::bot::BotSessionCapabilities as Caps;
+        use goat2_contracts::{InputMode, InputSource};
+        let (_dir, host, _, _) = make_host();
+        let face = goat2_contracts::BotFace {
+            shape: "circle".into(),
+            color: "blue".into(),
+            goat: false,
+        };
+        let model = ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-5".into(),
+            options: None,
+        };
+        let sender = crate::bot::registry::create_bot(
+            &host,
+            "sender".into(),
+            "test".into(),
+            face.clone(),
+            model.clone(),
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        let recipient = crate::bot::registry::create_bot(
+            &host,
+            "recipient".into(),
+            "test".into(),
+            face,
+            model,
+            goat2_contracts::BotRole::Main,
+        )
+        .unwrap();
+        let sender_card = host.inner.store.card(&sender.session_thread_id).unwrap();
+        let recipient_card = host.inner.store.card(&recipient.session_thread_id).unwrap();
+        let run = RunId::new("race-run");
+        assert_eq!(
+            evaluate_message_escalation(
+                &sender_card,
+                &recipient_card,
+                &run,
+                "hello",
+                Caps::PERSONAL_CAPABILITIES,
+                Caps::PERSONAL_CAPABILITIES,
+                None,
+                None,
+                false,
+                false
+            ),
+            EscalationVerdict::Allow
+        );
+        crate::bot::registry::update_bot(&host, &sender.bot_id, |b| {
+            b.capabilities = Some(Caps::NO_PERSONAL_CAPABILITIES)
+        })
+        .unwrap();
+        let input = NewInput {
+            context_records: Vec::new(),
+            caller_run: None,
+            from: InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(sender.session_thread_id),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            text: "hello".into(),
+            attachments: Vec::new(),
+            mode: Some(InputMode::Followup),
+            client_request_id: "capability-race".into(),
+            model_override: None,
+        };
+        let admitted = ask(&host, &recipient.session_thread_id, |tx| {
+            Msg::InputWithCeiling(input, recipient_card.engine.runtime_mode.clone(), tx)
+        })
+        .await;
+        assert!(
+            admitted.is_err(),
+            "recipient admitted a message after sender capabilities narrowed"
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn child_inherits_the_parent_capability_ceiling() {
         let (dir, host, _, _) = make_host();
         let bot = crate::bot::registry::create_bot(

@@ -122,6 +122,14 @@ pub fn effective_bot_capabilities(bot: &BotProfile) -> BotSessionCapabilities {
     effective
 }
 
+pub(crate) fn bot_personal_memory_access(bot: &BotProfile) -> bool {
+    if bot.trust_origin == BotTrustOrigin::LocalOwner && bot.capabilities.is_none() {
+        true
+    } else {
+        effective_bot_capabilities(bot).personal_memory
+    }
+}
+
 /// Intersect the ceilings of every local ancestor. Missing or remote ancestry fails closed.
 pub fn effective_thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSessionCapabilities {
     thread_capabilities(host, thread_id, false)
@@ -184,11 +192,8 @@ fn thread_capabilities(
             .or_else(|| super::registry::bot_of_thread(host, &id));
         if let Some(bot) = bot {
             let mut bot_caps = effective_bot_capabilities(&bot);
-            if legacy_bot_memory
-                && bot.trust_origin == BotTrustOrigin::LocalOwner
-                && bot.capabilities.is_none()
-            {
-                bot_caps.personal_memory = true;
+            if legacy_bot_memory {
+                bot_caps.personal_memory = bot_personal_memory_access(&bot);
             }
             caps = caps.intersect(bot_caps);
         } else if card.bot_id.is_some() || card.kind == ThreadKind::Bot {

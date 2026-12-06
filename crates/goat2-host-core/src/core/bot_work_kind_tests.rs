@@ -189,7 +189,7 @@ fn person_caller(host: &Host, dir: &std::path::Path, name: &str, bot_id: bool) -
         NewThread {
             kind: ThreadKind::User,
             title: name.into(),
-            bot_id: bot_id.then(|| BotId::new("bot-1")),
+            bot_id: bot_id.then(|| host.bots_snapshot()[0].bot_id.clone()),
             parent: None,
             launched_by: None,
             bot_work_kind: None,

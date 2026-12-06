@@ -3886,12 +3886,85 @@ impl Actor {
         if matches!(self.phase, Phase::Idle) && self.deferred_bot_switch.is_some() {
             self.apply_deferred_bot_switch().await;
         }
+        // Capability and tool profile writes hold this fence exclusively. Keep it through the
+        // admission write so a policy cannot change after the recheck but before the input lands.
+        let capability_fence = if matches!(input.created_by, Some(goat2_contracts::Actor::Agent))
+            && input.sender_thread_id.is_some()
+            && matches!(
+                input.creation_source,
+                Some(goat2_contracts::CreationSource::Mcp)
+            ) {
+            Some(self.host.inner.memory.send_fence_read().await)
+        } else {
+            None
+        };
         let card = self
             .host
             .inner
             .store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        if capability_fence.is_some()
+            && let Some(sender_id) = input.sender_thread_id.as_ref()
+        {
+            let sender = self
+                .host
+                .inner
+                .store
+                .card(sender_id)
+                .ok_or_else(|| Refusal::new(Reason::NotAllowed, "calling thread not found"))?;
+            let sender_caps =
+                crate::bot::capabilities::effective_thread_capabilities(&self.host, sender_id);
+            let recipient_caps =
+                crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id);
+            let sender_bot = resolve_owning_bot(&self.host, &sender);
+            let recipient_bot = resolve_owning_bot(&self.host, &card);
+            let run_id = input
+                .caller_run
+                .as_ref()
+                .map(|run| run.run_id.clone())
+                .or_else(|| self.host.runtime_of(sender_id).and_then(|rt| rt.active_run))
+                .unwrap_or_else(|| RunId::new("admission"));
+            let verdict = crate::bot::capabilities::evaluate_message_escalation(
+                &sender,
+                &card,
+                &run_id,
+                &input.text,
+                sender_caps,
+                recipient_caps,
+                sender_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
+                recipient_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
+                self.host.supplied_card_in_plan_mode(&sender),
+                false,
+            );
+            let runtime_escalated = crate::bot::routing::exceeds(
+                &sender.engine.runtime_mode,
+                &card.engine.runtime_mode,
+            );
+            if runtime_escalated {
+                return Err(Refusal::new(
+                    Reason::RuntimeModeEscalationDenied,
+                    "recipient runtime mode exceeds the sender's current mode",
+                ));
+            }
+            if !matches!(verdict, crate::bot::capabilities::EscalationVerdict::Allow) {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    "message capability escalation was denied at admission",
+                ));
+            }
+            let direct_parent = sender.kind == ThreadKind::Worker
+                && sender
+                    .parent
+                    .as_ref()
+                    .is_some_and(|parent| parent.thread_id == card.id);
+            if !sender_caps.chats && !direct_parent {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    "message capability was denied at admission",
+                ));
+            }
+        }
         // After the last wait before the input is written: inside a fenced message, the Pool
         // brain deadline still holds.
         if let Some(refused) = brain_refusal() {
@@ -4238,6 +4311,7 @@ impl Actor {
             )?;
             crate::send_trace::mark("write_accepted_done");
         }
+        drop(capability_fence);
         // A message reached the thread while a run waits on its model (a child's report, a
         // person's or agent's follow-up): thread activity, as any thread event is in v1's stall
         // watch (ProviderRetryStallWatch.ts:34-53).
@@ -11960,6 +12034,7 @@ fn memory_send_allowed(
     memory.policy_generation_for(thread) == generation
         && memory.is_enabled()
         && host.inner.settings.get().memory_enabled
+        && crate::bot::capabilities::personal_memory_access(host, thread)
         && memory.thread_ceiling(thread) == ceiling
 }
 
@@ -14379,6 +14454,96 @@ mod switch_blocker_tests {
         );
         assert!(turn.contains("## Standing notes\n(none)"), "{turn}");
         assert!(turn.contains("deploy now please"), "{turn}");
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn personal_memory_revocation_during_a_running_turn_withholds_notes() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{ClientFrame, InputMode};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeEngine::new(Default::default()));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let main = host.bots_snapshot()[0].clone();
+        let legacy = crate::bot::notes::legacy_notes_path(dir.path(), main.bot_id.as_str());
+        crate::bot::notes::append(&legacy, "NOTE_CAPABILITY_FENCE", "2026-12-01", None, None)
+            .unwrap();
+        let tid = main.session_thread_id.clone();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        super::super::commands::MEMORY_TEST_PAUSE
+            .lock()
+            .unwrap()
+            .insert(
+                format!("recall-pause:{tid}"),
+                super::super::commands::MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+        host.command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r".into(),
+            client_request_id: "cap-fence-send".into(),
+            thread_id: tid.clone(),
+            text: "deploy now please".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), entered_rx)
+            .await
+            .expect("turn prepared")
+            .unwrap();
+        let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        caps.personal_memory = false;
+        host.command(ClientFrame::UpdateBot {
+            req_id: "cap-update".into(),
+            client_request_id: "cap-update".into(),
+            bot_id: main.bot_id,
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: None,
+            instructions: None,
+            exclude_shared_memory: None,
+            capabilities: Some(caps),
+            tools: None,
+            approved_fallbacks: None,
+        })
+        .await
+        .unwrap();
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn started");
+        let turn = fake.turn_texts(&tid)[0].clone();
+        assert!(
+            !turn.contains("NOTE_CAPABILITY_FENCE"),
+            "revoked note reached engine: {turn}"
+        );
+        assert!(turn.contains("deploy now please"));
         host.shutdown().await;
     }
 
